@@ -2,12 +2,14 @@ import { channel } from "node:diagnostics_channel";
 import { getEventListeners } from "node:events";
 import { PassThrough } from "node:stream";
 import { SECRET_RAW_READ_KEY_PREFIX, type StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
+import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { metrics } from "@opentelemetry/api";
 import { MeterProvider, MetricReader } from "@opentelemetry/sdk-metrics";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
+import { serviceCaptureMs } from "../../src/dial-in/relay.js";
 import { isolatedConfigFingerprint } from "../../src/extensions/effective-config.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CHILD_INGRESS_UPDATE } from "../../src/extensions/isolated/child-ingress.js";
@@ -18,14 +20,24 @@ import {
   childInvokeSchema,
 } from "../../src/extensions/isolated/child-protocol.js";
 import {
+  deviceProviderCodec,
+  parseDeviceDescriptor,
+  scheduledDeviceMethod,
+} from "../../src/extensions/isolated/codecs/device-provider.js";
+import {
   CODEC_RPC_CEILING_MS,
   CodecInvocation,
+  CodecSinkBudget,
 } from "../../src/extensions/isolated/codecs/index.js";
 import {
   IsolatedLaneColdStart,
   LANE_COLD_START_BUDGET_MS,
 } from "../../src/extensions/isolated/cold-start.js";
 import { DEMAND_WINDOW_MS, ServingDemand } from "../../src/extensions/isolated/demand.js";
+import {
+  dispatchDeviceStep,
+  runDeviceBroker,
+} from "../../src/extensions/isolated/device-provider-broker.js";
 import {
   ISOLATED_CALLBACK_DIAGNOSTICS,
   ISOLATED_CHILD_PAUSE_DIAGNOSTICS,
@@ -78,6 +90,7 @@ import {
 } from "../../src/extensions/isolated/sandbox.js";
 import { readSandboxCheck } from "../../src/extensions/isolated/sandbox-diagnostic.js";
 import { ExtensionUsageCounters } from "../../src/extensions/isolated/usage.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { testEngineBackend } from "../helpers/engine-backend.js";
 
@@ -3667,6 +3680,244 @@ it("leases a stream invocation past the unary ceiling in unary terms (plan task 
   expect(options?.timeoutMs).toBeLessThanOrEqual(60_000);
   expect(options?.lease?.hardMs).toBeGreaterThan(899_000);
   expect(options?.lease?.hardMs).toBeLessThanOrEqual(900_000);
+});
+
+describe("local service request deadlines", () => {
+  const answerMarginMs = 1_000;
+  const requestMs = 90_000;
+  const captureMs = serviceCaptureMs(requestMs, answerMarginMs);
+  const orgId = "request-org";
+  const revision = "revision-a";
+  const provider = "device-local";
+  const protocol = DEVICE_DIAL_IN_PROTOCOL;
+  const descriptor = parseDeviceDescriptor(
+    provider,
+    {
+      declarations: {
+        owner: true,
+        privateHosts: true,
+        outsideSandbox: true,
+        hostServices: true,
+        egressAllowlist: false,
+      },
+      methods: Object.keys(deviceProviderCodec.methods).filter((m) => !m.endsWith(".leased")),
+    },
+    { protocol },
+  );
+
+  it.each([
+    [29_000, 60_000, "serviceRequest"],
+    [29_001, 60_001, "serviceRequest.leased"],
+  ] as const)("selects the method using the capture budget for %i ms", (work, budget, method) => {
+    const capture = serviceCaptureMs(work, answerMarginMs);
+    expect(capture).toBe(budget);
+    expect(scheduledDeviceMethod("serviceRequest", capture)).toBe(method);
+    expect(scheduledDeviceMethod("create", capture)).toBe("create");
+  });
+
+  it("starts the execution limit at readiness without banking unused startup time", () => {
+    let now = 0;
+    const codec = new CodecInvocation(
+      { invocation: "limit", mode: "org", orgId, role: "gateway", revision },
+      {
+        now: () => now,
+        parentDeadline: 120_000,
+        laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+        maxTimeoutMs: deviceProviderCodec.methods.serviceRequest.maxTimeoutMs,
+        maxReferences: 1,
+      },
+    );
+    try {
+      expect(codec.deadline).toBe(10_000);
+      now = 4_000;
+      codec.laneReady();
+      expect(codec.deadline).toBe(64_000);
+    } finally {
+      codec.close();
+    }
+  });
+
+  it.each(["early reply", "late reply", "short parent", "cold timeout"] as const)(
+    "keeps startup and execution deadlines separate through the local broker (%s)",
+    async (scenario) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const host = { plugin: provider, revision, current: () => true };
+      const broker: BrokerCall = (method, args, scope, signal, peer) =>
+        dispatchDeviceStep(method, args, scope, signal, peer, host);
+      const lanes = supervisor(undefined, revision, undefined, broker);
+      await lanes.register();
+      const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+      const initialize = gate();
+      const answer = gate();
+      const starting = gate();
+      const entered = gate();
+      const sent = gate();
+      const connection = {
+        machineId: "00000000-0000-4000-8000-000000000007",
+        connectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
+        leaseGeneration: "lease7",
+      };
+      const route = {
+        ...connection,
+        orgId,
+        accountId: "owner",
+        deviceId: "device",
+        instanceId: "instance",
+        generation: "7",
+        epoch: "epoch",
+        maxFrameBytes: 65_536,
+      };
+      const queuedAt = 1_000_000;
+      const send = vi.fn(async () => {
+        sent.resolve();
+        await answer.promise;
+        return { type: "res", id: "r1", body: { ok: true, result: { body: "b2s=" } } };
+      });
+      beforeInitialize = (org) => {
+        if (org !== orgId) return;
+        starting.resolve();
+        return initialize.promise;
+      };
+      handleInvocation = async (_method, payload) => {
+        const { invocation, args } = payload as Request;
+        const lane = created.at(-1);
+        if (!lane) throw new Error("Expected a serving lane");
+        entered.resolve();
+        // Hold the child before its first step to isolate parent expiry from send-time refusal.
+        if (scenario === "short parent") return answer.promise.then(() => null);
+        const reply = await lane.peer.call("broker.device.step", { invocation, args });
+        return (reply as { value: unknown }).value;
+      };
+
+      const t0 = performance.now();
+      const parentDeadline = t0 + (scenario === "short parent" ? 8_000 : captureMs);
+      const method = scheduledDeviceMethod("serviceRequest", captureMs);
+      const codec = new CodecInvocation<unknown, unknown>(
+        { invocation: "request", mode: "org", orgId, role: "gateway", revision },
+        {
+          parentDeadline,
+          maxTimeoutMs: deviceProviderCodec.methods[method].maxTimeoutMs,
+          laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+          maxReferences: 1,
+        },
+      );
+      const dispose = vi.fn();
+      const stop = new AbortController();
+      await vi.advanceTimersByTimeAsync(1_000);
+      const pending = withOrgScope(orgId, () =>
+        runDeviceBroker(
+          {
+            ...route,
+            provider,
+            connection,
+            revision,
+            point: deviceProviderCodec.point,
+            holder: "holder",
+            principal: { kind: "account", accountId: route.accountId, conversationId: "conv" },
+            method: "serviceRequest",
+            parentDeadline,
+            signal: stop.signal,
+            check: async () => {},
+            dispose,
+          },
+          {
+            codec,
+            lanes,
+            effective: async () => ({
+              engine: {
+                kind: "device-local",
+                descriptor,
+                protocol,
+                budget: new CodecSinkBudget(),
+                timeoutMs: captureMs,
+                args: {
+                  h: { id: route.instanceId },
+                  name: "demo.echo",
+                  body: new Uint8Array([1]),
+                  timeoutMs: requestMs,
+                },
+                gateway: {
+                  ...route,
+                  current: async () => route,
+                  answerMarginMs,
+                  queuedAt,
+                  now: () => queuedAt + (performance.now() - t0),
+                  requestId: () => "r1",
+                  send,
+                },
+              },
+            }),
+          },
+        ),
+      ).then(
+        (outcome) => ({ outcome }),
+        () => ({ rejected: true }),
+      );
+      try {
+        await Promise.race([starting.promise, pending]);
+        expect(codec.signal.aborted).toBe(false);
+        expect(codec.deadline - t0).toBe(scenario === "short parent" ? 8_000 : 10_000);
+        if (scenario === "cold timeout") {
+          await vi.advanceTimersByTimeAsync(9_001);
+          initialize.resolve();
+          expect(await pending).toEqual({ rejected: true });
+          expect(codec.signal.reason).toBeInstanceOf(IsolatedLaneColdStart);
+          expect(calls.mock.calls.some(([name]) => name === "invoke")).toBe(false);
+          expect(send).not.toHaveBeenCalled();
+          return;
+        }
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        initialize.resolve();
+        await Promise.race([entered.promise, pending]);
+        expect(performance.now() - t0).toBe(4_000);
+        const rpc = calls.mock.calls.find(([name]) => name === "invoke")?.[2];
+        expect(codec.deadline).toBe(parentDeadline);
+        if (scenario === "short parent") {
+          expect(rpc?.lease?.hardMs).toBe(4_000);
+          await vi.advanceTimersByTimeAsync(3_999);
+          expect(codec.signal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(codec.signal.reason).toMatchObject({ code: "deadline" });
+          expect(codec.signal.reason).not.toBeInstanceOf(IsolatedLaneColdStart);
+          answer.resolve();
+          expect(await pending).toEqual({ rejected: true });
+          expect(send).not.toHaveBeenCalled();
+          return;
+        }
+
+        await Promise.race([sent.promise, pending]);
+        expect(send).toHaveBeenCalledOnce();
+        expect(performance.now() - t0).toBe(4_000);
+        // Both replies use the capture clock. The later one is only seven seconds after ready.
+        const replyAt = scenario === "early reply" ? 5_000 : 11_000;
+        await vi.advanceTimersByTimeAsync(replyAt - 4_000);
+        expect(performance.now() - t0).toBe(replyAt);
+        answer.resolve();
+        const result = await pending;
+        const expected = {
+          outcome: { method: "serviceRequest", ok: true, value: new Uint8Array([111, 107]) },
+        };
+        if (scenario === "early reply") {
+          expect(result).toEqual(expected);
+        } else {
+          expect({ result, term: rpc?.timeoutMs, hard: rpc?.lease?.hardMs }).toEqual({
+            result: expected,
+            term: 60_000,
+            hard: 117_000,
+          });
+        }
+      } finally {
+        initialize.resolve();
+        answer.resolve();
+        stop.abort();
+        await pending;
+        codec.close();
+        expect(dispose).toHaveBeenCalledOnce();
+        expect(codec.referenceCount).toBe(0);
+      }
+    },
+  );
 });
 
 it("leases a leased codec method from its ready lane up to the caller's deadline (3.2e)", async () => {
