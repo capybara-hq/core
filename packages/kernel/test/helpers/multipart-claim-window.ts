@@ -14,6 +14,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { accountsFor } from "./identity.js";
 import type { replica } from "./multipart-delivery.js";
 import { gate } from "./multipart-loopback.js";
+import { withdrawalProof } from "./multipart-withdraw-proof.js";
 
 export const claimCases = [
   "claim-write-public",
@@ -22,6 +23,7 @@ export const claimCases = [
   "claim-clear-private",
   "claim-withdraw-public",
   "claim-withdraw-private",
+  "claim-withdraw-prepare-private",
   "claim-rollback-public",
   "claim-rollback-private",
 ] as const;
@@ -101,7 +103,10 @@ export async function exerciseClaimWindow(
     refresh = gate();
   const guard = (owner as unknown as { guard: { signal: AbortSignal; proof?: () => number } })
     .guard;
-  const live = () => !guard.signal.aborted && (guard.proof?.() ?? 0) > 0;
+  const alignment =
+    withdraw && !rollback ? withdrawalProof(owner, reservation, notices.lost) : undefined;
+  const live = () =>
+    alignment ? alignment.current() : !guard.signal.aborted && (guard.proof?.() ?? 0) > 0;
   if (!reservation.revalidate) throw Error("No revalidation callback");
   const revalidate = reservation.revalidate;
   let verified = false;
@@ -112,11 +117,15 @@ export async function exerciseClaimWindow(
     )
     .mockImplementation(async (method) => {
       await revalidate(method);
-      if (method === "DELETE") verified = true;
+      if (method === "DELETE") {
+        verified = true;
+        if (alignment) await alignment.holdDelete();
+      }
     });
   const check = reservation.check.bind(reservation);
   let checks = 0;
   using reads = vi.spyOn(reservation, "check").mockImplementation(async () => {
+    if (alignment) return alignment.read();
     if (++checks > 1) await refresh.promise;
     await check();
   });
@@ -179,6 +188,7 @@ export async function exerciseClaimWindow(
       liveAfter = live();
     }
   });
+  let preparation: Promise<void> | undefined;
   try {
     await owner.create("text/plain");
     if (withdraw) {
@@ -193,6 +203,11 @@ export async function exerciseClaimWindow(
     expect(prior.state).toBe(withdraw ? "whole" : "enabled");
     notices.pause();
     owner.cancel();
+    if (alignment) {
+      preparation = alignment.align(scenario === "claim-withdraw-prepare-private");
+      await Promise.race([preparation, finishing.promise]);
+      if (!alignment.current()) throw Error("Withdrawal preparation ended without proof");
+    }
     await Promise.race([held.promise, finishing.promise]);
     expect(capture.mock.calls).toEqual([["POST"], ["DELETE"]]);
     expect(verified).toBe(true);
@@ -200,6 +215,7 @@ export async function exerciseClaimWindow(
     expect(entered).toBe(false);
     expect(close).not.toHaveBeenCalled();
     expect(await attempts()).toEqual(pending);
+    if (alignment) expect(alignment.current()).toBe(true);
     if (withdraw) {
       const rollbackSignal = Error("Rollback withdrawal");
       const mutation = b.txHost.run(async () => {
@@ -251,9 +267,20 @@ export async function exerciseClaimWindow(
     expect(await attempts()).toEqual([]);
     return rollback;
   } finally {
+    alignment?.stop();
     resume.open();
     refresh.open();
     release.open();
+    if (alignment) {
+      // untilAborted can settle before the underlying work. Open every gate
+      // first, then join the owner and actual calls before disposing spies.
+      owner.cancel();
+      await alignment.done;
+      const calls = [capture, reads, claim, close].flatMap((spy) =>
+        spy.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+      );
+      await Promise.allSettled([preparation, ...calls]);
+    }
     inClaim.disable();
   }
 }
