@@ -44,7 +44,10 @@ function main() {
     check(calls.length === 1 && calls[0].payload.provider === plugin, "provider");
     check(calls[0].payload.model === "smoke/echo", "model");
     check(failures.length === 1 && failures[0].payload.error.code === "model.auth", "refusal");
-    check(!value.events.some((e) => ["assistant_message", "run_finished"].includes(e.type)), "turn");
+    check(
+      !value.events.some((e) => ["assistant_message", "run_finished"].includes(e.type)),
+      "turn",
+    );
     return;
   }
   if (mode === "missing") {
@@ -78,7 +81,13 @@ function main() {
   check(d.previous.generation === g.generation && d.previous.reviewHash === g.review_hash, "base");
   check(!review.acknowledge.length && !Object.keys(d.execution.realms).length, "realms");
   check(!d.unknownKeys.length && !d.missingPurposes.length && !d.removed.length, "purposes");
-  check(exact(d.rows.map((r) => r.key), [...keys, key]), "permission set");
+  check(
+    exact(
+      d.rows.map((r) => r.key),
+      [...keys, key],
+    ),
+    "permission set",
+  );
   for (const row of d.rows) {
     if (row.key === key) check(row.platformCredential && row.change === "added", "route");
     else check(!row.platformCredential && row.change === "retained", "other permission");
@@ -100,7 +109,9 @@ try {
   main();
 } catch (error) {
   console.error(
-    error.message?.startsWith("Smoke model mismatch:") ? error.message : "Invalid smoke review data",
+    error.message?.startsWith("Smoke model mismatch:")
+      ? error.message
+      : "Invalid smoke review data",
   );
   process.exitCode = 1;
 }
