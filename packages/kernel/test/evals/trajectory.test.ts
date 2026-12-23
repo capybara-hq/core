@@ -1030,3 +1030,23 @@ describe("buildTrajectory: hook denials", () => {
     expect(runs[0]?.steps).toEqual([]);
   });
 });
+
+it("a loop confirmation creates no synthetic tool step in a trajectory", () => {
+  const { events, e } = log();
+  e(0, "r1", {
+    type: "run_started",
+    payload: { agentVersion: 1, model: { provider: "p", model: "m1" }, triggerAccountId: "a" },
+  });
+  e(5, "r1", {
+    type: "question_asked",
+    payload: {
+      step: 4,
+      callId: "loop-4",
+      questionId: "q",
+      form: { title: "?", fields: [] },
+      expiresAt: iso(100),
+      loopConfirmation: true,
+    },
+  });
+  expect(pricedTrajectory(events, PRICE_M1)[0]?.steps).toEqual([]);
+});

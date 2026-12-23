@@ -205,6 +205,27 @@ export function parseClientExtensions(
   return clientExtensionsDefault();
 }
 
+const loopCount = z.number().int().min(2).max(32);
+const LOOP_FIELDS = {
+  enabled: z.boolean(),
+  sameToolThreshold: loopCount,
+  alternatingCycles: loopCount,
+  repeatedTextThreshold: loopCount,
+  repeatedErrorThreshold: loopCount,
+};
+
+export const LOOP_SETTINGS = z.object({
+  enabled: LOOP_FIELDS.enabled.default(true),
+  sameToolThreshold: loopCount.default(5),
+  alternatingCycles: loopCount.default(4),
+  repeatedTextThreshold: loopCount.default(4),
+  repeatedErrorThreshold: loopCount.default(4),
+});
+export type LoopSettings = z.infer<typeof LOOP_SETTINGS>;
+// A partial override must never fill in defaults for fields the organization inherits.
+export const LOOP_SETTINGS_PARTIAL = z.object(LOOP_FIELDS).partial();
+export const LOOP_SETTINGS_PATCH = LOOP_SETTINGS_PARTIAL.strict();
+
 /**
  * The compaction field schemas and their bounds, before defaults: the partial form below shares
  * them, so a patch validates the same ranges as a stored value without filling defaults for the
@@ -344,6 +365,7 @@ export const DEPLOYMENT_SETTINGS = z.object({
    * values; an organization may override any field in its own settings.
    */
   compaction: COMPACTION_SETTINGS.prefault({}),
+  loopDetection: LOOP_SETTINGS.prefault({}),
   /** Prompt cache tier (idle compaction spec): the platform default; an org may override it. */
   promptCache: PROMPT_CACHE_SETTINGS.prefault({}),
   /**
@@ -483,6 +505,7 @@ export const DEPLOYMENT_SETTINGS_PATCH = z
      * one, fields left out keep their value.
      */
     compaction: COMPACTION_SETTINGS_PATCH.optional(),
+    loopDetection: LOOP_SETTINGS_PATCH.optional(),
     /** Prompt cache settings: each given field replaces the stored one. */
     promptCache: PROMPT_CACHE_SETTINGS_PATCH.optional(),
     /**
@@ -568,6 +591,16 @@ export async function readPlatformCompactionSettings(
     .executeTakeFirst();
   const parsed = COMPACTION_SETTINGS.safeParse(row?.value ?? {});
   return parsed.success ? parsed.data : DEFAULTS.compaction;
+}
+
+export async function readPlatformLoopSettings(db: KernelSchemaDb): Promise<LoopSettings> {
+  const row = await db
+    .selectFrom("deployment_settings")
+    .select("value")
+    .where("key", "=", "loopDetection")
+    .executeTakeFirst();
+  const parsed = LOOP_SETTINGS.safeParse(row?.value ?? {});
+  return parsed.success ? parsed.data : DEFAULTS.loopDetection;
 }
 
 /** The platform's prompt cache settings, read live from PG (what an org that follows gets). */
@@ -1168,6 +1201,7 @@ export class SettingsService {
       uiArrangement: arrangementPatch,
       clientExtensions: clientPatch,
       compaction: compactionPatch,
+      loopDetection: loopPatch,
       promptCache: promptCachePatch,
     } = patch;
     if (
@@ -1177,6 +1211,7 @@ export class SettingsService {
       arrangementPatch !== undefined ||
       clientPatch !== undefined ||
       compactionPatch !== undefined ||
+      loopPatch !== undefined ||
       promptCachePatch !== undefined
     ) {
       const current = await this.get();
@@ -1188,6 +1223,9 @@ export class SettingsService {
               ? current.clientExtensions.disabled
               : [...new Set(clientPatch.disabled)].sort(),
         };
+      }
+      if (loopPatch !== undefined) {
+        next.loopDetection = LOOP_SETTINGS.parse({ ...current.loopDetection, ...loopPatch });
       }
       if (compactionPatch !== undefined) {
         next.compaction = {

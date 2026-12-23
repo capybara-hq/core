@@ -4,6 +4,8 @@ import type { ToolPipeline } from "../tools/pipeline.js";
 import type { KyselyCheckpointSaver } from "./checkpointer.js";
 import { MAX_TRUNCATED_STEPS } from "./context/output-truncated.js";
 import type { AgentLoop, LoopContext, LoopOutcome, WaitingFor } from "./loop.js";
+import type { LoopFingerprint } from "./loop-detection.js";
+import type { LoopGuard } from "./loop-guard.js";
 import { MediaCache } from "./media-cache.js";
 import {
   type ModelStepDeps,
@@ -19,6 +21,7 @@ import { isForkInvocation, type SkillForks } from "./subagents/skill-fork.js";
 
 /** loop 的依赖：单步模型调用依赖 + 工具执行管线（tools 节点）。 */
 export interface LoopDeps extends ModelStepDeps {
+  loopGuard?: LoopGuard;
   toolPipeline: Pick<ToolPipeline, "runStep">;
   /**
    * After a sub-agent's tools node finished a step: publishes its progress on the parent's topic
@@ -66,6 +69,8 @@ const LoopState = Annotation.Root({
   lastStopReason: Annotation<StopReason | "aborted" | null>(),
   outcome: Annotation<EndKind | null>(),
   budgetWrapUp: Annotation<boolean | null>(),
+  fingerprints: Annotation<LoopFingerprint[]>(),
+  stoppedByInitiator: Annotation<boolean>(),
   truncatedSteps: Annotation<number | null>(),
 });
 
@@ -77,6 +82,8 @@ const INITIAL: State = {
   lastStopReason: null,
   outcome: null,
   budgetWrapUp: null,
+  fingerprints: [],
+  stoppedByInitiator: false,
   truncatedSteps: null,
 };
 
@@ -163,9 +170,13 @@ export class LangGraphLoop implements AgentLoop {
       throw e;
     }
     const outcome = final.outcome ?? "completed";
-    return outcome === "aborted"
-      ? { kind: "aborted" }
-      : { kind: outcome, consumedUpToSeq: final.consumedUpToSeq };
+    if (outcome === "aborted") {
+      ctx.restoreConsumed?.(final.consumedUpToSeq);
+      return final.stoppedByInitiator
+        ? { kind: "aborted", byAccountId: ctx.triggerAccountId }
+        : { kind: "aborted" };
+    }
+    return { kind: outcome, consumedUpToSeq: final.consumedUpToSeq };
   }
 
   private build(ctx: LoopContext) {
@@ -221,6 +232,15 @@ export class LangGraphLoop implements AgentLoop {
       ) {
         return s.step > 0 ? { step: s.step + 1, budgetWrapUp: true } : { outcome: "budget" };
       }
+      let fingerprints: LoopFingerprint[] = [];
+      if (deps.loopGuard && ctx.conversationKind !== "eval" && s.lastStopReason === "tool_use") {
+        ctx.restoreConsumed?.(s.consumedUpToSeq);
+        if (ctx.signal.aborted) return { outcome: "aborted" };
+        const check = await deps.loopGuard(ctx, s);
+        if (check === "stop") return { outcome: "aborted", stoppedByInitiator: true };
+        if (!Array.isArray(check)) throw new LoopSuspended(check);
+        fingerprints = check;
+      }
       let consumed = s.consumedUpToSeq;
       // the run's first prepare (also when it runs again after a suspend on its fork's sub-agent)
       const firstStep = s.step === 0;
@@ -243,7 +263,17 @@ export class LangGraphLoop implements AgentLoop {
         }
         if (r.kind === "end") return { consumedUpToSeq: consumed, outcome: "completed" };
       }
-      return { step: s.step + 1, consumedUpToSeq: consumed, outcome: null };
+      if (
+        absorbed.some(
+          (e) =>
+            e.type === "user_message" &&
+            !e.payload.schedule &&
+            !e.payload.automationEvent &&
+            !e.payload.dispatch,
+        )
+      )
+        fingerprints = [];
+      return { step: s.step + 1, consumedUpToSeq: consumed, outcome: null, fingerprints };
     };
 
     const model = async (s: State): Promise<Partial<State>> => {

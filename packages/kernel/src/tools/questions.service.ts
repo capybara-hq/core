@@ -65,7 +65,7 @@ export interface QuestionRecord {
   conversationId: string;
   runId: string;
   callId: string;
-  /** 同一调用的第几轮（从 1 起，最多 3 轮）。 */
+  /** Tools use rounds 1..3. Round zero belongs exclusively to the run loop. */
   attempt: number;
   toolKey: string;
   step: number;
@@ -190,6 +190,47 @@ export class QuestionsService {
    * 按 (run_id, call_id, attempt) 幂等：已存在则返回已有记录，事件按 `question_asked:<id>` 幂等。
    */
   async ask(input: QuestionAskInput): Promise<QuestionRecord> {
+    if (input.attempt < 1) throw new Error("Tool question rounds must start at one");
+    return this.publishQuestion(input);
+  }
+
+  /**
+   * Round zero is outside the tool namespace even if a model chooses the same call id.
+   * Re-read the row on recovery, including when the detector was turned off mid-wait.
+   */
+  async loopDecision(
+    ctx: Pick<QuestionAskInput, "orgId" | "conversationId" | "runId">,
+    step: number,
+    form: InputForm | null,
+    consumedUpToSeq: number,
+  ): Promise<QuestionRecord | null> {
+    const { orgId, conversationId, runId } = ctx;
+    const callId = `loop-${step}`;
+    const row = await this.db
+      .selectFrom("questions")
+      .selectAll()
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("run_id", "=", runId)
+      .where("call_id", "=", callId)
+      .where("attempt", "=", 0)
+      .executeTakeFirst();
+    if (row) return toRecord(row);
+    if (form === null) return null;
+    return this.publishQuestion({
+      orgId,
+      conversationId,
+      runId,
+      step,
+      callId,
+      attempt: 0,
+      form,
+      toolKey: "loop_confirmation",
+      state: { consumedUpToSeq },
+    });
+  }
+
+  private async publishQuestion(input: QuestionAskInput): Promise<QuestionRecord> {
     const { record, toSeq } = await this.askIn(input);
     await this.eventLog.notify(record.conversationId, toSeq);
     return record;
@@ -211,7 +252,11 @@ export class QuestionsService {
     const t = this.db.db;
     // the kernel's deadline: the tool's, bounded by the input timeout
     const deadlineMs =
-      watch === undefined ? hours * 3_600_000 : Math.min(watch.deadlineMs, hours * 3_600_000);
+      input.attempt === 0
+        ? 30 * 60_000
+        : watch === undefined
+          ? hours * 3_600_000
+          : Math.min(watch.deadlineMs, hours * 3_600_000);
     if (watch !== undefined) {
       const existing = await t
         .selectFrom("questions")
@@ -272,6 +317,7 @@ export class QuestionsService {
           callId: rec.callId,
           questionId: rec.id,
           form: rec.form,
+          ...(rec.attempt === 0 && { loopConfirmation: true as const }),
           expiresAt: rec.expiresAt,
           ...(input.open !== undefined && { open: input.open }),
           ...(rec.watch === true && { watch: true as const }),
@@ -333,6 +379,7 @@ export class QuestionsService {
       .selectAll()
       .where("run_id", "=", runId)
       .where("call_id", "=", callId)
+      .where("attempt", ">", 0)
       .orderBy("attempt")
       .execute();
     return rows.map(toRecord);
