@@ -23,6 +23,7 @@ import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { createLogger } from "../../src/log.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { gate, runConfig } from "../helpers/runs.js";
+import { exerciseWarmWindow, type WarmChange } from "../helpers/storage-warm-window.js";
 
 vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 
@@ -31,7 +32,20 @@ it.each(["probe admission", "final grant", "revocation", "changed grant"] as con
   runStartup,
 );
 
-async function runStartup(phase: string) {
+it.each([
+  "stable",
+  "publication",
+  "revoke",
+  "replace",
+  "second crossing",
+  "expiry",
+  "shutdown",
+  "timeout",
+] as const)("distinguishes the cold deployment warm read before publication: %s", (change) =>
+  runStartup({ change }),
+);
+
+async function runStartup(phase: string | { change: WarmChange }) {
   const name = "joining-store";
   const cleanups: (() => Promise<unknown>)[] = [];
   const [postgres, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -74,7 +88,7 @@ async function runStartup(phase: string) {
   const starts: Promise<void>[] = [];
   try {
     const replicas = await Promise.all(
-      [0, 1, 2].map(async (index) => {
+      (typeof phase === "string" ? [0, 1, 2] : [0, 2]).map(async (index) => {
         const local = {
           ...config,
           roles: index === 2 ? ["worker" as const] : config.roles,
@@ -100,6 +114,21 @@ async function runStartup(phase: string) {
         };
       }),
     );
+
+    if (typeof phase !== "string") {
+      const [candidate, sibling] = replicas;
+      if (!candidate || !sibling) throw new Error("Missing warm window replica");
+      await exerciseWarmWindow({
+        change: phase.change,
+        host: candidate.host,
+        sibling: sibling.app,
+        name,
+        unusedStore,
+        start: () =>
+          startBuiltKernelApp(candidate.app, candidate.local, { signals: new EventEmitter() }),
+      });
+      return;
+    }
 
     const joining = new AsyncLocalStorage<(typeof replicas)[number]>();
     cleanups.push(async () => joining.disable());
