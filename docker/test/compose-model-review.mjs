@@ -37,7 +37,74 @@ function read(file) {
 
 function main() {
   const [mode, file, path] = process.argv.slice(2);
+  if (mode === "warnings") {
+    // Only the current worker cohort, scoped to this fixture org. No raw log output.
+    const reasons = new Set([
+      "source",
+      "snapshot",
+      "operation",
+      "binding",
+      "generation",
+      "consent",
+      "placement",
+      "headers",
+      "transport",
+      "direct",
+      "refused",
+    ]);
+    const seen = new Set();
+    for (const line of readFileSync(0, "utf8").split("\n")) {
+      let row;
+      try {
+        row = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (
+        row?.msg === "Model request refused" &&
+        row.level === "warn" &&
+        row.plugin === plugin &&
+        row.orgId === file &&
+        reasons.has(row.reason)
+      ) {
+        seen.add(row.reason);
+      }
+    }
+    console.log("worker refusal reasons:", [...seen].join(",") || "unavailable");
+    return;
+  }
   const value = read(file);
+  if (mode === "terminal") {
+    const calls = value.events.filter((e) => e.type === "model_call");
+    const provider = calls.filter((e) => e.payload.provider === plugin);
+    const matched = provider.filter((e) => e.payload.model === "smoke/echo");
+    const failures = value.events.filter((e) => e.type === "run_failed");
+    const code = failures.length === 1 ? failures[0].payload.error?.code : undefined;
+    const known = [
+      "model.auth",
+      "model.invalid_request",
+      "model.network",
+      "model.timeout",
+      "model.rate_limited",
+      "model.overloaded",
+      "model.server",
+      "model.refusal",
+      "model.context_overflow",
+      "model.unconfigured",
+      "run.provider_error",
+      "run.provider_unavailable",
+      "run.model_unavailable",
+    ];
+    console.log(
+      "calls, openai-compatible, smoke/echo matches, failures, code:",
+      calls.length,
+      provider.length,
+      matched.length,
+      failures.length,
+      known.includes(code) ? code : "unavailable",
+    );
+    return;
+  }
   if (mode === "denied") {
     const calls = value.events.filter((e) => e.type === "model_call");
     const failures = value.events.filter((e) => e.type === "run_failed");

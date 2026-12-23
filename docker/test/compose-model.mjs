@@ -15,6 +15,11 @@ async function echo(request, response) {
         (name) => name in request.headers,
       );
     appendFileSync("/tmp/model-count", valid ? "ok\n" : "invalid\n");
+    // Server finish says nothing about delivery to the caller.
+    response.once("finish", () => {
+      const code = response.statusCode;
+      appendFileSync("/tmp/model-count", code === 200 ? "200\n" : code === 400 ? "400\n" : "other\n");
+    });
     if (!valid) {
       response.writeHead(400).end();
       return;

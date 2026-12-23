@@ -684,6 +684,7 @@ enable_model() {
 model_turns() {
   # Several conversations so both worker replicas are likely to run a turn.
   for n in 1 2 3 4; do
+    if [ -n "$ISOLATION_ENV" ]; then model_guard "$((n-1))"; fi
     out="$(api POST "$BASE/conversations" "{\"agentId\":\"$AGENT\"}")"
     [ "${out%% *}" = "201" ] || fail "create conversation"
     CONV="$(json_get conversation.id)"
@@ -694,7 +695,10 @@ model_turns() {
       out="$(api GET "$BASE/conversations/$CONV/events?after=0")"
       [ "${out%% *}" = 200 ] || fail "turn $n events unavailable"
       if grep -q '"run_finished"' "$TMP/body"; then ok=1; break; fi
-      if grep -q '"run_failed"' "$TMP/body"; then fail "turn $n failed"; fi
+      if grep -q '"run_failed"' "$TMP/body"; then
+        if [ -n "$ISOLATION_ENV" ]; then model_failure; fi
+        fail "turn $n failed"
+      fi
       sleep 1
     done
     [ -n "$ok" ] || fail "turn $n did not finish"

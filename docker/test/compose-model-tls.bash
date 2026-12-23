@@ -26,8 +26,19 @@ model_guard() {
   [ "$(docker inspect -f '{{.RestartCount}}' "$MODEL_CONTAINER")" = 0 ] || fail "model restarted"
   docker exec "$MODEL_CONTAINER" node -e '
     const rows = require("node:fs").readFileSync("/tmp/model-count", "utf8");
-    if (rows !== "ok\n".repeat(Number(process.argv[1]))) process.exit(1);
+    const count = token => rows.split("\n").filter(row => row === token).length;
+    const valid = count("ok"), rejected = count("invalid");
+    console.log("same model, no restarts; total, valid, rejected, finished 200/400/other:",
+      valid + rejected, valid, rejected, count("200"), count("400"), count("other"));
+    const requests = rows.replace(/^(200|400|other)\n/gm, "");
+    if (process.argv[1] !== "observe" && requests !== "ok\n".repeat(Number(process.argv[1]))) process.exit(1);
   ' "$1" || fail "unexpected model traffic"
+}
+model_failure() {
+  node "$REVIEW_HELPER" terminal "$TMP/body" >&2 || echo "terminal unavailable" >&2
+  dc logs --no-color --no-log-prefix --tail 200 worker 2>/dev/null |
+    node "$REVIEW_HELPER" warnings "$ORG" >&2 || echo "worker evidence incomplete" >&2
+  model_guard observe
 }
 model_grant() {
   dc exec -T postgres psql -U capybara -d capybara -tAc "
