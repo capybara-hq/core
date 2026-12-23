@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.79
+
+### Patch Changes
+
+- 66edfd8: Accept service files across multiple dial-in frames on one connection and verify the assembled files against the service digest before starting.
+
 ## 0.1.0-rc.78
 
 ### Patch Changes

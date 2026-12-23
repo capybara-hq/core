@@ -1,5 +1,16 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.249
+
+### Patch Changes
+
+- fa94a4b: Detect repetitive runs before the next request. Ask the initiator of a web chat whether to continue and show a failure reason on unattended runs. Organizations can tune or disable detection.
+- Updated dependencies [9bfeae9]
+- Updated dependencies [fa94a4b]
+- Updated dependencies [bbda508]
+- Updated dependencies [8a26590]
+  - @capybara-hq/kernel@0.1.0-rc.220
+
 ## 0.1.0-rc.248
 
 ### Patch Changes

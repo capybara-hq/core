@@ -1,5 +1,16 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.220
+
+### Patch Changes
+
+- 9bfeae9: Deliver large service files in acknowledged chunks on the owner's original device connection before starting an isolated service.
+- fa94a4b: Detect repetitive runs before the next request. Ask the initiator of a web chat whether to continue and show a failure reason on unattended runs. Organizations can tune or disable detection.
+- bbda508: Queue isolated service file uploads under the host's shared request quota, including when several lanes upload at once. Cancellation releases the wait without sending the request.
+- 8a26590: Keep personal storage cleanup proofs fresh while a reserved multipart abort waits for the deployment configuration lock.
+- Updated dependencies [252a985]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.150
+
 ## 0.1.0-rc.219
 
 ### Minor Changes

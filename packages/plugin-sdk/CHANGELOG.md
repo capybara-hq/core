@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.150
+
+### Minor Changes
+
+- 252a985: Raise the combined service file limit to 64 MiB. Plan dial-in service uploads across bounded request frames and validate each device acknowledgement.
+
 ## 0.1.0-rc.149
 
 ### Patch Changes
