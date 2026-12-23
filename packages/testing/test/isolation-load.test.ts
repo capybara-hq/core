@@ -2939,6 +2939,57 @@ describe("isolated host metrics (task 1.2c)", () => {
     ).toEqual([]);
   });
 
+  describe.each([false, true])("preflight history with explicit boundaries %s", (explicit) => {
+    const point = (value: number, plugin = "a"): MetricPoint => ({
+      name: "capybara.isolation.rejections",
+      attributes: {
+        "harness.replica": "0",
+        reason: "preflight_limit",
+        limit: "org",
+        cause: "full",
+        plugin,
+      },
+      value,
+    });
+    function report(middle: MetricPoint[], end: MetricPoint[]) {
+      const start = [point(5)];
+      const samples = [
+        { at: 0, points: [point(99)] },
+        { at: 1, points: explicit ? [] : start },
+        { at: 2, points: middle },
+        // A delayed sample still belongs before the frame at t=2.
+        { at: 1.5, points: [point(5)] },
+        { at: 3, points: explicit ? [] : end },
+        { at: 4, points: [] },
+      ];
+      return hostMetricsReport(
+        samples,
+        { start: 1, end: 3 },
+        explicit ? { start, end } : undefined,
+      );
+    }
+
+    it("rejects a reset even when the counter recovers above its baseline", () => {
+      const result = report([point(1)], [point(7)]);
+      expect(result?.rejections.total).toBe(2);
+      expect(result?.preflightRefusals).toBeNull();
+    });
+
+    it("rejects a briefly visible series even if another in the same group grows", () => {
+      expect(report([point(5), point(3, "b")], [point(9)])?.preflightRefusals).toBeNull();
+    });
+
+    it("rejects a gap before the same series returns", () => {
+      expect(report([], [point(7)])?.preflightRefusals).toBeNull();
+    });
+
+    it("counts a sustained new series once and ignores samples outside the window", () => {
+      expect(
+        report([point(6), point(3, "b")], [point(7), point(4, "b")])?.preflightRefusals,
+      ).toEqual([{ replica: 0, limit: "org", cause: "full", count: 6 }]);
+    });
+  });
+
   it("takes the rejection budget from the host metrics with their reasons", () => {
     const control = arm("control", 0);
     const isolated = {

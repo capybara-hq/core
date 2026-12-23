@@ -263,8 +263,9 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 
 For `preflight_limit`, the host report groups window increments by replica, last blocking limit
 (`org` or `principal`) and cause (`full` waiter queue or `timeout`, including an expired deadline).
-Missing or unrecognized dimensions appear as unknown. A counter decrease invalidates the
-breakdown. These counts cannot identify a specific failed call. The separate connector trace
+Missing or unrecognized dimensions appear as unknown. A decrease or disappearance in any
+observed frame invalidates the breakdown even if the series recovers by the end of the window.
+These counts cannot identify a specific failed call. The separate connector trace
 table covers traced calls only and includes slot acquisition in total preflight time.
 
 Queue time, saturation, lane starts, cold-wait and rejections come from the isolated host's own §7

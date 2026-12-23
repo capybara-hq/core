@@ -8,7 +8,9 @@ Keep the last blocker (org or principal) and the decision (full waiter queue or 
 including exhausted deadlines) on the internal rejection. Record both on the existing rejection
 counter. Neither value names a caller. The load report differences cumulative counters within
 each replica and window and shows joint counts. Missing or invalid dimensions become unknown.
-An observed counter reset makes the breakdown incomplete. Never attribute a count to a call.
+Check every in-window frame chronologically by the full label set before grouping. A decrease
+or disappearance after first observation makes the breakdown incomplete even if the counter
+recovers. A series first seen after the baseline starts from zero. Never attribute a count to a call.
 
 The traced connector table covers only traced rows. Its admitted preflight includes acquisition
 and work through release. Exact wait and hold timing, policy caching and changes to capacity are

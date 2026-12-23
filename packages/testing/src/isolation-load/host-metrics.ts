@@ -141,35 +141,37 @@ interface PreflightRefusalCount {
   count: number;
 }
 
-/** Difference each cumulative series before grouping so another replica cannot mask a reset. */
-function preflightRefusals(
-  first: MetricPoint[],
-  last: MetricPoint[],
-): PreflightRefusalCount[] | null {
-  const previous = new Map<string, number>();
-  const rows = new Map<string, PreflightRefusalCount>();
-  const isRefusal = (point: MetricPoint) =>
-    point.name === "capybara.isolation.rejections" && point.attributes.reason === "preflight_limit";
-  // Keep the raw series identity local. Only allowlisted dimensions reach the report.
-  const key = (point: MetricPoint) =>
-    JSON.stringify(Object.entries(point.attributes).sort(([a], [b]) => a.localeCompare(b)));
-  for (const point of first) {
-    if (!isRefusal(point)) continue;
-    if (typeof point.value !== "number" || !Number.isSafeInteger(point.value) || point.value < 0)
-      return null;
-    const id = key(point);
-    previous.set(id, (previous.get(id) ?? 0) + point.value);
+/** Validate every observed cumulative series before grouping its window delta. */
+function preflightRefusals(frames: readonly HostSnapshot[]): PreflightRefusalCount[] | null {
+  type Series = { attributes: MetricPoint["attributes"]; baseline: number; value: number };
+  let previous = new Map<string, Series>();
+  for (const [index, frame] of frames.toSorted((a, b) => a.at - b.at).entries()) {
+    const current = new Map<string, Series>();
+    for (const { name, attributes, value } of frame.points) {
+      if (name !== "capybara.isolation.rejections" || attributes.reason !== "preflight_limit")
+        continue;
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+      // Keep the full label set local until each series has passed the monotonicity check.
+      const id = JSON.stringify(Object.entries(attributes).sort(([a], [b]) => a.localeCompare(b)));
+      const prior = previous.get(id);
+      if (current.has(id) || (prior && value < prior.value)) return null;
+      current.set(id, {
+        attributes,
+        baseline: prior?.baseline ?? (index === 0 ? value : 0),
+        value,
+      });
+      previous.delete(id);
+    }
+    // A cumulative series cannot disappear after its first observation.
+    if (previous.size) return null;
+    previous = current;
   }
-  for (const point of last) {
-    if (!isRefusal(point)) continue;
-    if (typeof point.value !== "number" || !Number.isSafeInteger(point.value) || point.value < 0)
-      return null;
-    const id = key(point);
-    const count = point.value - (previous.get(id) ?? 0);
-    previous.delete(id);
-    if (count < 0) return null;
+
+  const rows = new Map<string, PreflightRefusalCount>();
+  for (const { attributes, baseline, value } of previous.values()) {
+    const count = value - baseline;
     if (!count) continue;
-    const { limit, cause, "harness.replica": tag } = point.attributes;
+    const { limit, cause, "harness.replica": tag } = attributes;
     const replica = Number(tag);
     const row: PreflightRefusalCount = {
       replica:
@@ -183,7 +185,6 @@ function preflightRefusals(
     if (existing) existing.count += count;
     else rows.set(group, row);
   }
-  if ([...previous.values()].some((value) => value > 0)) return null;
   return [...rows.values()].sort(
     (a, b) =>
       (a.replica ?? Infinity) - (b.replica ?? Infinity) ||
@@ -460,7 +461,7 @@ export function hostMetricsReport(
       ratio: queue.count === 0 ? null : round(coldCalls / queue.count),
     },
     callbackPressure: deltaBy("harness.callback_pressure", "key"),
-    preflightRefusals: preflightRefusals(first.points, last.points),
+    preflightRefusals: preflightRefusals(inside),
     rejections: {
       total: delta("capybara.isolation.rejections"),
       byReason: deltaBy("capybara.isolation.rejections", "reason"),
