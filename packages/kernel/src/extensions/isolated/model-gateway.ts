@@ -15,11 +15,7 @@ import {
   modelIds,
 } from "../../net/model-routes.js";
 import { bindPlatformRoute, type PlatformTransport } from "../../net/platform-routes.js";
-import {
-  type ModelCredentialConfig,
-  modelEndpoint,
-  modelKeyPresent,
-} from "./model-credentials.js";
+import { type ModelCredentialConfig, modelEndpoint, modelKeyPresent } from "./model-credentials.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
 /** A non-routable SDK base. Only a verified model invocation can redeem this marker. */
