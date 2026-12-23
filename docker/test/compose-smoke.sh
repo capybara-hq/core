@@ -64,6 +64,7 @@ pin() { node -p "require(process.argv[1]).plugins.find((p) => p.name === process
 COMPOSE="$ROOT/docker/compose.yaml"
 COMPOSE_BUILD="$ROOT/docker/compose.build.yaml"
 MODEL_ARGS=()
+unset SMOKE_TLS_DIR
 PROJECT="capybara-smoke-$$"
 PROJECT14="$PROJECT-pg14"
 PROJECT_ISO="$PROJECT-iso"
@@ -107,8 +108,20 @@ drop_engine_networks() {
   docker volume rm "${PROJECT}_device-engine-probe" >/dev/null 2>&1 || true
 }
 
+# Check only this project's resources, including stopped containers. A failed
+# inventory query must never count as an empty result.
+model_project_empty() {
+  local label="label=com.docker.compose.project=$PROJECT" ids
+  ids="$(docker ps -aq --filter "$label")" || return 1
+  [ -z "$ids" ] || return 1
+  ids="$(docker volume ls -q --filter "$label")" || return 1
+  [ -z "$ids" ] || return 1
+  ids="$(docker network ls -q --filter "$label")" || return 1
+  [ -z "$ids" ]
+}
+
 cleanup() {
-  local code=$?
+  local code=$? cleanup_failed=0
   if [ "$code" -ne 0 ]; then
     echo "---- compose ps ----" >&2
     dc ps -a >&2 2>/dev/null || true
@@ -121,11 +134,22 @@ cleanup() {
     dc14 logs --no-color --tail 20 db-roles init >&2 2>/dev/null || true
     [ -f "$TMP/iso.env" ] && dc_iso logs --no-color --tail 60 init api >&2 2>/dev/null || true
   fi
-  dc down -v --remove-orphans >/dev/null 2>&1 || true
+  if ! dc down -v --remove-orphans >/dev/null 2>&1 && [ -n "${SMOKE_TLS_DIR:-}" ]; then
+    # Even a malformed TLS overlay must not strand the stack. Retain isolation
+    # settings and remove the test model as an orphan of the original project.
+    ( MODEL_ARGS=(); dc down -v --remove-orphans ) >/dev/null 2>&1 || cleanup_failed=1
+  fi
   dc14 down -v --remove-orphans >/dev/null 2>&1 || true
   [ -f "$TMP/iso.env" ] && { dc_iso down -v --remove-orphans >/dev/null 2>&1 || true; }
   drop_engine_networks
-  rm -rf "$TMP"
+  if [ -n "${SMOKE_TLS_DIR:-}" ] && ! model_project_empty 2>/dev/null; then
+    cleanup_failed=1
+  fi
+  rm -rf "$TMP" || cleanup_failed=1
+  if [ "$cleanup_failed" -ne 0 ]; then
+    echo "FAIL: smoke cleanup incomplete or inventory unavailable" >&2
+    if [ "$code" -eq 0 ]; then code=1; fi
+  fi
   exit "$code"
 }
 trap cleanup EXIT

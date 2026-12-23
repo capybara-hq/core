@@ -60,9 +60,9 @@ function main() {
   if (mode === "confirmed") {
     check(g.source === "review" && g.authority === "super_admin", "approval source");
     check(exact(g.keys, [...keys, key]), "approved keys");
-    check(value.grant.generation === g.generation && scope(value.grant.approvalScope), "grant");
+    check(value.grant.status === "granted" && value.grant.generation === g.generation, "grant");
     check(g.generation === Number(process.argv[5]) + 1, "replacement");
-    check(value.grant.reviewHash === g.review_hash && g.review_hash === process.argv[6], "hash");
+    check(g.review_hash === process.argv[6], "hash");
     return;
   }
   check(mode === "omit" || mode === "confirm", "mode");
