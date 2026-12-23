@@ -555,8 +555,11 @@ export async function exerciseWarmWindow(input: {
         const stopped = gate();
         verifier.addEventListener("abort", stopped.open, { once: true });
         try {
-          const first = await Promise.race([stopped.promise, settled.promise.then(() => "demand")]);
-          expect(first).toBeUndefined();
+          const first = await Promise.race([
+            stopped.promise.then(() => "verifier"),
+            settled.promise.then(() => "demand"),
+          ]);
+          expect(first).toBe("verifier");
           expect(verifier.reason?.name).toBe("TimeoutError");
           expect(demand.aborted).toBe(false);
           expect(readReturned).toBe(false);
