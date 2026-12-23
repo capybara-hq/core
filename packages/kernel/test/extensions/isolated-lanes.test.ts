@@ -3918,6 +3918,190 @@ describe("local service request deadlines", () => {
       }
     },
   );
+
+  it.each(["caller cap", "queue time", "holder revocation"] as const)(
+    "enforces %s on a queued leased local service request",
+    async (scenario) => {
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      const quota = new IsolatedExtensionQuota(() => ({
+        ...STANDARD_CAPACITY,
+        maxLanesPerGroup: 1,
+        standardStreamsPerLane: 1,
+      }));
+      const host = { plugin: provider, revision, current: () => true };
+      const broker: BrokerCall = (method, args, scope, signal, peer) =>
+        dispatchDeviceStep(method, args, scope, signal, peer, host);
+      const lanes = supervisor(quota, revision, undefined, broker);
+      await lanes.register();
+      const busy = gate();
+      const release = gate();
+      const entered = gate();
+      const resume = gate();
+      let step!: () => Promise<unknown>;
+      handleInvocation = async (_method, payload) => {
+        const { invocation, args } = payload as Request;
+        if (args[0] === "busy") {
+          busy.resolve();
+          await release.promise;
+          return "busy";
+        }
+        const lane = created.find((item) => item.org === orgId);
+        if (!lane) throw new Error("Expected a serving lane");
+        step = () => lane.peer.call("broker.device.step", { invocation, args });
+        entered.resolve();
+        await resume.promise;
+        if (scenario !== "queue time") return null;
+        return ((await step()) as { value: unknown }).value;
+      };
+
+      const connection = {
+        machineId: "00000000-0000-4000-8000-000000000007",
+        connectionId: "8b5ba645-21fa-4528-9456-f2377cbe0349",
+        leaseGeneration: "lease7",
+      };
+      const route = {
+        ...connection,
+        orgId,
+        accountId: "owner",
+        deviceId: "device",
+        instanceId: "instance",
+        generation: "7",
+        epoch: "epoch",
+        maxFrameBytes: 65_536,
+      };
+      const queuedAt = 1_000_000;
+      const send = vi.fn(async () => ({
+        type: "res",
+        id: "r1",
+        body: { ok: true, result: { body: "b2s=" } },
+      }));
+      const dispose = vi.fn();
+      const holder = new AbortController();
+      const t0 = performance.now();
+      // The binding always has 121 s. Only the codec sees the independent caller cap.
+      expect(captureMs).toBe(121_000);
+      const callerMs = scenario === "caller cap" ? 15_000 : captureMs;
+      const codec = new CodecInvocation<unknown, unknown>(
+        { invocation: "queued", mode: "org", orgId, role: "gateway", revision },
+        {
+          parentDeadline: t0 + callerMs,
+          maxTimeoutMs: deviceProviderCodec.methods["serviceRequest.leased"].maxTimeoutMs,
+          laneStartBudgetMs: LANE_COLD_START_BUDGET_MS,
+          maxReferences: 1,
+        },
+      );
+      const first = lanes.invoke("run", ["busy"], { ...org(orgId, "gateway"), work: "stream" });
+      await Promise.race([busy.promise, first]);
+      const calls = vi.spyOn(IsolatedRpcPeer.prototype, "call");
+      await vi.advanceTimersByTimeAsync(1_000);
+      const pending = withOrgScope(orgId, () =>
+        runDeviceBroker(
+          {
+            ...route,
+            provider,
+            connection,
+            revision,
+            point: deviceProviderCodec.point,
+            holder: "holder",
+            principal: { kind: "account", accountId: route.accountId, conversationId: "conv" },
+            method: "serviceRequest",
+            parentDeadline: t0 + captureMs,
+            signal: holder.signal,
+            check: async () => {},
+            dispose,
+          },
+          {
+            codec,
+            lanes,
+            effective: async () => ({
+              engine: {
+                kind: "device-local",
+                descriptor,
+                protocol,
+                budget: new CodecSinkBudget(),
+                timeoutMs: captureMs,
+                args: {
+                  h: { id: route.instanceId },
+                  name: "demo.echo",
+                  body: new Uint8Array([1]),
+                  timeoutMs: requestMs,
+                },
+                gateway: {
+                  ...route,
+                  current: async () => route,
+                  answerMarginMs,
+                  queuedAt,
+                  now: () => queuedAt + (performance.now() - t0),
+                  requestId: () => "r1",
+                  send,
+                },
+              },
+            }),
+          },
+        ),
+      ).then(
+        (outcome) => ({ outcome }),
+        () => ({ rejected: true }),
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(performance.now() - t0).toBe(1_000);
+        expect(quota.admission.size).toBe(1);
+        expect(quota.admission.reserved("stream")).toBe(1);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(quota.admission.size).toBe(1);
+        expect(calls.mock.calls.some(([method]) => method === "invoke")).toBe(false);
+        release.resolve();
+        await expect(first).resolves.toBe("busy");
+        await Promise.race([entered.promise, pending]);
+        expect(performance.now() - t0).toBe(4_000);
+        expect(quota.admission.size).toBe(0);
+        expect(quota.admission.reserved("stream")).toBe(1);
+        expect(codec.referenceCount).toBe(1);
+        expect(codec.deadline).toBe(t0 + callerMs);
+        const rpc = calls.mock.calls.find(([method]) => method === "invoke")?.[2];
+        if (scenario === "caller cap") {
+          expect(rpc?.lease?.hardMs).toBe(11_000);
+          expect(rpc?.timeoutMs).toBe(11_000);
+          await vi.advanceTimersByTimeAsync(10_999);
+          expect(codec.signal.aborted).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(codec.signal.reason).toMatchObject({ code: "deadline" });
+          await expect(pending).resolves.toEqual({ rejected: true });
+          expect(send).not.toHaveBeenCalled();
+        } else if (scenario === "queue time") {
+          expect(rpc?.lease?.hardMs).toBe(117_000);
+          expect(rpc?.timeoutMs).toBe(60_000);
+          resume.resolve();
+          await expect(pending).resolves.toEqual({
+            outcome: { method: "serviceRequest", ok: true, value: new Uint8Array([111, 107]) },
+          });
+          expect(send).toHaveBeenCalledOnce();
+        } else {
+          expect(codec.signal.aborted).toBe(false);
+          expect(dispose).not.toHaveBeenCalled();
+          holder.abort();
+          await expect(pending).resolves.toEqual({ rejected: true });
+          // Try the real child callback with its original ticket after the binding is gone.
+          await expect(step()).rejects.toMatchObject({ code: "refused" });
+          expect(send).not.toHaveBeenCalled();
+        }
+        // Acknowledge cancellation before checking that the stream slot was returned.
+        resume.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(dispose).toHaveBeenCalledOnce();
+        expect(codec.referenceCount).toBe(0);
+        expect(quota.admission.reserved("stream")).toBe(0);
+        expect(quota.admission.size).toBe(0);
+      } finally {
+        release.resolve();
+        resume.resolve();
+        holder.abort();
+        await Promise.allSettled([first, pending]);
+        codec.close();
+      }
+    },
+  );
 });
 
 it("leases a leased codec method from its ready lane up to the caller's deadline (3.2e)", async () => {
