@@ -713,21 +713,27 @@ it("requires a viewer binding before a Docker stream can prepare a route", async
 
 it("pins the reviewed Docker service release in bootstrap", async () => {
   const release = (await readBootstrapManifest()).plugins.find((p) => p.name === "device-docker");
-  expect(release).toMatchObject({ version: "0.1.0-rc.46" });
+  expect(release).toMatchObject({ version: "0.1.0-rc.48" });
 });
 
-it("only exposes the five Docker service methods for the reviewed plugin and agent pair", () => {
-  const reviewed = facade(false, "0.1.0-rc.46");
-  const previous = facade(false, "0.1.0-rc.45");
-  for (const key of [
+it("only exposes the five Docker service methods for reviewed plugin and agent pairs", () => {
+  const digest = "589f5fdb82ab0db3dd84fbdf914a96c32f6da3ba77c55e84bea7581edbb6fd67";
+  const methods = [
     "serviceStatus",
     "ensureService",
     "stopService",
     "serviceRequest",
     "openStream",
-  ] as const) {
-    expect(reviewed.entry.impl[key]).toBeTypeOf("function");
-    expect(previous.entry.impl[key]).toBeUndefined();
+  ] as const;
+  for (const version of ["0.1.0-rc.46", "0.1.0-rc.48"]) {
+    const reviewed = facade(false, version);
+    for (const key of methods) expect(reviewed.entry.impl[key]).toBeTypeOf("function");
+    expect(releasePolicy.dockerServicesReleased(version, digest)).toBe(true);
+    expect(releasePolicy.dockerServicesReleased(version, "0".repeat(64))).toBe(false);
   }
-  expect(releasePolicy.dockerServicesReleased("0.1.0-rc.46", "0".repeat(64))).toBe(false);
+  for (const version of ["0.1.0-rc.45", "0.1.0-rc.47", "0.1.0-rc.49", "unknown"]) {
+    const other = facade(false, version);
+    for (const key of methods) expect(other.entry.impl[key]).toBeUndefined();
+    expect(releasePolicy.dockerServicesReleased(version, digest)).toBe(false);
+  }
 });
