@@ -1,5 +1,5 @@
 import type { CredentialPlacementDeclaration } from "@capybara-hq/plugin-sdk";
-import type { z } from "zod";
+import { z } from "zod";
 import { getPath } from "../../config/fields.js";
 import { fieldLevels, pathLevel } from "../org-levels.js";
 import { projectProviderConfig } from "./codecs/provider-config.js";
@@ -56,14 +56,51 @@ export function modelEndpoint(call: ModelCredentialConfig, field: string) {
   return { name, baseUrl: endpoint.baseUrl as string };
 }
 
-/** A keyless endpoint never inherits another endpoint's credential. */
+function plainRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/** Credential references always require an actual map, including at redemption. */
 export function selectedModelKey(config: unknown, field: string, name: string): string | undefined {
-  const record = getPath(config, field);
-  if (!record || typeof record !== "object" || Array.isArray(record)) return refuse();
-  if (!Object.hasOwn(record, name)) return undefined;
-  const key = (record as Record<string, unknown>)[name];
+  let record = config;
+  for (const part of field.split(".")) {
+    if (!plainRecord(record) || !Object.hasOwn(record, part)) return refuse();
+    record = record[part];
+  }
+  if (!plainRecord(record)) return refuse();
+  if (!Object.hasOwn(record, name)) return name in record ? refuse() : undefined;
+  const key = record[name];
   if (typeof key !== "string" || !key || key.length > 4096) return refuse();
   return key;
+}
+
+/** Only the host's compiled optional secret string map can be absent on a keyless call. */
+export function modelKeyPresent(
+  schema: z.ZodTypeAny | undefined,
+  config: unknown,
+  field: string,
+  name: string,
+): boolean {
+  if (
+    plainRecord(config) &&
+    !(field in config) &&
+    !field.includes(".") &&
+    schema instanceof z.ZodObject &&
+    Object.hasOwn(schema.shape, field)
+  ) {
+    const node = schema.shape[field];
+    const map = node instanceof z.ZodOptional ? node.unwrap() : undefined;
+    if (
+      map instanceof z.ZodRecord &&
+      map.meta()?.secret === true &&
+      map.keyType instanceof z.ZodString &&
+      map.valueType instanceof z.ZodString
+    )
+      return false;
+  }
+  return selectedModelKey(config, field, name) !== undefined;
 }
 
 /** Build the child view from the very same host snapshot used for reference issuance. */
@@ -97,8 +134,12 @@ export function projectModelConfig(
     if (selected.has(placement.field) && selected.get(placement.field) !== field) return refuse();
     selected.set(placement.field, field);
     const { name } = modelEndpoint(call, field);
-    view.credentialPresent[placement.field] =
-      selectedModelKey(call.config, placement.field, name) !== undefined;
+    view.credentialPresent[placement.field] = modelKeyPresent(
+      schema,
+      call.config,
+      placement.field,
+      name,
+    );
   }
   for (const field of Object.keys(view.credentialPresent)) {
     if (!allowed.has(field)) delete view.credentialPresent[field];

@@ -27,7 +27,10 @@ import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
-import { projectModelConfig } from "../../src/extensions/isolated/model-credentials.js";
+import {
+  modelKeyPresent,
+  projectModelConfig,
+} from "../../src/extensions/isolated/model-credentials.js";
 import {
   createModelGateway,
   type ModelGateway,
@@ -666,6 +669,76 @@ describe("model credential scope", () => {
 });
 
 describe("private model callback binding", () => {
+  it("requires an optional secret string map for an absent endpoint field", () => {
+    const map = z.record(z.string(), z.string());
+    for (const schema of [
+      undefined,
+      z.object({}),
+      z.object({ keys: secret(map) }),
+      z.object({ keys: map.optional() }),
+      z.object({ keys: secret(z.string()).optional() }),
+      z.object({ keys: secret(z.record(z.string(), z.number())).optional() }),
+      z.object({ keys: secret(map).nullable().optional() }),
+    ]) {
+      expect(() => modelKeyPresent(schema, {}, "keys", "west")).toThrow();
+    }
+    const schema = z.object({ keys: secret(map).optional() });
+    expect(modelKeyPresent(schema, {}, "keys", "west")).toBe(false);
+    expect(modelKeyPresent(undefined, { keys: {} }, "keys", "west")).toBe(false);
+    const nested = { keys: { west: "fixture" } };
+    expect(modelKeyPresent(schema, { nested }, "nested.keys", "west")).toBe(true);
+    for (const value of [Object.create({ nested }), { nested: Object.create(nested) }, {}]) {
+      expect(() => modelKeyPresent(schema, value, "nested.keys", "west")).toThrow();
+    }
+    expect(() => modelKeyPresent(schema, Object.create(nested), "keys", "west")).toThrow();
+    for (const keys of [
+      undefined,
+      null,
+      [],
+      new Map(),
+      "invalid",
+      Object.create(nested.keys),
+      { west: undefined },
+      { west: null },
+      { west: 1 },
+      { west: "" },
+      { west: "x".repeat(4097) },
+    ]) {
+      expect(() => modelKeyPresent(schema, { keys }, "keys", "west")).toThrow();
+    }
+  });
+
+  it("refuses an absent map both at reference issuance and at redemption", async () => {
+    const schema = modelSchema.partial({ keys: true });
+    const { scope, codec, call, vendor, sent } = setup(false, schema);
+    const snapshot: { endpoints: (typeof endpoint)[]; keys?: Record<string, string> } = {
+      endpoints: [endpoint],
+    };
+    try {
+      scope.model = {
+        method: "model.stream",
+        sha512: "fixture",
+        read: vi.fn(),
+        settle: vi.fn(),
+        confirm: vi.fn(async () => {}),
+      };
+      scope.credentialConfig = { ...modelConfig, config: snapshot };
+      const issue = () => call("secrets.configReference", "chat");
+      await expect(issue()).rejects.toMatchObject({ code: "refused" });
+      expect(codec.referenceCount).toBe(0);
+      snapshot.keys = { west: "fixture" };
+      const secretRef = await issue();
+      delete snapshot.keys;
+      await expect(
+        call("net.fetch", `${url}/chat`, { method: "POST", headers: [] }, { secretRef }),
+      ).rejects.toThrow();
+      expect(sent).toHaveBeenCalledOnce();
+      expect(vendor).not.toHaveBeenCalled();
+    } finally {
+      codec.close();
+    }
+  });
+
   it.each(["file", "stored", "empty", "other", "omitted"] as const)(
     "checks isolated endpoint keys through source merging and consent (%s)",
     async (mode) => {
@@ -775,6 +848,7 @@ describe("private model callback binding", () => {
       let sends = 0;
       const gateway = createModelGateway({
         route,
+        schema,
         read: () => loaded.data,
         origin: () => origin,
         declarations: [declaration],

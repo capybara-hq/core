@@ -3,6 +3,7 @@ import {
   type CredentialPlacementDeclaration,
   credentialPlacementKey,
 } from "@capybara-hq/plugin-sdk";
+import type { z } from "zod";
 import type { KernelNetCredential } from "../../ctx/net.js";
 import { currentScope } from "../../infra/database/org-scope.js";
 import {
@@ -17,7 +18,7 @@ import { bindPlatformRoute, type PlatformTransport } from "../../net/platform-ro
 import {
   type ModelCredentialConfig,
   modelEndpoint,
-  selectedModelKey,
+  modelKeyPresent,
 } from "./model-credentials.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
@@ -25,6 +26,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 const marker = "https://model-route.invalid";
 interface Host {
   route: ModelRoute;
+  schema?: z.ZodTypeAny;
   declarations: readonly CredentialPlacementDeclaration[];
   read(): unknown;
   origin(): string | undefined;
@@ -132,7 +134,7 @@ export function createModelGateway(host: Host) {
     const binding = modelBinding(origin, value, endpoint);
     if (!binding) return deny("binding");
     const keyless =
-      endpoint !== undefined && selectedModelKey(config, route.model.key, endpoint) === undefined;
+      endpoint !== undefined && !modelKeyPresent(host.schema, config, route.model.key, endpoint);
     const generation = host.generation();
     if (generation === undefined) return deny("generation");
     const target = new URL(binding.prefix + pathname, origin);
