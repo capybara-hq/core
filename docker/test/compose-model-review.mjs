@@ -49,6 +49,7 @@ function main() {
       "placement",
       "headers",
       "transport",
+      "dispatch",
       "direct",
       "refused",
     ]);

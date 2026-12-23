@@ -38,7 +38,7 @@ model_failure() {
   node "$REVIEW_HELPER" terminal "$TMP/body" >&2 || echo "terminal unavailable" >&2
   dc logs --no-color --no-log-prefix --tail 200 worker 2>/dev/null |
     node "$REVIEW_HELPER" warnings "$ORG" >&2 || echo "worker evidence incomplete" >&2
-  model_guard observe
+  ( model_guard observe ) || echo "model traffic evidence unavailable" >&2
 }
 model_grant() {
   dc exec -T postgres psql -U capybara -d capybara -tAc "
