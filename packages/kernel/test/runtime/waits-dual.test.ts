@@ -41,6 +41,7 @@ import {
   enableExtensions,
   eventsOf,
   gate,
+  MODEL_LOOPER,
   PW,
   postMessage,
   type Req,
@@ -77,7 +78,10 @@ let maintRedis: Redis;
 const kernels: TestKernel[] = [];
 
 const config = () =>
-  runConfig({ pg: pgc.url, redis: rd.url }, { extensions: [MODEL_FAKE, MEM_CONNECTOR] });
+  runConfig(
+    { pg: pgc.url, redis: rd.url },
+    { extensions: [MODEL_FAKE, MEM_CONNECTOR, MODEL_LOOPER] },
+  );
 const ECHO = 'tool:plugin__mem-connector__echo:{"text":"hi"}';
 const ofType = <T extends ConversationEvent["type"]>(evs: ConversationEvent[], type: T) =>
   evs.filter((e): e is Extract<ConversationEvent, { type: T }> => e.type === type);
@@ -201,6 +205,62 @@ describe("双副本续跑", () => {
     expect(ofType(evs, "tool_result").map((e) => e.payload.content)).toEqual(['{"text":"hi"}']);
     // 第一步的模型回复复用（续跑不重新请求第一步）
     expect(ofType(evs, "model_call").map((e) => e.payload.step)).toEqual([1, 2]);
+  });
+
+  it("resumes a loop decision once on a replacement worker without repeating completed steps", async () => {
+    const a = await boot();
+    const jar = cookieJar();
+    const req = await login(a, jar);
+    const org = await createOrgWithProviders(a, req);
+    const agent = await createAgent(req, org, { provider: "model-looper", model: "loop-1" });
+    const conv = await createConv(req, org, agent);
+    await postMessage(req, org, conv, "loop:0");
+    const asked = await waitForEvent(db, conv, (e) => e.type === "question_asked");
+    if (asked.type !== "question_asked") throw new Error("expected loop decision");
+    await waitFor(
+      async () =>
+        (
+          await db
+            .selectFrom("runs")
+            .select("status")
+            .where("id", "=", asked.runId as string)
+            .executeTakeFirst()
+        )?.status === "waiting",
+      10000,
+      "loop suspended",
+    );
+    await a.close();
+    kernels.splice(kernels.indexOf(a), 1);
+    const b = await boot();
+    const other = asUser(b.http, jar);
+    const decide = (id: string, resume: boolean) =>
+      other({
+        method: "POST",
+        url: `/api/v1/orgs/${org}/questions/${id}/answer`,
+        payload: { answer: { continue: resume } },
+      });
+    const decisions = await Promise.all([
+      decide(asked.payload.questionId, true),
+      decide(asked.payload.questionId, true),
+    ]);
+    expect(decisions.filter((r) => r.statusCode === 200)).toHaveLength(1);
+    const next = await waitForEvent(
+      db,
+      conv,
+      (e) => e.type === "question_asked" && e.seq > asked.seq,
+    );
+    if (next.type !== "question_asked") throw new Error("expected next loop decision");
+    expect((await decide(next.payload.questionId, false)).statusCode).toBe(200);
+    await waitForTerminal(db, conv, 1);
+    const events = await eventsOf(db, conv);
+    expect(ofType(events, "run_aborted")).toHaveLength(1);
+    expect(ofType(events, "run_aborted")[0]?.payload.byAccountId).toEqual(
+      ofType(events, "run_started")[0]?.payload.triggerAccountId,
+    );
+    expect(ofType(events, "question_answered")).toHaveLength(2);
+    expect(ofType(events, "tool_result").map((e) => e.payload.step)).toEqual([
+      1, 2, 3, 4, 5, 6, 7, 8,
+    ]);
   });
 
   // Both paths act at once in every round; where the expiry sits (set on the PG clock, which both

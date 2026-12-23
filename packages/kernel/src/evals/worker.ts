@@ -146,6 +146,7 @@ export function replayLoopDeps(
   const {
     db: _snapshot,
     hooks,
+    loopGuard: _noLiveLoopGuard,
     subagentProgress: _noProgress,
     compactionProgress: _noCompactionProgress,
     skillForks: _noForks,

@@ -530,6 +530,7 @@
       "not_found": "这个后台任务已不存在。"
     },
     "run": {
+      "loop_detected": "运行重复执行且没有进展，已结束。",
       "delivery_failed": "回复未能开始。请重新发送消息后再试。",
       "not_active": "当前没有进行中的回复。",
       "model_unavailable": "模型不可用。",
@@ -3689,6 +3690,16 @@
     "title": "输入建议",
     "description": "智能体回复后，在输入框里给出你可能想发的下一条消息。每次会额外调用一次同一模型，通常大部分由缓存提供。",
     "platformOff": "平台已关闭"
+  },
+  "loopDetection": {
+    "title": "循环检测",
+    "description": "运行重复执行且没有进展时，从网页发起运行的人有 30 分钟选择继续或停止。其他运行将自动结束。每项次数可设为 2 到 32。",
+    "follow": "跟随平台设置",
+    "enabled": "检测重复步骤",
+    "sameToolThreshold": "连续相同的工具调用次数",
+    "alternatingCycles": "两种工具调用交替重复的轮数",
+    "repeatedTextThreshold": "连续相同的回复次数",
+    "repeatedErrorThreshold": "连续相同的工具错误次数"
   },
   "promptCache": {
     "title": "提示缓存",

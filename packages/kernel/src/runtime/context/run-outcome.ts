@@ -60,6 +60,8 @@ function failedReason(code: string): string {
       return "a platform policy blocked the model request";
     case "run.delivery_failed":
       return "the reply could not be delivered";
+    case "run.loop_detected":
+      return "it was repeating without progress";
     case "run.stalled":
     case "run.orphaned":
       return "it was interrupted and could not be resumed";

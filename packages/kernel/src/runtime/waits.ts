@@ -468,11 +468,19 @@ export class Waits implements OnApplicationShutdown {
     }
     const questions = await t
       .selectFrom("questions")
-      .select(["call_id", "spec"])
+      .select(["call_id", "attempt", "spec"])
       .where("run_id", "=", runId)
       .orderBy("created_at")
       .execute();
+    let consumed: number | null = null;
     for (const q of questions) {
+      // A loop decision stores the previous completed step's cursor. Never invent a
+      // cancelled tool result for it, or absorb messages that arrived during the wait.
+      if (q.attempt === 0) {
+        const { state } = q.spec as { state: { consumedUpToSeq: number } };
+        consumed = Math.max(consumed ?? 0, state.consumedUpToSeq);
+        continue;
+      }
       const spec = q.spec as { toolKey?: string; step?: number };
       cancelled.set(q.call_id, { toolKey: spec.toolKey ?? "", text: INPUT_CANCELLED_TEXT });
       if (typeof spec.step === "number") steps.add(spec.step);
@@ -494,7 +502,7 @@ export class Waits implements OnApplicationShutdown {
       conversationId,
       runId,
       status: "aborted",
-      consumed: null,
+      consumed,
       event: {
         type: "run_aborted",
         payload: { byAccountId, reason: "user", ...(detail !== undefined && { detail }) },

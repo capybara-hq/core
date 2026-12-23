@@ -221,11 +221,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // the radio cards of tool search, and the compaction section's follow checkbox, its switch
     // and the idle compaction switch (its numbers are plain fields), the external sharing, prompt
     // suggestion and members' channel switches, the prompt cache section's follow checkbox and
-    // switch, and the storage usage text for admins
+    // switch, the loop detection switch, and the storage usage text for admins
     [
       "/settings/organization",
       `GET ${O}/settings`,
-      { radios: 1, kv: 0, items: 0, switches: 6, groups: 0, hints: 1 },
+      { radios: 1, kv: 0, items: 0, switches: 7, groups: 0, hints: 1 },
     ],
     // the organization policy selector, the access summary and the
     // resources' key-value
@@ -320,7 +320,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       });
     };
     await loading(as("owner"));
-    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(12);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(13);
     const retention = screen.getByRole("heading", { name: en.retention.title }).closest("section");
     expect(retention?.querySelectorAll('[data-part="loading-field"]')).toHaveLength(3);
     expect(screen.getByRole("heading", { name: en.modelBudgets.title })).toBeTruthy();
@@ -328,6 +328,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     expect(screen.getByRole("heading", { name: en.orgSettings.timeZone.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.platformTool.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.compaction.title })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: en.loopDetection.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.promptSuggestions.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.promptCache.title })).toBeTruthy();
     expect(screen.getByRole("heading", { name: en.orgSettings.fileLibraryStorage })).toBeTruthy();

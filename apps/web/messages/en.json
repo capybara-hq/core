@@ -530,6 +530,7 @@
       "not_found": "The background job no longer exists."
     },
     "run": {
+      "loop_detected": "This run ended because it repeated steps without making progress.",
       "delivery_failed": "The reply could not start. Send a new message to try again.",
       "not_active": "There is no reply in progress.",
       "model_unavailable": "The model is unavailable.",
@@ -3701,6 +3702,16 @@
     "title": "Prompt suggestions",
     "description": "After the agent replies, the input box suggests the next message you might send. Each suggestion is one extra call to the same model, mostly served from the prompt cache.",
     "platformOff": "Turned off by the platform"
+  },
+  "loopDetection": {
+    "title": "Loop detection",
+    "description": "If a run repeats without making progress, the person who started it on the web has 30 minutes to continue or stop it. Other runs end automatically. Set each count from 2 to 32.",
+    "follow": "Follow platform settings",
+    "enabled": "Detect repeated steps",
+    "sameToolThreshold": "Identical tool calls in a row",
+    "alternatingCycles": "Alternating tool pairs in a row",
+    "repeatedTextThreshold": "Identical replies in a row",
+    "repeatedErrorThreshold": "Identical tool errors in a row"
   },
   "promptCache": {
     "title": "Prompt cache",

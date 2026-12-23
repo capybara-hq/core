@@ -309,6 +309,34 @@ Revalidate DNS and actual pinned peer at send. Never move to another address,
 proxy, alias or connection route on a DNS change. Require the same guarded
 connection for cleanup and reject lost or unverifiable peer continuity.
 
+### Installation locks during reserved DELETE verification
+
+A credential check can wait behind a configuration writer while holding the
+installation lock. An exclusive installation lock then blocks the same
+owner’s periodic proof reads even if the configuration writer changes
+nothing. Separate credential verification from proof refresh as follows.
+
+- The kernel exchange derives the method from the bound upload and checks
+  the request against that binding. Only its DELETE on an existing
+  reservation with the original policy snapshot uses the shared path.
+  Reject unknown methods. Keep POST, omitted methods, initial admission,
+  startup, bootstrap and general batch locking on the exclusive path.
+- In a new transaction take the installation advisory lock in shared mode,
+  then the existing installation row FOR SHARE. Reject a missing row.
+  Never upgrade either lock. Keep the remaining ordered locks, including
+  the configuration mutex, config and secret rows, grants and policy.
+  Re-read authority and credentials after waiting. Commit any required
+  credential invalidation independently before reporting a mismatch.
+- A compatible installation reader may refresh the proof during a pure
+  configuration wait. Each renewal must reach the guard before expiry.
+  A queued installation writer can still block readers. Preserve expiry
+  and refusal in that case. A refresh grants no right to send.
+- Check the original epoch, credential generation, binding and live lease
+  again when claiming. Preserve the narrow whole-revocation exception and
+  reject earlier independent withdrawal or credential invalidation.
+  After claim commit apply the local checks below even if the claim was
+  spent. No request or signature may be reused to retry a failed handoff.
+
 ### Cross-replica dispatch and cancellation
 
 Record a short-lived platform attempt in `extension_storage_cleanup_attempts`
