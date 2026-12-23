@@ -2,11 +2,16 @@ import { execFileSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 
 // The daemon retains a rolling health history. Only project timing and status fields.
+// Marshal timestamps before formatting. A Go time value can contain spaces
+// when printed directly. JSON strings cannot contain literal tabs or newlines.
 const format = [
-  "{{.State.StartedAt}} {{.State.Status}} {{.RestartCount}}",
-  "{{with .State.Health}}{{.Status}} {{len .Log}}",
-  "{{if le (len .Log) 5}}{{range .Log}}{{.Start}} {{.End}} {{.ExitCode}} {{end}}{{end}}{{end}}",
-].join(" ");
+  "{{json .State.StartedAt}}",
+  "{{json .State.Status}}",
+  "{{json .RestartCount}}",
+  "{{with .State.Health}}{{json .Status}}",
+  "{{json (len .Log)}}{{if le (len .Log) 5}}{{range .Log}}" +
+    "\t{{json .Start}}\t{{json .End}}\t{{json .ExitCode}}{{end}}{{end}}{{end}}",
+].join("\t");
 const states = new Set([
   "created",
   "running",
@@ -33,6 +38,7 @@ function docker(args) {
 }
 
 function time(value) {
+  if (typeof value !== "string") return;
   if (!/^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(value)) return;
   const ms = Date.parse(value);
   if (Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 19) === value.slice(0, 19))
@@ -44,13 +50,22 @@ function unavailable(reason) {
 }
 
 function summary(line) {
-  const [origin, state, restarts, status, count, ...entries] = line.split(/\s+/);
+  const fields = line.split("\t");
+  if (fields.length === 3) return unavailable("missing_health");
+  if (fields.length < 5 || fields.length > 20) return unavailable("entry_shape");
+  let values;
+  try {
+    values = fields.map((field) => JSON.parse(field));
+  } catch {
+    return unavailable("json");
+  }
+  const [origin, state, restarts, status, count, ...entries] = values;
   if (!states.has(state)) return unavailable("state");
-  if (!/^\d{1,9}$/.test(restarts)) return unavailable("restarts");
+  if (!/^\d{1,9}$/.test(fields[2])) return unavailable("restarts");
   if (!status) return unavailable("missing_health");
   if (!health.has(status)) return unavailable("health");
-  if (!/^[0-5]$/.test(count)) return unavailable("count");
-  if (entries.length !== Number(count) * 3) return unavailable("entry_shape");
+  if (!/^[0-5]$/.test(fields[4])) return unavailable("count");
+  if (entries.length !== count * 3) return unavailable("entry_shape");
   const base = time(origin);
   if (base === undefined) return unavailable("origin_time");
   const probes = [];
@@ -64,13 +79,13 @@ function summary(line) {
     const exit = entries[i + 2];
     if (start < 0) return unavailable("before_start");
     if (end < start) return unavailable("end_before_start");
-    if (Number(exit) > 255 || !/^(?:-1|\d{1,3})$/.test(exit)) return unavailable("exit_code");
-    probes.push({ startMs: start, endMs: end, exit: Number(exit) });
+    if (!/^(?:-1|\d{1,3})$/.test(fields[i + 7]) || exit > 255) return unavailable("exit_code");
+    probes.push({ startMs: start, endMs: end, exit });
   }
   return {
     state,
     status,
-    restarts: Number(restarts),
+    restarts,
     ...(probes.length ? { probes } : unavailable("empty_history")),
   };
 }
