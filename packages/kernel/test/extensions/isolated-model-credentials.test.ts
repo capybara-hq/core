@@ -1,7 +1,7 @@
 import { getEventListeners } from "node:events";
 import {
-  configJsonSchema,
   type CredentialPlacementDeclaration,
+  configJsonSchema,
   credentialPlacementKey,
   platformOnly,
   secret,
