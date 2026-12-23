@@ -1,5 +1,6 @@
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -39,8 +40,9 @@ import { parseLoadGate } from "../../src/extensions/org-levels.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { modelConsentKey, reviewModelPath } from "../../src/net/model-routes.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
-import { modelRoute } from "../../src/net/platform-routes.js";
+import { modelRoute, type PlatformTransport } from "../../src/net/platform-routes.js";
 import { consumeModelStream } from "../../src/runtime/model-call.js";
+import { selfSigned } from "../net/self-signed.js";
 
 const listing = {
   id: "catalog",
@@ -908,6 +910,162 @@ describe("private model callback binding", () => {
     },
   );
 
+  it("sends an omitted-map request over loopback TLS only after exact model consent", async () => {
+    const plugin = "openai-compatible";
+    const route = modelRoute(plugin);
+    if (!route) throw Error("Missing route");
+    const origin = "https://smoke-model:8080";
+    const declaration = { ...stream, field: "apiKeys", pathPrefix: "/chat/completions" };
+    const schema = isolatedDeploymentSchema(
+      configJsonSchema(
+        z.object({
+          endpoints: z.array(
+            z.object({
+              name: z.string(),
+              baseUrl: z.string(),
+              models: z.array(z.object({ id: z.string() })),
+            }),
+          ),
+          apiKeys: secret(z.record(z.string(), z.string())).default({}),
+        }),
+      ),
+    );
+    const loaded = parseLoadGate(schema, {
+      endpoints: [{ name: "smoke", baseUrl: `${origin}/v1`, models: [{ id: "echo" }] }],
+    });
+    if (!loaded.success) throw Error("Load gate failed");
+    expect(Object.hasOwn(loaded.data as object, "apiKeys")).toBe(false);
+    const snapshot = {
+      ...modelConfig,
+      model: "smoke/echo",
+      source: "platform" as const,
+      config: loaded.data,
+    };
+    const tls = selfSigned(["smoke-model"], []);
+    const lifetime = new AbortController();
+    const received: boolean[] = [];
+    const server = createServer(tls, (req, res) => {
+      const sensitive = ["authorization", "proxy-authorization", "x-api-key", "cookie"];
+      const valid =
+        req.method === "POST" &&
+        req.url === "/v1/chat/completions" &&
+        req.headers.host === "smoke-model:8080" &&
+        sensitive.every((name) => !Object.hasOwn(req.headers, name));
+      received.push(valid);
+      res.writeHead(valid ? 200 : 400).end("K");
+    });
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("Missing listener");
+      const ports = new Map([["smoke-model:8080", { address: "127.0.0.1", port: address.port }]]);
+      const alias = { origin, plugins: [plugin], pathPrefix: "/", allowLoopback: false };
+      const net = {
+        privateEndpoints: { "llm-gateway": alias },
+        noProxy: [],
+        maxConnectionsPerOrigin: 1,
+      };
+      let transport: PlatformTransport | undefined;
+      createExtensionNet({
+        config: { get: () => ({ net }) as never },
+        plugin,
+        isolated: true,
+        reuseConnections: true,
+        signal: lifetime.signal,
+        allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+        privateEndpointDeclared: (name) => name === "llm-gateway",
+        privateEndpointGranted: (name) =>
+          name === "llm-gateway"
+            ? { allowed: true, signal: lifetime.signal }
+            : { allowed: false, reason: "ungranted" },
+        bindPlatform: (send) => {
+          transport = send;
+        },
+        log: { warn: () => {} },
+        seams: {
+          testResolution: { hosts: new Map(), ports, ca: tls.cert },
+          lookup: async () => {
+            throw Error("Unexpected DNS");
+          },
+        },
+      });
+      if (!transport) throw Error("Missing transport");
+      const grants = new Set([credentialPlacementKey(declaration)]);
+      const reasons: string[] = [];
+      const gateway = createModelGateway({
+        schema,
+        route,
+        read: () => loaded.data,
+        origin: () => origin,
+        declarations: [declaration],
+        generation: () => 1,
+        grant: async (key) => {
+          if (!grants.has(key)) throw Error("Not approved");
+          return lifetime.signal;
+        },
+        warn: (_, reason) => reasons.push(reason),
+        send: transport,
+      });
+      const view = projectModelConfig(schema, snapshot, [declaration]);
+      const visible = gateway.project(view.config);
+      const { endpoints } = visible as Record<string, unknown>;
+      const selected = (endpoints as { baseUrl: string }[])[0];
+      if (!selected) throw Error("Missing endpoint");
+      expect(selected.baseUrl === "https://model-route.invalid").toBe(true);
+      const { scope, call, codec, sent } = setup(
+        false,
+        schema,
+        undefined,
+        "one",
+        declaration,
+        gateway,
+      );
+      try {
+        scope.model = {
+          method: "model.stream",
+          sha512: "fixture",
+          read: vi.fn(),
+          settle: vi.fn(),
+          confirm: vi.fn(async () => {}),
+        };
+        scope.credentialConfig = snapshot;
+        const run = () =>
+          call(
+            "net.fetch",
+            `${selected.baseUrl}/chat/completions`,
+            { method: "POST", headers: [] },
+            {},
+          );
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(reasons.includes("consent")).toBe(true);
+        expect(received).toHaveLength(0);
+        grants.add(modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" }));
+        const reply = (await run()) as { status: number; stream: string };
+        expect(reply.status === 200).toBe(true);
+        const chunk = (await call("net.read", reply.stream)) as { bytes: Uint8Array };
+        expect(chunk.bytes.length === 1 && chunk.bytes[0] === 75).toBe(true);
+        expect(await call("net.read", reply.stream)).toMatchObject({ done: true });
+        expect(received).toEqual([true]);
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        try {
+          for (const cleanup of scope.cleanup ?? []) await cleanup();
+        } finally {
+          codec.close();
+        }
+      }
+    } finally {
+      lifetime.abort();
+      if (server.listening) {
+        const closed = once(server, "close");
+        server.close();
+        server.closeAllConnections();
+        await closed;
+      }
+    }
+  });
+
   it.each([true, false])(
     "binds only the approved endpoint through issue and claim (keyed=%s)",
     async (keyed) => {
@@ -1165,7 +1323,9 @@ describe("anthropic model retrieval", () => {
     });
     return { gate, sent };
   }
-  const listing = {
+  import { selfSigned } from "../net/self-signed.js";
+
+const listing = {
     ...org,
     operation: "model-provider.listModels",
     source: "platform",
