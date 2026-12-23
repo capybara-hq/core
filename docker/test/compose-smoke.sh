@@ -37,7 +37,7 @@
 #   (docker/bootstrap-preseed.json) with no approval step, and a stale preseed grants nothing,
 #   leaves init passing (the batch is already granted, so the start gate stays clear) and makes the
 #   start log the approve command.
-# Written for bash 3.2 (macOS) too. Needs Docker, node and curl on the host, and
+# Written for bash 3.2 (macOS) too. Needs Docker, node and curl (also openssl for isolation) on the host, and
 # pnpm with dependencies installed unless MODEL_FAKE_TGZ is given; init needs the npm registry.
 #
 # Usage: docker/test/compose-smoke.sh
@@ -63,7 +63,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 pin() { node -p "require(process.argv[1]).plugins.find((p) => p.name === process.argv[2]).version" "$ROOT/packages/kernel/bootstrap.json" "$1"; }
 COMPOSE="$ROOT/docker/compose.yaml"
 COMPOSE_BUILD="$ROOT/docker/compose.build.yaml"
-SMOKE_MODEL="$ROOT/docker/test/compose-model.yaml"
+MODEL_ARGS=()
 PROJECT="capybara-smoke-$$"
 PROJECT14="$PROJECT-pg14"
 PROJECT_ISO="$PROJECT-iso"
@@ -80,6 +80,7 @@ ISOLATION_ENV="${SMOKE_ISOLATION_ENV:-}"
 # never see the runner's isolation settings.
 ISO_ENV_FILE="$TMP/isolation.env"
 ISO_ARGS=()
+if [ -z "$ISOLATION_ENV" ]; then MODEL_ARGS=(-f "$ROOT/docker/test/compose-model.yaml"); fi
 if [ -n "$ISOLATION_ENV" ]; then
   ISO_ARGS=(--env-file "$ISO_ENV_FILE" -f "$ROOT/docker/compose.extension-isolation.yaml"
     -f "$ROOT/docker/isolation-host/compose.isolation-host.yaml"
@@ -88,7 +89,7 @@ if [ -n "$ISOLATION_ENV" ]; then
 fi
 # dc_base: the shipped model as it is (its config checks); dc: the running stack. The empty-array
 # form keeps bash 3.2 under set -u.
-dc_base() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$SMOKE_MODEL" "$@"; }
+dc_base() { docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE" ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} "$@"; }
 dc() { dc_base ${ISO_ARGS[@]+"${ISO_ARGS[@]}"} "$@"; }
 dc14() { docker compose -p "$PROJECT14" --env-file "$ENV_FILE" -f "$COMPOSE" -f "$TMP/pg14.yaml" "$@"; }
 # A fresh isolation host's settings (docker/isolation-host/compose.isolation-host.yaml) without the
@@ -112,7 +113,11 @@ cleanup() {
     echo "---- compose ps ----" >&2
     dc ps -a >&2 2>/dev/null || true
     echo "---- compose logs (tail) ----" >&2
-    dc logs --no-color --tail 40 >&2 2>/dev/null || true
+    if [ -z "${SMOKE_TLS_DIR:-}" ]; then
+      dc logs --no-color --tail 40 >&2 2>/dev/null || true
+    else
+      echo "TLS smoke: withholding role logs and review payloads" >&2
+    fi
     dc14 logs --no-color --tail 20 db-roles init >&2 2>/dev/null || true
     [ -f "$TMP/iso.env" ] && dc_iso logs --no-color --tail 60 init api >&2 2>/dev/null || true
   fi
@@ -642,33 +647,43 @@ out="$(api POST /api/v1/orgs '{"name":"Smoke"}')"
 [ "${out%% *}" = "201" ] || fail "create org: $out"
 ORG="$(json_get org.id)"
 BASE="/api/v1/orgs/$ORG"
-# Switch the optional bootstrap item on through its catalog route.
-MODEL_ITEM="$(psql_q "SELECT id FROM capybara.catalog_items WHERE name = 'openai-compatible' AND owner_org_id IS NULL AND deleted_at IS NULL")"
-[ -n "$MODEL_ITEM" ] || fail "the bootstrap catalog item openai-compatible is missing"
-out="$(api PUT "$BASE/catalog/$MODEL_ITEM/switch" '{"enabled":true}')"
-[ "${out%% *}" = "200" ] || fail "enable openai-compatible in the org: $out"
-out="$(api POST "$BASE/agents" '{"definition":{"name":"Echo","instructions":"Echo.","model":{"provider":"openai-compatible","model":"smoke/echo"}},"visibility":"private"}')"
-[ "${out%% *}" = "201" ] || fail "create agent: $out"
-AGENT="$(json_get agent.id)"
-# Several conversations so both worker replicas are likely to run a turn.
-for n in 1 2 3 4; do
-  out="$(api POST "$BASE/conversations" "{\"agentId\":\"$AGENT\"}")"
-  [ "${out%% *}" = "201" ] || fail "create conversation: $out"
-  CONV="$(json_get conversation.id)"
-  out="$(api POST "$BASE/conversations/$CONV/messages" "{\"text\":\"echo:hello compose $n\"}")"
-  [ "${out%% *}" = "202" ] || fail "send message: $out"
-  ok=""
-  for _ in $(seq 1 60); do
-    out="$(api GET "$BASE/conversations/$CONV/events?after=0")"
-    if echo "$out" | grep -q '"run_finished"'; then ok=1; break; fi
-    if echo "$out" | grep -q '"run_failed"'; then fail "turn $n failed: $out"; fi
-    sleep 1
+enable_model() {
+  # Switch the optional bootstrap item on through its catalog route.
+  MODEL_ITEM="$(psql_q "SELECT id FROM capybara.catalog_items WHERE name = 'openai-compatible' AND owner_org_id IS NULL AND deleted_at IS NULL")"
+  [ -n "$MODEL_ITEM" ] || fail "the bootstrap catalog item openai-compatible is missing"
+  out="$(api PUT "$BASE/catalog/$MODEL_ITEM/switch" '{"enabled":true}')"
+  [ "${out%% *}" = "200" ] || fail "enable openai-compatible in the org"
+  out="$(api POST "$BASE/agents" '{"definition":{"name":"Echo","instructions":"Echo.","model":{"provider":"openai-compatible","model":"smoke/echo"}},"visibility":"private"}')"
+  [ "${out%% *}" = "201" ] || fail "create agent"
+  AGENT="$(json_get agent.id)"
+}
+model_turns() {
+  # Several conversations so both worker replicas are likely to run a turn.
+  for n in 1 2 3 4; do
+    out="$(api POST "$BASE/conversations" "{\"agentId\":\"$AGENT\"}")"
+    [ "${out%% *}" = "201" ] || fail "create conversation"
+    CONV="$(json_get conversation.id)"
+    out="$(api POST "$BASE/conversations/$CONV/messages" "{\"text\":\"echo:hello compose $n\"}")"
+    [ "${out%% *}" = "202" ] || fail "send message"
+    ok=""
+    for _ in $(seq 1 60); do
+      out="$(api GET "$BASE/conversations/$CONV/events?after=0")"
+      [ "${out%% *}" = 200 ] || fail "turn $n events unavailable"
+      if grep -q '"run_finished"' "$TMP/body"; then ok=1; break; fi
+      if grep -q '"run_failed"' "$TMP/body"; then fail "turn $n failed"; fi
+      sleep 1
+    done
+    [ -n "$ok" ] || fail "turn $n did not finish"
+    grep -q '"assistant_message"' "$TMP/body" || fail "turn $n: no assistant message"
+    grep -q "Smoke reply $n" "$TMP/body" || fail "turn $n: the reply is not the echo"
+    if [ -n "$ISOLATION_ENV" ]; then model_guard "$n"; fi
   done
-  [ -n "$ok" ] || fail "turn $n did not finish: $out"
-  echo "$out" | grep -q '"assistant_message"' || fail "turn $n: no assistant message: $out"
-  echo "$out" | grep -q "Smoke reply $n" || fail "turn $n: the reply is not the echo: $out"
-done
-echo "    4 turns finished with the echoed reply"
+  echo "    4 turns finished with the echoed reply"
+}
+if [ -z "$ISOLATION_ENV" ]; then
+  enable_model
+  model_turns
+fi
 
 echo "==> object storage on the web origin: file upload, finalize, download through web"
 CONTENT="compose smoke object $$"
@@ -825,6 +840,11 @@ for role in api gateway; do
 done
 [ "$(probe web /_capybara/challenge)" = "0" ] || fail "web reaches sandbox-proxy"
 echo "    no published port; api, worker and gateway reach the guard's challenge, /containers/json and an unattested /v1.44/version get 403; web can't reach it"
+
+# Keep the isolated gateway review separate from both quickstart hash checks.
+if [ -n "$ISOLATION_ENV" ]; then
+  source "$ROOT/docker/test/compose-model-tls.bash"
+fi
 
 # The Web image checks send SIGTERM to web last. Isolate their variables and
 # cleanup trap from the remaining Compose projects.

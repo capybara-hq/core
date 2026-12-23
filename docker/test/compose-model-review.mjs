@@ -1,0 +1,106 @@
+// Only the disposable Compose smoke deployment may confirm this exact keyless route.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+
+const plugin = "openai-compatible";
+const version = "0.1.0-rc.22";
+const integrity =
+  "sha512-ii7pDA1ersCphpwIDLtjgFfKM/jwxjRxuQNDZ4ZI8wzbUceG+MPZi1dAFz7E0++XVzMS7gyvK99F5dZmVsJ2jg==";
+const sha512 = Buffer.from(integrity.slice(7), "base64").toString("hex");
+const keys = [
+  "config.deployment.secret:apiKeys",
+  "config.deployment:endpoints",
+  "permissions.net.bearer:bearer:chat:ef8d569d2864a36b8f2d88232f2e951c359ef1a17a4cdbd5eb785cf48fb1838a",
+  "permissions.net.privateendpoints:llm-gateway",
+  "provides:model-provider@2",
+];
+const route = [plugin, "llm-gateway", "smoke", "https://smoke-model:8080", "/v1"];
+const key =
+  "permissions.net.credential-exchange:model-route-v1:" +
+  createHash("sha256").update(JSON.stringify(route)).digest("hex");
+
+function check(ok, field) {
+  if (!ok) throw new Error(`Smoke model mismatch: ${field}`);
+}
+function exact(actual, expected) {
+  return actual.length === expected.length && expected.every((item) => actual.includes(item));
+}
+function scope(value) {
+  return value.mode === "optional" && value.orgs.length === 0;
+}
+function identity(value) {
+  return value.version === version && value.sha512 === sha512;
+}
+function read(file) {
+  return JSON.parse(readFileSync(file, "utf8"));
+}
+
+function main() {
+  const [mode, file, path] = process.argv.slice(2);
+  const value = read(file);
+  if (mode === "denied") {
+    const calls = value.events.filter((e) => e.type === "model_call");
+    const failures = value.events.filter((e) => e.type === "run_failed");
+    check(calls.length === 1 && calls[0].payload.provider === plugin, "provider");
+    check(calls[0].payload.model === "smoke/echo", "model");
+    check(failures.length === 1 && failures[0].payload.error.code === "model.auth", "refusal");
+    check(!value.events.some((e) => ["assistant_message", "run_finished"].includes(e.type)), "turn");
+    return;
+  }
+  if (mode === "missing") {
+    check(value.error.code === "plugin.full_access_ack_invalid", "missing acknowledgement");
+    return;
+  }
+  const g = read(path);
+  check(Number.isSafeInteger(g.generation) && g.generation > 0, "generation");
+  check(identity(g) && g.approval_scope === "optional", "grant identity");
+  check(g.state === "approved" && !g.disabled_keys.length && !g.retired_keys.length, "live grant");
+  check(!Object.keys(g.realms).length, "grant realms");
+  check(value.plugin === plugin && identity(value.revision), "revision");
+  if (mode === "confirmed") {
+    check(g.source === "review" && g.authority === "super_admin", "approval source");
+    check(exact(g.keys, [...keys, key]), "approved keys");
+    check(value.grant.generation === g.generation && scope(value.grant.approvalScope), "grant");
+    check(g.generation === Number(process.argv[5]) + 1, "replacement");
+    check(value.grant.reviewHash === g.review_hash && g.review_hash === process.argv[6], "hash");
+    return;
+  }
+  check(mode === "omit" || mode === "confirm", "mode");
+  check(g.source === "operator_config" && g.authority === "operator", "preseed");
+  check(exact(g.keys, keys), "original keys");
+  const { review, isolation } = value;
+  const { display: d, hash } = review;
+  check(isolation === "available" && d.execution.server === "isolated", "isolation");
+  check(review.consent.kind === "review" && !review.blocked && !value.restoration, "review");
+  check(d.authority === "super_admin" && d.execution.confirmable, "authority");
+  check(scope(d.approvalScope) && scope(d.previous.approvalScope), "scope");
+  check(identity(d.previous.revision) && d.previous.revision.plugin === plugin, "previous");
+  check(d.previous.generation === g.generation && d.previous.reviewHash === g.review_hash, "base");
+  check(!review.acknowledge.length && !Object.keys(d.execution.realms).length, "realms");
+  check(!d.unknownKeys.length && !d.missingPurposes.length && !d.removed.length, "purposes");
+  check(exact(d.rows.map((r) => r.key), [...keys, key]), "permission set");
+  for (const row of d.rows) {
+    if (row.key === key) check(row.platformCredential && row.change === "added", "route");
+    else check(!row.platformCredential && row.change === "retained", "other permission");
+  }
+  check(/^review:v1:[a-f0-9]{64}$/.test(hash), "review hash");
+  const body = {
+    revision: { version, sha512 },
+    reviewHash: hash,
+    fullAccessAcknowledgement: {
+      reviewHash: hash,
+      realms: [],
+      ...(mode === "confirm" && { platformCredentialKeys: [key] }),
+    },
+  };
+  console.log(JSON.stringify(body));
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(
+    error.message?.startsWith("Smoke model mismatch:") ? error.message : "Invalid smoke review data",
+  );
+  process.exitCode = 1;
+}
