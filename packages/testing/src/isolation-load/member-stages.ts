@@ -81,7 +81,7 @@ export const STAGE_LABELS = {
   kernelCallbackAdmissionMs: "Kernel callback arrival to admission (summed)",
   kernelCallbackHandlingMs: "Kernel callback handling (summed)",
   brokeredOutsideKernelMs: "Brokered spans outside kernel handling (IPC and event-loop queue)",
-  kernelPreflightMs: "Kernel preflight hold",
+  kernelPreflightMs: "Kernel preflight including slot acquisition",
   responseTransportMs: "Child finish to replica completion",
   outboundMs: "Replica completion to driver",
   requests: "MCP requests per invocation",

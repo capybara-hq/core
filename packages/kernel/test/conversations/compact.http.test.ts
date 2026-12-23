@@ -296,7 +296,7 @@ describe("manual compaction", () => {
     const conv = await createConv(owner, orgId, agentId);
     // three user turns (fewer than keepRecentTurns 4), each a tool loop of several pairs
     for (let i = 0; i < 3; i++) {
-      await postMessage(owner, orgId, conv, "loop:1");
+      await postMessage(owner, orgId, conv, "sequence:1");
       await waitForTerminal(db, conv, i + 1, 30_000);
     }
     const before = await eventsOf(db, conv);
@@ -335,7 +335,7 @@ describe("manual compaction", () => {
       .filter((m) => m.role === "user")
       .map((m) => (Array.isArray(m.content) ? m.content : []))
       .flatMap((c) => c.flatMap((b) => (b.type === "text" ? [b.text] : [])));
-    expect(userTexts.filter((t) => t === "loop:1")).toHaveLength(1);
+    expect(userTexts.filter((t) => t === "sequence:1")).toHaveLength(1);
     expect(userTexts.at(-1)).toBe("after");
     expect(rest.filter((m) => m.role === "assistant").length).toBeGreaterThan(1);
   });

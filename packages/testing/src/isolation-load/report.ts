@@ -1497,6 +1497,22 @@ export function renderMarkdown(report: IsolationLoadReport): string {
           : []),
         `Lane exits: ${reasons(host.laneExits) || "none"}. Failed lane starts: ${reasons(host.laneStartFailures) || "none"}.`,
       );
+      if (host.preflightRefusals === null) {
+        lines.push("Preflight refusal breakdown incomplete due to missing or invalid counters.");
+      } else if (host.preflightRefusals?.length) {
+        lines.push(
+          "",
+          "Preflight refusals by replica. Full means the wait queue was full. Timeout includes expired deadlines.",
+          "",
+          "| Replica | Last blocking limit | Refusal cause | Count |",
+          "| --- | --- | --- | ---: |",
+          ...host.preflightRefusals.map(
+            ({ replica, limit, cause, count }) =>
+              `| ${replica ?? "unknown"} | ${limit} | ${cause} | ${count} |`,
+          ),
+          "",
+        );
+      }
     }
     const deferrals = isolated.fairness.principalDeferrals;
     if (deferrals !== null && deferrals !== undefined) {

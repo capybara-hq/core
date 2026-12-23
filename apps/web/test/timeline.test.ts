@@ -1848,6 +1848,29 @@ describe("calls that wait for a person (design §6.16.9)", () => {
       }),
     ];
 
+    it("a later loop decision cannot replace the answer of an identically named tool call", () => {
+      const entries = ended("answered", { q0: "foo", q1: ["Slack"] });
+      const after = [
+        ...entries,
+        ev(6, "question_asked", {
+          step: 1,
+          callId: "q",
+          questionId: "loop",
+          loopConfirmation: true,
+          form: FORM,
+          expiresAt: "x",
+        }),
+        ev(7, "question_answered", {
+          questionId: "loop",
+          callId: "q",
+          answer: { continue: true },
+          byAccountId: "a1",
+          outcome: "answered",
+        }),
+      ];
+      expect(row(after)?.detail).toEqual(row(entries)?.detail);
+    });
+
     it("while it waits the row has no detail: never the raw input", () => {
       const r = row(pending);
       expect(r).toMatchObject({ kind: "question", keyArg: "数据库", waiting: "input" });

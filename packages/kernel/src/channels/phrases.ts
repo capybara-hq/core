@@ -291,6 +291,10 @@ export const CHANNEL_PHRASES = {
   /** 运行被中止（收尾挂着的草稿时附在已有文本之后）。 */
   runStopped: { zh: "已停止。", en: "Stopped." },
   /** 运行失败。 */
+  runLoop: {
+    zh: "运行重复执行且没有进展，已停止。",
+    en: "Stopped because the run was repeating without progress.",
+  },
   runFailed: {
     zh: "抱歉，出错了，请稍后再试。",
     en: "Sorry, something went wrong. Please try again later.",

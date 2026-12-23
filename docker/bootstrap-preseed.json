@@ -6,7 +6,7 @@
     "sha256": "9b9e27b8d0ebb7892bd0fb88b63f5ee97ceb0faef9f73e00a701ec29dda0d2d9",
     "entry": "./dist/index.mjs",
     "treeDigest": "6940878a5671e2e33ab791011229155d14e290950e4eaebcaade2f340459fe55",
-    "sdkVersion": "0.1.0-rc.149"
+    "sdkVersion": "0.1.0-rc.150"
   },
   "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
   "batchContract": 1,

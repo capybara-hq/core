@@ -22,13 +22,13 @@ export function summarizePreflight(samples: readonly Sample[]) {
         Sample["principal"],
         Sample["kind"],
       ];
-      const held = rows.flatMap((row) =>
+      const durations = rows.flatMap((row) =>
         row.kernel?.preflight === "admitted" && row.kernel.preflightMs !== undefined
           ? [row.kernel.preflightMs]
           : [],
       );
       const admitted = rows.filter((row) => row.kernel?.preflight === "admitted");
-      const heldTotal = admitted.reduce((sum, row) => sum + (row.kernel?.preflightMs ?? 0), 0);
+      const totalMs = admitted.reduce((sum, row) => sum + (row.kernel?.preflightMs ?? 0), 0);
       const grantTotal = admitted.reduce(
         (sum, row) => sum + (row.kernel?.preflightGrantMs ?? 0),
         0,
@@ -40,9 +40,9 @@ export function summarizePreflight(samples: readonly Sample[]) {
         kind,
         admitted: admitted.length,
         refused: rows.filter((row) => row.kernel?.preflight === "preflight_limit").length,
-        heldMs: summarize(held),
+        totalMs: summarize(durations),
         /** Share of the admitted preflights' time spent in the grant check (plan 2.7a observation). */
-        grantShare: heldTotal > 0 ? grantTotal / heldTotal : null,
+        grantShare: totalMs > 0 ? grantTotal / totalMs : null,
       };
     })
     .sort(
@@ -64,14 +64,14 @@ export function renderPreflight(
     "",
     "### Isolated preflight outcomes (connector calls)",
     "",
-    "A refusal is `preflight_limit`: the org's preflight slots on that replica were all held.",
+    "Traced connector calls only. Times cover admitted preflights including slot acquisition. Refusals can reflect the org or principal limit.",
     "",
-    "| Replica | Phase | Principal | Kind | Admitted | Refused | Held p50 | Held p95 | Grant check share |",
+    "| Replica | Phase | Principal | Kind | Admitted | Refused | Total preflight p50 | Total preflight p95 | Grant check share |",
     "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
   );
   for (const row of rows) {
     lines.push(
-      `| ${row.replica} | ${row.phase} | ${row.principal} | ${row.kind} | ${row.admitted} | ${row.refused} | ${ms(row.heldMs.p50)} | ${ms(row.heldMs.p95)} | ${row.grantShare === null ? "n/a" : `${(row.grantShare * 100).toFixed(0)}%`} |`,
+      `| ${row.replica} | ${row.phase} | ${row.principal} | ${row.kind} | ${row.admitted} | ${row.refused} | ${ms(row.totalMs.p50)} | ${ms(row.totalMs.p95)} | ${row.grantShare === null ? "n/a" : `${(row.grantShare * 100).toFixed(0)}%`} |`,
     );
   }
 }

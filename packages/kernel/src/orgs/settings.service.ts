@@ -16,10 +16,14 @@ import {
   COMPACTION_SETTINGS_PARTIAL,
   COMPACTION_SETTINGS_PATCH,
   type CompactionSettings,
+  LOOP_SETTINGS_PARTIAL,
+  LOOP_SETTINGS_PATCH,
+  type LoopSettings,
   PROMPT_CACHE_SETTINGS_PARTIAL,
   PROMPT_CACHE_SETTINGS_PATCH,
   type PromptCacheSettings,
   readPlatformCompactionSettings,
+  readPlatformLoopSettings,
   readPlatformPromptCacheSettings,
   readPromptSuggestions,
   readSandboxLimitOverride,
@@ -297,6 +301,7 @@ export const OrgSettingsSchema = z.object({
   compaction: COMPACTION_SETTINGS_PARTIAL.optional().catch(undefined),
   /** Prompt cache override (idle compaction spec): absent or invalid follows the platform. */
   promptCache: PROMPT_CACHE_SETTINGS_PARTIAL.optional().catch(undefined),
+  loopDetection: LOOP_SETTINGS_PARTIAL.optional().catch(undefined),
   /**
    * The org's external sharing switch (file sharing spec §8); absent = off. An invalid stored
    * value reads as `off` (never wider). The platform's switch must allow it too.
@@ -370,6 +375,7 @@ export const OrgSettingsPatchSchema = z
     compaction: COMPACTION_SETTINGS_PATCH.nullable().optional(),
     /** Prompt cache override: a partial object merges; null clears it (follow the platform). */
     promptCache: PROMPT_CACHE_SETTINGS_PATCH.nullable().optional(),
+    loopDetection: LOOP_SETTINGS_PATCH.nullable().optional(),
     /**
      * The org's external sharing switch; null clears it (off). `on` while the platform denies it
      * -> 400 `org.external_sharing_not_allowed`; through the Platform tool or an API token it may
@@ -441,6 +447,7 @@ export interface OrgSettingsDeployment {
   compaction: CompactionSettings;
   /** The platform's prompt cache settings (what "follow the platform" means). */
   promptCache: PromptCacheSettings;
+  loopDetection: LoopSettings;
   /** The platform's external sharing switch and its source (deny: the org cannot turn it on). */
   externalSharing: ExternalSharingView;
   /** The longest expiry a share may take, in days. */
@@ -628,6 +635,7 @@ export class OrgSettingsService {
       attribution,
       compaction,
       promptCache,
+      loopDetection,
       externalSharing,
       shareMaxExpiry,
       promptSuggestions,
@@ -638,6 +646,7 @@ export class OrgSettingsService {
       readPlatformAttribution(this.db.db, this.config, this.log),
       readPlatformCompactionSettings(this.db.db),
       readPlatformPromptCacheSettings(this.db.db),
+      readPlatformLoopSettings(this.db.db),
       readExternalSharing(this.db.db, this.config, this.log),
       readShareMaxExpiry(this.db.db, this.config, this.log),
       readPromptSuggestions(this.db.db, this.log),
@@ -654,6 +663,7 @@ export class OrgSettingsService {
       publicUrl: this.config.get().http.publicUrl !== undefined,
       compaction,
       promptCache,
+      loopDetection,
       externalSharing,
       shareMaxExpiryDays: shareMaxExpiry.value,
       promptSuggestions,
@@ -977,7 +987,9 @@ export class OrgSettingsService {
     const arrangementPatch = patch.uiArrangement;
     const compactionPatch = patch.compaction;
     const promptCachePatch = patch.promptCache;
+    const loopDetectionPatch = patch.loopDetection;
     delete changes.promptCache;
+    delete changes.loopDetection;
     delete changes.uiArrangement;
     delete changes.automations;
     delete changes.compaction;
@@ -1010,6 +1022,12 @@ export class OrgSettingsService {
       // a partial object merges into the stored fields; null clears the whole override
       if (compactionPatch === null) delete after.compaction;
       else after.compaction = { ...before.compaction, ...compactionPatch };
+    }
+    if (loopDetectionPatch === null) delete after.loopDetection;
+    else if (loopDetectionPatch !== undefined) {
+      const merged = { ...before.loopDetection, ...loopDetectionPatch };
+      if (Object.keys(merged).length > 0) after.loopDetection = merged;
+      else delete after.loopDetection;
     }
     if (promptCachePatch !== undefined) {
       if (promptCachePatch === null) delete after.promptCache;
@@ -1067,6 +1085,7 @@ export class OrgSettingsService {
       automations: _oldAutomations,
       compaction: _oldCompaction,
       promptCache: _oldPromptCache,
+      loopDetection: _oldLoop,
       externalSharing: _oldExternalSharing,
       promptSuggestions: _oldPromptSuggestions,
       channelsMemberConnect: _oldChannelsMemberConnect,

@@ -2545,12 +2545,14 @@ export function buildEventTimeline(
         break;
       }
       case "question_asked":
-        // a watched wait asks nobody: its own word, no "waiting for X to answer"
-        if (e.payload.watch === true)
-          waitOn(e.runId, e.payload.callId, "watch", e.payload.questionId);
-        else waitOn(e.runId, e.payload.callId, "input", e.payload.questionId, starterOf(e.runId));
+        // A loop decision is a standalone question, even if a tool used the same call id.
+        if (!e.payload.loopConfirmation) {
+          if (e.payload.watch === true)
+            waitOn(e.runId, e.payload.callId, "watch", e.payload.questionId);
+          else waitOn(e.runId, e.payload.callId, "input", e.payload.questionId, starterOf(e.runId));
+          questionCalls.set(e.payload.questionId, callKey(e.runId, e.payload.callId));
+        }
         questions.set(e.payload.questionId, out.length);
-        questionCalls.set(e.payload.questionId, callKey(e.runId, e.payload.callId));
         out.push({
           kind: "question",
           key,

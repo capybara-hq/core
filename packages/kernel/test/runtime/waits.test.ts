@@ -14,6 +14,7 @@ import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { RunAbort } from "../../src/runtime/abort.js";
 import { ConversationLock } from "../../src/runtime/conversation-lock.js";
 import { subagentsWaitId } from "../../src/runtime/loop.js";
+import { loopConfirmation } from "../../src/runtime/loop-confirmation.js";
 import { OrgQuota } from "../../src/runtime/quota.js";
 import { RunDeletion } from "../../src/runtime/run-deletion.js";
 import { RUN_QUEUE_NAME, runJobId } from "../../src/runtime/run-queue.js";
@@ -882,5 +883,57 @@ describe("the sub-agent jobs a run's end owes (agent map spec §5.4)", () => {
     expect(finished.map((e) => e.payload.status)).toEqual(["timed_out"]);
     // a fork's child is never delivered: its waiting run writes the report itself
     expect(ofType(await eventsOf(db, d.convId), "subagent_delivery")).toEqual([]);
+  });
+});
+
+describe("Loop confirmation decisions", () => {
+  it("reserves its own round, keeps the original deadline and accepts one starter decision", async () => {
+    // Hold the worker on an independent approval while racing decisions at the service boundary.
+    const conversationId = await createConv(req, orgId, agentId);
+    const { runId } = await startAndWait(conversationId, ECHO, "approval_requested");
+    const ctx = { orgId, conversationId, runId };
+    const questions = k.app.get(QuestionsService);
+    await withOrgScope(orgId, async () => {
+      expect(await loopConfirmation(questions, ctx, 1, false)).toBeNull();
+      const pending = await loopConfirmation(questions, ctx, 1, true);
+      if (!pending || typeof pending === "string")
+        throw new Error("Expected a pending confirmation");
+      expect(await loopConfirmation(questions, ctx, 1, false)).toEqual(pending);
+      expect(await loopConfirmation(questions, ctx, 1, true)).toEqual(pending);
+      const q = await questions.get(orgId, pending.id, ownerId);
+      expect(Date.parse(q.expiresAt) - Date.parse(q.createdAt)).toBe(30 * 60_000);
+      expect(q.form.fields[0]?.choices?.map((c) => c.value)).toEqual([true, false]);
+      await expect(questions.answer(q.id, randomUUID(), { continue: true })).rejects.toMatchObject({
+        code: "forbidden",
+      });
+      const decisions = await Promise.allSettled([
+        questions.answer(q.id, ownerId, { continue: true }),
+        questions.answer(q.id, ownerId, { continue: false }),
+      ]);
+      const winners = decisions.flatMap((d) => (d.status === "fulfilled" ? [d.value] : []));
+      expect(winners).toHaveLength(1);
+      expect(await loopConfirmation(questions, ctx, 1, false)).toBe(
+        winners[0]?.answer?.continue ? "continue" : "stop",
+      );
+      expect(await questions.forCall(runId, q.callId)).toEqual([]);
+      expect(await questions.expire(q.id)).toMatchObject({ outcome: "settled" });
+      const due = await loopConfirmation(questions, ctx, 2, true);
+      if (!due || typeof due === "string") throw new Error("Expected a new confirmation");
+      await sql`UPDATE capybara.questions SET expires_at = now() WHERE id = ${due.id}`.execute(raw);
+      await expect(questions.answer(due.id, ownerId, { continue: true })).rejects.toMatchObject({
+        code: "question.already_answered",
+      });
+      await questions.expire(due.id);
+      expect(await loopConfirmation(questions, ctx, 2, false)).toBe("expired");
+    });
+    const res = await req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/${conversationId}/abort`,
+    });
+    expect(res.statusCode).toBe(202);
+    const events = await eventsOf(db, conversationId);
+    expect(ofType(events, "question_asked")).toHaveLength(2);
+    expect(ofType(events, "question_answered")).toHaveLength(2);
+    expect(resultsOf(events)).toMatchObject([{ content: APPROVAL_CANCELLED_TEXT }]);
   });
 });

@@ -538,6 +538,7 @@ type EventBody =
   | {
       type: "question_asked";
       payload: {
+        loopConfirmation?: true;
         step: number;
         callId: string;
         questionId: string;

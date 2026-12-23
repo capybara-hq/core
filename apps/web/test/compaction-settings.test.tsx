@@ -311,3 +311,47 @@ describe("对话压缩 settings", () => {
     expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ compaction: null });
   });
 });
+
+describe("Loop detection settings", () => {
+  it("platform submits only the edited count and drops an invalid draft", async () => {
+    resetNavigation("/admin/settings");
+    const calls = adminRoutes();
+    await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const section = await sectionOf(en.loopDetection.title);
+    const field = textbox(section, en.loopDetection.sameToolThreshold);
+    expect(field.value).toBe("5");
+    const user = userEvent.setup();
+    await user.clear(field);
+    await user.type(field, "1");
+    await user.tab();
+    expect(field.value).toBe("5");
+    await user.clear(field);
+    await user.type(field, "33");
+    await user.tab();
+    expect(field.value).toBe("5");
+    await user.clear(field);
+    await user.type(field, "8");
+    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+        loopDetection: { sameToolThreshold: 8 },
+      }),
+    );
+  });
+
+  it("org can restore inheritance for all loop settings", async () => {
+    resetNavigation("/settings/organization");
+    const calls = orgRoutes({ toolSearch: "on", loopDetection: { alternatingCycles: 7 } });
+    await renderRouteWithCache("/settings/organization", lastStubRoutes());
+    const section = await sectionOf(en.loopDetection.title);
+    const field = textbox(section, en.loopDetection.alternatingCycles);
+    expect(field.value).toBe("7");
+    const user = userEvent.setup();
+    await user.click(within(section).getByRole("checkbox", { name: en.loopDetection.follow }));
+    expect(field.value).toBe("4");
+    expect(field.disabled).toBe(true);
+    const row = screen.getByRole("region", { name: "Pending changes" });
+    await user.click(within(row).getByRole("button", { name: en.orgSettings.save }));
+    expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ loopDetection: null });
+  });
+});

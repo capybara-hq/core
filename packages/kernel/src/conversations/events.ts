@@ -1850,6 +1850,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       callId: z.string(),
       questionId: z.string(),
       form: InputFormSchema,
+      /** A kernel step-boundary decision, never a tool invocation. */
+      loopConfirmation: z.literal(true).optional(),
       expiresAt: z.string(),
       /**
        * A plugin tool's `InputRequired.open`: a `conversation.panel` of the asking extension the

@@ -3,6 +3,7 @@ import { apiFetch } from "./api";
 import { auditSearchOf, type PlatformAuditFilters } from "./audit-filters";
 import type { LocalizedName } from "./catalog";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { LoopSettings } from "./loop-detection";
 import type { PlatformBudgets } from "./model-budgets";
 import type { DeviceNetworkMode, DeviceSandboxSource, DevicesNetworkView } from "./org-settings";
 import { type NoFilters, type Page, type PagedArgs, pageQueryOf } from "./paged-url";
@@ -410,6 +411,7 @@ export interface DeploymentSettings {
    * may override. Absent from a kernel before the setting (read as the built-in defaults).
    */
   compaction?: CompactionSettings;
+  loopDetection?: LoopSettings;
   /** Prompt cache (idle compaction spec §6.4): long cache tier switch; absent reads as off. */
   promptCache?: { longTtl: boolean };
   /** File sharing governance (spec §8): the platform switch and where it comes from. */
@@ -532,6 +534,7 @@ export type DeploymentSettingsPatch = Partial<
     | "devicesDefaultProvider"
     | "attribution"
     | "compaction"
+    | "loopDetection"
     | "promptCache"
     | "externalSharing"
     | "shareMaxExpiryDays"
@@ -560,6 +563,7 @@ export type DeploymentSettingsPatch = Partial<
   devicesDefaultProvider?: DevicesDefaultProviderPatch;
   /** Each given field replaces the stored one; fields left out keep their value. */
   compaction?: CompactionSettingsPatch;
+  loopDetection?: Partial<LoopSettings>;
   /** Each given field replaces the stored one. */
   promptCache?: { longTtl?: boolean };
   /** `on` / `off`; null clears the stored choice (back to on). */
