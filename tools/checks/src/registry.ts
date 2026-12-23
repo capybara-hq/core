@@ -50,6 +50,15 @@ export const CHECKS: readonly CheckEntry[] = [
     plugin: "Dependency boundary",
   },
   {
+    name: "workspace-deps",
+    cli: "workspace-deps",
+    ciMode: "full",
+    reason:
+      "Cheap, and an edge or exception goes stale in files the diff does not name: part of `pnpm check`.",
+    description: "Workspace packages depend on each other only in the listed directions.",
+    inAll: true,
+  },
+  {
     name: "extension-state",
     cli: "plugin-state",
     ciMode: "full",
