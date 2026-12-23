@@ -21,3 +21,4 @@ outside this phase.
 - Preserve isolated extension admission, grants and fail-closed behavior. Keep diagnostics local
   to the existing observer. No public error or SDK changes.
 - Use deterministic unit tests with synthetic counters and controlled deadlines. No fixed sleeps.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
