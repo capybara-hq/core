@@ -3938,7 +3938,8 @@ describe("local service request deadlines", () => {
       const entered = gate();
       const resume = gate();
       let step!: () => Promise<unknown>;
-      handleInvocation = async (_method, payload) => {
+      let childSignal!: AbortSignal;
+      handleInvocation = async (_method, payload, signal) => {
         const { invocation, args } = payload as Request;
         if (args[0] === "busy") {
           busy.resolve();
@@ -3947,6 +3948,7 @@ describe("local service request deadlines", () => {
         }
         const lane = created.find((item) => item.org === orgId);
         if (!lane) throw new Error("Expected a serving lane");
+        childSignal = signal;
         step = () => lane.peer.call("broker.device.step", { invocation, args });
         entered.resolve();
         await resume.promise;
@@ -4080,10 +4082,15 @@ describe("local service request deadlines", () => {
         } else {
           expect(codec.signal.aborted).toBe(false);
           expect(dispose).not.toHaveBeenCalled();
+          expect(childSignal.aborted).toBe(false);
           holder.abort();
           await expect(pending).resolves.toEqual({ rejected: true });
           // Try the real child callback with its original ticket after the binding is gone.
           await expect(step()).rejects.toMatchObject({ code: "refused" });
+          expect(childSignal.aborted).toBe(true);
+          expect(quota.admission.reserved("stream")).toBe(1);
+          expect(dispose).toHaveBeenCalledOnce();
+          expect(codec.referenceCount).toBe(0);
           expect(send).not.toHaveBeenCalled();
         }
         // Acknowledge cancellation before checking that the stream slot was returned.
