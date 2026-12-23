@@ -56,7 +56,8 @@ model_workers() {
           JOIN capybara.extension_replica_isolation i USING (replica_id)
           JOIN capybara.extension_revision_grants g ON g.plugin=s.plugin AND g.sha512=s.serving_sha512
           WHERE s.plugin='openai-compatible' AND s.state='loaded' AND g.state='approved'
-            AND g.generation=$1 AND s.serving_version=g.version AND s.replica_id LIKE '$host-%'
+            AND g.generation=$1 AND s.version=g.version AND s.serving_sha256=s.sha256
+            AND s.replica_id LIKE '$host-%'
             AND EXISTS (SELECT FROM jsonb_array_elements(i.placement) p
               WHERE p->>'plugin'=s.plugin AND p->>'placement'='isolated')")" = 1 ]; then ok=1; break; fi
       sleep 1
