@@ -15,12 +15,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import {
-  DEVICE_STREAM_TICKET_PREFIX,
-  type DeviceStreamTicket,
-} from "../../src/device-access/device-access.service.js";
+import { DEVICE_STREAM_TICKET_PREFIX } from "../../src/device-access/device-access.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
-import { proofDigest, viewerProtocol } from "../../src/ui/viewer-binding.js";
+import { viewerProtocol } from "../../src/ui/viewer-binding.js";
 import { accountsFor } from "../helpers/identity.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -54,12 +51,28 @@ const open: FakeDialInMachine[] = [];
 
 type Json = Record<string, unknown>;
 
-async function callTo(replica: 0 | 1, method: string, path: string, body?: unknown) {
+function parseObject(text: string, stage: string): Json {
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === "object" && !Array.isArray(value)) return value as Json;
+  } catch {
+    // Parser errors can include part of a credential-bearing response.
+  }
+  throw new Error(stage);
+}
+
+async function callTo(
+  replica: 0 | 1,
+  method: string,
+  path: string,
+  body?: unknown,
+  session = cookie,
+) {
   const res = await h.requestTo(replica, path, {
     method,
     headers: {
       "x-capybara-csrf": "1",
-      ...(cookie !== "" && { cookie }),
+      ...(session !== "" && { cookie: session }),
       ...(body !== undefined && { "content-type": "application/json" }),
     },
     ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -68,8 +81,76 @@ async function callTo(replica: 0 | 1, method: string, path: string, body?: unkno
   return {
     status: res.status,
     headers: res.headers,
-    json: (text === "" ? {} : JSON.parse(text)) as Json,
+    json: text === "" ? {} : parseObject(text, "Invalid fixture response"),
   };
+}
+
+async function loginOwner() {
+  const login = await callTo(1, "POST", "/api/v1/auth/login", { login: "owner", password: PW }, "");
+  expect(login.status).toBe(200);
+  expect((login.json.account as Json)?.id === ownerId).toBe(true);
+  const session = login.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
+  if (!session) throw new Error("Missing owner session");
+  return session;
+}
+
+async function expectSession(sessionId: string, revoked: boolean) {
+  // Use the pool even while the other connection holds the devices barrier.
+  const { rows } = await sql<{ live: boolean; revoked: boolean }>`
+    SELECT revoked_at IS NULL AND expires_at > now() AS live, revoked_at IS NOT NULL AS revoked
+    FROM capybara.sessions WHERE id = ${sessionId} AND account_id = ${ownerId}
+  `.execute(raw);
+  expect(rows).toEqual([{ live: !revoked, revoked }]);
+}
+
+async function logout(session: string, sessionId: string) {
+  await expectSession(sessionId, false);
+  expect((await callTo(1, "POST", "/api/v1/auth/logout", undefined, session)).status).toBe(204);
+  await expectSession(sessionId, true);
+}
+
+/** Follow the panel's two HTTP requests. The plugin only sees the signed embed. */
+async function mintViewer(conversationId: string, session: string) {
+  const issued = await callTo(
+    1,
+    "POST",
+    `/api/v1/orgs/${orgId}/ui/embeds/fake-device-access/viewer/token`,
+    { conversationId },
+    session,
+  );
+  expect(issued.status).toBe(200);
+  const { token, viewerProof } = issued.json;
+  if (
+    typeof token !== "string" ||
+    !/^cap_emb_[\w-]+\.[\w-]+$/.test(token) ||
+    typeof viewerProof !== "string" ||
+    !/^[\w-]{43}$/.test(viewerProof)
+  )
+    throw new Error("Missing viewer pair");
+  const minted = await h.requestTo(1, "/plugins/fake-device-access/ui/ticket", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: "{}",
+  });
+  expect(minted.status).toBe(200);
+  const { url } = parseObject(await minted.text(), "Invalid ticket response");
+  const id =
+    typeof url === "string"
+      ? /^https:\/\/cap\.example\/device\/stream\?ticket=([\w-]{32})$/.exec(url)?.[1]
+      : undefined;
+  if (!id) throw new Error("Invalid viewer ticket");
+  const { accountId, sessionId } = parseObject(
+    (await redis.get(DEVICE_STREAM_TICKET_PREFIX + id)) ?? "",
+    "Invalid issued ticket record",
+  );
+  expect(accountId === ownerId).toBe(true);
+  if (typeof sessionId !== "string" || !/^[\da-f-]{36}$/i.test(sessionId))
+    throw new Error("Invalid issuing session");
+  await expectSession(sessionId, false);
+  return { id, proof: viewerProof, sessionId };
 }
 
 beforeAll(async () => {
@@ -91,14 +172,9 @@ beforeAll(async () => {
   ownerId = (
     await accountsFor(kernelDb(raw)).createLocal({ login: "owner", password: PW, displayName: "O" })
   ).id;
-  const login = await callTo(1, "POST", "/api/v1/auth/login", { login: "owner", password: PW });
-  expect(login.status).toBe(200);
-  cookie = login.headers
-    .getSetCookie()
-    .map((c) => c.split(";")[0])
-    .join("; ");
+  cookie = await loginOwner();
   const org = await callTo(1, "POST", "/api/v1/orgs", { name: "Acme" });
-  expect(org.status, JSON.stringify(org.json)).toBe(201);
+  expect(org.status).toBe(201);
   orgId = (org.json.org as { id: string }).id;
   await enableExtensions(raw, orgId, PLUGIN, "fake-device-access");
 });
@@ -123,16 +199,16 @@ async function signIn() {
     programVersion: "0.0.0-fake",
     protocol: FAKE_DIAL_IN_PROTOCOL,
   });
-  expect(a.status, JSON.stringify(a.json)).toBe(200);
+  expect(a.status).toBe(200);
   const c = await callTo(1, "POST", "/api/v1/device/confirm", {
     userCode: a.json.userCode,
     orgId,
     provider: PLUGIN,
     name: `Box ${randomUUID().slice(0, 8)}`,
   });
-  expect(c.status, JSON.stringify(c.json)).toBe(200);
+  expect(c.status).toBe(200);
   const t = await callTo(1, "POST", "/api/v1/device/token", { deviceCode: a.json.deviceCode });
-  expect(t.status, JSON.stringify(t.json)).toBe(200);
+  expect(t.status).toBe(200);
   return t.json as { credential: string; deviceId: string };
 }
 
@@ -140,8 +216,7 @@ const wsBase = (replica: 0 | 1) => `ws://127.0.0.1:${h.replicas[replica].port}`;
 
 /**
  * A device held by a machine on replica A that echoes every stream, a running instance row and
- * a conversation of the owner bound to it; returns a viewer ticket written as the kernel mints
- * one (`DeviceAccessService.mintTicket`, which runs in the replicas' processes).
+ * a conversation of the owner bound to it. Each ticket comes from the child's embed route.
  */
 async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
   const { credential, deviceId } = await signIn();
@@ -188,33 +263,7 @@ async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
     VALUES (${childId}, ${orgId}, ${agentId}, ${ownerId}, 'subagent', ${conversationId})`.execute(
     raw,
   );
-  const {
-    rows: [session],
-  } = await sql<{
-    id: string;
-  }>`select id from capybara.sessions where account_id=${ownerId} and revoked_at is null`.execute(
-    raw,
-  );
-  if (!session) throw new Error("Missing viewer session");
-  const ticket = async (): Promise<string> => {
-    const id = randomUUID().replaceAll("-", "");
-    const record: DeviceStreamTicket = {
-      binding: randomUUID(),
-      sessionId: session.id,
-      proofExp: Math.floor(Date.now() / 1000) + 300,
-      proofHash: proofDigest(proof),
-      orgId,
-      accountId: ownerId,
-      conversationId: childId,
-      rootConversationId: conversationId,
-      deviceId,
-      providerName: PLUGIN,
-      service: "echo",
-      extension: "fake-device-access",
-    };
-    await redis.set(`${DEVICE_STREAM_TICKET_PREFIX}${id}`, JSON.stringify(record), "EX", 60);
-    return id;
-  };
+  const ticket = (session = cookie) => mintViewer(childId, session);
   return { deviceId, machine, opens, streams, ticket, conversationId, childId };
 }
 
@@ -222,15 +271,19 @@ async function heldDevice(opts: { maxFrameBytes?: number } = {}) {
  * A browser's viewer socket. The first message received (the echo of the viewer context the kernel
  * writes first on the stream) resolves `context` and is not a round trip's answer.
  */
-const proof = "p".repeat(43);
-function viewer(url: string) {
-  const ws = new WebSocket(url, [viewerProtocol, proof]);
+function viewer(replica: 0 | 1, { id, proof }: { id: string; proof: string }) {
+  const ws = new WebSocket(`${wsBase(replica)}/device/stream?ticket=${id}`, [
+    viewerProtocol,
+    proof,
+  ]);
+  let received = 0;
   const waiting: ((m: string) => void)[] = [];
   let first: ((m: string) => void) | null = null;
   const context = new Promise<string>((resolve) => {
     first = resolve;
   });
   ws.on("message", (data: Buffer) => {
+    received++;
     const m = data.toString("utf8");
     if (first !== null) {
       first(m);
@@ -240,29 +293,161 @@ function viewer(url: string) {
     for (const w of waiting.splice(0)) w(m);
   });
   const opened = new Promise<void>((resolve) => ws.once("open", () => resolve()));
-  const closed = new Promise<{ code: number }>((resolve) => {
-    ws.on("close", (code) => resolve({ code }));
+  type CloseResult = { code: number; invalidTicket: boolean; revoked: boolean };
+  const closed = new Promise<CloseResult>((resolve) => {
+    ws.on("close", (code, reason) =>
+      resolve({
+        code,
+        invalidTicket: reason.toString() === "invalid ticket",
+        revoked: reason.toString() === "access revoked",
+      }),
+    );
     ws.on("error", () => {});
   });
-  const roundTrip = async (text: string): Promise<string> => {
-    const answer = new Promise<string>((resolve) => waiting.push(resolve));
-    await opened;
-    ws.send(Buffer.from(text, "utf8"));
-    return Promise.race([
-      answer,
+  const beforeClose = <T>(pending: Promise<T>) =>
+    Promise.race([
+      pending,
       closed.then(({ code }) => {
-        throw new Error(`Viewer closed before reply (${code})`);
+        throw new Error(`Viewer closed early (${code})`);
       }),
     ]);
+  const roundTrip = async (text: string): Promise<string> => {
+    const answer = new Promise<string>((resolve) => waiting.push(resolve));
+    await beforeClose(opened);
+    ws.send(Buffer.from(text, "utf8"));
+    return beforeClose(answer);
   };
-  return { ws, context, closed, roundTrip, opened };
+  return {
+    ws,
+    context,
+    closed,
+    roundTrip,
+    opened: () => beforeClose(opened),
+    readContext: () => beforeClose(context),
+    received: () => received,
+  };
+}
+
+async function expectRefused(v: ReturnType<typeof viewer>) {
+  try {
+    const result = await Promise.race([v.closed, v.context.then(() => null)]);
+    expect(result?.code).toBe(4401);
+    expect(result?.invalidTicket).toBe(true);
+    expect(v.received()).toBe(0);
+  } finally {
+    v.ws.close();
+    await v.closed;
+  }
+}
+
+async function waitReleased(deviceId: string) {
+  await waitFor(async () => (await redis.zcard(`capk:sandbox-streams:${deviceId}`)) === 0);
 }
 
 describe("device stream viewer across replicas (dual replica)", () => {
+  it("rejects another login of the same owner without consuming the issuing pair", async () => {
+    const d = await heldDevice();
+    const otherSession = await loginOwner();
+    const issued = await d.ticket();
+    const other = await d.ticket(otherSession);
+    try {
+      expect(issued.sessionId !== other.sessionId).toBe(true);
+      await expectRefused(viewer(1, { id: issued.id, proof: other.proof }));
+      expect(d.machine.streamOpens).toHaveLength(0);
+      expect(await redis.exists(DEVICE_STREAM_TICKET_PREFIX + issued.id)).toBe(1);
+
+      for (const pair of [issued, other]) {
+        const accepted = viewer(1, pair);
+        try {
+          expect(await accepted.roundTrip("matched")).toBe("matched");
+          expect(accepted.ws.protocol === viewerProtocol).toBe(true);
+        } finally {
+          accepted.ws.close();
+          await accepted.closed;
+          await waitReleased(d.deviceId);
+        }
+      }
+      await expectRefused(viewer(1, issued));
+      expect(d.machine.streamOpens).toHaveLength(2);
+    } finally {
+      await logout(otherSession, other.sessionId);
+    }
+  });
+
+  it("rechecks the issuing session on the holder after entry", async () => {
+    const d = await heldDevice();
+    const issuer = await loginOwner();
+    const issued = await d.ticket(issuer);
+    const key = DEVICE_STREAM_TICKET_PREFIX + issued.id;
+    expect(await redis.exists(key)).toBe(1);
+    const hop = `capk:device-stream-hop:${issued.id}`;
+    // Between takeTicket and the hop, forDevice reads devices. Hold just this fixture database's
+    // table until logout commits. The machine's streamOpenGate would be after the holder's check.
+    let pending: ReturnType<typeof viewer> | undefined;
+    try {
+      const socket = await raw.transaction().execute(async (trx) => {
+        await sql`LOCK TABLE capybara.devices IN ACCESS EXCLUSIVE MODE`.execute(trx);
+        pending = viewer(1, issued);
+        await waitFor(async () => (await redis.exists(key)) === 0, 10_000, "entry took ticket");
+        await logout(issuer, issued.sessionId);
+        expect(await redis.exists(hop)).toBe(0);
+        return pending;
+      });
+      await expectRefused(socket);
+    } finally {
+      pending?.ws.close();
+      await pending?.closed;
+    }
+    expect(await redis.exists(hop)).toBe(1);
+    expect(d.machine.streamOpens).toHaveLength(0);
+    expect(await redis.zcard(`capk:sandbox-streams:${d.deviceId}`)).toBe(0);
+  });
+
+  it("closes a bridged viewer on logout and leaves the owner's other login usable", async () => {
+    const d = await heldDevice();
+    const issuer = await loginOwner();
+    const issued = await d.ticket(issuer);
+    const active = viewer(1, issued);
+    try {
+      expect(await active.roundTrip("before logout")).toBe("before logout");
+      expect(await redis.exists(`capk:device-stream-hop:${issued.id}`)).toBe(1);
+      expect(d.machine.streamOpens).toHaveLength(1);
+      await logout(issuer, issued.sessionId);
+      // Wait for the holder's normal periodic check without changing its interval.
+      const result = await active.closed;
+      expect(result.code).toBe(4401);
+      expect(result.revoked).toBe(true);
+      await waitFor(
+        async () => {
+          const { rows } = await sql`SELECT 1 FROM capybara.audit_events
+            WHERE action = 'browser.view_closed' AND target = ${d.deviceId}
+            AND detail->>'code' = '4401'`.execute(raw);
+          return rows.length === 1;
+        },
+        10_000,
+        "holder audited revoked viewer",
+      );
+      expect(await redis.zcard(`capk:sandbox-streams:${d.deviceId}`)).toBe(0);
+    } finally {
+      active.ws.close();
+      await active.closed;
+    }
+    const other = await d.ticket();
+    expect(other.sessionId !== issued.sessionId).toBe(true);
+    const independent = viewer(1, other);
+    try {
+      expect(await independent.roundTrip("still signed in")).toBe("still signed in");
+    } finally {
+      independent.ws.close();
+      await independent.closed;
+      await waitReleased(d.deviceId);
+    }
+  });
+
   it("viewer on the non-holding gateway hops to the holder", async () => {
     const d = await heldDevice();
     // B does not hold the machine: it hops to A, which opens the stream over the socket
-    const v = viewer(`${wsBase(1)}/device/stream?ticket=${await d.ticket()}`);
+    const v = viewer(1, await d.ticket());
     expect(await v.roundTrip("one")).toBe("one");
     expect(await v.roundTrip("two")).toBe("two");
     // the machine is asked for the service by its id (`<extension>.<name>`)
@@ -279,13 +464,13 @@ describe("device stream viewer across replicas (dual replica)", () => {
     expect(await rows("browser.view")).toBe(1);
 
     // on the holder itself the viewer opens locally
-    const local = viewer(`${wsBase(0)}/device/stream?ticket=${await d.ticket()}`);
+    const local = viewer(0, await d.ticket());
     expect(await local.roundTrip("here")).toBe("here");
     local.ws.close(1000);
     await local.closed;
 
     // the machine drops: an open viewer closes with 4409 (device-offline)
-    const late = viewer(`${wsBase(1)}/device/stream?ticket=${await d.ticket()}`);
+    const late = viewer(1, await d.ticket());
     expect(await late.roundTrip("x")).toBe("x");
     await d.machine.close();
     expect((await late.closed).code).toBe(4409);
@@ -308,8 +493,8 @@ describe("device stream viewer across replicas (dual replica)", () => {
         release = resolve;
       });
       const opensBefore = d.machine.streamOpens.length;
-      const v = viewer(`${wsBase(replica)}/device/stream?ticket=${await d.ticket()}`);
-      await v.opened;
+      const v = viewer(replica, await d.ticket());
+      await v.opened();
       await Promise.all(
         early.map(
           (m) =>
@@ -330,23 +515,23 @@ describe("device stream viewer across replicas (dual replica)", () => {
 
     // B does not hold the machine: the messages go through the hop and wait on the holder
     const v = await earlyViewer(1, ["a", "b", "c"]);
-    expect(JSON.parse(await v.context)).toEqual(context);
+    expect(parseObject(await v.readContext(), "Invalid context")).toEqual(context);
     v.ws.send(Buffer.from("d", "utf8"));
     await waitFor(async () => (d.streams[0]?.length ?? 0) >= 5, 10_000, "every message");
     expect(d.streams).toHaveLength(1);
     const [got] = d.streams;
-    expect(JSON.parse(got?.[0] ?? "")).toEqual(context);
+    expect(parseObject(got?.[0] ?? "", "Invalid context")).toEqual(context);
     expect(got?.slice(1)).toEqual(["a", "b", "c", "d"]);
     v.ws.close(1000);
     await v.closed;
 
     // likewise on the holder itself (the direct path)
     const local = await earlyViewer(0, ["e", "f"]);
-    expect(JSON.parse(await local.context)).toEqual(context);
+    expect(parseObject(await local.readContext(), "Invalid context")).toEqual(context);
     local.ws.send(Buffer.from("g", "utf8"));
     await waitFor(async () => (d.streams[1]?.length ?? 0) >= 4, 10_000, "every local message");
     expect(d.streams).toHaveLength(2);
-    expect(JSON.parse(d.streams[1]?.[0] ?? "")).toEqual(context);
+    expect(parseObject(d.streams[1]?.[0] ?? "", "Invalid context")).toEqual(context);
     expect(d.streams[1]?.slice(1)).toEqual(["e", "f", "g"]);
     local.ws.close(1000);
     await local.closed;
@@ -355,7 +540,7 @@ describe("device stream viewer across replicas (dual replica)", () => {
   it("a message the machine's frames cannot carry ends the hopped viewer with 1009", async () => {
     // 100 KiB is under the viewer limit, but base64-encoded over the machine's 64 KiB frames
     const d = await heldDevice({ maxFrameBytes: 64 * 1024 });
-    const v = viewer(`${wsBase(1)}/device/stream?ticket=${await d.ticket()}`);
+    const v = viewer(1, await d.ticket());
     expect(await v.roundTrip("fits")).toBe("fits");
     v.ws.send(Buffer.alloc(100 * 1024, 3));
     expect((await v.closed).code).toBe(1009);
@@ -372,7 +557,7 @@ describe("device stream viewer across replicas (dual replica)", () => {
 
   it("hop with a bad HMAC is refused", async () => {
     const d = await heldDevice();
-    const ticket = await d.ticket();
+    const { id: ticket } = await d.ticket();
     const status = (headers: Record<string, string>) =>
       new Promise<number>((resolve) => {
         const ws = new WebSocket(`${wsBase(0)}/internal/device-stream/${ticket}`, { headers });
