@@ -458,7 +458,11 @@ bootstrap_once() {
 }
 
 echo "==> first up, no admin password file (db-roles, then init migrates as the owner and bootstraps after unsetting its URL)"
-dc up -d --scale worker=2
+first_status=0
+dc up -d --scale worker=2 || first_status=$?
+# Use only daemon timings. Application phase durations are unavailable here.
+node "$ROOT/docker/test/compose-first-health.mjs" "$PROJECT" 2>/dev/null || echo "first up health unavailable" >&2 || true
+if [ "$first_status" -ne 0 ]; then exit "$first_status"; fi
 wait_healthy postgres valkey seaweedfs api worker gateway web
 [ "$(db_roles_exit)" = "0" ] || fail "db-roles exited with $(db_roles_exit)"
 [ "$(init_exit)" = "0" ] || fail "init exited with $(init_exit)"
