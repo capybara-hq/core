@@ -73,7 +73,31 @@ Kernel / extensions / external apps. Dependencies only point downward:
 - Extensions -> only `@capybara-hq/plugin-sdk` and third-party npm packages; **never** `@capybara-hq/kernel`.
 - Kernel -> implements the interfaces declared in the SDK. It is a standard Nest application, but Nest stops at the extension boundary: an extension sees only the SDK `ctx`, which the extension host (a provider) builds from injected services.
 
-The full package dependency chain (only these directions are allowed):
+The full package dependency chain. Only these directions are allowed; `pnpm check:workspace-deps`
+enforces the table, which it generates from `WORKSPACE_EDGES` in `tools/checks/src/workspace-deps.ts`
+(change it there, then run `pnpm check:workspace-deps --write`):
+
+<!-- generated:workspace-edges -->
+| Package | May depend on | Also in tests and development code |
+|---|---|---|
+| `packages/plugin-sdk` | none | none |
+| `packages/plugin-client` | none | none |
+| `packages/design` | none | none |
+| `packages/device` | `packages/plugin-sdk` | none |
+| `packages/kernel` | `packages/plugin-sdk` | `packages/testing` |
+| `packages/testing` | `packages/kernel`, `packages/plugin-sdk`, `packages/plugin-tools` | `packages/plugin-client` |
+| `packages/plugin-tools` | `packages/kernel`, `packages/plugin-sdk` | `packages/testing` |
+| `plugins/model-fake` | `packages/plugin-sdk` | `packages/testing` |
+| `apps/capybara` | `packages/kernel` | `packages/testing` |
+| `apps/web` | `packages/design` | none |
+| `tools/checks` | `packages/kernel`, `packages/plugin-client`, `packages/plugin-sdk`, `packages/plugin-tools` | `packages/design`, `packages/testing` |
+| `tools/ci` | none | none |
+| `tools/dev` | `tools/ci` | none |
+| `tools/release` | `packages/kernel`, `packages/plugin-sdk`, `packages/plugin-tools` | none |
+| `tools/worktree` | `tools/dev` | none |
+<!-- /generated -->
+
+Why each edge exists:
 
 - `plugins/model-fake` -> `@capybara-hq/plugin-sdk` (tests may also use the devDependency `@capybara-hq/testing`); the plugins in `capybara-hq/plugins` follow the same rule against the published packages
 - `@capybara-hq/kernel` -> `@capybara-hq/plugin-sdk`; no edge to `@capybara-hq/device` (its cross-side tests left with local devices for the `device-local` plugin); the device never depends on the kernel
@@ -84,13 +108,13 @@ The full package dependency chain (only these directions are allowed):
 - `@capybara-hq/design` depends on no `@capybara-hq/*`
 - `@capybara-hq/web` depends only on `@capybara-hq/design`, never on the kernel or other packages; it talks to the kernel only over HTTP (the "external app" layer)
 - `tools/checks` -> `@capybara-hq/kernel` (devDependency: reads the config schema to generate docs, validates extension packages); `tools/checks` -> `@capybara-hq/design` (devDependency, tests only: checks the template list); `tools/checks` -> `@capybara-hq/plugin-client` (devDependency: `check:plugin-client-api` reads the package's export list and renders its generated web copy and API report); `tools/checks` -> `@capybara-hq/plugin-tools`, `@capybara-hq/plugin-sdk` (devDependency: the plugin-scoped checks, the source scanner, the packer and the npm fetcher); `tools/checks` -> `@capybara-hq/testing` (devDependency, tests only: the fake npm registry and git server for `check:bootstrap --network`); the kernel's exported `readGitTree` reads the official marketplace for `check:bootstrap --network`
-- `@capybara-hq/release` (`tools/release`, private) -> `@capybara-hq/plugin-tools` (devDependency: the semver helpers and the npm lookups of the image plan)
+- `@capybara-hq/release` (`tools/release`, private) -> `@capybara-hq/plugin-tools` (devDependency: the semver helpers and the npm lookups of the image plan), `@capybara-hq/kernel` and `@capybara-hq/plugin-sdk` (devDependencies: the bootstrap preseed is computed with the kernel's manifest and package readers)
 - `@capybara-hq/plugin-client` (published) depends on no `@capybara-hq/*`; plugins' client entries import it, and in the browser the specifier resolves to the web's own implementation of the same interface (an import map), so `apps/web` implements it without importing it
 - `@capybara-hq/plugin-sdk` depends on no `@capybara-hq/*` (its public API snapshot `api/plugin-sdk.api.md` is produced by the third-party devDependency `@microsoft/api-extractor`, run by `tools/checks`)
 - `@capybara-hq/ci` (`tools/ci`, private) depends on no `@capybara-hq/*` (CI runs it with plain `node`, before `pnpm install`)
 - `@capybara-hq/dev` (`tools/dev`, private) -> `@capybara-hq/ci` (`pnpm verify` reuses the CI plan)
 - `@capybara-hq/worktree` (`tools/worktree`, private) -> `@capybara-hq/dev` (remote detection)
 
-Kernel, CLI and plugin tests use `@capybara-hq/testing` as a devDependency, in tests only. Core tests load no official plugin except `model-fake` (the others live in `capybara-hq/plugins`) and never download published plugins: the kernel side of a contract is tested on the fake extensions of `@capybara-hq/testing` (`packages/testing/fixtures/extensions/*`; the CLI's bootstrap tests pin packed fakes), and a real plugin's behaviour, including through a real kernel (`startTestKernel`, `createDualReplicaHarness`), is tested in its own repository's `plugins/<name>/test`, which imports only the SDK, `@capybara-hq/plugin-client` (and its `/testing` fake host), `@capybara-hq/testing`, model-fake and the plugin itself (`plugin-test-imports` of `capybara-plugin check`; in core it applies to model-fake). Only the web e2e setup and the docker smoke tests download the bootstrap plugins (their kernels' bootstrap step, the way production installs them). Tests outside a plugin that load an official plugin by path (e.g. kernel tests loading `plugins/model-fake/src/index.ts`) do **not** declare it as a devDependency; they list it in `tools/ci/test-plugins.json` instead (enforced by `pnpm check:test-plugins`). A devDependency would make pnpm treat the kernel as depending on the plugin: every plugin change would then pull in everything that depends on the kernel, it would add kernel -> plugin -> testing -> kernel cycles, and apps/web may depend only on design. `pnpm check:deps` checks the plugin/SDK boundary and the `device` edge (`device-imports-internal`); dependency direction for the kernel, CLI and web is not checked automatically yet and relies on review.
+Kernel, CLI and plugin tests use `@capybara-hq/testing` as a devDependency, in tests only. Core tests load no official plugin except `model-fake` (the others live in `capybara-hq/plugins`) and never download published plugins: the kernel side of a contract is tested on the fake extensions of `@capybara-hq/testing` (`packages/testing/fixtures/extensions/*`; the CLI's bootstrap tests pin packed fakes), and a real plugin's behaviour, including through a real kernel (`startTestKernel`, `createDualReplicaHarness`), is tested in its own repository's `plugins/<name>/test`, which imports only the SDK, `@capybara-hq/plugin-client` (and its `/testing` fake host), `@capybara-hq/testing`, model-fake and the plugin itself (`plugin-test-imports` of `capybara-plugin check`; in core it applies to model-fake). Only the web e2e setup and the docker smoke tests download the bootstrap plugins (their kernels' bootstrap step, the way production installs them). Tests outside a plugin that load an official plugin by path (e.g. kernel tests loading `plugins/model-fake/src/index.ts`) do **not** declare it as a devDependency; they list it in `tools/ci/test-plugins.json` instead (enforced by `pnpm check:test-plugins`). A devDependency would make pnpm treat the kernel as depending on the plugin: every plugin change would then pull in everything that depends on the kernel, it would add kernel -> plugin -> testing -> kernel cycles, and apps/web may depend only on design. `pnpm check:deps` checks the plugin/SDK boundary and the `device` edge (`device-imports-internal`); `pnpm check:workspace-deps` checks the direction of every workspace package, and refuses a relative path into another package unless `PATH_EXCEPTIONS` lists the file with its reason. Directions between the modules inside the kernel rely on review.
 
 Package names are always `@capybara-hq/<name>`.
