@@ -26,7 +26,7 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 const marker = "https://model-route.invalid";
 interface Host {
   route: ModelRoute;
-  schema?: z.ZodTypeAny;
+  schema?: z.ZodTypeAny | undefined;
   declarations: readonly CredentialPlacementDeclaration[];
   read(): unknown;
   origin(): string | undefined;
