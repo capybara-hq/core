@@ -1,4 +1,8 @@
 import { getEventListeners } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type CredentialPlacementDeclaration,
   configJsonSchema,
@@ -9,9 +13,14 @@ import {
 import { type Agent, MockAgent } from "undici";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { loadConfig } from "../../src/config/load.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet, type KernelNetCredential } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
+import {
+  mergeDeploymentConfig,
+  schemaFields,
+} from "../../src/extensions/deployment-config-store.js";
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
@@ -657,8 +666,8 @@ describe("model credential scope", () => {
 });
 
 describe("private model callback binding", () => {
-  it.each(["omitted", "empty", "other"])(
-    "traces an isolated keyless map through projection and consent (%s)",
+  it.each(["file", "stored", "empty", "other", "omitted"] as const)(
+    "checks isolated endpoint keys through source merging and consent (%s)",
     async (mode) => {
       const plugin = "openai-compatible";
       const route = modelRoute(plugin);
@@ -666,14 +675,42 @@ describe("private model callback binding", () => {
       const origin = "https://smoke-model:8080";
       const item = {
         name: "smoke",
-        baseUrl: origin + "/v1",
+        baseUrl: `${origin}/v1`,
         models: [{ id: "echo" }],
       };
       const endpoints = mode === "other" ? [item, { ...item, name: "east" }] : [item];
-      const raw = {
-        endpoints,
-        ...(mode === "omitted" ? {} : { apiKeys: mode === "empty" ? {} : { east: "fixture" } }),
+      const file = mode === "file" ? { apiKeys: { smoke: "file" } } : {};
+      const stored = mode === "omitted" ? {} : { apiKeys: { smoke: "stored" } };
+      const env: NodeJS.ProcessEnv = {
+        CAPYBARA_DB__URL: "postgres://u:p@localhost/db",
+        CAPYBARA_REDIS__URL: "redis://localhost:6379",
+        CAPYBARA_MASTER_KEY: Buffer.alloc(32, 1).toString("base64"),
+        CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__ENDPOINTS: JSON.stringify(endpoints),
       };
+      if (mode === "file" || mode === "empty") {
+        env.CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__API_KEYS = "{}";
+      } else if (mode === "other") {
+        env.CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__API_KEYS = '{"east":"fixture"}';
+      }
+      const dir = mkdtempSync(join(tmpdir(), "model-sources-"));
+      let startup: unknown;
+      try {
+        const path = join(dir, "config.yaml");
+        writeFileSync(path, JSON.stringify({ extensionConfig: { [plugin]: file } }));
+        const config = await loadConfig({ ...env, CAPYBARA_CONFIG_FILE: path });
+        startup = config.extensionConfig[plugin];
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      // An empty env map merges recursively with a file, but covers the entire stored field.
+      const expected = {
+        file,
+        stored: {},
+        empty: { apiKeys: {} },
+        other: { apiKeys: { east: "fixture" } },
+        omitted: {},
+      }[mode];
+      expect(isDeepStrictEqual(startup, { endpoints, ...expected })).toBe(true);
       const authored = z.object({
         endpoints: z.array(
           z.object({
@@ -684,11 +721,15 @@ describe("private model callback binding", () => {
         ),
         apiKeys: secret(z.record(z.string(), z.string().min(1))).default({}),
       });
-      expect(Object.hasOwn(authored.parse(raw), "apiKeys")).toBe(true);
       const schema = isolatedDeploymentSchema(configJsonSchema(authored));
+      const fields = schemaFields(schema).map((field) => field.path);
+      const raw = mergeDeploymentConfig(stored, startup, fields);
+      const merged = mode === "stored" ? stored : expected;
+      expect(isDeepStrictEqual(raw, { endpoints, ...merged })).toBe(true);
+      expect(Object.hasOwn(authored.parse(raw), "apiKeys")).toBe(true);
       const loaded = parseLoadGate(schema, raw);
       if (!loaded.success) throw Error("Load gate failed");
-      expect(loaded.data).toEqual(raw);
+      expect(isDeepStrictEqual(loaded.data, raw)).toBe(true);
       expect(Object.hasOwn(loaded.data as object, "apiKeys")).toBe(mode !== "omitted");
 
       // Follow the platform config. Only the registry and the absence of a copy are fixtures.
@@ -712,7 +753,7 @@ describe("private model callback binding", () => {
       const active = await withOrgScope("one", () => effective.get("one", plugin));
       expect(copy).toHaveBeenCalledExactlyOnceWith("one", plugin);
       if (!active.ok || active.source !== "platform") throw Error("Expected platform config");
-      expect(active.config).toBe(loaded.data);
+      expect(active.config === loaded.data).toBe(true);
       const snapshot = structuredClone(active.config);
       const base = {
         ...modelConfig,
@@ -721,6 +762,12 @@ describe("private model callback binding", () => {
         config: snapshot,
       };
       const declaration = { ...stream, field: "apiKeys", pathPrefix: "/chat/completions" };
+      if (mode === "file" || mode === "stored") {
+        const keyed = projectModelConfig(schema, base, [declaration]);
+        expect(keyed.credentialPresent.apiKeys).toBe(true);
+        expect(Object.hasOwn(keyed.config, "apiKeys")).toBe(false);
+        return;
+      }
       const approved = new Set([credentialPlacementKey(declaration)]);
       const consent = modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" });
       const signal = new AbortController().signal;
@@ -767,7 +814,7 @@ describe("private model callback binding", () => {
           scope.credentialConfig = base;
           const reply = (await call(
             "net.fetch",
-            selected.baseUrl + "/chat/completions",
+            `${selected.baseUrl}/chat/completions`,
             { method: "POST", headers: [] },
             {},
           )) as { stream: string };
@@ -778,19 +825,12 @@ describe("private model callback binding", () => {
       };
       await expect(run()).rejects.toMatchObject({ code: "refused" });
       expect(sends).toBe(0);
-      expect(project).toHaveBeenCalledTimes(mode === "omitted" ? 0 : 1);
-      if (mode !== "omitted") expect(reasons).toContain("consent");
+      expect(project.mock.calls.length === 1).toBe(true);
+      expect(reasons.includes("consent")).toBe(true);
       approved.add(consent);
-      if (mode === "omitted") {
-        await expect(run()).rejects.toMatchObject({ code: "refused" });
-        expect(project).not.toHaveBeenCalled();
-        expect(reasons).toEqual([]);
-        expect(sends).toBe(0);
-      } else {
-        await run();
-        expect(project).toHaveBeenCalledTimes(2);
-        expect(sends).toBe(1);
-      }
+      await run();
+      expect(project.mock.calls.length === 2).toBe(true);
+      expect(sends).toBe(1);
     },
   );
 
