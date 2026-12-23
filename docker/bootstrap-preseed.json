@@ -8,7 +8,7 @@
     "treeDigest": "6940878a5671e2e33ab791011229155d14e290950e4eaebcaade2f340459fe55",
     "sdkVersion": "0.1.0-rc.150"
   },
-  "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
+  "manifestSha256": "9fda11e2ec4fdb613a63857c473f2acf8f24075188fc0105f4d164b51fbbd12a",
   "batchContract": 1,
   "reviewContract": 1,
   "catalog": 22,
@@ -45,8 +45,8 @@
     "cloud": 19
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:9f91dbc35dfcec3aecc12b8282df18ce0dd8651e2eeeffcdcb6d703b5ef3f6b3",
-    "available": "bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f",
-    "personal_storage": "bootstrap:v1:0d0f2025bd4ce1a1f85b108872322d0dc52bc69602314a57428142409aeaaed6"
+    "not_configured": "bootstrap:v1:f369e5364f294d6b97fffc1d51239b4c3f569f4681c4b7d8a5c12cb0dd541196",
+    "available": "bootstrap:v1:f00f58473676e85fb942384c5e006e4f0272687c864e4bedbd3a44b1f6ad3192",
+    "personal_storage": "bootstrap:v1:8bc25d4146d80563460a944ae698e203e5d874f270e065a9669c227823c643cf"
   }
 }
