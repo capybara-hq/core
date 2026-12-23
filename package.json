@@ -33,6 +33,7 @@
     "sync:image-tag": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/sync-image-tag.ts",
     "check:migrations": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/migrations.ts",
     "check:deps": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/deps.ts",
+    "check:workspace-deps": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/workspace-deps.ts",
     "check:extension-state": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/plugin-state.ts",
     "check:extension-permissions": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/plugin-permissions.ts",
     "check:extension-egress": "tsx --tsconfig tsconfig.base.json --conditions=@capybara-hq/source tools/checks/src/cli/extension-egress.ts",
