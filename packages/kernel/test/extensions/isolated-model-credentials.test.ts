@@ -1323,9 +1323,7 @@ describe("anthropic model retrieval", () => {
     });
     return { gate, sent };
   }
-  import { selfSigned } from "../net/self-signed.js";
-
-const listing = {
+  const listing = {
     ...org,
     operation: "model-provider.listModels",
     source: "platform",
