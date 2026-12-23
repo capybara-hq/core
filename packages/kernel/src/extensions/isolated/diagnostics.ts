@@ -108,7 +108,7 @@ export function callbackDispatched(trace: { dispatchedAt: number | null }): void
 
 export const ISOLATED_PREFLIGHT_DIAGNOSTICS = "capybara.isolation.preflight";
 
-/** A call's preflight: how long it held its org slot, or the refusal that ended it. */
+/** A call's preflight: elapsed time including slot acquisition, or the refusal that ended it. */
 export interface IsolatedPreflightDiagnostic {
   callId: string;
   startedAt: number;

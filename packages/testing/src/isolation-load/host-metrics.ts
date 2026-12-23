@@ -134,6 +134,64 @@ export interface BucketSummary {
   p99: number | null;
 }
 
+interface PreflightRefusalCount {
+  replica: number | null;
+  limit: "org" | "principal" | "unknown";
+  cause: "full" | "timeout" | "unknown";
+  count: number;
+}
+
+/** Difference each cumulative series before grouping so another replica cannot mask a reset. */
+function preflightRefusals(
+  first: MetricPoint[],
+  last: MetricPoint[],
+): PreflightRefusalCount[] | null {
+  const previous = new Map<string, number>();
+  const rows = new Map<string, PreflightRefusalCount>();
+  const isRefusal = (point: MetricPoint) =>
+    point.name === "capybara.isolation.rejections" && point.attributes.reason === "preflight_limit";
+  // Keep the raw series identity local. Only allowlisted dimensions reach the report.
+  const key = (point: MetricPoint) =>
+    JSON.stringify(Object.entries(point.attributes).sort(([a], [b]) => a.localeCompare(b)));
+  for (const point of first) {
+    if (!isRefusal(point)) continue;
+    if (typeof point.value !== "number" || !Number.isSafeInteger(point.value) || point.value < 0)
+      return null;
+    const id = key(point);
+    previous.set(id, (previous.get(id) ?? 0) + point.value);
+  }
+  for (const point of last) {
+    if (!isRefusal(point)) continue;
+    if (typeof point.value !== "number" || !Number.isSafeInteger(point.value) || point.value < 0)
+      return null;
+    const id = key(point);
+    const count = point.value - (previous.get(id) ?? 0);
+    previous.delete(id);
+    if (count < 0) return null;
+    if (!count) continue;
+    const { limit, cause, "harness.replica": tag } = point.attributes;
+    const replica = Number(tag);
+    const row: PreflightRefusalCount = {
+      replica:
+        Number.isSafeInteger(replica) && replica >= 0 && String(replica) === tag ? replica : null,
+      limit: limit === "org" || limit === "principal" ? limit : "unknown",
+      cause: cause === "full" || cause === "timeout" ? cause : "unknown",
+      count,
+    };
+    const group = JSON.stringify([row.replica, row.limit, row.cause]);
+    const existing = rows.get(group);
+    if (existing) existing.count += count;
+    else rows.set(group, row);
+  }
+  if ([...previous.values()].some((value) => value > 0)) return null;
+  return [...rows.values()].sort(
+    (a, b) =>
+      (a.replica ?? Infinity) - (b.replica ?? Infinity) ||
+      a.limit.localeCompare(b.limit) ||
+      a.cause.localeCompare(b.cause),
+  );
+}
+
 export interface HostMetricsReport {
   /** Admission wait (`capybara.isolation.queue_seconds`), all lane groups. */
   queue: BucketSummary;
@@ -153,6 +211,8 @@ export interface HostMetricsReport {
   /** `overloaded` refusals before a lane, by reason. */
   callbackPressure?: Record<string, number>;
   rejections: { total: number; byReason: Record<string, number> };
+  /** Null when the counter series cannot be differenced reliably. */
+  preflightRefusals: PreflightRefusalCount[] | null;
   /** Per plugin: lanes by state and utilization over the window's gauge samples. */
   saturation: Record<
     string,
@@ -400,6 +460,7 @@ export function hostMetricsReport(
       ratio: queue.count === 0 ? null : round(coldCalls / queue.count),
     },
     callbackPressure: deltaBy("harness.callback_pressure", "key"),
+    preflightRefusals: preflightRefusals(first.points, last.points),
     rejections: {
       total: delta("capybara.isolation.rejections"),
       byReason: deltaBy("capybara.isolation.rejections", "reason"),
