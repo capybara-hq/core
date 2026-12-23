@@ -1040,6 +1040,57 @@ describe("the browser kill switch", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it("stops each withdrawn plugin while the first document reload is pending", async () => {
+    const client = (plugin: string, build: string) => {
+      const root = `/api/v1/client/${plugin}/${build}`;
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet";
+      sheet.dataset.precedence = "extensions";
+      sheet.setAttribute("href", `${root}/style.css`);
+      document.head.append(sheet);
+      const row = item({
+        plugin,
+        build,
+        entry: { url: `${root}/client.mjs`, integrity: "sha384-e" },
+        styles: [{ url: `${root}/style.css`, integrity: "sha384-s" }],
+      });
+      const check = (disabled: boolean) => {
+        expect(isClientPluginFenced(plugin)).toBe(disabled);
+        expect(sheet.disabled).toBe(disabled);
+        expect(registryText()).toContain(`${plugin}:${disabled ? "disabled[]" : "ready[hud]"}`);
+      };
+      return { row, check };
+    };
+    const a = client("withdraw-a", "a".repeat(64));
+    const b = client("withdraw-b", "b".repeat(64));
+    ClientHost.load = vi.fn(async (url: string) => ext({ name: url.split("/")[4] }));
+    renderPage(host(setOf(a.row, b.row)));
+    await flush();
+    const stream = streamOf(ORG_STREAM);
+    if (!stream) throw new Error("Missing host stream");
+    const withdraw = ({ plugin, build }: ClientExtensionItem) =>
+      stream.emit("client-kill", kill({ plugin, builds: [build] }));
+
+    a.check(false);
+    b.check(false);
+    act(() => {
+      withdraw(a.row);
+      withdraw(a.row);
+    });
+    a.check(true);
+    b.check(false);
+    expect(reload).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      withdraw(b.row);
+      withdraw(a.row);
+      withdraw(b.row);
+    });
+    a.check(true);
+    b.check(true);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("a kill of another build or another plugin changes nothing", async () => {
     ClientHost.load = vi.fn(async () => ext());
     renderPage(host(setOf(item())));
