@@ -3410,7 +3410,11 @@ async function seam() {
         const body = frame.body as { op: string };
         if (!(body.op in results)) throw Error(`Unexpected ${body.op}`);
         bodies.push(body);
-        await completedReply(x.socket, frame.id, { ok: true, result: results[body.op] });
+        const result = results[body.op];
+        await completedReply(x.socket, frame.id, {
+          ok: true,
+          result: typeof result === "function" ? result(body) : result,
+        });
         return false;
       }
       return settled !== undefined;
@@ -3895,6 +3899,63 @@ it("starts an approved host service once, from its claimed decision, as the owne
   );
   expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).toBeNull();
   await s.silent(() => ensure());
+});
+
+it("uploads bounded chunks on one owner connection before the single launch", async () => {
+  const s = await seam();
+  const conversationId = randomUUID();
+  await sql`INSERT INTO capybara.conversations (id, org_id, account_id, device_id, kind, external)
+    VALUES (${conversationId}, ${orgId}, ${s.owner}, ${s.x.deviceId}, 'external',
+      ${JSON.stringify({ extension: "local-agents", targetKey: "codex" })}::jsonb)`.execute(raw);
+  const of = (call: "send" | "stop", plugin = "local-agents") =>
+    scoped(() =>
+      conversationTargetAuthority(s.kdb, {
+        orgId,
+        deviceId: s.x.deviceId,
+        conversationId,
+        plugin,
+        call,
+      }),
+    );
+  const send = await of("send");
+  if (!send) throw Error("Expected the conversation's owner");
+  const name = deviceServiceId("local-agents", "agents");
+  const files = { "main.js": new Uint8Array(70000).fill(79), empty: new Uint8Array() };
+  const filesDigest = deviceServiceFilesDigest(files);
+  let next = 0;
+  const started = await s.drive(
+    () =>
+      s.as(send)((p, sig) =>
+        p.ensureService?.(s.h, seamSpec(name, files), { rules: seamRules }, sig),
+      ),
+    {
+      "service.upload": (body: { id: string; offset: number; data: string }) => {
+        expect(body.offset).toBe(next);
+        next += Buffer.from(body.data, "base64").length;
+        return { id: body.id, next };
+      },
+      "service.ensure": { ...seamStatus(name), filesDigest },
+    },
+  );
+  expect(started.outcome.ok).toBe(true);
+  expect(next).toBe(70000);
+  const id = started.bodies[0]?.id;
+  expect(started.bodies).toEqual([
+    expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
+    expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
+    expect.objectContaining({
+      op: "service.ensure",
+      filesDigest,
+      upload: {
+        id,
+        files: [
+          ["empty", 0],
+          ["main.js", 70000],
+        ],
+      },
+    }),
+  ]);
+  expect(started.bodies[2]?.spec).not.toHaveProperty("files");
 });
 
 it("reaches a conversation target's own services by its call kind, as the owner", async () => {

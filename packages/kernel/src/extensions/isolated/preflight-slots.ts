@@ -23,9 +23,10 @@ export function preflightHeadroom(limit: number): number {
 }
 
 export type PreflightLimit = "org" | "principal";
+export type PreflightCause = "full" | "timeout";
 
 /** Thrown when no slot frees in time; `limit` names what was full at the last attempt. */
-export type PreflightRefusal = (limit: PreflightLimit, reason: "full" | "timeout") => Error;
+export type PreflightRefusal = (limit: PreflightLimit, reason: PreflightCause) => Error;
 
 interface Waiter {
   principal: string;

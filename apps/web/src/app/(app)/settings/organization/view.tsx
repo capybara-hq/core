@@ -29,6 +29,7 @@ import {
   UsageFigures,
 } from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
+import { LoopDetectionSection } from "../../../../components/settings/LoopDetectionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
 import {
   RetentionConfirmation,
@@ -41,6 +42,7 @@ import { timeZoneOptions } from "../../../../lib/account-preferences";
 import { ApiClientError } from "../../../../lib/api";
 import { navigateBrowser } from "../../../../lib/browser";
 import { type CompactionSettingsPatch, effectiveCompaction } from "../../../../lib/compaction";
+import { LOOP_DEFAULTS, type LoopSettings } from "../../../../lib/loop-detection";
 import { myRole } from "../../../../lib/members";
 import {
   type BudgetDraft,
@@ -107,6 +109,7 @@ type OrgDraft = Pick<
   cap?: string;
   retention?: RetentionDraft<keyof OrgRetention>;
   compaction?: CompactionSettingsPatch | null;
+  loopDetection?: Partial<LoopSettings> | null;
   /** null: follow the platform again; `{}`: follow turned off, nothing chosen yet. */
   promptCache?: { longTtl?: boolean } | null;
 };
@@ -117,6 +120,7 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   const t = useTranslations("orgSettings");
   const tb = useTranslations("modelBudgets");
   const tc = useTranslations("common");
+  const tloop = useTranslations("loopDetection");
   const tcp = useTranslations("compaction");
   const tpc = useTranslations("promptCache");
   const tps = useTranslations("promptSuggestions");
@@ -221,6 +225,21 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
           }}
         />
         <FormSection
+          id="loop-detection"
+          title={tloop("title")}
+          description={tloop("description")}
+          loading={{
+            fields: [
+              { control: "radios", options: 1 },
+              { control: "switch" },
+              { control: "input" },
+              { control: "input" },
+              { control: "input" },
+              { control: "input" },
+            ],
+          }}
+        />
+        <FormSection
           id="prompt-cache"
           title={tpc("title")}
           description={tpc("description")}
@@ -269,9 +288,17 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
   // Members' channel connections (workspace nav spec §4.1): on unless the org turned them off
   const savedMemberChannels = saved.channelsMemberConnect ?? "on";
   const memberChannels = draft.channelsMemberConnect ?? savedMemberChannels;
-  // The org's compaction override: absent follows the platform, null (an explicit choice) too.
+  // For both overrides, absent and null follow the platform.
   // The draft holds only the fields the admin set, merged over the stored override, so fields
   // left alone keep following the platform; the fields show the values the org actually gets.
+  const loopDraft = draft.loopDetection;
+  const followLoop =
+    loopDraft === null || (loopDraft === undefined && saved.loopDetection === undefined);
+  const loop = {
+    ...(read.data.deployment.loopDetection ?? LOOP_DEFAULTS),
+    ...(!followLoop && saved.loopDetection),
+    ...loopDraft,
+  };
   const platformCompaction = read.data.deployment.compaction;
   const compactionDraft = draft.compaction;
   const compactionOverride =
@@ -330,6 +357,9 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
     // on is the default: turning it back on clears the setting
     ...(memberChannels !== savedMemberChannels
       ? { channelsMemberConnect: memberChannels === "on" ? null : "off" }
+      : {}),
+    ...(loopDraft === null || (loopDraft && Object.keys(loopDraft).length > 0)
+      ? { loopDetection: loopDraft }
       : {}),
     ...(compactionPatch !== undefined ? { compaction: compactionPatch } : {}),
     ...(promptCachePatch !== undefined ? { promptCache: promptCachePatch } : {}),
@@ -523,6 +553,23 @@ function OrganizationSettings({ orgId }: { orgId: string }) {
           // only the fields the admin edits: the rest keep following the platform (or the stored
           // override), and a later platform change reaches the org
           setDraft((d) => ({ ...d, compaction: { ...(d.compaction ?? {}), ...p } }))
+        }
+      />
+      <LoopDetectionSection
+        value={loop}
+        disabled={!manage}
+        follow={{
+          checked: followLoop,
+          onChange: (follow) =>
+            setDraft(({ loopDetection: current, ...rest }) => {
+              if (follow)
+                return saved.loopDetection === undefined ? rest : { ...rest, loopDetection: null };
+              if (saved.loopDetection !== undefined) return rest;
+              return { ...rest, loopDetection: current ?? {} };
+            }),
+        }}
+        onChange={(patch) =>
+          setDraft((d) => ({ ...d, loopDetection: { ...d.loopDetection, ...patch } }))
         }
       />
       <PromptCacheSection

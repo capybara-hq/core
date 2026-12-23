@@ -356,6 +356,7 @@ function buildRun(
         decisions.set(e.payload.approvalId, e);
         break;
       case "question_asked":
+        if (e.payload.loopConfirmation) break;
         noteCall(e.payload.step, e.payload.callId);
         questions.set(e.payload.callId, e);
         break;

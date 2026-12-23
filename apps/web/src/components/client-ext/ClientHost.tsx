@@ -299,14 +299,15 @@ export function ClientHost({
     };
   }, [loaded, docItems]);
 
-  // The browser kill switch (plan task 1.5b). Code that already ran cannot be unloaded, so a
-  // document build that must stop is stopped like this, once per document: its plugin's kernel
-  // bridge is fenced (`lib/ui.ts`), the plugin and its sheets go off, and the page reloads; the new
-  // document's shell read no longer lists the build, so its code never loads again.
-  const stoppedRef = useRef(false);
-  const stop = useCallback((items: readonly ClientExtensionItem[]) => {
-    if (items.length === 0 || stoppedRef.current) return;
-    stoppedRef.current = true;
+  // A document can receive more kills before its first reload completes.
+  // Fence each plugin once and request only one reload for the document.
+  const stoppedPlugins = useRef(new Set<string>());
+  const stop = useCallback((withdrawn: readonly ClientExtensionItem[]) => {
+    const stopped = stoppedPlugins.current;
+    const items = withdrawn.filter((item) => !stopped.has(item.plugin));
+    if (items.length === 0) return;
+    const first = stopped.size === 0;
+    for (const item of items) stopped.add(item.plugin);
     const hrefs = new Set(items.flatMap((i) => i.styles.map((st) => st.url)));
     for (const i of items) fenceClientPlugin(i.plugin);
     for (const link of document.querySelectorAll<HTMLLinkElement>(EXTENSION_SHEETS)) {
@@ -317,7 +318,7 @@ export function ClientHost({
       for (const i of items) next[i.plugin] = { status: "disabled" };
       return next;
     });
-    ClientHost.reload();
+    if (first) ClientHost.reload();
   }, []);
 
   // The UI calls of the document's plugins name the build the page runs, so the bridge refuses a

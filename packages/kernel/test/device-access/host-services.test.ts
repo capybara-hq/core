@@ -440,7 +440,7 @@ describe("host device services", () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me);
     const spec = echoHostServiceSpec();
-    const half = new Uint8Array(5 * 1024 * 1024);
+    const half = new Uint8Array(32 * 1024 * 1024);
     await expect(
       access.ensureHostService(CALLER, person(me, deviceId), {
         ...spec,
@@ -449,7 +449,7 @@ describe("host device services", () => {
     ).rejects.toMatchObject({
       code: "invalid_request",
       message:
-        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+        "Service files total 67108865 bytes. Reduce the combined file size to 67108864 bytes or less.",
     });
   });
 

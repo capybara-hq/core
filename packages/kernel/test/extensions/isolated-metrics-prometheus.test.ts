@@ -41,6 +41,8 @@ it("scrapes every isolation metric under its §7 name", async () => {
   observer.coldWait(call);
   observer.credentialResponseRewrite(call);
   observer.rejected(call, "queue_full");
+  observer.rejected(call, "preflight_limit", "principal", "timeout");
+  observer.rejected(call, "preflight_limit", "org", "full");
   observer.searchLogSuppressed(call);
   observer.searchLogSuppressed(call);
   observer.streamOpened(call, "net");
@@ -52,6 +54,19 @@ it("scrapes every isolation metric under its §7 name", async () => {
   try {
     const { resourceMetrics } = await exporter.collect();
     const text = new PrometheusSerializer().serialize(resourceMetrics);
+    const refusals = text
+      .split("\n")
+      .filter((line) => line.startsWith("capybara_isolation_rejections_total{"));
+    expect(refusals).toHaveLength(3);
+    for (const [limit, cause] of [
+      ["principal", "timeout"],
+      ["org", "full"],
+    ]) {
+      const row = refusals.find((line) => line.includes(`limit="${limit}"`));
+      expect(row).toContain('reason="preflight_limit"');
+      expect(row).toContain(`cause="${cause}"`);
+    }
+    expect(refusals.find((line) => line.includes('reason="queue_full"'))).not.toContain("cause=");
     const names = new Set(
       text
         .split("\n")

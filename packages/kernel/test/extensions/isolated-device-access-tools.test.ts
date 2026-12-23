@@ -398,6 +398,41 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     return id;
   }
 
+  it("only queues a live invocation's own service file callbacks", async () => {
+    const { serviceUploadSignal } = await import("../../src/extensions/isolated/service-upload.js");
+    const scope = withCleanup(liveCall(), { signal });
+    const scopes = new Map([
+      ["live", scope],
+      ["other", withCleanup(liveCall(), { signal })],
+    ]);
+    const eligible = (method: string, args: unknown[], invocation = "live") => {
+      const frame = { invocation, args };
+      return serviceUploadSignal(
+        scopes,
+        "broker.deviceAccess." + method,
+        method === "write" ? new RpcByteChunk(frame, bytes(1)) : frame,
+      );
+    };
+    try {
+      const upload = await send(scope, bytes(1), true);
+      const message = await send(scope, bytes(1));
+      expect(eligible("openUpload", [{ files: true, call: identity, size: 1 }])).toBe(signal);
+      expect(eligible("openUpload", [{ call: identity, size: 1 }])).toBeUndefined();
+      expect(eligible("write", [upload, 0])).toBe(signal);
+      expect(eligible("write", [message, 0])).toBeUndefined();
+      expect(eligible("write", [upload, 0], "other")).toBeUndefined();
+      expect(eligible("ensureService", [{ upload }])).toBe(signal);
+      expect(eligible("ensureHostService", [{ upload }])).toBe(signal);
+      expect(eligible("request", [{ upload }])).toBeUndefined();
+      expect(eligible("close", [upload])).toBe(signal);
+      await broker("broker.deviceAccess.close", [upload], scope, signal);
+      expect(eligible("write", [upload, 0])).toBeUndefined();
+    } finally {
+      await end(scope);
+    }
+    expect(budget.usedBytes).toBe(0);
+  });
+
   it("sends a one-chunk body beside the frame and clamps the timeout to the deadline", async () => {
     const call = liveCall();
     await expect(
@@ -689,7 +724,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({ code: "refused" });
   });
 
-  const maxFiles = 10 * 1024 * 1024;
+  const maxFiles = 64 * 1024 * 1024;
   const service = { name: "browser", runtime: "node" as const, entry: "main.js", args: [] };
   function child(scope: Invocation, charge?: (bytes: number) => void, childSignal = scope.signal) {
     return childDeviceAccess(
@@ -712,7 +747,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     );
   }
 
-  it.each([8 * 1024 * 1024 + 2048, maxFiles])(
+  it.each([8 * 1024 * 1024 + 2048, 10 * 1024 * 1024])(
     "uploads %i service file bytes through the child and broker",
     async (size) => {
       useBudget(new CodecSinkBudget());
@@ -734,6 +769,38 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       expect(budget.usedBytes).toBe(0);
     },
   );
+
+  it("streams sorted service files without retaining a second full-size backing buffer", async () => {
+    const call = liveCall();
+    const writes: Uint8Array[] = [];
+    const access = childDeviceAccess(
+      async <T>(
+        _domain: string,
+        method: string,
+        _args: unknown[],
+        _signal?: AbortSignal | null,
+        data?: Uint8Array,
+      ) => {
+        if (method === "openUpload") return "upload" as T;
+        if (method === "write" && data) {
+          writes.push(data);
+          return undefined as T;
+        }
+        return { ok: true, value: status } as T;
+      },
+      () => ({ toolCall: identity, reports: [] }),
+    );
+    const files = {
+      "z.js": new Uint8Array([3, 4]),
+      "main.js": new Uint8Array(DEVICE_TRANSFER_CHUNK - 1).fill(2),
+      empty: new Uint8Array(),
+    };
+    await access.ensureService(call, { ...service, files });
+    expect(writes.map((part) => part.byteLength)).toEqual([DEVICE_TRANSFER_CHUNK, 1]);
+    expect(writes.every((part) => part.buffer.byteLength <= DEVICE_TRANSFER_CHUNK)).toBe(true);
+    expect(writes[0]?.slice(-2)).toEqual(new Uint8Array([2, 3]));
+    expect(writes[1]).toEqual(new Uint8Array([4]));
+  });
 
   it("paces consecutive Browser-sized uploads across children sharing the default quota", async () => {
     useBudget(new CodecSinkBudget());
@@ -850,7 +917,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
     ).rejects.toMatchObject({
       code: "invalid_request",
       message:
-        "Service files total 10485761 bytes. Reduce the combined file size to 10485760 bytes or less.",
+        "Service files total 67108865 bytes. Reduce the combined file size to 67108864 bytes or less.",
     });
     expect(ensureService).not.toHaveBeenCalled();
     expect(budget.usedBytes).toBe(0);

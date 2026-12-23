@@ -73,6 +73,11 @@ export class StorageCleanupConsent {
       .orderBy("name")
       .forUpdate()
       .execute();
+    await this.lockAfterInstalls(names);
+  }
+
+  private async lockAfterInstalls(names: readonly string[]) {
+    const db = this.kdb.db;
     await this.configs.lock(STORAGE_PLUGIN);
     await db
       .selectFrom("extension_deployment_configs")
@@ -211,6 +216,10 @@ export class StorageCleanupConsent {
   @Transactional({ propagation: "mandatory" })
   async checkReplica(expected?: Capture) {
     await this.lockBatch([]);
+    return this.checkLockedReplica(expected);
+  }
+
+  private async checkLockedReplica(expected?: Capture) {
     const p = await this.policy.current();
     if (expected) {
       const { original, lease, generation } = expected;
@@ -301,6 +310,23 @@ export class StorageCleanupConsent {
     return (await this.checkReplica(expected)).policy;
   }
 
+  // Waiting for config must not block the owner's rolling install readers.
+  // Only a reserved DELETE can use this path. Keep the entire downstream
+  // lock order and commit any credential fence before rejecting the caller.
+  @Transactional({ propagation: "requires_new" })
+  private async captureDelete(expected: Capture & { original: NonNullable<Capture["original"]> }) {
+    await this.installs.shared(STORAGE_PLUGIN);
+    const install = await this.kdb.db
+      .selectFrom("extension_installs")
+      .select("name")
+      .where("name", "=", STORAGE_PLUGIN)
+      .forShare()
+      .executeTakeFirst();
+    if (!install) throw new CleanupFenceError();
+    await this.lockAfterInstalls([STORAGE_PLUGIN]);
+    return (await this.checkLockedReplica(expected)).policy;
+  }
+
   async reserve(
     pin: PersonalStorageIdentity,
     generation: number,
@@ -327,8 +353,11 @@ export class StorageCleanupConsent {
       p.grant_generation !== generation
     )
       throw new CleanupFenceError();
-    return this.policy.reserve({ ...p, ...lease }, remainingMs, async () => {
-      const current = await this.capture({ ...expected, original: p });
+    return this.policy.reserve({ ...p, ...lease }, remainingMs, async (method = "POST") => {
+      if (method !== "POST" && method !== "DELETE") throw new CleanupFenceError();
+      const bound = { ...expected, original: p };
+      const current =
+        method === "DELETE" ? await this.captureDelete(bound) : await this.capture(bound);
       if (
         !current ||
         current.epoch !== p.epoch ||

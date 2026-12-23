@@ -250,7 +250,8 @@ export class CleanupGuard implements ExchangeGuard {
   }
   async before(method: "POST" | "DELETE", checkSocket: () => void = () => {}) {
     this.current();
-    if (this.reservation.revalidate) await untilAborted(this.reservation.revalidate(), this.signal);
+    if (this.reservation.revalidate)
+      await untilAborted(this.reservation.revalidate(method), this.signal);
     checkSocket();
     if (method === "POST") {
       this.ready(method);

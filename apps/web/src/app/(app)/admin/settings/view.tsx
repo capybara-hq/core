@@ -31,6 +31,7 @@ import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { BudgetFields } from "../../../../components/settings/BudgetFields";
 import { CompactionSection } from "../../../../components/settings/CompactionSection";
+import { LoopDetectionSection } from "../../../../components/settings/LoopDetectionSection";
 import { PromptCacheSection } from "../../../../components/settings/PromptCacheSection";
 import {
   RetentionConfirmation,
@@ -65,6 +66,7 @@ import {
 } from "../../../../lib/compaction";
 import { componentName, type PlatformComponent } from "../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
+import { LOOP_DEFAULTS, type LoopSettings } from "../../../../lib/loop-detection";
 import {
   type BudgetDraft,
   draftOf,
@@ -157,6 +159,7 @@ function AdminSettingsRead() {
   const read = usePageQuery(deploymentSettingsQuery());
   const ta = useTranslations("appearance.platform");
   const tk = useTranslations("admin.settings.clientCode");
+  const tloop = useTranslations("loopDetection");
   const tcp = useTranslations("compaction");
   const tpc = useTranslations("promptCache");
   const tps = useTranslations("promptSuggestions");
@@ -249,6 +252,20 @@ function AdminSettingsRead() {
           }}
         />
         <FormSection
+          id="loop-detection"
+          title={tloop("title")}
+          description={tloop("description")}
+          loading={{
+            fields: [
+              { control: "switch" },
+              { control: "input" },
+              { control: "input" },
+              { control: "input" },
+              { control: "input" },
+            ],
+          }}
+        />
+        <FormSection
           id="prompt-cache"
           title={tpc("title")}
           description={tpc("description")}
@@ -321,6 +338,7 @@ function AdminSettings({
         patch.priceCurrency !== undefined ||
         patch.modelBudgets !== undefined ||
         patch.compaction !== undefined ||
+        patch.loopDetection !== undefined ||
         patch.promptCache !== undefined ||
         patch.promptSuggestions !== undefined ||
         patch.retention !== undefined
@@ -341,6 +359,7 @@ function AdminSettings({
   const [attributionDraft, setAttributionDraft] = useState<AttributionDraft>({});
   const [networkDraft, setNetworkDraft] = useState<NetworkDraft>({});
   const [profilesDraft, setProfilesDraft] = useState<PermissionProfile[]>();
+  const [loopDraft, setLoopDraft] = useState<Partial<LoopSettings>>({});
   const [compactionDraft, setCompactionDraft] = useState<CompactionSettingsPatch>({});
   const [promptCacheDraft, setPromptCacheDraft] = useState<boolean | undefined>(undefined);
   const [suggestionsDraft, setSuggestionsDraft] = useState<"on" | "off" | undefined>(undefined);
@@ -399,6 +418,13 @@ function AdminSettings({
     PERMISSION_PROFILES.some((p) => profilesDraft.includes(p) !== allowed.value.includes(p))
   )
     patch.devicesAllowedProfiles = { value: profilesDraft };
+  const savedLoop = saved.loopDetection ?? LOOP_DEFAULTS;
+  const loopPatch = Object.fromEntries(
+    Object.entries(loopDraft).filter(
+      ([key, value]) => savedLoop[key as keyof LoopSettings] !== value,
+    ),
+  );
+  if (Object.keys(loopPatch).length > 0) patch.loopDetection = loopPatch;
   const savedCompaction = saved.compaction ?? COMPACTION_DEFAULTS;
   const compaction: CompactionSettings = { ...savedCompaction, ...compactionDraft };
   const compactionPatch = compactionChange(savedCompaction, compaction);
@@ -441,6 +467,7 @@ function AdminSettings({
       setNetworkDraft({});
       setProfilesDraft(undefined);
       setCompactionDraft({});
+      setLoopDraft({});
       setPromptCacheDraft(undefined);
       setSuggestionsDraft(undefined);
       setSharingDraft({});
@@ -497,6 +524,7 @@ function AdminSettings({
             setNetworkDraft({});
             setProfilesDraft(undefined);
             setCompactionDraft({});
+            setLoopDraft({});
             setPromptCacheDraft(undefined);
             setSuggestionsDraft(undefined);
             setSharingDraft({});
@@ -624,6 +652,10 @@ function AdminSettings({
       <CompactionSection
         value={compaction}
         onChange={(d) => setCompactionDraft((cur) => ({ ...cur, ...d }))}
+      />
+      <LoopDetectionSection
+        value={{ ...savedLoop, ...loopDraft }}
+        onChange={(patch) => setLoopDraft((current) => ({ ...current, ...patch }))}
       />
       <PromptCacheSection longTtl={longTtl} onChange={setPromptCacheDraft} />
       {saved.externalSharing !== undefined && saved.shareMaxExpiryDays !== undefined && (

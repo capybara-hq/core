@@ -1,5 +1,30 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.220
+
+### Patch Changes
+
+- 9bfeae9: Deliver large service files in acknowledged chunks on the owner's original device connection before starting an isolated service.
+- fa94a4b: Detect repetitive runs before the next request. Ask the initiator of a web chat whether to continue and show a failure reason on unattended runs. Organizations can tune or disable detection.
+- bbda508: Queue isolated service file uploads under the host's shared request quota, including when several lanes upload at once. Cancellation releases the wait without sending the request.
+- 8a26590: Keep personal storage cleanup proofs fresh while a reserved multipart abort waits for the deployment configuration lock.
+- Updated dependencies [252a985]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.150
+
+## 0.1.0-rc.219
+
+### Minor Changes
+
+- 36a24b6: Run the release-pinned personal object store in dedicated control and deployment slots. Report the responding replica's verified storage readiness separately from general extension isolation.
+- 36a24b6: Bind personal storage approvals to the required release archive and guard serving replicas with a PostgreSQL profile lease. Drain older binaries before enabling the profile or changing the storage pin.
+
+### Patch Changes
+
+- 36a24b6: Build a dedicated personal storage image with a pinned provider, a restricted worker and per-lane retirement receipts.
+- 7781102: Route isolated extension launches through the Engine backend and check session ownership and PostgreSQL socket directory consistency before launch.
+- 6a73df1: Keep the deployment profile lease on its original clocks and timers across renewals so replacing global timers cannot cause a spurious shutdown.
+- fd4c4d7: Reject cancelled storage calls promptly and report unconfirmed multipart cleanup without reopening a retired network client.
+
 ## 0.1.0-rc.218
 
 ### Patch Changes

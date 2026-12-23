@@ -340,8 +340,8 @@ export class AdminOperations implements OnModuleInit {
         example: { orgCreation: "super_admin" },
         authz: { superAdmin: true },
         mirrors: ["PUT /api/v1/admin/settings"],
-        // the per-org override records are orgs.set-limits (one org at a time); compaction is
-        // changed in the admin console's settings page, as is the publisher trust policy
+        // the per-org override records are orgs.set-limits (one org at a time); compaction and loop detection
+        // are changed in the admin console's settings page, as is the publisher trust policy
         omits: [
           "confirmRetentionShortening",
           "officialPublisherProof",
@@ -349,6 +349,7 @@ export class AdminOperations implements OnModuleInit {
           "sandboxLimitOverrides",
           "subagentLimitOverrides",
           "compaction",
+          "loopDetection",
         ],
         confirm: "platform",
         errors: [

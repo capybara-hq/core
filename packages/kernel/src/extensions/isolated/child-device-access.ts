@@ -24,6 +24,37 @@ import { IsolatedRpcError, RpcByteChunk } from "./rpc.js";
 // request rate. The host still enforces its own shared, possibly lower, limits (#2485).
 const FILE_BYTES_PER_SECOND = (STANDARD_CAPACITY.ingressBytesPerSecond / 2) * 0.9;
 
+interface ServiceFiles {
+  byteLength: number;
+  parts: Uint8Array[];
+}
+
+/** Keep one chunk of scratch space alongside the plugin's immutable service files. */
+function* uploadChunks(source: Uint8Array | ServiceFiles) {
+  if (source instanceof Uint8Array) {
+    for (let i = 0; i < source.byteLength; i += DEVICE_TRANSFER_CHUNK)
+      yield source.subarray(i, i + DEVICE_TRANSFER_CHUNK);
+    return;
+  }
+  let chunk = new Uint8Array(DEVICE_TRANSFER_CHUNK);
+  let used = 0;
+  for (const part of source.parts) {
+    let start = 0;
+    while (start < part.byteLength) {
+      const count = Math.min(part.byteLength - start, chunk.length - used);
+      chunk.set(part.subarray(start, start + count), used);
+      used += count;
+      start += count;
+      if (used === chunk.length) {
+        yield chunk;
+        chunk = new Uint8Array(DEVICE_TRANSFER_CHUNK);
+        used = 0;
+      }
+    }
+  }
+  if (used) yield chunk.subarray(0, used);
+}
+
 const DEVICE_ACCESS_UNAVAILABLE = "Device access is unavailable to isolated extensions";
 
 type CallIdentity = { callId: string; conversationId: string };
@@ -114,7 +145,7 @@ export function childDeviceAccess(
   /** Upload a message body or the files of one service. */
   const upload = async (
     owner: ({ call: CallIdentity } | { at: PersonAt }) & { files?: true },
-    bytes: Uint8Array,
+    bytes: Uint8Array | ServiceFiles,
   ): Promise<string> => {
     const signal = current()?.signal;
     const id = await broker<unknown>("deviceAccess", "openUpload", [
@@ -123,8 +154,8 @@ export function childDeviceAccess(
     if (typeof id !== "string") throw new IsolatedRpcError("invalid");
     const started = performance.now();
     try {
-      for (let offset = 0; offset < bytes.byteLength; offset += DEVICE_TRANSFER_CHUNK) {
-        const chunk = bytes.subarray(offset, offset + DEVICE_TRANSFER_CHUNK);
+      let offset = 0;
+      for (const chunk of uploadChunks(bytes)) {
         if (owner.files) {
           // Another child may have just uploaded the same files before an approval.
           // Charge from the first chunk instead of assuming a fresh shared bucket.
@@ -134,6 +165,7 @@ export function childDeviceAccess(
           signal?.throwIfAborted();
         }
         await broker("deviceAccess", "write", [id, offset], undefined, chunk);
+        offset += chunk.byteLength;
       }
     } catch (error) {
       await broker("deviceAccess", "close", [id]).catch(() => {});
@@ -243,7 +275,7 @@ export function childDeviceAccess(
     method: "ensureService" | "ensureHostService",
     owner: { call: CallIdentity } | { at: PersonAt },
     spec: Record<string, unknown>,
-    all: Uint8Array,
+    all: ServiceFiles,
   ) => {
     try {
       const frame: Record<string, unknown> = { ...owner, spec };
@@ -264,18 +296,16 @@ export function childDeviceAccess(
   const specFiles = (spec: DeviceServiceSpec) => {
     const files = spec.files;
     if (files === null || typeof files !== "object") throw invalid("The service files are invalid");
-    const paths = Object.keys(files).sort();
-    const total = serviceFileBytes(files);
-    const all = new Uint8Array(total);
-    let offset = 0;
+    const snapshot = Object.fromEntries(Object.entries(files));
+    const byteLength = serviceFileBytes(snapshot);
+    const parts: Uint8Array[] = [];
     const sizes: [string, number][] = [];
-    for (const path of paths) {
-      const bytes = files[path] as Uint8Array;
-      all.set(bytes, offset);
-      offset += bytes.byteLength;
+    for (const path of Object.keys(snapshot).sort()) {
+      const bytes = snapshot[path] as Uint8Array;
+      parts.push(bytes);
       sizes.push([path, bytes.byteLength]);
     }
-    return { sizes, all };
+    return { sizes, all: { byteLength, parts } };
   };
 
   methods.ensureService = (async (call, spec) => {

@@ -27,7 +27,7 @@ import {
   isDockerFrameRefusal,
 } from "../../sandbox/provider-transports/docker.js";
 import { e2bTransport } from "../../sandbox/provider-transports/e2b.js";
-import { prepareLocal } from "../../sandbox/provider-transports/local.js";
+import { prepareLocal, ServiceFrameError } from "../../sandbox/provider-transports/local.js";
 import { ServiceRequestBudgetError } from "../../sandbox/service-request-budget.js";
 import { untilAborted } from "../../until-aborted.js";
 import { deviceControlFor } from "./child-protocol.js";
@@ -539,13 +539,11 @@ async function invokeBound(
     const callback = `device-provider.${bound.method}`;
     const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
     const engine = effectiveConfig.engine;
-    const limits =
-      deviceProviderCodec.methods[
-        scheduledDeviceMethod(
-          bound.method,
-          engine.kind === "device-local" ? engine.timeoutMs : undefined,
-        )
-      ];
+    const scheduled = scheduledDeviceMethod(
+      bound.method,
+      engine.kind === "device-local" ? engine.timeoutMs : undefined,
+    );
+    const limits = deviceProviderCodec.methods[scheduled];
     const scope: Invocation = {
       mode,
       orgId,
@@ -557,7 +555,16 @@ async function invokeBound(
       ...(deviceWork && { deviceWork }),
       ...("lease" in limits && {
         work: "stream",
-        lease: { hardMs: Math.min(limits.maxTimeoutMs, codec.remainingMs()) },
+        // A leased local request still has only its startup budget in the codec here.
+        // Keep the capture deadline. At readiness the codec also enforces the caller's limit.
+        lease: {
+          hardMs: Math.min(
+            limits.maxTimeoutMs,
+            scheduled === "serviceRequest.leased"
+              ? bound.parentDeadline - performance.now()
+              : codec.remainingMs(),
+          ),
+        },
       }),
     };
     const ticket = new Ticket(bound, async (step, signal, current, authoritySignal) => {
@@ -595,6 +602,7 @@ async function invokeBound(
         // Kept host-side: the child sees only a public failure, and its reply cannot make one.
         if (
           republishRefusal(error) ||
+          (bound.method === "ensureService" && !attempted && error instanceof ServiceFrameError) ||
           (bound.method === "serviceRequest" &&
             !attempted &&
             error instanceof ServiceRequestBudgetError) ||

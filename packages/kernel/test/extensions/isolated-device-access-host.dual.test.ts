@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -9,6 +9,9 @@ import {
   DEVICE_HOST_KEY_PREFIX,
   DEVICE_SERVICE_FILES_MAX_BYTES,
   type DeviceServiceSpec,
+  type DeviceServiceUploadChunk,
+  type DeviceServiceUploadRef,
+  deviceServiceFilesDigest,
   type PersonalDeviceView,
   type ToolCallContext,
 } from "@capybara-hq/plugin-sdk";
@@ -26,6 +29,7 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { grantIsolatedRevisions } from "../../../testing/src/isolation/kernel.js";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import { resolveCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -42,7 +46,11 @@ import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
-import { fullAccessKey, type RevisionIdentity } from "../../src/extensions/revision-grants.js";
+import {
+  ExtensionRevisionGrants,
+  fullAccessKey,
+  type RevisionIdentity,
+} from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -346,10 +354,27 @@ beforeAll(async () => {
   await registerTestExtensionNames([EXT, EXT_B, PROVIDER]);
   config.db = await prepareRlsTestDb(config.db);
   const log = createLogger("info", { write: (line) => void logLines.push(line) });
+  // Exercise the same operator review used before either isolated test harness starts.
+  const archives = [join(root, "a.tgz")];
+  expect(await grantIsolatedRevisions(config, archives, {}, log)).toEqual([
+    { plugin: EXT, realms: ["device"] },
+  ]);
+  expect(await grantIsolatedRevisions(config, archives, {}, log, { [EXT]: [SVC] })).toEqual([]);
+  revisionA = {
+    plugin: EXT,
+    version: "1.0.0",
+    sha512: createHash("sha512").update(bytesA).digest("hex"),
+  };
   cli = await openExtensionCli(config, log);
-  // the device realm of the host services comes from each revision's reviewed grant
-  revisionA = (await grantPackageRevision(cli.app as never, bytesA, { host: "available" }))
-    .revision;
+  const reviewed = await asPlatform("inspect the test operator grant", () =>
+    cli.app.get(ExtensionRevisionGrants).get(revisionA),
+  );
+  expect(reviewed).toMatchObject({
+    source: "operator_cli",
+    generation: 1,
+    realms: { device: [HOST_KEY] },
+  });
+  expect(reviewed?.realms.server).toBeUndefined();
   revisionB = (await grantPackageRevision(cli.app as never, bytesB, { host: "available" }))
     .revision;
   await grantPackageRevision(cli.app as never, dialIn, { host: "available" });
@@ -447,6 +472,8 @@ async function connect(m: Machine, app = appA(), useLoginLimit = false): Promise
   machines.push(socket);
   m.socket = socket;
   const handler = hostMachine(m.deviceId, m.machineId, m.ext);
+  // Independently reconstruct the cold start on the receiving side of the real socket.
+  let upload: { id: string; name: string; digest: string; bytes: Buffer; next: number } | undefined;
   socket.onRequest(async (raw) => {
     const body = raw as Body;
     if (typeof body.op === "string") m.ops.push(hostStart(body) ? "host.start" : body.op);
@@ -456,17 +483,56 @@ async function connect(m: Machine, app = appA(), useLoginLimit = false): Promise
       held.reached();
       await held.released;
     }
+    if (body.op === "service.upload") {
+      const chunk = raw as DeviceServiceUploadChunk;
+      expect(chunk.total).toBe(64 * 1024 * 1024);
+      upload ??= {
+        id: chunk.id,
+        name: chunk.name,
+        digest: chunk.filesDigest,
+        bytes: Buffer.alloc(chunk.total),
+        next: 0,
+      };
+      expect(chunk.id).toBe(upload.id);
+      expect(chunk.name).toBe(upload.name);
+      expect(chunk.filesDigest).toBe(upload.digest);
+      expect(chunk.offset).toBe(upload.next);
+      const bytes = Buffer.from(chunk.data, "base64");
+      expect(bytes.length).toBeGreaterThan(0);
+      upload.bytes.set(bytes, chunk.offset);
+      upload.next += bytes.length;
+      return { ok: true, result: { id: chunk.id, next: upload.next } };
+    }
     if (body.op === "service.ensure" && !body.host && !body.ifRunning) {
-      const { spec, filesDigest } = raw as {
-        spec: { name: string; files: Record<string, string> };
+      const {
+        spec,
+        filesDigest,
+        upload: ref,
+      } = raw as {
+        spec: { name: string };
         filesDigest: string;
+        upload: DeviceServiceUploadRef;
       };
-      const files = Object.values(spec.files);
+      if (!upload || !ref) throw Error("Missing cold upload");
+      expect(spec).not.toHaveProperty("files");
+      expect(ref.id).toBe(upload.id);
+      expect(spec.name).toBe(upload.name);
+      expect(filesDigest).toBe(upload.digest);
+      expect(upload.next).toBe(upload.bytes.length);
+      let offset = 0;
+      const files: Record<string, Uint8Array> = {};
+      for (const [path, length] of ref.files) {
+        files[path] = upload.bytes.subarray(offset, offset + length);
+        offset += length;
+      }
+      expect(offset).toBe(upload.next);
+      expect(deviceServiceFilesDigest(files)).toBe(filesDigest);
       m.cold = {
-        paths: files.length,
-        total: files.reduce((sum, file) => sum + Buffer.byteLength(file, "base64"), 0),
-        last: Buffer.from(spec.files["lib/1023.mjs"] ?? "", "base64").at(-1),
+        paths: Object.keys(files).length,
+        total: offset,
+        last: files["lib/1023.mjs"]?.at(-1),
       };
+      upload = undefined;
       return {
         ok: true,
         result: {
@@ -742,7 +808,8 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       const result = await withOrgScope(orgId, () => tool.handler({}, call));
       expect(invoke.mock.calls.some(([id]) => id === "tool:cold")).toBe(true);
       expect(result).toMatchObject({ content: [{ type: "text", text: "running" }] });
-      expect(machine.cold).toEqual({ paths: 1024, total: 10 * 1024 * 1024, last: 1023 % 251 });
+      expect(machine.ops.filter((op) => op === "service.upload").length).toBeGreaterThan(1);
+      expect(machine.cold).toEqual({ paths: 1024, total: 64 * 1024 * 1024, last: 1023 % 251 });
     } finally {
       invoke.mockRestore();
       endCall(call);

@@ -257,7 +257,31 @@ describe("the isolated grants", () => {
     ).toEqual({ admission: { board: { embedsFixture: true, httpRoutesFixture: true } } });
   });
 
-  it("grant no full-access realm except browser with browserFullAccess", () => {
+  it("requires exact host service acknowledgements without widening other realms", () => {
+    const device = ["permissions.deviceaccess.host:agents"];
+    expect(ungrantedRealms({ device }, undefined)).toEqual(["device"]);
+    expect(ungrantedRealms({ device }, undefined, ["agents"])).toEqual([]);
+    expect(
+      ungrantedRealms({ device, server: ["s"], browser: ["b"] }, undefined, ["agents"]),
+    ).toEqual(["browser", "server"]);
+    expect(() => ungrantedRealms({ device }, undefined, ["agents", "extra"])).toThrow("extra");
+    expect(() => ungrantedRealms({ device: [...device, "other"] }, undefined, ["agents"])).toThrow(
+      "other",
+    );
+    expect(() => ungrantedRealms({ device }, undefined, ["agents", "agents"])).toThrow("duplicate");
+    expect(() => ungrantedRealms({}, undefined, ["agents"])).toThrow("agents");
+    expect(() => ungrantedRealms({ device }, undefined, [])).toThrow("non-empty");
+    expect(() => ungrantedRealms({ device }, undefined, ["*"])).toThrow("valid service");
+    const both = {
+      device: [...device, "permissions.deviceaccess.host:tools"],
+      browser: ["client"],
+    };
+    expect(() => ungrantedRealms(both, undefined, ["agents"])).toThrow("tools");
+    expect(() => ungrantedRealms(both, undefined, ["agents", "wrong"])).toThrow("tools");
+    expect(ungrantedRealms(both, { browserFullAccess: true }, ["tools", "agents"])).toEqual([]);
+  });
+
+  it("limits browserFullAccess to the browser realm", () => {
     expect(ungrantedRealms({}, undefined)).toEqual([]);
     expect(ungrantedRealms({ server: ["k"] }, { browserFullAccess: true })).toEqual(["server"]);
     expect(ungrantedRealms({ browser: ["k"], device: ["d"] }, undefined)).toEqual([

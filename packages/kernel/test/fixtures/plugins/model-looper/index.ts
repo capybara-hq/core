@@ -100,13 +100,22 @@ export default defineExtension(
             return;
           }
           const text = lastUserText(req);
-          const loop = /^loop:(\d+)$/.exec(text);
+          // A changing sequence lets long-run and compaction tests exercise many steps
+          // with detection enabled. The original loop directive deliberately gets stuck.
+          const loop = /^(?:loop|sequence):(\d+)$/.exec(text);
           if (loop) {
             await wait(Number(loop[1]), signal);
             await looperState().beforeComplete?.();
             yield {
               type: "message_complete",
-              content: [{ type: "tool_call", id: randomUUID(), name: "noop", input: {} }],
+              content: [
+                {
+                  type: "tool_call",
+                  id: randomUUID(),
+                  name: text.startsWith("sequence:") ? `noop_${req.messages.length}` : "noop",
+                  input: {},
+                },
+              ],
               stopReason: "tool_use",
               usage,
             };

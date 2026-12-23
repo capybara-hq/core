@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.149";
+export const SDK_VERSION = "0.1.0-rc.150";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./automation-template.js";
@@ -55,6 +55,7 @@ export { DEVICE_CLOSE_PROVIDER_OFF } from "./device-protocol.js";
 export * from "./device-provider.js";
 export * from "./device-rules.js";
 export * from "./device-service.js";
+export * from "./device-service-upload.js";
 export * from "./device-site-access.js";
 export * from "./dial-in.js";
 export * from "./directory.js";

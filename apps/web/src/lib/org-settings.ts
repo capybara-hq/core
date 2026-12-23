@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import type { AutomationsSettings } from "./automations";
 import type { CompactionSettings, CompactionSettingsPatch } from "./compaction";
+import type { LoopSettings } from "./loop-detection";
 import type { BudgetUsage, EffectiveBudget, OrgBudgets } from "./model-budgets";
 import type { PermissionProfile } from "./permissions";
 import type { OrgRetention } from "./retention";
@@ -65,6 +66,7 @@ export interface OrgSettings {
    * follows the platform.
    */
   compaction?: CompactionSettingsPatch;
+  loopDetection?: Partial<LoopSettings>;
   /** The org's prompt cache override (idle compaction spec §6.4); absent follows the platform. */
   promptCache?: { longTtl?: boolean };
   /**
@@ -122,6 +124,7 @@ export interface OrgSettingsDeployment {
   publicUrl: boolean;
   /** The platform's conversation compaction settings. */
   compaction: CompactionSettings;
+  loopDetection?: LoopSettings;
   /** The platform's prompt cache settings. */
   promptCache?: { longTtl: boolean };
   /** The platform's external sharing switch (`deny`: the org cannot turn it on) and its source. */
@@ -170,6 +173,7 @@ export type OrgSettingsPatch = Partial<
     | "theme"
     | "automations"
     | "compaction"
+    | "loopDetection"
     | "promptCache"
     | "promptSuggestions"
     | "channelsMemberConnect"
@@ -195,6 +199,7 @@ export type OrgSettingsPatch = Partial<
   uiArrangement?: Record<string, UiArrangementEntry | null>;
   /** The fields to override; null clears the whole override (follow the platform again). */
   compaction?: CompactionSettingsPatch | null;
+  loopDetection?: Partial<LoopSettings> | null;
   /** The field to override; null clears the override (follow the platform again). */
   promptCache?: { longTtl?: boolean } | null;
   /** null clears it (on again, following the platform). */

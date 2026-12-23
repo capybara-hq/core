@@ -168,6 +168,10 @@ describe("IM 卡片内容", () => {
     expect(closingText(undefined, "failed", "en")).toBe(
       "Sorry, something went wrong. Please try again later.",
     );
+    expect(closingText("Part", "loop", "en")).toBe(
+      "Part\n\nStopped because the run was repeating without progress.",
+    );
+    expect(closingText(undefined, "loop", "zh")).toBe("运行重复执行且没有进展，已停止。");
     expect(closingText("Part", "stopped", "en")).toBe("Part\n\nStopped.");
     expect(closingText("  ", "stopped", "zh")).toBe("已停止。");
     expect(closingText("Part", "none", "en")).toBeUndefined();

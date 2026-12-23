@@ -288,6 +288,7 @@
   "runtime/hook-calls.test.ts",
   "runtime/idle-return.test.ts",
   "runtime/loaded-tool-keys.unit.test.ts",
+  "runtime/loop-detection.unit.test.ts",
   "runtime/permission-context.test.ts",
   "runtime/project-knowledge-read.test.ts",
   "runtime/prompt-cache-settings.test.ts",

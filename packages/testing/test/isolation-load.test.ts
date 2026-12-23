@@ -2874,6 +2874,9 @@ describe("isolated host metrics (task 1.2c)", () => {
     expect(host?.laneStarts.seconds.p95).toBe(100);
     expect(host?.coldWait).toEqual({ calls: 10, total: 100, ratio: 0.1 });
     expect(host?.rejections).toEqual({ total: 30, byReason: { preflight_limit: 30 } });
+    expect(host?.preflightRefusals).toEqual([
+      { replica: null, limit: "unknown", cause: "unknown", count: 30 },
+    ]);
     expect(host?.saturation[plugin]).toEqual({
       peakLanes: 4,
       meanLanes: 3,
@@ -2889,6 +2892,102 @@ describe("isolated host metrics (task 1.2c)", () => {
       bucketSummary({ count: 10, sum: 1, boundaries: [0.01, 0.1], counts: [5, 4, 1], max: 0.5 }),
     ).toEqual({ count: 10, mean: 100, p50: 10, p95: 500, p99: 500 });
     expect(bucketSummary({ count: 0, sum: 0, boundaries: [], counts: [] }).p95).toBeNull();
+  });
+
+  it("classifies preflight refusals jointly per replica within the requested window", () => {
+    const point = (
+      replica: string,
+      value: number,
+      limit: string,
+      cause: string,
+      reason = "preflight_limit",
+    ): MetricPoint => ({
+      name: "capybara.isolation.rejections",
+      attributes: { "harness.replica": replica, reason, limit, cause },
+      value,
+    });
+    const start = [point("0", 5, "org", "full"), point("1", 3, "org", "full")];
+    const end = [
+      point("0", 7, "org", "full"),
+      point("0", 1, "org", "timeout"),
+      point("1", 4, "org", "full"),
+      point("1", 2, "principal", "timeout"),
+      point("1", 4, "principal", "private-value"),
+      point("invalid", 1, "private-key", "full"),
+      point("1", 7, "principal", "full", "queue_full"),
+    ];
+    const report = hostMetricsReport([], { start: 1, end: 2 }, { start, end });
+    expect(report?.rejections).toEqual({
+      total: 18,
+      byReason: { preflight_limit: 11, queue_full: 7 },
+    });
+    expect(report?.preflightRefusals).toEqual([
+      { replica: 0, limit: "org", cause: "full", count: 2 },
+      { replica: 0, limit: "org", cause: "timeout", count: 1 },
+      { replica: 1, limit: "org", cause: "full", count: 1 },
+      { replica: 1, limit: "principal", cause: "timeout", count: 2 },
+      { replica: 1, limit: "principal", cause: "unknown", count: 4 },
+      { replica: null, limit: "unknown", cause: "full", count: 1 },
+    ]);
+    // A reset on one replica must not disappear into a larger increase on another.
+    const reset = [point("0", 1, "org", "full"), point("1", 12, "org", "full")];
+    expect(
+      hostMetricsReport([], { start: 1, end: 2 }, { start, end: reset })?.preflightRefusals,
+    ).toBeNull();
+    expect(
+      hostMetricsReport([], { start: 1, end: 2 }, { start, end: start })?.preflightRefusals,
+    ).toEqual([]);
+  });
+
+  describe.each([false, true])("preflight history with explicit boundaries %s", (explicit) => {
+    const point = (value: number, plugin = "a"): MetricPoint => ({
+      name: "capybara.isolation.rejections",
+      attributes: {
+        "harness.replica": "0",
+        reason: "preflight_limit",
+        limit: "org",
+        cause: "full",
+        plugin,
+      },
+      value,
+    });
+    function report(middle: MetricPoint[], end: MetricPoint[]) {
+      const start = [point(5)];
+      const samples = [
+        { at: 0, points: [point(99)] },
+        { at: 1, points: explicit ? [] : start },
+        { at: 2, points: middle },
+        // A delayed sample still belongs before the frame at t=2.
+        { at: 1.5, points: [point(5)] },
+        { at: 3, points: explicit ? [] : end },
+        { at: 4, points: [] },
+      ];
+      return hostMetricsReport(
+        samples,
+        { start: 1, end: 3 },
+        explicit ? { start, end } : undefined,
+      );
+    }
+
+    it("rejects a reset even when the counter recovers above its baseline", () => {
+      const result = report([point(1)], [point(7)]);
+      expect(result?.rejections.total).toBe(2);
+      expect(result?.preflightRefusals).toBeNull();
+    });
+
+    it("rejects a briefly visible series even if another in the same group grows", () => {
+      expect(report([point(5), point(3, "b")], [point(9)])?.preflightRefusals).toBeNull();
+    });
+
+    it("rejects a gap before the same series returns", () => {
+      expect(report([], [point(7)])?.preflightRefusals).toBeNull();
+    });
+
+    it("counts a sustained new series once and ignores samples outside the window", () => {
+      expect(
+        report([point(6), point(3, "b")], [point(7), point(4, "b")])?.preflightRefusals,
+      ).toEqual([{ replica: 0, limit: "org", cause: "full", count: 6 }]);
+    });
   });
 
   it("takes the rejection budget from the host metrics with their reasons", () => {
@@ -2937,6 +3036,8 @@ describe("isolated host metrics (task 1.2c)", () => {
       '- Capacity: `{"preset":"large"}` -> preset large: 16 serving lanes (16 per group), class auto',
     );
     expect(markdown).toContain("## Isolated host metrics (§7, steady window)");
+    expect(markdown).toContain("| Replica | Last blocking limit | Refusal cause | Count |");
+    expect(markdown).toContain("| unknown | unknown | unknown | 30 |");
     expect(markdown).toContain(
       "Rejections (`capybara.isolation.rejections`): 30 (preflight_limit: 30)",
     );

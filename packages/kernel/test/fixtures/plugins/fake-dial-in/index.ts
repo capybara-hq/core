@@ -1,4 +1,5 @@
 import {
+  assertDeviceServiceUploadAck,
   DEVICE_PROVIDER_EXTENSION_POINT,
   DeviceAccessError,
   type DeviceConsentRefusalReason,
@@ -15,6 +16,7 @@ import {
   parseHostServiceStop,
   parseMachineConsent,
   parseTreeStop,
+  planDeviceServiceUpload,
   SandboxGoneError,
   type SandboxHandle,
   SandboxScopeDeniedError,
@@ -364,26 +366,50 @@ export default defineExtension(
               },
               signal,
             )) as DeviceServiceStatus;
-          const files: Record<string, string> = {};
-          for (const [path, data] of Object.entries(spec.files)) files[path] = b64(data);
+          const body = {
+            op: "service.ensure",
+            rules: opts.rules,
+            spec: {
+              name: spec.name,
+              entry: spec.entry,
+              args: spec.args,
+              ...(spec.env !== undefined && { env: spec.env }),
+            },
+            filesDigest: deviceServiceFilesDigest(spec.files),
+            ...(spec.host === true && { host: true }),
+            ...(opts.placement && { placement: opts.placement }),
+          };
+          const timeout = spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
+          const raw = await ctx.kv.get(`hello-connection:${h.id}`);
+          const info: unknown = raw && JSON.parse(raw);
+          const capacity = await ctx.dialIn.capacity(h.id);
+          if (!capacity || !isRecord(info) || typeof info.connectionId !== "string")
+            throw new DeviceOfflineError(h.id);
+          const plan = planDeviceServiceUpload(
+            body,
+            spec.files,
+            crypto.randomUUID(),
+            capacity.maxFrameBytes,
+            timeout + SLACK_MS,
+          );
+          for (const chunk of plan.chunks) {
+            const receipt = await serviceCall(
+              h.id,
+              { ...chunk },
+              signal,
+              timeout,
+              info.connectionId,
+            );
+            assertDeviceServiceUploadAck(chunk, receipt);
+          }
           return (await serviceCall(
             h.id,
-            {
-              op: "service.ensure",
-              rules: opts.rules,
-              spec: {
-                name: spec.name,
-                entry: spec.entry,
-                args: spec.args,
-                files,
-                ...(spec.env !== undefined && { env: spec.env }),
-              },
-              filesDigest: deviceServiceFilesDigest(spec.files),
-              ...(spec.host === true && { host: true }),
-              ...(opts.placement && { placement: opts.placement }),
-            },
+            plan.upload
+              ? { ...body, upload: plan.upload }
+              : { ...body, spec: { ...body.spec, files: plan.inline } },
             signal,
-            spec.host === true ? HOST_START_TIMEOUT_MS : DEFAULT_TIMEOUT_MS,
+            timeout,
+            info.connectionId,
           )) as DeviceServiceStatus;
         },
         async stopHostService(h, input, signal) {

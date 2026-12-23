@@ -1,5 +1,33 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.249
+
+### Patch Changes
+
+- fa94a4b: Detect repetitive runs before the next request. Ask the initiator of a web chat whether to continue and show a failure reason on unattended runs. Organizations can tune or disable detection.
+- Updated dependencies [9bfeae9]
+- Updated dependencies [fa94a4b]
+- Updated dependencies [bbda508]
+- Updated dependencies [8a26590]
+  - @capybara-hq/kernel@0.1.0-rc.220
+
+## 0.1.0-rc.248
+
+### Patch Changes
+
+- 36a24b6: Build a dedicated personal storage image with a pinned provider, a restricted worker and per-lane retirement receipts.
+- 36a24b6: Run the release-pinned personal object store in dedicated control and deployment slots. Report the responding replica's verified storage readiness separately from general extension isolation.
+- 36a24b6: Bind personal storage approvals to the required release archive and guard serving replicas with a PostgreSQL profile lease. Drain older binaries before enabling the profile or changing the storage pin.
+- 36a24b6: Add a one-command personal trial with local Docker Compose, private file secrets and a loopback-only web endpoint.
+- fd4c4d7: Reject cancelled storage calls promptly and report unconfirmed multipart cleanup without reopening a retired network client.
+- Updated dependencies [36a24b6]
+- Updated dependencies [7781102]
+- Updated dependencies [36a24b6]
+- Updated dependencies [36a24b6]
+- Updated dependencies [6a73df1]
+- Updated dependencies [fd4c4d7]
+  - @capybara-hq/kernel@0.1.0-rc.219
+
 ## 0.1.0-rc.247
 
 ### Patch Changes

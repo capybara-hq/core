@@ -9,10 +9,12 @@ import {
 import {
   diagnosticCall,
   diagnosticCallContext,
+  diagnosticClock,
   isolationStageDiagnostics,
   publishStage,
   stageStamp,
 } from "../../src/extensions/isolated/diagnostics.js";
+import { IsolatedExtensionQuota } from "../../src/extensions/isolated/lanes.js";
 import {
   createRpcBudget,
   ISOLATED_REQUEST_SUBSCRIPTIONS_PER_LANE,
@@ -24,6 +26,7 @@ import {
 } from "../../src/extensions/isolated/rpc.js";
 import * as framing from "../../src/extensions/isolated/rpc-frame.js";
 import type { StreamWriter } from "../../src/extensions/isolated/rpc-stream.js";
+import { serviceUploadSignal, transfers } from "../../src/extensions/isolated/service-upload.js";
 
 const peers: IsolatedRpcPeer[] = [];
 afterEach(() => {
@@ -394,6 +397,139 @@ describe("isolated extension RPC", () => {
     expect(refused).toEqual(["budget/test.second"]);
     now = 1_000;
     await expect(caller.call("test.later", null)).resolves.toBe(true);
+  });
+});
+
+describe("service upload request quota (#2485)", () => {
+  function depleted() {
+    vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+    const capacity = { ...STANDARD_CAPACITY, ingressBytesPerSecond: 200_000 };
+    const quota = new IsolatedExtensionQuota(() => capacity);
+    const acquire = () => {
+      const lease = quota.process("serving");
+      if (!lease) throw Error("Missing lease");
+      const { waitForUpload } = lease.requestBudget;
+      if (!waitForUpload) throw Error("Missing upload scheduler");
+      return { ...lease.requestBudget, waitForUpload };
+    };
+    const a = acquire();
+    const b = acquire();
+    expect(a.take(100_000)).toBe(true);
+    return { capacity, a, b };
+  }
+
+  it("charges each upload once in shared FIFO order, including a later smaller frame", async () => {
+    const { a, b } = depleted();
+    const signal = new AbortController().signal;
+    const order: number[] = [];
+    const first = a.waitForUpload(80_000, signal).then(() => order.push(1));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(b.take(10_000, true)).toBe(false);
+    const next = b.waitForUpload(10_000, signal).then(() => order.push(2));
+    await vi.advanceTimersByTimeAsync(700);
+    expect(order).toEqual([1]);
+    expect(a.take(1)).toBe(false);
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all([first, next]);
+    expect(order).toEqual([1, 2]);
+    expect(b.take(1)).toBe(false);
+  });
+
+  it("applies a lower live limit, drops impossible frames and removes a cancelled head", async () => {
+    const { a, b, capacity } = depleted();
+    const ctrl = new AbortController();
+    const signal = new AbortController().signal;
+    const cancelled = expect(a.waitForUpload(90_000, ctrl.signal)).rejects.toMatchObject({
+      code: "cancelled",
+    });
+    const impossible = expect(b.waitForUpload(70_000, signal)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    const last = b.waitForUpload(5_000, signal);
+    await vi.advanceTimersByTimeAsync(100);
+    capacity.ingressBytesPerSecond = 100_000;
+    ctrl.abort();
+    await Promise.all([cancelled, impossible, last]);
+    expect(a.take(1)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds the queue and releases every waiter on cancellation", async () => {
+    const { a } = depleted();
+    const controllers = Array.from({ length: 32 }, () => new AbortController());
+    const waiting = controllers.map((c) =>
+      expect(a.waitForUpload(100_000, c.signal)).rejects.toMatchObject({ code: "cancelled" }),
+    );
+    await expect(a.waitForUpload(1, new AbortController().signal)).rejects.toMatchObject({
+      code: "overloaded",
+    });
+    for (const c of controllers) c.abort();
+    await Promise.all(waiting);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("restricts writes and final service callbacks to the invocation holding the files", () => {
+    const { signal } = new AbortController();
+    const scope = { mode: "org" as const, signal };
+    const invocations = new Map([
+      ["live", scope],
+      ["other", { ...scope }],
+    ]);
+    const entry = {
+      kind: "files" as const,
+      data: new Uint8Array(1),
+      offset: 0,
+      taken: false,
+      release: () => undefined,
+    };
+    transfers.set(scope, new Map([["id", entry]]));
+    const classify = (method: string, args: unknown[], invocation = "live") => {
+      const env = { args, invocation };
+      return serviceUploadSignal(
+        invocations,
+        `broker.deviceAccess.${method}`,
+        method === "write" ? new RpcByteChunk(env, entry.data) : env,
+      );
+    };
+    expect(classify("openUpload", [{ files: true, size: 1, call: {} }])).toBe(signal);
+    expect(classify("openUpload", [{ size: 1 }])).toBeUndefined();
+    expect(classify("write", ["id", 0])).toBe(signal);
+    expect(classify("write", ["id", 0], "other")).toBeUndefined();
+    expect(classify("close", ["id"])).toBe(signal);
+    expect(classify("request", [{ upload: "id" }])).toBeUndefined();
+    expect(classify("ensureService", [{ upload: "id" }])).toBe(signal);
+    expect(classify("ensureHostService", [{ upload: "id" }])).toBe(signal);
+    entry.taken = true;
+    expect(classify("write", ["id", 0])).toBeUndefined();
+  });
+
+  it("keeps replies and cancellation live while file callbacks wait before dispatch", async () => {
+    const { a } = depleted();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const scope = new AbortController();
+    const handle = vi.fn(() => true);
+    const caller = new IsolatedRpcPeer(output, input, { handle: () => "reply" });
+    const receiver = new IsolatedRpcPeer(input, output, {
+      requestBudget: a,
+      uploadSignal: (method) => (method === "test.file" ? scope.signal : undefined),
+      handle,
+    });
+    peers.push(caller, receiver);
+    const stop = new AbortController();
+    const first = expect(
+      caller.call("test.file", 1, { signal: stop.signal }),
+    ).rejects.toMatchObject({ code: "cancelled" });
+    await expect(caller.call("test.other", null)).rejects.toMatchObject({ code: "overloaded" });
+    await expect(receiver.call("test.reverse", null)).resolves.toBe("reply");
+    stop.abort();
+    await first;
+    const second = expect(caller.call("test.file", 2)).rejects.toMatchObject({ code: "cancelled" });
+    await expect(receiver.call("test.reverse", null)).resolves.toBe("reply");
+    scope.abort();
+    await second;
+    expect(handle).not.toHaveBeenCalled();
+    expect(receiver.closed).toBe(false);
   });
 });
 
@@ -925,10 +1061,15 @@ describe("traced frame coding (#1519)", () => {
     const observeStage = (event: unknown) => stages.push(event as (typeof stages)[number]);
     const one = new PassThrough();
     const two = new PassThrough();
+    let tracedWaitMs = 0;
     const kernel = new IsolatedRpcPeer(one, two, {
       frameCoding: kernelCoding,
-      handle: async () => {
+      handle: async (_method, payload) => {
+        // PassThrough can enter the handler inside write(). Measure only after write returns.
+        await Promise.resolve();
+        const start = diagnosticClock();
         await new Promise((resolve) => setImmediate(resolve));
+        if ((payload as { call?: string }).call === "c") tracedWaitMs += diagnosticClock() - start;
         return "callback reply";
       },
     });
@@ -967,8 +1108,9 @@ describe("traced frame coding (#1519)", () => {
     expect(hops?.count).toBe(2);
     for (const field of framing.CALLBACK_HOP_FIELDS)
       expect(hops?.[field]).toBeGreaterThanOrEqual(0);
-    // the wait holds the kernel's turnaround, whose handler waits a turn of the loop
-    expect(hops?.waitMs).toBeGreaterThan(hops?.preMs ?? Infinity);
+    // Each wait contains its callback's asynchronous work, regardless of pre-encode cost.
+    expect(tracedWaitMs).toBeGreaterThan(0);
+    expect(hops?.waitMs).toBeGreaterThanOrEqual(tracedWaitMs);
     // the request's own way through the child: its handler holds both callbacks' waits
     const request = reports[0]?.request;
     expect(request?.arrivedAt).toBeGreaterThan(0);

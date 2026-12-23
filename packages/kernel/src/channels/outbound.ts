@@ -115,7 +115,7 @@ export function busyLockAction(holder: string | null, owner: string): "retry" | 
 }
 
 /** 草稿收尾的方式：运行失败加失败说明、中止加「已停止」，其余不改草稿内容。 */
-export type DraftClosing = "failed" | "stopped" | "none";
+export type DraftClosing = "loop" | "failed" | "stopped" | "none";
 
 /**
  * 收尾草稿时写入的文本：`failed` / `stopped` 为「已有文本 + 空行 + 说明」（不知道已有文本时只有说明）；
@@ -127,7 +127,10 @@ export function closingText(
   locale: ChannelLocale,
 ): string | undefined {
   if (how === "none") return undefined;
-  const marker = phrase(how === "failed" ? "runFailed" : "runStopped", locale);
+  const marker = phrase(
+    how === "loop" ? "runLoop" : how === "failed" ? "runFailed" : "runStopped",
+    locale,
+  );
   return prior?.trim() ? `${prior}\n\n${marker}` : marker;
 }
 
@@ -1379,11 +1382,15 @@ class Delivery {
         );
         return this.advance(e.seq);
       }
-      case "run_failed":
-        // 有草稿：收尾为「已有文本 + 失败说明」；没有草稿：单发一句
-        if (await this.closeDraft(e.seq, "failed")) return;
-        await this.send({ text: phrase("runFailed", this.locale) }, this.key(e.seq));
+      case "run_failed": {
+        const loop = e.payload.error.code === "run.loop_detected";
+        if (await this.closeDraft(e.seq, loop ? "loop" : "failed")) return;
+        await this.send(
+          { text: phrase(loop ? "runLoop" : "runFailed", this.locale) },
+          this.key(e.seq),
+        );
         return this.advance(e.seq);
+      }
       case "artifact_created":
         return this.deliverArtifact(e);
       case "run_aborted":
@@ -1683,7 +1690,10 @@ class Delivery {
     if (text !== undefined && this.s.features.edit) {
       if (this.draftBroken) {
         // 草稿已不能编辑：说明作为新消息发出，不静默丢掉
-        const marker = phrase(how === "failed" ? "runFailed" : "runStopped", this.locale);
+        const marker = phrase(
+          how === "loop" ? "runLoop" : how === "failed" ? "runFailed" : "runStopped",
+          this.locale,
+        );
         await this.send({ text: marker }, this.key(seq, `-close-${how}`));
       } else {
         await this.s.update(

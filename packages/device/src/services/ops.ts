@@ -1,6 +1,8 @@
 import {
+  DEVICE_SERVICE_FILES_MAX_BYTES,
   DEVICE_SERVICE_ID_RE,
   DEVICE_SERVICE_MAX_MESSAGE,
+  type DeviceServiceUploadRef,
   type HostServiceStop,
   isSandboxScopeDeniedError,
   type OperationRules,
@@ -20,12 +22,14 @@ import { SandboxRuntimeError } from "../exec/operation-types.js";
 import { ENV_NAME_RE } from "../exec/shared.js";
 import { HostConsentNeededError, type HostConsentReason } from "./host-consent.js";
 import {
+  checkRelativePath,
   FILES_DIGEST_RE,
   type LocalServiceSpec,
   ServiceFilesNeededError,
   ServiceSpecError,
   type ServiceSupervisor,
 } from "./supervisor.js";
+import type { ServiceUploads, UploadRange } from "./uploads.js";
 
 /** How long before the envelope's deadline a `service.request` stops waiting, to answer in time. */
 export const DEADLINE_MARGIN_MS = 250;
@@ -50,6 +54,8 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   answers `files_needed` (send again with the files). A start with neither files nor a digest
  *   answers `files_needed` too. `host: true` starts a host service (outside the device sandbox, as
  *   the machine's user) within its local ceiling and under a kernel placement.
+ * - `service.upload` stages an ordered range for the current socket only. A final
+ *   `service.ensure` names the upload and its file lengths instead of inline files.
  * - `{ op: "service.stop", name }` stops a sandbox service and answers null.
  * - `service.stopHost` echoes the exact enrollment and placement after verified exit.
  * - `{ op: "service.status", name }` answers the `DeviceServiceStatus`.
@@ -59,9 +65,11 @@ export const MAX_SERVICE_REQUEST_TIMEOUT_MS = 600_000;
  *   body }`), so the device no longer keeps it for a resend.
  */
 export type ServiceOpBody =
+  | UploadRange
   | {
       op: "service.ensure";
       spec: LocalServiceSpec;
+      upload?: DeviceServiceUploadRef;
       rules: OperationRules;
       ifRunning?: boolean;
       filesDigest?: string;
@@ -141,10 +149,72 @@ function base64(v: unknown, what: string): Uint8Array {
   return new Uint8Array(Buffer.from(s, "base64"));
 }
 
+function uploadId(v: unknown) {
+  if (
+    typeof v !== "string" ||
+    !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(v)
+  )
+    invalid("Expected a service upload UUID");
+  return v;
+}
+
+function uploadRef(value: unknown): DeviceServiceUploadRef {
+  const ref = record(value, "service upload");
+  keys(ref, ["id", "files"], "service upload");
+  if (!Array.isArray(ref.files) || !ref.files.length || ref.files.length > 4096)
+    invalid("Invalid service upload manifest");
+  const files: DeviceServiceUploadRef["files"] = [];
+  let previous = "";
+  for (const pair of ref.files) {
+    if (!Array.isArray(pair) || pair.length !== 2) invalid("Invalid service upload file");
+    const [path, size] = pair;
+    if (
+      typeof path !== "string" ||
+      path <= previous ||
+      !Number.isSafeInteger(size) ||
+      size < 0 ||
+      size > DEVICE_SERVICE_FILES_MAX_BYTES
+    )
+      invalid("Invalid service upload path order or size");
+    previous = checkRelativePath(path, "A service file path");
+    files.push([path, size]);
+  }
+  return { id: uploadId(ref.id), files };
+}
+
 /** Strictly parses a service op body; throws {@link ServiceSpecError}. */
 export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
+  if (op === "service.upload") {
+    keys(o, ["op", "id", "name", "filesDigest", "offset", "total", "data"], op);
+    const { name, filesDigest, offset, total } = o;
+    if (
+      typeof name !== "string" ||
+      !DEVICE_SERVICE_ID_RE.test(name) ||
+      typeof filesDigest !== "string" ||
+      !/^sha256:[a-f0-9]{64}$/.test(filesDigest) ||
+      typeof total !== "number" ||
+      !Number.isSafeInteger(total) ||
+      total < 1 ||
+      total > DEVICE_SERVICE_FILES_MAX_BYTES ||
+      typeof offset !== "number" ||
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      offset >= total
+    )
+      invalid("Invalid service upload identity or range");
+    const encoded = str(o.data, "service upload bytes", 4 * Math.ceil((2 * 1024 * 1024) / 3));
+    const data = Buffer.from(encoded, "base64");
+    if (
+      !data.length ||
+      data.length > 2 * 1024 * 1024 ||
+      data.length > total - offset ||
+      data.toString("base64") !== encoded
+    )
+      invalid("Expected a bounded canonical base64 service upload range");
+    return { op, id: uploadId(o.id), name, filesDigest, total, offset, data };
+  }
   if (op === "service.network") {
     const { op: _, ...snapshot } = o;
     try {
@@ -156,7 +226,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
   if (op === "service.ensure") {
     keys(
       o,
-      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement"],
+      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement", "upload"],
       "service.ensure",
     );
     if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
@@ -186,6 +256,10 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
     const entry = nameOnly && s.entry === undefined ? "" : s.entry;
     const args = nameOnly && s.args === undefined ? [] : s.args;
     if (!Array.isArray(args) || args.length > 256) invalid("spec.args must be a string array");
+    if (o.upload !== undefined && (s.files !== undefined || nameOnly || !o.filesDigest))
+      invalid(
+        "An upload needs a digest and cannot be combined with inline files or a status check",
+      );
     let files: Record<string, Uint8Array> | undefined;
     if (s.files !== undefined) {
       files = {};
@@ -219,6 +293,7 @@ export function parseServiceOpBody(body: unknown): ServiceOpBody {
       },
       rules,
       ...(placement && { placement }),
+      ...(o.upload !== undefined && { upload: uploadRef(o.upload) }),
       ...(o.ifRunning === true && { ifRunning: true }),
       ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
       ...(o.host === true && { host: true as const }),
@@ -297,7 +372,12 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: { deadlineMs?: number; timing?: ReceiptTiming; launchSignal?: AbortSignal } = {},
+  opts: {
+    uploads?: ServiceUploads;
+    deadlineMs?: number;
+    timing?: ReceiptTiming;
+    launchSignal?: AbortSignal;
+  } = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
@@ -307,7 +387,21 @@ export async function serveServiceOp(
         error: { kind: "unsupported", message: "This device program serves no device services" },
       };
     switch (parsed.op) {
+      case "service.upload":
+        if (!opts.uploads) invalid("Service uploads require an active device connection");
+        signal.throwIfAborted();
+        return { ok: true, result: opts.uploads.append(parsed) };
       case "service.ensure": {
+        if (parsed.upload) {
+          if (!opts.uploads) invalid("Service uploads require an active device connection");
+          signal.throwIfAborted();
+          parsed.spec.files = opts.uploads.take(
+            parsed.upload,
+            parsed.spec.name,
+            parsed.filesDigest,
+            parsed.spec.entry,
+          );
+        }
         const wait =
           parsed.host && !parsed.ifRunning && opts.deadlineMs !== undefined
             ? AbortSignal.any([
