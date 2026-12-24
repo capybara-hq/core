@@ -89,6 +89,10 @@ for (const [name, s] of Object.entries(model.services)) {
     },
     State: { Running: true, Health: { Status: "healthy" } },
     HostConfig: {
+      ...(slot ? { Binds: [`${model.name}_${name}:/ipc:ro`] } : {}),
+      ...(name === "ipc-init"
+        ? { Binds: s.volumes.map((v) => `${model.name}_${v.source}:${v.target}:rw`) }
+        : {}),
       NetworkMode: s.network_mode ?? `${model.name}_${Object.keys(s.networks)[0]}`,
       ReadonlyRootfs: s.read_only,
       CapAdd: s.cap_add,
@@ -113,6 +117,8 @@ for (const [name, s] of Object.entries(model.services)) {
       ),
     },
     Mounts: (s.volumes ?? []).map((v) => ({
+      ...(slot ? { Mode: "ro", Propagation: "" } : {}),
+      ...(name === "ipc-init" ? { Mode: "rw", Propagation: "" } : {}),
       Name: `${model.name}_${v.source}`,
       Source: v.source,
       Driver: "local",
