@@ -102,8 +102,10 @@ for my $name (@stores,'ipc-init') {
  my $refusal="personal: Unexpected $name image, command, mounts or privileges. Restore the matching release.\n";
  if ($name eq 'ipc-init') {
   is(scalar @{$row->{HostConfig}{Binds}},6,'initializer has six explicit declarations');
-  eval {$validate->($row)};
-  is($@,$refusal,'writable initializer declarations remain out of scope');
+  is_deeply([sort @{$row->{HostConfig}{Binds}}],
+      [sort map {"capybara-personal_${_}:/slots/${_}:rw"} @stores],'initializer declares each fixed slot once');
+  ok(eval {$validate->($row)},'initializer accepts six captured writable slots and inherited plugins');
+  check_initializer_cases($row,$base,$refusal);
   next;
  }
 
@@ -156,3 +158,190 @@ for my $name (@stores,'ipc-init') {
  }
 }
 done_testing();
+
+sub check_initializer_cases {
+ my ($row,$base,$refusal)=@_;
+ my $name='ipc-init';
+ my $model_error="personal: Unexpected Compose configuration. Restore the published checkout.\n";
+ my $project_error="personal: Missing services or inconsistent images, volumes or networks. Restore the matching project.\n";
+ my $copy=sub {decode_json(encode_json($_[0]))};
+ my $validate=sub {check_container($m,$name,$_[0],$_[1]//$base,$_[2]//{}); 1};
+ my $reject=sub {
+  my ($label,$change)=@_;
+  my ($bad,$image)=@{$copy->([$row,$base])};
+  $change->($bad,$image);
+  eval {$validate->($bad,$image)};
+  is($@,$refusal,"initializer rejects $label");
+ };
+ my $model=$copy->($m);
+ my $volumes=$model->{services}{$name}{volumes};
+ my $permuted=$copy->($row);
+ @$volumes=reverse @$volumes;
+ my $binds=$permuted->{HostConfig}{Binds};
+ push @$binds,shift @$binds;
+ my $mounts=$permuted->{Mounts};
+ push @$mounts,splice(@$mounts,0,2);
+ for my $mount (@$mounts) {
+  next if $mount->{Destination} eq $plugins;
+  $mount->{Source}="/daemon/volumes/$mount->{Name}/_data";
+ }
+ ok(eval {check_model($model,$id); check_container($model,$name,$permuted,$base,{}); 1},
+     'initializer matches independent model, declaration and mount order');
+
+ my $structured={Type=>'volume',Source=>"capybara-personal_$stores[0]",Target=>"/slots/$stores[0]"};
+ for my $case (
+  ['absent Binds',sub {delete $_[0]{HostConfig}{Binds}}],
+  ['null Binds',sub {$_[0]{HostConfig}{Binds}=undef}],
+  ['empty Binds',sub {$_[0]{HostConfig}{Binds}=[]}],
+  ['scalar Binds',sub {$_[0]{HostConfig}{Binds}='other'}],
+  ['structured only',sub {delete $_[0]{HostConfig}{Binds}; $_[0]{HostConfig}{Mounts}=[$structured]}],
+  ['mixed declarations',sub {$_[0]{HostConfig}{Mounts}=[$structured]}],
+  ['empty structured declarations',sub {$_[0]{HostConfig}{Mounts}=[]}],
+  ['null structured declarations',sub {$_[0]{HostConfig}{Mounts}=undef}],
+  ['extra declaration',sub {push @{$_[0]{HostConfig}{Binds}},'capybara-personal_pg-socket:/slots/pg-socket:rw'}],
+  ['extra mount',sub {push @{$_[0]{Mounts}}, {Destination=>'/extra'}}],
+  ['missing mounts',sub {delete $_[0]{Mounts}}],
+  ['malformed mounts',sub {$_[0]{Mounts}={}}],
+  ['missing inherited plugins',sub {splice @{$_[0]{Mounts}},0,1}],
+  ['duplicate plugins',sub {push @{$_[0]{Mounts}},$_[0]{Mounts}[0]}],
+  ['named plugins',sub {$_[0]{Mounts}[0]{Name}='named'}],
+  ['wrong plugins driver',sub {$_[0]{Mounts}[0]{Driver}='other'}],
+  ['read-only plugins',sub {$_[0]{Mounts}[0]{RW}=JSON::PP::false}],
+  ['explicit plugins',sub {push @{$_[0]{HostConfig}{Binds}},"other:$plugins:rw"}],
+  ['missing image VOLUME',sub {delete $_[1]{Config}{Volumes}{$plugins}}],
+  ['extra capability',sub {push @{$_[0]{HostConfig}{CapAdd}},'SYS_ADMIN'}],
+  ['writable root',sub {$_[0]{HostConfig}{ReadonlyRootfs}=JSON::PP::false}],
+ ) { $reject->(@$case) }
+ is($row->{Mounts}[0]{Destination},$plugins,'captured mount zero is the inherited volume');
+ eval {$validate->($row,$base,{$row->{Mounts}[0]{Name}=>1})};
+ is($@,$refusal,'initializer rejects reuse of an anonymous volume in the project');
+
+ my $inventory=sub {
+  my ($items)=@_;
+  local *main::docker=sub {
+   return '' if $_[0] eq 'ps' || ($_[0] eq 'network' && $_[1] eq 'ls');
+   return join("\n",keys %$items) if $_[0] eq 'volume' && $_[1] eq 'ls';
+   die "Unexpected Docker operation" unless $_[0] eq 'volume' && $_[1] eq 'inspect';
+   return encode_json([map {$items->{$_}} @_[2..$#_]]);
+  };
+  my (undef,$verified)=inventory($id);
+  return $verified;
+ };
+ my $items={map {my $key="capybara-personal_$_"; ($key=>$fixture->{volume}{$key})} @stores};
+ my %inventory=%{$inventory->($items)};
+ is_deeply([sort keys %inventory],[sort @stores],'inventory verifies exactly six initializer volumes');
+ for my $case (
+  ['driver',sub {$_[0]{Driver}='other'}],
+  ['options',sub {$_[0]{Options}={device=>'/tmp/other'}}],
+  ['deployment',sub {$_[0]{Labels}{'dev.capybara.personal'}='other'}],
+  ['project',sub {$_[0]{Labels}{'com.docker.compose.project'}='other'}],
+  ['slot',sub {$_[0]{Labels}{'com.docker.compose.volume'}=$stores[1]}],
+ ) {
+  my $bad=$copy->($items);
+  $case->[1]->($bad->{"capybara-personal_$stores[0]"});
+  eval {$inventory->($bad)};
+  is($@,"personal: Conflicting Docker resources. Restore the original private state and Docker Engine.\n",
+      "initializer inventory rejects wrong $case->[0]");
+ }
+ local *main::inspect=sub {
+  die "Unexpected inspect" unless $_[0] eq 'image' && $_[1] eq $row->{Config}{Image};
+  return [$base];
+ };
+ my $partial=sub {check_project($m,{$name=>$row},$_[0],{},0); 1};
+ ok(eval {$partial->(\%inventory)},'verified six-slot initializer passes before retirement');
+ for my $i (0..$#stores) {
+  my $slot=$stores[$i];
+  my $other=$stores[($i+1)%@stores];
+  my $volume="capybara-personal_$slot";
+  my $target="/slots/$slot";
+  my $bind="${volume}:${target}:rw";
+  my ($b)=grep {$row->{HostConfig}{Binds}[$_] eq $bind} 0..5;
+  my ($v)=grep {$row->{Mounts}[$_]{Destination} eq $target} 1..6;
+  my ($k)=grep {$volumes->[$_]{source} eq $slot} 0..5;
+  die "Incomplete initializer fixture for $slot" unless defined $b && defined $v && defined $k;
+  my ($j)=grep {$row->{Mounts}[$_]{Destination} eq "/slots/$other"} 1..6;
+  $reject->("$slot and $other exchange destinations",sub {
+   my $a=$_[0]{Mounts};
+   ($a->[$v]{Destination},$a->[$j]{Destination})=($a->[$j]{Destination},$a->[$v]{Destination});
+  });
+  $reject->("$slot and $other exchange declared sources",sub {
+   my $a=$_[0]{HostConfig}{Binds};
+   my ($q)=grep {$a->[$_] eq "capybara-personal_${other}:/slots/${other}:rw"} 0..5;
+   $a->[$b]="capybara-personal_${other}:${target}:rw";
+   $a->[$q]="${volume}:/slots/${other}:rw";
+  });
+  my %missing=%inventory;
+  delete $missing{$slot};
+  eval {$partial->(\%missing)};
+  is($@,$project_error,"initializer requires verified inventory for $slot");
+
+  for my $case (
+   ['missing',sub {splice @{$_[0]},$k,1}],
+   ['extra',sub {push @{$_[0]},$_[0][$k]}],
+   ['duplicate',sub {$_[0][$k]=$_[0][($k+1)%6]}],
+   ['wrong source',sub {$_[0][$k]{source}=$other}],
+   ['wrong target',sub {$_[0][$k]{target}="/slots/$other"}],
+   ['bind type',sub {$_[0][$k]{type}='bind'}],
+   ['read-only',sub {$_[0][$k]{read_only}=JSON::PP::true}],
+   ['explicit read_only',sub {$_[0][$k]{read_only}=JSON::PP::false}],
+   ['subpath',sub {$_[0][$k]{volume}{subpath}='other'}],
+   ['missing volume options',sub {delete $_[0][$k]{volume}}],
+  ) {
+   my $bad=$copy->($model);
+   $case->[1]->($bad->{services}{$name}{volumes});
+   eval {check_model($bad,$id)};
+   is($@,$model_error,"initializer rejects $slot model $case->[0]");
+  }
+  for my $case (
+   ['foreign project',"foreign_${slot}:${target}:rw"],
+   ['wrong slot',"capybara-personal_${other}:${target}:rw"],
+   ['absolute host path',"/tmp/${volume}:${target}:rw"],
+   ['relative host path',"./${volume}:${target}:rw"],
+   ['wrong target',"${volume}:/slots/${other}:rw"],
+   ['nested path',"${volume}:${target}/nested:rw"],
+   ['trailing slash',"${volume}:${target}/:rw"],
+   ['implicit mode',"${volume}:$target"],
+   ['read-only',"${volume}:${target}:ro"],
+   ['extra option',"$bind,z"],
+   ['propagation',"$bind,rshared"],
+   ['repeated mode',"$bind,rw"],
+   ['extra colon',"$bind:"],
+   ['trailing newline',"$bind\n"],
+   ['object',$structured],
+   ['null',undef],
+   ['numeric',1],
+  ) {
+   $reject->("$slot declaration $case->[0]",sub {$_[0]{HostConfig}{Binds}[$b]=$case->[1]});
+  }
+  for my $case (
+   ['missing declaration',sub {splice @{$_[0]{HostConfig}{Binds}},$b,1}],
+   ['duplicate declaration',sub {push @{$_[0]{HostConfig}{Binds}},$bind}],
+   ['substituted declaration',sub {$_[0]{HostConfig}{Binds}[$b]=$_[0]{HostConfig}{Binds}[($b+1)%6]}],
+   ['missing mount',sub {splice @{$_[0]{Mounts}},$v,1}],
+   ['duplicate mount',sub {push @{$_[0]{Mounts}},$_[0]{Mounts}[$v]}],
+   ['substituted mount',sub {$_[0]{Mounts}[$v]=$_[0]{Mounts}[1+$v%6]}],
+   ['missing RW',sub {delete $_[0]{Mounts}[$v]{RW}}],
+   ['missing Mode',sub {delete $_[0]{Mounts}[$v]{Mode}}],
+   ['missing Propagation',sub {delete $_[0]{Mounts}[$v]{Propagation}}],
+   ['non-object mount',sub {$_[0]{Mounts}[$v]='bad'}],
+  ) { $reject->("$slot $case->[0]",$case->[1]) }
+  for my $case (
+   ['Name',"capybara-personal_$other"],['Name','a' x 64],
+   ['Driver','other'],['Type','bind'],['Destination',"/slots/$other"],
+   ['Mode','ro'],['Mode','rw,z'],['Mode',''],['Propagation','shared'],
+   ['RW',JSON::PP::false],['RW',1],['RW','true'],['RW',undef],
+   ['Subpath','nested'],['Source',{}],['Source',1],['Source',''],
+  ) {
+   my ($key,$value)=@$case;
+   $reject->("$slot effective $key ".encode_json([$value]),sub {$_[0]{Mounts}[$v]{$key}=$value});
+  }
+  # Even a coordinated substitution across all three lists must fail the fixed model.
+  my $wrong=$copy->($model);
+  $wrong->{services}{$name}{volumes}[$k]{source}='pg-socket';
+  my $bad=$copy->($row);
+  $bad->{HostConfig}{Binds}[$b]="capybara-personal_pg-socket:${target}:rw";
+  $bad->{Mounts}[$v]{Name}='capybara-personal_pg-socket';
+  eval {check_model($wrong,$id); check_container($wrong,$name,$bad,$base,{})};
+  is($@,$model_error,"initializer rejects coordinated pg-socket substitution for $slot");
+ }
+}
