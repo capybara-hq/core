@@ -2,6 +2,6 @@
 "@capybara-hq/capybara": patch
 ---
 
-Recognize the exact read-only named IPC volume declaration for each personal store
-service when Docker Compose reports it in Binds. Keep writable initializer declarations
-blocked.
+Match Docker Compose named IPC volumes to the six personal store slots. Each store
+requires its own read-only volume. Only the IPC initializer accepts the six explicit
+writable slot declarations, with matching local mounts and verified volume inventory.

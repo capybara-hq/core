@@ -142,6 +142,25 @@ sub release {
     return $revision;
 }
 
+# Only the six store slots belong to the initializer. In particular, @ipc also
+# contains pg-socket. Compare complete model rows before indexing by destination.
+sub initializer_slots {
+    my ($service) = @_;
+    my $rows = $service->{volumes};
+    check(ref($rows) eq 'ARRAY' && @$rows == @slots);
+    my %required = map {($_=>1)} @slots;
+    my %slots_by_target;
+    for my $row (@$rows) {
+        check(ref($row) eq 'HASH' && defined $row->{source} && !ref($row->{source}));
+        my $slot = $row->{source};
+        check(delete $required{$slot});
+        my $target = "/slots/$slot";
+        check(same($row,{type=>'volume',source=>$slot,target=>$target,volume=>{}}));
+        $slots_by_target{$target} = "${project}_$slot";
+    }
+    return %slots_by_target;
+}
+
 sub check_model {
     my ($model,$id) = @_;
     local $failure = 'Unexpected Compose configuration. Restore the published checkout.';
@@ -164,6 +183,7 @@ sub check_model {
             check(@ports == 1 && $ports[0]{host_ip} eq '127.0.0.1' && $ports[0]{published} eq '3080'
                 && $ports[0]{target} == 3000 && $ports[0]{protocol} eq 'tcp');
         } else { check(!@ports) }
+        initializer_slots($s) if $name eq 'ipc-init';
         for my $v (@{$s->{volumes}//[]}) {
             check(defined $v->{type} && ($v->{type} eq 'volume' || ($name eq 'db-roles' && $v->{read_only}
                 && abs_path($v->{source}) eq abs_path('docker/db-roles.sql') && $v->{target} eq '/db-roles.sql')));
@@ -221,13 +241,41 @@ sub check_store_mount {
     check(ref($host->{Binds}) eq 'ARRAY' && same($host->{Binds},["${volume}:/ipc:ro"])
         && !exists $host->{Mounts});
     check(ref($c->{Mounts}) eq 'ARRAY' && @{$c->{Mounts}} == 1 && ref($c->{Mounts}[0]) eq 'HASH');
-    my %mount = %{$c->{Mounts}[0]};
+    check(same(slot_mount($c->{Mounts}[0]),{Type=>'volume',Name=>$volume,Driver=>'local',Destination=>'/ipc',
+        Mode=>'ro',RW=>JSON::PP::false,Propagation=>''}));
+}
+
+sub slot_mount {
+    my %mount = %{$_[0]};
     if (exists $mount{Source}) {
         my $source = delete $mount{Source};
         check(defined $source && !ref($source) && same([$source],["$source"]) && length $source);
     }
-    check(same(\%mount,{Type=>'volume',Name=>$volume,Driver=>'local',Destination=>'/ipc',
-        Mode=>'ro',RW=>JSON::PP::false,Propagation=>''}));
+    return \%mount;
+}
+
+sub check_initializer_mounts {
+    my ($service,$c,$plugins) = @_;
+    my %expected = initializer_slots($service);
+    my $host = $c->{HostConfig};
+    my $binds = $host->{Binds};
+    check(!exists $host->{Mounts} && ref($binds) eq 'ARRAY' && @$binds == @slots);
+    my %remaining = map {(join(':',$expected{$_},$_,'rw')=>1)} keys %expected;
+    for my $bind (@$binds) {
+        check(defined $bind && !ref($bind) && delete $remaining{$bind});
+    }
+    # The inherited plugins volume is checked by the common kernel path below.
+    my $mounts = $c->{Mounts};
+    check(ref($mounts) eq 'ARRAY' && @$mounts == @slots + 1);
+    for my $mount (@$mounts) {
+        check(ref($mount) eq 'HASH' && defined $mount->{Destination} && !ref($mount->{Destination}));
+        my $target = $mount->{Destination};
+        next if $target eq $plugins;
+        my $volume = delete $expected{$target};
+        check(defined $volume && same(slot_mount($mount),{Type=>'volume',Name=>$volume,
+            Driver=>'local',Destination=>$target,Mode=>'rw',RW=>JSON::PP::true,Propagation=>''}));
+    }
+    check(!keys %expected);
 }
 
 # Compare Docker's resolved image IDs and actual mounts, not tags or Compose's
@@ -251,9 +299,10 @@ sub check_container {
     check(($cfg->{User}//'') eq ($s->{user}//$base->{User}//''));
     check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' && same($host->{CapAdd},['CHOWN'])));
     check_store_mount($name,$c) if $name =~ /^store-/;
-    my %mounts = map {($_->{target}=>$_)} @{$s->{volumes}//[]};
     # The pinned kernel image declares one VOLUME inherited by both init jobs.
     my $plugins = '/var/lib/capybara/plugins';
+    check_initializer_mounts($s,$c,$plugins) if $name eq 'ipc-init';
+    my %mounts = map {($_->{target}=>$_)} @{$s->{volumes}//[]};
     my $kernel = $name =~ /^(api|worker|gateway|init|ipc-init)$/;
     if ($kernel) {
         my $role = $name =~ /^(init|ipc-init)$/ ? 'api' : $name;
@@ -287,7 +336,6 @@ sub check_container {
     if ($name =~ /^store-/ || $name eq 'ipc-init') {
         check($host->{NetworkMode} eq 'none' && $host->{ReadonlyRootfs} && !$host->{Init});
         check(same($host->{CapDrop},['ALL']) && same($host->{SecurityOpt},['no-new-privileges:true']));
-        check(!@{$host->{Binds}//[]}) if $name eq 'ipc-init';
         check(!keys %{$host->{Tmpfs}//{}});
         check(same([sort @{$cfg->{Env}//[]}],[sort @{$base->{Env}//[]}]));
         if ($name =~ /^store-/) {
@@ -429,6 +477,7 @@ sub check_project {
     for my $name (keys %$containers) {
         # Even on partial recovery the slot must own a volume verified by inventory.
         check(defined $volumes->{$name}) if $name =~ /^store-/;
+        check(!grep {!defined $volumes->{$_}} @slots) if $name eq 'ipc-init';
         my $image = $model->{services}{$name}{image};
         $images{$image} //= inspect('image',$image)->[0];
         check_container($model,$name,$containers->{$name},$images{$image},\%seen);
