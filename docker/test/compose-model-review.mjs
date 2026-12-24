@@ -130,6 +130,7 @@ function main() {
     check(calls.length >= 1 && calls.length <= 2, "attempt count");
     check(provider.length === calls.length, "provider");
     check(matched.length === calls.length, "model");
+    check(calls.every((e) => e.payload.fallback === false), "fallback");
     check(failures.length === 1 && (code === "model.auth" || code === "model.network"), "refusal");
     check(
       !value.events.some((e) => ["assistant_message", "run_finished", "run_aborted"].includes(e.type)),

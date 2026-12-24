@@ -6,7 +6,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 
-const call = { type: "model_call", payload: { provider: "openai-compatible", model: "smoke/echo" } };
+const target = { provider: "openai-compatible", model: "smoke/echo" };
+const call = { type: "model_call", payload: { ...target, fallback: false } };
 const failed = (code) => ({ type: "run_failed", payload: { error: { code } } });
 const auth = failed("model.auth");
 const network = failed("model.network");
@@ -36,6 +37,11 @@ test("accepts only one or two Echo attempts ending in an auth or network failure
     const wrong = { ...call, payload: { ...call.payload, [field]: "canary" } };
     check([wrong, call, auth], field);
     check([call, wrong, network], field);
+  }
+  for (const payload of [target, { ...target, fallback: true }]) {
+    const wrong = { ...call, payload };
+    check([wrong, call, auth], "fallback");
+    check([call, wrong, network], "fallback");
   }
   check([call], "refusal");
   check([call, auth, network], "refusal");
