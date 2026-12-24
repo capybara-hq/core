@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { startPostgresContainer, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 import { truncateTables } from "../helpers/db.js";
 import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
+import { cleanupInOrder } from "../helpers/fixture-cleanup.js";
 import {
   migrationLocksFree,
   migrationState,
@@ -89,12 +90,12 @@ const resolve = (name: string) => () => identity.resolve(name);
 const deps = (name: string) => ({ db, dbUrl: pgc.url, extensionDb: resolve(name), bus });
 
 beforeAll(async () => {
-  pgc = await startTestPostgres();
+  pgc = await startPostgresContainer();
   await prepareHostTestDb(pgc.url, NAMES);
   const raw = createDb(pgc.url, 3);
+  destroyDb = () => raw.destroy();
   db = kernelDb(raw);
   identity = testExtensionIdentity(raw, pgc.url);
-  destroyDb = () => raw.destroy();
   dir = await mkdtemp(join(tmpdir(), "migrate-lock-"));
   await writeFile(
     join(dir, "0001_init.sql"),
@@ -102,9 +103,11 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
-  await destroyDb?.();
-  await rm(dir, { recursive: true, force: true });
-  await pgc?.stop();
+  await cleanupInOrder(
+    () => destroyDb?.(),
+    () => (dir ? rm(dir, { recursive: true, force: true }) : undefined),
+    () => pgc?.stop(),
+  );
 });
 beforeEach(async () => {
   published.length = 0;
