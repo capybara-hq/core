@@ -178,8 +178,8 @@ sub check_model {
                 && same($s->{security_opt},['no-new-privileges:true']));
             check($s->{mem_limit} == 201326592 && $s->{memswap_limit} == 201326593
                 && $s->{pids_limit} == 32 && $s->{cpu_period} == 10000 && $s->{cpu_quota} == 5000);
-            my ($v,@rest) = @{$s->{volumes}};
-            check(!@rest && $v->{source} eq $name && $v->{target} eq '/ipc' && $v->{read_only});
+            check(same($s->{volumes},[{type=>'volume',source=>$name,target=>'/ipc',
+                read_only=>JSON::PP::true,volume=>{}}]));
         }
         my $role = $name =~ /^store-/ ? 'personal-store' : $name =~ /^(init|ipc-init)$/ ? 'api' : $name;
         if ($role =~ /^(api|worker|gateway|web|personal-store)$/) {
@@ -212,6 +212,24 @@ sub check_model {
         "local all all scram-sha-256\nlocal replication all scram-sha-256\ninclude /var/lib/postgresql/data/pg_hba.conf\n");
 }
 
+# Compose can encode a named volume in Binds. Accept only the exact slot declaration
+# and its single effective mount. Source on a resolved volume is daemon metadata.
+sub check_store_mount {
+    my ($name,$c) = @_;
+    my $host = $c->{HostConfig};
+    my $volume = "${project}_$name";
+    check(ref($host->{Binds}) eq 'ARRAY' && same($host->{Binds},["${volume}:/ipc:ro"])
+        && !exists $host->{Mounts});
+    check(ref($c->{Mounts}) eq 'ARRAY' && @{$c->{Mounts}} == 1 && ref($c->{Mounts}[0]) eq 'HASH');
+    my %mount = %{$c->{Mounts}[0]};
+    if (exists $mount{Source}) {
+        my $source = delete $mount{Source};
+        check(defined $source && !ref($source) && same([$source],["$source"]) && length $source);
+    }
+    check(same(\%mount,{Type=>'volume',Name=>$volume,Driver=>'local',Destination=>'/ipc',
+        Mode=>'ro',RW=>JSON::PP::false,Propagation=>''}));
+}
+
 # Compare Docker's resolved image IDs and actual mounts, not tags or Compose's
 # configuration hash. The expected entrypoint and defaults come from the pinned image.
 sub check_container {
@@ -232,6 +250,7 @@ sub check_container {
     check(same([$c->{Path},@{$c->{Args}//[]}],\@expected));
     check(($cfg->{User}//'') eq ($s->{user}//$base->{User}//''));
     check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' && same($host->{CapAdd},['CHOWN'])));
+    check_store_mount($name,$c) if $name =~ /^store-/;
     my %mounts = map {($_->{target}=>$_)} @{$s->{volumes}//[]};
     # The pinned kernel image declares one VOLUME inherited by both init jobs.
     my $plugins = '/var/lib/capybara/plugins';
@@ -268,7 +287,8 @@ sub check_container {
     if ($name =~ /^store-/ || $name eq 'ipc-init') {
         check($host->{NetworkMode} eq 'none' && $host->{ReadonlyRootfs} && !$host->{Init});
         check(same($host->{CapDrop},['ALL']) && same($host->{SecurityOpt},['no-new-privileges:true']));
-        check(!@{$host->{Binds}//[]} && !keys %{$host->{Tmpfs}//{}});
+        check(!@{$host->{Binds}//[]}) if $name eq 'ipc-init';
+        check(!keys %{$host->{Tmpfs}//{}});
         check(same([sort @{$cfg->{Env}//[]}],[sort @{$base->{Env}//[]}]));
         if ($name =~ /^store-/) {
             check($host->{IpcMode} eq 'none' && $host->{Memory} == 201326592
@@ -407,6 +427,8 @@ sub check_project {
     }
     my (%images,%seen);
     for my $name (keys %$containers) {
+        # Even on partial recovery the slot must own a volume verified by inventory.
+        check(defined $volumes->{$name}) if $name =~ /^store-/;
         my $image = $model->{services}{$name}{image};
         $images{$image} //= inspect('image',$image)->[0];
         check_container($model,$name,$containers->{$name},$images{$image},\%seen);

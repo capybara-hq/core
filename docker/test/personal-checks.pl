@@ -12,6 +12,10 @@ for my $change (
  sub {delete $_[0]{services}{'store-api-control'}},
  sub {$_[0]{services}{'store-worker-standard'}{command}[0]='foreign'},
  sub {$_[0]{services}{'store-gateway-control'}{volumes}[0]{read_only}=0},
+ sub {$_[0]{services}{'store-gateway-control'}{volumes}[0]{read_only}=1},
+ sub {$_[0]{services}{'store-gateway-control'}{volumes}[0]{volume}{subpath}='other'},
+ sub {$_[0]{services}{'store-api-standard'}{volumes}[0]{source}='pg-socket'},
+ sub {my $v=$_[0]{services}{'store-api-standard'}{volumes}; push @$v,$v->[0]},
  sub {$_[0]{services}{'store-api-control'}{cap_add}=['SYS_ADMIN']},
  sub {$_[0]{services}{'store-api-control'}{ports}=[{}]},
  sub {$_[0]{services}{web}{ports}[0]{host_ip}='0.0.0.0'},
@@ -27,6 +31,17 @@ my $slot='store-api-control';
 my ($c)=grep {$_->{Name} =~ /store-api-control/} values %{$fixture->{container}};
 my $image=$fixture->{image}{$c->{Config}{Image}};
 check_container($m,$slot,$c,$image);
+{
+ # A partial create can leave a container without its verified slot inventory.
+ local *main::inspect=sub {
+  die "Unexpected inspect" unless $_[0] eq 'image' && $_[1] eq $c->{Config}{Image};
+  return [$image];
+ };
+ ok(eval {check_project($m,{$slot=>$c},{$slot=>'fixture'},{},0);1},'verified partial slot passes the pre-retirement check');
+ eval {check_project($m,{$slot=>$c},{'store-worker-standard'=>'fixture'},{},0)};
+ is($@,"personal: Missing services or inconsistent images, volumes or networks. Restore the matching project.\n",
+     'partial slot requires its own verified inventory before retirement');
+}
 for my $change (
  sub {$_[0]{Config}{Cmd}[0]='other'},
  sub {$_[0]{Image}='wrong'},
@@ -95,20 +110,17 @@ for my $name (@stores,'ipc-init') {
  my $source="capybara-personal_$name";
  my $bind="${source}:/ipc:ro";
  is_deeply($row->{HostConfig}{Binds},[$bind],"$name has exactly its own read-only declaration");
- my $accepted=eval {$validate->($row)};
- my $error=$@;
- ok($accepted,"$name accepts its exact read-only named volume");
- if (!$accepted) {
-  # On the old launcher, isolate Binds without making absence a success contract.
-  is($error,$refusal,"$name reached the launcher check");
-  my $control=decode_json(encode_json($row));
-  delete $control->{HostConfig}{Binds};
-  ok(eval {$validate->($control)},"$name baseline differs only by removing Binds");
- }
+ ok(eval {$validate->($row)},"$name accepts its exact read-only named volume");
 
  my $other='capybara-personal_'.($name eq $stores[0] ? $stores[1] : $stores[0]);
  my $structured={Type=>'volume',Source=>$source,Target=>'/ipc',ReadOnly=>JSON::PP::true};
  for my $case (
+  ['missing declaration',sub {delete $_[0]{HostConfig}{Binds}}],
+  ['null declaration',sub {$_[0]{HostConfig}{Binds}=undef}],
+  ['empty declaration',sub {$_[0]{HostConfig}{Binds}=[]}],
+  ['non-array declaration',sub {$_[0]{HostConfig}{Binds}=$bind}],
+  ['trailing newline',sub {$_[0]{HostConfig}{Binds}=["$bind\n"]}],
+  ['structured only',sub {delete $_[0]{HostConfig}{Binds}; $_[0]{HostConfig}{Mounts}=[$structured]}],
   ['duplicate',sub {push @{$_[0]{HostConfig}{Binds}},$bind}],
   ['extra',sub {push @{$_[0]{HostConfig}{Binds}},"${other}:/extra:ro"}],
   ['wrong slot',sub {$_[0]{HostConfig}{Binds}=["${other}:/ipc:ro"]}],
@@ -127,6 +139,13 @@ for my $name (@stores,'ipc-init') {
   ['effective writable',sub {$_[0]{Mounts}[0]{RW}=JSON::PP::true}],
   ['missing RW',sub {delete $_[0]{Mounts}[0]{RW}}],
   ['numeric RW',sub {$_[0]{Mounts}[0]{RW}=0}],
+  ['string RW',sub {$_[0]{Mounts}[0]{RW}='0'}],
+  ['null RW',sub {$_[0]{Mounts}[0]{RW}=undef}],
+  ['unexpected subpath',sub {$_[0]{Mounts}[0]{Subpath}='other'}],
+  ['wrong destination',sub {$_[0]{Mounts}[0]{Destination}='/other'}],
+  ['misleading source',sub {$_[0]{Mounts}[0]{Source}={}}],
+  ['numeric source',sub {$_[0]{Mounts}[0]{Source}=1}],
+  ['unknown propagation',sub {$_[0]{Mounts}[0]{Propagation}='shared'}],
   ['mode mismatch',sub {$_[0]{Mounts}[0]{Mode}='rw'}],
  ) {
   my ($label,$change)=@$case;
