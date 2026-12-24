@@ -80,6 +80,7 @@ export async function retirementSnapshot(
       instance: undefined,
     };
   }
+  // Two upgrade fences cannot unambiguously own pre-enrollment rows.
   if (fenced.length > 1) return null;
   const tags = [...new Set(owedHosts.privateHosts.flatMap((h) => h.kill_tags ?? []))].sort();
   const records = await db
@@ -132,19 +133,26 @@ export async function retirementSnapshot(
         .forUpdate()
         .execute()
     : [];
-  if (placed.length !== placementIds.length) return null;
+  const ambiguous = new Set<string | null>();
+  const enrollmentIds = new Set(
+    machines.filter((m) => m.account_id === accountId).map((m) => m.id),
+  );
   const byPlacement = new Map(placed.map((p) => [p.placement_id, p]));
+  const seen = new Set<string>();
   for (const service of owedHosts.services) {
     if (service.placement_id === null) continue;
     const p = byPlacement.get(service.placement_id);
+    // Without a verified target we cannot exclude any enrollment. Once
+    // the immutable slot identifies one, quarantine only that enrollment.
+    if (!p || p.account_id !== accountId || !enrollmentIds.has(p.machine_id)) return null;
     if (
-      !p ||
-      p.account_id !== accountId ||
+      seen.has(p.placement_id) ||
       service.extension !== p.extension ||
       service.service !== p.service ||
       (service.digest !== null && service.digest !== p.digest)
     )
-      return null;
+      ambiguous.add(p.machine_id);
+    seen.add(p.placement_id);
   }
   // A legacy fence scopes only migrated rows with no recorded machine. Never
   // attach a modern unbound command to the current signed-in machine.
@@ -159,7 +167,6 @@ export async function retirementSnapshot(
     }
   }
   const hostOrigins = new Map<string, string | null>();
-  const ambiguous = new Set<string | null>();
   for (const h of owedHosts.privateHosts) {
     const sources = new Set<string | null>();
     let valid = h.granted_by === accountId;
@@ -207,10 +214,7 @@ export async function retirementSnapshot(
         ...machines.filter((m) => !m.legacy_settlement_fence && !m.revoked_at),
       ];
   for (const original of candidates) {
-    if (
-      original &&
-      (original.account_id !== accountId || original.archived || original.id === UNKNOWN_ENROLLMENT)
-    )
+    if (original && (original.account_id !== accountId || original.id === UNKNOWN_ENROLLMENT))
       continue;
     const machineId = original?.id ?? null;
     const legacyGroup = original?.legacy_settlement_fence;
@@ -246,7 +250,10 @@ export async function retirementSnapshot(
       !legacy.revoked_at &&
       isDeviceBootId(legacy.legacy_settlement_boot_id);
     const requiresSignIn = Boolean(
-      original && !replacement && (original.revoked_at || (legacyGroup && !provenCurrentLegacy)),
+      original &&
+        !original.archived &&
+        !replacement &&
+        (original.revoked_at || (legacyGroup && !provenCurrentLegacy)),
     );
     const bindings = await db
       .selectFrom("device_work_bindings")
@@ -367,6 +374,7 @@ export async function retirementSnapshot(
       journal,
       epoch,
       consentRevision: original?.consent_revision,
+      archived: original?.archived,
       enrollmentDebts,
       bindings,
       dependencies,

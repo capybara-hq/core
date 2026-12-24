@@ -280,7 +280,7 @@ export class OwnerDecisions {
     if (snapshot === null) {
       // A consumed target stays stale even if unrelated, unaddressable work remains.
       // A marker can only reject a request here. It never proves a stop.
-      if (machines.some((m) => m.id === machineId && (m.archived || m.completed)))
+      if (machines.some((m) => m.id === machineId && (m.archivedFence === fence || m.completed)))
         throw staleDecision();
       throw new ApiError(
         "device.retirement_unsupported",
@@ -323,7 +323,12 @@ export class OwnerDecisions {
       bindings,
       dependencies,
     };
-    if (original && machineId !== null && (original.revoked_at || requiresSignIn)) {
+    if (
+      original &&
+      !original.archived &&
+      machineId !== null &&
+      (original.revoked_at || requiresSignIn)
+    ) {
       const row = await db
         .updateTable("device_machines")
         .set({
@@ -406,6 +411,9 @@ export class OwnerDecisions {
     });
     await retireBindings(db, this.outbox, who, snapshot);
     await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
+    // Repair can detach additional work after the first retirement. The audit
+    // above records this batch without replacing the archive or revoking again.
+    if (original?.archived) return { outcome: detail.outcome };
     const withdrawn = replacement
       ? undefined
       : await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);

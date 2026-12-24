@@ -8,8 +8,11 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { AutomationStore } from "../../src/automations/store.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import { detachRevokedWork } from "../../src/devices/enrollment-debt.js";
 import { bindExec } from "../../src/devices/grant-exec.js";
 import { coversExpansion, liveDelegation } from "../../src/devices/live-delegation.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { OperationRulesService } from "../../src/sandbox/operation-rules.js";
@@ -1610,6 +1613,138 @@ it("retires only the reviewed debt and owes stops for live trees when the creden
         .executeTakeFirstOrThrow()
     ).logged_out_at,
   ).toBeTruthy();
+
+  // Repair detaches the stopping trees after the original archive has been written.
+  const owners = kernel.app.get(OwnerLock);
+  await withOrgScope(orgId, () =>
+    owners.txHost.run(async () => {
+      await owners.lock({ orgId, deviceId, accountId }, true);
+      expect(await detachRevokedWork(kernel.app.get(KernelDb).db, orgId, deviceId)).toBe(1);
+    }),
+  );
+  const debts = () =>
+    db
+      .selectFrom("device_enrollment_debts")
+      .select(["id", "machine_id", "epoch"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("machine_id", "=", machineId)
+      .orderBy("id")
+      .execute();
+  const remaining = await debts();
+  expect(remaining).toEqual(
+    expect.arrayContaining(
+      trees.map(({ binding_id: id }) => ({ id, machine_id: machineId, epoch })),
+    ),
+  );
+  const get = async () => (await owner({ method: "GET", url: url("machine-consents") })).json();
+  const pending = await get();
+  expect(pending).toMatchObject({
+    retirement: { machineId },
+    retirementGroup: { debts: remaining.length },
+    retirementRequiresSignIn: false,
+  });
+  expect(pending.retirement.fence).not.toBe(fence);
+
+  const replacement = randomUUID();
+  await db
+    .insertInto("device_machines")
+    .values({
+      id: replacement,
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      name: "Replacement",
+      os: "linux",
+      arch: "arm64",
+      credential_hash: randomUUID(),
+      consent_revision: 1,
+      consent: JSON.stringify({
+        epoch: "next",
+        revision: 1,
+        hostServices: true,
+        outsideSandbox: false,
+      }),
+    })
+    .execute();
+  await db
+    .updateTable("devices")
+    .set({ logged_out_at: null })
+    .where("org_id", "=", orgId)
+    .where("id", "=", deviceId)
+    .execute();
+  const machines = () =>
+    db
+      .selectFrom("device_machines")
+      .select([
+        "id",
+        "revoked_at",
+        "consent",
+        "consent_revision",
+        "legacy_retirement",
+        "debt_snapshot",
+      ])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .orderBy("id")
+      .execute();
+  const before = await machines();
+  const current = await get();
+  expect(current).toMatchObject({
+    machineId: replacement,
+    retirement: { machineId },
+    retirementGroup: { debts: remaining.length },
+  });
+  for (const payload of [req.payload, pending.retirement]) {
+    expect((await owner({ ...req, payload })).json().error.code).toBe("conflict");
+  }
+  expect(await debts()).toEqual(remaining);
+  const confirm = () => owner({ ...req, payload: current.retirement });
+  const results = await Promise.all([confirm(), confirm()]);
+  expect(results.map((r) => r.statusCode).sort((a, b) => a - b)).toEqual([201, 409]);
+  expect(results.find((r) => r.statusCode === 409)?.json().error.code).toBe("conflict");
+  expect(await debts()).toEqual([]);
+  const after = await machines();
+  expect(after).toEqual(before);
+  expect(after.find((m) => m.id === machineId)?.legacy_retirement).toEqual(row.legacy_retirement);
+  expect(after.find((m) => m.id === replacement)).toMatchObject({
+    revoked_at: null,
+    consent: { epoch: "next" },
+  });
+  expect(
+    await db
+      .selectFrom("devices")
+      .select("logged_out_at")
+      .where("org_id", "=", orgId)
+      .where("id", "=", deviceId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ logged_out_at: null });
+  expect((await get()).retirement).toBeUndefined();
+  const followup = await db
+    .selectFrom("audit_events")
+    .select("detail")
+    .where("org_id", "=", orgId)
+    .where("target", "=", deviceId)
+    .where("action", "=", "device.old_work_retired")
+    .where(sql<boolean>`detail->>'fence'=${current.retirement.fence}`)
+    .execute();
+  expect(followup).toMatchObject([
+    { detail: { machineId, outcome: "owner_acknowledged_uncertain", enrollmentDebts: remaining } },
+  ]);
+  const evidence = await db
+    .selectFrom("device_provider_stop_evidence")
+    .select(["source_id", "settled_at"])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("source_kind", "=", "binding")
+    .where(
+      "source_id",
+      "in",
+      trees.map((t) => t.binding_id),
+    )
+    .execute();
+  expect(evidence).toHaveLength(trees.length);
+  expect(evidence.every((e) => e.settled_at === null)).toBe(true);
 });
 it("fences the exact set of uncertain cloud operations and records no invented stop receipt", async () => {
   const cloud = randomUUID();
@@ -1809,8 +1944,72 @@ it("retires cutover debt and each old journal separately without borrowing the r
     retirement: { machineId: journalOnly },
     retirementGroup: { origin: "enrollment", operations: 1, debts: 0, hasUnknownEpoch: true },
   });
-  expect((await post(next.retirement)).statusCode).toBe(201);
+  // A broken service on the replacement must not strand the independent journal.
+  // A missing target, however, cannot be attributed by the service name alone.
+  const placement = randomUUID();
+  const service = { org_id: orgId, device_id: id, extension: "test", service: "worker" };
+  await db
+    .insertInto("device_service_placements")
+    .values({
+      ...service,
+      account_id: accountId,
+      machine_id: active,
+      epoch: "replacement",
+      digest: "current",
+      placement_id: placement,
+      generation: 1,
+      status: "ready",
+      spec: "{}",
+    })
+    .execute();
+  await db
+    .insertInto("device_host_services")
+    .values({
+      ...service,
+      placement_id: null,
+      digest: "wrong",
+      stop_owed_at: new Date(),
+    })
+    .execute();
+  const target = db
+    .updateTable("device_host_services")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", id);
+  for (const missing of [null, randomUUID()]) {
+    await target.set({ placement_id: missing }).execute();
+    expect((await get()).retirementUnsupported).toBe(true);
+    expect((await post(next.retirement)).json().error.code).toBe("device.retirement_unsupported");
+    expect(await outstanding()).toEqual([journalOnly]);
+  }
+  await target.set({ placement_id: placement }).execute();
+  const independent = await get();
+  expect(independent.retirement).toEqual(next.retirement);
+  expect(independent.retirementGroup.services).toBe(0);
+  expect((await post(independent.retirement)).statusCode).toBe(201);
   expect(await outstanding()).toEqual([]);
+  const blocked = await get();
+  expect(blocked.retirementUnsupported).toBe(true);
+  expect(blocked.retirement).toBeUndefined();
+  expect((await post(independent.retirement)).json().error.code).toBe("conflict");
+  expect((await post({ machineId: active, fence: randomUUID() })).json().error.code).toBe(
+    "device.retirement_unsupported",
+  );
+  expect(
+    await db
+      .selectFrom("device_service_placements")
+      .select(["machine_id", "status"])
+      .where("org_id", "=", orgId)
+      .where("placement_id", "=", placement)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ machine_id: active, status: "ready" });
+  expect(
+    await db
+      .deleteFrom("device_host_services")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", id)
+      .returning(["placement_id", "digest", "stop_owed_at"])
+      .execute(),
+  ).toEqual([{ placement_id: placement, digest: "wrong", stop_owed_at: expect.any(Date) }]);
   const recovered = await get();
   expect(recovered).toMatchObject({ machineId: active, ceiling: { epoch: "replacement" } });
   expect(recovered.retirement).toBeUndefined();

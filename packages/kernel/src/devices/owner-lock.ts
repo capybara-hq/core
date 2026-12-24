@@ -53,6 +53,7 @@ export class OwnerLock {
         "revoked_at",
         "legacy_settlement_fence",
         sql<boolean>`legacy_retirement IS NOT NULL`.as("archived"),
+        sql<string | null>`legacy_retirement->>'fence'`.as("archivedFence"),
         sql<boolean>`coalesce(debt_snapshot LIKE 'complete:%', false)`.as("completed"),
         "legacy_settlement_boot_id",
         "consent",
