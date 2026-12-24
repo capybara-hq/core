@@ -28,6 +28,7 @@ import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
+import { privateWindows } from "../helpers/multipart-private-window.js";
 import { exerciseProofWindow, proofWindows } from "../helpers/multipart-proof.js";
 import { prepareWholeRace, raceReopen, restoreWithLeases } from "../helpers/multipart-races.js";
 import { exerciseReservation, reservationCases } from "../helpers/multipart-reservation.js";
@@ -73,10 +74,12 @@ const scenarios = [
   "unwithdrawn-private",
   ...proofWindows,
   ...reservationCases,
+  ...privateWindows,
 ] as const;
 it.each(scenarios)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
   async (scenario) => {
+    const control = privateWindows.find((name) => name === scenario);
     const scope = scenario.endsWith("private") ? "private" : "public";
     const name = "object-store-s3";
     const npm = "@capybara-hq/plugin-object-store-s3";
@@ -785,7 +788,7 @@ it.each(scenarios)(
           const grants = cli.app.get(ExtensionRevisionGrants);
           const revision = { plugin: name, version: initial.version, sha512: initial.sha512 };
           const revoke = () => grants.revoke(revision, null);
-          if (scenario === "public" || scenario === "private") {
+          if (scenario === "public" || scenario === "private" || control) {
             const a = new DeploymentProfileLease(cli.app.get(ProfileStore));
             await a.start(profile);
             try {
@@ -930,6 +933,14 @@ it.each(scenarios)(
                   (await replicaGrants.live(revision))?.generation === grant;
                 const originalEpoch = (await policy()).epoch;
                 await exerciseRevocation({
+                  ...(control && {
+                    observation: {
+                      mode: control,
+                      observer: db,
+                      consent: replacement.app.get(StorageCleanupConsent),
+                      policy: replacement.app.get(StorageCleanupPolicy),
+                    },
+                  }),
                   drain: () => store.drain(originalEpoch),
                   url: config.db.url,
                   storage,
@@ -956,7 +967,7 @@ it.each(scenarios)(
           const revoked = await service.review(inputs);
           expect((await policy()).state).toBe("whole");
           expect(revoked.cleanupEpoch).toBeDefined();
-          if (scenario === "public" || scenario === "private") {
+          if (scenario === "public" || scenario === "private" || control) {
             const other = await openCatalogCli(config, createLogger("error"));
             try {
               await raceReopen(cli, other, inputs);
@@ -1280,7 +1291,7 @@ it.each(scenarios)(
               });
               expect(result.cleanup).toBeUndefined();
             };
-            if (scenario === "private") {
+            if (scenario === "private" || control) {
               const b = await openCatalogCli(config, createLogger("error"));
               try {
                 await restoreWithLeases(cli, b, revokeAlias, restoreAlias);
