@@ -30,6 +30,7 @@ import {
   delegationsQuery,
   type Gate,
   type Grant,
+  hasOldWork,
   hostDecisionsQuery,
   lower,
   type Machine,
@@ -80,6 +81,7 @@ type Decision = {
   run: () => Promise<unknown>;
 };
 export function OwnerSections({ orgId, device }: { orgId: string; device: Device }) {
+  const unsupported = useTranslations("errors.device")("retirement_unsupported");
   const t = useTranslations("owner");
   const personal = useTranslations("devices")("personal");
   const toast = useToast();
@@ -172,7 +174,25 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   };
   const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
   if (failure && (failure.status === 403 || failure.status === 404) && !m) return null;
-  const debt = m?.retirement;
+  const debt = m?.retirementUnsupported ? undefined : m?.retirement;
+  const group = m?.retirementGroup;
+  let summary: string | undefined;
+  if (group && debt) {
+    const { origin, hasUnknownEpoch, ...counts } = group;
+    const source = {
+      "unknown-at-cutover": t("retireCutover"),
+      cloud: t("retireCloud"),
+      enrollment: debt.machineId === m?.machineId ? t("retireCurrent") : t("retirePrevious"),
+    }[origin];
+    summary = [
+      source,
+      t("retireCounts", counts),
+      hasUnknownEpoch && t("retireEpochUnknown"),
+      t("retireScope"),
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
   const identity = t("yourDevice", { device: device.name ?? personal });
   const ask = (title: string, detail: string, run: Decision["run"], host?: Decision["host"]) => (
     <Button
@@ -196,29 +216,33 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           </Button>
         </FormSection>
       )}
-      {debt && (
+      {hasOldWork(m) && (
         <FormSection id="pending-stop" title={t("debt")}>
           <Stack gap={8}>
             <Text variant="prose" tone="warn">
-              {t("pendingStop")}
+              {m?.retirementUnsupported ? unsupported : t("pendingStop")}
             </Text>
-            {debt.machineId && (
+            {summary && <Text variant="prose">{summary}</Text>}
+            {debt?.machineId && (
               <>
                 <Text variant="h3">{t("reboot")}</Text>
                 <Text variant="prose">{t("restart")}</Text>
               </>
             )}
-            {!machine.isError && (
+            {debt && !machine.isError && (
               <Button
                 density="dense"
                 disabled={machine.isFetching || write.isPending}
                 onClick={() =>
                   setDecision({
                     title: t("retire"),
-                    detail:
-                      m?.retirementRequiresSignIn === true
-                        ? [t("retireWarning"), t("retireSignIn")].join(" ")
-                        : t("retireWarning"),
+                    detail: [
+                      summary,
+                      t("retireWarning"),
+                      m?.retirementRequiresSignIn && t("retireSignIn"),
+                    ]
+                      .filter(Boolean)
+                      .join(" "),
                     run: () => retire(orgId, id, debt),
                   })
                 }
@@ -229,7 +253,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
           </Stack>
         </FormSection>
       )}
-      {owner && m && !debt && (
+      {owner && m && !hasOldWork(m) && (
         <FormSection id="consents" title={t("ceiling")} description={identity}>
           <Stack gap={12}>
             {m.pending && <Text tone="warn">{t("pending")}</Text>}
