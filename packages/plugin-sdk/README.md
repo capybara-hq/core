@@ -49,3 +49,33 @@ JS
 Regenerate on SDK updates and compare the bytes in CI. Run each
 `[pattern, host, expected]` in the SDK's `HOST_COVERAGE_VECTORS` against the
 copy's `coversHost` and assert the result equals `expected`.
+
+## Structured network rules
+
+Use `parseNetworkRule` for grants with explicit `scope`, `host`, `port` and `protocol`.
+The scope comes from the authorization context. Public grants take DNS names or
+permitted wildcard patterns. Private grants take exact names or private literals.
+Resolve and check address classes separately on every hop. A DNS name never grants
+its resolved IP as a literal destination.
+
+For HTTP and WebSocket requests, derive the observed rule with
+`networkRuleForUrl(scope, url)`. Use `matchesNetworkRule` for exact destinations.
+An opaque tunnel requires explicit `tcp` at that port. Deny unknown protocols.
+Use `coversNetworkRule` and `intersectNetworkRules` for delegation and
+`networkRuleKey` within the existing owner and authorization context.
+
+A standalone ESM proxy can copy the following compiled modules together into a
+directory with `"type": "module"`. They have no external dependencies.
+
+```js
+import { copyFileSync } from "node:fs";
+const sdk = import.meta.resolve("@capybara-hq/plugin-sdk");
+for (const name of ["network-rules", "canonical-host", "device-control-fields",
+  "host-rules", "host-validation", "network-classes"]) {
+  copyFileSync(new URL(`./${name}.js`, sdk), `./${name}.js`);
+}
+```
+
+Compare all six files byte for byte after each SDK upgrade. Run each
+`[grant, requested, covered]` from `NETWORK_RULE_VECTORS` through the standalone
+`coversNetworkRule(grant, requested)` and assert that it returns `covered`.

@@ -1760,30 +1760,4 @@ export function validateSandboxPath(p: string, roots?: SandboxRoots): string[] {
   return errors;
 }
 
-const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/**
- * Validates an outbound allowlist host name: lowercase, no protocol or port, optional leading `*.`,
- * IDN accepted only as punycode.
- */
-export function validateAllowHost(h: string): string[] {
-  if (typeof h !== "string" || h.length === 0) return ["host must be a non-empty string"];
-  if (h.length > 253) return ["host must be at most 253 characters"];
-  const name = h.startsWith("*.") ? h.slice(2) : h;
-  if (name.length === 0) return ["wildcard must be followed by a domain"];
-  const labels = name.split(".");
-  if (labels.every((l) => LABEL.test(l))) {
-    const tld = labels[labels.length - 1] as string;
-    if (labels.length < 2) return ["host must have at least two labels (no single-label names)"];
-    // The last label must start with a letter: this blocks the decimal / octal / hexadecimal
-    // spellings of IPv4
-    if (!/^[a-z]/.test(tld)) return ["host must not be an IP address literal"];
-    if (["local", "internal", "localhost"].includes(tld)) {
-      return ["host must not be in an internal-only domain (.local, .internal, .localhost)"];
-    }
-    return [];
-  }
-  return [
-    "host must be a lowercase hostname without scheme, port or path (optional leading '*.'; IDN as punycode)",
-  ];
-}
+export { validateAllowHost } from "./host-validation.js";
