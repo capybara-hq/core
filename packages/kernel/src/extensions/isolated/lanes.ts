@@ -1312,7 +1312,13 @@ export class IsolatedLanes {
   private readonly warmWaiters = new Set<() => void>();
   private readonly warming = new Map<
     ServingGroup,
-    { reason: "prewarm" | "cutover"; signal: AbortSignal; deny(): void }
+    {
+      reason: "prewarm" | "cutover";
+      owner: AbortSignal;
+      signal: AbortSignal;
+      confirm?: () => boolean;
+      deny(): void;
+    }
   >();
   /** The revision's PostgreSQL multiplexer, started with its first org lane. */
   private multiplexer: Promise<PgMultiplexer> | undefined;
@@ -1588,6 +1594,22 @@ export class IsolatedLanes {
     return ready;
   }
 
+  /** Bind the last synchronous admission check to this exact deployment seed. */
+  storageCutover(group: ServingGroupKey, owner: AbortSignal) {
+    const target = this.groups.get(this.groupKey("deployment", undefined));
+    if (!target || group !== target) return;
+    const seed = this.warming.get(target);
+    if (!seed || seed.reason !== "cutover" || seed.owner !== owner) return;
+    const current = () =>
+      !this.draining && !seed.signal.aborted && this.warming.get(target) === seed;
+    return {
+      current,
+      fence(confirm: () => boolean) {
+        seed.confirm = confirm;
+      },
+    };
+  }
+
   /** Keeps serving admission independent of staging and respects the shared process quota. */
   async prewarm(
     targets: readonly WarmLaneTarget[],
@@ -1608,6 +1630,7 @@ export class IsolatedLanes {
 
         this.warming.set(group, {
           reason,
+          owner: signal,
           signal: stopped,
           deny: () => {
             denied = true;
@@ -3182,7 +3205,7 @@ export class IsolatedLanes {
         this.checkingWarm.delete(group);
         if (this.lifetime.aborted || staging?.signal.aborted || this.warming.get(group) !== staging)
           return;
-        if (!allowed) {
+        if (!allowed || staging?.confirm?.() === false) {
           // Fence earlier openings while their seed owner is still available.
           if (staging) {
             staging.deny();
