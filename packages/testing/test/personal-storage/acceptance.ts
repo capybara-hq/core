@@ -9,6 +9,7 @@ import type { TestS3 } from "../../src/containers.js";
 import { waitFor } from "../../src/kernel-helpers.js";
 import { type Gateway, REVOCATION_BOUND_MS } from "../storage-gateway.js";
 import {
+  finalATiming,
   type GateStage,
   gateEvidence,
   type MarkStage,
@@ -262,6 +263,8 @@ export async function collectEvidence(steps: Observations) {
     reports[role] = report;
     return report;
   };
+  // reports.A can still contain a poll or a preparation snapshot after a failed read.
+  let finalA: Report | undefined;
   let inspection: Inspection | undefined;
   const inspect = async () => {
     inspection = await steps.inspect();
@@ -329,6 +332,7 @@ export async function collectEvidence(steps: Observations) {
         collect("read A", () => read("A")),
         collect("read B", () => read("B")),
       ]);
+      finalA = left;
       if (left) await collect("terminal A", () => verifyOwner("A", left));
       if (right) await collect("terminal B", () => verifyOwner("B", right));
       await collect("wire", () => {
@@ -368,6 +372,7 @@ export async function collectEvidence(steps: Observations) {
       beforeRelease,
       final: {
         A: roleFailureEvidence("A", reports.A),
+        timingA: finalATiming(finalA),
         B: roleFailureEvidence("B", reports.B),
         wire: wireEvidence(gw),
         residue: {

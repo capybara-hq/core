@@ -168,3 +168,76 @@ export function residualEvidence(item?: { objects: number; active: number; match
       matched: flag(item.matched),
     };
 }
+
+// Differences only. Never combine the role clock with a parent or gateway stamp.
+function stamp(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function interval(end?: number, start?: number, signed = false) {
+  if (!stamp(end) || !stamp(start)) return "unknown";
+  const diff = end - start;
+  if ((!signed && diff < 0) || ms(Math.abs(diff)) === undefined) return "unknown";
+  return Math.round(diff * 100) / 100;
+}
+
+function timing(report: Report, label: "known" | "pending") {
+  const u = report.uploads[label];
+  const m = report.markedAt;
+  if (!u || !stamp(m)) return;
+  const { reservedAt: s, responseAt: r, cancelAt: c, terminalAt: t } = u;
+  const { inputCancelledAt: input, rejectedAt: rejected, terminal } = u;
+  if (
+    !stamp(c) ||
+    c < m ||
+    !stamp(input) ||
+    input < c ||
+    !stamp(rejected) ||
+    rejected < c ||
+    rejected - m !== u.rejectionMs ||
+    terminal?.cancelledAtMs !== c
+  )
+    return;
+  const end =
+    stamp(t) && t >= c && t - c === u.cleanupMs && t - c === terminal.elapsedMs ? t : undefined;
+  const start = stamp(s) && s < m ? s : undefined;
+  const response =
+    start !== undefined &&
+    stamp(r) &&
+    r >= start &&
+    (label === "known" ? r < m : r > Math.max(input, rejected) && end !== undefined && r < end)
+      ? r
+      : undefined;
+  return {
+    cancel: c,
+    end,
+    fields: {
+      reserveToMarkMs: interval(m, start),
+      reserveToResponseMs: interval(response, start),
+      markToCancelMs: interval(c, m),
+      markToTerminalMs: interval(end, m),
+      cancelToTerminalMs: interval(end, c),
+      ...(label === "known"
+        ? { responseToCancelMs: interval(c, response) }
+        : { cancelToResponseMs: interval(response, c) }),
+      responseToTerminalMs: interval(end, response),
+    },
+  };
+}
+
+// Only the successful final A read is eligible. Timing cannot replace the original failure.
+export function finalATiming(report?: Report) {
+  try {
+    if (!report || report.invalid !== false) return "unknown";
+    const known = timing(report, "known");
+    const pending = timing(report, "pending");
+    return {
+      known: known?.fields ?? "unknown",
+      pending: pending?.fields ?? "unknown",
+      pendingMinusKnownCancelMs: interval(pending?.cancel, known?.cancel, true),
+      pendingMinusKnownTerminalMs: interval(pending?.end, known?.end, true),
+    };
+  } catch {
+    return "unknown";
+  }
+}
