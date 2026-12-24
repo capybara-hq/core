@@ -85,15 +85,18 @@ function streamFixture() {
   const stream = vi.fn(() => {
     throw failure;
   });
-  const service: ModelPurposesService = Object.assign(Object.create(ModelPurposesService.prototype), {
-    resolve: async () => ({ model: { provider: "p", model: "m" }, params: {} }),
-    providers: {
-      resolve: async () => ({
-        provider: { stream },
-        info: { id: "m", parameters: [], maxOutputTokens: 16, streamIdleTimeoutMs: 30000 },
-      }),
+  const service: ModelPurposesService = Object.assign(
+    Object.create(ModelPurposesService.prototype),
+    {
+      resolve: async () => ({ model: { provider: "p", model: "m" }, params: {} }),
+      providers: {
+        resolve: async () => ({
+          provider: { stream },
+          info: { id: "m", parameters: [], maxOutputTokens: 16, streamIdleTimeoutMs: 30000 },
+        }),
+      },
     },
-  });
+  );
   const errors: unknown[] = [];
   deps.purposes = {
     chat: async (...args) => {
@@ -190,7 +193,8 @@ describe("loop check dispatch boundary", () => {
     expect(rows.map((e) => e.type)).toEqual(["loop_check", "loop_check", "usage"]);
     expect(rows[1]?.payload).toMatchObject({ phase: "result", outcome: "failed" });
     expect(rows[2]?.payload).toMatchObject({ purpose: "loop_check", outputTokens: 0 });
-    expect((rows[2]?.payload as { inputTokens: number }).inputTokens).toBeGreaterThan(0);
+    const billed = rows[2]?.payload as { inputTokens?: number } | undefined;
+    expect(billed?.inputTokens).toBeGreaterThan(0);
     expect(counted).toHaveBeenCalledOnce();
     expect(counted).toHaveBeenCalledWith(
       "c",
