@@ -81,9 +81,7 @@
     },
     "store-api-control": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-api-control:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-api-control:/ipc:ro"]
       },
       "Mounts": [
         {
@@ -99,9 +97,7 @@
     },
     "store-api-standard": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-api-standard:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-api-standard:/ipc:ro"]
       },
       "Mounts": [
         {
@@ -117,9 +113,7 @@
     },
     "store-gateway-control": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-gateway-control:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-gateway-control:/ipc:ro"]
       },
       "Mounts": [
         {
@@ -135,9 +129,7 @@
     },
     "store-gateway-standard": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-gateway-standard:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-gateway-standard:/ipc:ro"]
       },
       "Mounts": [
         {
@@ -153,9 +145,7 @@
     },
     "store-worker-control": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-worker-control:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-worker-control:/ipc:ro"]
       },
       "Mounts": [
         {
@@ -171,9 +161,7 @@
     },
     "store-worker-standard": {
       "HostConfig": {
-        "Binds": [
-          "capybara-personal_store-worker-standard:/ipc:ro"
-        ]
+        "Binds": ["capybara-personal_store-worker-standard:/ipc:ro"]
       },
       "Mounts": [
         {
