@@ -1356,11 +1356,11 @@ describe("kernel Lark discovery", () => {
     authority.close();
   });
   it.each([false, true])(
-    "fails closed before an unpinned proxy dial and preserves that reason (proxyResolvesNames=%s)",
+    "only dials a proxy with a checked IP (proxyResolvesNames=%s)",
     async (proxyResolvesNames) => {
       const tunnel = vi
         .spyOn(proxy, "connectTunnel")
-        .mockRejectedValue(new Error("unexpected CONNECT"));
+        .mockRejectedValue(new Error("proxy refused CONNECT"));
       const lookup = vi.fn(async () => [{ address: "93.184.216.34", family: 4 as const }]);
       const dial = vi.fn();
       const config = KernelConfigSchema.parse({
@@ -1385,10 +1385,19 @@ describe("kernel Lark discovery", () => {
       );
       try {
         await expect(authority.longConnection(async () => {})).rejects.toThrow(
-          /^socket_address_unpinned$/,
+          proxyResolvesNames ? /^socket_address_unpinned$/ : /^socket_dial_failed$/,
         );
         expect(lookup).toHaveBeenCalledTimes(proxyResolvesNames ? 0 : 1);
-        expect(tunnel).not.toHaveBeenCalled();
+        if (proxyResolvesNames) expect(tunnel).not.toHaveBeenCalled();
+        else {
+          expect(tunnel).toHaveBeenCalledOnce();
+          expect(tunnel).toHaveBeenCalledWith(
+            "http://proxy.invalid:8123",
+            "93.184.216.34",
+            443,
+            expect.anything(),
+          );
+        }
         expect(dial).not.toHaveBeenCalled();
       } finally {
         tunnel.mockRestore();
