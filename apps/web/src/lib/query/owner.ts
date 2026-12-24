@@ -11,7 +11,7 @@ export interface Machine {
   ceiling: ({ epoch: string; revision: number } & Record<Gate, boolean>) | null;
   pending: boolean;
   retirementRequiresSignIn?: boolean;
-  retirementUnsupported?: true;
+  retirementUnsupported?: boolean;
   retirementGroup?: {
     origin: "enrollment" | "unknown-at-cutover" | "cloud";
     hasUnknownEpoch: boolean;

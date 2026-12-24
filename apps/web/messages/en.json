@@ -17,7 +17,7 @@
     "retireCounts": "This group covers {operations, plural, one {# command} other {# commands}}, {debts, plural, one {# other stop record} other {# other stop records}}, {services, plural, one {# service} other {# services}} and {privateHosts, plural, one {# private host} other {# private hosts}}.",
     "retireScope": "Confirm only this group. Review any remaining groups separately.",
     "retireWarning": "{product} can't confirm the old computer stopped. Only continue if it is wiped, turned off or no longer yours. Old commands are never re-run.",
-    "retireSignIn": "Retiring old work keeps this computer signed in. You may need to sign in again only if the work belongs to a previous enrollment.",
+    "retireSignIn": "This device will be signed out. Its permissions will be revoked and project confirmations cleared. Sign in again before using it.",
     "ceiling": "This machine’s maximum permissions",
     "pending": "Waiting for the computer to apply the lower maximum. New work is blocked.",
     "unknown": "Cannot verify local permissions. Sign in again on the computer and check its connection.",

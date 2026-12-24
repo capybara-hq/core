@@ -58,7 +58,7 @@ export async function retirementSnapshot(
     return {
       detachedId: UNKNOWN_ENROLLMENT,
       group: {
-        origin: "unknown-at-cutover",
+        origin: "unknown-at-cutover" as const,
         hasUnknownEpoch: true,
         operations: 0,
         debts: unknown.length,
@@ -344,7 +344,7 @@ export async function retirementSnapshot(
     });
     if (conflicting) continue;
     const group = {
-      origin: original ? "enrollment" : "cloud",
+      origin: original ? ("enrollment" as const) : ("cloud" as const),
       operations: operationIds.length,
       debts: enrollmentDebts.length,
       services: hosts.services.length,

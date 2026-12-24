@@ -332,8 +332,16 @@ it.each([
       routes: {
         [`GET ${BASE}/e1/machine-consents`]: () =>
           json(200, {
-            machineId: "other",
+            machineId: retirementRequiresSignIn ? retirement.machineId : "replacement",
             retirement,
+            retirementGroup: {
+              origin: "enrollment",
+              hasUnknownEpoch: false,
+              operations: 1,
+              debts: 0,
+              services: 0,
+              privateHosts: 0,
+            },
             retirementRequiresSignIn,
             pending: false,
             consents: [],
@@ -348,7 +356,16 @@ it.each([
     await user.click(screen.getByRole("button", { name: copy.retire }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain(copy.retireWarning.replace("{product}", "Capybara"));
+    expect(dialog.textContent).toContain(
+      retirementRequiresSignIn ? copy.retireCurrent : copy.retirePrevious,
+    );
     expect(dialog.textContent?.includes(copy.retireSignIn)).toBe(retirementRequiresSignIn === true);
+    if (retirementRequiresSignIn) {
+      expect(dialog.textContent).toContain(locale === "zh" ? "须重新登录" : "Sign in again");
+      expect(dialog.textContent).toContain(
+        locale === "zh" ? "权限将被撤销" : "permissions will be revoked",
+      );
+    }
     expect(document.body.textContent).not.toContain("old-fence");
     expect(dialog.textContent).not.toContain("e1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
