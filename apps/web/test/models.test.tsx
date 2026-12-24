@@ -726,7 +726,7 @@ describe("one box is enough (acceptance item AB)", () => {
       if (el === null) throw new Error("no loading sections yet");
       return el as HTMLElement;
     });
-    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(10);
+    expect(document.querySelectorAll('[data-part="form-section"]')).toHaveLength(11);
     expect(formSectionLayout(first)).toBe("stacked");
     noNested();
   });
