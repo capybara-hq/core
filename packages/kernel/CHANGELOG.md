@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.223
+
+### Patch Changes
+
+- 07339a5: Report confirmed missing route approval as a non-retryable authentication error for an isolated keyless chat request. Keep transport failures retryable.
+- 8795512: Refresh multipart cleanup evidence from a new primary snapshot so a DELETE credential check cannot block its own refresh on grant or policy rows. Keep the locked checks before sending.
+- e6f6f03: Let device owners retire uncertain work one original enrollment at a time without deleting the device or recording a successful stop.
+
 ## 0.1.0-rc.222
 
 ### Patch Changes
