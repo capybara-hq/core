@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startTestPostgres, type TestContainer } from "@capybara-hq/testing";
+import { startPostgresContainer, type TestContainer } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -89,7 +89,7 @@ const resolve = (name: string) => () => identity.resolve(name);
 const deps = (name: string) => ({ db, dbUrl: pgc.url, extensionDb: resolve(name), bus });
 
 beforeAll(async () => {
-  pgc = await startTestPostgres();
+  pgc = await startPostgresContainer();
   await prepareHostTestDb(pgc.url, NAMES);
   const raw = createDb(pgc.url, 3);
   db = kernelDb(raw);

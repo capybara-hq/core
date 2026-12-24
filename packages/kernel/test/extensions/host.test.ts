@@ -8,7 +8,7 @@ import {
   secret,
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { startPostgresContainer, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -57,7 +57,7 @@ vi.mock("../../src/ctx/create-ctx.js", async (importOriginal) => {
   };
 });
 
-let pg: Awaited<ReturnType<typeof startTestPostgres>>;
+let pg: Awaited<ReturnType<typeof startPostgresContainer>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
 let deps: KernelDeps;
 let redis: Redis;
@@ -85,7 +85,7 @@ const log = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeAll(async () => {
-  [pg, rd] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  [pg, rd] = await Promise.all([startPostgresContainer(), startTestRedis()]);
   // 宿主读写插件权限快照（内核表）
   await prepareHostTestDb(pg.url, [
     "badconfig",
