@@ -315,12 +315,14 @@ describe("the compaction model on the chat paths", () => {
 
   it("a manual compact keeps the #990 plan on C", async () => {
     const orgId = await newOrg();
+    await patchOrg(orgId, { promptSuggestions: "off" });
     const agentId = await newAgent(orgId, "fake-1");
 
     const run = async (): Promise<ConversationEvent[]> => {
       const conv = await createConv(owner, orgId, agentId);
-      // Name both conversations before their first turn so a background title job
-      // cannot add a usage event and shift the sequence numbers in one fixture.
+      // With suggestions off, name both conversations before their first turn.
+      // Either background job (title or suggestion) could append a usage event
+      // and shift the sequence numbers in just one conversation.
       const renamed = await owner({
         method: "PATCH",
         url: `/api/v1/orgs/${orgId}/conversations/${conv}`,
