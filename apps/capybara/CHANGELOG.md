@@ -1,5 +1,17 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.252
+
+### Patch Changes
+
+- 28ac003: Support both Docker Compose named-volume formats for personal storage. Verify
+  each store's read-only IPC slot and the initializer's six writable slots against
+  the declared mounts, effective local volumes and project inventory.
+- Updated dependencies [07339a5]
+- Updated dependencies [8795512]
+- Updated dependencies [e6f6f03]
+  - @capybara-hq/kernel@0.1.0-rc.223
+
 ## 0.1.0-rc.251
 
 ### Patch Changes
