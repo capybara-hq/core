@@ -18,6 +18,7 @@ import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "../helpers/database.js";
 import { truncateTables } from "../helpers/db.js";
 import { prepareHostTestDb, testExtensionIdentity } from "../helpers/extensions.js";
+import { cleanupInOrder } from "../helpers/fixture-cleanup.js";
 import {
   migrationLocksFree,
   migrationState,
@@ -92,9 +93,9 @@ beforeAll(async () => {
   pgc = await startPostgresContainer();
   await prepareHostTestDb(pgc.url, NAMES);
   const raw = createDb(pgc.url, 3);
+  destroyDb = () => raw.destroy();
   db = kernelDb(raw);
   identity = testExtensionIdentity(raw, pgc.url);
-  destroyDb = () => raw.destroy();
   dir = await mkdtemp(join(tmpdir(), "migrate-lock-"));
   await writeFile(
     join(dir, "0001_init.sql"),
@@ -102,9 +103,11 @@ beforeAll(async () => {
   );
 });
 afterAll(async () => {
-  await destroyDb?.();
-  await rm(dir, { recursive: true, force: true });
-  await pgc?.stop();
+  await cleanupInOrder(
+    () => destroyDb?.(),
+    () => (dir ? rm(dir, { recursive: true, force: true }) : undefined),
+    () => pgc?.stop(),
+  );
 });
 beforeEach(async () => {
   published.length = 0;

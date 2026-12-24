@@ -33,6 +33,7 @@ import {
   grantDeclaredRevision,
 } from "../helpers/approve-configured-fixture.js";
 import { prepareHostTestDb, testExtensionIdentity, testHost } from "../helpers/extensions.js";
+import { cleanupInOrder } from "../helpers/fixture-cleanup.js";
 import { pluginTgz } from "../helpers/plugin-packages.js";
 import { migrationLocksFree, migrationState } from "../helpers/reviewed-migrations.js";
 
@@ -60,6 +61,7 @@ vi.mock("../../src/ctx/create-ctx.js", async (importOriginal) => {
 let pg: Awaited<ReturnType<typeof startPostgresContainer>>;
 let rd: Awaited<ReturnType<typeof startTestRedis>>;
 let deps: KernelDeps;
+let destroyDb: () => Promise<void>;
 let redis: Redis;
 let sub: ReturnType<typeof createBusSubscriber>;
 const hosts: ExtensionHost[] = [];
@@ -85,7 +87,8 @@ const log = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 beforeAll(async () => {
-  [pg, rd] = await Promise.all([startPostgresContainer(), startTestRedis()]);
+  pg = await startPostgresContainer();
+  rd = await startTestRedis();
   // 宿主读写插件权限快照（内核表）
   await prepareHostTestDb(pg.url, [
     "badconfig",
@@ -109,8 +112,10 @@ beforeAll(async () => {
   ]);
   redis = new Redis(rd.url);
   sub = createBusSubscriber(() => new Redis(rd.url));
+  const db = createDb(pg.url, 5);
+  destroyDb = () => db.destroy();
   deps = {
-    db: createDb(pg.url, 5),
+    db,
     dbUrl: pg.url,
     redis,
     locks: new LockService(redis, createLogger("error")),
@@ -125,11 +130,14 @@ beforeAll(async () => {
   };
 });
 afterAll(async () => {
-  await Promise.all(hosts.map((h) => h.close()));
-  await sub.close();
-  redis.disconnect();
-  await deps.db.destroy();
-  await Promise.all([pg.stop(), rd.stop()]);
+  await cleanupInOrder(
+    ...hosts.map((h) => () => h.close()),
+    () => sub?.close(),
+    () => redis?.disconnect(),
+    () => destroyDb?.(),
+    () => pg?.stop(),
+    () => rd?.stop(),
+  );
 });
 
 describe("ExtensionHost", () => {
