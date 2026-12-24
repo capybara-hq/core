@@ -3,15 +3,15 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "0b7172f2d3aaf2a35d2dab777205732e64c0839b"
+    "commit": "337a3e542d11f7a4a64777a4da39f21f73e102f9"
   },
   "plugins": [
     {
       "name": "openai-compatible",
       "source": "npm",
       "npm": "@capybara-hq/plugin-openai-compatible",
-      "version": "0.1.0-rc.22",
-      "integrity": "sha512-ii7pDA1ersCphpwIDLtjgFfKM/jwxjRxuQNDZ4ZI8wzbUceG+MPZi1dAFz7E0++XVzMS7gyvK99F5dZmVsJ2jg==",
+      "version": "0.1.0-rc.23",
+      "integrity": "sha512-U/VoPWcmUcTXRcvLIZ607g0nXZXgqSZSQAGS+f3MRT3fQBsjom19/6WvrH6kEnpnovDq/chHwn8lPiVSQltOqQ==",
       "required": false
     },
     {

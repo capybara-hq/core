@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
 const plugin = "openai-compatible";
-const version = "0.1.0-rc.22";
+const version = "0.1.0-rc.23";
 const integrity =
-  "sha512-ii7pDA1ersCphpwIDLtjgFfKM/jwxjRxuQNDZ4ZI8wzbUceG+MPZi1dAFz7E0++XVzMS7gyvK99F5dZmVsJ2jg==";
+  "sha512-U/VoPWcmUcTXRcvLIZ607g0nXZXgqSZSQAGS+f3MRT3fQBsjom19/6WvrH6kEnpnovDq/chHwn8lPiVSQltOqQ==";
 const sha512 = Buffer.from(integrity.slice(7), "base64").toString("hex");
 const keys = [
   "config.deployment.secret:apiKeys",
@@ -130,10 +130,15 @@ function main() {
     check(calls.length >= 1 && calls.length <= 2, "attempt count");
     check(provider.length === calls.length, "provider");
     check(matched.length === calls.length, "model");
-    check(calls.every((e) => e.payload.fallback === false), "fallback");
+    check(
+      calls.every((e) => e.payload.fallback === false),
+      "fallback",
+    );
     check(failures.length === 1 && (code === "model.auth" || code === "model.network"), "refusal");
     check(
-      !value.events.some((e) => ["assistant_message", "run_finished", "run_aborted"].includes(e.type)),
+      !value.events.some((e) =>
+        ["assistant_message", "run_finished", "run_aborted"].includes(e.type),
+      ),
       "turn",
     );
     return;
