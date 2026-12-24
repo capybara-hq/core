@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AppendEvent } from "../../src/conversations/event-log.js";
-import { PurposeAttemptError } from "../../src/models/purposes.js";
+import { ModelPurposesService, PurposeAttemptError } from "../../src/models/purposes.js";
 import type { LoopContext } from "../../src/runtime/loop.js";
 import { checkProgress, checkSummary } from "../../src/runtime/loop-check.js";
 import type { LoopFingerprint } from "../../src/runtime/loop-detection.js";
+import { RunExecution } from "../../src/runtime/run-execution.js";
 
 const failure: LoopFingerprint = {
   calls: "raw-id",
@@ -76,6 +77,129 @@ function fixture(reply = "STUCK") {
   } as unknown as Deps;
   return { rows, chat, deps, run: () => checkProgress(deps, ctx, 2, "[[1,0,2,0],[1,0,2,0]]") };
 }
+// Exercise the real purpose, stream opener and consumer. Only resolution and storage are fake.
+function streamFixture() {
+  const { deps, rows } = fixture();
+  const controller = new AbortController();
+  const failure = new Error("provider failed on open");
+  const stream = vi.fn(() => {
+    throw failure;
+  });
+  const service: ModelPurposesService = Object.assign(Object.create(ModelPurposesService.prototype), {
+    resolve: async () => ({ model: { provider: "p", model: "m" }, params: {} }),
+    providers: {
+      resolve: async () => ({
+        provider: { stream },
+        info: { id: "m", parameters: [], maxOutputTokens: 16, streamIdleTimeoutMs: 30000 },
+      }),
+    },
+  });
+  const errors: unknown[] = [];
+  deps.purposes = {
+    chat: async (...args) => {
+      try {
+        return await service.chat(...args);
+      } catch (error) {
+        errors.push(error);
+        throw error;
+      }
+    },
+  };
+  const run = () =>
+    checkProgress(
+      deps,
+      {
+        ...ctx,
+        signal: controller.signal,
+        parent: {
+          runId: "parent",
+          budgetRunId: "budget",
+          conversationId: "root",
+          callId: "x",
+          depth: 0,
+          rootConversationId: "root",
+        },
+      },
+      2,
+      "[]",
+    );
+  return { run, rows, controller, stream, errors, failure, counted: deps.stepLog.appendCounted };
+}
+
+describe("loop check dispatch boundary", () => {
+  it.each(["cancel", "deadline"])(
+    "does not bill or dispatch after a late second claim on %s",
+    async (mode) => {
+      const { run, rows, controller, stream, errors, counted } = streamFixture();
+      let entered!: () => void;
+      let release!: () => void;
+      const parked = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const claim = vi
+        .spyOn(RunExecution, "assertClaim")
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(() => {
+          entered();
+          return gate;
+        });
+      const pending = run();
+      try {
+        await parked;
+        expect(claim).toHaveBeenCalledTimes(2);
+        expect(rows.map((e) => e.payload)).toMatchObject([{ phase: "dispatch" }]);
+        if (mode === "cancel") controller.abort();
+        else await vi.advanceTimersByTimeAsync(10000);
+        expect(await pending).toBe(false);
+        const settled = structuredClone(rows);
+        release();
+        // Drain the resumed generator and its queued return before checking for late effects.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(await run()).toBe(false);
+        expect(rows).toEqual(settled);
+        expect(stream).not.toHaveBeenCalled();
+        expect(rows.filter((e) => e.type === "usage")).toEqual([]);
+        expect(counted).not.toHaveBeenCalled();
+        expect(errors).toMatchObject([{ name: "StepAborted" }]);
+        expect(rows.map((e) => e.payload)).toMatchObject([
+          { phase: "dispatch" },
+          { phase: "result" },
+        ]);
+      } finally {
+        release();
+        controller.abort();
+        claim.mockRestore();
+        vi.useRealTimers();
+        await pending;
+      }
+    },
+  );
+
+  it("estimates once when provider.stream itself throws after the second claim", async () => {
+    const { run, rows, stream, errors, failure, counted } = streamFixture();
+    expect(await run()).toBe(false);
+    expect(await run()).toBe(false);
+    expect(stream).toHaveBeenCalledOnce();
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(PurposeAttemptError);
+    expect((errors[0] as PurposeAttemptError).cause).toBe(failure);
+    expect(rows.map((e) => e.type)).toEqual(["loop_check", "loop_check", "usage"]);
+    expect(rows[1]?.payload).toMatchObject({ phase: "result", outcome: "failed" });
+    expect(rows[2]?.payload).toMatchObject({ purpose: "loop_check", outputTokens: 0 });
+    expect((rows[2]?.payload as { inputTokens: number }).inputTokens).toBeGreaterThan(0);
+    expect(counted).toHaveBeenCalledOnce();
+    expect(counted).toHaveBeenCalledWith(
+      "c",
+      { parentRunId: "parent", budgetRunId: "budget" },
+      rows.slice(1),
+    );
+  });
+});
+
 describe("auxiliary execution", () => {
   it.each(["STUCK", "PROGRESS", "not STUCK", "disabled", "timeout"])(
     "records %s once across a retried boundary",
