@@ -2,6 +2,7 @@ use strict;
 use warnings;
 use Test::More;
 use JSON::PP;
+use FindBin qw($Bin);
 require './docker/personal.pl';
 
 my $m=decode_json(read_file(shift));
@@ -67,5 +68,72 @@ for my $name (qw(api worker gateway init ipc-init)) {
  push @{$other->{Mounts}},$kernel->{Mounts}[-1];
  local $image->{Config}{Volumes}={$plugins=>{}};
  ok(!eval {check_container($m,$slot,$other,$image);1},'slot cannot inherit kernel volume');
+}
+# rc.250 on Docker Desktop 29.10.2 / Compose 5.8.1 (arm64), created only.
+# Expand the verified slot names and destinations from the sanitized projection.
+# The plugin volume name is synthetic. No daemon paths or container IDs are needed.
+my $mac=file_json("$Bin/personal-mac-mounts.json")->{services};
+my @stores=map {("store-$_-control","store-$_-standard")} qw(api worker gateway);
+is_deeply([sort keys %$mac],[sort (@stores,'ipc-init')],'seven captured mount records');
+for my $name (@stores,'ipc-init') {
+ my ($original)=grep {$_->{Config}{Labels}{'com.docker.compose.service'} eq $name}
+     values %{$fixture->{container}};
+ my $base=$fixture->{image}{$original->{Config}{Image}};
+ my $row=decode_json(encode_json($original));
+ $row->{Mounts}=$mac->{$name}{Mounts};
+ delete $row->{HostConfig}{Mounts};
+ $row->{HostConfig}{Binds}=$mac->{$name}{HostConfig}{Binds};
+ my $validate=sub {check_container($m,$name,$_[0],$base,{}); 1};
+ my $refusal="personal: Unexpected $name image, command, mounts or privileges. Restore the matching release.\n";
+ if ($name eq 'ipc-init') {
+  is(scalar @{$row->{HostConfig}{Binds}},6,'initializer has six explicit declarations');
+  eval {$validate->($row)};
+  is($@,$refusal,'writable initializer declarations remain out of scope');
+  next;
+ }
+
+ my $source="capybara-personal_$name";
+ my $bind="${source}:/ipc:ro";
+ is_deeply($row->{HostConfig}{Binds},[$bind],"$name has exactly its own read-only declaration");
+ my $accepted=eval {$validate->($row)};
+ my $error=$@;
+ ok($accepted,"$name accepts its exact read-only named volume");
+ if (!$accepted) {
+  # On the old launcher, isolate Binds without making absence a success contract.
+  is($error,$refusal,"$name reached the launcher check");
+  my $control=decode_json(encode_json($row));
+  delete $control->{HostConfig}{Binds};
+  ok(eval {$validate->($control)},"$name baseline differs only by removing Binds");
+ }
+
+ my $other='capybara-personal_'.($name eq $stores[0] ? $stores[1] : $stores[0]);
+ my $structured={Type=>'volume',Source=>$source,Target=>'/ipc',ReadOnly=>JSON::PP::true};
+ for my $case (
+  ['duplicate',sub {push @{$_[0]{HostConfig}{Binds}},$bind}],
+  ['extra',sub {push @{$_[0]{HostConfig}{Binds}},"${other}:/extra:ro"}],
+  ['wrong slot',sub {$_[0]{HostConfig}{Binds}=["${other}:/ipc:ro"]}],
+  ['host path',sub {$_[0]{HostConfig}{Binds}=['/tmp/not-a-volume:/ipc:ro']}],
+  ['wrong target',sub {$_[0]{HostConfig}{Binds}=["${source}:/other:ro"]}],
+  ['writable',sub {$_[0]{HostConfig}{Binds}=["${source}:/ipc:rw"]}],
+  ['implicit mode',sub {$_[0]{HostConfig}{Binds}=["${source}:/ipc"]}],
+  ['unknown option',sub {$_[0]{HostConfig}{Binds}=["$bind,z"]}],
+  ['mixed declarations',sub {$_[0]{HostConfig}{Mounts}=[$structured]}],
+  ['conflicting declarations',sub {$_[0]{HostConfig}{Mounts}=[{%$structured,Source=>$other}]}],
+  ['missing mount',sub {$_[0]{Mounts}=[]}],
+  ['duplicate mount',sub {push @{$_[0]{Mounts}},$_[0]{Mounts}[0]}],
+  ['wrong effective source',sub {$_[0]{Mounts}[0]{Name}=$other}],
+  ['wrong effective driver',sub {$_[0]{Mounts}[0]{Driver}='other'}],
+  ['effective host bind',sub {$_[0]{Mounts}[0]{Type}='bind'}],
+  ['effective writable',sub {$_[0]{Mounts}[0]{RW}=JSON::PP::true}],
+  ['missing RW',sub {delete $_[0]{Mounts}[0]{RW}}],
+  ['numeric RW',sub {$_[0]{Mounts}[0]{RW}=0}],
+  ['mode mismatch',sub {$_[0]{Mounts}[0]{Mode}='rw'}],
+ ) {
+  my ($label,$change)=@$case;
+  my $bad=decode_json(encode_json($row));
+  $change->($bad);
+  eval {$validate->($bad)};
+  is($@,$refusal,"$name rejects $label");
+ }
 }
 done_testing();
