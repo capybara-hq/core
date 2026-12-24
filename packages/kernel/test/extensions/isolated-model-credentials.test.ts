@@ -35,6 +35,7 @@ import {
 import {
   createModelGateway,
   type ModelGateway,
+  ModelRouteEvidence,
 } from "../../src/extensions/isolated/model-gateway.js";
 import { parseLoadGate } from "../../src/extensions/org-levels.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -992,6 +993,8 @@ describe("private model callback binding", () => {
       });
       if (!transport) throw Error("Missing transport");
       const grants = new Set([credentialPlacementKey(declaration)]);
+      let generation = 1;
+      let confirmed = true;
       const reasons: string[] = [];
       const gateway = createModelGateway({
         schema,
@@ -999,9 +1002,12 @@ describe("private model callback binding", () => {
         read: () => loaded.data,
         origin: () => origin,
         declarations: [declaration],
-        generation: () => 1,
-        grant: async (key) => {
-          if (!grants.has(key)) throw Error("Not approved");
+        generation: () => generation,
+        grant: async (key, missing) => {
+          if (!grants.has(key)) {
+            if (confirmed) missing?.(() => confirmed && !grants.has(key));
+            throw Error("Not approved");
+          }
           return lifetime.signal;
         },
         warn: (_, reason) => reasons.push(reason),
@@ -1022,7 +1028,9 @@ describe("private model callback binding", () => {
         gateway,
       );
       try {
+        const evidence = new ModelRouteEvidence();
         scope.model = {
+          routeEvidence: evidence,
           method: "model.stream",
           sha512: "fixture",
           read: vi.fn(),
@@ -1040,8 +1048,27 @@ describe("private model callback binding", () => {
         await expect(run()).rejects.toMatchObject({ code: "refused" });
         expect(reasons.includes("consent")).toBe(true);
         expect(received).toHaveLength(0);
+        expect(evidence.confirmed()).toBe(true);
+        generation++;
+        expect(evidence.confirmed()).toBe(false);
+        confirmed = false;
+        const uncertain = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: uncertain };
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(uncertain.confirmed()).toBe(false);
+        confirmed = true;
+        const multiple = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: multiple };
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(multiple.confirmed()).toBe(true);
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(multiple.confirmed()).toBe(false);
+        expect(received).toHaveLength(0);
         grants.add(modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" }));
+        const allowed = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: allowed };
         const reply = (await run()) as { status: number; stream: string };
+        expect(allowed.confirmed()).toBe(false);
         expect(reply.status === 200).toBe(true);
         const chunk = (await call("net.read", reply.stream)) as { bytes: Uint8Array };
         expect(chunk.bytes.length === 1 && chunk.bytes[0] === 75).toBe(true);

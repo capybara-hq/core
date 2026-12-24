@@ -2451,14 +2451,18 @@ export function createExtensionContext(
             return modelSend(request, current);
           },
           generation: () => lease?.current()?.generation,
-          grant: async (key) => {
+          grant: async (key, missing) => {
             if (
               gatewayLevels?.get(gateway.field) !== "override" ||
               gatewayLevels.get(gateway.model.key) !== "override" ||
-              !lease ||
-              !(await lease.confirm(key))
+              !lease
             )
               throw new Error(gateway.error);
+            if (!(await lease.confirm(key))) {
+              if (missing && lease.confirmedMissing(key))
+                missing(() => lease.confirmedMissing(key));
+              throw new Error(gateway.error);
+            }
             return lease.signal(key);
           },
           warn: (orgId, reason) => deps.log.warn(gateway.error, { plugin: name, orgId, reason }),

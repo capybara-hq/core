@@ -543,6 +543,22 @@ export class PermissionLease {
     return !this.closed && epoch !== undefined && this.valid(epoch) && this.wouldAllow(key);
   }
 
+  /** Positive evidence of a missing capability. Never infer this from a failed confirmation. */
+  confirmedMissing(key: string): boolean {
+    const epoch = this.owner.epochs.fresh();
+    return (
+      !this.closed &&
+      !this.held &&
+      !this.detached &&
+      epoch !== undefined &&
+      this.valid(epoch) &&
+      this.state?.status === "approved" &&
+      classifyKey(key).kind === "capability" &&
+      !this.state.refused.has(key) &&
+      !this.state.serving.has(key)
+    );
+  }
+
   /** Only a fully confirmed, unrevoked lease can keep a generation serving during prewarm. */
   confirmedForCutover(): boolean {
     const epoch = this.owner.epochs.fresh();

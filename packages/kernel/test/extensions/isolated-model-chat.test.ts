@@ -39,6 +39,7 @@ function chat(
   source: (signal: AbortSignal) => AsyncIterable<ModelStreamEvent>,
   parent = new AbortController(),
   idle = 1000,
+  routeDenied?: () => boolean,
 ) {
   const a = new PassThrough(),
     b = new PassThrough();
@@ -62,14 +63,18 @@ function chat(
     ]),
   });
   peers.push(caller, receiver);
-  return modelChat(parent.signal, idle, (signal, stream) =>
-    caller.call("model.stream", null, {
-      stream,
-      signal,
-      timeoutMs: 200,
-      lease: { hardMs: 100_000 },
-      cancelGraceMs: 50,
-    }),
+  return modelChat(
+    parent.signal,
+    idle,
+    (signal, stream) =>
+      caller.call("model.stream", null, {
+        stream,
+        signal,
+        timeoutMs: 200,
+        lease: { hardMs: 100_000 },
+        cancelGraceMs: 50,
+      }),
+    routeDenied ? { routeDenied } : undefined,
   );
 }
 function events(...items: ModelStreamEvent[]) {
@@ -77,6 +82,27 @@ function events(...items: ModelStreamEvent[]) {
     yield* items;
   };
 }
+it("prefers a confirmed route denial only for a bare terminal network failure", async () => {
+  const denied = () => true;
+  const withDenial = (source: Parameters<typeof chat>[0]) => chat(source, undefined, 1000, denied);
+  await expect(withDenial(events()).next()).rejects.toMatchObject({ kind: "auth" });
+  expect(await collect(withDenial(events(delta, done)))).toEqual([delta, done]);
+  const partial = withDenial(events(delta));
+  await partial.next();
+  await expect(partial.next()).rejects.toMatchObject({ kind: "network" });
+  for (const kind of ["timeout", "aborted", "network"] as const) {
+    const stream = withDenial(() => {
+      throw new ModelError(kind, "provider", { retryAfterMs: 1 });
+    });
+    await expect(stream.next()).rejects.toMatchObject({ kind });
+  }
+  const cancelled = new AbortController();
+  cancelled.abort();
+  await expect(chat(events(), cancelled, 1000, denied).next()).rejects.toMatchObject({
+    kind: "aborted",
+  });
+});
+
 it("holds completion through EOF, including interleaved tools, hidden thinking and opaque data", async () => {
   const opaque = { provider: "vendor", model: "m", data: { signature: "x" } };
   const second = { ...tool, id: "b" };

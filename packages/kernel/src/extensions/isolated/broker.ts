@@ -794,6 +794,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           scope.model.confirm,
           scope.authoritySignal,
           idleTimeoutMs,
+          scope.model.routeEvidence,
         );
       }
       const imageResult =
@@ -1223,6 +1224,8 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
     logText(logWindows.failure, scope, message);
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
+    if (scope.model?.routeEvidence && !method.startsWith("broker.log."))
+      scope.model.routeEvidence.request();
     if (deviceCallback(method, scope))
       return dispatchDeviceStep(method, args, scope, signal, requester, options);
     if (
