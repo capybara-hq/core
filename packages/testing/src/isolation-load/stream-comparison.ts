@@ -6,15 +6,16 @@ import { writeFile } from "node:fs/promises";
 import { cpus, platform } from "node:os";
 import { PassThrough } from "node:stream";
 import { setTimeout as pace } from "node:timers/promises";
-import { STANDARD_CAPACITY } from "../../../kernel/src/config/capacity-presets.js";
-import { writeModelStream } from "../../../kernel/src/extensions/isolated/child-streams.js";
-import { createRpcBudget, IsolatedRpcPeer } from "../../../kernel/src/extensions/isolated/rpc.js";
 import {
+  createRpcBudget,
+  IsolatedRpcPeer,
   recordEncoder,
+  resolveCapacity,
   type StreamConsumer,
   type StreamHandler,
-} from "../../../kernel/src/extensions/isolated/rpc-stream.js";
-import type { ModelStreamEvent } from "../../../plugin-sdk/src/model.js";
+  writeModelStream,
+} from "@capybara-hq/kernel";
+import type { ModelStreamEvent } from "@capybara-hq/plugin-sdk";
 import { mixLoad } from "./load-model.js";
 import { D3_BUDGETS } from "./profile.js";
 import { ciProfile } from "./profiles/ci.js";
@@ -24,6 +25,7 @@ type Shape = { name: string; streams: number; deltas: number; interval: number }
 type Source = Shape & { index: number };
 type Arm = "direct" | "isolated" | "unbatched";
 const limits = { maxRecordBytes: 16384, maxEvents: 100_001, maxBytes: 16 * 1024 * 1024 };
+const STANDARD_CAPACITY = resolveCapacity(undefined);
 function budget() {
   return createRpcBudget({
     framesPerSecond: 4 * STANDARD_CAPACITY.ingressFramesPerSecond,

@@ -15,6 +15,7 @@ import { claimCases, delayChange, exerciseClaimWindow } from "./multipart-claim-
 import { replica } from "./multipart-delivery.js";
 import { fixture, key, valid } from "./multipart-loopback.js";
 import { writerProgress } from "./multipart-writer.js";
+import { rethrowWriterFailure } from "./multipart-writer-failure.js";
 
 export const reservationCases = [
   "locks-public",
@@ -51,6 +52,11 @@ function requireCapture(
   readonly revalidate: NonNullable<CleanupReservation["revalidate"]>;
 } {
   if (typeof reservation.revalidate !== "function") throw Error("No credential capture");
+}
+
+function writerTarget(reservation: CleanupReservation) {
+  requireCapture(reservation);
+  return reservation;
 }
 
 async function checkModes(
@@ -165,64 +171,71 @@ export async function exerciseReservation(
   };
   storageDiagnostics.subscribe(observe);
   try {
-    let sent = true;
-    if (window && notices) {
-      sent = await exerciseClaimWindow(
-        window,
-        cli,
-        b,
-        reservation,
-        owner,
-        notices,
-        () => terminals[0],
-      );
-    } else {
-      using claim = vi.spyOn(reservation, "claim");
-      if (scenario.startsWith("writer-")) {
-        requireCapture(reservation);
-        using methods = vi.spyOn(reservation, "revalidate");
-        await owner.create("text/plain");
-        // Probe a real reserved DELETE separately from cancellation. A queued
-        // install writer can legitimately stall cancellation-time proof refresh.
-        await writerProgress(cli, b, () => reservation.revalidate("DELETE"));
-        expect(claim).not.toHaveBeenCalled();
-        expect(tls.requests.map((r) => r.method)).toEqual(["POST"]);
-        expect(terminals).toHaveLength(0);
-        const after = await b.store.current();
-        expect(
-          after?.epoch === policy.epoch &&
-            after.credential_generation === policy.credential_generation &&
-            after.state === "enabled",
-        ).toBe(true);
-        owner.cancel();
-        await vi.waitFor(() => expect(terminals[0]?.releaseConfirmed).toBe(true), { interval: 2 });
-        expect(methods.mock.calls).toEqual([["POST"], ["DELETE"], ["DELETE"]]);
+    using claim = window && notices ? undefined : vi.spyOn(reservation, "claim");
+    const writer = scenario.startsWith("writer-") ? writerTarget(reservation) : undefined;
+    using methods = writer ? vi.spyOn(writer, "revalidate") : undefined;
+    try {
+      let sent = true;
+      if (window && notices) {
+        sent = await exerciseClaimWindow(
+          window,
+          cli,
+          b,
+          reservation,
+          owner,
+          notices,
+          () => terminals[0],
+        );
       } else {
-        await checkModes(cli, url, reservation, owner, () => terminals[0]);
+        if (writer && methods) {
+          await owner.create("text/plain");
+          // Probe a real reserved DELETE separately from cancellation. A queued
+          // install writer can legitimately stall cancellation-time proof refresh.
+          await writerProgress(cli, b, () => writer.revalidate("DELETE"));
+          expect(claim).not.toHaveBeenCalled();
+          expect(tls.requests.map((r) => r.method)).toEqual(["POST"]);
+          expect(terminals).toHaveLength(0);
+          const after = await b.store.current();
+          expect(
+            after?.epoch === policy.epoch &&
+              after.credential_generation === policy.credential_generation &&
+              after.state === "enabled",
+          ).toBe(true);
+          owner.cancel();
+          await vi.waitFor(() => expect(terminals[0]?.releaseConfirmed).toBe(true), {
+            interval: 2,
+          });
+          expect(methods.mock.calls).toEqual([["POST"], ["DELETE"], ["DELETE"]]);
+        } else {
+          await checkModes(cli, url, reservation, owner, () => terminals[0]);
+        }
+        expect(claim).toHaveBeenCalledTimes(1);
       }
-      expect(claim).toHaveBeenCalledTimes(1);
+      expect(terminals).toHaveLength(1);
+      expect(terminals[0]).toMatchObject({
+        reason: sent ? "abort_acknowledged" : "connection_lost",
+        claimed: sent,
+        handedOff: sent,
+        acknowledged: sent,
+        httpStatus: sent ? 204 : 0,
+        releaseConfirmed: true,
+        idBound: true,
+      });
+      const calls = tls.requests.map((r) => [r.method, r.signed]);
+      if (sent) {
+        expect(calls).toEqual([
+          ["POST", true],
+          ["DELETE", true],
+        ]);
+        expect(tls.requests[0]?.socket === tls.requests[1]?.socket).toBe(true);
+      } else expect(calls).toEqual([["POST", true]]);
+      expect(tls.connections()).toBe(1);
+      expect(owners.size).toBe(0);
+      expect(await b.store.drain(policy.epoch)).toBe("drained");
+    } catch (error) {
+      if (claim && methods) rethrowWriterFailure(error, claim, methods, terminals);
+      throw error;
     }
-    expect(terminals).toHaveLength(1);
-    expect(terminals[0]).toMatchObject({
-      reason: sent ? "abort_acknowledged" : "connection_lost",
-      claimed: sent,
-      handedOff: sent,
-      acknowledged: sent,
-      httpStatus: sent ? 204 : 0,
-      releaseConfirmed: true,
-      idBound: true,
-    });
-    const calls = tls.requests.map((r) => [r.method, r.signed]);
-    if (sent) {
-      expect(calls).toEqual([
-        ["POST", true],
-        ["DELETE", true],
-      ]);
-      expect(tls.requests[0]?.socket === tls.requests[1]?.socket).toBe(true);
-    } else expect(calls).toEqual([["POST", true]]);
-    expect(tls.connections()).toBe(1);
-    expect(owners.size).toBe(0);
-    expect(await b.store.drain(policy.epoch)).toBe("drained");
   } finally {
     storageDiagnostics.unsubscribe(observe);
     owner.cancel();

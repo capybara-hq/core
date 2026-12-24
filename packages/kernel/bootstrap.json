@@ -3,15 +3,15 @@
   "schemaVersion": 1,
   "marketplace": {
     "url": "https://github.com/capybara-hq/plugins.git",
-    "commit": "ba146719db676de642c77ab8983c20c42f88f60e"
+    "commit": "337a3e542d11f7a4a64777a4da39f21f73e102f9"
   },
   "plugins": [
     {
       "name": "openai-compatible",
       "source": "npm",
       "npm": "@capybara-hq/plugin-openai-compatible",
-      "version": "0.1.0-rc.21",
-      "integrity": "sha512-HnR4/+iWcAVwUlkTBcI3cV1N/cPXa3Bfj6f9n4sfAzFattrcRGILHzXCM7hHPgs1pcZQrmDHpQrLom8FrvjYEQ==",
+      "version": "0.1.0-rc.23",
+      "integrity": "sha512-U/VoPWcmUcTXRcvLIZ607g0nXZXgqSZSQAGS+f3MRT3fQBsjom19/6WvrH6kEnpnovDq/chHwn8lPiVSQltOqQ==",
       "required": false
     },
     {
@@ -26,40 +26,40 @@
       "name": "anthropic",
       "source": "npm",
       "npm": "@capybara-hq/plugin-anthropic",
-      "version": "0.1.0-rc.19",
-      "integrity": "sha512-xV/0Sy/0FCZjz1Z3Pn/Ni4aGEOpb2vi7XAU781XMl2JWteSyK2dTdNB0iDXAEqM3yUyweciYxFahfH8Fshx11g==",
+      "version": "0.1.0-rc.20",
+      "integrity": "sha512-75/IU0fJBAjjAVfyTBrsdaSFQywhhg5/7cPi/PdiG4yN0HJYGJ3A8TG1qsEYTUckKuXaeZPHxsYdwRj0SKKpEA==",
       "required": false
     },
     {
       "name": "openai",
       "source": "npm",
       "npm": "@capybara-hq/plugin-openai",
-      "version": "0.1.0-rc.20",
-      "integrity": "sha512-5mCTJD/5NJn0e+RITkFEH+810Q18QuMhZ0LNYDHa2YdATspPDE93KxAYW9Ftil0erlE8M4Jkd9hd5MI9RPjnSQ==",
+      "version": "0.1.0-rc.21",
+      "integrity": "sha512-klU70CLhhVbduCvt/pSvf2UscNdgm5SpJCtnC3XY4GSK0RKYmXxX6gg0kh9uYpAlKp2cq9h+K4zOWGCxw88rJg==",
       "required": false
     },
     {
       "name": "deepseek",
       "source": "npm",
       "npm": "@capybara-hq/plugin-deepseek",
-      "version": "0.1.0-rc.19",
-      "integrity": "sha512-9LfbtKwyBhGzePmivEHkKa44rrYjmlObU6MMvj1zVyF6X39NCIzIqYeL8/m1jTwRPze70gZe20fJdCEzNf+1OA==",
+      "version": "0.1.0-rc.20",
+      "integrity": "sha512-7f1glP5DZkjTV5h+yHtdyo33o8kLF8oUII5F6O1QU177rbqYNeKKFlUwIedmXDxujGtNeXqDvq/Ho/+EX2e9mA==",
       "required": false
     },
     {
       "name": "bailian",
       "source": "npm",
       "npm": "@capybara-hq/plugin-bailian",
-      "version": "0.1.0-rc.22",
-      "integrity": "sha512-xwf0qgfM4ujj11Aeuoa38U14h4GezrQ9HAOPHJRoYmWz34pqRKgqIPI5ymIxEBGObtX4mWfJNBHMfoM1LPCfUQ==",
+      "version": "0.1.0-rc.23",
+      "integrity": "sha512-jtcOLaDsV7AD+MTOF+OkNSpMps6EGJCPgqw3PLgJJeVjSPNWHlu9cf6DNp6V1RW0FURdFWR52pv19/ksN7yQaQ==",
       "required": false
     },
     {
       "name": "ark",
       "source": "npm",
       "npm": "@capybara-hq/plugin-ark",
-      "version": "0.1.0-rc.21",
-      "integrity": "sha512-zbi1S5sPso+8XtRgPw6mbyS14zDsvqJtwa7FFvMCx/npQkbB4zqqQMA3nJojrB1xbujR9qoK2KBls0ZWXpNb7A==",
+      "version": "0.1.0-rc.22",
+      "integrity": "sha512-uO9WQ8hexAI0Gbg4+t1n4gPxGZ0Kr/rapCitPXM3Igz/cYxpb4qLEMiloi9nYcym8RCsqf6zz/h/KC+9jRy81A==",
       "required": false
     },
     {
@@ -90,16 +90,16 @@
       "name": "device-docker",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-docker",
-      "version": "0.1.0-rc.46",
-      "integrity": "sha512-/nSZxeI8ShfjTeRcFT2OW0z0ACl1+Yzu+UJtMkZv3HLbcBonfeb6/DjvGBBMJ7RklFJuzWfZ5f44EFR2Hx6Ajg==",
+      "version": "0.1.0-rc.48",
+      "integrity": "sha512-+JB2GONk+LAwzJvuI6xYRpI97j8Qe3WxiLOK+L2SL3+U33hPd0+LP42LZeWL3+uJP3pc54ylX2/yWD24iI1dbg==",
       "required": false
     },
     {
       "name": "device-local",
       "source": "npm",
       "npm": "@capybara-hq/plugin-device-local",
-      "version": "0.1.0-rc.33",
-      "integrity": "sha512-y/a0sl4IMPkMszk66mYaQsTX/BNWpU8O9Jltao336HKK7r2I301U/v511HF3EPVL/LBaHgECuuUyuAizirZKuA==",
+      "version": "0.1.0-rc.34",
+      "integrity": "sha512-VYRVCd6D/OIkBZPDIjYR8us8eUeRemcDY5X8+8fOtGGgr3LHg3yArZVneCfQ5naLp6aLg3LNxBTcEsykvmVnwQ==",
       "required": false,
       "scope": "all"
     },

@@ -50,8 +50,15 @@ const lookup: LookupFn = async (host) => {
   lookups.push(host);
   if (host === "rebind.example") {
     const address = rebindAnswers.shift() ?? "10.0.0.1";
-    return [{ address, family: 4 }];
+    return [{ address, family: address.includes(":") ? 6 : 4 }];
   }
+  if (host === "mixed.example")
+    return [
+      { address: "93.184.216.34", family: 4 },
+      { address: "10.0.0.1", family: 4 },
+    ];
+  if (host === "empty.example") return [];
+  if (host === "wrong.example") return [{ address: "93.184.216.34", family: 4 }];
   const address = DNS[host];
   if (address === undefined) throw new Error(`no such host ${host}`);
   return [{ address, family: 4 }];
@@ -108,6 +115,7 @@ const PROXY_HEADERS = {
 
 function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
   const path = req.url ?? "/";
+  if ("servername" in socket) serverNames.push(socket.servername);
   handshakeHeadersSeen.push(
     Object.fromEntries(
       [...Object.keys(PROXY_HEADERS), "x-custom"].map((name) => [name, req.headers[name]]),
@@ -175,6 +183,9 @@ function onUpgrade(req: IncomingMessage, socket: Socket, head: Buffer) {
 let tlsServer: Server;
 let httpServer: Server;
 let proxy: Server;
+let secureProxy: Server;
+let secureProxyPort: number;
+const serverNames: unknown[] = [];
 let tlsPort: number;
 let httpPort: number;
 let proxyPort: number;
@@ -197,6 +208,7 @@ type TestConfig = {
   net: {
     allowInsecureLoopback: boolean;
     httpsProxy?: string;
+    proxyResolvesNames?: boolean;
     noProxy: string[];
     privateEndpoints: Record<string, PrivateEndpoint>;
     upgrades: UpgradeLimitsConfig;
@@ -240,6 +252,7 @@ function makeNet(o: NetOptions = {}) {
         }),
       upgrade: {
         ca: cert,
+        proxyCa: cert,
         dial: (ips, port) => {
           dialed.push([...ips]);
           return { address: "127.0.0.1", port };
@@ -299,23 +312,26 @@ beforeAll(async () => {
   httpPort = await listen(httpServer);
   // a CONNECT proxy that sends every target to the TLS server
   proxy = createHttpServer((_req, res) => res.writeHead(405).end());
-  proxy.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
-    connects.push(req.url ?? "");
-    const upstream = netConnect(tlsPort, "127.0.0.1", () => {
-      client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-      if (head.length > 0) upstream.write(head);
-      upstream.pipe(client);
-      client.pipe(upstream);
+  secureProxy = createHttpsServer({ cert, key });
+  for (const tunnel of [proxy, secureProxy])
+    tunnel.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
+      connects.push(req.url ?? "");
+      const upstream = netConnect(tlsPort, "127.0.0.1", () => {
+        client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head.length > 0) upstream.write(head);
+        upstream.pipe(client);
+        client.pipe(upstream);
+      });
+      upstream.on("error", () => client.destroy());
+      client.on("error", () => upstream.destroy());
     });
-    upstream.on("error", () => client.destroy());
-    client.on("error", () => upstream.destroy());
-  });
   proxyPort = await listen(proxy);
+  secureProxyPort = await listen(secureProxy);
 });
 
 afterAll(async () => {
   for (const socket of sockets) socket.destroy();
-  for (const s of [tlsServer, httpServer, proxy]) {
+  for (const s of [tlsServer, httpServer, proxy, secureProxy]) {
     s.closeAllConnections();
     await new Promise((r) => s.close(r));
   }
@@ -336,6 +352,7 @@ beforeEach(() => {
   dialed.length = 0;
   lookups.length = 0;
   connects.length = 0;
+  serverNames.length = 0;
   usage.length = 0;
   warnings.length = 0;
   peerCloses.length = 0;
@@ -409,6 +426,79 @@ describe("ctx.net.websocket: checks before and at connect time", () => {
     const reply = nextMessage(ws);
     ws.send("through the tunnel");
     expect(await reply).toBe("through the tunnel");
+  });
+
+  it.each(["http", "https"])(
+    "pins each public-only hop through a %s proxy and keeps the reviewed TLS identity",
+    async (scheme) => {
+      cfg.net.httpsProxy = `${scheme}://127.0.0.1:${scheme === "https" ? secureProxyPort : proxyPort}`;
+      rebindAnswers = ["93.184.216.40", "2606:4700:4700::1111"];
+      const net = makeNet();
+      const ws = track(
+        await net.websocket("wss://rebind.example:8443/same", {
+          publicOnly: true,
+          redirect: "follow",
+          orgId: "org-a",
+        }),
+      );
+      expect(connects).toEqual(["93.184.216.40:8443", "[2606:4700:4700::1111]:8443"]);
+      expect(serverNames).toEqual(["rebind.example", "rebind.example"]);
+      expect(seen.map((x) => x.host)).toEqual(["rebind.example:8443", "rebind.example:8443"]);
+      expect(lookups).toEqual(["rebind.example", "rebind.example"]);
+      expect(dialed).toEqual([]);
+      const closed = closeEvent(ws);
+      fenceExtensionNet(net, "org-a");
+      expect((await closed).code).toBe(1008);
+    },
+  );
+
+  it("cancels a pending public-only handshake through the tunnel", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    const caller = new AbortController();
+    const limiter = new UpgradeLimiter();
+    const opening = makeNet({ limiter }).websocket("wss://ws.example/hang", {
+      publicOnly: true,
+      signal: caller.signal,
+    });
+    const outcome = expect(opening).rejects.toThrow();
+    await until(() => held.length === 1, "the pinned handshake");
+    expect(connects).toEqual(["93.184.216.34:443"]);
+    const closed = new Promise((resolve) => (held[0] as Socket).once("close", resolve));
+    caller.abort();
+    await outcome;
+    await closed;
+    expect(limiter.openFor("slack")).toBe(0);
+  });
+
+  it("rejects a mismatched certificate behind a pinned tunnel", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    await expect(
+      makeNet().websocket("wss://wrong.example/ws", { publicOnly: true }),
+    ).rejects.toThrow(/cert|altnames/i);
+    expect(connects).toEqual(["93.184.216.34:443"]);
+    expect(seen).toEqual([]);
+  });
+
+  it.each(["gw.internal", "mixed.example", "empty.example"])(
+    "refuses public-only CONNECT before dialing for %s",
+    async (host) => {
+      cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+      await refused(makeNet().websocket(`wss://${host}/ws`, { publicOnly: true }));
+      expect(connects).toEqual([]);
+      expect(dialed).toEqual([]);
+    },
+  );
+
+  it("refuses delegated proxy resolution even for a literal but honors direct bypasses", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    cfg.net.proxyResolvesNames = true;
+    await expect(
+      makeNet().websocket("wss://93.184.216.34/ws", { publicOnly: true }),
+    ).rejects.toThrow("socket_address_unpinned");
+    cfg.net.noProxy = ["ws.example"];
+    track(await makeNet().websocket(wsUrl(), { publicOnly: true }));
+    expect(connects).toEqual([]);
+    expect(dialed).toEqual([["93.184.216.34"]]);
   });
 
   it("times out a handshake the server never answers", async () => {

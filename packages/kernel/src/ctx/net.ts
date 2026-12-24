@@ -1582,9 +1582,13 @@ export function createExtensionNet(
             },
             link.signal,
           );
-          // CONNECT sends the hostname even after a local DNS check. The proxy
-          // can resolve it independently, so only a direct dial can pin the IP.
-          if (req.publicOnly && (checked.route.proxyUrl !== undefined || !checked.route.ips.length))
+          // Delegated DNS cannot pin a reviewed socket. Reject this proxy mode
+          // even for literal targets, which still have a checked address.
+          if (
+            req.publicOnly &&
+            checked.route.proxyUrl !== undefined &&
+            auth.policy.proxy?.resolvesNames
+          )
             throw new Error("socket_address_unpinned");
           const socket = await dialChecked(
             checked,
@@ -1596,6 +1600,7 @@ export function createExtensionNet(
             },
             link.signal,
             cfg.handshakeTimeoutMs,
+            req.publicOnly ? "pinned" : "hostname",
           );
           const outcome = await handshake(socket, url, hopHeaders, link.signal);
           if (outcome.kind === "done") {

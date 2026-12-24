@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { chai, expect, it, vi } from "vitest";
 import { DeploymentProfileLease } from "../../src/extensions/deployment-profile.js";
 import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { CodecInvocation, CodecSinkBudget } from "../../src/extensions/isolated/codecs/index.js";
@@ -21,6 +21,7 @@ import {
   result,
   valid,
 } from "../helpers/multipart-loopback.js";
+import { rethrowWriterFailure } from "../helpers/multipart-writer-failure.js";
 
 it.each(["invalid", "disconnect"])(
   "never claims or sends DELETE on %s during credential verification",
@@ -659,3 +660,114 @@ it.each([
     }
   },
 );
+
+function caughtWriterError(...args: Parameters<typeof rethrowWriterFailure>) {
+  try {
+    rethrowWriterFailure(...args);
+  } catch (error) {
+    return error;
+  }
+  throw Error("Writer failure was swallowed");
+}
+
+it("reports only writer spy phases and preserves the assertion object", () => {
+  using output = vi.spyOn(console, "error").mockImplementation(() => {});
+  const error = new chai.AssertionError("synthetic assertion");
+  const record = (type: string) => ({
+    type,
+    get value(): never {
+      throw Error("Unexpected value access");
+    },
+  });
+  const methods = {
+    mock: {
+      calls: [["POST"], ["DELETE"], ["DELETE"]],
+      invocationCallOrder: [1, 3, 5],
+      results: Array.from({ length: 3 }, () => record("return")),
+      settledResults: Array.from({ length: 3 }, () => record("fulfilled")),
+    },
+  };
+  const terminal = [{ claimed: false }];
+  const mock = {
+    calls: [[]],
+    invocationCallOrder: [7],
+    results: [record("return")],
+    settledResults: [record("incomplete")],
+  };
+  const check = (expected: string) => {
+    output.mockClear();
+    expect(caughtWriterError(error, { mock }, methods, terminal)).toBe(error);
+    expect(output.mock.calls).toEqual([[`writer assertion: ${expected}`]]);
+  };
+  for (const phase of ["incomplete", "rejected", "fulfilled"]) {
+    mock.settledResults = [record(phase)];
+    check(`revalidate=fulfilled claim=${phase} claimed=false`);
+  }
+  mock.results = [record("throw")];
+  mock.settledResults = [record("rejected")];
+  check("revalidate=fulfilled claim=throw claimed=false");
+  mock.results = [record("return")];
+  mock.settledResults = [record("unexpected")];
+  check("revalidate=fulfilled claim=unknown claimed=false");
+  mock.settledResults = [record("fulfilled")];
+  check("revalidate=fulfilled claim=fulfilled claimed=false");
+  mock.invocationCallOrder = [4];
+  check("unknown");
+  mock.invocationCallOrder = [7];
+  methods.mock.calls[1] = ["POST"];
+  check("unknown");
+  methods.mock.calls[1] = ["DELETE"];
+  mock.calls.push([]);
+  check("unknown");
+  mock.calls.pop();
+  terminal.push({ claimed: true });
+  check("unknown");
+  terminal.pop();
+  mock.results = [];
+  check("unknown");
+});
+
+it("does not mask writer failures when the diagnostic or its sink fails", () => {
+  using output = vi.spyOn(console, "error").mockImplementation(() => {
+    throw Error("Synthetic sink failure");
+  });
+  const spy = vi.fn();
+  const other = Error("Synthetic non-assertion");
+  expect(caughtWriterError(other, spy, spy, [])).toBe(other);
+  expect(output).not.toHaveBeenCalled();
+  const assertion = new chai.AssertionError("synthetic assertion");
+  const broken = {
+    get mock(): never {
+      throw Error("Synthetic spy failure");
+    },
+  };
+  expect(caughtWriterError(assertion, broken, spy, [])).toBe(assertion);
+  expect(output).not.toHaveBeenCalled();
+  expect(caughtWriterError(assertion, spy, spy, [])).toBe(assertion);
+  expect(output).toHaveBeenCalledExactlyOnceWith("writer assertion: unknown");
+});
+
+it("projects a failed terminal match before both writer spies are restored", async () => {
+  using output = vi.spyOn(console, "error").mockImplementation(() => {});
+  const stub = {
+    async revalidate(_method: string) {},
+    async claim() {},
+  };
+  using methods = vi.spyOn(stub, "revalidate");
+  using claim = vi.spyOn(stub, "claim");
+  await stub.revalidate("POST");
+  await stub.revalidate("DELETE");
+  await stub.revalidate("DELETE");
+  await stub.claim();
+  const terminal = { claimed: false };
+  try {
+    expect(terminal).toMatchObject({ claimed: true });
+  } catch (error) {
+    expect(caughtWriterError(error, claim, methods, [terminal])).toBe(error);
+    expect(output).toHaveBeenCalledExactlyOnceWith(
+      "writer assertion: revalidate=fulfilled claim=fulfilled claimed=false",
+    );
+    return;
+  }
+  throw Error("Expected a terminal mismatch");
+});
