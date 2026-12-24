@@ -1,5 +1,22 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.221
+
+### Patch Changes
+
+- ac3bba0: Keep Docker service methods available with device-docker rc.48 and the reviewed
+  sandbox agent. Retain the rc.46 pairing for installations pending review.
+  The runtime sandbox and egress image digests stay unchanged.
+- b30cba7: Keep long service requests on isolated local devices from timing out when the lane startup
+  budget expires after the lane is ready. The original request deadline still applies.
+- fb57151: Allow isolated model endpoints to omit an optional secret key map. Private routes
+  still require exact consent, and credential references still require the selected
+  endpoint's own key.
+- 0b9f5b6: Distinguish full preflight wait queues from timeouts in isolation metrics and report the last blocking limit per replica.
+- 6ef76f8: The isolation stream comparison in the testing package imports the kernel and the SDK by package name
+  instead of by source paths that do not exist in an installed package. The kernel exports the isolated
+  stream helpers it needs.
+
 ## 0.1.0-rc.220
 
 ### Patch Changes

@@ -1,5 +1,26 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.250
+
+### Patch Changes
+
+- 0e8eb30: Pin device-local rc.34 for large service uploads with capybara-device rc.79 or later.
+  Rebuild the device-docker egress proxy from the pinned plugins commit for rc.48.
+  Update the six optional model providers together. Anthropic can list the first catalog
+  page without configured model IDs. Ark can discover endpoints in isolation and check
+  management access during setup when configured. Review the new revisions and approve
+  the current batch on upgrades. Fresh Compose deployments retain the two server
+  preapprovals and the separate personal storage review.
+- cf1359f: Stop each revoked client plugin immediately, even when another plugin has already
+  triggered a page reload. Repeated notifications request only one reload.
+- 42936c9: Give the kernel image a 60-second health check start period for cold starts. An early successful check still ends the grace period.
+- Updated dependencies [ac3bba0]
+- Updated dependencies [b30cba7]
+- Updated dependencies [fb57151]
+- Updated dependencies [0b9f5b6]
+- Updated dependencies [6ef76f8]
+  - @capybara-hq/kernel@0.1.0-rc.221
+
 ## 0.1.0-rc.249
 
 ### Patch Changes
