@@ -10,6 +10,7 @@ import type {
 } from "@opentelemetry/api";
 import { kernelMeter } from "../../infra/metrics/kernel-metrics.js";
 import type { GrantUncertainReason } from "./authorization.js";
+import type { PreflightCause, PreflightLimit } from "./preflight-slots.js";
 import type { ExtensionUsageCounters, UsageCounter } from "./usage.js";
 
 /**
@@ -601,7 +602,6 @@ export class IsolationObserver {
     instruments().coldWait.add(1, this.labels(call));
   }
 
-  /** `limit` names the full share for a preflight refusal: the org's slots or the principal's. */
   /** A gateway connection gave up after repeated unconfirmed grants (#2195). */
   gatewayGrantClosed(): void {
     instruments().rejections.add(1, {
@@ -611,8 +611,19 @@ export class IsolationObserver {
     });
   }
 
-  rejected(call: CallLabels, reason: RejectionReason, limit?: "org" | "principal"): void {
-    instruments().rejections.add(1, { ...this.labels(call), reason, ...(limit && { limit }) });
+  /** The last blocking limit and the serving wait queue's decision are independent. */
+  rejected(
+    call: CallLabels,
+    reason: RejectionReason,
+    limit?: PreflightLimit,
+    cause?: PreflightCause,
+  ): void {
+    instruments().rejections.add(1, {
+      ...this.labels(call),
+      reason,
+      ...(limit && { limit }),
+      ...(reason === "preflight_limit" && cause && { cause }),
+    });
   }
 
   callbackQueued(call: CallLabels, seconds: number): void {

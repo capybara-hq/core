@@ -1,0 +1,39 @@
+# Added only after the fresh and stale server preseed checks on a disposable isolation host.
+x-test-role: &test-role
+  environment:
+    CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__ENDPOINTS: >-
+      [{"name":"smoke","dialect":"generic","baseUrl":"https://smoke-model:8080/v1","models":[{"id":"echo","contextWindow":32768,"maxOutputTokens":2048}]}]
+    CAPYBARA_NET__PRIVATE_ENDPOINTS__LLM_GATEWAY__ORIGIN: https://smoke-model:8080
+    CAPYBARA_NET__PRIVATE_ENDPOINTS__LLM_GATEWAY__PLUGINS: '["openai-compatible"]'
+    NODE_EXTRA_CA_CERTS: /tmp/model-ca.pem
+  configs:
+    - source: model-ca
+      target: /tmp/model-ca.pem
+
+services:
+  api: *test-role
+  worker: *test-role
+  gateway: *test-role
+  smoke-model:
+    image: capybara-api:${CAPYBARA_VERSION:-test}
+    entrypoint: ["node", "/tmp/compose-model.mjs", "tls"]
+    configs:
+      - source: smoke-model
+        target: /tmp/compose-model.mjs
+      - source: model-cert
+        target: /tmp/model-cert.pem
+    secrets:
+      - model-key
+    healthcheck:
+      disable: true
+
+configs:
+  smoke-model:
+    file: ./test/compose-model.mjs
+  model-ca:
+    file: ${SMOKE_TLS_DIR:?}/ca.pem
+  model-cert:
+    file: ${SMOKE_TLS_DIR:?}/cert.pem
+secrets:
+  model-key:
+    file: ${SMOKE_TLS_DIR:?}/key.pem

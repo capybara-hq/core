@@ -155,7 +155,7 @@ EXPOSE 8080
 
 # Every role serves /healthz and /readyz (worker-only processes expose just those two). The port
 # follows CAPYBARA_HTTP__PORT; when the port comes from a config file instead, override the check.
-HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=3 \
   CMD ["node", "-e", "fetch(`http://127.0.0.1:${process.env.CAPYBARA_HTTP__PORT || 8080}/readyz`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 
 ENTRYPOINT ["node", "/app/bin/capybara.mjs"]

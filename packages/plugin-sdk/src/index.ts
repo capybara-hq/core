@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.149";
+export const SDK_VERSION = "0.1.0-rc.150";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./automation-template.js";
@@ -74,6 +74,7 @@ export * from "./model-params.js";
 export * from "./native-failure.js";
 export * from "./net.js";
 export * from "./network-classes.js";
+export * from "./network-rules.js";
 export * from "./permission-catalog.js";
 export {
   type ExtensionPermissionDeclarations,

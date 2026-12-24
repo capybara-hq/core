@@ -31,6 +31,7 @@ import { checkUiParts } from "../ui-parts.js";
 import { checkUiSlots } from "../ui-slots.js";
 import { checkWebApiParityRepo } from "../web-api-parity.js";
 import { checkWebUi } from "../web-ui.js";
+import { checkWorkspaceDeps } from "../workspace-deps.js";
 import { root } from "./report.js";
 
 /**
@@ -90,6 +91,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
   },
   "agent-docs": { name: "Agent docs", run: () => checkAgentDocs(root) },
   "agent-docs-budget": { name: "Agent docs budget", run: () => checkAgentDocsBudget(root) },
+  "workspace-deps": { name: "Workspace dependencies", run: () => checkWorkspaceDeps(root) },
   "conflict-markers": { name: "Conflict markers", run: () => checkConflictMarkers(root) },
   terms: { name: "Terms", run: () => checkTerms(root) },
   "kernel-conventions": { name: "Kernel conventions", run: () => checkKernelConventions(root) },

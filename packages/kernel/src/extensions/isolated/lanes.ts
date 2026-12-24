@@ -118,7 +118,7 @@ import type {
   PgUpstreamRefusal,
   UpstreamTarget,
 } from "./pg-upstream.js";
-import { PreflightSlots } from "./preflight-slots.js";
+import { type PreflightCause, type PreflightLimit, PreflightSlots } from "./preflight-slots.js";
 import { AdaptivePrincipalCap } from "./principal-cap.js";
 import { LaneRequestBus, REQUEST_BUS_WAIT_METHOD } from "./request-bus.js";
 import {
@@ -714,15 +714,22 @@ export class IsolatedRejection extends IsolatedRpcError {
   declare readonly retryAfterMs: number;
 
   /** For `preflight_limit`: whether the org's slots or the principal's share was full. */
-  declare readonly limit: "org" | "principal" | undefined;
+  declare readonly limit: PreflightLimit | undefined;
+  declare readonly preflightCause: PreflightCause | undefined;
 
-  constructor(reason: RejectionReason, retryAfterMs = 100, limit?: "org" | "principal") {
+  constructor(
+    reason: RejectionReason,
+    retryAfterMs = 100,
+    limit?: PreflightLimit,
+    preflightCause?: PreflightCause,
+  ) {
     super("overloaded");
     // Not enumerable: the error still compares equal to a plain `overloaded` error.
     Object.defineProperties(this, {
       reason: { value: reason },
       retryAfterMs: { value: Math.max(1, Math.min(60_000, Math.ceil(retryAfterMs))) },
       limit: { value: limit },
+      preflightCause: { value: preflightCause },
     });
   }
 }
@@ -766,7 +773,7 @@ export class IsolatedExtensionQuota {
     >,
   ) {
     this.preflightSlots = new PreflightSlots(
-      (limit) => new IsolatedRejection("preflight_limit", undefined, limit),
+      (limit, cause) => new IsolatedRejection("preflight_limit", undefined, limit, cause),
       callbackTiming,
     );
     this.callbacks = new CallbackScheduler({

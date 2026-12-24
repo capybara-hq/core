@@ -56,8 +56,9 @@ Kernel / extensions / external apps; dependencies only point downward.
   (`pnpm check:test-plugins`).
 - Package names are always `@capybara-hq/<name>`.
 
-Every edge and the reason for it: [docs/architecture.md](docs/architecture.md). Only the plugin/SDK
-boundary and the `device` edge are checked automatically (`pnpm check:deps`); the rest relies on review.
+Every edge and the reason for it: [docs/architecture.md](docs/architecture.md). `pnpm check:deps` checks
+the plugin/SDK/`device` boundary, `pnpm check:workspace-deps` every other package and relative paths
+between packages; a new edge or package goes into its `WORKSPACE_EDGES` table.
 
 ## Multi-replica discipline (production runs multiple replicas)
 

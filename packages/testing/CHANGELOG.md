@@ -1,5 +1,34 @@
 # @capybara-hq/testing
 
+## 0.1.0-rc.128
+
+### Patch Changes
+
+- 0b9f5b6: Distinguish full preflight wait queues from timeouts in isolation metrics and report the last blocking limit per replica.
+- 6ef76f8: The isolation stream comparison in the testing package imports the kernel and the SDK by package name
+  instead of by source paths that do not exist in an installed package. The kernel exports the isolated
+  stream helpers it needs.
+- Updated dependencies [ac3bba0]
+- Updated dependencies [b30cba7]
+- Updated dependencies [fb57151]
+- Updated dependencies [0b9f5b6]
+- Updated dependencies [6ef76f8]
+  - @capybara-hq/kernel@0.1.0-rc.221
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
+## 0.1.0-rc.127
+
+### Patch Changes
+
+- Updated dependencies [252a985]
+- Updated dependencies [9bfeae9]
+- Updated dependencies [fa94a4b]
+- Updated dependencies [bbda508]
+- Updated dependencies [8a26590]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.150
+  - @capybara-hq/kernel@0.1.0-rc.220
+  - @capybara-hq/plugin-tools@0.1.0-rc.50
+
 ## 0.1.0-rc.126
 
 ### Patch Changes

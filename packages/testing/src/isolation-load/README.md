@@ -261,6 +261,13 @@ summary). Added overhead is the isolated percentile minus the in-process percent
 | Resources | Kernel replica CPU and RSS, per-process CPU and event-loop delay (driver, fake upstream and each replica), PostgreSQL backends of the arm's database by login, and sandbox count, memory and CPU from the Engine |
 | Revocation | See below |
 
+For `preflight_limit`, the host report groups window increments by replica, last blocking limit
+(`org` or `principal`) and cause (`full` waiter queue or `timeout`, including an expired deadline).
+Missing or unrecognized dimensions appear as unknown. A decrease or disappearance in any
+observed frame invalidates the breakdown even if the series recovers by the end of the window.
+These counts cannot identify a specific failed call. The separate connector trace
+table covers traced calls only and includes slot acquisition in total preflight time.
+
 Queue time, saturation, lane starts, cold-wait and rejections come from the isolated host's own §7
 metrics. Each replica process installs an in-memory OpenTelemetry reader as its global meter
 provider before kernel startup. The driver collects each reader's metrics every second (`host-metrics.ts`): counters and histograms are the difference across the steady window,

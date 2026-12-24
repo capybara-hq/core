@@ -48,13 +48,19 @@ export async function dialChecked(
   seams: UpgradeSeams,
   signal: AbortSignal,
   timeoutMs: number,
+  connectTarget: "hostname" | "pinned" = "hostname",
 ): Promise<Socket> {
   signal.throwIfAborted();
   const { target, host, route } = checked;
   const port = urlPort(target);
+  // Pin only the CONNECT authority. Inner TLS and the application handshake
+  // still authenticate the reviewed host on every hop.
+  const destination = connectTarget === "pinned" ? route.ips[0] : host;
+  if (!destination || (connectTarget === "pinned" && !isIP(destination)))
+    throw new Error("socket_address_unpinned");
   let raw: Socket;
   if (route.proxyUrl !== undefined) {
-    raw = await connectTunnel(route.proxyUrl, host, port, {
+    raw = await connectTunnel(route.proxyUrl, destination, port, {
       signal,
       timeoutMs,
       ...(seams.proxyCa !== undefined && { proxyCa: seams.proxyCa }),

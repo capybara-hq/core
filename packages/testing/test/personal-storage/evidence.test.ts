@@ -24,7 +24,7 @@ import {
   roleFailure,
   safeReport,
 } from "./diagnostics.ts";
-import type { MarkStage } from "./failure.js";
+import { finalATiming, type MarkStage } from "./failure.js";
 import { MultipartGates } from "./gates.js";
 import { checkTiming, RoleEvidence, readReport } from "./observations.ts";
 
@@ -978,4 +978,152 @@ it("distinguishes a claimed but unsent abort from a confirmed pending abort", as
     elapsedMs: 40,
   });
   expect(report.final.A.pending.terminal).toMatchObject({ httpStatus: 204, acknowledged: true });
+});
+
+function timedOwners() {
+  const { a } = owners();
+  const known = a.uploads.known;
+  const pending = a.uploads.pending;
+  if (!known?.terminal || !pending?.terminal) throw new Error("Incomplete fixture");
+  known.terminal.elapsedMs = 40;
+  return { a, known, pending };
+}
+
+it("splits the final A clock at the Create response without mixing duration origins", async () => {
+  const steps = observation();
+  const { a, pending } = timedOwners();
+  Object.assign(pending.terminal ?? {}, {
+    reason: "route_refused",
+    httpStatus: 0,
+    acknowledged: false,
+    claimed: false,
+    handedOff: false,
+    secret: "private",
+  });
+  const { b } = owners();
+  steps.read.mockImplementation(async (role) => (role === "A" ? a : b));
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  expect(failure).toContain("terminal A");
+  expect(failure).not.toMatch(/private|secret|markedAt|uploadSeq|cancelledAtMs/);
+  const { final } = JSON.parse(failure.split("\n")[1]);
+  expect(final.A.pending.responseMs - final.A.pending.cancelMs).toBe(114);
+  expect(final.timingA).toEqual({
+    known: {
+      reserveToMarkMs: 99,
+      reserveToResponseMs: 2,
+      markToCancelMs: 10,
+      markToTerminalMs: 50,
+      cancelToTerminalMs: 40,
+      responseToCancelMs: 107,
+      responseToTerminalMs: 147,
+    },
+    pending: {
+      reserveToMarkMs: 96,
+      reserveToResponseMs: 126,
+      markToCancelMs: 12,
+      markToTerminalMs: 40,
+      cancelToTerminalMs: 28,
+      cancelToResponseMs: 18,
+      responseToTerminalMs: 10,
+    },
+    pendingMinusKnownCancelMs: 2,
+    pendingMinusKnownTerminalMs: -10,
+  });
+});
+
+it.each(["prepare", "last read"])("does not reuse a snapshot after failed %s", async (stage) => {
+  const steps = observation();
+  const { a } = timedOwners();
+  const { b } = owners();
+  let reads = 0;
+  if (stage === "prepare") steps.prepare.mockRejectedValue(new Error("private"));
+  steps.read.mockImplementation(async (role) => {
+    if (role === "B") return b;
+    if (++reads === 2) throw new Error("private");
+    return a;
+  });
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  expect(reads).toBe(stage === "prepare" ? 1 : 2);
+  expect(failure).toContain(stage === "prepare" ? "preparation" : "read A");
+  expect(failure).not.toContain("private");
+  const { final } = JSON.parse(failure.split("\n")[1]);
+  expect(final.A.pending.cleanupMs).toBe(28);
+  expect(final.timingA).toBe("unknown");
+  expect(steps.dispose).toHaveBeenCalledTimes(1);
+});
+
+it("rounds signed differences only after subtracting the two role stamps", () => {
+  const { a, known, pending } = timedOwners();
+  known.terminalAt = 150.006;
+  pending.terminalAt = 140.004;
+  known.cleanupMs = known.terminalAt - 110;
+  pending.cleanupMs = pending.terminalAt - 112;
+  Object.assign(known.terminal ?? {}, { elapsedMs: known.cleanupMs });
+  Object.assign(pending.terminal ?? {}, { elapsedMs: pending.cleanupMs });
+  expect(finalATiming(a)).toMatchObject({ pendingMinusKnownTerminalMs: -10 });
+});
+
+it("keeps missing or contradictory clock edges out of dependent durations", () => {
+  const { a, known, pending } = timedOwners();
+  for (const responseAt of [undefined, 127, 128, 140, 141, Infinity, "130"]) {
+    Object.assign(pending, { responseAt });
+    expect(finalATiming(a)).toMatchObject({
+      pending: { cancelToResponseMs: "unknown", responseToTerminalMs: "unknown" },
+      pendingMinusKnownTerminalMs: -10,
+    });
+  }
+  pending.responseAt = 130;
+  known.responseAt = 100;
+  expect(finalATiming(a)).toMatchObject({ known: { responseToCancelMs: "unknown" } });
+  delete pending.reservedAt;
+  expect(finalATiming(a)).toMatchObject({ pending: { cancelToResponseMs: "unknown" } });
+  pending.reservedAt = 4;
+  pending.cleanupMs = 29;
+  expect(finalATiming(a)).toMatchObject({
+    pending: { markToTerminalMs: "unknown", responseToTerminalMs: "unknown" },
+    pendingMinusKnownTerminalMs: "unknown",
+  });
+  pending.cleanupMs = 28;
+  Object.assign(pending.terminal ?? {}, { elapsedMs: 29 });
+  expect(finalATiming(a)).toMatchObject({ pendingMinusKnownTerminalMs: "unknown" });
+  Object.assign(pending.terminal ?? {}, { elapsedMs: 28 });
+  for (const change of [{ rejectionMs: 27 }, { inputCancelledAt: 111 }, { rejectedAt: 111 }]) {
+    const copy = timedOwners();
+    Object.assign(copy.pending, change);
+    expect(finalATiming(copy.a)).toMatchObject({
+      pending: "unknown",
+      pendingMinusKnownCancelMs: "unknown",
+    });
+  }
+  Object.assign(pending.terminal ?? {}, { cancelledAtMs: 113 });
+  expect(finalATiming(a)).toMatchObject({ pending: "unknown" });
+  expect(finalATiming({ ...a, invalid: true })).toBe("unknown");
+});
+
+it("keeps the original failure when final timing cannot be projected", async () => {
+  const steps = observation();
+  const { a, pending } = timedOwners();
+  const { b } = owners();
+  steps.read.mockImplementation(async (role) => (role === "A" ? a : b));
+  steps.dispose.mockImplementation(async () => {
+    Object.defineProperty(pending.terminal ?? {}, "cancelledAtMs", {
+      get() {
+        throw new Error("private");
+      },
+    });
+    throw new Error("private");
+  });
+  const failure = await collectEvidence(steps).then(
+    () => "",
+    (e) => e.message,
+  );
+  expect(failure).toMatch(/^Multipart acceptance failed \(operator dispose\)\n/);
+  expect(failure).not.toContain("private");
+  expect(JSON.parse(failure.split("\n")[1]).final.timingA).toBe("unknown");
 });

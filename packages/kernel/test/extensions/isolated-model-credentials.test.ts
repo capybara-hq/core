@@ -1,6 +1,12 @@
-import { getEventListeners } from "node:events";
+import { getEventListeners, once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type CredentialPlacementDeclaration,
+  configJsonSchema,
   credentialPlacementKey,
   platformOnly,
   secret,
@@ -8,23 +14,35 @@ import {
 import { type Agent, MockAgent } from "undici";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { loadConfig } from "../../src/config/load.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { createExtensionNet, type KernelNetCredential } from "../../src/ctx/net.js";
 import { createScopedSecrets } from "../../src/ctx/secrets.js";
+import {
+  mergeDeploymentConfig,
+  schemaFields,
+} from "../../src/extensions/deployment-config-store.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
-import { projectModelConfig } from "../../src/extensions/isolated/model-credentials.js";
+import {
+  modelKeyPresent,
+  projectModelConfig,
+} from "../../src/extensions/isolated/model-credentials.js";
 import {
   createModelGateway,
   type ModelGateway,
 } from "../../src/extensions/isolated/model-gateway.js";
+import { parseLoadGate } from "../../src/extensions/org-levels.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { modelConsentKey, reviewModelPath } from "../../src/net/model-routes.js";
 import { PinnedClientPool } from "../../src/net/pinned-client-pool.js";
-import { modelRoute } from "../../src/net/platform-routes.js";
+import { modelRoute, type PlatformTransport } from "../../src/net/platform-routes.js";
 import { consumeModelStream } from "../../src/runtime/model-call.js";
+import { selfSigned } from "../net/self-signed.js";
 
 const listing = {
   id: "catalog",
@@ -653,6 +671,401 @@ describe("model credential scope", () => {
 });
 
 describe("private model callback binding", () => {
+  it("requires an optional secret string map for an absent endpoint field", () => {
+    const map = z.record(z.string(), z.string());
+    for (const schema of [
+      undefined,
+      z.object({}),
+      z.object({ keys: secret(map) }),
+      z.object({ keys: map.optional() }),
+      z.object({ keys: secret(z.string()).optional() }),
+      z.object({ keys: secret(z.record(z.string(), z.number())).optional() }),
+      z.object({ keys: secret(map).nullable().optional() }),
+    ]) {
+      expect(() => modelKeyPresent(schema, {}, "keys", "west")).toThrow();
+    }
+    const schema = z.object({ keys: secret(map).optional() });
+    expect(modelKeyPresent(schema, {}, "keys", "west")).toBe(false);
+    expect(modelKeyPresent(undefined, { keys: {} }, "keys", "west")).toBe(false);
+    const nested = { keys: { west: "fixture" } };
+    expect(modelKeyPresent(schema, { nested }, "nested.keys", "west")).toBe(true);
+    for (const value of [Object.create({ nested }), { nested: Object.create(nested) }, {}]) {
+      expect(() => modelKeyPresent(schema, value, "nested.keys", "west")).toThrow();
+    }
+    expect(() => modelKeyPresent(schema, Object.create(nested), "keys", "west")).toThrow();
+    for (const keys of [
+      undefined,
+      null,
+      [],
+      new Map(),
+      "invalid",
+      Object.create(nested.keys),
+      { west: undefined },
+      { west: null },
+      { west: 1 },
+      { west: "" },
+      { west: "x".repeat(4097) },
+    ]) {
+      expect(() => modelKeyPresent(schema, { keys }, "keys", "west")).toThrow();
+    }
+  });
+
+  it("refuses an absent map both at reference issuance and at redemption", async () => {
+    const schema = modelSchema.partial({ keys: true });
+    const { scope, codec, call, vendor, sent } = setup(false, schema);
+    const snapshot: { endpoints: (typeof endpoint)[]; keys?: Record<string, string> } = {
+      endpoints: [endpoint],
+    };
+    try {
+      scope.model = {
+        method: "model.stream",
+        sha512: "fixture",
+        read: vi.fn(),
+        settle: vi.fn(),
+        confirm: vi.fn(async () => {}),
+      };
+      scope.credentialConfig = { ...modelConfig, config: snapshot };
+      const issue = () => call("secrets.configReference", "chat");
+      await expect(issue()).rejects.toMatchObject({ code: "refused" });
+      expect(codec.referenceCount).toBe(0);
+      snapshot.keys = { west: "fixture" };
+      const secretRef = await issue();
+      delete snapshot.keys;
+      await expect(
+        call("net.fetch", `${url}/chat`, { method: "POST", headers: [] }, { secretRef }),
+      ).rejects.toThrow();
+      expect(sent).toHaveBeenCalledOnce();
+      expect(vendor).not.toHaveBeenCalled();
+    } finally {
+      codec.close();
+    }
+  });
+
+  it.each(["file", "stored", "empty", "other", "omitted"] as const)(
+    "checks isolated endpoint keys through source merging and consent (%s)",
+    async (mode) => {
+      const plugin = "openai-compatible";
+      const route = modelRoute(plugin);
+      if (!route) throw Error("Missing route");
+      const origin = "https://smoke-model:8080";
+      const item = {
+        name: "smoke",
+        baseUrl: `${origin}/v1`,
+        models: [{ id: "echo" }],
+      };
+      const endpoints = mode === "other" ? [item, { ...item, name: "east" }] : [item];
+      const file = mode === "file" ? { apiKeys: { smoke: "file" } } : {};
+      const stored = mode === "omitted" ? {} : { apiKeys: { smoke: "stored" } };
+      const env: NodeJS.ProcessEnv = {
+        CAPYBARA_DB__URL: "postgres://u:p@localhost/db",
+        CAPYBARA_REDIS__URL: "redis://localhost:6379",
+        CAPYBARA_MASTER_KEY: Buffer.alloc(32, 1).toString("base64"),
+        CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__ENDPOINTS: JSON.stringify(endpoints),
+      };
+      if (mode === "file" || mode === "empty") {
+        env.CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__API_KEYS = "{}";
+      } else if (mode === "other") {
+        env.CAPYBARA_EXTENSION_CONFIG__OPENAI_COMPATIBLE__API_KEYS = '{"east":"fixture"}';
+      }
+      const dir = mkdtempSync(join(tmpdir(), "model-sources-"));
+      let startup: unknown;
+      try {
+        const path = join(dir, "config.yaml");
+        writeFileSync(path, JSON.stringify({ extensionConfig: { [plugin]: file } }));
+        const config = await loadConfig({ ...env, CAPYBARA_CONFIG_FILE: path });
+        startup = config.extensionConfig[plugin];
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      // An empty env map merges recursively with a file, but covers the entire stored field.
+      const expected = {
+        file,
+        stored: {},
+        empty: { apiKeys: {} },
+        other: { apiKeys: { east: "fixture" } },
+        omitted: {},
+      }[mode];
+      expect(isDeepStrictEqual(startup, { endpoints, ...expected })).toBe(true);
+      const authored = z.object({
+        endpoints: z.array(
+          z.object({
+            name: z.string(),
+            baseUrl: z.string(),
+            models: z.array(z.object({ id: z.string() })),
+          }),
+        ),
+        apiKeys: secret(z.record(z.string(), z.string().min(1))).default({}),
+      });
+      const schema = isolatedDeploymentSchema(configJsonSchema(authored));
+      const fields = schemaFields(schema).map((field) => field.path);
+      const raw = mergeDeploymentConfig(stored, startup, fields);
+      const merged = mode === "stored" ? stored : expected;
+      expect(isDeepStrictEqual(raw, { endpoints, ...merged })).toBe(true);
+      expect(Object.hasOwn(authored.parse(raw), "apiKeys")).toBe(true);
+      const loaded = parseLoadGate(schema, raw);
+      if (!loaded.success) throw Error("Load gate failed");
+      expect(isDeepStrictEqual(loaded.data, raw)).toBe(true);
+      expect(Object.hasOwn(loaded.data as object, "apiKeys")).toBe(mode !== "omitted");
+
+      // Follow the platform config. Only the registry and the absence of a copy are fixtures.
+      const instance = {
+        manifest: { config: { deployment: schema } },
+        config: loaded.data,
+        extensionConfig: loaded.data,
+      };
+      const unused = undefined as never;
+      const effective = new EffectiveConfigs(
+        unused,
+        unused,
+        unused,
+        unused,
+        { current: () => instance as never },
+        unused,
+        unused,
+        unused,
+      );
+      using copy = vi.spyOn(effective, "copyOf").mockResolvedValue(undefined);
+      const active = await withOrgScope("one", () => effective.get("one", plugin));
+      expect(copy).toHaveBeenCalledExactlyOnceWith("one", plugin);
+      if (!active.ok || active.source !== "platform") throw Error("Expected platform config");
+      expect(active.config === loaded.data).toBe(true);
+      const snapshot = structuredClone(active.config);
+      const base = {
+        ...modelConfig,
+        model: "smoke/echo",
+        source: "platform" as const,
+        config: snapshot,
+      };
+      const declaration = { ...stream, field: "apiKeys", pathPrefix: "/chat/completions" };
+      if (mode === "file" || mode === "stored") {
+        const keyed = projectModelConfig(schema, base, [declaration]);
+        expect(keyed.credentialPresent.apiKeys).toBe(true);
+        expect(Object.hasOwn(keyed.config, "apiKeys")).toBe(false);
+        return;
+      }
+      const approved = new Set([credentialPlacementKey(declaration)]);
+      const consent = modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" });
+      const signal = new AbortController().signal;
+      const reasons: string[] = [];
+      let sends = 0;
+      const gateway = createModelGateway({
+        route,
+        schema,
+        read: () => loaded.data,
+        origin: () => origin,
+        declarations: [declaration],
+        generation: () => 1,
+        grant: async (key) => {
+          if (!approved.has(key)) throw Error("Not approved");
+          return signal;
+        },
+        warn: (_, reason) => reasons.push(reason),
+        send: async (request, current) => {
+          sends++;
+          if (!current() || !request.model?.keyless) throw Error("Not keyless");
+          const resolved = await request.model.credential.resolve();
+          if (resolved.value !== "") throw Error("Unexpected credential");
+          return new Response("ok");
+        },
+      });
+      using project = vi.spyOn(gateway, "project");
+      const run = async () => {
+        const view = projectModelConfig(schema, base, [declaration]);
+        expect(view.credentialPresent.apiKeys).toBe(false);
+        const visible = gateway.project(view.config);
+        expect(Object.hasOwn(visible, "apiKeys")).toBe(false);
+        const { endpoints: projected } = visible as Record<string, unknown>;
+        const [selected] = projected as { baseUrl: string }[];
+        if (!selected) throw Error("Missing projected endpoint");
+        expect(selected.baseUrl).toBe("https://model-route.invalid");
+        const { scope, call, codec } = setup(false, schema, undefined, "one", declaration, gateway);
+        try {
+          scope.model = {
+            method: "model.stream",
+            sha512: "fixture",
+            read: vi.fn(),
+            settle: vi.fn(),
+            confirm: vi.fn(async () => {}),
+          };
+          scope.credentialConfig = base;
+          const reply = (await call(
+            "net.fetch",
+            `${selected.baseUrl}/chat/completions`,
+            { method: "POST", headers: [] },
+            {},
+          )) as { stream: string };
+          await call("net.close", reply.stream);
+        } finally {
+          codec.close();
+        }
+      };
+      await expect(run()).rejects.toMatchObject({ code: "refused" });
+      expect(sends).toBe(0);
+      expect(project.mock.calls.length === 1).toBe(true);
+      expect(reasons.includes("consent")).toBe(true);
+      approved.add(consent);
+      await run();
+      expect(project.mock.calls.length === 2).toBe(true);
+      expect(sends).toBe(1);
+    },
+  );
+
+  it("sends an omitted-map request over loopback TLS only after exact model consent", async () => {
+    const plugin = "openai-compatible";
+    const route = modelRoute(plugin);
+    if (!route) throw Error("Missing route");
+    const origin = "https://smoke-model:8080";
+    const declaration = { ...stream, field: "apiKeys", pathPrefix: "/chat/completions" };
+    const schema = isolatedDeploymentSchema(
+      configJsonSchema(
+        z.object({
+          endpoints: z.array(
+            z.object({
+              name: z.string(),
+              baseUrl: z.string(),
+              models: z.array(z.object({ id: z.string() })),
+            }),
+          ),
+          apiKeys: secret(z.record(z.string(), z.string())).default({}),
+        }),
+      ),
+    );
+    const loaded = parseLoadGate(schema, {
+      endpoints: [{ name: "smoke", baseUrl: `${origin}/v1`, models: [{ id: "echo" }] }],
+    });
+    if (!loaded.success) throw Error("Load gate failed");
+    expect(Object.hasOwn(loaded.data as object, "apiKeys")).toBe(false);
+    const snapshot = {
+      ...modelConfig,
+      model: "smoke/echo",
+      source: "platform" as const,
+      config: loaded.data,
+    };
+    const tls = selfSigned(["smoke-model"], []);
+    const lifetime = new AbortController();
+    const received: boolean[] = [];
+    const server = createServer(tls, (req, res) => {
+      const sensitive = ["authorization", "proxy-authorization", "x-api-key", "cookie"];
+      const valid =
+        req.method === "POST" &&
+        req.url === "/v1/chat/completions" &&
+        req.headers.host === "smoke-model:8080" &&
+        sensitive.every((name) => !Object.hasOwn(req.headers, name));
+      received.push(valid);
+      res.writeHead(valid ? 200 : 400).end("K");
+    });
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (!address || typeof address === "string") throw Error("Missing listener");
+      const ports = new Map([["smoke-model:8080", { address: "127.0.0.1", port: address.port }]]);
+      const alias = { origin, plugins: [plugin], pathPrefix: "/", allowLoopback: false };
+      const net = {
+        privateEndpoints: { "llm-gateway": alias },
+        noProxy: [],
+        maxConnectionsPerOrigin: 1,
+      };
+      let transport: PlatformTransport | undefined;
+      createExtensionNet({
+        config: { get: () => ({ net }) as never },
+        plugin,
+        isolated: true,
+        reuseConnections: true,
+        signal: lifetime.signal,
+        allowances: { policyFor: async () => ({ allowPrivateHosts: [], trustedOrigins: [] }) },
+        privateEndpointDeclared: (name) => name === "llm-gateway",
+        privateEndpointGranted: (name) =>
+          name === "llm-gateway"
+            ? { allowed: true, signal: lifetime.signal }
+            : { allowed: false, reason: "ungranted" },
+        bindPlatform: (send) => {
+          transport = send;
+        },
+        log: { warn: () => {} },
+        seams: {
+          testResolution: { hosts: new Map(), ports, ca: tls.cert },
+          lookup: async () => {
+            throw Error("Unexpected DNS");
+          },
+        },
+      });
+      if (!transport) throw Error("Missing transport");
+      const grants = new Set([credentialPlacementKey(declaration)]);
+      const reasons: string[] = [];
+      const gateway = createModelGateway({
+        schema,
+        route,
+        read: () => loaded.data,
+        origin: () => origin,
+        declarations: [declaration],
+        generation: () => 1,
+        grant: async (key) => {
+          if (!grants.has(key)) throw Error("Not approved");
+          return lifetime.signal;
+        },
+        warn: (_, reason) => reasons.push(reason),
+        send: transport,
+      });
+      const view = projectModelConfig(schema, snapshot, [declaration]);
+      const visible = gateway.project(view.config);
+      const { endpoints } = visible as Record<string, unknown>;
+      const selected = (endpoints as { baseUrl: string }[])[0];
+      if (!selected) throw Error("Missing endpoint");
+      expect(selected.baseUrl === "https://model-route.invalid").toBe(true);
+      const { scope, call, codec, sent } = setup(
+        false,
+        schema,
+        undefined,
+        "one",
+        declaration,
+        gateway,
+      );
+      try {
+        scope.model = {
+          method: "model.stream",
+          sha512: "fixture",
+          read: vi.fn(),
+          settle: vi.fn(),
+          confirm: vi.fn(async () => {}),
+        };
+        scope.credentialConfig = snapshot;
+        const run = () =>
+          call(
+            "net.fetch",
+            `${selected.baseUrl}/chat/completions`,
+            { method: "POST", headers: [] },
+            {},
+          );
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(reasons.includes("consent")).toBe(true);
+        expect(received).toHaveLength(0);
+        grants.add(modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" }));
+        const reply = (await run()) as { status: number; stream: string };
+        expect(reply.status === 200).toBe(true);
+        const chunk = (await call("net.read", reply.stream)) as { bytes: Uint8Array };
+        expect(chunk.bytes.length === 1 && chunk.bytes[0] === 75).toBe(true);
+        expect(await call("net.read", reply.stream)).toMatchObject({ done: true });
+        expect(received).toEqual([true]);
+        expect(sent).not.toHaveBeenCalled();
+      } finally {
+        try {
+          for (const cleanup of scope.cleanup ?? []) await cleanup();
+        } finally {
+          codec.close();
+        }
+      }
+    } finally {
+      lifetime.abort();
+      if (server.listening) {
+        const closed = once(server, "close");
+        server.close();
+        server.closeAllConnections();
+        await closed;
+      }
+    }
+  });
+
   it.each([true, false])(
     "binds only the approved endpoint through issue and claim (keyed=%s)",
     async (keyed) => {

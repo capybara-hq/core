@@ -35,6 +35,7 @@ export type CleanupFence = Pick<
 type Admission = CleanupBinding &
   Pick<Policy, "epoch" | "credential_generation"> & { incarnation: string };
 type Attempt = Admission & { operation: string };
+type Revalidate = (method?: "POST" | "DELETE") => Promise<void>;
 export class CleanupFenceError extends Error {
   constructor() {
     super("Personal storage cleanup authority is unavailable");
@@ -86,7 +87,7 @@ export class CleanupReservation {
     private readonly release: () => Promise<void>,
     readonly alias: string | null = null,
     private readonly verifyCreate?: () => Promise<void>,
-    readonly revalidate?: () => Promise<void>,
+    readonly revalidate?: Revalidate,
   ) {}
   async create() {
     requireProof(!this.closed && !this.claimed && this.verifyCreate);
@@ -563,7 +564,7 @@ export class StorageCleanupPolicy {
 
   /** A new transaction must commit intent before the caller can receive a handle. */
   @Transactional({ propagation: "requires_new" })
-  async reserve(input: Admission, remainingMs: number, revalidate?: () => Promise<void>) {
+  async reserve(input: Admission, remainingMs: number, revalidate?: Revalidate) {
     requireProof(Number.isFinite(remainingMs) && remainingMs > 0 && !!input.incarnation);
     const b: Attempt = { ...input, operation: randomUUID() };
     await this.admitted(b, true);

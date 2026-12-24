@@ -157,6 +157,41 @@ describe("preflight slots per org", () => {
 });
 
 describe("serving preflight admission", () => {
+  it("keeps the last blocker and decision internal on serving refusals", async () => {
+    const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, preflightsPerOrg: 8 }));
+    const controller = new AbortController();
+    const take = (principal: string, deadline?: number) =>
+      quota.admitPreflight("org", "api", false, principal, controller.signal, deadline);
+    const releases = [];
+    for (let i = 0; i < 6; i++) releases.push(await take("heavy"));
+    const check = (principal: string, limit: string, preflightCause: string, deadline?: number) => {
+      try {
+        take(principal, deadline);
+      } catch (error) {
+        expect(error).toMatchObject({
+          code: "overloaded",
+          reason: "preflight_limit",
+          limit,
+          preflightCause,
+        });
+        expect(JSON.stringify(error)).toEqual(JSON.stringify(new IsolatedRejection("queue_full")));
+        return;
+      }
+      throw new Error("Expected a synchronous preflight refusal");
+    };
+    check("heavy", "principal", "timeout", -1);
+    releases.push(await take("member-a"), await take("member-b"));
+    check("late", "org", "timeout", -1);
+    const pending = Array.from({ length: PREFLIGHT_WAITERS_PER_ORG }, (_, i) => take(String(i)));
+    try {
+      check("late", "org", "full");
+    } finally {
+      controller.abort();
+      await Promise.allSettled(pending);
+      for (const release of releases) release();
+    }
+  });
+
   it("waits for a slot through the quota and keeps setup checks immediate", async () => {
     const quota = new IsolatedExtensionQuota(() => ({ ...STANDARD_CAPACITY, preflightsPerOrg: 1 }));
     const holder = quota.admitPreflight("org", "api", false, "account:heavy");

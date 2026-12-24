@@ -25,7 +25,7 @@ const valid = result(
   `<Bucket>test-bucket</Bucket><Key>${key}</Key><UploadId>opaque+/=%&amp;?</UploadId>`,
 );
 async function fixture(
-  xml = valid,
+  xml: string | ((path: string) => string) = valid,
   status = 200,
   alias: string | null = null,
   keep = 75,
@@ -53,7 +53,9 @@ async function fixture(
     });
     await hold?.(req.method ?? "");
     if (req.method === "POST")
-      res.writeHead(status, { "content-type": "application/xml" }).end(xml);
+      res
+        .writeHead(status, { "content-type": "application/xml" })
+        .end(typeof xml === "function" ? xml(req.url ?? "") : xml);
     else res.writeHead(abortStatus).end();
   });
   server.on("connection", () => connections++);

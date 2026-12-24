@@ -134,6 +134,65 @@ export interface BucketSummary {
   p99: number | null;
 }
 
+interface PreflightRefusalCount {
+  replica: number | null;
+  limit: "org" | "principal" | "unknown";
+  cause: "full" | "timeout" | "unknown";
+  count: number;
+}
+
+/** Validate every observed cumulative series before grouping its window delta. */
+function preflightRefusals(frames: readonly HostSnapshot[]): PreflightRefusalCount[] | null {
+  type Series = { attributes: MetricPoint["attributes"]; baseline: number; value: number };
+  let previous = new Map<string, Series>();
+  for (const [index, frame] of frames.toSorted((a, b) => a.at - b.at).entries()) {
+    const current = new Map<string, Series>();
+    for (const { name, attributes, value } of frame.points) {
+      if (name !== "capybara.isolation.rejections" || attributes.reason !== "preflight_limit")
+        continue;
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return null;
+      // Keep the full label set local until each series has passed the monotonicity check.
+      const id = JSON.stringify(Object.entries(attributes).sort(([a], [b]) => a.localeCompare(b)));
+      const prior = previous.get(id);
+      if (current.has(id) || (prior && value < prior.value)) return null;
+      current.set(id, {
+        attributes,
+        baseline: prior?.baseline ?? (index === 0 ? value : 0),
+        value,
+      });
+      previous.delete(id);
+    }
+    // A cumulative series cannot disappear after its first observation.
+    if (previous.size) return null;
+    previous = current;
+  }
+
+  const rows = new Map<string, PreflightRefusalCount>();
+  for (const { attributes, baseline, value } of previous.values()) {
+    const count = value - baseline;
+    if (!count) continue;
+    const { limit, cause, "harness.replica": tag } = attributes;
+    const replica = Number(tag);
+    const row: PreflightRefusalCount = {
+      replica:
+        Number.isSafeInteger(replica) && replica >= 0 && String(replica) === tag ? replica : null,
+      limit: limit === "org" || limit === "principal" ? limit : "unknown",
+      cause: cause === "full" || cause === "timeout" ? cause : "unknown",
+      count,
+    };
+    const group = JSON.stringify([row.replica, row.limit, row.cause]);
+    const existing = rows.get(group);
+    if (existing) existing.count += count;
+    else rows.set(group, row);
+  }
+  return [...rows.values()].sort(
+    (a, b) =>
+      (a.replica ?? Infinity) - (b.replica ?? Infinity) ||
+      a.limit.localeCompare(b.limit) ||
+      a.cause.localeCompare(b.cause),
+  );
+}
+
 export interface HostMetricsReport {
   /** Admission wait (`capybara.isolation.queue_seconds`), all lane groups. */
   queue: BucketSummary;
@@ -153,6 +212,8 @@ export interface HostMetricsReport {
   /** `overloaded` refusals before a lane, by reason. */
   callbackPressure?: Record<string, number>;
   rejections: { total: number; byReason: Record<string, number> };
+  /** Null when the counter series cannot be differenced reliably. */
+  preflightRefusals: PreflightRefusalCount[] | null;
   /** Per plugin: lanes by state and utilization over the window's gauge samples. */
   saturation: Record<
     string,
@@ -400,6 +461,7 @@ export function hostMetricsReport(
       ratio: queue.count === 0 ? null : round(coldCalls / queue.count),
     },
     callbackPressure: deltaBy("harness.callback_pressure", "key"),
+    preflightRefusals: preflightRefusals(inside),
     rejections: {
       total: delta("capybara.isolation.rejections"),
       byReason: deltaBy("capybara.isolation.rejections", "reason"),

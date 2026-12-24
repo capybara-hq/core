@@ -6,9 +6,9 @@
     "sha256": "9b9e27b8d0ebb7892bd0fb88b63f5ee97ceb0faef9f73e00a701ec29dda0d2d9",
     "entry": "./dist/index.mjs",
     "treeDigest": "6940878a5671e2e33ab791011229155d14e290950e4eaebcaade2f340459fe55",
-    "sdkVersion": "0.1.0-rc.149"
+    "sdkVersion": "0.1.0-rc.150"
   },
-  "manifestSha256": "ab1da2f48d3238e39c73d6a4acba889ee1bc9bb0989428cd2325e55d63f666db",
+  "manifestSha256": "53a3c93ea4f6d5494ed3a24523a028c6e5ad1068ece493a3d3765e18213b63d3",
   "batchContract": 1,
   "reviewContract": 1,
   "catalog": 22,
@@ -45,8 +45,8 @@
     "cloud": 19
   },
   "reviews": {
-    "not_configured": "bootstrap:v1:9f91dbc35dfcec3aecc12b8282df18ce0dd8651e2eeeffcdcb6d703b5ef3f6b3",
-    "available": "bootstrap:v1:8f31104200ca239b128b10020c2c13eb14d9da278f29a78059610bf37074ea6f",
-    "personal_storage": "bootstrap:v1:0d0f2025bd4ce1a1f85b108872322d0dc52bc69602314a57428142409aeaaed6"
+    "not_configured": "bootstrap:v1:965882f808b745eaf9605074ad279f25490230f667de99b30eed15fb16379ae4",
+    "available": "bootstrap:v1:79bc73fa448014bb7808de240c8d8b179574ff7f77846e8de3ed6f41c453a414",
+    "personal_storage": "bootstrap:v1:b5ac7a2fa25acf8a5bacdfca1129345c8128a4bb791d6a56c3ec39ef3fa703f0"
   }
 }
