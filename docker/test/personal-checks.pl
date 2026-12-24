@@ -190,16 +190,10 @@ for my $name (@stores,'ipc-init') {
  ok(eval {$verify->($name,$structured{$name})},"Compose 2.34.0 accepts captured $name");
 }
 my $init='ipc-init';
-for my $name ($slot,$init) {
- my $row=decode_json(encode_json($structured{$name}));
- delete $row->{HostConfig}{Binds};
- for my $v (@{$row->{HostConfig}{Mounts}}) {
-  delete $v->{VolumeOptions};
-  $v->{ReadOnly}=JSON::PP::false if $name eq $init;
- }
- ok(eval {$verify->($name,$row)},"$name accepts omitted defaults and exact access");
-}
 for my $case (
+ [$slot,'missing Binds',sub {delete $_[0]{Binds}}],
+ [$slot,'missing VolumeOptions',sub {delete $_[1]{VolumeOptions}}],
+ [$init,'explicit false ReadOnly',sub {$_[1]{ReadOnly}=JSON::PP::false}],
  [$slot,'empty Binds',sub {$_[0]{Binds}=[]}],
  [$slot,'both forms',sub {$_[0]{Binds}=$bind_rows{$slot}{HostConfig}{Binds}}],
  [$init,'split forms',sub {pop @{$_[0]{Mounts}}; $_[0]{Binds}=[$bind_rows{$init}{HostConfig}{Binds}[0]]}],

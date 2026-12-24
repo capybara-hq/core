@@ -247,6 +247,7 @@ sub slot_mode {
         }
         return $access;
     }
+    check(exists $host->{Binds});
     my $rows = $host->{Mounts};
     check(ref($rows) eq 'ARRAY' && @$rows == keys %$expected);
     my %remaining = %$expected;
@@ -255,10 +256,8 @@ sub slot_mode {
         my $target = $row->{Target};
         my $volume = delete $remaining{$target};
         check(defined $volume);
-        my $want = {Type=>'volume',Source=>$volume,Target=>$target};
-        $want->{ReadOnly} = $readonly ? JSON::PP::true : JSON::PP::false
-            if $readonly || exists $row->{ReadOnly};
-        $want->{VolumeOptions} = {} if exists $row->{VolumeOptions};
+        my $want = {Type=>'volume',Source=>$volume,Target=>$target,VolumeOptions=>{}};
+        $want->{ReadOnly} = JSON::PP::true if $readonly;
         check(same($row,$want));
     }
     return 'z';
