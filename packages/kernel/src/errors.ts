@@ -723,6 +723,8 @@ export const ERROR_CODES = {
   "device.outside_sandbox_not_allowed": 409,
   /** The device offers no projects (project root §4.1): its provider has no `list` / `scan`. */
   "device.projects_unsupported": 409,
+  /** The pending device work has no safe owner retirement snapshot. */
+  "device.retirement_unsupported": 409,
   /** The device could not be asked about its directories now; the message says why. */
   "device.projects_unavailable": 503,
   /**
