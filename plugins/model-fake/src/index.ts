@@ -150,7 +150,7 @@ const DeploymentConfig = z.object({
  */
 export default defineExtension({
   name: "model-fake",
-  version: "0.1.0-rc.152",
+  version: "0.1.0-rc.153",
   sdk: "^0.1.0-rc.0",
   provides: [
     {

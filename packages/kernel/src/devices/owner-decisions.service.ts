@@ -7,6 +7,7 @@ import { withdrawAuthority } from "../devices/withdraw-authority.js";
 import { revokeEnrollmentPermissions } from "../dial-in/enrollment-permissions.js";
 import { MachineConsents } from "../dial-in/machine-consent.js";
 import { finishLegacyHostDebt } from "../dial-in/settlement.js";
+import { ApiError } from "../errors.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
@@ -60,6 +61,8 @@ export class OwnerDecisions {
     const empty = {
       machineId: machine?.id ?? null,
       retirement,
+      retirementGroup: owed?.group,
+      retirementUnsupported: owed === null ? true : undefined,
       retirementRequiresSignIn: owed?.requiresSignIn,
       ceiling: null,
       consents: [],
@@ -274,6 +277,16 @@ export class OwnerDecisions {
     const machines = await this.owners.lock(who, true);
     const db = this.db.db;
     const snapshot = await retirementSnapshot(db, who, machines);
+    if (snapshot === null) {
+      // A consumed target stays stale even if unrelated, unaddressable work remains.
+      // A marker can only reject a request here. It never proves a stop.
+      if (machines.some((m) => m.id === machineId && (m.archivedFence === fence || m.completed)))
+        throw staleDecision();
+      throw new ApiError(
+        "device.retirement_unsupported",
+        "This device has unresolved work that cannot be safely grouped. Contact your administrator.",
+      );
+    }
     if (!snapshot || snapshot.machineId !== machineId || snapshot.fence !== fence)
       throw staleDecision();
     const {
@@ -293,6 +306,7 @@ export class OwnerDecisions {
       machineId,
       fence,
       outcome: "owner_acknowledged_uncertain",
+      group: snapshot.group,
       operations: operationIds.length,
       services: hosts.services.length,
       privateHosts: hosts.privateHosts.length,
@@ -309,7 +323,12 @@ export class OwnerDecisions {
       bindings,
       dependencies,
     };
-    if (original && machineId !== null && (original.revoked_at || requiresSignIn)) {
+    if (
+      original &&
+      !original.archived &&
+      machineId !== null &&
+      (original.revoked_at || requiresSignIn)
+    ) {
       const row = await db
         .updateTable("device_machines")
         .set({
@@ -386,9 +405,15 @@ export class OwnerDecisions {
       await retireBindings(db, this.outbox, who, snapshot);
       return { outcome: detail.outcome };
     }
-    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds, snapshot.detachedId);
+    await retireOwedOperations(db, orgId, deviceId, accountId, operationIds, {
+      machineId,
+      includeLegacy: !!legacy,
+    });
     await retireBindings(db, this.outbox, who, snapshot);
     await finishLegacyHostDebt(db, orgId, deviceId, hosts, "retire");
+    // Repair can detach additional work after the first retirement. The audit
+    // above records this batch without replacing the archive or revoking again.
+    if (original?.archived) return { outcome: detail.outcome };
     const withdrawn = replacement
       ? undefined
       : await revokeEnrollmentPermissions(db, this.outbox, orgId, deviceId);

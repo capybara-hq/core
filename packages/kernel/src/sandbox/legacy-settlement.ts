@@ -45,6 +45,10 @@ async function snapshot(db: KernelSchemaDb, orgId: string, deviceId: string, leg
   return rows.map((r) => r.operation_id);
 }
 
+// A null machine is the cloud journal. A fenced enrollment also carries
+// pre-protocol operations whose migration did not record a machine id.
+type RetirementGroup = { machineId: string | null; includeLegacy: boolean };
+
 async function finishOperations(
   db: KernelSchemaDb,
   orgId: string,
@@ -53,20 +57,28 @@ async function finishOperations(
   retired: boolean,
   owner?: string,
   provenIds = operationIds,
-  detachedId?: string,
+  group?: RetirementGroup,
 ): Promise<void> {
   const all =
     owner === undefined
       ? await snapshotLegacyOperations(db, orgId, deviceId)
       : await snapshotOwedOperations(db, orgId, deviceId, owner);
-  const locked = detachedId
+  const locked = group
     ? (
         await db
           .selectFrom("sandbox_operation_intents")
           .select("operation_id")
           .where("org_id", "=", orgId)
           .where("device_id", "=", deviceId)
-          .where("instance_machine_id", "=", detachedId)
+          .where((eb) => {
+            const same = eb("instance_machine_id", "is not distinct from", group.machineId);
+            return group.includeLegacy
+              ? eb.or([
+                  same,
+                  eb.and([eb("legacy", "=", true), eb("instance_machine_id", "is", null)]),
+                ])
+              : same;
+          })
           .where("operation_id", "=", sql<string>`ANY(${all}::text[])`)
           .orderBy("operation_id")
           .execute()
@@ -149,16 +161,7 @@ export function retireOwedOperations(
   deviceId: string,
   accountId: string,
   operationIds: string[],
-  detachedId?: string,
+  group?: RetirementGroup,
 ): Promise<void> {
-  return finishOperations(
-    db,
-    orgId,
-    deviceId,
-    operationIds,
-    true,
-    accountId,
-    operationIds,
-    detachedId,
-  );
+  return finishOperations(db, orgId, deviceId, operationIds, true, accountId, operationIds, group);
 }

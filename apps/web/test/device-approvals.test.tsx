@@ -332,8 +332,16 @@ it.each([
       routes: {
         [`GET ${BASE}/e1/machine-consents`]: () =>
           json(200, {
-            machineId: "other",
+            machineId: retirementRequiresSignIn ? retirement.machineId : "replacement",
             retirement,
+            retirementGroup: {
+              origin: "enrollment",
+              hasUnknownEpoch: false,
+              operations: 1,
+              debts: 0,
+              services: 0,
+              privateHosts: 0,
+            },
             retirementRequiresSignIn,
             pending: false,
             consents: [],
@@ -348,7 +356,16 @@ it.each([
     await user.click(screen.getByRole("button", { name: copy.retire }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.textContent).toContain(copy.retireWarning.replace("{product}", "Capybara"));
+    expect(dialog.textContent).toContain(
+      retirementRequiresSignIn ? copy.retireCurrent : copy.retirePrevious,
+    );
     expect(dialog.textContent?.includes(copy.retireSignIn)).toBe(retirementRequiresSignIn === true);
+    if (retirementRequiresSignIn) {
+      expect(dialog.textContent).toContain(locale === "zh" ? "须重新登录" : "Sign in again");
+      expect(dialog.textContent).toContain(
+        locale === "zh" ? "权限将被撤销" : "permissions will be revoked",
+      );
+    }
     expect(document.body.textContent).not.toContain("old-fence");
     expect(dialog.textContent).not.toContain("e1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
@@ -363,7 +380,21 @@ it("retires cloud debt with the returned opaque snapshot and null enrollment", a
   await render(dev(false), {
     routes: {
       [`GET ${BASE}/e1/machine-consents`]: () =>
-        json(200, { retirement, pending: false, consents: [], ceiling: null, machineId: null }),
+        json(200, {
+          retirement,
+          retirementGroup: {
+            origin: "cloud",
+            hasUnknownEpoch: false,
+            operations: 1,
+            debts: 0,
+            services: 0,
+            privateHosts: 0,
+          },
+          pending: false,
+          consents: [],
+          ceiling: null,
+          machineId: null,
+        }),
       [`POST ${BASE}/e1/retire-old-work`]: () =>
         json(409, { error: { code: "conflict", message: "stale" } }),
     },
@@ -371,6 +402,7 @@ it("retires cloud debt with the returned opaque snapshot and null enrollment", a
   const user = userEvent.setup();
   await user.click(await screen.findByText(en.owner.retire));
   expect(screen.queryByText(en.owner.reboot)).toBeNull();
+  expect((await screen.findByRole("dialog")).textContent).toContain(en.owner.retireCloud);
   await user.click(
     within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.retire }),
   );
@@ -378,6 +410,65 @@ it("retires cloud debt with the returned opaque snapshot and null enrollment", a
     expect(bodyOf(of("POST", `${BASE}/e1/retire-old-work`)[0])).toEqual(retirement),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+it("requires a separate confirmation for each enrollment and identifies unknown cutover work", async () => {
+  const decisions = [
+    { machineId: "original-machine", fence: "first-fence" },
+    { machineId: null, fence: "cutover-fence" },
+  ];
+  let next = 0;
+  const path = `${BASE}/e1/retire-old-work`;
+  await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, {
+          ...machine,
+          retirement: decisions[next],
+          retirementGroup: {
+            origin: next ? "unknown-at-cutover" : "enrollment",
+            operations: next ? 0 : 3,
+            debts: next ? 1 : 0,
+            services: 0,
+            privateHosts: 0,
+            hasUnknownEpoch: next === 1,
+          },
+        }),
+      [`POST ${path}`]: () => {
+        next++;
+        return json(201, { outcome: "owner_acknowledged_uncertain" });
+      },
+    },
+  });
+  const user = userEvent.setup();
+  const button = { name: en.owner.retire };
+  for (const [i, decision] of decisions.entries()) {
+    const origin = i ? en.owner.retireCutover : en.owner.retirePrevious;
+    expect(await screen.findByText(origin, { exact: false })).toBeTruthy();
+    expect(of("POST", path)).toHaveLength(i);
+    await user.click(screen.getByRole("button", button));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain(origin);
+    expect(dialog.textContent).toContain(i ? "1 other stop record" : "3 commands");
+    expect(dialog.textContent?.includes(en.owner.retireEpochUnknown)).toBe(i === 1);
+    expect(dialog.textContent).not.toContain(decision.fence);
+    expect(dialog.textContent).not.toContain("original-machine");
+    await user.click(within(dialog).getByRole("button", button));
+    await waitFor(() => expect(bodyOf(of("POST", path)[i])).toEqual(decision));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+  await waitFor(() => expect(screen.queryByRole("button", button)).toBeNull());
+});
+
+it("explains unsupported retirement without offering a decision or fetching approvals", async () => {
+  await render(dev(true), {
+    routes: {
+      [`GET ${BASE}/e1/machine-consents`]: () =>
+        json(200, { ...machine, retirementUnsupported: true }),
+    },
+  });
+  expect(await screen.findByText(en.errors.device.retirement_unsupported)).toBeTruthy();
+  expect(screen.queryByText(en.owner.retire)).toBeNull();
+  expect(of("GET", `${BASE}/e1/host-decisions`)).toHaveLength(0);
 });
 it("warns before lowering one local maximum and sends only that reduction", async () => {
   await render(dev(true), { routes: { [`POST ${BASE}/e1/lower-ceiling`]: () => json(201, {}) } });

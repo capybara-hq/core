@@ -3,7 +3,7 @@ description: >-
   The isolated extension tier on a disposable Ubuntu runner with cgroup v2 (24.04 or later): builds the extension runtime
   image from the checkout, starts a second, user-namespaced Docker Engine next to the runner's,
   loads the image on it and prepares the guard state directory. Needs the checkout and buildx.
-  Used by isolation-load.yml and ci.yml's docker job; described in tools/ci/README.md.
+  Used by isolation-load.yml and ci.yml's Docker jobs; described in tools/ci/README.md.
 
 inputs:
   tag:

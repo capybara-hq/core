@@ -12,6 +12,7 @@ import {
   loadWorkspace,
   planAll,
   planFromFiles,
+  planVersionPr,
   toOutputs,
   type Workspace,
   type WorkspacePackage,
@@ -222,7 +223,7 @@ describe("planFromFiles: by diff", () => {
       new URL("../../../.github/workflows/ci.yml", import.meta.url),
       "utf8",
     );
-    const docker = workflow.split("\n  docker:\n")[1]?.split(/\n {2}[a-z-]+:\n/)[0] ?? "";
+    const docker = workflow.split("\n  docker-tests:\n")[1]?.split(/\n {2}[a-z-]+:\n/)[0] ?? "";
     expect(docker).toContain("sh docker/test/personal-smoke.sh");
     expect(docker).toContain("pnpm exec tsc -b packages/plugin-tools packages/testing");
     expect(docker).toContain(
@@ -469,6 +470,51 @@ describe("planFromFiles: by diff", () => {
     const nested: Workspace = { ...ws, packages: [...ws.packages, pkg("plugins/slack/sub")] };
     expect(planFromFiles(["plugins/slack/sub/x.ts"], nested).testDirs).toContain(
       "plugins/slack/sub",
+    );
+  });
+});
+
+describe("planVersionPr", () => {
+  const files = ["docker/compose.yaml", "packages/kernel/package.json"];
+
+  it("runs the images, the pins and the tests that read versions, not the whole suite", () => {
+    expect(planVersionPr(files)).toMatchObject({
+      all: false,
+      test: true,
+      testDirs: ["packages/plugin-sdk", "tools/checks", "tools/release"],
+      shards: 1,
+      web: false,
+      visual: false,
+      e2e: false,
+      docker: true,
+      bootstrapNetwork: true,
+      deviceOs: false,
+    });
+  });
+
+  it("keeps the device's OS sandbox jobs when the device itself is released", () => {
+    expect(planVersionPr([...files, "packages/device/package.json"]).deviceOs).toBe(true);
+  });
+
+  it("names directories that exist and have tests", () => {
+    const real = loadWorkspace(repoRoot).packages;
+    for (const dir of planVersionPr(files).testDirs)
+      expect(real.find((p) => p.dir === dir)?.hasTests, dir).toBe(true);
+  });
+
+  it("is reached only from the release branch of this repository, on a green main commit", () => {
+    const text = readFileSync(
+      new URL("../../../.github/workflows/ci.yml", import.meta.url),
+      "utf8",
+    );
+    const job = text.split("\n  changes:\n")[1]?.split("\n  ci:\n")[0] ?? "";
+    expect(job).toContain("github.head_ref == 'changeset-release/main'");
+    expect(job).toContain("github.event.pull_request.head.repo.full_name == github.repository");
+    expect(job).toContain("head_sha=$base&event=push&branch=main&status=success");
+    expect(job.match(/--version-pr/g)).toHaveLength(1);
+    // A changed plan or workflow is judged first, by the shell, and runs everything.
+    expect(job.indexOf("CI definition changed")).toBeLessThan(
+      job.indexOf('cli.ts "${version_args[@]}"'),
     );
   });
 });
