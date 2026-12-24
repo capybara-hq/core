@@ -156,6 +156,7 @@ export interface ModelLaneCall {
   readonly method: string;
   readonly sha512: string;
   readonly stream?: StreamConsumer;
+  readonly routeEvidence?: import("./model-gateway.js").ModelRouteEvidence;
   /** A chat stream's idle watchdog (ms): the child's `ctx.net.fetch` inherits it (#2295). */
   readonly idleMs?: number;
   confirm(binding?: WorkspaceBinding): Promise<void>;
@@ -3537,6 +3538,9 @@ export class IsolatedLanes {
           const binary = payload instanceof RpcByteChunk ? payload : undefined;
           const frame = envelope(binary?.metadata ?? payload);
           const scope = typeof frame.invocation === "string" && invocations.get(frame.invocation);
+          // Count fetches before quota admission, including a second one that never gets a permit.
+          const evidence = scope ? scope.model?.routeEvidence : undefined;
+          evidence?.enter(method, requestSignal);
           if (
             !scope ||
             end.aborted ||
@@ -3613,6 +3617,7 @@ export class IsolatedLanes {
               };
             }
           } catch (error) {
+            evidence?.invalidate();
             // A callback cancelled while it waited is not a refusal.
             if (!(error instanceof IsolatedRpcError && error.code === "cancelled")) {
               callbackPressure(
@@ -3690,6 +3695,8 @@ export class IsolatedLanes {
               ok = true;
               return result;
             } finally {
+              if (!ok && method !== "broker.net.fetch" && method !== "broker.net.discard")
+                evidence?.invalidate();
               callback.dispose();
               if (traced) publishCallback(traced, ok);
             }

@@ -39,7 +39,7 @@ import { diagnosticCall, stageEnd, stageStart, timeStage } from "./diagnostics.j
 import { fairnessKey, type OrgAdmissionPolicy } from "./fair-queue.js";
 import type { IsolatedExtensionQuota, IsolatedLanes, ServingRole } from "./lanes.js";
 import { type ModelCredentialConfig, projectModelConfig } from "./model-credentials.js";
-import type { ModelGateway } from "./model-gateway.js";
+import { type ModelGateway, ModelRouteEvidence } from "./model-gateway.js";
 import { MODEL_RESOLUTION, type ModelResolution } from "./model-resolution.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 import type { StreamConsumer } from "./rpc-stream.js";
@@ -267,6 +267,8 @@ function dispatchCall(
   const mode = orgId === undefined ? ("deployment" as const) : ("org" as const);
   const inputs = new ModelInputs(host.budget);
   const done = deferred<void>();
+  const routeEvidence =
+    method === "stream" && host.modelGateway ? new ModelRouteEvidence() : undefined;
   // Keep the issuing grant and lane reservation through codec validation. The RPC reply
   // resolves the reader, and only close() releases the lane's settlement barrier.
   let cancellation: AbortSignal | undefined;
@@ -409,6 +411,7 @@ function dispatchCall(
             ...(stream && { work: "stream", lease: { hardMs: max } }),
             model: {
               method: `model.${method}`,
+              ...(routeEvidence && { routeEvidence }),
               sha512,
               ...(method === "stream" &&
                 resolution.idleMs !== undefined && {
@@ -476,6 +479,17 @@ function dispatchCall(
     deadline,
     send,
     confirm,
+    routeDenied() {
+      return (
+        !!verify &&
+        !cancellation?.aborted &&
+        !authority?.aborted &&
+        !host.draining.aborted &&
+        !settlementError &&
+        performance.now() < cutoff &&
+        routeEvidence?.confirmed() === true
+      );
+    },
     async close(commit = false) {
       done.resolve();
       await settled;

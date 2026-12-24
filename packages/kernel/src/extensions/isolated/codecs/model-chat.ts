@@ -25,6 +25,7 @@ function gate() {
 }
 
 interface Delivery {
+  routeDenied?(): boolean;
   diagnostic?: ModelDiagnostic;
   confirm?(): Promise<void>;
   close?(commit?: boolean): Promise<void>;
@@ -77,6 +78,7 @@ async function* readChat(
   let idleAt = performance.now() + idleMs;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let candidate: unknown;
+  let partial = false;
   const expiry = () => call.abort(new IsolatedRpcError("deadline"));
   const arm = () => {
     clearTimeout(timer);
@@ -123,6 +125,7 @@ async function* readChat(
     consume(value) {
       check();
       const ack = gate();
+      partial = true;
       slot = { event: value as Delta, ack };
       next.open();
       return ack.promise;
@@ -168,6 +171,15 @@ async function* readChat(
     const failed = failure.safeParse(result);
     if (failed.success) {
       if (diagnostic) diagnostic.stage = "child_exception";
+      // Only a verified terminal network failure with no partial output or retry hint.
+      // Keep incomplete RPCs, cancellation and timeout on their existing paths.
+      if (
+        failed.data.kind === "network" &&
+        failed.data.retryAfterMs === undefined &&
+        !partial &&
+        delivery?.routeDenied?.()
+      )
+        throw modelError("auth");
       throw modelError(failed.data.kind, failed.data.retryAfterMs);
     }
     if (!sequence.terminal) throw modelError("network");

@@ -23,32 +23,31 @@ function review(file, events, mismatch) {
   assert.ok(!result.stderr.includes("canary"));
 }
 
-test("accepts only one or two Echo attempts ending in an auth or network failure", (t) => {
+test("requires exactly one Echo attempt ending in an authorization failure", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "model-review-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const check = (events, mismatch) => review(join(dir, "events.json"), events, mismatch);
-  for (const end of [auth, network]) {
-    check([call, end]);
-    check([call, call, end]);
-  }
+  check([call, auth]);
+  check([call, network], "refusal");
+  for (const end of [auth, network]) check([call, call, end], "attempt count");
   check([auth], "attempt count");
   check([call, call, call, network], "attempt count");
   for (const field of ["provider", "model"]) {
     const wrong = { ...call, payload: { ...call.payload, [field]: "canary" } };
-    check([wrong, call, auth], field);
-    check([call, wrong, network], field);
+    check([wrong, auth], field);
+    check([call, wrong, network], "attempt count");
   }
   for (const payload of [target, { ...target, fallback: true }]) {
     const wrong = { ...call, payload };
-    check([wrong, call, auth], "fallback");
-    check([call, wrong, network], "fallback");
+    check([wrong, auth], "fallback");
+    check([call, wrong, network], "attempt count");
   }
   check([call], "refusal");
   check([call, auth, network], "refusal");
   check([call, failed("model.timeout")], "refusal");
   check([call, failed("canary")], "refusal");
   for (const type of ["assistant_message", "run_finished", "run_aborted"]) {
-    check([call, { type }, network], "turn");
+    check([call, { type }, auth], "turn");
   }
 });
 

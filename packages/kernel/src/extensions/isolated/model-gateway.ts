@@ -18,6 +18,48 @@ import { bindPlatformRoute, type PlatformTransport } from "../../net/platform-ro
 import { type ModelCredentialConfig, modelEndpoint, modelKeyPresent } from "./model-credentials.js";
 import { IsolatedRpcError } from "./rpc-frame.js";
 
+/** Host-only, one instance per stream. Ambiguous callbacks cannot establish attribution. */
+export class ModelRouteEvidence {
+  private request?: AbortSignal;
+  private ambiguous = false;
+  private valid?: () => boolean;
+
+  enter(method: string, signal: AbortSignal) {
+    if (method === "broker.net.fetch") {
+      if (this.request) this.invalidate();
+      else this.request = signal;
+      return;
+    }
+    // Staging one body is not another request. The child also discards its
+    // upload handle after a refused fetch, even if the host already took it.
+    if (method === "broker.net.upload" || method === "broker.net.chunk") {
+      if (this.request) this.invalidate();
+      return;
+    }
+    if (method === "broker.net.discard" && this.valid) return;
+    if (
+      !["broker.model.input", "broker.log.info", "broker.log.warn", "broker.log.error"].includes(
+        method,
+      )
+    )
+      this.invalidate();
+  }
+  invalidate() {
+    this.ambiguous = true;
+  }
+  denied(current: () => boolean) {
+    if (!this.ambiguous && this.request && !this.request.aborted && current()) this.valid = current;
+  }
+  confirmed() {
+    try {
+      return !this.ambiguous && !this.request?.aborted && this.valid?.() === true;
+    } catch {
+      // Unavailable authority at settlement cannot establish a denial.
+      return false;
+    }
+  }
+}
+
 /** A non-routable SDK base. Only a verified model invocation can redeem this marker. */
 const marker = "https://model-route.invalid";
 interface Host {
@@ -28,7 +70,7 @@ interface Host {
   origin(): string | undefined;
   send: PlatformTransport;
   generation(): number | undefined;
-  grant(key: string): Promise<AbortSignal>;
+  grant(key: string, missing?: (current: () => boolean) => void): Promise<AbortSignal>;
   warn(org: string, reason: string): void;
 }
 export type ModelGateway = ReturnType<typeof createModelGateway>;
@@ -158,6 +200,7 @@ export function createModelGateway(host: Host) {
         confirm: () => Promise<void>,
         authority: AbortSignal | undefined,
         idleTimeoutMs?: number,
+        evidence?: ModelRouteEvidence,
       ) {
         if (
           keyless
@@ -211,11 +254,24 @@ export function createModelGateway(host: Host) {
               ...(idleTimeoutMs !== undefined && { idleTimeoutMs }),
             },
             async (consent) => {
-              for (const permission of [key, consent]) {
-                const signal = await host.grant(permission);
-                signal.throwIfAborted();
-                sources.push(signal);
-              }
+              const placement = await host.grant(key);
+              placement.throwIfAborted();
+              sources.push(placement);
+              const record =
+                keyless && call.operation === "model-provider.stream" && evidence
+                  ? (missing: () => boolean) =>
+                      evidence.denied(
+                        () =>
+                          current() &&
+                          !init.signal?.aborted &&
+                          !authority?.aborted &&
+                          !placement.aborted &&
+                          missing(),
+                      )
+                  : undefined;
+              const approved = await host.grant(consent, record);
+              approved.throwIfAborted();
+              sources.push(approved);
               reason = "snapshot";
               await confirm();
               if (!current()) throw new Error(route.error);

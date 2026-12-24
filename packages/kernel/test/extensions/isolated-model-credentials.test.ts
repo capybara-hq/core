@@ -25,7 +25,11 @@ import {
 import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import { isolatedDeploymentSchema } from "../../src/extensions/isolated/admission.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
-import { CodecInvocation, type CodecScope } from "../../src/extensions/isolated/codecs/index.js";
+import {
+  CodecInvocation,
+  type CodecScope,
+  CodecSinkBudget,
+} from "../../src/extensions/isolated/codecs/index.js";
 import { ConfigCredentialBroker } from "../../src/extensions/isolated/credential-broker.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import {
@@ -35,6 +39,7 @@ import {
 import {
   createModelGateway,
   type ModelGateway,
+  ModelRouteEvidence,
 } from "../../src/extensions/isolated/model-gateway.js";
 import { parseLoadGate } from "../../src/extensions/org-levels.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -140,6 +145,7 @@ function setup(
   const network = vi.fn(async () => true);
   const warn = vi.fn();
   const broker = createIsolatedBroker({
+    modelUploadBudget: new CodecSinkBudget(131072),
     ctx: { net: { fetch: sent }, modelGateway, log: { warn } } as unknown as KernelExtensionContext,
     revision: "rev",
     plugin,
@@ -162,8 +168,10 @@ function setup(
       ...(deployment ? platform : { ...org, orgId }),
     },
   };
-  const call = (name: string, ...args: unknown[]) =>
-    broker(`broker.${name}`, args, scope, signal.signal, lane);
+  const call = (name: string, ...args: unknown[]) => {
+    scope.model?.routeEvidence?.enter(`broker.${name}`, signal.signal);
+    return broker(`broker.${name}`, args, scope, signal.signal, lane);
+  };
   return {
     broker,
     network,
@@ -992,6 +1000,9 @@ describe("private model callback binding", () => {
       });
       if (!transport) throw Error("Missing transport");
       const grants = new Set([credentialPlacementKey(declaration)]);
+      let generation = 1;
+      let confirmed = true;
+      let abortFetch: AbortController | undefined;
       const reasons: string[] = [];
       const gateway = createModelGateway({
         schema,
@@ -999,9 +1010,13 @@ describe("private model callback binding", () => {
         read: () => loaded.data,
         origin: () => origin,
         declarations: [declaration],
-        generation: () => 1,
-        grant: async (key) => {
-          if (!grants.has(key)) throw Error("Not approved");
+        generation: () => generation,
+        grant: async (key, missing) => {
+          if (!grants.has(key)) {
+            abortFetch?.abort();
+            if (confirmed) missing?.(() => confirmed && !grants.has(key));
+            throw Error("Not approved");
+          }
           return lifetime.signal;
         },
         warn: (_, reason) => reasons.push(reason),
@@ -1013,7 +1028,7 @@ describe("private model callback binding", () => {
       const selected = (endpoints as { baseUrl: string }[])[0];
       if (!selected) throw Error("Missing endpoint");
       expect(selected.baseUrl === "https://model-route.invalid").toBe(true);
-      const { scope, call, codec, sent } = setup(
+      const { scope, call, codec, sent, broker, lane } = setup(
         false,
         schema,
         undefined,
@@ -1022,7 +1037,9 @@ describe("private model callback binding", () => {
         gateway,
       );
       try {
+        const evidence = new ModelRouteEvidence();
         scope.model = {
+          routeEvidence: evidence,
           method: "model.stream",
           sha512: "fixture",
           read: vi.fn(),
@@ -1040,8 +1057,73 @@ describe("private model callback binding", () => {
         await expect(run()).rejects.toMatchObject({ code: "refused" });
         expect(reasons.includes("consent")).toBe(true);
         expect(received).toHaveLength(0);
+        expect(evidence.confirmed()).toBe(true);
+        generation++;
+        expect(evidence.confirmed()).toBe(false);
+        confirmed = false;
+        const uncertain = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: uncertain };
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(uncertain.confirmed()).toBe(false);
+        confirmed = true;
+        const multiple = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: multiple };
+        await expect(run()).rejects.toMatchObject({ code: "refused" });
+        expect(multiple.confirmed()).toBe(true);
+        // The second request is cancelled in the queue and never reaches the broker.
+        const queued = new AbortController();
+        multiple.enter("broker.net.fetch", queued.signal);
+        queued.abort();
+        expect(multiple.confirmed()).toBe(false);
+
+        const expired = new ModelRouteEvidence();
+        const rpc = new AbortController();
+        expired.enter("broker.net.fetch", rpc.signal);
+        expired.denied(() => true);
+        rpc.abort();
+        expect(expired.confirmed()).toBe(false);
+
+        const cancelled = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: cancelled };
+        abortFetch = new AbortController();
+        cancelled.enter("broker.net.fetch", lifetime.signal);
+        await expect(
+          broker(
+            "broker.net.fetch",
+            [`${selected.baseUrl}/chat/completions`, { method: "POST", headers: [] }, {}],
+            scope,
+            abortFetch.signal,
+            lane,
+          ),
+        ).rejects.toMatchObject({ code: "refused" });
+        expect(abortFetch.signal.aborted).toBe(true);
+        expect(scope.signal?.aborted).toBe(false);
+        expect(cancelled.confirmed()).toBe(false);
+        abortFetch = undefined;
+
+        const large = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: large };
+        scope.credentialConfig = { ...snapshot, uploadBytes: 131072 };
+        const id = await call("net.upload");
+        await call("net.chunk", id, 0, new Uint8Array(65536));
+        await call("net.chunk", id, 65536, new Uint8Array(1));
+        await expect(
+          call(
+            "net.fetch",
+            `${selected.baseUrl}/chat/completions`,
+            { method: "POST", headers: [], upload: { id, size: 65537 } },
+            {},
+          ),
+        ).rejects.toMatchObject({ code: "refused" });
+        await call("net.discard", id).catch(() => {});
+        expect(large.confirmed()).toBe(true);
+        scope.credentialConfig = snapshot;
+        expect(received).toHaveLength(0);
         grants.add(modelConsentKey(route, { origin, prefix: "/v1", endpoint: "smoke" }));
+        const allowed = new ModelRouteEvidence();
+        scope.model = { ...scope.model, routeEvidence: allowed };
         const reply = (await run()) as { status: number; stream: string };
+        expect(allowed.confirmed()).toBe(false);
         expect(reply.status === 200).toBe(true);
         const chunk = (await call("net.read", reply.stream)) as { bytes: Uint8Array };
         expect(chunk.bytes.length === 1 && chunk.bytes[0] === 75).toBe(true);
