@@ -76,7 +76,13 @@ test("prepares the isolated org and names both kinds of conversation before send
     name,
     send,
   );
-  ordered(smoke, "for n in 1 2 3 4; do", create, `if [ -n "$ISOLATION_ENV" ]; then ${name}; fi`, send);
+  ordered(
+    smoke,
+    "for n in 1 2 3 4; do",
+    create,
+    `if [ -n "$ISOLATION_ENV" ]; then ${name}; fi`,
+    send,
+  );
 });
 
 test("requires the smoke org opt-out and a manual title on the exact conversation", (t) => {

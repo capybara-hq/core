@@ -82,7 +82,10 @@ function main() {
   if (mode === "manual-title") {
     const conversation = value.conversation;
     check(
-      path && process.argv[5] && conversation?.id === path && conversation.orgId === process.argv[5],
+      path &&
+        process.argv[5] &&
+        conversation?.id === path &&
+        conversation.orgId === process.argv[5],
       "conversation identity",
     );
     check(
