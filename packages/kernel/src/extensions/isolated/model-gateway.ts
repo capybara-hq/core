@@ -20,18 +20,39 @@ import { IsolatedRpcError } from "./rpc-frame.js";
 
 /** Host-only, one instance per stream. Ambiguous callbacks cannot establish attribution. */
 export class ModelRouteEvidence {
-  private requests = 0;
+  private request?: AbortSignal;
+  private ambiguous = false;
   private valid?: () => boolean;
 
-  request() {
-    this.requests++;
+  enter(method: string, signal: AbortSignal) {
+    if (method === "broker.net.fetch") {
+      if (this.request) this.invalidate();
+      else this.request = signal;
+      return;
+    }
+    // Staging one body is not another request. The child also discards its
+    // upload handle after a refused fetch, even if the host already took it.
+    if (method === "broker.net.upload" || method === "broker.net.chunk") {
+      if (this.request) this.invalidate();
+      return;
+    }
+    if (method === "broker.net.discard" && this.valid) return;
+    if (
+      !["broker.model.input", "broker.log.info", "broker.log.warn", "broker.log.error"].includes(
+        method,
+      )
+    )
+      this.invalidate();
+  }
+  invalidate() {
+    this.ambiguous = true;
   }
   denied(current: () => boolean) {
-    if (this.requests === 1 && current()) this.valid = current;
+    if (!this.ambiguous && this.request && !this.request.aborted && current()) this.valid = current;
   }
   confirmed() {
     try {
-      return this.requests === 1 && this.valid?.() === true;
+      return !this.ambiguous && !this.request?.aborted && this.valid?.() === true;
     } catch {
       // Unavailable authority at settlement cannot establish a denial.
       return false;
@@ -240,7 +261,12 @@ export function createModelGateway(host: Host) {
                 keyless && call.operation === "model-provider.stream" && evidence
                   ? (missing: () => boolean) =>
                       evidence.denied(
-                        () => current() && !authority?.aborted && !placement.aborted && missing(),
+                        () =>
+                          current() &&
+                          !init.signal?.aborted &&
+                          !authority?.aborted &&
+                          !placement.aborted &&
+                          missing(),
                       )
                   : undefined;
               const approved = await host.grant(consent, record);
