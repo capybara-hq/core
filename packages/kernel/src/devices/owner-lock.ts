@@ -1,4 +1,5 @@
 import { Inject, Injectable } from "@nestjs/common";
+import { sql } from "kysely";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
@@ -51,6 +52,8 @@ export class OwnerLock {
         "account_id",
         "revoked_at",
         "legacy_settlement_fence",
+        sql<boolean>`legacy_retirement IS NOT NULL`.as("archived"),
+        sql<boolean>`coalesce(debt_snapshot LIKE 'complete:%', false)`.as("completed"),
         "legacy_settlement_boot_id",
         "consent",
         "consent_revision",

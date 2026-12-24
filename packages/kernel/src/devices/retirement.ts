@@ -22,43 +22,49 @@ export async function retirementSnapshot(
 ) {
   const { orgId, deviceId, accountId } = who;
   const active = machines.find((m) => !m.revoked_at);
-  const legacy = machines.find((m) => m.legacy_settlement_fence);
-  // A replacement may itself have incurred debt. Present one original enrollment
-  // at a time and never retire a replacement's work under an older confirmation.
+  const fenced = machines.filter((m) => m.legacy_settlement_fence);
+  const legacy = fenced[0];
+  // Take hosts before the journal, as in continuity settlement. Lock the whole
+  // outstanding set once, then offer only one independently verifiable group.
+  const owedHosts = await snapshotLegacyHostDebt(db, orgId, deviceId);
   const journal = await snapshotOwedOperations(db, orgId, deviceId, accountId);
-  const detached =
+  const debts = await db
+    .selectFrom("device_enrollment_debts")
+    .selectAll()
+    .select(sql<string>`created_at::text`.as("recordedAt"))
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .where("account_id", "=", accountId)
+    .orderBy("machine_id")
+    .orderBy("id")
+    .forUpdate()
+    .execute();
+  if (
     !legacy &&
-    (await db
-      .selectFrom("device_enrollment_debts")
-      .select("machine_id")
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("account_id", "=", accountId)
-      .orderBy("machine_id")
-      .limit(1)
-      .executeTakeFirst());
-  const detachedId = detached ? detached.machine_id : undefined;
-  const enrollmentDebts = detachedId
-    ? await db
-        .selectFrom("device_enrollment_debts")
-        .selectAll()
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("account_id", "=", accountId)
-        .where("machine_id", "=", detachedId)
-        .orderBy("id")
-        .forUpdate()
-        .execute()
-    : [];
+    !debts.length &&
+    !journal.length &&
+    !owedHosts.services.length &&
+    !owedHosts.privateHosts.length
+  )
+    return;
   // Do not associate orphaned cutover identities with a live enrollment,
   // commands sharing the same tag, or a later installation of the service.
-  if (detachedId === UNKNOWN_ENROLLMENT) {
-    if (!enrollmentDebts.length) return;
+  const unknown = debts.filter((d) => d.machine_id === UNKNOWN_ENROLLMENT);
+  if (unknown.length && unknown.every((d) => d.epoch === "unattributed-at-cutover")) {
+    const enrollmentDebts = unknown;
     const fence = createHash("sha256")
       .update(JSON.stringify({ orgId, deviceId, accountId, enrollmentDebts }))
       .digest("hex");
     return {
-      detachedId,
+      detachedId: UNKNOWN_ENROLLMENT,
+      group: {
+        origin: "unknown-at-cutover",
+        hasUnknownEpoch: true,
+        operations: 0,
+        debts: unknown.length,
+        services: 0,
+        privateHosts: 0,
+      },
       enrollmentDebts,
       bindings: [],
       dependencies: [],
@@ -74,73 +80,38 @@ export async function retirementSnapshot(
       instance: undefined,
     };
   }
-  const operationIds = detachedId
-    ? (
-        await db
-          .selectFrom("sandbox_operation_intents")
-          .select("operation_id")
-          .where("org_id", "=", orgId)
-          .where("device_id", "=", deviceId)
-          .where("instance_machine_id", "=", detachedId)
-          .where("operation_id", "=", sql<string>`ANY(${journal}::text[])`)
-          .orderBy("operation_id")
-          .execute()
-      ).map((row) => row.operation_id)
-    : journal;
-  const hosts = await snapshotLegacyHostDebt(db, orgId, deviceId);
-  if (detachedId) {
-    hosts.services = [];
-    const tagged = await db
-      .selectFrom("sandbox_operation_intents")
-      .select("tag")
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("instance_machine_id", "=", detachedId)
-      .where(
-        "tag",
-        "=",
-        sql<string>`ANY(${hosts.privateHosts.flatMap((h) => h.kill_tags ?? [])}::text[])`,
-      )
-      .execute();
-    const originalTags = new Set(tagged.map((t) => t.tag));
-    hosts.privateHosts = hosts.privateHosts.filter(
-      (h) => h.kill_tags?.length && h.kill_tags.every((tag) => originalTags.has(tag)),
-    );
-  }
-  if (
-    !enrollmentDebts.length &&
-    !legacy &&
-    !operationIds.length &&
-    !hosts.services.length &&
-    !hosts.privateHosts.length
-  )
-    return;
-  const tags = [...new Set(hosts.privateHosts.flatMap((h) => h.kill_tags ?? []))].sort();
-  const operations = await db
+  if (fenced.length > 1) return null;
+  const tags = [...new Set(owedHosts.privateHosts.flatMap((h) => h.kill_tags ?? []))].sort();
+  const records = await db
     .selectFrom("sandbox_operation_intents")
     .select([
       "operation_id",
+      sql<string>`created_at::text`.as("recordedAt"),
       "instance_machine_id",
       "instance_id",
       "instance_created_at",
+      sql<string | null>`instance_created_at::text`.as("generation"),
+      "method",
+      "execution_id",
+      "state",
       "tag",
       "legacy",
     ])
     .where("org_id", "=", orgId)
     .where("device_id", "=", deviceId)
     .where(
-      sql<boolean>`(operation_id = ANY(${operationIds}::text[]) OR tag = ANY(${tags}::text[]) OR (legacy AND operation_id = ANY(${tags}::text[])))`,
+      sql<boolean>`(operation_id = ANY(${journal}::text[]) OR tag = ANY(${tags}::text[]) OR (legacy AND operation_id = ANY(${tags}::text[])))`,
     )
     .orderBy("operation_id")
     .forUpdate()
     .execute();
   // Only cutover debt may predate placement IDs. Keep it in the owner snapshot,
   // but never look up a newer placement by the same service name or file digest.
-  const placementIds = hosts.services.flatMap((s) =>
+  const placementIds = owedHosts.services.flatMap((s) =>
     s.placement_id === null ? [] : [s.placement_id],
   );
-  if (!legacy && placementIds.length !== hosts.services.length) return;
-  const placements = placementIds.length
+  if (!legacy && placementIds.length !== owedHosts.services.length) return null;
+  const placed = placementIds.length
     ? await db
         .selectFrom("device_service_placements")
         .select([
@@ -161,38 +132,54 @@ export async function retirementSnapshot(
         .forUpdate()
         .execute()
     : [];
-  if (placements.length !== placementIds.length) return;
-  const origins = new Set<string>();
-  if (legacy) origins.add(legacy.id);
-  if (detachedId) origins.add(detachedId);
-  for (const p of placements) {
-    const service = hosts.services.find(
-      (h) =>
-        h.placement_id === p.placement_id && h.extension === p.extension && h.service === p.service,
-    );
+  if (placed.length !== placementIds.length) return null;
+  const byPlacement = new Map(placed.map((p) => [p.placement_id, p]));
+  for (const service of owedHosts.services) {
+    if (service.placement_id === null) continue;
+    const p = byPlacement.get(service.placement_id);
     if (
+      !p ||
       p.account_id !== accountId ||
-      !service ||
+      service.extension !== p.extension ||
+      service.service !== p.service ||
       (service.digest !== null && service.digest !== p.digest)
     )
-      return;
-    origins.add(p.machine_id);
+      return null;
   }
-  const known = new Set<string>();
-  for (const op of operations) {
-    known.add(op.tag);
-    if (op.legacy) known.add(op.operation_id);
-    if (op.instance_machine_id) origins.add(op.instance_machine_id);
-    else if (machines.length && (!legacy || !op.legacy)) return;
+  // A legacy fence scopes only migrated rows with no recorded machine. Never
+  // attach a modern unbound command to the current signed-in machine.
+  const origin = (op: (typeof records)[number]) =>
+    op.instance_machine_id ??
+    (op.legacy && legacy ? legacy.id : machines.length ? undefined : null);
+  const byTag = new Map<string, (typeof records)[number]>();
+  for (const op of records) {
+    for (const tag of op.legacy ? [op.tag, op.operation_id] : [op.tag]) {
+      if (byTag.has(tag) && byTag.get(tag) !== op) return null;
+      byTag.set(tag, op);
+    }
   }
-  // Cutover may also leave pruned tags on legacy or orphaned devices.
-  if (machines.length && !legacy && tags.some((tag) => !known.has(tag))) return;
-  if (origins.size > 1) return;
-  const machineId = origins.values().next().value ?? null;
-  if (!machineId && machines.length) return;
-  const original = machines.find((m) => m.id === machineId && m.account_id === accountId);
-  if (machineId && !original) return;
-  if (detachedId && !original?.revoked_at) return;
+  const hostOrigins = new Map<string, string | null>();
+  const ambiguous = new Set<string | null>();
+  for (const h of owedHosts.privateHosts) {
+    const sources = new Set<string | null>();
+    let valid = h.granted_by === accountId;
+    for (const tag of h.kill_tags ?? []) {
+      const op = byTag.get(tag);
+      const source = op ? origin(op) : legacy?.id;
+      if (source === undefined) valid = false;
+      else sources.add(source);
+      if (op && (op.state !== "revoked" || (op.method !== "exec" && op.method !== "background")))
+        valid = false;
+    }
+    if (!h.kill_tags?.length && (legacy || !machines.length)) sources.add(legacy?.id ?? null);
+    // Do not split mixed kill lists or let unrelated, unidentifiable tags
+    // swallow a separately provable enrollment.
+    if (!valid || sources.size !== 1) {
+      for (const source of sources) ambiguous.add(source);
+      continue;
+    }
+    hostOrigins.set(h.id, [...sources][0] ?? null);
+  }
   const instance = await db
     .selectFrom("device_instances as d")
     .select([
@@ -203,114 +190,222 @@ export async function retirementSnapshot(
     .where("d.device_id", "=", deviceId)
     .forShare()
     .executeTakeFirst();
-  const replacement = !!active && active.id !== machineId;
-  const provenCurrentLegacy =
-    legacy &&
-    machines.length === 1 &&
-    !legacy.revoked_at &&
-    isDeviceBootId(legacy.legacy_settlement_boot_id);
-  const requiresSignIn = Boolean(
-    original && !replacement && (original.revoked_at || (legacy && !provenCurrentLegacy)),
-  );
-  const bindings = await db
-    .selectFrom("device_work_bindings")
-    .select([
-      "id",
-      "machine_id",
-      "epoch",
-      "instance_id",
-      "tag",
-      "placement_id",
-      "tree_id",
-      "service",
-      "revision",
-      "status",
-      "stop_reason",
-    ])
-    .where("org_id", "=", orgId)
-    .where("device_id", "=", deviceId)
-    .where("status", "!=", "stopped")
-    .where((eb) =>
-      eb.or([
-        eb("tag", "=", sql<string>`ANY(${operations.map((o) => o.tag)}::text[])`),
-        eb("placement_id", "=", sql<string>`ANY(${placements.map((p) => p.placement_id)}::text[])`),
-      ]),
+  const owed = new Set(journal);
+  const targets = new Set([
+    ...debts.map((d) => d.machine_id),
+    ...records.map(origin),
+    ...placed.map((p) => p.machine_id),
+    ...hostOrigins.values(),
+  ]);
+  // OwnerLock orders by id. Resolve the upgrade barrier first, then retired
+  // enrollments, leaving the active enrollment's permissions intact until last.
+  const candidates = !machines.length
+    ? [undefined]
+    : [
+        ...fenced,
+        ...machines.filter((m) => !m.legacy_settlement_fence && m.revoked_at),
+        ...machines.filter((m) => !m.legacy_settlement_fence && !m.revoked_at),
+      ];
+  for (const original of candidates) {
+    if (
+      original &&
+      (original.account_id !== accountId || original.archived || original.id === UNKNOWN_ENROLLMENT)
     )
-    .orderBy("id")
-    .forUpdate()
-    .execute();
-  // Validate each candidate against the reviewed enrollment and dispatch identity
-  // before including it in a decision that removes the binding.
-  if (bindings.length || placements.length || enrollmentDebts.length) {
-    if (!original) return;
-    let epoch: string;
-    try {
-      epoch = parseMachineConsent(original.consent).epoch;
-    } catch {
-      return;
+      continue;
+    const machineId = original?.id ?? null;
+    const legacyGroup = original?.legacy_settlement_fence;
+    if (ambiguous.has(machineId) || (!legacyGroup && !targets.has(machineId))) continue;
+    const enrollmentDebts = debts.filter((d) => d.machine_id === machineId);
+    if (enrollmentDebts.length && !original?.revoked_at) continue;
+    const hosts = {
+      services: owedHosts.services.filter((s) =>
+        s.placement_id === null
+          ? !!legacyGroup
+          : byPlacement.get(s.placement_id)?.machine_id === machineId,
+      ),
+      privateHosts: owedHosts.privateHosts.filter((h) => hostOrigins.get(h.id) === machineId),
+    };
+    const operations = records.filter((op) => origin(op) === machineId);
+    const operationIds = operations
+      .filter((op) => owed.has(op.operation_id))
+      .map((op) => op.operation_id);
+    const placements = placed.filter((p) => p.machine_id === machineId);
+    if (
+      !legacyGroup &&
+      !enrollmentDebts.length &&
+      !operationIds.length &&
+      !hosts.services.length &&
+      !hosts.privateHosts.length
+    )
+      continue;
+    const replacement = !!active && active.id !== machineId;
+    const provenCurrentLegacy =
+      legacyGroup &&
+      legacy &&
+      machines.length === 1 &&
+      !legacy.revoked_at &&
+      isDeviceBootId(legacy.legacy_settlement_boot_id);
+    const requiresSignIn = Boolean(
+      original && !replacement && (original.revoked_at || (legacyGroup && !provenCurrentLegacy)),
+    );
+    const bindings = await db
+      .selectFrom("device_work_bindings")
+      .select([
+        "id",
+        sql<string>`created_at::text`.as("recordedAt"),
+        "machine_id",
+        "account_id",
+        "epoch",
+        "instance_id",
+        "tag",
+        "placement_id",
+        "tree_id",
+        "service",
+        "revision",
+        "status",
+        "stop_reason",
+      ])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("status", "!=", "stopped")
+      .where((eb) =>
+        eb.or([
+          eb("tag", "=", sql<string>`ANY(${operations.map((o) => o.tag)}::text[])`),
+          eb(
+            "placement_id",
+            "=",
+            sql<string>`ANY(${placements.map((p) => p.placement_id)}::text[])`,
+          ),
+        ]),
+      )
+      .orderBy("id")
+      .forUpdate()
+      .execute();
+    // Missing consent cannot manufacture a new epoch. Preserve each durable
+    // epoch and still cross-check live placement and command identities.
+    let epoch: string | undefined;
+    if (original?.consent != null) {
+      try {
+        epoch = parseMachineConsent(original.consent).epoch;
+      } catch {
+        continue;
+      }
     }
-    if (placements.some((p) => p.epoch !== epoch) || enrollmentDebts.some((d) => d.epoch !== epoch))
-      return;
-    const commands = new Map(operations.map((op) => [op.tag, op]));
-    const trees = new Map(placements.map((p) => [p.placement_id, `${p.extension}.${p.service}`]));
-    for (const b of bindings) {
-      if (b.machine_id !== original.id || b.epoch !== epoch) return;
-      if (b.tag) {
-        const op = commands.get(b.tag);
-        if (!op || op.instance_machine_id !== b.machine_id || op.instance_id !== b.instance_id)
-          return;
-      } else if (!b.placement_id || trees.get(b.placement_id) !== b.service) return;
-    }
+    const compatible = (value: string | null, tag?: string | null) => {
+      if (!value || value === "unattributed-at-cutover") return false;
+      if (value === "unknown-at-cutover") return !!tag;
+      return !epoch || value === epoch;
+    };
+    if (
+      placements.some((p) => !compatible(p.epoch)) ||
+      enrollmentDebts.some((d) => {
+        if (!compatible(d.epoch, d.tag)) return true;
+        const op = d.tag && byTag.get(d.tag);
+        return !!op && (op.instance_machine_id !== machineId || op.instance_id !== d.instance_id);
+      })
+    )
+      continue;
+    if (
+      bindings.some((b) => {
+        if (
+          !original ||
+          b.machine_id !== machineId ||
+          b.account_id !== accountId ||
+          !compatible(b.epoch, b.tag)
+        )
+          return true;
+        if (b.tag) {
+          const op = byTag.get(b.tag);
+          return !op || op.instance_machine_id !== machineId || op.instance_id !== b.instance_id;
+        }
+        const p = b.placement_id && byPlacement.get(b.placement_id);
+        return (
+          !p ||
+          p.machine_id !== machineId ||
+          p.epoch !== b.epoch ||
+          b.service !== `${p.extension}.${p.service}`
+        );
+      })
+    )
+      continue;
+    const known = new Map<string, string>();
+    const conflicting = [...bindings, ...enrollmentDebts].some(({ tag, epoch: recorded }) => {
+      if (!tag || !recorded || recorded === "unknown-at-cutover") return false;
+      if (known.has(tag)) return known.get(tag) !== recorded;
+      known.set(tag, recorded);
+      return false;
+    });
+    if (conflicting) continue;
+    const group = {
+      origin: original ? "enrollment" : "cloud",
+      operations: operationIds.length,
+      debts: enrollmentDebts.length,
+      services: hosts.services.length,
+      privateHosts: hosts.privateHosts.length,
+      hasUnknownEpoch:
+        !!original &&
+        (hosts.services.some((s) => s.placement_id === null) ||
+          operations.some((op) => !known.has(op.tag)) ||
+          [...bindings, ...enrollmentDebts, ...placements].some(
+            (row) => row.epoch === "unknown-at-cutover",
+          )),
+    };
+    const dependencies = bindings.length
+      ? await db
+          .selectFrom("device_work_dependencies")
+          .select(["binding_id", "authority_kind", "authority_id", "revision"])
+          .where("org_id", "=", orgId)
+          .where("binding_id", "=", sql<string>`ANY(${bindings.map((b) => b.id)}::text[])`)
+          .orderBy("binding_id")
+          .orderBy("authority_kind")
+          .orderBy("authority_id")
+          .forUpdate()
+          .execute()
+      : [];
+    const evidence = {
+      group,
+      journal,
+      epoch,
+      consentRevision: original?.consent_revision,
+      enrollmentDebts,
+      bindings,
+      dependencies,
+      requiresSignIn,
+      orgId,
+      deviceId,
+      accountId,
+      machineId,
+      instance,
+      activeMachineId: active?.id ?? null,
+      operationIds,
+      operations,
+      placements,
+      legacyFence: legacyGroup,
+      legacyBoot: original?.legacy_settlement_boot_id,
+      services: hosts.services.map((s) => s.snapshot),
+      privateHosts: hosts.privateHosts.map((h) => h.snapshot),
+    };
+    const fence = createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
+    return {
+      group,
+      detachedId: enrollmentDebts.length ? (machineId ?? undefined) : undefined,
+      enrollmentDebts,
+      bindings,
+      dependencies,
+      requiresSignIn,
+      machineId,
+      fence,
+      hosts,
+      original,
+      operationIds,
+      operations,
+      placements,
+      replacement,
+      instance,
+    };
   }
-  const dependencies = bindings.length
-    ? await db
-        .selectFrom("device_work_dependencies")
-        .select(["binding_id", "authority_kind", "authority_id", "revision"])
-        .where("org_id", "=", orgId)
-        .where("binding_id", "=", sql<string>`ANY(${bindings.map((b) => b.id)}::text[])`)
-        .orderBy("binding_id")
-        .orderBy("authority_kind")
-        .orderBy("authority_id")
-        .forUpdate()
-        .execute()
-    : [];
-  const evidence = {
-    enrollmentDebts,
-    bindings,
-    dependencies,
-    requiresSignIn,
-    orgId,
-    deviceId,
-    accountId,
-    machineId,
-    instance,
-    activeMachineId: active?.id ?? null,
-    operationIds,
-    operations,
-    placements,
-    legacyFence: legacy?.legacy_settlement_fence,
-    services: hosts.services.map((s) => s.snapshot),
-    privateHosts: hosts.privateHosts.map((h) => h.snapshot),
-  };
-  const fence: string =
-    (!replacement && !legacy?.revoked_at && legacy?.legacy_settlement_fence) ||
-    createHash("sha256").update(JSON.stringify(evidence)).digest("hex");
-  return {
-    detachedId,
-    enrollmentDebts,
-    bindings,
-    dependencies,
-    requiresSignIn,
-    machineId,
-    fence,
-    hosts,
-    original,
-    operationIds,
-    operations,
-    placements,
-    replacement,
-    instance,
-  };
+  // Outstanding work without a safe target is distinct from a consumed decision.
+  return null;
 }
 
 /** The archived identities are no longer live delivery targets. Do not turn an owner
