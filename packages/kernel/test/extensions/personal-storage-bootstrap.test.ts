@@ -8,6 +8,7 @@ import {
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { openCatalogCli } from "../../src/catalog/cli.js";
@@ -16,6 +17,7 @@ import * as manifests from "../../src/extensions/bootstrap-manifest.js";
 import { bootstrapPinInputs, freshBootstrapReview } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
 import { DeploymentProfileLease, ProfileStore } from "../../src/extensions/deployment-profile.js";
+import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { PluginDeploymentConfigLock, PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
@@ -718,7 +720,21 @@ it.each(scenarios)(
               await incumbent.stop(true);
             }
           }
-          const disabled = await store.txHost.run(() => store.withdraw(enabled));
+          // A refresh must not inherit an old caller snapshot after withdrawal.
+          const disabled = await store.txHost.run(
+            async () => {
+              await oldUpload.check();
+              expect(await store.current()).toEqual(enabled);
+              const withdrawal = await store.txHost.run(() => store.withdraw(enabled), {
+                propagation: "requires_new",
+              });
+              expect(await store.current()).toEqual(enabled);
+              await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
+              await expect(oldUpload.claim()).rejects.toThrow(/cleanup authority/);
+              return withdrawal;
+            },
+            { isolationLevel: "repeatable read", accessMode: "read only" },
+          );
           try {
             expect(disabled.drain).toBe("pending");
             await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
@@ -837,6 +853,71 @@ it.each(scenarios)(
                   .select("operation")
                   .execute(),
               ).toEqual([]);
+              if (scenario === "private") {
+                // Fail a renewal after the guard accepted a real primary snapshot.
+                for (const fault of ["checkout", "query"]) {
+                  const reservation = await reserve(owner);
+                  const events = new EventTarget();
+                  const owners = new CleanupOwners(
+                    new AbortController().signal,
+                    () => {},
+                    () => 1,
+                    () => ({ events, ready: Promise.resolve(), close: async () => {} }),
+                  );
+                  const guard = new CleanupGuard(
+                    owners,
+                    reservation,
+                    60000,
+                    () => true,
+                    () => {},
+                  );
+                  const claim = vi.spyOn(reservation, "claim");
+                  try {
+                    await guard.start();
+                    guard.cancel();
+                    await guard.read();
+                    const probe = vi.spyOn(reservation, "check");
+                    const failure =
+                      fault === "checkout"
+                        ? vi.spyOn(store.txHost, "run").mockRejectedValueOnce(Error("No snapshot"))
+                        : vi
+                            .spyOn(
+                              store as unknown as { requireArchive(): Promise<void> },
+                              "requireArchive",
+                            )
+                            .mockImplementationOnce(async () => {
+                              await sql`select 1/0`.execute(db.db);
+                            });
+                    try {
+                      events.dispatchEvent(new Event("change"));
+                      await expect(guard.read()).rejects.toThrow(/cleanup authority/);
+                      expect(probe).toHaveBeenCalledOnce();
+                      expect(failure).toHaveBeenCalled();
+                      await expect(probe.mock.results[0]?.value).rejects.toThrow(
+                        fault === "checkout" ? /No snapshot/ : /division by zero/,
+                      );
+                    } finally {
+                      failure.mockRestore();
+                      probe.mockRestore();
+                    }
+                    await expect(guard.before("DELETE")).rejects.toThrow(/cleanup authority/);
+                    expect(claim).not.toHaveBeenCalled();
+                    expect(
+                      await db
+                        .selectFrom("extension_storage_cleanup_attempts")
+                        .select("spent")
+                        .execute(),
+                    ).toEqual([{ spent: false }]);
+                  } finally {
+                    claim.mockRestore();
+                    try {
+                      await guard.settle();
+                    } finally {
+                      guard.finish(true);
+                    }
+                  }
+                }
+              }
               const variants = [
                 { extensionConfig: { [name]: { ...storage, secretAccessKey: "ROTATED-CANARY" } } },
                 { extensionConfig: { [name]: { ...storage, bucket: "test-other" } } },
@@ -902,6 +983,7 @@ it.each(scenarios)(
                   await service.approve(inputs, personal.hash, "cli", {
                     cleanupEpoch: invalid.epoch,
                   });
+                  await expect(pending.check()).rejects.toThrow(/cleanup authority/);
                   await expect(pending.claim()).rejects.toThrow(/cleanup authority/);
                   expect((await policy()).state).toBe("enabled");
                 } finally {
