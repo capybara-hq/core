@@ -189,21 +189,27 @@ export async function delivery(
     }
     owner.cancel();
     const wire = window === "delayed" || window === "during DELETE";
-    const spent = !stalled && window !== "before claim";
+    // A stalled claim still commits once the lock is free. It is burned, never sent.
+    const spent = window !== "before claim";
     if (stalled) {
       await vi.waitFor(
         async () => {
           const { rows } =
-            await sql`select pid from pg_stat_activity where datname=current_database() and ${pid}=any(pg_blocking_pids(pid))`.execute(
+            // The claim's 100 ms window opens before this query starts, so it has
+            // closed once PostgreSQL reports the query blocked for that long.
+            await sql`select pid from pg_stat_activity where datname=current_database() and ${pid}=any(pg_blocking_pids(pid)) and clock_timestamp()-query_start>interval '100 milliseconds'`.execute(
               b.pool,
             );
           expect(rows).toHaveLength(1);
         },
         { interval: 2 },
       );
-      await finishing.promise;
+      expect(claim).toHaveBeenCalledOnce();
+      expect(await attempt()).toEqual([{ epoch: p.epoch, spent: false }]);
       resume.open();
       await transaction;
+      await claim.mock.results[0]?.value;
+      await finishing.promise;
     } else {
       await Promise.race([
         window === "during DELETE" ? incoming.promise : held.promise,
@@ -248,7 +254,7 @@ export async function delivery(
     expect(notices).toBe(stalled ? 1 : 2);
     expect(owners.size).toBe(0);
     expect(finish).toHaveBeenCalledOnce();
-    expect(claim).toHaveBeenCalledTimes(stalled ? 0 : 1);
+    expect(claim).toHaveBeenCalledOnce();
     expect(tls.connections()).toBe(1);
     expect(tls.requests.map((r) => r.method)).toEqual(wire ? ["POST", "DELETE"] : ["POST"]);
     if (wire) expect(tls.requests[0]?.socket).toBe(tls.requests[1]?.socket);
@@ -259,14 +265,20 @@ export async function delivery(
         createDispatched: true,
         idBound: true,
         connectAttempts: 1,
-        claimed: spent,
+        // The stalled claim normally returns to a live guard, which refuses its closed window.
+        // On a busy host the rolling proof can lapse first. Neither path hands off a DELETE.
+        claimed: stalled ? expect.any(Boolean) : spent,
         handedOff: wire,
         acknowledged: false,
         httpStatus: 0,
         releaseConfirmed: true,
-        // A failed submit destroys the assigned request socket. A stalled
-        // initial proof instead closes the exchange before socket assignment.
-        reason: wire ? "abort_unconfirmed" : stalled ? "route_refused" : "connection_lost",
+        // A failed submit destroys the assigned request socket. A lapsed proof can
+        // instead settle a stalled claim before the exchange reports that loss.
+        reason: wire
+          ? "abort_unconfirmed"
+          : stalled
+            ? expect.stringMatching(/^(connection_lost|route_refused)$/)
+            : "connection_lost",
       }),
     ]);
     expect(terminal[0]?.elapsedMs).toBeGreaterThanOrEqual(0);

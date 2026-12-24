@@ -8,6 +8,7 @@ import {
   staticManifestOf,
 } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { beforeAll, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { openCatalogCli } from "../../src/catalog/cli.js";
@@ -16,6 +17,7 @@ import * as manifests from "../../src/extensions/bootstrap-manifest.js";
 import { bootstrapPinInputs, freshBootstrapReview } from "../../src/extensions/bootstrap-review.js";
 import { ExtensionDeploymentConfigService } from "../../src/extensions/deployment-config.js";
 import { DeploymentProfileLease, ProfileStore } from "../../src/extensions/deployment-profile.js";
+import { CleanupGuard, CleanupOwners } from "../../src/extensions/isolated/cleanup-guard.js";
 import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import { PluginDeploymentConfigLock, PluginInstallLock } from "../../src/extensions/locks.js";
 import { ensureMigrated } from "../../src/extensions/migrate-lock.js";
@@ -28,6 +30,7 @@ import { asPlatform } from "../../src/infra/database/org-scope.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 import { createLogger } from "../../src/log.js";
 import { accountsFor } from "../helpers/identity.js";
+import { privateWindows } from "../helpers/multipart-private-window.js";
 import { exerciseProofWindow, proofWindows } from "../helpers/multipart-proof.js";
 import { prepareWholeRace, raceReopen, restoreWithLeases } from "../helpers/multipart-races.js";
 import { exerciseReservation, reservationCases } from "../helpers/multipart-reservation.js";
@@ -73,10 +76,12 @@ const scenarios = [
   "unwithdrawn-private",
   ...proofWindows,
   ...reservationCases,
+  ...privateWindows,
 ] as const;
 it.each(scenarios)(
   "binds %s consent to the first required installation, exact credentials and reviewed generation",
   async (scenario) => {
+    const control = privateWindows.find((name) => name === scenario);
     const scope = scenario.endsWith("private") ? "private" : "public";
     const name = "object-store-s3";
     const npm = "@capybara-hq/plugin-object-store-s3";
@@ -715,7 +720,21 @@ it.each(scenarios)(
               await incumbent.stop(true);
             }
           }
-          const disabled = await store.txHost.run(() => store.withdraw(enabled));
+          // A refresh must not inherit an old caller snapshot after withdrawal.
+          const disabled = await store.txHost.run(
+            async () => {
+              await oldUpload.check();
+              expect(await store.current()).toEqual(enabled);
+              const withdrawal = await store.txHost.run(() => store.withdraw(enabled), {
+                propagation: "requires_new",
+              });
+              expect(await store.current()).toEqual(enabled);
+              await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
+              await expect(oldUpload.claim()).rejects.toThrow(/cleanup authority/);
+              return withdrawal;
+            },
+            { isolationLevel: "repeatable read", accessMode: "read only" },
+          );
           try {
             expect(disabled.drain).toBe("pending");
             await expect(oldUpload.check()).rejects.toThrow(/cleanup authority/);
@@ -785,7 +804,7 @@ it.each(scenarios)(
           const grants = cli.app.get(ExtensionRevisionGrants);
           const revision = { plugin: name, version: initial.version, sha512: initial.sha512 };
           const revoke = () => grants.revoke(revision, null);
-          if (scenario === "public" || scenario === "private") {
+          if (scenario === "public" || scenario === "private" || control) {
             const a = new DeploymentProfileLease(cli.app.get(ProfileStore));
             await a.start(profile);
             try {
@@ -834,6 +853,71 @@ it.each(scenarios)(
                   .select("operation")
                   .execute(),
               ).toEqual([]);
+              if (scenario === "private") {
+                // Fail a renewal after the guard accepted a real primary snapshot.
+                for (const fault of ["checkout", "query"]) {
+                  const reservation = await reserve(owner);
+                  const events = new EventTarget();
+                  const owners = new CleanupOwners(
+                    new AbortController().signal,
+                    () => {},
+                    () => 1,
+                    () => ({ events, ready: Promise.resolve(), close: async () => {} }),
+                  );
+                  const guard = new CleanupGuard(
+                    owners,
+                    reservation,
+                    60000,
+                    () => true,
+                    () => {},
+                  );
+                  const claim = vi.spyOn(reservation, "claim");
+                  try {
+                    await guard.start();
+                    guard.cancel();
+                    await guard.read();
+                    const probe = vi.spyOn(reservation, "check");
+                    const failure =
+                      fault === "checkout"
+                        ? vi.spyOn(store.txHost, "run").mockRejectedValueOnce(Error("No snapshot"))
+                        : vi
+                            .spyOn(
+                              store as unknown as { requireArchive(): Promise<void> },
+                              "requireArchive",
+                            )
+                            .mockImplementationOnce(async () => {
+                              await sql`select 1/0`.execute(db.db);
+                            });
+                    try {
+                      events.dispatchEvent(new Event("change"));
+                      await expect(guard.read()).rejects.toThrow(/cleanup authority/);
+                      expect(probe).toHaveBeenCalledOnce();
+                      expect(failure).toHaveBeenCalled();
+                      await expect(probe.mock.results[0]?.value).rejects.toThrow(
+                        fault === "checkout" ? /No snapshot/ : /division by zero/,
+                      );
+                    } finally {
+                      failure.mockRestore();
+                      probe.mockRestore();
+                    }
+                    await expect(guard.before("DELETE")).rejects.toThrow(/cleanup authority/);
+                    expect(claim).not.toHaveBeenCalled();
+                    expect(
+                      await db
+                        .selectFrom("extension_storage_cleanup_attempts")
+                        .select("spent")
+                        .execute(),
+                    ).toEqual([{ spent: false }]);
+                  } finally {
+                    claim.mockRestore();
+                    try {
+                      await guard.settle();
+                    } finally {
+                      guard.finish(true);
+                    }
+                  }
+                }
+              }
               const variants = [
                 { extensionConfig: { [name]: { ...storage, secretAccessKey: "ROTATED-CANARY" } } },
                 { extensionConfig: { [name]: { ...storage, bucket: "test-other" } } },
@@ -899,6 +983,7 @@ it.each(scenarios)(
                   await service.approve(inputs, personal.hash, "cli", {
                     cleanupEpoch: invalid.epoch,
                   });
+                  await expect(pending.check()).rejects.toThrow(/cleanup authority/);
                   await expect(pending.claim()).rejects.toThrow(/cleanup authority/);
                   expect((await policy()).state).toBe("enabled");
                 } finally {
@@ -930,6 +1015,14 @@ it.each(scenarios)(
                   (await replicaGrants.live(revision))?.generation === grant;
                 const originalEpoch = (await policy()).epoch;
                 await exerciseRevocation({
+                  ...(control && {
+                    observation: {
+                      mode: control,
+                      observer: db,
+                      consent: replacement.app.get(StorageCleanupConsent),
+                      policy: replacement.app.get(StorageCleanupPolicy),
+                    },
+                  }),
                   drain: () => store.drain(originalEpoch),
                   url: config.db.url,
                   storage,
@@ -956,7 +1049,7 @@ it.each(scenarios)(
           const revoked = await service.review(inputs);
           expect((await policy()).state).toBe("whole");
           expect(revoked.cleanupEpoch).toBeDefined();
-          if (scenario === "public" || scenario === "private") {
+          if (scenario === "public" || scenario === "private" || control) {
             const other = await openCatalogCli(config, createLogger("error"));
             try {
               await raceReopen(cli, other, inputs);
@@ -1280,7 +1373,7 @@ it.each(scenarios)(
               });
               expect(result.cleanup).toBeUndefined();
             };
-            if (scenario === "private") {
+            if (scenario === "private" || control) {
               const b = await openCatalogCli(config, createLogger("error"));
               try {
                 await restoreWithLeases(cli, b, revokeAlias, restoreAlias);
