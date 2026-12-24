@@ -1,5 +1,16 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.222
+
+### Patch Changes
+
+- a380466: Recheck the required object store grant once if another replica advances the grant epoch during cold startup. Keep the original deadline and refuse changed or revoked grants.
+- 8249ada: Allow reviewed public-only WebSockets through HTTP and HTTPS proxies by tunneling to a
+  locally checked IP address while retaining the reviewed hostname for TLS verification.
+  Proxies with delegated name resolution remain unsupported for these sockets.
+- Updated dependencies [df77674]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.151
+
 ## 0.1.0-rc.221
 
 ### Patch Changes
