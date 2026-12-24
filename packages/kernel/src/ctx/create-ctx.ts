@@ -2442,6 +2442,7 @@ export function createExtensionContext(
     identity.inProcess === false && gateway && privateEndpointDeclared(gateway.alias) && deps.net
       ? createModelGateway({
           route: gateway,
+          schema: manifest.config?.deployment,
           read: () => live.value,
           origin: () => platformOrigin(gateway, deps.net?.config.get().net.privateEndpoints),
           declarations: perms.credentialPlacements ?? [],

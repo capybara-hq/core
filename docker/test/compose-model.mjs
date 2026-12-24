@@ -1,7 +1,33 @@
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as secureServer } from "node:https";
+
+const tls = process.argv[2] === "tls";
+if (tls) writeFileSync("/tmp/model-count", "", { flag: "wx" });
 
 // The smoke test sends numbered prompts and checks the reply in the conversation event log.
-createServer(async (request, response) => {
+async function echo(request, response) {
+  if (tls) {
+    const valid =
+      request.method === "POST" &&
+      request.url === "/v1/chat/completions" &&
+      !["authorization", "proxy-authorization", "cookie", "x-api-key"].some(
+        (name) => name in request.headers,
+      );
+    appendFileSync("/tmp/model-count", valid ? "ok\n" : "invalid\n");
+    // Server finish says nothing about delivery to the caller.
+    response.once("finish", () => {
+      const code = response.statusCode;
+      appendFileSync(
+        "/tmp/model-count",
+        code === 200 ? "200\n" : code === 400 ? "400\n" : "other\n",
+      );
+    });
+    if (!valid) {
+      response.writeHead(400).end();
+      return;
+    }
+  }
   if (request.method !== "POST" || request.url !== "/v1/chat/completions") {
     response.writeHead(404).end();
     return;
@@ -38,4 +64,15 @@ createServer(async (request, response) => {
   } catch {
     response.writeHead(400).end();
   }
-}).listen(8080);
+}
+
+const server = tls
+  ? secureServer(
+      {
+        key: readFileSync("/run/secrets/model-key"),
+        cert: readFileSync("/tmp/model-cert.pem"),
+      },
+      echo,
+    )
+  : createServer(echo);
+server.listen(8080);
