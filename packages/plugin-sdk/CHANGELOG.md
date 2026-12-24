@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.151
+
+### Patch Changes
+
+- df77674: Add shared network rule validation, matching, intersection and stable keys for explicit scopes, hosts, ports and protocols. Include conformance vectors for standalone proxies.
+
 ## 0.1.0-rc.150
 
 ### Minor Changes
