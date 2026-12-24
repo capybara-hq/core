@@ -8,8 +8,9 @@ require './docker/personal.pl';
 my $m=decode_json(read_file(shift));
 my $id=$m->{services}{api}{environment}{CAPYBARA_DEPLOYMENT__ID};
 check_model($m,$id);
-# Compose 2.34.0 defaults to 0440 root:root, which the postgres user cannot read.
+# Compose 2.34.0 defaults to 0440 root:root, which these services' users cannot read.
 is($m->{services}{postgres}{configs}[0]{mode},'0444','the postgres user can read its local authentication file');
+is($m->{services}{'seaweedfs-s3'}{secrets}[0]{mode},'0444','the seaweed user can read its identities');
 for my $change (
  sub {delete $_[0]{services}{'store-api-control'}},
  sub {$_[0]{services}{'store-worker-standard'}{command}[0]='foreign'},

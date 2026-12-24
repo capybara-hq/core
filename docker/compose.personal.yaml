@@ -180,7 +180,9 @@ services:
     depends_on:
       seaweedfs:
         condition: service_healthy
-    secrets: [s3_json]
+    secrets:
+      - source: s3_json
+        mode: 0444
     networks:
       - default
       - objectstore
