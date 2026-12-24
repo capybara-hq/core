@@ -755,6 +755,8 @@ export class ModelPurposesService {
       maxOutputTokens: Math.min(req.maxOutputTokens, info.maxOutputTokens),
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
+    // A persisted loop check intent can outlive a cancelled wait for the final claim.
+    const attempt = purpose === "loop_check" ? { started: false } : undefined;
     const stream = await prepareModelStream(
       provider,
       request,
@@ -770,6 +772,7 @@ export class ModelPurposesService {
       },
       signal,
       this.log,
+      attempt,
     ).catch(async (error: unknown) => {
       if (error instanceof ModelRequestDenied) await opts.onDenied?.(error.verdict);
       throw error;
@@ -795,6 +798,7 @@ export class ModelPurposesService {
         model: target.model.model,
       };
     } catch (err) {
+      if (attempt && !attempt.started) throw err;
       const input = estimateTokens(request.messages, request.system, request.tools);
       throw new PurposeAttemptError(
         err,

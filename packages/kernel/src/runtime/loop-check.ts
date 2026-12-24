@@ -198,7 +198,11 @@ export async function checkProgress(
   }
   await appendCounted(
     deps,
-    { conversationId, parentRunId: ctx.parent?.runId, budgetRunId: ctx.parent?.budgetRunId },
+    {
+      conversationId,
+      parentRunId: bill ? ctx.parent?.runId : undefined,
+      budgetRunId: ctx.parent?.budgetRunId,
+    },
     events,
   );
   return outcome === "stuck";
