@@ -120,7 +120,7 @@ node "$REVIEW_HELPER" missing "$TMP/body"
 model_grant >"$TMP/unchanged-grant"
 cmp -s "$TMP/original-grant" "$TMP/unchanged-grant" || fail "denial changed the grant"
 model_guard 0
-echo "    model.auth before consent, zero requests, missing platform key rejected with grant unchanged"
+echo "    model refused before consent, zero requests, missing platform key rejected with grant unchanged"
 out="$(api GET "$PERMISSIONS/review")"
 [ "${out%% *}" = 200 ] || fail "cannot refresh model review"
 [ "$(node "$REVIEW_HELPER" omit "$TMP/body" "$TMP/unchanged-grant")" = "$missing" ] \

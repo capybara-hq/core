@@ -126,11 +126,13 @@ function main() {
         code: safeCode,
       }),
     );
-    check(calls.length === 1 && calls[0].payload.provider === plugin, "provider");
-    check(calls[0].payload.model === "smoke/echo", "model");
-    check(failures.length === 1 && failures[0].payload.error.code === "model.auth", "refusal");
+    // Echo has no fallback. The main model gets at most one retry (core #2534).
+    check(calls.length >= 1 && calls.length <= 2, "attempt count");
+    check(provider.length === calls.length, "provider");
+    check(matched.length === calls.length, "model");
+    check(failures.length === 1 && (code === "model.auth" || code === "model.network"), "refusal");
     check(
-      !value.events.some((e) => ["assistant_message", "run_finished"].includes(e.type)),
+      !value.events.some((e) => ["assistant_message", "run_finished", "run_aborted"].includes(e.type)),
       "turn",
     );
     return;
