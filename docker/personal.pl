@@ -313,7 +313,9 @@ sub check_container {
     my @expected = map {my $v=$_; $v =~ s/\$\$/\$/g; $v} (@$entry,@$cmd);
     check(same([$c->{Path},@{$c->{Args}//[]}],\@expected));
     check(($cfg->{User}//'') eq ($s->{user}//$base->{User}//''));
-    check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' && same($host->{CapAdd},['CHOWN'])));
+    # Docker Engine reports either the requested or the canonical capability name.
+    check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' &&
+        (same($host->{CapAdd},['CHOWN']) || same($host->{CapAdd},['CAP_CHOWN']))));
     # The pinned kernel image declares one VOLUME inherited by both init jobs.
     my $plugins = '/var/lib/capybara/plugins';
     check_slot_mounts($name,$s,$c,$plugins) if $name eq 'ipc-init' || $name =~ /^store-/;
@@ -462,9 +464,11 @@ sub provision {
     rename $dir,$state or refuse($failure);
 }
 
-sub create_project {
-    # Environment-backed Compose secrets are copied as files. Only this subprocess
-    # receives the values. Never include them in command arguments or the model.
+# Compose copies environment-backed secrets as files, on create or on start depending
+# on its version. Only these subprocesses receive the values. Never include them in
+# command arguments or the model.
+sub compose_private {
+    my ($limit,@args) = @_;
     local %ENV = %ENV;
     my %names = (pg=>'PG', runtime=>'RUNTIME', owner=>'OWNER', provisioner=>'PROVISIONER',
         'master-key'=>'MASTER','setup-token'=>'TOKEN','s3-access'=>'ACCESS','s3-secret'=>'SECRET');
@@ -478,8 +482,12 @@ sub create_project {
     $ENV{PERSONAL_S3_JSON} = encode_json({identities=>[{name=>'capybara',
         credentials=>[{accessKey=>$ENV{PERSONAL_ACCESS},secretKey=>$ENV{PERSONAL_SECRET}}],
         actions=>[qw(Admin Read List Tagging Write)]}]});
+    return run($limit,'docker',@compose,@args);
+}
+
+sub create_project {
     local $failure = 'Creation failed. Check Docker resources, registry access and port 3080.';
-    run(600,'docker',@compose,'create','--pull','always','--no-build');
+    compose_private(600,'create','--pull','always','--no-build');
 }
 
 sub check_project {
@@ -544,7 +552,12 @@ sub wait_for {
 
 sub start_group {
     my ($containers,@names) = @_;
-    docker('start',map {$containers->{$_}{Id}} @names);
+    # Without --no-deps Compose would run completed jobs such as ipc-init again.
+    compose_private(60,qw(up -d --no-deps --no-recreate --no-build --pull never),@names);
+    # Compose selects by name. Require that it started the inspected containers.
+    for my $c (@{inspect('container',map {$containers->{$_}{Id}} @names)}) {
+        check($c->{State}{Status} ne 'created');
+    }
 }
 
 sub job {

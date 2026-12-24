@@ -87,7 +87,7 @@ for (const [name, s] of Object.entries(model.services)) {
         ...Object.entries(s.environment ?? {}).map(([k, v]) => `${k}=${v}`),
       ],
     },
-    State: { Running: true, Health: { Status: "healthy" } },
+    State: { Running: true, Status: "running", Health: { Status: "healthy" } },
     HostConfig: {
       ...(slot ? { Binds: [`${model.name}_${name}:/ipc:ro`] } : {}),
       ...(name === "ipc-init"
@@ -95,7 +95,8 @@ for (const [name, s] of Object.entries(model.services)) {
         : {}),
       NetworkMode: s.network_mode ?? `${model.name}_${Object.keys(s.networks)[0]}`,
       ReadonlyRootfs: s.read_only,
-      CapAdd: s.cap_add,
+      // Docker Engine 29 reports the canonical name of a requested capability.
+      CapAdd: s.cap_add?.map((cap) => `CAP_${cap}`),
       CapDrop: s.cap_drop,
       SecurityOpt: s.security_opt,
       IpcMode: s.ipc,
