@@ -79,6 +79,13 @@ model_workers() {
 }
 REVIEW_HELPER="$ROOT/docker/test/compose-model-review.mjs"
 PERMISSIONS=/api/v1/admin/extension-permissions/openai-compatible
+# Keep post-run title and suggestion jobs off the endpoint counted by model_guard.
+model_manual_title() {
+  local result
+  result="$(api PATCH "$BASE/conversations/$1" '{"title":"Compose Echo"}')"
+  [ "${result%% *}" = 200 ] || fail "cannot name the smoke conversation"
+  node "$REVIEW_HELPER" manual-title "$TMP/body" "$1" "$ORG"
+}
 # The only session used here belongs to the super admin of this disposable stack.
 [ "$WEB" = "http://127.0.0.1:$WEB_PORT" ] || fail "unexpected test origin"
 JAR="$TMP/model.cookies"
@@ -94,10 +101,14 @@ generation="$(node -p 'JSON.parse(require("node:fs").readFileSync(process.argv[1
 model_workers "$generation"
 model_guard 0
 enable_model
+out="$(api PATCH "$BASE/settings" '{"promptSuggestions":"off"}')"
+[ "${out%% *}" = 200 ] || fail "cannot disable smoke org suggestions"
+node "$REVIEW_HELPER" suggestions-off "$TMP/body"
 # A real chat call without platform consent must be refused before reaching the server.
 out="$(api POST "$BASE/conversations" "{\"agentId\":\"$AGENT\"}")"
 [ "${out%% *}" = 201 ] || fail "negative conversation creation"
 CONV="$(json_get conversation.id)"
+model_manual_title "$CONV"
 out="$(api POST "$BASE/conversations/$CONV/messages" '{"text":"echo:hello compose 0"}')"
 [ "${out%% *}" = 202 ] || fail "negative message not accepted"
 for _ in $(seq 1 60); do

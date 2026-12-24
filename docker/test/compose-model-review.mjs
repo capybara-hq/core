@@ -75,6 +75,22 @@ function main() {
     return;
   }
   const value = read(file);
+  if (mode === "suggestions-off") {
+    check(value.settings?.promptSuggestions === "off", "org suggestions");
+    return;
+  }
+  if (mode === "manual-title") {
+    const conversation = value.conversation;
+    check(
+      path && process.argv[5] && conversation?.id === path && conversation.orgId === process.argv[5],
+      "conversation identity",
+    );
+    check(
+      conversation.titleSource === "manual" && conversation.title === "Compose Echo",
+      "manual title",
+    );
+    return;
+  }
   if (mode === "terminal" || mode === "denied") {
     const calls = value.events.filter((e) => e.type === "model_call");
     const provider = calls.filter((e) => e.payload?.provider === plugin);

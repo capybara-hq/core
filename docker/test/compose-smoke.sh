@@ -692,6 +692,7 @@ model_turns() {
     out="$(api POST "$BASE/conversations" "{\"agentId\":\"$AGENT\"}")"
     [ "${out%% *}" = "201" ] || fail "create conversation"
     CONV="$(json_get conversation.id)"
+    if [ -n "$ISOLATION_ENV" ]; then model_manual_title "$CONV"; fi
     out="$(api POST "$BASE/conversations/$CONV/messages" "{\"text\":\"echo:hello compose $n\"}")"
     [ "${out%% *}" = "202" ] || fail "send message"
     ok=""
