@@ -1,6 +1,12 @@
 {
   "captureSha256": "d4d198f14945fe70884e18eec8599d4f81dee6b58e551d3766016056120811b0",
   "revision": "be73848f911197c7be15f98dd888101086749ae4",
+  "compose234": {
+    "Binds": null,
+    "store": { "Type": "volume", "ReadOnly": true, "VolumeOptions": {} },
+    "ipc-init": { "Type": "volume", "VolumeOptions": {} },
+    "Mode": "z"
+  },
   "services": {
     "ipc-init": {
       "HostConfig": {

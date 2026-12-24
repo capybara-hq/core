@@ -87,7 +87,8 @@ for my $name (qw(api worker gateway init ipc-init)) {
 # rc.250 on Docker Desktop 29.10.2 / Compose 5.8.1 (arm64), created only.
 # Expand the verified slot names and destinations from the sanitized projection.
 # The plugin volume name is synthetic. No daemon paths or container IDs are needed.
-my $mac=file_json("$Bin/personal-mac-mounts.json")->{services};
+my $capture=file_json("$Bin/personal-mac-mounts.json");
+my $mac=$capture->{services};
 my @stores=map {("store-$_-control","store-$_-standard")} qw(api worker gateway);
 is_deeply([sort keys %$mac],[sort (@stores,'ipc-init')],'seven captured mount records');
 for my $name (@stores,'ipc-init') {
@@ -156,6 +157,103 @@ for my $name (@stores,'ipc-init') {
   eval {$validate->($bad)};
   is($@,$refusal,"$name rejects $label");
  }
+}
+# Compose 2.34.0, same Engine, platform and signed inputs, create only. All
+# names, targets and RW values matched the 5.8.1 capture. Expand only the
+# observed differences. Source paths are synthetic daemon metadata.
+my $legacy=$capture->{compose234};
+my (%structured,%bind_rows);
+for my $name (@stores,'ipc-init') {
+ my ($c)=grep {$_->{Config}{Labels}{'com.docker.compose.service'} eq $name} values %{$fixture->{container}};
+ my $row=decode_json(encode_json($c));
+ $row->{Mounts}=decode_json(encode_json($mac->{$name}{Mounts}));
+ $row->{HostConfig}{Binds}=$mac->{$name}{HostConfig}{Binds};
+ $bind_rows{$name}=decode_json(encode_json($row));
+ my $host=$row->{HostConfig};
+ $host->{Binds}=$legacy->{Binds};
+ $host->{Mounts}=[];
+ for my $v (@{$row->{Mounts}}) {
+  next if $v->{Destination} eq $plugins;
+  unshift @{$host->{Mounts}}, {%{$legacy->{$name eq 'ipc-init' ? $name : 'store'}},
+      Source=>$v->{Name},Target=>$v->{Destination}};
+  $v->{Mode}=$legacy->{Mode};
+  $v->{Source}="/daemon/volumes/$v->{Name}/_data";
+ }
+ $structured{$name}=$row;
+}
+my $verify=sub {
+ my ($name,$row)=@_;
+ check_container($m,$name,$row,$fixture->{image}{$row->{Config}{Image}},{});
+ return 1;
+};
+for my $name (@stores,'ipc-init') {
+ ok(eval {$verify->($name,$structured{$name})},"Compose 2.34.0 accepts captured $name");
+}
+my $init='ipc-init';
+for my $name ($slot,$init) {
+ my $row=decode_json(encode_json($structured{$name}));
+ delete $row->{HostConfig}{Binds};
+ for my $v (@{$row->{HostConfig}{Mounts}}) {
+  delete $v->{VolumeOptions};
+  $v->{ReadOnly}=JSON::PP::false if $name eq $init;
+ }
+ ok(eval {$verify->($name,$row)},"$name accepts omitted defaults and exact access");
+}
+for my $case (
+ [$slot,'empty Binds',sub {$_[0]{Binds}=[]}],
+ [$slot,'both forms',sub {$_[0]{Binds}=$bind_rows{$slot}{HostConfig}{Binds}}],
+ [$init,'split forms',sub {pop @{$_[0]{Mounts}}; $_[0]{Binds}=[$bind_rows{$init}{HostConfig}{Binds}[0]]}],
+ [$slot,'no declarations',sub {delete $_[0]{Mounts}}],
+ [$slot,'non-array declarations',sub {$_[0]{Mounts}={}}],
+ [$slot,'non-object declaration',sub {$_[0]{Mounts}[0]=1}],
+ [$slot,'extra declaration',sub {push @{$_[0]{Mounts}},$_[1]}],
+ [$init,'missing declaration',sub {pop @{$_[0]{Mounts}}}],
+ [$init,'duplicate at fixed count',sub {$_[0]{Mounts}[1]=$_[1]}],
+ [$init,'wrong source',sub {$_[1]{Source}=$_[0]{Mounts}[1]{Source}}],
+ [$init,'wrong target',sub {$_[1]{Target}=$_[0]{Mounts}[1]{Target}}],
+ [$init,'declared plugins',sub {$_[1]{Target}=$plugins}],
+ [$slot,'host path',sub {$_[1]{Source}='/tmp/other'}],
+ [$slot,'bind type',sub {$_[1]{Type}='bind'}],
+ [$slot,'missing ReadOnly',sub {delete $_[1]{ReadOnly}}],
+ [$slot,'writable declaration',sub {$_[1]{ReadOnly}=JSON::PP::false}],
+ [$slot,'numeric true',sub {$_[1]{ReadOnly}=1}],
+ [$init,'read-only declaration',sub {$_[1]{ReadOnly}=JSON::PP::true}],
+ [$init,'numeric false',sub {$_[1]{ReadOnly}=0}],
+ [$init,'null ReadOnly',sub {$_[1]{ReadOnly}=undef}],
+ [$init,'string false',sub {$_[1]{ReadOnly}='false'}],
+ [$slot,'null VolumeOptions',sub {$_[1]{VolumeOptions}=undef}],
+ [$slot,'volume subpath',sub {$_[1]{VolumeOptions}={Subpath=>'other'}}],
+ [$slot,'driver options',sub {$_[1]{VolumeOptions}={DriverConfig=>{Name=>'local'}}}],
+ [$slot,'extra field',sub {$_[1]{Consistency}=''}],
+ [$slot,'effective subpath',sub {$_[2]{Subpath}='other'}],
+ [$slot,'effective driver',sub {$_[2]{Driver}='other'}],
+ [$slot,'effective propagation',sub {$_[2]{Propagation}='shared'}],
+ [$slot,'effective writable',sub {$_[2]{RW}=JSON::PP::true}],
+ [$init,'effective read-only',sub {$_[2]{RW}=JSON::PP::false}],
+ [$init,'wrong effective name',sub {$_[2]{Name}='foreign'}],
+ [$init,'wrong effective path',sub {$_[2]{Destination}='/ipc'}],
+ [$init,'missing plugins',sub {shift @{$_[3]}}],
+ [$slot,'structured ro',sub {$_[2]{Mode}='ro'}],
+ [$init,'structured rw',sub {$_[2]{Mode}='rw'}],
+ [$slot,'uppercase Z',sub {$_[2]{Mode}='Z'}],
+ [$slot,'compound mode',sub {$_[2]{Mode}='ro,z'}],
+ [$slot,'empty mode',sub {$_[2]{Mode}=''}],
+) {
+ my ($name,$label,$mutate)=@$case;
+ my $bad=decode_json(encode_json($structured{$name}));
+ my $host=$bad->{HostConfig};
+ my ($effective)=grep {$_->{Destination} ne $plugins} @{$bad->{Mounts}};
+ $mutate->($host,$host->{Mounts}[0],$effective,$bad->{Mounts});
+ eval {$verify->($name,$bad)};
+ is($@,"personal: Unexpected $name image, command, mounts or privileges. Restore the matching release.\n",
+     "$name rejects $label with structured mounts");
+}
+for my $name ($slot,$init) {
+ my $row=$bind_rows{$name};
+ $row->{Mounts}[-1]{Mode}='z';
+ eval {$verify->($name,$row)};
+ is($@,"personal: Unexpected $name image, command, mounts or privileges. Restore the matching release.\n",
+     "$name rejects effective z with Binds");
 }
 done_testing();
 

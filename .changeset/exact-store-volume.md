@@ -2,6 +2,6 @@
 "@capybara-hq/capybara": patch
 ---
 
-Match Docker Compose named IPC volumes to the six personal store slots. Each store
-requires its own read-only volume. Only the IPC initializer accepts the six explicit
-writable slot declarations, with matching local mounts and verified volume inventory.
+Support both Docker Compose named-volume formats for personal storage. Verify
+each store's read-only IPC slot and the initializer's six writable slots against
+the declared mounts, effective local volumes and project inventory.

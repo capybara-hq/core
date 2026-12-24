@@ -232,19 +232,39 @@ sub check_model {
         "local all all scram-sha-256\nlocal replication all scram-sha-256\ninclude /var/lib/postgresql/data/pg_hba.conf\n");
 }
 
-# Compose can encode a named volume in Binds. Accept only the exact slot declaration
-# and its single effective mount. Source on a resolved volume is daemon metadata.
-sub check_store_mount {
-    my ($name,$c) = @_;
-    my $host = $c->{HostConfig};
-    my $volume = "${project}_$name";
-    check(ref($host->{Binds}) eq 'ARRAY' && same($host->{Binds},["${volume}:/ipc:ro"])
-        && !exists $host->{Mounts});
-    check(ref($c->{Mounts}) eq 'ARRAY' && @{$c->{Mounts}} == 1 && ref($c->{Mounts}[0]) eq 'HASH');
-    check(same(slot_mount($c->{Mounts}[0]),{Type=>'volume',Name=>$volume,Driver=>'local',Destination=>'/ipc',
-        Mode=>'ro',RW=>JSON::PP::false,Propagation=>''}));
+# Compare one complete declaration form per container. Compose 5.8.1
+# serializes these volumes as Binds. Compose 2.34.0 uses structured mounts
+# and the Engine reports z separately from the effective RW boolean.
+sub slot_mode {
+    my ($host,$expected,$readonly) = @_;
+    my $binds = $host->{Binds};
+    my $access = $readonly ? 'ro' : 'rw';
+    if (defined $binds) {
+        check(!exists $host->{Mounts} && ref($binds) eq 'ARRAY' && @$binds == keys %$expected);
+        my %remaining = map {(join(':',$expected->{$_},$_,$access)=>1)} keys %$expected;
+        for my $bind (@$binds) {
+            check(defined $bind && !ref($bind) && delete $remaining{$bind});
+        }
+        return $access;
+    }
+    my $rows = $host->{Mounts};
+    check(ref($rows) eq 'ARRAY' && @$rows == keys %$expected);
+    my %remaining = %$expected;
+    for my $row (@$rows) {
+        check(ref($row) eq 'HASH' && defined $row->{Target} && !ref($row->{Target}));
+        my $target = $row->{Target};
+        my $volume = delete $remaining{$target};
+        check(defined $volume);
+        my $want = {Type=>'volume',Source=>$volume,Target=>$target};
+        $want->{ReadOnly} = $readonly ? JSON::PP::true : JSON::PP::false
+            if $readonly || exists $row->{ReadOnly};
+        $want->{VolumeOptions} = {} if exists $row->{VolumeOptions};
+        check(same($row,$want));
+    }
+    return 'z';
 }
 
+# Source on a resolved volume is daemon metadata, never a declaration.
 sub slot_mount {
     my %mount = %{$_[0]};
     if (exists $mount{Source}) {
@@ -254,26 +274,23 @@ sub slot_mount {
     return \%mount;
 }
 
-sub check_initializer_mounts {
-    my ($service,$c,$plugins) = @_;
-    my %expected = initializer_slots($service);
-    my $host = $c->{HostConfig};
-    my $binds = $host->{Binds};
-    check(!exists $host->{Mounts} && ref($binds) eq 'ARRAY' && @$binds == @slots);
-    my %remaining = map {(join(':',$expected{$_},$_,'rw')=>1)} keys %expected;
-    for my $bind (@$binds) {
-        check(defined $bind && !ref($bind) && delete $remaining{$bind});
-    }
-    # The inherited plugins volume is checked by the common kernel path below.
+sub check_slot_mounts {
+    my ($name,$service,$c,$plugins) = @_;
+    my $init = $name eq 'ipc-init';
+    my %expected = $init ? initializer_slots($service) : ('/ipc'=>"${project}_$name");
+    my $mode = slot_mode($c->{HostConfig},\%expected,!$init);
+    # Only the initializer inherits the plugins volume among these services.
+    # Its identity and uniqueness are checked by the common kernel path below.
     my $mounts = $c->{Mounts};
-    check(ref($mounts) eq 'ARRAY' && @$mounts == @slots + 1);
+    check(ref($mounts) eq 'ARRAY' && @$mounts == (keys %expected) + ($init ? 1 : 0));
     for my $mount (@$mounts) {
         check(ref($mount) eq 'HASH' && defined $mount->{Destination} && !ref($mount->{Destination}));
         my $target = $mount->{Destination};
-        next if $target eq $plugins;
+        next if $init && $target eq $plugins;
         my $volume = delete $expected{$target};
         check(defined $volume && same(slot_mount($mount),{Type=>'volume',Name=>$volume,
-            Driver=>'local',Destination=>$target,Mode=>'rw',RW=>JSON::PP::true,Propagation=>''}));
+            Driver=>'local',Destination=>$target,Mode=>$mode,Propagation=>'',
+            RW=>($init ? JSON::PP::true : JSON::PP::false)}));
     }
     check(!keys %expected);
 }
@@ -298,10 +315,9 @@ sub check_container {
     check(same([$c->{Path},@{$c->{Args}//[]}],\@expected));
     check(($cfg->{User}//'') eq ($s->{user}//$base->{User}//''));
     check(!@{$host->{CapAdd}//[]} || ($name eq 'ipc-init' && same($host->{CapAdd},['CHOWN'])));
-    check_store_mount($name,$c) if $name =~ /^store-/;
     # The pinned kernel image declares one VOLUME inherited by both init jobs.
     my $plugins = '/var/lib/capybara/plugins';
-    check_initializer_mounts($s,$c,$plugins) if $name eq 'ipc-init';
+    check_slot_mounts($name,$s,$c,$plugins) if $name eq 'ipc-init' || $name =~ /^store-/;
     my %mounts = map {($_->{target}=>$_)} @{$s->{volumes}//[]};
     my $kernel = $name =~ /^(api|worker|gateway|init|ipc-init)$/;
     if ($kernel) {
