@@ -404,20 +404,35 @@ describe("ci.yml docker job", () => {
   );
   const ci = parse(ciText) as { permissions: unknown; jobs: Record<string, Job> };
   const docker = ci.jobs.docker as Job;
+  const dockerTests = ci.jobs["docker-tests"] as Job;
   const builds = docker.steps.filter((s) => s.uses?.startsWith("docker/build-push-action@"));
   // The api and web images are built together in one shell step; worker and gateway stay actions.
   const buildStep = docker.steps.find((s) => s.name === "Build capybara-api and capybara-web");
   const buildRun = buildStep?.run ?? "";
 
   it("runs when the plan says so, feeds ci-ok and only reads contents", () => {
-    expect(docker.if).toBe("needs.changes.outputs.docker == 'true'");
-    expect(ci.jobs["ci-ok"]?.needs).toContain("docker");
     expect(ci.permissions).toEqual({});
-    expect(docker.permissions).toEqual({ contents: "read" });
+    for (const [name, job] of Object.entries({ docker, "docker-tests": dockerTests })) {
+      expect(job.if, name).toBe("needs.changes.outputs.docker == 'true'");
+      expect(job.permissions, name).toEqual({ contents: "read" });
+      expect(ci.jobs["ci-ok"]?.needs, name).toContain(name);
+    }
+  });
+
+  it("ci-ok judges the result of every job", () => {
+    const step = (ci.jobs["ci-ok"] as Job).steps[0];
+    const judged = Object.entries(step?.env ?? {});
+    for (const name of Object.keys(ci.jobs).filter((n) => n !== "ci-ok")) {
+      const variable = judged.find(([, v]) => String(v).includes(`needs.${name}.result`))?.[0];
+      expect(ci.jobs["ci-ok"]?.needs, name).toContain(name);
+      expect(step?.run, name).toMatch(new RegExp(`(\\[|for r in.*) "\\$${variable}"`));
+    }
   });
 
   it("never logs in or pushes: every image is loaded into the local Docker", () => {
-    expect(jobText(docker)).not.toMatch(/login-action|docker login|docker push|push-by-digest/);
+    expect(jobText(docker) + jobText(dockerTests)).not.toMatch(
+      /login-action|docker login|docker push|push-by-digest/,
+    );
     expect(builds).toHaveLength(2);
     for (const b of builds) {
       expect(b.with?.load).toBe(true);
@@ -459,7 +474,7 @@ describe("ci.yml docker job", () => {
   });
 
   it("pins its actions to commit SHAs", () => {
-    for (const s of docker.steps.filter((x) => x.uses !== undefined)) {
+    for (const s of [...docker.steps, ...dockerTests.steps].filter((x) => x.uses !== undefined)) {
       // A local composite action lives in this repository; it calls no external action.
       if (s.uses?.startsWith("./.github/actions/")) continue;
       expect(s.uses).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
@@ -475,6 +490,14 @@ describe("ci.yml docker job", () => {
     const smoke = docker.steps.find((s) => s.run?.includes("docker/test/compose-smoke.sh"));
     expect(smoke?.run).toMatch(/^\s*SMOKE_ISOLATION_ENV="[^"]+" docker\/test\/compose-smoke\.sh$/m);
     expect(smoke?.env?.SKIP_BUILD).toBe("1");
+  });
+
+  it("docker-tests runs the launcher, personal storage and device transport tests", () => {
+    const text = jobText(dockerTests);
+    expect(text).toContain("sh docker/test/personal-smoke.sh");
+    expect(text).toContain("personal-storage.container.test.ts");
+    expect(text).toContain("device-docker-{tier,proxy,egress}.container.test.ts");
+    expect(text).toContain("./.github/actions/isolated-engine");
   });
 });
 

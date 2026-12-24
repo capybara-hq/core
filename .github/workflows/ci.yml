@@ -35,6 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read # whether main's CI run passed on the base of a Version Packages PR
     outputs:
       test: ${{ steps.plan.outputs.test }}
       test-dirs: ${{ steps.plan.outputs.test-dirs }}
@@ -59,7 +60,21 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+          VERSION_PR: ${{ github.event_name == 'pull_request' && github.head_ref == 'changeset-release/main' && github.event.pull_request.head.repo.full_name == github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          # A Version Packages PR may take the short plan only on top of a main commit whose own CI
+          # run succeeded; any failed lookup leaves the ordinary plan.
+          version_args=()
+          if [ "$VERSION_PR" = "true" ]; then
+            base=$(git rev-parse HEAD^1) || base=
+            runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+            green=$(gh api "$runs?head_sha=$base&event=push&branch=main&status=success" --jq .total_count) || green=0
+            if [ -n "$base" ] && [ "$(git merge-base "$base" "$HEAD_SHA")" = "$base" ] && [ "$green" -gt 0 ]; then
+              version_args=(--version-pr "$base" "$HEAD_SHA")
+            fi
+          fi
+
           # When in doubt, run everything: a missed run is worse than a wasted one.
           if [ "$EVENT" != "pull_request" ] && [ "$EVENT" != "merge_group" ]; then
             node tools/ci/src/cli.ts --all "push to main"
@@ -72,7 +87,7 @@ jobs:
             node tools/ci/src/cli.ts --all "CI definition changed (ci.yml or tools/ci/**)"
           else
             cat changed-files.txt
-            node tools/ci/src/cli.ts < changed-files.txt
+            node tools/ci/src/cli.ts "${version_args[@]}" < changed-files.txt
           fi
 
   # Cheap or whole-repo checks and build artifacts: always run in full. Tests are in the test job.
@@ -420,12 +435,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Check the personal launcher offline
-        run: sh docker/test/personal-smoke.sh
-      - name: Exercise personal storage on the runner Engine
-        run: |
-          pnpm exec tsc -b packages/plugin-tools packages/testing
-          CAPYBARA_TEST_PERSONAL_STORAGE=1 pnpm exec vitest run --project testing-container --maxWorkers=1 packages/testing/test/personal-storage.container.test.ts
       # The api and web images are independent, so build them at the same time. The builder keeps
       # layers between steps, so the worker and gateway below reuse the kernel image's cache.
       - name: Build capybara-api and capybara-web
@@ -482,27 +491,6 @@ jobs:
           tag: capybara-extension-runtime:test
           state-directory: /srv/cil-state
           state-owner: guard
-      # C7 shares the disposable isolation Engine, but owns separate guard state.
-      - name: Exercise the Docker transport across two kernel replicas
-        env:
-          CAPYBARA_TEST_WORKERS: "2"
-          CAPYBARA_TEST_C7_ISOLATION_SOCKET: ${{ steps.engine.outputs.engine-socket }}
-          CAPYBARA_TEST_C7_RUNTIME_IMAGE: ${{ steps.engine.outputs.image-id }}
-          CAPYBARA_TEST_C7_STATE_DIR: /srv/cil-device-tests
-        run: |
-          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" \
-            "$CAPYBARA_TEST_C7_STATE_DIR"{,/stage,/binds}
-          # Before a plugin release the published sandbox still carries the previous
-          # agent. Build the pinned source and read the local containerd image store's RepoDigest.
-          revision=$(jq -er '.marketplace.commit | select(test("^[0-9a-f]{40}$"))' packages/kernel/bootstrap.json)
-          repo=127.0.0.1:5500/c7-sandbox
-          docker buildx build --load --provenance=false --platform linux/amd64 -t "$repo:test" \
-            "https://github.com/capybara-hq/plugins.git#$revision:plugins/device-docker/image"
-          CAPYBARA_TEST_C7_SANDBOX_IMAGE=$(docker image inspect "$repo:test" --format '{{index .RepoDigests 0}}')
-          [[ "$CAPYBARA_TEST_C7_SANDBOX_IMAGE" == "$repo"@sha256:* ]]
-          export CAPYBARA_TEST_C7_SANDBOX_IMAGE
-          pnpm exec vitest run --project kernel-container --no-file-parallelism --reporter=verbose \
-            packages/kernel/test/sandbox/device-docker-{tier,proxy,egress}.container.test.ts
       - name: Compose smoke test
         env:
           SKIP_BUILD: "1"
@@ -527,12 +515,70 @@ jobs:
         if: failure()
         run: sudo tail -n 200 /tmp/cil-dockerd.log || true
 
+  # The Docker tests that need none of the images above, in their own job so they run beside the
+  # builds and a failure on one side does not hide the other's result.
+  docker-tests:
+    needs: changes
+    if: needs.changes.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Check the personal launcher offline
+        run: sh docker/test/personal-smoke.sh
+      - name: Exercise personal storage on the runner Engine
+        run: |
+          pnpm exec tsc -b packages/plugin-tools packages/testing
+          CAPYBARA_TEST_PERSONAL_STORAGE=1 pnpm exec vitest run --project testing-container --maxWorkers=1 packages/testing/test/personal-storage.container.test.ts
+      - name: Set up the dedicated Engine
+        id: engine
+        uses: ./.github/actions/isolated-engine
+        with:
+          tag: capybara-extension-runtime:test
+          state-directory: /srv/cil-state
+          state-owner: guard
+      # C7 shares the disposable isolation Engine, but owns separate guard state.
+      - name: Exercise the Docker transport across two kernel replicas
+        env:
+          CAPYBARA_TEST_WORKERS: "2"
+          CAPYBARA_TEST_C7_ISOLATION_SOCKET: ${{ steps.engine.outputs.engine-socket }}
+          CAPYBARA_TEST_C7_RUNTIME_IMAGE: ${{ steps.engine.outputs.image-id }}
+          CAPYBARA_TEST_C7_STATE_DIR: /srv/cil-device-tests
+        run: |
+          sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" \
+            "$CAPYBARA_TEST_C7_STATE_DIR"{,/stage,/binds}
+          # Before a plugin release the published sandbox still carries the previous
+          # agent. Build the pinned source and read the local containerd image store's RepoDigest.
+          revision=$(jq -er '.marketplace.commit | select(test("^[0-9a-f]{40}$"))' packages/kernel/bootstrap.json)
+          repo=127.0.0.1:5500/c7-sandbox
+          docker buildx build --load --provenance=false --platform linux/amd64 -t "$repo:test" \
+            "https://github.com/capybara-hq/plugins.git#$revision:plugins/device-docker/image"
+          CAPYBARA_TEST_C7_SANDBOX_IMAGE=$(docker image inspect "$repo:test" --format '{{index .RepoDigests 0}}')
+          [[ "$CAPYBARA_TEST_C7_SANDBOX_IMAGE" == "$repo"@sha256:* ]]
+          export CAPYBARA_TEST_C7_SANDBOX_IMAGE
+          pnpm exec vitest run --project kernel-container --no-file-parallelism --reporter=verbose \
+            packages/kernel/test/sandbox/device-docker-{tier,proxy,egress}.container.test.ts
+      - name: The dedicated Engine's log
+        if: failure()
+        run: sudo tail -n 200 /tmp/cil-dockerd.log || true
+
   # Aggregate: the only required check. changes and ci must succeed; every other job must succeed
   # when the plan says it runs, and may be skipped only when the plan says it doesn't. always():
   # report failure when an upstream job failed instead of being skipped (skipped = passed).
   ci-ok:
     if: ${{ always() && !github.event.pull_request.draft }}
-    needs: [changes, ci, test, web, e2e, visual, docker, device-linux, device-macos]
+    needs: [changes, ci, test, web, e2e, visual, docker, docker-tests, device-linux, device-macos]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -544,15 +590,16 @@ jobs:
           E2E: ${{ needs.changes.outputs.e2e }}:${{ needs.e2e.result }}
           VISUAL: ${{ needs.changes.outputs.visual }}:${{ needs.visual.result }}
           DOCKER: ${{ needs.changes.outputs.docker }}:${{ needs.docker.result }}
+          DOCKER_TESTS: ${{ needs.changes.outputs.docker }}:${{ needs.docker-tests.result }}
           DEVICE_LINUX: ${{ needs.changes.outputs.device-os }}:${{ needs.device-linux.result }}
           DEVICE_MACOS: ${{ needs.changes.outputs.device-os }}:${{ needs.device-macos.result }}
         run: |
           # Each job is "<planned>:<result>".
-          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER device-linux=$DEVICE_LINUX device-macos=$DEVICE_MACOS"
+          echo "changes=$CHANGES ci=$CI_JOB test=$TEST web=$WEB e2e=$E2E visual=$VISUAL docker=$DOCKER docker-tests=$DOCKER_TESTS device-linux=$DEVICE_LINUX device-macos=$DEVICE_MACOS"
           fail=0
           [ "$CHANGES" = "success" ] || fail=1
           [ "$CI_JOB" = "success" ] || fail=1
-          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER" "$DEVICE_LINUX" "$DEVICE_MACOS"; do
+          for r in "$TEST" "$WEB" "$E2E" "$VISUAL" "$DOCKER" "$DOCKER_TESTS" "$DEVICE_LINUX" "$DEVICE_MACOS"; do
             case "$r" in
               true:success | false:success | false:skipped) ;;
               *) fail=1 ;;
