@@ -1,5 +1,16 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.224
+
+### Patch Changes
+
+- 33d97b5: Add the optional loop_check chat purpose to model hooks and usage reports. A configured checker receives only bounded repetition patterns and success flags. The extra calls are disabled by default.
+- cc0284c: The text checks of a plugin package read each file in one pass. A setup guide with more than 1000 emphasis markers without a blank line is refused.
+- 18dd934: A first start downloads the bootstrap plugins' npm packages four at a time instead of one by one. Each package is still checked against its pinned sha512 before anything is installed.
+- Updated dependencies [33d97b5]
+- Updated dependencies [cc0284c]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.152
+
 ## 0.1.0-rc.223
 
 ### Patch Changes

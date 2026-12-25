@@ -1,5 +1,15 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.152
+
+### Minor Changes
+
+- 33d97b5: Add the optional loop_check chat purpose to model hooks and usage reports. A configured checker receives only bounded repetition patterns and success flags. The extra calls are disabled by default.
+
+### Patch Changes
+
+- cc0284c: The text checks of a plugin package read each file in one pass. A setup guide with more than 1000 emphasis markers without a blank line is refused.
+
 ## 0.1.0-rc.151
 
 ### Patch Changes
