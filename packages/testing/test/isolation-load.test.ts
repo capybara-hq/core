@@ -3157,10 +3157,20 @@ describe("isolation-load guard ownership", () => {
     await using run = await fixture();
     const state = await run.open();
     const ownedMount = join(state.profile.stateDirectory, "binds", "owner", "sandbox", "rpc.sock");
-    run.occupy([{ Id: "a".repeat(64), Mounts: [{ Type: "bind", Source: ownedMount }] }]);
-    await expect(closeGuardState(state, { timeoutMs: 60, pollMs: 10 })).rejects.toThrow(
-      /Retaining guard state until the dedicated Engine is empty/,
-    );
+    run.occupy([
+      {
+        Id: "a".repeat(64),
+        State: "removing",
+        Status: "Removal In Progress",
+        Mounts: [{ Type: "bind", Source: ownedMount }],
+      },
+      { Id: "b".repeat(64), State: "created", Status: "Created", Mounts: [] },
+    ]);
+    await expect(closeGuardState(state, { timeoutMs: 60, pollMs: 10 })).rejects.toMatchObject({
+      message: "Retaining guard state until the dedicated Engine is empty",
+      cause:
+        "left: aaaaaaaaaaaa (this run's, removing, Removal In Progress); bbbbbbbbbbbb (not this run's, created, Created)",
+    });
     expect(run.lists()).toBeGreaterThanOrEqual(2);
     expect((await lstat(state.profile.stateDirectory)).isDirectory()).toBe(true);
   });

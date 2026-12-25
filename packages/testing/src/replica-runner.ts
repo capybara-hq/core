@@ -217,8 +217,9 @@ process.on("message", (msg: Incoming) => {
   } else if (msg.type === "stop") {
     shutdown();
   } else if (msg.type === "request") {
-    const reply = (body: { ok: true; value: unknown } | { ok: false; error: string }) =>
-      process.send?.({ type: "response", id: msg.id, ...body });
+    const reply = (
+      body: { ok: true; value: unknown } | { ok: false; error: string; stack?: string | undefined },
+    ) => process.send?.({ type: "response", id: msg.id, ...body });
     if (msg.op === "holdKv") {
       if (!kvPlugin || gate)
         return reply({ ok: false, error: "KV fixture unavailable or already held" });
@@ -241,7 +242,13 @@ process.on("message", (msg: Incoming) => {
     }
     ops.run(msg.op, msg.args).then(
       (value) => reply({ ok: true, value: value ?? null }),
-      (e: unknown) => reply({ ok: false, error: e instanceof Error ? e.message : String(e) }),
+      (e: unknown) =>
+        reply(
+          e instanceof Error
+            ? // where the kernel threw: a sanitized message ("Isolated RPC call refused") has many sites
+              { ok: false, error: e.message, stack: e.stack }
+            : { ok: false, error: String(e) },
+        ),
     );
   }
 });

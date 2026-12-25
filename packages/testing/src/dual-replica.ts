@@ -436,11 +436,23 @@ export function requestReplica(
       ok?: boolean;
       value?: unknown;
       error?: string;
+      stack?: string;
     }) => {
       if (m.type !== "response" || m.id !== id) return;
       done();
       if (m.ok) resolve(m.value);
-      else reject(new Error(m.error ?? "the replica failed the request"));
+      else {
+        const frames = m.stack
+          ?.split("\n")
+          .filter((line) => /^\s+at /.test(line))
+          .join("\n");
+        reject(
+          new Error(
+            m.error ?? "the replica failed the request",
+            frames ? { cause: `thrown in the replica during ${op}:\n${frames}` } : undefined,
+          ),
+        );
+      }
     };
     const onExit = () => {
       done();
