@@ -390,6 +390,15 @@ AWS S3), leave `CAPYBARA_WEB_OBJECT_STORE_URL` unset. Set the extension's `publi
 endpoint, or leave it empty for AWS, and allow the web origin in the bucket's CORS rules. The README
 section on object storage has CORS examples.
 
+Also set `CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN` on `web` to the origin of the presigned URLs. Pages
+may connect to no other origin than their own, so without it uploads and file previews fail. For
+example:
+
+| Presigned URL | Value |
+|---|---|
+| `https://files.example.com/capybara/…` | `https://files.example.com` |
+| `https://capybara.s3.eu-central-1.amazonaws.com/…` | `https://capybara.s3.eu-central-1.amazonaws.com` |
+
 **Host signing for brokered S3 providers.** The host uses its guarded network client only for
 `endpoint` (including the configured bucket host for virtual hosting, or the regional S3 origin
 when unset). Redirects are refused. Set the final origin directly. `publicEndpoint` is exclusively

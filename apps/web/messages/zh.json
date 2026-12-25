@@ -770,6 +770,7 @@
       "too_large": "文件太大，超过了大小上限。",
       "type_not_allowed": "不支持这种文件类型。",
       "too_many_pending": "未完成的上传太多，请先等它们完成或移除后再添加。",
+      "upload_blocked": "浏览器不允许连接文件存储，无法上传。请联系管理员在网页服务上设置 CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN。",
       "upload_failed": "上传失败，请检查网络后移除并重新添加。"
     },
     "storage": {

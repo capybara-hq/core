@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { loginPathFor } from "./lib/auth-sources";
 import { clientScopeOf, safeUiCookieFor } from "./lib/client-extensions";
+import { DIRECT_ORIGIN_ENV, parseDirectOrigin } from "./lib/connect-origin";
 import { credentialQueryRedirect, handleFormPost, isNativeFormPost } from "./lib/form-post";
 import {
   CSP_HEADER,
@@ -123,6 +124,7 @@ export default async function proxy(req: NextRequest): Promise<NextResponse> {
   const policy = documentPolicy({
     nonce,
     host: documentHost(req.headers) ?? req.nextUrl.host,
+    storeOrigin: parseDirectOrigin(process.env[DIRECT_ORIGIN_ENV]),
     dev: process.env.NODE_ENV !== "production",
   });
   headers.set(CSP_HEADER, policy);

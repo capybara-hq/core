@@ -62,24 +62,32 @@ export function documentHost(headers: Headers): string | undefined {
  *   `'unsafe-inline'`.
  * - `object-src 'none'`, `base-uri 'none'`, `frame-ancestors 'self'` (no framing by other sites),
  *   `form-action 'self'` (every form posts to its own page).
- * `style-src`, `connect-src`, `img-src`, `font-src` and `frame-src` stay unrestricted for now (full
- * trust, D2; the design system uses inline styles); `/plugin-ui` embeds are separate documents with
- * their own sandbox CSP.
+ * - `connect-src 'self'`, plus the object store's origin when browsers reach it on another one
+ *   (`lib/connect-origin.ts`): fetch, XHR, EventSource and WebSocket, redirects included. Client
+ *   extensions get no other origin; they reach external services through their own server code.
+ * `style-src`, `img-src`, `font-src` and `frame-src` stay unrestricted (full trust, D2; the design
+ * system uses inline styles), and so does navigation: `connect-src` is one barrier against client
+ * code sending data out, not a replacement for its review. `/plugin-ui` embeds are separate
+ * documents with their own sandbox CSP.
  */
 export function documentPolicy({
   nonce,
   host,
+  storeOrigin,
   dev,
 }: {
   nonce: string;
   /** The document's host as the browser addressed it (the `Host` header). */
   host: string;
+  /** The object store's own origin (`parseDirectOrigin`); undefined when it is on the web origin. */
+  storeOrigin?: string | undefined;
   dev: boolean;
 }): string {
   const paths = CSP_HOST.test(host) ? SCRIPT_PATHS.map((p) => `${host.toLowerCase()}${p}`) : [];
   const script = [...paths, `'nonce-${nonce}'`, ...(dev ? ["'unsafe-eval'"] : [])];
   return [
     `script-src ${script.join(" ")}`,
+    `connect-src ${["'self'", ...(storeOrigin === undefined ? [] : [storeOrigin])].join(" ")}`,
     "object-src 'none'",
     "base-uri 'none'",
     "frame-ancestors 'self'",

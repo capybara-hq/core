@@ -5,6 +5,7 @@ import { NextRequest } from "next/server";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as apiRoute from "../src/app/api/[...path]/route";
 import * as pluginUiRoute from "../src/app/plugin-ui/[...path]/route";
+import { DIRECT_ORIGIN_ENV, parseDirectOrigin } from "../src/lib/connect-origin";
 import { documentHost, documentPolicy, NONCE_HEADER } from "../src/lib/headers";
 import {
   isObjectStorePath,
@@ -18,7 +19,7 @@ import proxy, { config } from "../src/proxy";
 /**
  * The document CSP (client extensions spec `docs/superpowers/specs/2026-11-09-client-extensions-design.md`
  * §9.5, with the review rulings): the proxy sets `script-src <host>/_next/ <host>/api/v1/client/
- * <host>/_capybara/client-host/ 'nonce-<n>'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'` with a
+ * <host>/_capybara/client-host/ 'nonce-<n>'; connect-src 'self'[ <store origin>]; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'` with a
  * fresh nonce on every document request (never `'self'`: the origin also serves user content), both on the forwarded request (Next reads the nonce from
  * it and puts it on its own scripts; the layouts read `x-nonce`) and on the response. `/api`,
  * `/plugin-ui`, `/_next` and the object-store proxy keep their own headers.
@@ -71,7 +72,8 @@ describe("document CSP", () => {
       expect(csp).toMatch(
         /^script-src web\.example\/_next\/ web\.example\/api\/v1\/client\/ web\.example\/_capybara\/client-host\/ 'nonce-[^']+'/,
       );
-      expect(csp).not.toContain("'self' ");
+      expect(csp?.split("; ")[0]).not.toContain("'self'");
+      expect(csp?.split("; ")[1]).toBe("connect-src 'self'");
       expect(csp).toContain("object-src 'none'");
       expect(csp).toContain("base-uri 'none'");
       expect(csp).toContain("frame-ancestors 'self'");
@@ -109,7 +111,8 @@ describe("document CSP", () => {
   });
 
   it("dev adds unsafe-eval and production does not", async () => {
-    const tail = "object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'";
+    const tail =
+      "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'";
     expect(documentPolicy({ nonce: "abc=", host: "cap.example", dev: false })).toBe(
       `script-src cap.example/_next/ cap.example/api/v1/client/ cap.example/_capybara/client-host/ 'nonce-abc='; ${tail}`,
     );
@@ -124,6 +127,25 @@ describe("document CSP", () => {
     expect((await proxy(page("/"))).headers.get("content-security-policy")).toContain(
       "'unsafe-eval'",
     );
+  });
+
+  it("connections reach the web origin and the configured store origin only", async () => {
+    const connect = async () =>
+      (await proxy(page("/agents"))).headers
+        .get("content-security-policy")
+        ?.split("; ")
+        .filter((d) => d.startsWith("connect-src"));
+    // the same policy in dev and production
+    for (const env of ["development", "production"]) {
+      vi.stubEnv("NODE_ENV", env);
+      vi.stubEnv(DIRECT_ORIGIN_ENV, "");
+      expect(await connect()).toEqual(["connect-src 'self'"]);
+      vi.stubEnv(DIRECT_ORIGIN_ENV, "https://Files.Example.com:8443/");
+      expect(await connect()).toEqual(["connect-src 'self' https://files.example.com:8443"]);
+    }
+    // a malformed value fails the document instead of reaching the header (server.mjs refuses it)
+    vi.stubEnv(DIRECT_ORIGIN_ENV, "https://a.example; script-src *");
+    await expect(proxy(page("/agents"))).rejects.toThrow(DIRECT_ORIGIN_ENV);
   });
 
   it("the same path requested twice gets two different nonces", async () => {
@@ -143,7 +165,6 @@ describe("document CSP", () => {
     expect(csp).toMatch(
       /^script-src capybara\.example\.com:8443\/_next\/ capybara\.example\.com:8443\/api\/v1\/client\/ capybara\.example\.com:8443\/_capybara\/client-host\/ 'nonce-/,
     );
-    expect(csp).not.toContain("'self' ");
     expect(csp.split("; ")[0]).not.toContain("'self'");
     // a host no CSP source can name gets the nonce only (never a widened policy)
     for (const host of ["[::1]:3000", "evil.example; script-src *", "a b", ""]) {
@@ -253,6 +274,43 @@ describe("document CSP", () => {
     expect(await currentNonce()).toBe("bm9uY2U=");
     server.req = new Headers();
     expect(await currentNonce()).toBe("");
+  });
+});
+
+describe("parseDirectOrigin", () => {
+  it("unset or empty means the store is on the web origin", () => {
+    expect(parseDirectOrigin(undefined)).toBeUndefined();
+    expect(parseDirectOrigin(" ")).toBeUndefined();
+  });
+
+  it("normalizes one http(s) origin", () => {
+    expect(parseDirectOrigin("https://files.example.com")).toBe("https://files.example.com");
+    expect(parseDirectOrigin(" HTTPS://Files.Example.com:443/ ")).toBe("https://files.example.com");
+    expect(parseDirectOrigin("http://127.0.0.1:8333")).toBe("http://127.0.0.1:8333");
+  });
+
+  it.each([
+    "files.example.com",
+    "https://files.example.com/bucket",
+    "https://files.example.com?x=1",
+    "https://files.example.com#x",
+    "https://user:hunter2@files.example.com",
+    "https://*.example.com",
+    "https://*",
+    "https:",
+    "*",
+    "'self'",
+    "ftp://files.example.com",
+    "wss://files.example.com",
+    "https://[::1]:8333",
+    "https://files.example.com:99999",
+    "https://a.example https://b.example",
+    "https://a.example,https://b.example",
+    "https://a.example; script-src *",
+    "https://a.example\nx: y",
+  ])("refuses %j without repeating it", (raw) => {
+    expect(() => parseDirectOrigin(raw)).toThrow(DIRECT_ORIGIN_ENV);
+    expect(() => parseDirectOrigin(raw)).not.toThrow(/hunter2/);
   });
 });
 

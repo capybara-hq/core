@@ -968,8 +968,11 @@ interface ClientExtensionsResponse {
   client-sent nonce or policy never survives. The proxy skips `/api/*`, `/plugin-ui/*`, `/_next/*`,
   `/dev/ui/*` and `/icon.svg`; the client-host shim files get the CSP only. No remote script origin
   is ever allowed.
-- `style-src`, `connect-src`, `img-src` stay unrestricted (full trust, D2; the design system uses
-  inline styles); revisiting them is a follow-up.
+- `connect-src` allows the web origin and, when the deployment names one, the object store's own
+  origin (2026-12-25, #2369: `2026-12-22-document-connect-design.md`). Client code reaches
+  external services through its extension's server code.
+- `style-src`, `img-src` stay unrestricted (full trust, D2; the design system uses inline styles);
+  revisiting them is a follow-up.
 
 ### 9.6 Where client code runs
 
@@ -1264,7 +1267,7 @@ waves; it starts after `feat/ui-slots` merges.
 6. **Outside core**: `theme-cyberpunk` in `capybara-hq/plugins` and the §15 acceptance.
 
 Follow-ups (not in this plan): `page.override` (whole-page override, C9), plugin-provided web
-routes, `style-src` / `connect-src` in the document CSP, the composer action row as a slot, more
+routes, `style-src` in the document CSP, the composer action row as a slot, more
 parts as plugins ask for them.
 
 ## 17. Review decisions

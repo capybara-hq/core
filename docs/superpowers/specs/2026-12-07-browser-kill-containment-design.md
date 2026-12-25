@@ -112,6 +112,8 @@ The maintainer chose option B plus parts of C:
 
 Auditing token creation and revocation is already done (#1632). Ending sessions on every kill
 (option A) and tightening `connect-src` (option D) are not pursued.
+(2026-12-25: `connect-src` was tightened later for #2369, see `2026-12-22-document-connect-design.md`.
+`img-src` and navigation stay open, so containment still relies on the steps above.)
 
 ### 5.1 Build loads
 

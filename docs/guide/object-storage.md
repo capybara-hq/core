@@ -52,7 +52,15 @@ For MinIO, Ceph and other S3-compatible storage that supports `PutBucketCors`, u
 }
 ```
 
-Older MinIO versions that don't support per-bucket CORS use the environment variable `MINIO_API_CORS_ALLOW_ORIGIN` to set the allowed origins. SeaweedFS allows cross-origin requests by default, so the development compose file and tests need no extra setup.
+Older MinIO versions that don't support per-bucket CORS use the environment variable `MINIO_API_CORS_ALLOW_ORIGIN` to set the allowed origins. SeaweedFS allows cross-origin requests by default, so the development compose file and tests need no CORS setup.
+
+The web app also has to know the store's origin, because its pages may connect to no other origin than their own. Set `CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN` on the web process to the origin of the presigned URLs. With the development compose file:
+
+```bash
+CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN=http://localhost:8333 pnpm dev:web
+```
+
+Without it, uploads and file previews fail, and the upload error names the variable. A web tier that proxies the store on its own origin (`CAPYBARA_WEB_OBJECT_STORE_URL`, as Docker Compose does) doesn't need it.
 
 When the object-store extension isn't configured properly (the admin console shows "pending configuration"): extensions that declare `permissions.storage` aren't loaded (`capybara extensions review` and the startup log say `object-store@1` is missing), and kernel features that depend on storage return `storage.unavailable` (503). After an org is deleted, its objects are purged for good by a maintenance task after `storage.purgeDeletedOrgsAfterDays` (default 30) days. While the org still exists, skill objects aren't cleaned up on deletion: soft-deleted skills, old skill versions, and agent-level skills of deleted agents all keep their files in object storage until this cleanup after the org is deleted (the skill catalog snapshots in the log and loaded versions still reference them).
 

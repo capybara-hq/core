@@ -11,7 +11,9 @@
 //
 // With CAPYBARA_WEB_OBJECT_STORE_URL set, it also proxies the object-store bucket path
 // (/<bucket>/**) so browsers upload and download attachments on the web origin; that path never
-// reaches Next. Details: src/lib/object-store-proxy.ts.
+// reaches Next. Details: src/lib/object-store-proxy.ts. When browsers reach the store on its own
+// origin instead, CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN names it for the document CSP
+// (src/lib/connect-origin.ts, read by src/proxy.ts).
 //
 // WebSocket upgrades on exactly /device/connect (connected machines, `capybara-device`) and
 // /device/stream (browser live view, `?ticket=` never logged) are piped to the gateway
@@ -22,12 +24,13 @@
 // than a load balancer in front keeps them, so the proxy closes first instead of reusing a
 // connection this server is closing. Details: src/lib/keep-alive.ts.
 //
-// Node 24 strips the types from peer.ts, object-store-proxy.ts, device-connect-proxy.ts and
-// keep-alive.ts itself, so the imports need no build step.
+// Node 24 strips the types from peer.ts, object-store-proxy.ts, connect-origin.ts,
+// device-connect-proxy.ts and keep-alive.ts itself, so the imports need no build step.
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import next from "next";
+import { DIRECT_ORIGIN_ENV, parseDirectOrigin } from "./src/lib/connect-origin.ts";
 import { handleUpgrade, parseGatewayProxy } from "./src/lib/device-connect-proxy.ts";
 import { applyKeepAlive, KEEP_ALIVE_ENV, parseKeepAliveTimeout } from "./src/lib/keep-alive.ts";
 import {
@@ -50,6 +53,8 @@ const hostname = process.env.CAPYBARA_WEB_HOST;
 const trust = parseTrustProxy(process.env[TRUST_PROXY_ENV]);
 // Off (undefined) unless CAPYBARA_WEB_OBJECT_STORE_URL is set; a malformed setting stops here too.
 const objectStore = parseObjectStoreProxy(process.env);
+// The proxy (src/proxy.ts) reads this per document; a malformed value stops the server here.
+parseDirectOrigin(process.env[DIRECT_ORIGIN_ENV]);
 // CAPYBARA_WEB_GATEWAY_URL, else the kernel URL; a malformed setting stops here.
 const gateway = parseGatewayProxy(process.env);
 const graceMs = shutdownGraceMs(process.env.CAPYBARA_WEB_SHUTDOWN_GRACE_MS);

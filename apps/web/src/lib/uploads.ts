@@ -191,6 +191,20 @@ export const attachmentDownloadUrl = (orgId: string, id: string) =>
 
 /** 直传失败（网络 / CORS / 存储拒绝 / 过期）的客户端错误码。 */
 export const UPLOAD_FAILED = "file.upload_failed";
+/**
+ * The page's CSP refused the store's origin: the deployment has not named it in
+ * CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN (`lib/connect-origin.ts`).
+ */
+export const UPLOAD_BLOCKED = "file.upload_blocked";
+
+/** Whether a CSP violation is `connect-src` refusing a request to `url`'s origin. */
+function refusesConnection(e: SecurityPolicyViolationEvent, url: string): boolean {
+  return (
+    e.effectiveDirective === "connect-src" &&
+    URL.canParse(e.blockedURI) &&
+    new URL(e.blockedURI).origin === new URL(url, window.location.href).origin
+  );
+}
 
 /**
  * 按预签名直传存储（跨源，不带 Cookie）。用 XMLHttpRequest 以取得上传进度（fetch 没有上传进度）。
@@ -217,7 +231,19 @@ export function uploadToStorage(
       if (xhr.status >= 200 && xhr.status < 300) resolve();
       else reject(new ApiClientError(xhr.status, UPLOAD_FAILED, `Upload failed (${xhr.status})`));
     };
-    xhr.onerror = () => reject(new ApiClientError(0, UPLOAD_FAILED, "Upload failed"));
+    // A refused connection fires the violation first, then the same `error` as a network failure.
+    let blocked = false;
+    const onViolation = (e: SecurityPolicyViolationEvent) => {
+      if (refusesConnection(e, upload.url)) blocked = true;
+    };
+    document.addEventListener("securitypolicyviolation", onViolation);
+    xhr.onloadend = () => document.removeEventListener("securitypolicyviolation", onViolation);
+    xhr.onerror = () =>
+      reject(
+        blocked
+          ? new ApiClientError(0, UPLOAD_BLOCKED, "Upload blocked by the page's connect-src")
+          : new ApiClientError(0, UPLOAD_FAILED, "Upload failed"),
+      );
     xhr.onabort = () => reject(new DOMException("Upload aborted", "AbortError"));
     opts.signal?.addEventListener("abort", () => xhr.abort(), { once: true });
     if (upload.method === "POST") {

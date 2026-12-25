@@ -770,6 +770,7 @@
       "too_large": "The file is larger than the size limit.",
       "type_not_allowed": "This file type is not supported.",
       "too_many_pending": "Too many uploads are unfinished. Wait for them to finish or remove some, then add more.",
+      "upload_blocked": "The browser is not allowed to connect to this deployment's file storage. Ask your administrator to set CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN on the web service.",
       "upload_failed": "The upload failed. Check your connection, then remove the file and add it again."
     },
     "storage": {

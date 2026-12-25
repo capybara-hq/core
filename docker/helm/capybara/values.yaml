@@ -149,8 +149,10 @@ web:
   # client looks like the controller, so set its pod CIDR (or "1" if exactly one proxy fronts it).
   trustProxy: "0"
   # Object storage on the web origin (web proxies /capybara/** to the S3 endpoint with Host set to
-  # the public origin). Leave `url` empty when presigned URLs point at an endpoint browsers reach.
-  objectStore: { url: "", bucket: capybara }
+  # the public origin). Leave `url` empty when presigned URLs point at an endpoint browsers reach,
+  # and set `directOrigin` to that endpoint's origin (https://files.example.com): pages may connect
+  # to no other origin than their own, so without it uploads and file previews fail.
+  objectStore: { url: "", bucket: capybara, directOrigin: "" }
   resources:
     requests: { cpu: 250m, memory: 512Mi }
     limits: { memory: 512Mi }

@@ -955,6 +955,8 @@ export default async function globalSetup(): Promise<Cleanup> {
         NEXT_TELEMETRY_DISABLED: "1",
         NODE_ENV: WEB_MODE === "dev" ? "development" : "production",
         CAPYBARA_DEV_UI: "1",
+        // the browser posts attachments to the store on its own port
+        CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN: new URL(s3.endpoint).origin,
       },
       logs.web,
       // next-intl 插件按 cwd 解析 ./src/i18n/request.ts
