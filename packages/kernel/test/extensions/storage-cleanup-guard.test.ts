@@ -175,11 +175,11 @@ it("never reopens a claim that answered late, or an exchange whose evidence laps
   await late.guard.start();
   late.guard.cancel();
   await late.guard.read();
-  late.verify.mockImplementation((claim) =>
-    claim ? new Promise((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
-  );
+  const answer = gate();
+  late.verify.mockImplementation((claim) => (claim ? answer.promise : Promise.resolve()));
   const claiming = late.guard.before("DELETE").catch((error: unknown) => error);
   await vi.advanceTimersByTimeAsync(100);
+  answer.resolve();
   expect(await claiming).toBeInstanceOf(Error);
   await expect(late.guard.before("DELETE")).rejects.toThrow();
   expect(late.verify.mock.calls.filter(([claim]) => claim)).toHaveLength(1);
