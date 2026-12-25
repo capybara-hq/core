@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ApiError } from "../../src/errors.js";
 import type { MergedBootstrapManifest } from "../../src/extensions/bootstrap-extra.js";
 import {
   type BootstrapResolveOptions,
@@ -121,14 +122,19 @@ const failureOf = (p: Promise<unknown>) =>
   );
 
 describe("resolveBootstrapPackages: connection reuse", () => {
-  it("shares one registry connection across the batch and closes it when the run ends", async () => {
-    const out = await resolveBootstrapPackages(manifest(A_ENTRY, B_ENTRY), options());
-    expect(out.size).toBe(2);
-    // two packuments and two tarballs: one socket per request before connection reuse; a
-    // sequential batch now needs at most two (a request sent as the previous body ends may open
-    // the owner's second connection before the first returns to the pool)
-    expect(requests).toHaveLength(4);
-    expect(sockets).toBeLessThanOrEqual(2);
+  it("reuses the registry's connections across the batch and closes them when the run ends", async () => {
+    const batch = Array.from({ length: 12 }, (_, i) => {
+      const [name, tgz] = [`@acme/batch-${i}`, bytes(`batch ${i}`)];
+      packages[`/@acme%2fbatch-${i}`] = [name, tgz];
+      return entry(`batch-${i}`, name, sri(tgz));
+    });
+    const out = await resolveBootstrapPackages(manifest(...batch), options());
+    expect(out.size).toBe(12);
+    // a packument and a tarball each: one socket per request without connection reuse; four
+    // downloads at a time need at most two each (a request sent as the previous body ends may
+    // open another connection before the first returns to the pool)
+    expect(requests).toHaveLength(24);
+    expect(sockets).toBeLessThanOrEqual(8);
     const open = () => new Promise<number>((r) => server.getConnections((_e, n) => r(n)));
     while ((await open()) > 0) await new Promise((r) => setImmediate(r));
   });
@@ -145,8 +151,8 @@ describe("resolveBootstrapPackages: npm download retries", () => {
     expect(requests.filter((r) => r === "/@acme%2fplugin-a")).toHaveLength(3);
     expect(requests.filter((r) => r === "/@acme%2fplugin-b/-/1.0.0.tgz")).toHaveLength(4);
     expect(warnings).toHaveLength(5);
-    expect(warnings[0]?.fields).toMatchObject({
-      plugin: "plugin-a",
+    const ofA = warnings.find((w) => (w.fields as { plugin: string }).plugin === "plugin-a");
+    expect(ofA?.fields).toMatchObject({
       package: "@acme/plugin-a@1.0.0",
       attempt: 1,
     });
@@ -215,5 +221,82 @@ describe("resolveBootstrapPackages: npm download retries", () => {
     // the wait before the second attempt ends at the abort: no second request
     expect(err.name).toBe("AbortError");
     expect(requests).toEqual(["/@acme%2fplugin-a"]);
+  });
+});
+
+describe("resolveBootstrapPackages: parallel downloads", () => {
+  type Fetch = NonNullable<BootstrapResolveOptions["fetch"]>;
+  const names = ["a", "b", "c", "d", "e", "f", "g"];
+  const entries = names.map((n) => entry(`plugin-${n}`, `@acme/plugin-${n}`, sri(bytes(n))));
+  const pkg = (name: string) => name.at(-1) as string;
+  /** Downloads that wait for the test; an aborted one rejects. */
+  function gatedFetch() {
+    const waiting = new Map<string, { ok: () => void; fail: (e: Error) => void }>();
+    const seen: string[] = [];
+    let open = 0;
+    const fetch = (async (_o: unknown, name: string, _v: string, signal: AbortSignal) => {
+      const n = pkg(name);
+      seen.push(n);
+      open++;
+      try {
+        await new Promise<void>((ok, fail) => {
+          waiting.set(n, { ok, fail });
+          signal.addEventListener("abort", () => fail(signal.reason as Error), { once: true });
+        });
+        return { bytes: bytes(n) };
+      } finally {
+        open--;
+        waiting.delete(n);
+      }
+    }) as unknown as Fetch;
+    return { fetch, seen, waiting, open: () => open };
+  }
+
+  it("downloads at most four packages at a time and returns them in manifest order", async () => {
+    const g = gatedFetch();
+    const run = resolveBootstrapPackages(manifest(...entries), options({ fetch: g.fetch }));
+    await vi.waitFor(() => expect(g.open()).toBe(4));
+    expect(g.seen).toEqual(["a", "b", "c", "d"]);
+    // finished out of order: the window moves on with the first package not yet taken
+    g.waiting.get("c")?.ok();
+    g.waiting.get("b")?.ok();
+    await vi.waitFor(() => expect(g.open()).toBe(2));
+    g.waiting.get("a")?.ok();
+    await vi.waitFor(() => expect(g.seen).toEqual(names));
+    expect(g.open()).toBe(4);
+    for (const n of ["g", "f", "e", "d"]) g.waiting.get(n)?.ok();
+    const out = await run;
+    expect([...out.keys()]).toEqual(entries.map((e) => e.name));
+    for (const n of names) expect(out.get(`plugin-${n}`)).toEqual(bytes(n));
+  });
+
+  it("reports the first failed entry of the manifest and leaves no download running", async () => {
+    const g = gatedFetch();
+    const run = failureOf(
+      resolveBootstrapPackages(manifest(...entries), options({ fetch: g.fetch })),
+    );
+    await vi.waitFor(() => expect(g.open()).toBe(4));
+    g.waiting.get("b")?.fail(new Error("b refused"));
+    await vi.waitFor(() => expect(g.open()).toBe(3));
+    g.waiting.get("a")?.fail(new Error("a refused"));
+    const err = await run;
+    expect(err.message).toContain("Bootstrap plugin plugin-a");
+    expect(g.open()).toBe(0);
+    expect(g.seen).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("keeps a soft failure to its own entry", async () => {
+    const g = gatedFetch();
+    const failed = new Map<string, ApiError>();
+    const run = resolveBootstrapPackages(
+      manifest(...entries.slice(0, 3)),
+      options({ fetch: g.fetch, soft: (e) => e.name === "plugin-a", failed }),
+    );
+    await vi.waitFor(() => expect(g.open()).toBe(3));
+    g.waiting.get("a")?.fail(new Error("a refused"));
+    g.waiting.get("b")?.ok();
+    g.waiting.get("c")?.ok();
+    expect([...(await run).keys()]).toEqual(["plugin-b", "plugin-c"]);
+    expect([...failed.keys()]).toEqual(["plugin-a"]);
   });
 });
