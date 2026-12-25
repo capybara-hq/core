@@ -1,6 +1,6 @@
 import { createServer as createHttpServer, type IncomingMessage, type Server } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import { type AddressInfo, connect as netConnect, type Socket } from "node:net";
+import { type AddressInfo, isIP, connect as netConnect, type Socket } from "node:net";
 import {
   type ExtensionWebSocket,
   type ExtensionWebSocketCloseEvent,
@@ -34,7 +34,7 @@ import { selfSigned } from "./self-signed.js";
 // dial seam sends every checked connection to the local fake servers, recording the addresses the
 // kernel pinned. No database: the org allowances are a fake.
 
-const NAMES = ["ws.example", "ws2.example", "gw.internal", "rebind.example"];
+const NAMES = ["ws.example", "ws2.example", "gw.internal", "rebind.example", "many.example"];
 const { cert, key } = selfSigned(NAMES, ["127.0.0.1"]);
 
 const DNS: Record<string, string> = {
@@ -45,6 +45,10 @@ const DNS: Record<string, string> = {
   "loop.internal": "127.0.0.1",
 };
 const lookups: string[] = [];
+/** The checked addresses of many.example, in the order DNS gave them. */
+const MANY = ["2606:4700:4700::1111", "93.184.216.41", "93.184.216.42"] as const;
+/** What the fakes do with an address: refuse the connection, or (proxy only) never answer. */
+const broken = new Map<string, "refused" | "silent">();
 let rebindAnswers: string[] = [];
 const lookup: LookupFn = async (host) => {
   lookups.push(host);
@@ -58,6 +62,7 @@ const lookup: LookupFn = async (host) => {
       { address: "10.0.0.1", family: 4 },
     ];
   if (host === "empty.example") return [];
+  if (host === "many.example") return MANY.map((address) => ({ address, family: isIP(address) }));
   if (host === "wrong.example") return [{ address: "93.184.216.34", family: 4 }];
   const address = DNS[host];
   if (address === undefined) throw new Error(`no such host ${host}`);
@@ -192,6 +197,11 @@ let proxyPort: number;
 const connects: string[] = [];
 /** The checked addresses the connector dialed (the dial seam). */
 const dialed: string[][] = [];
+/** The status the proxies refuse every CONNECT with (0: they tunnel). */
+let connectStatus = 0;
+let onDial: (() => void) | undefined;
+/** A port nothing listens on. */
+let closedPort: number;
 
 /** Every socket the fakes accepted: upgraded ones outlive closeAllConnections. */
 const sockets = new Set<Socket>();
@@ -255,7 +265,9 @@ function makeNet(o: NetOptions = {}) {
         proxyCa: cert,
         dial: (ips, port) => {
           dialed.push([...ips]);
-          return { address: "127.0.0.1", port };
+          onDial?.();
+          const refuse = ips.some((ip) => broken.has(ip));
+          return { address: "127.0.0.1", port: refuse ? closedPort : port };
         },
       },
     },
@@ -316,6 +328,10 @@ beforeAll(async () => {
   for (const tunnel of [proxy, secureProxy])
     tunnel.on("connect", (req: IncomingMessage, client: Socket, head: Buffer) => {
       connects.push(req.url ?? "");
+      const fault = broken.get((req.url ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, ""));
+      if (connectStatus) return client.end(`HTTP/1.1 ${connectStatus} Refused\r\n\r\n`);
+      if (fault === "silent") return;
+      if (fault === "refused") return client.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       const upstream = netConnect(tlsPort, "127.0.0.1", () => {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head.length > 0) upstream.write(head);
@@ -327,6 +343,9 @@ beforeAll(async () => {
     });
   proxyPort = await listen(proxy);
   secureProxyPort = await listen(secureProxy);
+  const unused = createHttpServer();
+  closedPort = await listen(unused);
+  await new Promise((r) => unused.close(r));
 });
 
 afterAll(async () => {
@@ -350,6 +369,9 @@ beforeEach(() => {
   handshakeHeadersSeen.length = 0;
   held.length = 0;
   dialed.length = 0;
+  broken.clear();
+  onDial = undefined;
+  connectStatus = 0;
   lookups.length = 0;
   connects.length = 0;
   serverNames.length = 0;
@@ -488,6 +510,77 @@ describe("ctx.net.websocket: checks before and at connect time", () => {
       expect(dialed).toEqual([]);
     },
   );
+
+  describe.each(["direct", "pinned tunnel"] as const)(
+    "a host with several addresses, %s",
+    (path) => {
+      const tunnel = path === "pinned tunnel";
+      const url = () => wsUrl("/ws", "many.example");
+      /** The addresses tried, in order. */
+      const tried = () =>
+        tunnel
+          ? connects.map((c) => c.replace(`:${tlsPort}`, "").replace(/^\[|\]$/g, ""))
+          : dialed.flat();
+      beforeEach(() => {
+        if (tunnel) cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+      });
+
+      it("tries the checked addresses in order and keeps the reviewed name", async () => {
+        broken.set(MANY[0], "refused").set(MANY[1], "refused");
+        track(await makeNet().websocket(url(), { publicOnly: true }));
+        expect(tried()).toEqual(MANY);
+        expect(lookups).toEqual(["many.example"]);
+        expect(serverNames).toEqual(["many.example"]);
+        expect(seen.map((x) => x.host)).toEqual([`many.example:${tlsPort}`]);
+      });
+
+      it("stops at the first address that answers", async () => {
+        track(await makeNet().websocket(url(), { publicOnly: true }));
+        expect(tried()).toEqual([MANY[0]]);
+      });
+
+      it("fails once every address failed, without another lookup", async () => {
+        for (const ip of MANY) broken.set(ip, "refused");
+        const limiter = new UpgradeLimiter();
+        await expect(makeNet({ limiter }).websocket(url(), { publicOnly: true })).rejects.toThrow(
+          tunnel ? /HTTP 502/ : /ECONNREFUSED/,
+        );
+        expect(tried()).toEqual(MANY);
+        expect(lookups).toEqual(["many.example"]);
+        expect(seen).toEqual([]);
+        expect(limiter.openFor("slack")).toBe(0);
+      });
+
+      it("tries no further address once the caller cancelled", async () => {
+        for (const ip of MANY) broken.set(ip, tunnel ? "silent" : "refused");
+        const caller = new AbortController();
+        if (!tunnel) onDial = () => caller.abort();
+        const opening = makeNet().websocket(url(), { publicOnly: true, signal: caller.signal });
+        const outcome = expect(opening).rejects.toThrow();
+        await until(() => tried().length === 1, "the first address");
+        caller.abort();
+        await outcome;
+        expect(tried()).toEqual([MANY[0]]);
+      });
+    },
+  );
+
+  it("leaves time for the next address when one never answers", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    cfg.net.upgrades.handshakeTimeoutMs = 3000;
+    broken.set(MANY[0], "silent");
+    track(await makeNet().websocket("wss://many.example/ws", { publicOnly: true }));
+    expect(connects).toEqual([`[${MANY[0]}]:443`, `${MANY[1]}:443`]);
+  });
+
+  it("asks a proxy without CONNECT only once", async () => {
+    cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;
+    connectStatus = 405;
+    await expect(
+      makeNet().websocket("wss://many.example/ws", { publicOnly: true }),
+    ).rejects.toMatchObject({ code: "egress.proxy_unsupported" });
+    expect(connects).toHaveLength(1);
+  });
 
   it("refuses delegated proxy resolution even for a literal but honors direct bypasses", async () => {
     cfg.net.httpsProxy = `http://127.0.0.1:${proxyPort}`;

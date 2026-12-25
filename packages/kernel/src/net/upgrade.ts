@@ -3,9 +3,10 @@ import { isIP, connect as netConnect, type Socket } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { type ExtensionDuplex, SLACK_SOCKET_PROFILE as slack } from "@capybara-hq/plugin-sdk";
 import type { UpgradeCloseReason, UpgradeKind } from "../infra/metrics/kernel-metrics.js";
+import { linkSignals } from "../linked-signal.js";
 import { connectTunnel } from "./proxy.js";
-import type { LookupFn } from "./public-address.js";
-import { type CheckedEgress, pinnedLookup, type TestResolution, urlPort } from "./safe-fetch.js";
+import { type LookupFn, NetDeniedError } from "./public-address.js";
+import { type CheckedEgress, type TestResolution, urlPort } from "./safe-fetch.js";
 import type { ByteBucket } from "./upgrade-limits.js";
 
 /**
@@ -39,9 +40,10 @@ export const UPGRADE_BODY_MAX = 64 * 1024;
 
 /**
  * Connects to the checked route within `signal` (which carries the handshake deadline): TCP to
- * the checked addresses only (a pinned lookup, or the test seam's stand-in), or a CONNECT tunnel
- * when the route is proxied; then TLS for https with SNI and certificate checks for the URL's
- * hostname (never an IP literal's SNI).
+ * the checked addresses only (or the test seam's stand-in), or a CONNECT tunnel when the route is
+ * proxied; then TLS for https with SNI and certificate checks for the URL's hostname (never an IP
+ * literal's SNI). The checked addresses are tried in order ({@link firstReachable}); the name is
+ * never resolved again. A TLS failure is final: the address answered, and it is not the host.
  */
 export async function dialChecked(
   checked: CheckedEgress,
@@ -53,33 +55,34 @@ export async function dialChecked(
   signal.throwIfAborted();
   const { target, host, route } = checked;
   const port = urlPort(target);
+  const { proxyUrl } = route;
   // Pin only the CONNECT authority. Inner TLS and the application handshake
   // still authenticate the reviewed host on every hop.
-  const destination = connectTarget === "pinned" ? route.ips[0] : host;
-  if (!destination || (connectTarget === "pinned" && !isIP(destination)))
+  const destinations = proxyUrl !== undefined && connectTarget === "hostname" ? [host] : route.ips;
+  if (
+    destinations.length === 0 ||
+    (destinations === route.ips && destinations.some((ip) => isIP(ip) === 0))
+  )
     throw new Error("socket_address_unpinned");
-  let raw: Socket;
-  if (route.proxyUrl !== undefined) {
-    raw = await connectTunnel(route.proxyUrl, destination, port, {
-      signal,
-      timeoutMs,
-      ...(seams.proxyCa !== undefined && { proxyCa: seams.proxyCa }),
-    });
-  } else {
-    const stand = seams.dial?.(route.ips, route.port ?? port);
-    raw = await connected(
-      stand !== undefined
-        ? netConnect({ host: stand.address, port: stand.port })
-        : netConnect({
-            host: route.ips[0] ?? host,
-            port: route.port ?? port,
-            lookup: pinnedLookup(route.ips) as never,
-            ...(route.ips.length > 1 && { autoSelectFamily: true }),
-          }),
+  const raw = await firstReachable(destinations, signal, timeoutMs, (destination, attempt, ms) => {
+    if (proxyUrl !== undefined)
+      return connectTunnel(proxyUrl, destination, port, {
+        signal: attempt,
+        timeoutMs: ms,
+        ...(seams.proxyCa !== undefined && { proxyCa: seams.proxyCa }),
+      });
+    const pinnedPort = route.port ?? port;
+    const stand = seams.dial?.([destination], pinnedPort);
+    return connected(
+      netConnect(
+        stand !== undefined
+          ? { host: stand.address, port: stand.port }
+          : { host: destination, port: pinnedPort },
+      ),
       "connect",
-      signal,
+      attempt,
     );
-  }
+  });
   if (target.protocol !== "https:") return raw;
   const ca = checked.mapped ? (seams.testResolution?.ca ?? seams.ca) : seams.ca;
   return connected(
@@ -93,6 +96,41 @@ export async function dialChecked(
     "secureConnect",
     signal,
   );
+}
+
+/**
+ * The first of `destinations` that `dial` reaches, one at a time and in order. All attempts share
+ * `timeoutMs`: each gets an equal part of what is left, so an address that never answers cannot use
+ * up the time of the next, and the last gets the rest. `signal` ends the whole search. A proxy that
+ * does not support CONNECT refuses every address alike, so it ends the search too. When none is
+ * reached the last failure is thrown.
+ */
+async function firstReachable(
+  destinations: readonly string[],
+  signal: AbortSignal,
+  timeoutMs: number,
+  dial: (destination: string, attempt: AbortSignal, ms: number) => Promise<Socket>,
+): Promise<Socket> {
+  const deadline = performance.now() + timeoutMs;
+  let failure: unknown;
+  for (const [i, destination] of destinations.entries()) {
+    const left = Math.max(1, deadline - performance.now());
+    const others = destinations.length - i - 1;
+    if (others === 0) return dial(destination, signal, left);
+    const ms = left / (others + 1);
+    const attempt = linkSignals([signal]);
+    attempt.deadline(ms);
+    try {
+      return await dial(destination, attempt.signal, ms);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof NetDeniedError && error.code === "egress.proxy_unsupported") throw error;
+      failure = error;
+    } finally {
+      attempt.dispose();
+    }
+  }
+  throw failure;
 }
 
 /** Resolves once `socket` emitted `event`; an error or `signal` destroys it and rejects. */
