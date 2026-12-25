@@ -72,6 +72,29 @@ function leases(initial: LeaseState = NO_GRANT) {
   return { owner, state, read, onFullAccessRevoked, onRestored };
 }
 
+it("requires a live approved epoch to distinguish a missing model route from refusal", async () => {
+  const key = "permissions.net.credential-exchange:model-route-v1:example";
+  const { owner, state } = leases(leaseStateOf(grant({})));
+  const lease = owner.open({ plugin: "p", sha256: "a".repeat(64), inProcess: false });
+  if (!lease) throw new Error("Expected a packaged lease");
+  expect(lease.confirmedMissing(key)).toBe(false);
+  expect(await lease.confirm(key)).toBe(false);
+  expect(lease.confirmedMissing(key)).toBe(true);
+  expect(lease.confirmedMissing("permissions.kv")).toBe(false);
+  state.epoch = "2";
+  expect(lease.confirmedMissing(key)).toBe(false);
+  state.failRead = true;
+  expect(await lease.confirm(key)).toBe(false);
+  expect(lease.confirmedMissing(key)).toBe(false);
+  state.failRead = false;
+  state.epoch = "3";
+  state.grant = leaseStateOf(
+    grant({ keys: [key], disabledKeys: [key], state: "partially_revoked" }),
+  );
+  expect(await lease.confirm(key)).toBe(false);
+  expect(lease.confirmedMissing(key)).toBe(false);
+});
+
 it("classifies keys by what revoking them does", () => {
   expect(classifyKey("permissions.tools:echo")).toEqual({ kind: "registration" });
   expect(classifyKey("permissions.http.member:GET /x")).toEqual({ kind: "registration" });

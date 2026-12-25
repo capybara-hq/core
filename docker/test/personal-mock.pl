@@ -59,11 +59,25 @@ if ($action =~ /^compose .* create /) {
     mark('up');unlink glob("$home/removed-*");unlink "$home/stopped";
     exit;
 }
+# Like Compose 5.8.1: secrets are copied into a container when Compose starts it, and
+# starting with dependencies runs a completed job again.
+if ($action =~ /^compose .* up (.*)/) {
+    my $options=$1;
+    die unless $ENV{PERSONAL_MASTER} eq 'synthetic-private-value';
+    die unless $options =~ /^-d --no-deps --no-recreate --no-build --pull never [a-z]/;
+    if ($failure eq 'interrupt') {
+        mark('interrupted');
+        kill 'TERM',getppid();
+        exit 1;
+    }
+    exit;
+}
 my $fixture=read_json('inspect');
 my $present=-f "$home/up";
 my $stopped=-f "$home/stopped";
 for my $c (values %{$fixture->{container}}) {
     $c->{State}{Running}=JSON::PP::false if $stopped;
+    $c->{State}{Status}='created' if $failure eq 'unstarted';
     $c->{Config}{Labels}{'dev.capybara.personal'}='foreign' if $failure eq 'foreign';
     if ($failure eq 'shared' || $failure eq 'substituted') {
         for my $mount (@{$c->{Mounts}}) {
@@ -96,10 +110,5 @@ if ($action =~ /^stop /) {mark('stopped');exit}
 if ($action =~ /^container rm /) {unlink "$home/up";mark('volumes');exit}
 if ($action =~ /^volume rm (.*)/) {mark("removed-$1");exit}
 if ($action =~ /^wait /) {print '0';exit}
-if ($action =~ /^start / && $failure eq 'interrupt') {
-    mark('interrupted');
-    kill 'TERM',getppid();
-    exit 1;
-}
-if ($action =~ /^start / || $action =~ /^exec /) {exit}
+if ($action =~ /^exec /) {exit}
 die;

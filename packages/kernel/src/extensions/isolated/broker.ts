@@ -794,6 +794,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
           scope.model.confirm,
           scope.authoritySignal,
           idleTimeoutMs,
+          scope.model.routeEvidence,
         );
       }
       const imageResult =

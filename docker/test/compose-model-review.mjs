@@ -145,15 +145,15 @@ function main() {
         code: safeCode,
       }),
     );
-    // Echo has no fallback. The main model gets at most one retry (core #2534).
-    check(calls.length >= 1 && calls.length <= 2, "attempt count");
+    // A confirmed missing route is terminal, with no retry or fallback.
+    check(calls.length === 1, "attempt count");
     check(provider.length === calls.length, "provider");
     check(matched.length === calls.length, "model");
     check(
       calls.every((e) => e.payload.fallback === false),
       "fallback",
     );
-    check(failures.length === 1 && (code === "model.auth" || code === "model.network"), "refusal");
+    check(failures.length === 1 && code === "model.auth", "refusal");
     check(
       !value.events.some((e) =>
         ["assistant_message", "run_finished", "run_aborted"].includes(e.type),

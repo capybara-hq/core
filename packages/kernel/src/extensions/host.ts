@@ -379,6 +379,12 @@ type StorageStartup = {
   sameGrant: (identity: string) => boolean;
 };
 
+type StorageWarmFence = {
+  epoch: string | undefined;
+  live(): boolean;
+  claimRecheck(): boolean;
+};
+
 type HostAdmission = AdmissionGrant & {
   unavailable?: true;
   lease?: AdmissionLeaseState | undefined;
@@ -1331,6 +1337,10 @@ export class ExtensionHost {
   private readonly stopStorageProbes = new AbortController();
   private initialStorage: { name: string; sha256: string | null } | undefined;
   private readonly storageGates = new WeakMap<ExtensionInstance, StorageReadiness>();
+  private readonly coldStorage = new WeakMap<
+    ExtensionInstance,
+    StorageStartup & { deadline: number; rechecked: boolean }
+  >();
   private readonly isolatedLanes = new WeakMap<ExtensionInstance, IsolatedLanes>();
   private readonly isolatedWarmChecks = new WeakMap<
     ExtensionInstance,
@@ -2293,7 +2303,7 @@ export class ExtensionHost {
         (manifest.permissions?.storage || manifest.requires?.includes(OBJECT_STORE_EXTENSION_POINT))
       )
         this.assertStorageReady();
-      await this.activate({
+      const activation: Activation = {
         manifest,
         source: this.sourceOf(manifest.name) as ExtensionSource,
         isolated: this.declaredIsolation.get(manifest.name),
@@ -2307,7 +2317,8 @@ export class ExtensionHost {
         ),
         grant: grants.get(manifest.name) as HostAdmission,
         fatal: true,
-      });
+      };
+      await this.activate(activation, undefined, manifest === declaredStore?.manifest);
     }
 
     if (declaredStore) this.assertStorageReady();
@@ -3351,7 +3362,7 @@ export class ExtensionHost {
       a.decision = this.decidePending(m.name, a, installProviders);
       const old = this.registry.current(m.name);
       // 安装记录不受信任：启动时 setup 同样限时（I3），挂住的 setup 不卡住内核启动；配置声明的启动时不限
-      const inst = await this.activate(a, this.reloadSetupTimeoutMs());
+      const inst = await this.activate(a, this.reloadSetupTimeoutMs(), startup);
       if (inst) {
         this.executionTier.set(m.name, isolated ? "isolated" : "trusted");
         activated.add(m.name);
@@ -3780,6 +3791,7 @@ export class ExtensionHost {
   private async activate(
     a: Activation,
     setupTimeoutMs?: number,
+    startup = false,
   ): Promise<ExtensionInstance | undefined> {
     const { decision } = a;
     let manifest = a.manifest;
@@ -4088,6 +4100,13 @@ export class ExtensionHost {
     let inst: ExtensionInstance;
     try {
       const stage = this.installStages.get(name);
+      const cold =
+        startup &&
+        !stage &&
+        !this.personalSlots &&
+        !this.workersOpen &&
+        !this.registry.current(name) &&
+        !this.specs.has(name);
       if (
         stage &&
         spec.source === "install" &&
@@ -4128,7 +4147,7 @@ export class ExtensionHost {
         stage.release(true);
         inst = await stage.instance;
       } else inst = await this.setupReplacement(spec, setupTimeoutMs, a.grant.lease);
-      await this.prepareStorage(inst);
+      await this.prepareStorage(inst, false, undefined, cold);
     } catch (e) {
       if (this.closed) throw new Error(CLOSED_DURING_LOAD, { cause: e });
       if (a.fatal && !a.isolated) throw e;
@@ -4734,7 +4753,12 @@ export class ExtensionHost {
     }
   }
 
-  private async prepareStorage(inst: ExtensionInstance, recover = false, startup?: AbortSignal) {
+  private async prepareStorage(
+    inst: ExtensionInstance,
+    recover = false,
+    startup?: AbortSignal,
+    cold = false,
+  ) {
     this.assertProfile();
     const gate = this.storageGates.get(inst);
     if (!gate) return;
@@ -4760,17 +4784,40 @@ export class ExtensionHost {
         identity ??= observed;
         return identity === observed;
       };
+      const timeout = this.reloadSetupTimeoutMs();
+      const deadline = performance.now() + timeout;
       await gate.verify(
         lanes,
         async (signal) => {
           await this.grantEpoch.ensureFresh();
           if (!controlLive()) return false;
-          return check(
-            undefined,
-            startup || preparing ? { signal, preparing, sameGrant } : undefined,
+          const pass = startup || preparing ? { signal, preparing, sameGrant } : undefined;
+          const required = this.requiredStorage;
+          if (
+            !cold ||
+            !preparing ||
+            !pass ||
+            inst.personalStorage ||
+            required?.name !== inst.name ||
+            required.sha256 !== inst.sha256 ||
+            identity !== undefined
+          )
+            return check(undefined, pass);
+
+          // Only the initial check can bind this verifier. Never carry it into recovery.
+          if (!(await check(undefined, pass)) || !identity || signal.aborted) return false;
+          const bound = { ...pass, deadline, rechecked: false };
+          this.coldStorage.set(inst, bound);
+          signal.addEventListener(
+            "abort",
+            () => {
+              if (this.coldStorage.get(inst) === bound) this.coldStorage.delete(inst);
+            },
+            { once: true },
           );
+          return true;
         },
-        this.reloadSetupTimeoutMs(),
+        timeout,
         // abort-any(rare): one per local storage verification
         AbortSignal.any([
           this.abort.signal,
@@ -5921,6 +5968,7 @@ export class ExtensionHost {
         const checkWarmGrant = async (
           orgId?: string,
           startup?: StorageStartup,
+          cutover?: StorageWarmFence,
         ): Promise<boolean> => {
           const epoch = this.grantEpoch.fresh();
           if (authority.signal.aborted || this.closed || epoch === undefined) return false;
@@ -5933,6 +5981,7 @@ export class ExtensionHost {
               !this.closed &&
               !this.stopping &&
               !startup.signal.aborted &&
+              (!cutover || cutover.live()) &&
               (startup.preparing
                 ? (!this.workersOpen || !!pin) && !this.registry.current(name)
                 : current());
@@ -5940,10 +5989,13 @@ export class ExtensionHost {
             if (!live() || !(await verify()) || !live()) return false;
             const observed = this.grantEpoch.fresh();
             if (observed === undefined) return false;
-            if (observed === epoch) return true;
-            // Allow one sibling publication within the original readiness deadline.
-            if (!(await verify()) || !live()) return false;
-            if (this.grantEpoch.fresh() !== observed) throw new StorageGrantEpochMoved();
+            if (observed !== epoch) {
+              // Allow one sibling publication within the original readiness deadline.
+              if (cutover && !cutover.claimRecheck()) return false;
+              if (!(await verify()) || !live()) return false;
+              if (this.grantEpoch.fresh() !== observed) throw new StorageGrantEpochMoved();
+            }
+            if (cutover) cutover.epoch = observed;
             return true;
           }
           return (
@@ -6133,13 +6185,59 @@ export class ExtensionHost {
           quota,
           demand: {
             configuredFloor: () => configuredFloor,
-            authorize: async ({ orgId }, staging) =>
-              (staging || current()) &&
-              (await untilAborted(
-                checkWarmGrant(orgId),
-                AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
-              )) &&
-              (staging || current()),
+            authorize: async (group, staging) => {
+              const { orgId } = group;
+              const candidate = active;
+              const pass =
+                candidate && staging && group.mode === "deployment" && orgId === undefined
+                  ? this.coldStorage.get(candidate)
+                  : undefined;
+              if (pass && candidate) {
+                const seed = lanes?.storageCutover(group, pass.signal);
+                if (!seed || !storageGate || stage || pin) return false;
+                const end = Math.min(pass.deadline, performance.now() + STARTUP_LANE_WARMUP_MS);
+                const limit = AbortSignal.timeout(STARTUP_LANE_WARMUP_MS);
+                const cutover: StorageWarmFence = {
+                  epoch: undefined,
+                  live: () =>
+                    seed.current() &&
+                    active === candidate &&
+                    !limit.aborted &&
+                    performance.now() < end &&
+                    !this.closed &&
+                    !this.stopping &&
+                    !this.workersOpen &&
+                    !authority.signal.aborted &&
+                    !candidate.signal.aborted &&
+                    !this.registry.current(name) &&
+                    this.requiredStorage?.name === name &&
+                    this.requiredStorage.sha256 === candidate.sha256 &&
+                    this.coldStorage.get(candidate) === pass &&
+                    this.storageGates.get(candidate) === storageGate &&
+                    this.isolatedLanes.get(candidate) === lanes,
+                  claimRecheck: () => {
+                    if (pass.rechecked) return false;
+                    pass.rechecked = true;
+                    return true;
+                  },
+                };
+                const confirmed = () =>
+                  cutover.live() &&
+                  cutover.epoch !== undefined &&
+                  this.grantEpoch.fresh() === cutover.epoch;
+                seed.fence(confirmed);
+                const allowed = await untilAborted(checkWarmGrant(undefined, pass, cutover), limit);
+                return allowed && confirmed();
+              }
+              return (
+                (staging || current()) &&
+                (await untilAborted(
+                  checkWarmGrant(orgId),
+                  AbortSignal.timeout(STARTUP_LANE_WARMUP_MS),
+                )) &&
+                (staging || current())
+              );
+            },
             report: (samples) => {
               if (!current()) return;
               this.laneDemand?.report({

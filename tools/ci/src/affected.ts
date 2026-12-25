@@ -49,7 +49,10 @@ export interface Plan {
   web: boolean;
   visual: boolean;
   e2e: boolean;
-  /** Run the personal storage and launcher tests, build the amd64 images and smoke-test Compose. */
+  /**
+   * Run both Docker jobs: `docker` (build the amd64 images, smoke-test Compose) and `docker-tests`
+   * (the personal launcher and storage, the Docker device transport).
+   */
   docker: boolean;
   /**
    * Run the network half of check:bootstrap (`pnpm check:bootstrap --network`: npm entries against
@@ -297,6 +300,26 @@ function planNone(reason: string): Plan {
     docker: false,
     bootstrapNetwork: false,
     deviceOs: false,
+  };
+}
+
+/** Tests that read the released version numbers: the custom checks', the release tools', the SDK's. */
+const VERSION_TEST_DIRS = ["packages/plugin-sdk", "tools/checks", "tools/release"];
+
+/**
+ * The plan of a Version Packages PR that changes only version numbers (`versionOnlyProblem` in
+ * version-pr.ts) on a base whose own CI run on main succeeded: the `ci` job, the images and Compose
+ * with the new versions, the bootstrap pins against npm, and the tests that read versions. The rest
+ * just ran on the same code on main and runs there again after the merge.
+ */
+export function planVersionPr(files: string[]): Plan {
+  return {
+    ...planNone("version-only release PR on a green main"),
+    testDirs: VERSION_TEST_DIRS,
+    test: true,
+    docker: true,
+    bootstrapNetwork: true,
+    deviceOs: files.some(isDeviceOsInput),
   };
 }
 

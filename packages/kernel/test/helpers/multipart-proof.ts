@@ -12,7 +12,7 @@ import { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-
 import type { PluginDeploymentConfigLock, PluginInstallLock } from "../../src/extensions/locks.js";
 import type { PersonalStorageIdentity } from "../../src/extensions/personal-storage.js";
 import { CleanupFenceError } from "../../src/extensions/storage-cleanup-policy.js";
-import { pairedCaptures } from "./multipart-config-pair.js";
+import { heldClock, pairedCaptures } from "./multipart-config-pair.js";
 import { replica } from "./multipart-delivery.js";
 import { installWaiters } from "./multipart-install-wait.js";
 import { fixture, gate, result } from "./multipart-loopback.js";
@@ -348,6 +348,8 @@ export async function exerciseProofWindow(
     // The real grant propagation is tested separately. Cancel both owners on
     // the same turn after observing the primary commit to isolate the proof path.
     origin = performance.now();
+    // The paired wait proves lock independence, not that this host keeps up with 100 ms.
+    using _clock = dual ? heldClock() : undefined;
     cancelling = true;
     known.owner.cancel();
     pending.owner.cancel();

@@ -279,7 +279,9 @@ workspace entries); `--mode dry-run` builds everything regardless.
 2. On push to `main`, the `version-pr` job opens or updates the **"chore: version packages"** PR from
    the pending changesets, then turns it back into a **draft**. It never publishes. `ci.yml` and
    `isolation-load.yml` skip drafts, so the PR costs no runners while nobody is releasing.
-3. To release, mark the PR ready: `gh pr ready <number>` (or "Ready for review" on its page; `gh pr
+3. To release, wait until the CI run of the latest `main` commit is green (the PR then takes a
+   [short CI plan](../../tools/ci/README.md#version-packages-prs); earlier, it runs everything), and
+   mark the PR ready: `gh pr ready <number>` (or "Ready for review" on its page; `gh pr
    list --head changeset-release/main` finds the number). That starts its CI run. Wait for `ci-ok`,
    review and merge it, ideally while nothing else is merging: a merge to `main` before yours
    updates the PR and turns it back into a draft, and you mark it ready again. The push of the

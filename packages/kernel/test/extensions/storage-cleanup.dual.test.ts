@@ -619,7 +619,33 @@ it("preserves global truncation semantics and withdraws cleanup on a bulk reset"
   expect(await f.policy()).toMatchObject({ state: "disabled", epoch: "2" });
   await expect(attempt.claim()).rejects.toThrow(CleanupFenceError);
 });
-it.each(["reserve", "check", "claim"] as const)(
+it("checks a locked attempt without waiting, but refuses it once the lease expires", async () => {
+  await using f = await fixture();
+  const attempt = await f.store.reserve(await f.live(), 60000);
+  const holder = new Client({ connectionString: f.url });
+  await holder.connect();
+  try {
+    await holder.query("begin");
+    const locked = await holder.query(
+      "select spent from capybara.extension_storage_cleanup_attempts for update",
+    );
+    expect(locked.rows).toEqual([{ spent: false }]);
+    // The holder commits only after both checks settle, so neither can depend on its lock.
+    await attempt.check();
+    await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()`.execute(
+      f.db,
+    );
+    await expect(attempt.check()).rejects.toThrow(CleanupFenceError);
+    await holder.query("commit");
+    expect(
+      await f.kdb.db.selectFrom("extension_storage_cleanup_attempts").select("spent").execute(),
+    ).toEqual([{ spent: false }]);
+  } finally {
+    await holder.end();
+  }
+});
+
+it.each(["reserve", "claim"] as const)(
   "refuses %s when the locked lease expires behind another connection",
   async (method) => {
     await using f = await fixture();
@@ -637,9 +663,7 @@ it.each(["reserve", "check", "claim"] as const)(
       await sql`update capybara.extension_profile_leases set expires_at=clock_timestamp()+interval '600 milliseconds'`.execute(
         f.db,
       );
-      const operation = (
-        attempt && method !== "reserve" ? attempt[method]() : f.store.reserve(p, 60000)
-      ).then(
+      const operation = (attempt ? attempt.claim() : f.store.reserve(p, 60000)).then(
         () => null,
         (error: unknown) => error,
       );

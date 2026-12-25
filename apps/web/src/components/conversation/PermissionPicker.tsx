@@ -40,6 +40,7 @@ import {
   activeGrant,
   delegationsQuery,
   type GrantInput,
+  hasOldWork,
   machineQuery,
   sandboxGrant,
 } from "../../lib/query/owner";
@@ -359,7 +360,7 @@ export function usePermissionChoice(input: PermissionChoiceInput): {
   const grantReason: Reason | undefined =
     ownerGrant !== undefined
       ? undefined
-      : latestGrant?.stopPending || machine.data?.retirement
+      : latestGrant?.stopPending || hasOldWork(machine.data)
         ? "pendingStop"
         : machine.data?.pending
           ? "pending"

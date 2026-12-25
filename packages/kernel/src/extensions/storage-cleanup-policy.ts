@@ -10,6 +10,7 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { PluginInstallLock } from "./locks.js";
 import { STORAGE_PLUGIN } from "./personal-storage.js";
 
+type ReadMode = "locked" | "snapshot";
 type Policy = Selectable<StorageCleanupPolicyTable>;
 export type CleanupBinding = Omit<
   Policy,
@@ -152,7 +153,7 @@ export class StorageCleanupPolicy {
       .executeTakeFirst();
   }
 
-  private async reviewedGrant(b: CleanupBinding) {
+  private async reviewedGrant(b: CleanupBinding, mode: ReadMode = "locked") {
     const db = this.kdb.db;
     const grant = await db
       .selectFrom("extension_revision_grants")
@@ -162,7 +163,7 @@ export class StorageCleanupPolicy {
       .where("sha512", "=", b.sha512)
       .orderBy("generation", "desc")
       .limit(1)
-      .forShare()
+      .$if(mode === "locked", (q) => q.forShare())
       .executeTakeFirst();
     requireProof(
       grant &&
@@ -183,7 +184,7 @@ export class StorageCleanupPolicy {
       .selectFrom("extension_profile")
       .selectAll()
       .where("singleton", "=", true)
-      .forShare()
+      .$if(mode === "locked", (q) => q.forShare())
       .executeTakeFirst();
     requireProof(
       profile?.profile.startsWith("personal_storage:") &&
@@ -458,13 +459,13 @@ export class StorageCleanupPolicy {
     return row?.status ?? "unknown";
   }
 
-  private async authority(b: CleanupBinding, incarnation?: string) {
+  private async authority(b: CleanupBinding, incarnation?: string, mode: ReadMode = "locked") {
     const db = this.kdb.db;
     const install = await db
       .selectFrom("extension_installs")
       .selectAll()
       .where("name", "=", STORAGE_PLUGIN)
-      .forShare()
+      .$if(mode === "locked", (q) => q.forShare())
       .executeTakeFirst();
     let installing = false;
     if (install) {
@@ -487,7 +488,7 @@ export class StorageCleanupPolicy {
       );
       await this.requireArchive(b);
     } else requireProof(!incarnation);
-    const grant = await this.reviewedGrant(b);
+    const grant = await this.reviewedGrant(b, mode);
     if (incarnation)
       requireProof(
         await db
@@ -496,7 +497,7 @@ export class StorageCleanupPolicy {
           .where("incarnation", "=", incarnation)
           .where("generation", "=", b.profile_generation)
           .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-          .forShare()
+          .$if(mode === "locked", (q) => q.forShare())
           .executeTakeFirst(),
       );
     return {
@@ -520,14 +521,15 @@ export class StorageCleanupPolicy {
     );
   }
 
-  private async admitted(b: Admission, create: boolean) {
+  private async admitted(b: Admission, create: boolean, mode: ReadMode = "locked") {
     await this.installs.shared(STORAGE_PLUGIN);
-    const { revoked } = await this.authority(b, b.incarnation);
+    const { revoked } = await this.authority(b, b.incarnation, mode);
     const p = await this.kdb.db
       .selectFrom("extension_storage_cleanup_policy")
       .selectAll()
       .where("singleton", "=", true)
-      .forUpdate()
+      .$if(mode === "snapshot", (q) => q.where(sql<boolean>`not pg_is_in_recovery()`))
+      .$if(mode === "locked", (q) => q.forUpdate())
       .executeTakeFirst();
     this.requireAdmission(b, p, revoked, create);
   }
@@ -542,15 +544,15 @@ export class StorageCleanupPolicy {
     );
   }
 
-  // authority() already holds this lease FOR SHARE. Re-read the PG clock after
-  // downstream lock waits without acquiring a lock in reverse order.
+  // Locked admissions already hold the lease FOR SHARE. A snapshot can only
+  // supply bounded evidence. Both must recheck expiry with the current PG clock.
   private freshLease(b: Admission) {
     return sql<boolean>`exists(select 1 from capybara.extension_profile_leases
       where incarnation=${b.incarnation} and generation=${b.profile_generation}
         and expires_at>clock_timestamp())`;
   }
 
-  private async confirmLockedAttempt(b: Attempt) {
+  private async confirmAttempt(b: Attempt) {
     requireProof(
       await this.kdb.db
         .selectFrom("extension_storage_cleanup_attempts")
@@ -590,7 +592,7 @@ export class StorageCleanupPolicy {
         clock_timestamp()+${Math.ceil(Math.min(60000, remainingMs)) + 5000}*interval '1 millisecond'
       where ${this.freshLease(b)} returning operation`.execute(db);
     requireProof(inserted.rows.length === 1);
-    await this.confirmLockedAttempt(b);
+    await this.confirmAttempt(b);
     return new CleanupReservation(
       (claim) => this.verify(b, claim),
       () => this.finish(b),
@@ -600,20 +602,45 @@ export class StorageCleanupPolicy {
     );
   }
 
-  @Transactional({ propagation: "requires_new" })
-  private async verify(b: Attempt, claim: boolean, create = false) {
-    await this.admitted(b, create);
-    const db = this.kdb.db;
-    const exists = await db
+  private async requireAttempt(b: Attempt, mode: ReadMode) {
+    const exists = await this.kdb.db
       .selectFrom("extension_storage_cleanup_attempts")
       .select("spent")
       .where("operation", "=", b.operation)
       .where("epoch", "=", b.epoch)
       .where("incarnation", "=", b.incarnation)
       .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-      .forUpdate()
+      .$if(mode === "locked", (q) => q.forUpdate())
       .executeTakeFirst();
-    requireProof(exists && (!create || !exists.spent));
+    requireProof(exists);
+    return exists;
+  }
+
+  private verify(b: Attempt, claim: boolean, create = false) {
+    return claim || create ? this.verifyLocked(b, claim, create) : this.refresh(b);
+  }
+
+  // A DELETE capture can hold the grant and policy rows while the same owner
+  // needs fresh evidence. Keep the installation writer barrier, but read all
+  // committed authority from one new primary snapshot without row locks.
+  // The guard starts its horizon before checkout. This never authorizes a send.
+  @Transactional({
+    propagation: "requires_new",
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  })
+  private async refresh(b: Attempt) {
+    await this.admitted(b, false, "snapshot");
+    await this.requireAttempt(b, "snapshot");
+    await this.confirmAttempt(b);
+  }
+
+  @Transactional({ propagation: "requires_new" })
+  private async verifyLocked(b: Attempt, claim: boolean, create: boolean) {
+    await this.admitted(b, create);
+    const db = this.kdb.db;
+    const exists = await this.requireAttempt(b, "locked");
+    requireProof(!create || !exists.spent);
     if (claim) {
       requireProof(!exists.spent);
       const changed = await db
@@ -627,7 +654,7 @@ export class StorageCleanupPolicy {
         .executeTakeFirst();
       requireProof(changed);
     }
-    await this.confirmLockedAttempt(b);
+    await this.confirmAttempt(b);
   }
 
   @Transactional({ propagation: "requires_new" })

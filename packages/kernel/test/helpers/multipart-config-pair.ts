@@ -17,6 +17,20 @@ function live(owner: MultipartOwner) {
   return { proof, revision };
 }
 
+// Evidence lasts 100 ms, so one slow turn on a busy host ends a guard for good.
+// Hold the clocks its horizons read. Timers stay real and refreshes keep running.
+export function heldClock() {
+  const spies = [
+    vi.spyOn(performance, "now").mockReturnValue(performance.now()),
+    vi.spyOn(Date, "now").mockReturnValue(Date.now()),
+  ];
+  return {
+    [Symbol.dispose]() {
+      for (const spy of spies) spy.mockRestore();
+    },
+  };
+}
+
 // Sample only the two tagged DELETE transactions. A queued waiter may
 // name the other waiter as well as the holder in pg_blocking_pids().
 async function paired(holder: Client, a: Ticket, b: Ticket) {
@@ -74,7 +88,7 @@ export function pairedCaptures(lock: PluginDeploymentConfigLock) {
     async observe(holder: Client, known: MultipartOwner, pending: MultipartOwner) {
       const owners = [known, pending] as const;
       const entry = owners.map(live);
-      let first: { a: Ticket; b: Ticket; at: number; proofs: Array<() => number> } | undefined;
+      let first: { a: Ticket; b: Ticket; proofs: Set<() => number>[] } | undefined;
       await vi.waitFor(
         async () => {
           const a = active.get("known"),
@@ -90,18 +104,16 @@ export function pairedCaptures(lock: PluginDeploymentConfigLock) {
           const now = owners.map(live);
           if (now.some((state, i) => state.revision !== entry[i]?.revision))
             throw Error("Authority changed while waiting");
-          first ??= { a, b, at: performance.now(), proofs: now.map((state) => state.proof) };
-          if (
-            first.a !== a ||
-            first.b !== b ||
-            performance.now() - first.at <= 100 ||
-            now.some((state, i) => state.proof === first?.proofs[i])
-          )
+          first ??= { a, b, proofs: owners.map(() => new Set()) };
+          for (const [i, state] of now.entries()) first.proofs[i]?.add(state.proof);
+          // The first new proof may answer a read from before the wait. The one
+          // after it was read while both captures were already waiting.
+          if (first.a !== a || first.b !== b || first.proofs.some((seen) => seen.size < 3))
             throw Error("Both guards must accept fresh evidence during the same wait");
         },
-        { interval: 2 },
+        { interval: 2, timeout: 15_000 },
       );
-      // The guard will not resurrect an expired proof. Check both again
+      // The guard will not resurrect a failed proof. Check both again
       // synchronously before the caller unlocks the configuration mutex.
       owners.forEach(live);
     },

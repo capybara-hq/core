@@ -11,6 +11,15 @@ export interface Machine {
   ceiling: ({ epoch: string; revision: number } & Record<Gate, boolean>) | null;
   pending: boolean;
   retirementRequiresSignIn?: boolean;
+  retirementUnsupported?: boolean;
+  retirementGroup?: {
+    origin: "enrollment" | "unknown-at-cutover" | "cloud";
+    hasUnknownEpoch: boolean;
+    operations: number;
+    debts: number;
+    services: number;
+    privateHosts: number;
+  };
   retirement?: { machineId: string | null; fence: string };
   consents: {
     id: string;
@@ -86,8 +95,9 @@ export const delegationsQuery = (org: string, id: string) =>
     freshness: "live",
     fn: () => apiFetch<{ delegations: Grant[] }>(`${base(org, id)}/delegations`),
   });
+export const hasOldWork = (m?: Machine) => Boolean(m?.retirement || m?.retirementUnsupported);
 const hostBinding = (machine: Machine | undefined) =>
-  machine && !machine.pending && !machine.retirement ? enrollment(machine) : undefined;
+  machine && !machine.pending && !hasOldWork(machine) ? enrollment(machine) : undefined;
 export const hostDecisionsQuery = (org: string, id: string, machine: Machine | undefined) => {
   const binding = hostBinding(machine);
   return {
@@ -156,7 +166,7 @@ export const sandboxGrant = (
     hostServices?: boolean;
   } | null,
 ): SandboxGrantPlan | undefined => {
-  const binding = m && !m.pending && !m.retirement ? enrollment(m) : undefined;
+  const binding = hostBinding(m);
   if (!binding || latest?.stopPending) return undefined;
   const consent = m?.consents.find((c) => c.kind === "outsideSandbox");
   // kept only while its server switch and ceiling are on: a switch never turns one on again

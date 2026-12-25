@@ -75,6 +75,8 @@ launch stop
 refuse interrupt
 test -f "$home/interrupted"
 test -e "$home/stopped"
+refuse unstarted
+test -e "$home/stopped"
 refuse web
 test -e "$home/stopped"
 chmod 644 "$state/master-key"

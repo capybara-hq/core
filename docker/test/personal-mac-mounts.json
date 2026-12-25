@@ -1,0 +1,185 @@
+{
+  "captureSha256": "d4d198f14945fe70884e18eec8599d4f81dee6b58e551d3766016056120811b0",
+  "revision": "be73848f911197c7be15f98dd888101086749ae4",
+  "compose234": {
+    "Binds": null,
+    "store": { "Type": "volume", "ReadOnly": true, "VolumeOptions": {} },
+    "ipc-init": { "Type": "volume", "VolumeOptions": {} },
+    "Mode": "z"
+  },
+  "services": {
+    "ipc-init": {
+      "HostConfig": {
+        "Binds": [
+          "capybara-personal_store-api-control:/slots/store-api-control:rw",
+          "capybara-personal_store-api-standard:/slots/store-api-standard:rw",
+          "capybara-personal_store-gateway-control:/slots/store-gateway-control:rw",
+          "capybara-personal_store-gateway-standard:/slots/store-gateway-standard:rw",
+          "capybara-personal_store-worker-control:/slots/store-worker-control:rw",
+          "capybara-personal_store-worker-standard:/slots/store-worker-standard:rw"
+        ]
+      },
+      "Mounts": [
+        {
+          "Name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Destination": "/var/lib/capybara/plugins",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-api-control",
+          "Destination": "/slots/store-api-control",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-api-standard",
+          "Destination": "/slots/store-api-standard",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-gateway-control",
+          "Destination": "/slots/store-gateway-control",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-gateway-standard",
+          "Destination": "/slots/store-gateway-standard",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-worker-control",
+          "Destination": "/slots/store-worker-control",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        },
+        {
+          "Name": "capybara-personal_store-worker-standard",
+          "Destination": "/slots/store-worker-standard",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "rw",
+          "RW": true,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-api-control": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-api-control:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-api-control",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-api-standard": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-api-standard:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-api-standard",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-gateway-control": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-gateway-control:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-gateway-control",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-gateway-standard": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-gateway-standard:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-gateway-standard",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-worker-control": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-worker-control:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-worker-control",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    },
+    "store-worker-standard": {
+      "HostConfig": {
+        "Binds": ["capybara-personal_store-worker-standard:/ipc:ro"]
+      },
+      "Mounts": [
+        {
+          "Name": "capybara-personal_store-worker-standard",
+          "Destination": "/ipc",
+          "Type": "volume",
+          "Driver": "local",
+          "Mode": "ro",
+          "RW": false,
+          "Propagation": ""
+        }
+      ]
+    }
+  }
+}

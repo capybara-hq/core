@@ -1,5 +1,33 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.253
+
+### Patch Changes
+
+- a90a435: The personal installer starts its containers through Compose, so versions that copy secrets at
+  start (such as 5.8.1) deliver them, and it accepts the capability name Docker Engine 29 reports.
+  Under Compose 2.34.0, Postgres and the storage gateway can now read their mounted files.
+
+## 0.1.0-rc.252
+
+### Patch Changes
+
+- 28ac003: Support both Docker Compose named-volume formats for personal storage. Verify
+  each store's read-only IPC slot and the initializer's six writable slots against
+  the declared mounts, effective local volumes and project inventory.
+- Updated dependencies [07339a5]
+- Updated dependencies [8795512]
+- Updated dependencies [e6f6f03]
+  - @capybara-hq/kernel@0.1.0-rc.223
+
+## 0.1.0-rc.251
+
+### Patch Changes
+
+- Updated dependencies [a380466]
+- Updated dependencies [8249ada]
+  - @capybara-hq/kernel@0.1.0-rc.222
+
 ## 0.1.0-rc.250
 
 ### Patch Changes

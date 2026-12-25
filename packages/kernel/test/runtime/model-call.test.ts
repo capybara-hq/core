@@ -580,6 +580,19 @@ describe("runModelStep", () => {
     expect(provider.calls.map((call) => call.model)).toEqual(["main"]);
   });
 
+  it("retries a connection failure once without producing an assistant reply", async () => {
+    const provider = stub([stubInfo("main")], () => {
+      throw new ModelError("network", "connection failed");
+    });
+    stubImpl = provider;
+    await say("hi");
+    const agent = agentWith({ model: { provider: "stub", model: "main" } });
+    expect(await runErrorCode(step({ agent }))).toBe("model.network");
+    expect(provider.calls).toHaveLength(2);
+    expect((await ofType("model_call")).map((c) => c.payload.attempt)).toEqual([1, 2]);
+    expect(await ofType("assistant_message")).toHaveLength(0);
+  });
+
   it("fail:auth → 不重试，抛 RunError(model.auth)", async () => {
     await say("fail:auth");
     expect(await runErrorCode(step())).toBe("model.auth");

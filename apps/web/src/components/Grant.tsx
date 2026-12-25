@@ -30,6 +30,7 @@ import {
   enrollment,
   type Grant,
   type GrantInput,
+  hasOldWork,
   issueConversationGrant,
   issueTaskGrant,
   machineQuery,
@@ -238,7 +239,9 @@ function useGrantForm({
   const [local, setLocal] = useState(false);
   const [customRoot, setCustomRoot] = useState("");
   const root = customRoot.trim() || defaultWorkspace(id);
-  const stopPending = Boolean(latest?.stopPending || m?.retirement);
+  const unsupported = useTranslations("errors.device")("retirement_unsupported");
+  const oldWork = hasOldWork(m);
+  const stopPending = Boolean(latest?.stopPending || oldWork);
   const valid =
     snapshot &&
     !stale &&
@@ -300,7 +303,9 @@ function useGrantForm({
           {task && <Text variant="prose">{t("unattended")}</Text>}
         </>
       )}
-      {m?.retirement && <Text tone="warn">{t("pendingStop")}</Text>}
+      {oldWork && (
+        <Text tone="warn">{m?.retirementUnsupported ? unsupported : t("pendingStop")}</Text>
+      )}
       {stale && <Text tone="warn">{t("stale")}</Text>}
       {!inline && <Text variant="prose">{t("excluded")}</Text>}
       {!inline && <Text variant="prose">{t("withdrawHint")}</Text>}
@@ -409,8 +414,8 @@ function useGrantForm({
           )}
         </Stack>
       </Disclosure>
-      {m?.pending && !m.retirement && <Text tone="warn">{t("pending")}</Text>}
-      {(machine.isError || grants.isError || (m && !binding && !m.retirement && !m.pending)) && (
+      {m?.pending && !oldWork && <Text tone="warn">{t("pending")}</Text>}
+      {(machine.isError || grants.isError || (m && !binding && !oldWork && !m.pending)) && (
         <Text tone="warn">{t("unknown")}</Text>
       )}
       {!inline && <TextLink href={`/devices/${encodeURIComponent(id)}`}>{t("manage")}</TextLink>}
