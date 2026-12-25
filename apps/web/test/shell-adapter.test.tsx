@@ -297,7 +297,7 @@ describe("the root layout", () => {
       initialScale: 1,
       viewportFit: "cover",
       interactiveWidget: "resizes-content",
-      themeColor: "#0A0A0A",
+      themeColor: "#161615",
     });
     expect(rootViewport("light", null).themeColor).toBe("#FDFDFC");
     // pinch zoom stays

@@ -454,3 +454,19 @@ describe("contrastRatio", () => {
     expect(contrastRatio("#5E5E5A", "#F7F6F2")).toBeCloseTo(contrastRatio("#F7F6F2", "#5E5E5A"));
   });
 });
+
+describe("built-in surface contrast", () => {
+  const { color } = JSON.parse(readFileSync(join(repoRoot, JSON_PATH), "utf8"));
+  for (const theme of ["dark", "light"] as const) {
+    it(`keeps text readable on selected ${theme} surfaces`, () => {
+      for (const surface of ["panel", "raised"]) {
+        const selected = compositeOver(color.selected[theme], color[surface][theme]);
+        if (!selected) throw new Error(`Cannot composite selection over ${surface}`);
+        for (const role of ["ink", "muted", "fail"]) {
+          expect(contrastRatio(color[role][theme], selected), role).toBeGreaterThanOrEqual(4.5);
+        }
+        expect(contrastRatio(color.disabled[theme], selected)).toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
+});

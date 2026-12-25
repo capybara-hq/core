@@ -37,32 +37,32 @@ A **theme** (a plugin's contribution, spec `docs/superpowers/specs/2026-11-08-th
 
 | Token | Dark | Light | Purpose |
 |---|---|---|---|
-| `bg` | `#0A0A0A` | `#FDFDFC` | The paper: the page, the conversation and the right panel from 600 up (§4), and every compact page |
-| `panel` | `#111110` | `#F9F8F5` | Cards on the paper: object cards and lists, tables, stat cards, form section fields, property sections, the tool box, code and io; one step from the paper toward the middle (layered shell rule 3) |
-| `panel-2` | `#0E0E0D` | `#FBFAF8` | Half a step from the paper toward `panel`: action row, right-panel ground as a sheet, code inside a box |
-| `sidebar` | `#171716` | `#EDECE7` | The ground: the sidebar and the shell's gutters from 600 up (§4) |
+| `bg` | `#161615` | `#FDFDFC` | The paper: the page, the conversation and the right panel from 600 up (§4), and every compact page |
+| `panel` | `#1E1E1C` | `#F9F8F5` | Cards on the paper: object cards and lists, tables, stat cards, form section fields, property sections, the tool box, code and io; one step from the paper toward the middle (layered shell rule 3) |
+| `panel-2` | `#1B1B19` | `#FBFAF8` | Half a step from the paper toward `panel`: action row, right-panel ground as a sheet, code inside a box |
+| `sidebar` | `#10100F` | `#EDECE7` | The ground: the sidebar and the shell's gutters from 600 up (§4) |
 | `sidebar-active` | `rgba(255,255,255,0.07)` | `rgba(26,26,24,0.09)` | Current nav item or conversation in the sidebar |
-| `raised` | `#141413` | `#FFFFFF` | What floats over the paper: menus, popovers, dialogs, sheets, drawers, the palette, tooltips, toasts, floating inline cards, the composer; one step beyond `panel` |
-| `field` | `rgba(0,0,0,0)` | `#FFFFFF` | The ground of a form control (inputs, textareas, selects, steppers, the segmented track, checkbox and radio boxes): white in light so a control reads on a card, clear in dark |
-| `selected` | `#21211F` | `rgba(26,26,24,0.07)` | Selection ground: selected segment, filter chip, option card, the palette's current row, the waterfall's selected row; avatar, skeleton bars |
-| `hover` | `rgba(255,255,255,0.04)` | `rgba(26,26,24,0.045)` | Hover ground, disabled input ground |
-| `line-soft` | `#1C1C1A` | `#E8E7E2` | Column dividers, table row dividers, the action row's top line, disabled borders |
-| `line` | `#2A2A28` | `#D9D8D2` | Input and button border |
-| `line-strong` | `#3A3A37` | `#B5B5AE` | Overlay border, the border of a selected option card or palette row |
-| `line-card` | `rgba(255,255,255,0.08)` | `rgba(26,26,24,0.07)` | The 1px hairline of cards and sections |
+| `raised` | `#252523` | `#FFFFFF` | What floats over the paper: menus, popovers, dialogs, sheets, drawers, the palette, tooltips, toasts, floating inline cards, the composer; one step beyond `panel` |
+| `field` | `#252523` | `#FFFFFF` | The ground of a form control (inputs, textareas, selects, steppers, the segmented track, checkbox and radio boxes): white in light so a control reads on a card, a lighter inset in dark |
+| `selected` | `rgba(255,255,255,0.0784)` | `rgba(26,26,24,0.07)` | Selection ground: selected segment, filter chip, option card, the palette's current row, the waterfall's selected row; avatar, skeleton bars |
+| `hover` | `rgba(255,255,255,0.0549)` | `rgba(26,26,24,0.045)` | Hover ground, disabled input ground |
+| `line-soft` | `rgba(255,255,255,0.0627)` | `#E8E7E2` | Column dividers, table row dividers, the action row's top line, disabled borders |
+| `line` | `rgba(255,255,255,0.102)` | `#D9D8D2` | Input and button border |
+| `line-strong` | `rgba(255,255,255,0.2196)` | `#B5B5AE` | Overlay border, the border of a selected option card or palette row |
+| `line-card` | `rgba(255,255,255,0.0627)` | `rgba(26,26,24,0.07)` | The 1px hairline of cards and sections |
 | `scroll-thumb` | `rgba(255,255,255,0.15)` | `rgba(26,26,24,0.20)` | Scrollbar thumb (on a transparent track) |
-| `ink` | `#E6E6E3` | `#1A1A18` | Text |
-| `muted` | `#8E8E89` | `#5E5E5A` | Secondary text, table headers, sidebar group labels |
-| `faint` | `#5A5A56` | `#9A9A94` | Placeholders, separators and decorative strokes only (**must not** carry essential information, a path segment or a label; contrast is below 3:1) |
-| `disabled` | `#6E6E69` | `#82827C` | Disabled text and icons (at least 3:1 on `bg`, `panel`, `hover` and `selected`); a disabled control keeps a `line` border |
-| `accent` | `#FF6A13` | `#CC4609` | Primary action, focus, current navigation (§2.3) |
-| `accent-hover` | `#FF8240` | `#B83F08` | Accent hover |
-| `accent-press` | `#E85A08` | `#A33707` | Accent pressed |
+| `ink` | `#F5F5F2` | `#1A1A18` | Text |
+| `muted` | `#BEBEBA` | `#5E5E5A` | Secondary text, table headers, sidebar group labels |
+| `faint` | `#A6A6A1` | `#9A9A94` | Placeholders, separators and decorative strokes only (**must not** carry essential information, a path segment or a label; contrast is below 3:1) |
+| `disabled` | `#898984` | `#82827C` | Disabled text and icons (at least 3:1 on `bg`, `panel`, `hover` and `selected`); a disabled control keeps a `line` border |
+| `accent` | `#F38545` | `#CC4609` | Primary action, focus, current navigation (§2.3) |
+| `accent-hover` | `#FF965D` | `#B83F08` | Accent hover |
+| `accent-press` | `#DF7337` | `#A33707` | Accent pressed |
 | `on-accent` | `#0A0A0A` | `#FFFFFF` | Text and icons on a solid accent ground |
 | `accent-tint` | accent @ 12% | accent @ 12% | Tinted accent ground (selected row) |
-| `focus-ring` | `rgba(255,106,19,.25)` | `rgba(204,70,9,.18)` | 3px input focus halo (§2.5) |
+| `focus-ring` | `rgba(243,133,69,.25)` | `rgba(204,70,9,.18)` | 3px input focus halo (§2.5) |
 | `ok` | `#3FD483` | `#16803F` | Success (rarely shown: success is not colored, §1) |
-| `fail` | `#FF5C52` | `#C42E28` | Failure, error, danger |
+| `fail` | `#FF786D` | `#C42E28` | Failure, error, danger |
 | `warn` | `#F2C14B` | `#8F6500` | Needs a person: pending approval, unsaved, needs authorization |
 | `scrim` | `rgba(0,0,0,.60)` | `rgba(10,10,10,.25)` | Behind dialogs and sheets |
 | `lightbox` | `rgba(0,0,0,.88)` | `rgba(10,10,10,.80)` | Behind the image viewer (§6.16.20): a heavier dim than `scrim`, the image is the page |
@@ -73,11 +73,11 @@ A **theme** (a plugin's contribution, spec `docs/superpowers/specs/2026-11-08-th
 
 The `avatar-*` tokens (dark and light, in `tokens.json`) are the animal palettes of the agent avatars (§3, §6.30) and are used by `Avatar` only. Each preset's main color against its ground is a `contrast` pair with a floor of 3:1 (WCAG 1.4.11 for graphics), in both themes; the panda's and the penguin's white against their grounds are pairs too.
 
-The light accent is `#CC4609`: white text on it has a contrast of 4.72:1 (WCAG AA). The original `#FF6A13` with white text is only 2.87:1 and must not be used in the light theme. The text pairs that must meet AA are listed in `tokens.json` `contrast` and checked by `check:tokens`; a translucent token (`diff-add`, `diff-del`, the light `hover` / `selected` / `sidebar-active`) is composited over `bg` before its pair is checked, or over the surface a pair names as its fourth element (`["muted", "selected", 4.5, "sidebar"]`: the darkest light surface these grounds sit on). `muted` must reach 4.5:1 on every ground secondary text sits on (`bg`, `panel`, `panel-2`, `sidebar`, `raised`, `selected`, `hover`; dark: 6.02:1 on `bg`, 5.02:1 on `selected`) and `disabled` 3:1 on the grounds a control sits on (dark: 3.86:1 on `bg`, 3.22:1 on `selected`; light: 3.67:1 on `bg`, 3.18:1 on `selected`).
+Keep the light accent for primary fills and focus. Small accent text on the light panel falls below 4.5:1. Use ink with an accent marker there. Dark accent fills use dark text. Check text against the actual surface after compositing overlays. The shared `tokens.json` contrast pairs apply to themes. Built-in combinations also have regression tests for raised and selected states.
 
-**Ground and paper** (maintainer decision 2026-11-28, one rule for both themes): the paper (`bg`) has the most contrast with the text (the lightest in light, the darkest in dark); the ground (`sidebar`) steps toward the middle; a card on the paper (`panel`) steps one level toward the middle too.
+**Ground and paper.** The sidebar frames the workspace. In light mode the workspace is lighter than the sidebar and cards sit between them. In dark mode the sidebar is darkest, then the workspace, inset surfaces, panels and raised controls. Fields share the raised tone. Keep the workspace independent from the bright edges of overlays.
 
-**Hover, selected and current grounds.** In light, `hover`, `selected` and `sidebar-active` are translucent ink overlays (`ink` at 4.5%, 7% and 9%), not fixed colors, so each reads as a darker step on every surface it sits on (`bg`, `panel`, `panel-2`, `raised`, `sidebar`); in dark they are white overlays too (`hover` 4%, `sidebar-active` 7%, maintainer decision 2026-11-28), so they read on the ground and on the paper alike; `selected` stays solid in dark. `tokens.json` `separation` lists `[ground, surface, floor]`: the ground composited over the surface must differ from it by at least the floor in OKLab lightness ×100 (2.5 for `hover` and `selected` on `bg`, `panel` and `sidebar`, and `sidebar-active` on `sidebar`), in both themes (`tokens-separation`), and `selected` must stand further from a surface than `hover` on the same surface (`tokens-separation-order`). Because they are translucent, an element that must hide what is under it (a sticky table header, a badge over an icon) lays the ground over its opaque surface (`linear-gradient(var(--cb-hover), var(--cb-hover)), var(--cb-table-ground)`) instead of using it alone; two stacked overlays (a hovered row's menu button) simply read darker.
+**Hover, selected and current grounds.** Light mode uses translucent ink at 4.5%, 7% and 9%. Dark mode uses white overlays at approximately 5.5%, 7.8% and 7%. Keep a visible mark or indicator for selection. `tokens.json` `separation` lists `[ground, surface, floor]`: the ground composited over the surface must differ from it by at least the floor in OKLab lightness ×100 (2.5 for `hover` and `selected` on `bg`, `panel` and `sidebar`, and `sidebar-active` on `sidebar`), in both themes (`tokens-separation`), and `selected` must stand further from a surface than `hover` on the same surface (`tokens-separation-order`). Because they are translucent, an element that must hide what is under it (a sticky table header, a badge over an icon) lays the ground over its opaque surface (`linear-gradient(var(--cb-hover), var(--cb-hover)), var(--cb-table-ground)`) instead of using it alone; two stacked overlays (a hovered row's menu button) increase separation.
 
 ### 2.2 Fonts and type
 
@@ -189,7 +189,7 @@ Every size a component uses is a step of one of these scales, stored in `tokens.
 
 **One box is enough** (§1 principle 7): a box holds headings, hairlines and space, never a second box. Inside a padded box a group is a `Subsection` (an `h3` in the `body` step, 500, its help line, then its content under the Disclosure's 1px `line` guide, §6.32) or `ItemList` rows split by `line-soft` (§6.33); in a flush box (a `flush` FormSection) rows and flush subsections are padded themselves (`space.4` for item rows, `space.3` for a subsection's heading row, in line with a table's first column) so their hairlines run to the box's edges. The allowed exceptions are option cards, form controls, the FilePicker in a Dialog and full-height panes (§1).
 
-- **Input borders are a signed-off contrast exception.** An input's 1px `line` border on the page ground is about 1.38:1 (dark, `#2A2A28` on `#0A0A0A`) / 1.36:1 (light, `#D9D8D2` on `#FAF9F6`), below the 3:1 WCAG asks of UI component boundaries. The maintainer signed this off with the reference set (2026-10-26): the soft line is the refined E look, and an input is never identified by its border alone. It always carries a visible label (Field, `body` `ink`) or a placeholder/prefix inside it, it shows a `line-strong` border on hover, and focus draws an `accent` border plus the 3px `focus-ring` halo. `tokens.json` keeps no contrast pair for `line` for this reason; a new component that relies on a `line` border as its only boundary needs its own sign-off.
+- **Input borders are a signed-off contrast exception.** An input's 1px `line` border on the page ground falls below the 3:1 WCAG asks of UI component boundaries. The maintainer signed this off with the reference set (2026-10-26): the soft line is the refined E look, and an input is never identified by its border alone. It always carries a visible label (Field, `body` `ink`) or a placeholder/prefix inside it, it shows a `line-strong` border on hover, and focus draws an `accent` border plus the 3px `focus-ring` halo. `tokens.json` uses a floor of 1 for this decorative line; a new component that relies on a `line` border as its only boundary needs its own sign-off.
 
 **Radius**: `sm` for inputs, buttons, chips, nav items and conversation rows; `md` for inline cards, property sections, stat cards, form field cards and overlays; `bubble` for message bubbles and the switch track; **0** for tables and page structure (sidebar, header, action row).
 

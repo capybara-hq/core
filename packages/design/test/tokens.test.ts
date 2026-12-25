@@ -32,6 +32,29 @@ describe("tokens.css", () => {
     });
   }
 
+  it("keeps the dark shell below the paper and selection translucent on raised surfaces", () => {
+    const dark = themeTokens("dark");
+    expect(Object.fromEntries(dark)).toMatchObject({
+      sidebar: "#10100F",
+      bg: "#161615",
+      panel: "#1E1E1C",
+      field: "#252523",
+      raised: "#252523",
+      selected: "rgba(255,255,255,0.0784)",
+    });
+  });
+
+  it("keeps the original light surfaces and solid accent", () => {
+    expect(Object.fromEntries(themeTokens("light"))).toMatchObject({
+      sidebar: "#EDECE7",
+      bg: "#FDFDFC",
+      panel: "#F9F8F5",
+      field: "#FFFFFF",
+      raised: "#FFFFFF",
+      accent: "#CC4609",
+    });
+  });
+
   it("TOKEN_NAMES equals the tokens.json color and shadow keys, in file order", () => {
     expect([...TOKEN_NAMES]).toEqual([...Object.keys(json.color), ...Object.keys(json.shadow)]);
   });

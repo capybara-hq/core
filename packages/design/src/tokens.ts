@@ -151,4 +151,4 @@ export const SIZES = {
 } as const;
 
 /** The page background (`bg`) per theme, for what cannot read `--cb-bg` (the PWA manifest). */
-export const PAGE_BACKGROUND = { dark: "#0A0A0A", light: "#FDFDFC" } as const;
+export const PAGE_BACKGROUND = { dark: "#161615", light: "#FDFDFC" } as const;
