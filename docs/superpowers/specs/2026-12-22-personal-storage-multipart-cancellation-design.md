@@ -328,9 +328,9 @@ nothing. Separate credential verification from proof refresh as follows.
   Re-read authority and credentials after waiting. Commit any required
   credential invalidation independently before reporting a mismatch.
 - A compatible installation reader may refresh the proof during a pure
-  configuration wait. Each renewal must reach the guard before expiry.
-  A queued installation writer can still block readers. Preserve expiry
-  and refusal in that case. A refresh grants no right to send.
+  configuration wait. A queued installation writer can still block readers.
+  The proof then lapses and nothing is sent until a later read succeeds
+  within the cleanup budget. A refresh grants no right to send.
 - Check the original epoch, credential generation, binding and live lease
   again when claiming. Preserve the narrow whole-revocation exception and
   reject earlier independent withdrawal or credential invalidation.
@@ -356,8 +356,21 @@ caches and replica lag. Subscribe before the initial read. Refresh every
 of the last successful primary check, including query latency. Discard late
 results. Share checks only across owners with identical policy bindings.
 On notification pause and revalidate. Cancel on independent invalidation,
-lost subscription, stale proof, pool starvation, timeout, mismatch or loss of
-profile freshness. Schedule checks only while work exists. A missed event
+lost subscription, mismatch, a failed check, the end of the cleanup budget or
+loss of profile freshness. A stale proof alone has two outcomes:
+
+- Before the claim is committed no DELETE can be in flight. A stale proof
+  pauses the cleanup and sends nothing. Read the primary again within the
+  original budget and continue only on a proof that is still live. A slow
+  primary or a busy host therefore delays the DELETE instead of leaving the
+  upload in the store.
+- After the claim is committed a stale proof ends the exchange. The claim is
+  spent and never repeated. A claim whose own answer takes 100 ms or longer is
+  spent without a DELETE. The claim checks the same authority under locks, so
+  a prompt answer counts as proof from the start of the claim.
+
+The maintainer approved this rule on 2026-12-25 (#2537). Before it, a stale
+proof ended the cleanup at any time. Schedule checks only while work exists. A missed event
 cannot authorize a new send. Recheck after every asynchronous preparation.
 
 Prepare the exact signed request and guarded connection first. Serialize the
@@ -573,8 +586,9 @@ the cleanup owner's terminal result separately.
   withdrawal after whole revocation, simultaneous changes, alias A→B→A,
   connection loss and a paused sender on both sides of claim commit. Require
   a single spent intent, no dispatch on uncertain commit and truthful drain
-  state. Verify policy unavailability cancels outstanding work within its
-  proof lifetime even if the five-second deadline has time left.
+  state. Verify that an unavailable policy sends nothing: before the claim it
+  holds the cleanup until a new read or the end of the budget, after the claim
+  it cancels the exchange within the proof lifetime.
 
 ## Evidence and acceptance
 

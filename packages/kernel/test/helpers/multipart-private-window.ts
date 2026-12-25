@@ -49,12 +49,18 @@ export function privateWindow(
       ? undefined
       : privateLock(options, mode === "progress-policy-private");
   // A slow turn on a busy host may not end the 100 ms proof before the window under test is set up,
-  // so its clocks are held. They run again where the proof has to expire: once both transactions
+  // so its clocks are held. They run only where the proof has to lapse: once both transactions
   // have returned (delivery), or once the refresh is seen waiting on its own capture (progress).
   let clock: ReturnType<typeof heldClock> | undefined = heldClock();
   const release = () => {
     clock?.[Symbol.dispose]();
     clock = undefined;
+  };
+  const lapse = async (lapsed: () => boolean) => {
+    release();
+    await vi.waitFor(() => expect(lapsed()).toBe(true), { interval: 2 });
+    // The DELETE has to follow, so no slow turn may end the evidence read from here on.
+    clock = heldClock();
   };
   let blocker: "grant" | "policy" | undefined;
   let renewed = false;
@@ -71,13 +77,11 @@ export function privateWindow(
     return p;
   };
   let revision = -1;
-  let provisional: Proof | undefined;
   let proof: Proof | undefined;
   let initialCycle: Promise<void> | undefined;
   let cycle: Promise<void> | undefined;
   let installed = false;
-  let armExpired = false;
-  let inShutdown = false;
+  let lapsed = false;
   let shutdowns = 0;
   let reads = 0;
   let readOK = false;
@@ -85,23 +89,19 @@ export function privateWindow(
   let firstOK = false;
   let acceptedFirst = false;
   let validSecond = false;
-  let waiting = false;
   let lostEvidence = false;
   let closing = false;
   const arm = g.arm.bind(g);
   const shutdown = g.shutdown.bind(g);
   const onAbort = () => {
-    // finish() also aborts. Only the synchronous arm witness proves expiry.
     aborted.open();
   };
   g.signal.addEventListener("abort", onAbort, { once: true });
   const stop = vi.spyOn(g, "shutdown").mockImplementation((ms) => {
     shutdowns++;
-    inShutdown = true;
     try {
       shutdown(ms);
     } finally {
-      inShutdown = false;
       stopping.open();
     }
   });
@@ -110,18 +110,8 @@ export function privateWindow(
     const live = !g.signal.aborted && !g.settling;
     arm();
     if (!live || !previous || g.revision !== revision || g.verified !== revision) return;
-    if (g.signal.aborted) {
-      armExpired =
-        !inShutdown &&
-        waiting &&
-        shutdowns === 1 &&
-        !g.expired &&
-        connected() &&
-        previous === proof &&
-        previous() <= 0 &&
-        !!cycle &&
-        g.checking === cycle;
-    } else if (reads === 1 && firstOK && previous !== provisional && !proof && g.checking) {
+    if (g.signal.aborted) return;
+    if (reads === 1 && firstOK && !proof && g.checking) {
       proof = previous;
       initialCycle = g.checking;
       acceptedFirst = previous() > 0;
@@ -144,7 +134,6 @@ export function privateWindow(
   const reader = vi.spyOn(r, "check").mockImplementation(() => {
     const n = ++reads;
     if (n === 1) {
-      provisional = g.proof;
       revision = g.revision;
       const p = track(check());
       work.push(
@@ -158,7 +147,7 @@ export function privateWindow(
       return p;
     }
     if (n !== 2) return track(check());
-    const live = !!provisional && active() && !g.checking;
+    const live = active() && !g.checking;
     const read = async () => {
       if (lock) await Promise.race([lock.holding, aborted.promise]);
       validSecond = live && active() && (!lock || lock.held());
@@ -215,24 +204,27 @@ export function privateWindow(
         throw Error("No live next read under shutdown");
       if (!lock) {
         if (!captureOK || !readOK || reads !== 2) throw Error("Missing completed transactions");
-        waiting = true;
-        release();
-        await aborted.promise;
-        if (!armExpired) throw Error("No proof timer witness");
+        const expiring = proof;
+        await lapse(() => !!expiring && expiring() <= 0);
+        // Nothing was sent or claimed, and the owner still waits for new evidence.
+        if (g.signal.aborted || g.settling || g.claimed || g.checking !== cycle || reads !== 2)
+          throw Error("Lapsed proof ended the cleanup");
+        lapsed = true;
         return;
       }
       if (!proof || !lock.held()) throw Error("Missing held capture");
-      waiting = true;
+      const expiring = proof;
       let firstWait: Awaited<ReturnType<typeof lock.sample>>;
       for (let i = 0; i < 32 && active() && !readOK; i++) {
         const sample = await lock.sample();
         if (!sample) continue;
         if (!active() || g.checking !== cycle || reads !== 2) throw Error("Late lock sample");
         firstWait = sample;
-        release();
         break;
       }
-      await cycle;
+      // A refresh that waits on the capture stays there until this driver lets the capture go.
+      if (firstWait) await lapse(() => expiring() <= 0);
+      else await cycle;
       if (!lock.held() || reads !== 2 || g.revision !== revision)
         throw Error("Changed renewal window");
       if (
@@ -250,11 +242,13 @@ export function privateWindow(
         renewed = true;
         return;
       }
-      if (!armExpired || !firstWait || readOK || installed) throw Error("Missing expiry witness");
+      if (!firstWait || g.signal.aborted || readOK || installed)
+        throw Error("Missing lapse witness");
       const lastWait = await lock.sample();
       if (!lastWait || lastWait.edge !== firstWait.edge || lastWait.ms <= firstWait.ms)
         throw Error("Lost direct wait");
       blocker = firstWait.edge;
+      lapsed = true;
     } catch {
       lostEvidence = true;
       release();
@@ -288,22 +282,18 @@ export function privateWindow(
       expect(firstOK && acceptedFirst && validSecond && captureOK).toBe(true);
       expect(shutdowns).toBe(1);
       expect(capture).toHaveBeenCalledTimes(1);
-      const expire = !lock || !!blocker;
-      expect(claim).toHaveBeenCalledTimes(expire ? 0 : 1);
-      expect(g.claimed).toBe(!expire);
-      expect(armExpired).toBe(expire);
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(g.claimed).toBe(true);
+      expect(lapsed).toBe(!lock || !!blocker);
       if (lock) expect(lock.crossed()).toBe(true);
-      if (expire) {
-        expect(reads).toBe(2);
+      if (lapsed) {
+        // The read held past 100 ms proved nothing. A later one allowed the claim.
         expect(installed).toBe(false);
-        expect(g.proof).toBeUndefined();
-        expect(g.revision).toBe(revision);
-        expect(readOK).toBe(!lock);
-      }
-      if (!expire) {
+        expect(reads).toBeGreaterThan(2);
+      } else {
         expect(renewed && installed && readOK).toBe(true);
-        expect(g.revision).toBe(revision);
       }
+      expect(g.revision).toBe(revision);
       return blocker;
     },
     async close() {
