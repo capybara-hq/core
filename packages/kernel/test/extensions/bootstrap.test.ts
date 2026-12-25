@@ -1430,7 +1430,8 @@ describe("obtaining the packages: offline directory, else npm (startup bootstrap
       ["beta", "1.0.0", "bootstrap"],
     ]);
     expect(k.app.get(ExtensionHost).current("alpha")?.manifest.version).toBe("1.0.0");
-    expect(tarballs()).toEqual([
+    // One pass downloads both at once, so their requests arrive in any order
+    expect(tarballs().sort()).toEqual([
       "/@test/plugin-alpha/-/plugin-alpha-1.0.0.tgz",
       "/@test/plugin-beta/-/plugin-beta-1.0.0.tgz",
     ]);
