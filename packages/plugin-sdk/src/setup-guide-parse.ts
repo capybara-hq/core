@@ -23,6 +23,12 @@ const LIMITS = {
   depth: 16,
 } as const;
 
+/**
+ * Runs of `*`, `_` or `~` in one stretch of lines without a blank line. The Markdown parser matches
+ * emphasis within such a stretch in quadratic time, so a longer one is refused before parsing.
+ */
+const MAX_EMPHASIS_RUNS = 1000;
+
 /** `{{name}}`, spaces inside the braces allowed. */
 export const SETUP_GUIDE_VARIABLE_RE = /\{\{\s*([A-Za-z][A-Za-z0-9]*)\s*\}\}/g;
 // The plugin check id is the registration's (`ctx.setup.check`), so a guide can name only ids an
@@ -31,10 +37,13 @@ const PLUGIN_CHECK_RE = SETUP_CHECK_ID_RE;
 const KERNEL_CHECK_RE = new RegExp(`^capybara:${SETUP_CHECK_ID_RE.source.slice(1)}`);
 /** The private-use range the renderer reserves for its sentinels; refused in sources. */
 export const SETUP_GUIDE_RESERVED_RE = /[-]/;
-const FENCE_OPEN_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+// Expressions over a guide's lines must leave one way to split a run of the same character: `.` does
+// not match U+2028, so a line holding one fails late, after every split was tried.
+const FENCE_OPEN_RE = /^( {0,3})(`{3,}(?!`)|~{3,}(?!~))(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const SECTION_RE = /^(mode|audience)[ \t]+(\S+)$/;
-const CHECK_LINE_RE = /^::check[ \t]+(\S+)(?:[ \t]+(.*?))?[ \t]*$/;
+// the label keeps its trailing blanks; the scanner trims it
+const CHECK_LINE_RE = /^::check[ \t]+(\S+)(?:[ \t]+(?![ \t])(.*))?$/;
 const FENCE_TITLE_RE = /^title="([^"]*)"$/;
 
 /** Variable sentinel: `<n>`, n indexing the occurrences. */
@@ -259,6 +268,26 @@ export function preparedGuideText(
     .join("\n");
 }
 
+/**
+ * The stretches of non-blank lines (0-based, `to` exclusive) with more than {@link MAX_EMPHASIS_RUNS}.
+ * Fenced lines count too: the scanner and the parser can disagree on a fence (inside an HTML block).
+ */
+function emphasisOverruns(text: string): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  let from = 0;
+  let runs = 0;
+  const lines = text.split("\n");
+  for (let i = 0; i <= lines.length; i++) {
+    const line = lines[i];
+    if (line === undefined || /^[ \t]*$/.test(line)) {
+      if (runs > MAX_EMPHASIS_RUNS) out.push({ from, to: i });
+      from = i + 1;
+      runs = 0;
+    } else runs += line.match(/\*+|_+|~+/g)?.length ?? 0;
+  }
+  return out;
+}
+
 /** @internal Parses Markdown (CommonMark + GFM) to mdast. */
 export function parseGuideMarkdown(text: string): Root {
   return fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
@@ -354,7 +383,15 @@ export function analyzeSetupGuide(source: string): GuideAnalysis {
       }),
   );
   const names = uses.map((u) => u.name);
-  const tree = parseGuideMarkdown(text);
+  const lines = text.split("\n");
+  for (const { from, to } of emphasisOverruns(text)) {
+    err(
+      from + 1,
+      `more than ${MAX_EMPHASIS_RUNS} emphasis markers (\`*\`, \`_\`, \`~\`) without a blank line; split the text with blank lines`,
+    );
+    lines.fill("", from, to);
+  }
+  const tree = parseGuideMarkdown(lines.join("\n"));
   const lineOf = (n: Nodes) => n.position?.start.line;
   const sectionOf = (line: number | undefined) =>
     line === undefined ? null : (scan.stacks[line - 1]?.at(-1) ?? null);

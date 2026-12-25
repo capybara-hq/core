@@ -54,7 +54,14 @@ const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g;
 const JSON_RAW_RE = /[\u007f-\u009f\u2028\u2029]/g;
 /** U+2060 WORD JOINER: invisible, and breaks a GFM autolink literal where it stands. */
 const WORD_JOINER = "\u2060";
-const AUTOLINKABLE_RE = /https?:\/\/|www\.|\S@\S+\.\S/i;
+/** Whether GFM could link `text`: a URL start, or a word like `a@b.c`, looked at word by word. */
+function autolinkable(text: string): boolean {
+  if (/https?:\/\/|www\./i.test(text)) return true;
+  return text.split(/\s/).some((word) => {
+    const at = word.indexOf("@", 1);
+    return at > 0 && word.lastIndexOf(".", word.length - 2) >= at + 2;
+  });
+}
 const QUOTING_LANGUAGES = new Set(["yaml", "yml", "json"]);
 
 interface Entry {
@@ -224,7 +231,7 @@ export function renderSetupGuide(
       // a refused link renders as its text; text the web's GFM parser would link again
       // (an autolink's URL, `www.`, an email address) renders as inline code instead
       const t = children.map((c) => nodeText(c)).join("");
-      return AUTOLINKABLE_RE.test(t) ? [{ type: "inlineCode", value: clean(t) }] : children;
+      return autolinkable(t) ? [{ type: "inlineCode", value: clean(t) }] : children;
     }
     const link: Link = { type: "link", url: href, children };
     return [link];
@@ -371,7 +378,8 @@ export function renderSetupGuide(
     if (group.length === 0) return;
     const root: Root = { type: "root", children: group };
     unlinkText(root);
-    const md = toMarkdown(root, { extensions: [gfmToMarkdown()], bullet: "-" }).replace(/\n+$/, "");
+    let md = toMarkdown(root, { extensions: [gfmToMarkdown()], bullet: "-" });
+    while (md.endsWith("\n")) md = md.slice(0, -1);
     if (md.trim() !== "") blocks.push({ kind: "markdown", text: md });
     group = [];
   };

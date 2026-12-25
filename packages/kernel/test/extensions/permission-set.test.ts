@@ -1089,3 +1089,13 @@ describe("versioned permission catalog", () => {
     expect(manifests).toHaveLength(44);
   });
 });
+
+it("reads a migration of comments that never close in one pass, and keeps what follows them", () => {
+  const start = performance.now();
+  const sql = `${"/* ".repeat(300_000)}\nCREATE TABLE seen (id int);`;
+  expect(parseCreatedTables(sql, "own")).toEqual(["seen"]);
+  expect(performance.now() - start).toBeLessThan(2000);
+  expect(parseCreatedTables("/* CREATE TABLE a(); */ CREATE /* x */ TABLE b();", "own")).toEqual([
+    "b",
+  ]);
+});
