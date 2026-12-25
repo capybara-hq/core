@@ -17,6 +17,7 @@ import { PluginPackageError, withoutRemovedManifestFields } from "../catalog/plu
 import { isClaudePluginTree, translateClaudePlugin } from "../claude-code/translate.js";
 import type { KernelConfig } from "../config/schema.js";
 import { ApiError } from "../errors.js";
+import { linkSignals } from "../linked-signal.js";
 import { KernelFetchOwner } from "../net/kernel-fetch-owner.js";
 import {
   fetchNpmPackage,
@@ -46,6 +47,9 @@ export const integrityOf = (bytes: Uint8Array) =>
  * transiently ({@link NpmFetchError.transient}): four attempts in about 8 s per package.
  */
 export const BOOTSTRAP_DOWNLOAD_RETRY_DELAYS_MS: readonly number[] = [500, 2_000, 5_000];
+
+/** The npm packages a run downloads at the same time. */
+const NPM_DOWNLOADS = 4;
 
 /** What {@link resolveBootstrapPackages} needs from the kernel config. */
 export interface BootstrapResolveOptions {
@@ -115,7 +119,9 @@ export function bootstrapGitMarketplace(
  * marketplace's token and username go only to its URL's origin. Throws an {@link ApiError} naming
  * the plugin for the first entry it cannot obtain (`bootstrap.missing_file`,
  * `bootstrap.download_failed`, `bootstrap.git_read_failed`, `bootstrap.integrity_mismatch`), except
- * for the `soft` entries (recorded in `failed`, left out of the result).
+ * for the `soft` entries (recorded in `failed`, left out of the result). A few npm entries download
+ * at the same time; the result and the first error still follow the manifest's order, and no
+ * download outlives the call.
  */
 export async function resolveBootstrapPackages(
   manifest: MergedBootstrapManifest,
@@ -126,7 +132,8 @@ export async function resolveBootstrapPackages(
   const { npmRegistry, npmToken, maxBytes } = o.config.packages;
   const offline = o.dir !== undefined ? await scanOfflineDir(o.dir, maxBytes, o.log) : new Map();
   const fetchPackage = o.fetch ?? fetchNpmPackage;
-  const signal = o.signal ?? new AbortController().signal;
+  const run = linkSignals([o.signal]);
+  const signal = run.signal;
   const where = o.dir !== undefined ? o.dir : "the bootstrap directory (config bootstrap.dir)";
   // Connection reuse for this run: one owner for the registry (the deployment's token) and one
   // per marketplace for its git entries (that marketplace's token), each created on first use
@@ -145,17 +152,32 @@ export async function resolveBootstrapPackages(
     }
     return owner.fetch;
   };
+  // Downloads started ahead of their turn, by position. Git entries of one marketplace share a
+  // tree, so they are read in turn.
+  const started = new Map<number, Promise<Uint8Array>>();
+  const startAhead = (from: number) => {
+    for (const [k, e] of manifest.plugins.slice(from, from + NPM_DOWNLOADS).entries()) {
+      if (e.source !== "npm" || started.has(from + k)) continue;
+      const download = obtain(e);
+      // Its error is thrown when its turn comes; a run that ends before that ignores it
+      download.catch(() => {});
+      started.set(from + k, download);
+    }
+  };
   try {
-    for (const e of manifest.plugins) {
+    for (const [i, e] of manifest.plugins.entries()) {
       signal.throwIfAborted();
+      startAhead(i);
       try {
-        out.set(e.name, await obtain(e));
+        out.set(e.name, await (started.get(i) ?? obtain(e)));
       } catch (err) {
         if (signal.aborted || !(err instanceof ApiError) || o.soft?.(e) !== true) throw err;
         o.failed?.set(e.name, err);
       }
     }
   } finally {
+    run.abort();
+    await Promise.allSettled(started.values());
     registryOwner?.close();
     for (const owner of gitOwners.values()) owner.close();
   }
