@@ -68,6 +68,10 @@ spec:
             - name: CAPYBARA_WEB_OBJECT_STORE_PUBLIC_HOST
               value: {{ .Values.publicUrl | quote }}
             {{- end }}
+            {{- with $cfg.objectStore.directOrigin }}
+            - name: CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN
+              value: {{ . | quote }}
+            {{- end }}
             {{- with $cfg.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

@@ -54,6 +54,7 @@ class FakeXhr {
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
   onabort: (() => void) | null = null;
+  onloadend: (() => void) | null = null;
   constructor() {
     FakeXhr.instances.push(this);
   }
@@ -70,6 +71,7 @@ class FakeXhr {
   abort() {
     this.aborted = true;
     this.onabort?.();
+    this.onloadend?.();
   }
   progress(loaded: number, total: number) {
     this.upload.onprogress?.({ lengthComputable: true, loaded, total } as ProgressEvent);
@@ -77,6 +79,11 @@ class FakeXhr {
   respond(status: number) {
     this.status = status;
     this.onload?.();
+    this.onloadend?.();
+  }
+  fail() {
+    this.onerror?.();
+    this.onloadend?.();
   }
 }
 
@@ -929,6 +936,47 @@ describe("uploadToStorage", () => {
       uploadToStorage({ method: "PUT", url: S3_URL, headers: {} }, png(), { signal: ctrl.signal }),
     ).rejects.toMatchObject({ name: "AbortError" });
     expect(FakeXhr.instances).toHaveLength(0);
+  });
+
+  /** jsdom has no SecurityPolicyViolationEvent: a plain event with the fields the code reads. */
+  const violate = (effectiveDirective: string, blockedURI: string) =>
+    document.dispatchEvent(
+      Object.assign(new Event("securitypolicyviolation"), { effectiveDirective, blockedURI }),
+    );
+
+  it("a store origin the page's connect-src refuses gets its own error, once per upload", async () => {
+    const { uploadToStorage, UPLOAD_BLOCKED, UPLOAD_FAILED } = await import("../src/lib/uploads");
+    const send = () => {
+      const sent = uploadToStorage({ method: "PUT", url: `${S3_URL}?sig=1`, headers: {} }, png());
+      return { sent, xhr: FakeXhr.instances.at(-1) as FakeXhr };
+    };
+    const refused = send();
+    violate("connect-src", `${S3_URL}?sig=1`);
+    refused.xhr.fail();
+    await expect(refused.sent).rejects.toMatchObject({ code: UPLOAD_BLOCKED });
+
+    // another directive, another origin, a keyword: an ordinary failure
+    const failed = send();
+    violate("img-src", S3_URL);
+    violate("connect-src", "https://elsewhere.test/x");
+    violate("connect-src", "inline");
+    failed.xhr.fail();
+    await expect(failed.sent).rejects.toMatchObject({ code: UPLOAD_FAILED });
+  });
+
+  it("stops listening for violations when the upload ends", async () => {
+    const { uploadToStorage } = await import("../src/lib/uploads");
+    const added = vi.spyOn(document, "addEventListener");
+    const removed = vi.spyOn(document, "removeEventListener");
+    const sent = uploadToStorage({ method: "PUT", url: S3_URL, headers: {} }, png());
+    (FakeXhr.instances.at(-1) as FakeXhr).respond(204);
+    await sent;
+    const of = (spy: typeof added | typeof removed) =>
+      spy.mock.calls.filter(([type]) => type === "securitypolicyviolation").map(([, fn]) => fn);
+    expect(of(added)).toHaveLength(1);
+    expect(of(removed)).toEqual(of(added));
+    added.mockRestore();
+    removed.mockRestore();
   });
 });
 

@@ -1,24 +1,41 @@
 # Document connection policy (#2369)
 
-Build connect-src on the server for the authenticated document. Allow the exact required
-kernel endpoints, including WebSocket origins where used, and explicit public object-store
-endpoints for direct transfers on pages that need them. Derive these from trusted deployment
-configuration. Never derive policy from a presigned URL supplied by a client.
+Status: reduced scope approved by the maintainer on 2026-12-25. The larger design is parked (last
+section).
 
-A client revision declares exact secure origins per surface. Include them in the review
-digest and approval. The kernel returns only the intersection of approved, enabled and
-actually selected entries for the caller, org and route. Reject paths, credentials, broad
-schemes and wildcard sources. No org-wide or installation-wide union. On unavailable
-authority omit plugin origins and dependent entries. Preserve nonce handling, safe mode,
-embed and shared HTML policies. Do not cache authenticated policy across requests.
+## Policy
 
-All scripts in a document share its policy. Reload the document before switching to a
-different source set or org. On revision invalidation stop dependent UI and refresh the
-document. Existing browser responses cannot be retroactively rewritten. Server-side
-authorization remains independently enforced.
+Every document the web proxy answers carries `connect-src 'self'`, plus one origin when browsers
+reach the object store on an origin of its own. It covers fetch, XHR, EventSource and WebSocket,
+and a request redirected to a refused origin. Development uses the same policy.
+
+- The web origin serves the API, the event streams and, in Compose and personal deployments, the
+  object store. Those deployments need no setting.
+- `CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN` names the store's own origin: one http(s) origin, without a
+  path, query, credentials or wildcard. A malformed value stops the web tier at startup. The origin
+  never comes from a presigned URL, which would let its supplier widen the policy.
+- An upload the policy refuses fails with `file.upload_blocked`, whose text names the variable.
+- Client extensions get no further origin. They reach external services through their own server
+  code.
+- The nonce, safe mode, `/plugin-ui` embeds and shared HTML keep their own policies.
+
+## What it does not do
+
+Images and navigation stay open, so client code can still send data out through them. The policy is
+one barrier beside the review of client code and does not replace it.
+
+## Parked
+
+Origins declared per client surface: declared in the revision, included in the review digest and the
+approval, and returned by the kernel only for the entries approved, enabled and selected for the
+caller, org and route. All scripts in a document share its policy, so a different set of origins
+needs a new document. Take it up when a plugin needs a browser connection its server code cannot
+make.
 
 ## AGENTS.md rules touched
 
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
-- Web reads kernel policy over HTTP. Preserve revision review, storage upload limits,
-  sandboxed HTML and bilingual UI. Test browser enforcement and tenant separation.
+- The new variable is a deployment setting, not a replaced format, so `docs/deploy/upgrade.md`
+  describes it.
+- The web keeps depending on the kernel only over HTTP, and the store still enforces the upload
+  size.

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import zh from "../messages/zh.json" with { type: "json" };
 import { composer, createAgent, currentOrg, replies } from "./support/chat";
 import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
@@ -6,7 +7,7 @@ import { signIn } from "./support/sign-in";
 /**
  * The document CSP (client extensions spec §9.5, with the review rulings): every document carries
  * `script-src <host>/_next/ <host>/api/v1/client/ <host>/_capybara/client-host/ 'nonce-<n>';
- * object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'` with a fresh
+ * connect-src 'self' <the object store's origin>; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'self'` with a fresh
  * nonce (dev adds `'unsafe-eval'`). Next puts the server's nonce on its own scripts, so every page
  * boots without a single violation; a script without the nonce, or from a same-origin path outside
  * those prefixes, does not run.
@@ -53,6 +54,8 @@ async function visit(page: Page, path: string): Promise<string> {
   const nonce = /'nonce-([A-Za-z0-9+/]+={0,2})'/.exec(csp)?.[1];
   expect(nonce, `${path}: ${csp}`).toBeDefined();
   expect(csp.split("; ")[0]).not.toContain("'self'");
+  // the web origin and the store's own origin (e2e/global-setup.ts), nothing else
+  expect(csp.split("; ")[1]).toMatch(/^connect-src 'self' http:\/\/[a-z0-9.]+:\d+$/);
   expect(csp).not.toContain("'unsafe-inline'");
   if (PRODUCTION) expect(csp, `${path}: the production policy`).not.toContain("'unsafe-eval'");
   for (const d of ["object-src 'none'", "base-uri 'none'", "frame-ancestors 'self'"]) {
@@ -151,6 +154,67 @@ test("dotted and slash-less app paths render under the CSP with the server's non
     await hydrated(page);
     expect(await violations(page), path).toEqual([]);
   }
+});
+
+test("a page connects to its own origin only, redirects included", async ({ page }) => {
+  const external = "https://unselected.invalid/probe";
+  let reached = 0;
+  await page.route(external, (route) => {
+    reached++;
+    return route.fulfill({ headers: { "access-control-allow-origin": "*" }, body: "reached" });
+  });
+  await page.route("/api/csp-local", (route) => route.fulfill({ body: "ok" }));
+  await page.route("/api/csp-redirect", (route) =>
+    route.fulfill({ status: 302, headers: { location: external } }),
+  );
+  await recordViolations(page);
+  await visit(page, "/login");
+  const read = (url: string) =>
+    page.evaluate(
+      (u) =>
+        fetch(u).then(
+          (r) => r.text(),
+          () => "refused",
+        ),
+      url,
+    );
+  expect(await read("/api/csp-local")).toBe("ok");
+  expect(await violations(page)).toEqual([]);
+  for (const [i, url] of [external, "/api/csp-redirect"].entries()) {
+    expect(await read(url), url).toBe("refused");
+    await expect.poll(async () => (await violations(page)).length).toBe(i + 1);
+    expect((await violations(page))[i]).toMatch(/^connect-src /);
+  }
+  expect(reached).toBe(0);
+});
+
+test("an upload to a store the deployment did not name says which setting is missing", async ({
+  page,
+}) => {
+  await signIn(page);
+  const orgId = await currentOrg(page);
+  const agentId = await createAgent(page, orgId, "Cap csp upload");
+  // the kernel's presigned upload, moved to an origin the policy does not name
+  await page.route(`**/api/v1/orgs/${orgId}/files`, async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    const res = await route.fetch();
+    const body = (await res.json()) as { upload: { url: string } };
+    body.upload.url = "https://unnamed-store.invalid/bucket";
+    return route.fulfill({ response: res, json: body });
+  });
+  await visit(page, `/?agent=${agentId}`);
+  await hydrated(page);
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({
+      name: "blocked.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("csp upload probe"),
+    });
+  await expect(
+    page.getByRole("alert").filter({ hasText: zh.errors.file.upload_blocked }),
+  ).toBeVisible();
 });
 
 test("an inline script without the nonce is blocked", async ({ page }) => {

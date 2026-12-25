@@ -11,7 +11,8 @@
 # `http.trustProxy: 1` (CAPYBARA_HTTP__TRUST_PROXY=1) behind this tier.
 #
 # The image holds the Next build output (.next without its cache), server.mjs, src/lib/peer.ts,
-# src/lib/object-store-proxy.ts, src/lib/device-connect-proxy.ts and src/lib/keep-alive.ts
+# src/lib/object-store-proxy.ts, src/lib/connect-origin.ts, src/lib/device-connect-proxy.ts and
+# src/lib/keep-alive.ts
 # (imported by server.mjs through Node's type stripping), next.config.mjs (Next loads its config again at runtime) and the web app's production
 # dependencies. It does not contain the kernel.
 #
@@ -67,7 +68,7 @@ RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked 
     && cd apps/web \
     && cp package.json server.mjs next.config.mjs /out/ \
     && cp src/lib/peer.ts src/lib/object-store-proxy.ts src/lib/device-connect-proxy.ts \
-         src/lib/keep-alive.ts /out/src/lib/ \
+         src/lib/connect-origin.ts src/lib/keep-alive.ts /out/src/lib/ \
     && cp -R .next /out/.next \
     && if [ -d public ]; then cp -R public /out/public; fi \
     # Build cache, generated route types, traces and source maps are not needed to serve.
@@ -81,12 +82,12 @@ RUN --mount=type=cache,id=capybara-pnpm-store,target=/pnpm/store,sharing=locked 
     && rm -rf /out/node_modules/.pnpm/@next+swc-* /out/node_modules/.pnpm/@playwright+test@* \
               /out/node_modules/.pnpm/playwright@* /out/node_modules/.pnpm/playwright-core@* \
     && find /out/node_modules -xtype l -delete \
-    # Fail the build if the kernel or any TypeScript source other than the four server.mjs modules
+    # Fail the build if the kernel or any TypeScript source other than the five server.mjs modules
     # slipped in.
     && test ! -e /out/node_modules/@capybara-hq/kernel \
     && ! find /out -name "*.ts" ! -name "*.d.ts" ! -path "/out/src/lib/peer.ts" \
          ! -path "/out/src/lib/object-store-proxy.ts" ! -path "/out/src/lib/keep-alive.ts" \
-         ! -path "/out/src/lib/device-connect-proxy.ts" \
+         ! -path "/out/src/lib/device-connect-proxy.ts" ! -path "/out/src/lib/connect-origin.ts" \
          ! -path "/out/node_modules/*" | grep . \
     && ! find /out/node_modules -path "*capybara-hq*" -name "*.ts" ! -name "*.d.ts" | grep .
 

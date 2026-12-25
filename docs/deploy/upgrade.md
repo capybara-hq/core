@@ -4,6 +4,20 @@ Read the release notes of every version between yours and the target first. Whil
 0.x, the plugin SDK and the HTTP API may change in breaking ways, and the release notes say how to
 migrate.
 
+## Name an object store that browsers reach directly
+
+Pages now connect only to the web origin (`connect-src 'self'` in the document policy). Check where
+the browser sends an upload:
+
+- To the web origin: nothing to do. Docker Compose and the personal deployment work this way.
+- To another origin, such as an S3 endpoint: set `CAPYBARA_WEB_OBJECT_STORE_DIRECT_ORIGIN` on `web` to
+  that origin, for example `https://files.example.com` (Helm: `web.objectStore.directOrigin`), in
+  the same rollout as the new web image. Otherwise uploads and file previews fail, and the upload
+  error names this variable. See [object storage](README.md#object-storage-on-the-web-origin) for the accepted values.
+
+Client extensions can no longer call external services from the browser. Move such calls to the
+extension's server code.
+
 ## Move Compose kernel and S3 secrets to files
 
 For an existing split-role deployment, back up the database and `.env`. Keep the current
