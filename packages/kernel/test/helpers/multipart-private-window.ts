@@ -1,6 +1,7 @@
 import { expect, vi } from "vitest";
 import type { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
 import type { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
+import { heldClock } from "./multipart-config-pair.js";
 import { gate } from "./multipart-loopback.js";
 import { privateLock, type Services } from "./multipart-private-lock.js";
 
@@ -47,11 +48,21 @@ export function privateWindow(
     mode === "delivery-expire-private"
       ? undefined
       : privateLock(options, mode === "progress-policy-private");
+  // A slow turn on a busy host may not end the 100 ms proof before the window under test is set up,
+  // so its clocks are held. They run again where the proof has to expire: once both transactions
+  // have returned (delivery), or once the refresh is seen waiting on its own capture (progress).
+  let clock: ReturnType<typeof heldClock> | undefined = heldClock();
+  const release = () => {
+    clock?.[Symbol.dispose]();
+    clock = undefined;
+  };
   let blocker: "grant" | "policy" | undefined;
   let renewed = false;
   const first = gate();
   const aborted = gate();
   const delivered = gate();
+  const captured = gate();
+  const stopping = gate();
   const forwardRead = gate();
   const forwardCapture = gate();
   const work: Promise<unknown>[] = [];
@@ -91,6 +102,7 @@ export function privateWindow(
       shutdown(ms);
     } finally {
       inShutdown = false;
+      stopping.open();
     }
   });
   const timer = vi.spyOn(g, "arm").mockImplementation(() => {
@@ -146,11 +158,17 @@ export function privateWindow(
       return p;
     }
     if (n !== 2) return track(check());
-    validSecond = !!provisional && active() && !g.checking && (lock ? lock.held() : captureOK);
-    const result = lock ? lock.context.run("reader", check) : check();
+    const live = !!provisional && active() && !g.checking;
+    const read = async () => {
+      if (lock) await Promise.race([lock.holding, aborted.promise]);
+      validSecond = live && active() && (!lock || lock.held());
+      await (lock ? lock.context.run("reader", check) : check());
+    };
+    const result = read();
     return track(
       (async () => {
         await result;
+        if (!lock) await Promise.race([captured.promise, aborted.promise]);
         readOK = true;
         if (!lock) {
           delivered.open();
@@ -171,6 +189,7 @@ export function privateWindow(
           if (lock) await lock.context.run("capture", () => credential(method));
           else await credential(method);
           captureOK = true;
+          captured.open();
           if (!lock) await forwardCapture.promise;
         })(),
       ),
@@ -190,12 +209,14 @@ export function privateWindow(
   const drive = async () => {
     try {
       await Promise.race([lock ? lock.issued : delivered.promise, aborted.promise]);
+      await Promise.race([stopping.promise, aborted.promise]);
       cycle = g.checking;
       if (!validSecond || !cycle || cycle === initialCycle || !active() || shutdowns !== 1)
         throw Error("No live next read under shutdown");
       if (!lock) {
         if (!captureOK || !readOK || reads !== 2) throw Error("Missing completed transactions");
         waiting = true;
+        release();
         await aborted.promise;
         if (!armExpired) throw Error("No proof timer witness");
         return;
@@ -208,6 +229,7 @@ export function privateWindow(
         if (!sample) continue;
         if (!active() || g.checking !== cycle || reads !== 2) throw Error("Late lock sample");
         firstWait = sample;
+        release();
         break;
       }
       await cycle;
@@ -235,6 +257,7 @@ export function privateWindow(
       blocker = firstWait.edge;
     } catch {
       lostEvidence = true;
+      release();
     } finally {
       open();
     }
@@ -254,6 +277,7 @@ export function privateWindow(
   return {
     unblock() {
       closing = true;
+      release();
       open();
       first.open();
       aborted.open();
@@ -283,6 +307,7 @@ export function privateWindow(
       return blocker;
     },
     async close() {
+      release();
       try {
         await join();
       } finally {
