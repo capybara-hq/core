@@ -1,6 +1,7 @@
 import { createHook } from "node:async_hooks";
 import dns from "node:dns";
 import dnsPromises from "node:dns/promises";
+import { EventEmitter } from "node:events";
 import {
   currentScope,
   ExtensionHost,
@@ -12,6 +13,7 @@ import {
 import type { ObjectStore } from "@capybara-hq/plugin-sdk";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MemoryObjectStore } from "../../kernel/test/storage/memory-store.js";
+import { type Runner, requestReplica } from "../src/dual-replica.js";
 import {
   expectStopsServing,
   isolatedKernelConfig,
@@ -750,5 +752,37 @@ describe("tool calls", () => {
       "Expected an owner login and the plugins to enable",
     );
     expect(seen).toEqual([]);
+  });
+});
+
+describe("requestReplica", () => {
+  /** A connected child that answers its one request with `body`. */
+  const answering = (body: object) => {
+    const child = Object.assign(new EventEmitter(), {
+      connected: true,
+      send: ({ id }: { id: number }) => child.emit("message", { type: "response", id, ...body }),
+    });
+    return { child } as unknown as Runner;
+  };
+  const failure = (body: object) =>
+    requestReplica(answering({ ok: false, ...body }), "objects", []).then(
+      () => undefined,
+      (e: unknown) => e as Error,
+    );
+
+  it("keeps the replica's message and says where it was thrown", async () => {
+    const error = await failure({
+      error: "Isolated RPC call refused",
+      stack:
+        "Error: a line only in the stack\n    at refuse (lanes.ts:1:2)\n    at run (host.ts:3:4)",
+    });
+    expect(error?.message).toBe("Isolated RPC call refused");
+    expect(error?.cause).toBe(
+      "thrown in the replica during objects:\n    at refuse (lanes.ts:1:2)\n    at run (host.ts:3:4)",
+    );
+  });
+
+  it("has no cause without a stack", async () => {
+    expect((await failure({ error: "not started" }))?.cause).toBeUndefined();
   });
 });

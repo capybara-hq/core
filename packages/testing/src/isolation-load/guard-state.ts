@@ -29,6 +29,13 @@ async function listContainers(
   }
 }
 
+/** A left container for a cleanup refusal: whether it is this run's, and how far its removal got. */
+function describeContainer(container: unknown, stateDirectory: string): string {
+  const { Id, State, Status } = (container ?? {}) as Record<string, unknown>;
+  const owner = isGuardStateContainer(container, stateDirectory) ? "this run's" : "not this run's";
+  return `${String(Id).slice(0, 12)} (${owner}, ${String(State)}, ${String(Status)})`;
+}
+
 /** Whether a listed Engine container mounts any bind source from this run's guard tree. */
 export function isGuardStateContainer(container: unknown, stateDirectory: string): boolean {
   if (typeof container !== "object" || container === null) return false;
@@ -126,7 +133,11 @@ export async function guardState(profile: IsolationProfile): Promise<GuardState>
         const result = await engineGet(profile.engineSocket, "/containers/json?all=1");
         const containers: unknown = result.status === 200 && JSON.parse(result.body);
         if (!Array.isArray(containers) || containers.length)
-          throw new Error("Retaining guard state until the dedicated Engine is empty");
+          throw new Error("Retaining guard state until the dedicated Engine is empty", {
+            cause: Array.isArray(containers)
+              ? `left: ${containers.map((c) => describeContainer(c, root)).join("; ")}`
+              : `listing containers answered ${result.status}`,
+          });
         await remove();
       } finally {
         await handle.close();
