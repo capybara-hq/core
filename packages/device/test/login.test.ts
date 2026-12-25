@@ -1083,6 +1083,8 @@ describe("login attaches to a logged-out connection of the same device", () => {
       out: () => {},
       err: (l) => startErr.push(l),
       env: {},
+      // without it, start checks this machine's real sandbox and may warn into startErr
+      sandboxAvailable: () => ({ ok: true }),
       proc: Object.assign(new EventEmitter(), { pid: 4800 }) as never,
       createStaged: () =>
         ({
