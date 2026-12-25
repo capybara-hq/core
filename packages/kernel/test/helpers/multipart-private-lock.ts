@@ -20,6 +20,7 @@ export function privateLock({ consent, policy, observer }: Services, afterPolicy
   const context = new AsyncLocalStorage<"capture" | "reader">();
   const release = gate();
   const issued = gate();
+  const holding = gate();
   let holder: Ticket | undefined;
   let waiter: Ticket | undefined;
   let held = false;
@@ -40,6 +41,7 @@ export function privateLock({ consent, policy, observer }: Services, afterPolicy
     if (!tx || !holder || holder.tx !== tx || released || held)
       throw Error("Missing live DELETE boundary");
     held = true;
+    holding.open();
     try {
       await release.promise;
     } finally {
@@ -94,6 +96,7 @@ export function privateLock({ consent, policy, observer }: Services, afterPolicy
   return {
     context,
     issued: issued.promise,
+    holding: holding.promise,
     held: () => held && !released,
     crossed: () => policyEntered,
     open() {
