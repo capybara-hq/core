@@ -13,6 +13,7 @@ import {
 } from "../../src/extensions/isolated/object-store-broker.js";
 import { StorageClients } from "../../src/extensions/isolated/s3-transport.js";
 import type { PersonalStorageAdmission } from "../../src/extensions/isolated/storage-admission.js";
+import { heldClock } from "./multipart-config-pair.js";
 import { fixture, gate, key, valid } from "./multipart-loopback.js";
 import { type PrivateWindow, privateWindow } from "./multipart-private-window.js";
 
@@ -182,6 +183,9 @@ export async function exerciseRevocation({
           () => !socket.destroyed && socket.readable && socket.writable,
         );
       }
+      // This path must send the DELETE, so a slow turn on a busy host may not end its 100 ms
+      // evidence. The observed windows need real time: they may let it lapse.
+      using _clock = control ? undefined : heldClock();
       await revoke();
       await notice.promise;
       expect(await result).toMatchObject({ code: "refused" });
