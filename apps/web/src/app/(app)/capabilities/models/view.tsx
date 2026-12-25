@@ -49,12 +49,12 @@ export default function OrgModelsView({ tab = "models" }: { tab?: ModelsTab }) {
 }
 
 /**
- * The purposes while they load, as PurposeEditor draws them: the kernel's ten (eval, title,
+ * The purposes while they load, as PurposeEditor draws them: the kernel's eleven (eval, loop detection, title,
  * command review, web extraction, the three sub-agent tiers, image generation, vision,
  * compaction), each its own section (a title and its one line over the model select, whose
  * default option names the deployment default).
  */
-const LOADING_PURPOSES = Array.from({ length: 10 }, () => ({
+const LOADING_PURPOSES = Array.from({ length: 11 }, () => ({
   fields: [{ control: "select" as const }],
 }));
 

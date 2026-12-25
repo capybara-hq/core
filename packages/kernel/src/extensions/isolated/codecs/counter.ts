@@ -33,6 +33,7 @@ const request = z.object({
     "image",
     "vision",
     "suggestion",
+    "loop_check",
     "embedding",
   ]),
   orgId: z.string().min(1),

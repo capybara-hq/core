@@ -221,11 +221,11 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     // the radio cards of tool search, and the compaction section's follow checkbox, its switch
     // and the idle compaction switch (its numbers are plain fields), the external sharing, prompt
     // suggestion and members' channel switches, the prompt cache section's follow checkbox and
-    // switch, the loop detection switch, and the storage usage text for admins
+    // switch, both loop detection switches, and the storage usage text for admins
     [
       "/settings/organization",
       `GET ${O}/settings`,
-      { radios: 1, kv: 0, items: 0, switches: 7, groups: 0, hints: 1 },
+      { radios: 1, kv: 0, items: 0, switches: 8, groups: 0, hints: 1 },
     ],
     // the organization policy selector, the access summary and the
     // resources' key-value
@@ -234,7 +234,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
       `GET ${O}/settings`,
       { radios: 1, kv: 2, items: 0, switches: 0, groups: 0, hints: 0 },
     ],
-    // the purposes tab: the kernel's ten purposes, each its own section over its model select
+    // the purposes tab: the kernel's eleven purposes, each its own section over its model select
     [
       "/capabilities/models?tab=purposes",
       `GET ${O}/model-purposes`,
@@ -476,7 +476,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     },
   );
 
-  it("/capabilities/models?tab=purposes: the purposes load as the kernel's ten sections", async () => {
+  it("/capabilities/models?tab=purposes: the purposes load as the kernel's eleven sections", async () => {
     const { release } = await renderHeld(
       "/capabilities/models?tab=purposes",
       `GET ${O}/model-purposes`,
@@ -484,7 +484,7 @@ describe("first paint comes from the hydrated cache (no browser read)", () => {
     await vi.waitFor(() => {
       if (document.querySelector("[aria-busy='true']") === null) throw new Error("not loading");
     });
-    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(10);
+    expect(document.querySelectorAll(".cb-form-section")).toHaveLength(11);
     // the tab's description is real while the purposes load
     expect(screen.getByText(en.models.org.pageDescription)).toBeTruthy();
     await release();

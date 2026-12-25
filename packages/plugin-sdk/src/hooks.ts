@@ -55,7 +55,8 @@ export interface HookScope {
  * that writes a conversation's title after its first completed run (no run: `runId` is "", `step` 0,
  * `attempt` 1), `web_fetch` is the call that extracts an answer from a fetched web page for the
  * `WebFetch` tool, `review` is the command-review classifier's call (`review` purpose, no run
- * step; absent = no classifier), `suggestion` is the prompt suggestion side request after a
+ * step; absent = no classifier), `loop_check` classifies a bounded sequence of repeated steps,
+ * `suggestion` is the prompt suggestion side request after a
  * completed web run (`runId` the run, `step` 0, `attempt` 1; a denial skips it and is recorded only
  * in the audit log), `vision` is the call that reads an image for a model without vision, made by
  * the `Read` tool (also for a pasted image, read by its `file_id`; the `vision` purpose's model).
@@ -68,6 +69,7 @@ export type ModelCallPurpose =
   | "review"
   | "image"
   | "vision"
+  | "loop_check"
   | "suggestion";
 
 /**

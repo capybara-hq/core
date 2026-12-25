@@ -4535,7 +4535,7 @@ export interface ModelCallOptions {
 }
 
 // @public
-export type ModelCallPurpose = "step" | "compaction" | "title" | "web_fetch" | "review" | "image" | "vision" | "suggestion";
+export type ModelCallPurpose = "step" | "compaction" | "title" | "web_fetch" | "review" | "image" | "vision" | "loop_check" | "suggestion";
 
 // @public
 export interface ModelCallRequestHookPayload extends HookScope {

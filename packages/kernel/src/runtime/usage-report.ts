@@ -402,7 +402,15 @@ export class UsageReporter {
       .executeTakeFirst();
     if (row?.type !== "usage") return null;
     const p = row.payload as {
-      purpose?: "compaction" | "title" | "web_fetch" | "review" | "image" | "vision" | "suggestion";
+      purpose?:
+        | "compaction"
+        | "title"
+        | "web_fetch"
+        | "review"
+        | "image"
+        | "vision"
+        | "suggestion"
+        | "loop_check";
       provider: string;
       model: string;
       inputTokens: number;

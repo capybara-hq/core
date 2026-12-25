@@ -224,6 +224,8 @@ describe("SettingsService", () => {
         alternatingCycles: 4,
         repeatedTextThreshold: 4,
         repeatedErrorThreshold: 4,
+        sideModelEnabled: false,
+        noProgressSteps: 12,
       },
       promptCache: { longTtl: false },
       htmlRenderCdnAllowlist: [...HTML_CDN_ALLOWLIST_DEFAULT],

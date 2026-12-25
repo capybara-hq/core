@@ -354,6 +354,32 @@ type EventBody =
       payload: { step: number; content: ContentBlock[]; stopReason: StopReason };
     }
   | {
+      type: "loop_check";
+      payload:
+        | {
+            phase: "dispatch";
+            step: number;
+            provider: string;
+            model: string;
+            system: string;
+            summary: string;
+            maxOutputTokens: number;
+            params: Record<string, unknown>;
+          }
+        | {
+            phase: "result";
+            step: number;
+            outcome:
+              | "stuck"
+              | "progress"
+              | "invalid"
+              | "failed"
+              | "denied"
+              | "unavailable"
+              | "unknown";
+          };
+    }
+  | {
       type: "usage";
       payload: {
         step: number;
@@ -378,6 +404,7 @@ type EventBody =
           | "review"
           | "image"
           | "vision"
+          | "loop_check"
           | "suggestion";
         /** A chunked compaction call's 1-based chunk and the calls the compaction attempted. */
         chunk?: number;

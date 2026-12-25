@@ -379,6 +379,7 @@ export async function prepareModelStream(
   site: ChatRequestSite,
   signal: AbortSignal,
   log?: Pick<Logger, "warn">,
+  attempt?: { started: boolean },
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
   await RunExecution.assertClaim();
   const { hooks, scope, purpose, budgetSite, ...fields } = site;
@@ -401,6 +402,8 @@ export async function prepareModelStream(
     const finish = startModelAttempt("chat", purpose, callSignal);
     let complete = false;
     try {
+      // Mark the attempt after claim validation and cancellation, including a synchronous throw.
+      if (attempt) attempt.started = true;
       for await (const event of provider.stream(request, { signal: callSignal })) {
         if (event.type === "message_complete" && !complete) {
           complete = true;

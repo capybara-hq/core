@@ -339,6 +339,29 @@ describe("Loop detection settings", () => {
     );
   });
 
+  it("keeps the side model off until explicitly enabled", async () => {
+    resetNavigation("/admin/settings");
+    const calls = adminRoutes();
+    await renderRouteWithCache("/admin/settings", lastStubRoutes());
+    const section = await sectionOf(en.loopDetection.title);
+    const interval = textbox(section, en.loopDetection.noProgressSteps);
+    expect(interval.disabled).toBe(true);
+    const user = userEvent.setup();
+    await user.click(
+      within(section).getByRole("switch", { name: en.loopDetection.sideModelEnabled }),
+    );
+    expect(interval.disabled).toBe(false);
+    expect(interval.value).toBe("12");
+    await user.clear(interval);
+    await user.type(interval, "20");
+    await user.click(screen.getByRole("button", { name: en.admin.settings.save }));
+    await waitFor(() =>
+      expect(bodyOf(calls.find((c) => c.method === "PUT"))).toEqual({
+        loopDetection: { sideModelEnabled: true, noProgressSteps: 20 },
+      }),
+    );
+  });
+
   it("org can restore inheritance for all loop settings", async () => {
     resetNavigation("/settings/organization");
     const calls = orgRoutes({ toolSearch: "on", loopDetection: { alternatingCycles: 7 } });

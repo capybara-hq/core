@@ -94,6 +94,15 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
       en: "Compares the baseline and candidate replies to decide whether the evaluation passes. If unset, evaluations cannot use a judge.",
     },
   },
+  {
+    purpose: "loop_check",
+    kind: "chat",
+    label: { zh: "循环检测", en: "Loop detection" },
+    description: {
+      zh: "开启辅助模型检查后，根据重复模式和工具成功情况判断运行是否停滞。未设置时仅使用规则检测。",
+      en: "When enabled, checks for stalled runs using repetition patterns and tool success flags. If unset, only rule-based detection runs.",
+    },
+  },
   /** Conversation titles (UI refresh B); unmapped → the conversation's current chat model. */
   {
     purpose: "title",
@@ -746,6 +755,8 @@ export class ModelPurposesService {
       maxOutputTokens: Math.min(req.maxOutputTokens, info.maxOutputTokens),
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
+    // A persisted loop check intent can outlive a cancelled wait for the final claim.
+    const attempt = purpose === "loop_check" ? { started: false } : undefined;
     const stream = await prepareModelStream(
       provider,
       request,
@@ -761,6 +772,7 @@ export class ModelPurposesService {
       },
       signal,
       this.log,
+      attempt,
     ).catch(async (error: unknown) => {
       if (error instanceof ModelRequestDenied) await opts.onDenied?.(error.verdict);
       throw error;
@@ -786,6 +798,7 @@ export class ModelPurposesService {
         model: target.model.model,
       };
     } catch (err) {
+      if (attempt && !attempt.started) throw err;
       const input = estimateTokens(request.messages, request.system, request.tools);
       throw new PurposeAttemptError(
         err,

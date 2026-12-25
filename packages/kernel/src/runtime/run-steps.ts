@@ -18,6 +18,7 @@ import { CompactionProgressService } from "./compaction-progress.js";
 import { CompactionSettingsService } from "./compaction-settings.service.js";
 import { LangGraphLoop, type LoopDeps } from "./langgraph-loop.js";
 import type { AgentLoop } from "./loop.js";
+import { checkProgress } from "./loop-check.js";
 import { liveLoopGuard } from "./loop-guard.js";
 import { PermissionContextRecorder } from "./permission-context.service.js";
 import { ProviderRegistry } from "./providers.js";
@@ -84,7 +85,9 @@ export class RunSteps {
       get db(): KernelSchemaDb {
         return kdb.db;
       },
-      loopGuard: liveLoopGuard(kdb, eventLog, questions),
+      loopGuard: liveLoopGuard(kdb, eventLog, questions, (ctx, step, summary) =>
+        checkProgress({ eventLog, stepLog, purposes, hooks: host.hooks, log }, ctx, step, summary),
+      ),
       eventLog,
       stepLog,
       registry,

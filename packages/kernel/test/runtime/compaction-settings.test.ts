@@ -345,6 +345,8 @@ describe("Run loop detection", () => {
       alternatingCycles: 6,
       repeatedTextThreshold: 4,
       repeatedErrorThreshold: 4,
+      sideModelEnabled: false,
+      noProgressSteps: 12,
     };
     expect(await read("other-loop-org")).toEqual(inherited);
     expect(await read()).toEqual({ ...inherited, enabled: false, sameToolThreshold: 2 });

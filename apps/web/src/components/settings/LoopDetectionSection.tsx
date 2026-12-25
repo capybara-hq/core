@@ -1,6 +1,6 @@
 "use client";
 
-import { Checkbox, Field, FormSection, Input, Stack, SwitchField } from "@capybara-hq/design";
+import { Checkbox, Field, FormSection, Input, Stack, SwitchField, Text } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import type { LoopSettings } from "../../lib/loop-detection";
@@ -84,6 +84,21 @@ export function LoopDetectionSection({
             onChange={(n) => onChange({ [field]: n })}
           />
         ))}
+        <SwitchField
+          label={t("sideModelEnabled")}
+          checked={value.sideModelEnabled}
+          disabled={locked || !value.enabled}
+          onChange={(sideModelEnabled) => onChange({ sideModelEnabled })}
+        />
+        <Text variant="small" tone="muted">
+          {t("sideModelHint")}
+        </Text>
+        <CountField
+          label={t("noProgressSteps")}
+          value={value.noProgressSteps}
+          disabled={locked || !value.enabled || !value.sideModelEnabled}
+          onChange={(noProgressSteps) => onChange({ noProgressSteps })}
+        />
       </Stack>
     </FormSection>
   );

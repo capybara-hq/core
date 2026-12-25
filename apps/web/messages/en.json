@@ -3712,6 +3712,9 @@
     "platformOff": "Turned off by the platform"
   },
   "loopDetection": {
+    "sideModelEnabled": "Check stalled runs with a model",
+    "sideModelHint": "Choose a loop detection model in model purposes. Checks send only repetition patterns and success flags and may incur additional charges.",
+    "noProgressSteps": "Steps without progress before a check",
     "title": "Loop detection",
     "description": "If a run repeats without making progress, the person who started it on the web has 30 minutes to continue or stop it. Other runs end automatically. Set each count from 2 to 32.",
     "follow": "Follow platform settings",
