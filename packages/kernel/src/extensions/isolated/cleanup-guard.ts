@@ -111,7 +111,13 @@ export class CleanupOwners {
   }
 }
 
-/** Synchronous local fences plus rolling, primary-only policy evidence. */
+/**
+ * Synchronous local fences plus rolling, primary-only policy evidence. The evidence lasts 100 ms.
+ * Until the one claim is committed no request can be in flight, so evidence that lapses (a slow
+ * primary, a busy host) only blocks progress: it is read again within the cleanup budget. Once the
+ * claim is committed a lapse ends the exchange. A refusal, a lost subscription, a stale profile or
+ * the end of the budget end it at any time.
+ */
 export class CleanupGuard implements ExchangeGuard {
   private readonly controller = new AbortController();
   readonly signal: AbortSignal = this.controller.signal;
@@ -176,7 +182,7 @@ export class CleanupGuard implements ExchangeGuard {
     clearTimeout(this.timer);
     if (this.signal.aborted) return;
     const left = this.left();
-    const ms = Math.min(left, this.proof?.() ?? Infinity);
+    const ms = Math.min(left, this.claimed ? (this.proof?.() ?? Infinity) : Infinity);
     if (ms <= 0) {
       this.expired = left <= 0;
       this.fail();
@@ -187,11 +193,15 @@ export class CleanupGuard implements ExchangeGuard {
   private current() {
     this.signal.throwIfAborted();
     this.owners.assertFresh();
-    if (this.left() <= 0 || (this.proof && this.proof() <= 0)) {
+    if (this.left() <= 0 || (this.claimed && this.proof && this.proof() <= 0)) {
       this.expired = this.left() <= 0;
       this.fail();
       throw new CleanupFenceError();
     }
+  }
+  /** Whether live evidence covers the latest revision. */
+  private proven() {
+    return this.verified === this.revision && !!this.proof && this.proof() > 0;
   }
   async start() {
     await untilAborted(this.sub.ready, this.signal);
@@ -201,7 +211,6 @@ export class CleanupGuard implements ExchangeGuard {
   cancel() {
     if (this.cleanup || this.finished) return;
     this.cleanup = horizon(5000);
-    this.proof = horizon(100);
     this.arm();
     if (!this.started) this.fail();
     else this.refresh();
@@ -222,8 +231,8 @@ export class CleanupGuard implements ExchangeGuard {
         await untilAborted(this.reservation.check(), this.signal);
         if (this.settling) return;
         this.current();
-        if (fresh() <= 0) throw new CleanupFenceError();
-        if (version !== this.revision) continue;
+        // A late answer proves nothing. Ask again.
+        if (fresh() <= 0 || version !== this.revision) continue;
         this.verified = version;
         this.proof = fresh;
         this.arm();
@@ -242,7 +251,9 @@ export class CleanupGuard implements ExchangeGuard {
   }
   async read() {
     this.current();
-    while (this.cleanup && this.verified !== this.revision) {
+    while (this.cleanup && !this.proven()) {
+      // Settlement reads no more evidence, so waiting for it would never end.
+      if (this.settling) throw new CleanupFenceError();
       this.refresh();
       await this.checking;
       this.current();
@@ -264,14 +275,16 @@ export class CleanupGuard implements ExchangeGuard {
     } else {
       await this.read();
       this.current();
-      if (!this.cleanup || this.verified !== this.revision || this.claimed)
-        throw new CleanupFenceError();
+      if (!this.cleanup || !this.proven() || this.claimed) throw new CleanupFenceError();
       checkSocket();
       this.claimRevision = this.revision;
       const fresh = horizon(100);
       await untilAborted(this.reservation.claim(), this.signal);
       this.claimed = true;
       if (fresh() <= 0 || this.claimRevision !== this.revision) throw new CleanupFenceError();
+      // The claim checked the same authority under locks, so it is the latest evidence.
+      if (!this.proof || this.proof() < fresh()) this.proof = fresh;
+      this.arm();
     }
     this.ready(method);
   }
@@ -292,7 +305,7 @@ export class CleanupGuard implements ExchangeGuard {
       !this.cleanup ||
       !this.claimed ||
       this.claimRevision !== this.revision ||
-      this.verified !== this.revision
+      !this.proven()
     )
       throw new CleanupFenceError();
   }

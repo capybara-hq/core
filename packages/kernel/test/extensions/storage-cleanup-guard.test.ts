@@ -97,7 +97,7 @@ it.each(["timer", "late reply", "shorter shutdown"] as const)(
     expect(release).toHaveBeenCalledOnce();
   },
 );
-it.each(["lost", "notification", "stall", "profile", "suspended"] as const)(
+it.each(["lost", "profile", "suspended"] as const)(
   "fences a pending reader on %s",
   async (kind) => {
     const f = fixture();
@@ -107,22 +107,104 @@ it.each(["lost", "notification", "stall", "profile", "suspended"] as const)(
     const held = gate();
     f.verify.mockImplementation(() => held.promise);
     if (kind === "lost") f.notice.dispatchEvent(new Event("lost"));
-    if (kind === "notification") {
-      f.notice.dispatchEvent(new Event("change"));
-      expect(() => f.guard.ready("DELETE")).toThrow();
-    }
     if (kind === "profile") f.profile.abort();
     if (kind === "suspended") {
       vi.setSystemTime(Date.now() + 5100);
       expect(() => f.guard.ready("DELETE")).toThrow();
     }
-    if (kind === "stall" || kind === "notification") await vi.advanceTimersByTimeAsync(100);
     expect(f.guard.signal.aborted).toBe(true);
     held.resolve();
     await expect(f.guard.read()).rejects.toThrow();
     f.guard.finish(true);
   },
 );
+it.each(["stall", "notification"] as const)(
+  "holds an unclaimed cleanup on a %s and resumes only on new evidence",
+  async (kind) => {
+    const f = fixture();
+    await f.guard.start();
+    f.guard.cancel();
+    await f.guard.read();
+    const held = gate();
+    f.verify.mockImplementation((claim) => (claim ? Promise.resolve() : held.promise));
+    if (kind === "notification") f.notice.dispatchEvent(new Event("change"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(f.guard.signal.aborted).toBe(false);
+    expect(() => f.guard.ready("DELETE")).toThrow();
+    const sending = f.guard.before("DELETE");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.verify).not.toHaveBeenCalledWith(true);
+    // The held answer is older than 100 ms, so it only leads to another read.
+    const reads = f.verify.mock.calls.length;
+    const next = gate();
+    f.verify.mockImplementation((claim) => (claim ? Promise.resolve() : next.promise));
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.verify).toHaveBeenCalledTimes(reads + 1);
+    expect(f.verify).not.toHaveBeenCalledWith(true);
+    next.resolve();
+    await sending;
+    expect(() => f.guard.ready("DELETE")).not.toThrow();
+    expect(f.verify.mock.calls.filter(([claim]) => claim)).toHaveLength(1);
+    f.guard.finish(true);
+  },
+);
+it("ends an unclaimed cleanup when the read refuses or the budget runs out", async () => {
+  const refused = fixture();
+  await refused.guard.start();
+  refused.guard.cancel();
+  await refused.guard.read();
+  refused.verify.mockRejectedValue(Error("withdrawn"));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(refused.guard.signal.aborted).toBe(true);
+  refused.guard.finish(true);
+
+  const stalled = fixture();
+  await stalled.guard.start();
+  stalled.guard.cancel();
+  stalled.verify.mockImplementation(() => gate().promise);
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(stalled.guard.signal.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stalled.guard.signal.aborted).toBe(true);
+  expect(stalled.guard.expired).toBe(true);
+  stalled.guard.finish(true);
+});
+it("never reopens a claim that answered late, or an exchange whose evidence lapsed", async () => {
+  const late = fixture();
+  await late.guard.start();
+  late.guard.cancel();
+  await late.guard.read();
+  const answer = gate();
+  late.verify.mockImplementation((claim) => (claim ? answer.promise : Promise.resolve()));
+  const claiming = late.guard.before("DELETE").catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(100);
+  answer.resolve();
+  expect(await claiming).toBeInstanceOf(Error);
+  await expect(late.guard.before("DELETE")).rejects.toThrow();
+  expect(late.verify.mock.calls.filter(([claim]) => claim)).toHaveLength(1);
+  late.guard.finish(true);
+
+  const sent = fixture();
+  await sent.guard.start();
+  sent.guard.cancel();
+  await sent.guard.before("DELETE");
+  sent.verify.mockImplementation(() => gate().promise);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(sent.guard.signal.aborted).toBe(true);
+  sent.guard.finish(true);
+});
+it("reads again for a notice that arrives after the claim, without ending the exchange", async () => {
+  const f = fixture();
+  await f.guard.start();
+  f.guard.cancel();
+  await f.guard.before("DELETE");
+  f.notice.dispatchEvent(new Event("change"));
+  expect(() => f.guard.ready("DELETE")).toThrow();
+  await f.guard.read();
+  expect(f.guard.signal.aborted).toBe(false);
+  f.guard.finish(true);
+});
 it("refuses a claim reply after a notice and never renews a spent intent", async () => {
   const f = fixture();
   await f.guard.start();

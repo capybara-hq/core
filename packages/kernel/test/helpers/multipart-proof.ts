@@ -69,7 +69,6 @@ async function crossProofWindow(holder: Client, owner: MultipartOwner) {
       signal: AbortSignal;
       revision: number;
       verified: number;
-      expired: boolean;
     };
   };
   expect(bound).toBe(true);
@@ -78,60 +77,43 @@ async function crossProofWindow(holder: Client, owner: MultipartOwner) {
   expect(guard.verified).toBe(version);
   const first = guard.proof;
   if (!first || first() <= 0) throw Error("Missing valid initial proof");
-  let blockedProof: (() => number) | undefined;
-  let expired = false;
-  const onAbort = () => {
-    expired =
-      !guard.expired &&
-      blockedProof !== undefined &&
-      guard.proof === blockedProof &&
-      guard.verified === version &&
-      guard.revision === version &&
-      blockedProof() <= 0;
-  };
-  guard.signal.addEventListener("abort", onAbort, { once: true });
   let blocked = false;
   let observedAt: number | undefined;
   let previous = first;
   let accepted = false;
-  try {
-    await vi.waitFor(
-      async () => {
-        const sampled = guard.proof;
-        const graph = await configWait(holder);
-        if (guard.signal.aborted) return;
-        if (graph?.waiting !== 1) throw Error("Waiting for the configuration edge");
-        blocked ||= graph.blocked;
-        const current = guard.proof;
-        if (
-          !current ||
-          current !== sampled ||
-          guard.revision !== version ||
-          guard.verified !== version ||
-          current() <= 0
-        )
-          throw Error("No continuous live proof for this sample");
-        if (graph.blocked) blockedProof = current;
-        if (observedAt === undefined) {
-          observedAt = performance.now();
-          previous = current;
-        }
-        if (current !== previous) accepted = true;
-        expect(performance.now() - observedAt).toBeGreaterThan(100);
-      },
-      { interval: 2 },
-    );
-    return {
-      waiting: observedAt !== undefined,
-      blocked,
-      expired,
-      accepted,
-      unchanged: guard.revision === version && guard.verified === version,
-      live: !guard.signal.aborted && (guard.proof?.() ?? 0) > 0,
-    };
-  } finally {
-    guard.signal.removeEventListener("abort", onAbort);
-  }
+  await vi.waitFor(
+    async () => {
+      const sampled = guard.proof;
+      const graph = await configWait(holder);
+      if (guard.signal.aborted) return;
+      if (graph?.waiting !== 1) throw Error("Waiting for the configuration edge");
+      blocked ||= graph.blocked;
+      if (blocked) return;
+      const current = guard.proof;
+      if (
+        !current ||
+        current !== sampled ||
+        guard.revision !== version ||
+        guard.verified !== version ||
+        current() <= 0
+      )
+        throw Error("No continuous live proof for this sample");
+      if (observedAt === undefined) {
+        observedAt = performance.now();
+        previous = current;
+      }
+      if (current !== previous) accepted = true;
+      expect(performance.now() - observedAt).toBeGreaterThan(100);
+    },
+    { interval: 2 },
+  );
+  return {
+    waiting: observedAt !== undefined,
+    blocked,
+    accepted,
+    unchanged: guard.revision === version && guard.verified === version,
+    live: !guard.signal.aborted && (guard.proof?.() ?? 0) > 0,
+  };
 }
 
 export async function exerciseProofWindow(
@@ -315,6 +297,13 @@ export async function exerciseProofWindow(
       terminal: () => terminals.get(owner.uploadSeq),
     };
   };
+  let clock: ReturnType<typeof heldClock> | undefined;
+  const lapse = async (lapsed: () => boolean) => {
+    clock?.[Symbol.dispose]();
+    await vi.waitFor(() => expect(lapsed()).toBe(true), { interval: 2 });
+    clock = heldClock();
+  };
+  const deletes = () => tls.requests.filter((r) => r.method === "DELETE").length;
   try {
     const known = await instrument("known");
     await known.owner.create("text/plain");
@@ -349,7 +338,9 @@ export async function exerciseProofWindow(
     // the same turn after observing the primary commit to isolate the proof path.
     origin = performance.now();
     // The paired wait proves lock independence, not that this host keeps up with 100 ms.
-    using _clock = dual ? heldClock() : undefined;
+    // The other paths must send their DELETE, so a slow turn may not end the evidence either. Their
+    // clocks run only in lapse(). The configuration wait needs real time throughout.
+    clock = contention ? undefined : heldClock();
     cancelling = true;
     known.owner.cancel();
     pending.owner.cancel();
@@ -389,12 +380,8 @@ export async function exerciseProofWindow(
         const snapshot = await crossing;
         expect(pending.record.capture).toBe("none");
         expect(pending.claim).not.toHaveBeenCalled();
-        if (snapshot.expired) {
-          // Freeze the losing side before rollback can unblock either waiter.
-          await vi.waitFor(() => expect(terminals.size).toBe(2), { interval: 2 });
-          expect(pending.record.readAt.length).toBe(pending.record.returnedAt.length + 1);
-          expect(pending.record.atFinish?.credentialOk).toBe(false);
-        }
+        // Fails here instead of sending late: evidence would lapse for as long as the capture waits.
+        if (snapshot.blocked) throw Error("Config capture blocked the install refresh");
         await holder.query("rollback");
         await vi.waitFor(() => expect(terminals.size).toBe(2), { interval: 2 });
         await Promise.all(waits);
@@ -404,27 +391,9 @@ export async function exerciseProofWindow(
           credential_generation: policy.credential_generation,
         });
         expect(await b.store.drain(policy.epoch)).toBe("drained");
-        if (snapshot.expired) {
-          expect(snapshot).toMatchObject({ waiting: true, blocked: true, unchanged: true });
-          expect(known.terminal()).toMatchObject({ acknowledged: true, releaseConfirmed: true });
-          expect(pending.terminal()).toMatchObject({
-            reason: "route_refused",
-            idBound: true,
-            claimed: false,
-            handedOff: false,
-            releaseConfirmed: true,
-          });
-          expect(pending.claim).not.toHaveBeenCalled();
-          expect(tls.requests.filter((r) => r.method === "DELETE")).toHaveLength(1);
-          expect(
-            tls.requests.some((r) => r.method === "DELETE" && r.socket === tls.requests[1]?.socket),
-          ).toBe(false);
-          throw Error("Config capture blocked install refresh until proof expiry");
-        }
         expect(snapshot).toEqual({
           waiting: true,
           blocked: false,
-          expired: false,
           accepted: true,
           unchanged: true,
           live: true,
@@ -443,30 +412,50 @@ export async function exerciseProofWindow(
             ],
       );
     }
-    await vi.waitFor(() => expect(terminals.size).toBe(2), { interval: 2 });
-    if (waiters) expect(waiters.expired(single ? 1 : 2)).toBe(true);
-    if (initial) {
-      expect(known.capturing()).toBe(true);
-      expect(pending.capturing()).toBe(false);
-    }
-    if (lock) {
+    // Lapsed evidence sends nothing, but it does not end the cleanup either.
+    if (waiters) {
+      await lapse(() => waiters.lapsed(single ? 1 : 2));
+      if (initial) {
+        expect(known.capturing()).toBe(true);
+        expect(pending.capturing()).toBe(false);
+      }
       expect(known.record.capture).toBe(single ? "ok" : "none");
       expect(pending.record.capture).toBe("none");
       for (const item of single ? [pending] : [known, pending]) {
         expect(item.record.readAt.length).toBe(item.record.returnedAt.length + 1);
-        if (initial) {
-          expect(item.record.readAt).toHaveLength(1);
-          expect(item.record.returnedAt).toHaveLength(0);
-        }
+        if (initial) expect(item.record.returnedAt).toHaveLength(0);
+        expect(item.claim).not.toHaveBeenCalled();
+        expect(item.terminal()).toBeUndefined();
       }
+      expect(deletes()).toBe(single ? 1 : 0);
+      allowCapture.open();
+      await holder.query("rollback");
     }
     if (mode === "proof-late-private") {
-      expect(pending.record.atFinish).toEqual({ credentialOk: true, refreshOk: true });
+      const { guard } = pending.owner as unknown as {
+        guard: { proof?: () => number; signal: AbortSignal };
+      };
+      await vi.waitFor(
+        () => {
+          expect(pending.record.late).toBe(true);
+          expect(pending.record.capture).toBe("ok");
+        },
+        { interval: 2 },
+      );
+      await lapse(() => !!guard.proof && guard.proof() <= 0);
+      expect(guard.signal.aborted).toBe(false);
+      expect(pending.claim).not.toHaveBeenCalled();
+      expect(pending.terminal()).toBeUndefined();
+      expect(deletes()).toBe(1);
+      const reads = pending.record.readAt.length;
+      releaseReply.open();
+      await vi.waitFor(() => expect(pending.terminal()?.acknowledged).toBe(true), { interval: 2 });
+      // The held answer was too old, so the DELETE needed another read.
+      expect(pending.record.readAt.length).toBeGreaterThan(reads);
     }
-    releaseReply.open();
-    if (lock) await holder.query("rollback");
+    await vi.waitFor(() => expect(terminals.size).toBe(2), { interval: 2 });
     await Promise.all(waits);
-    expect(await response).toBe(!initial);
+    expect(await response).toBe(true);
     const both = [known, pending];
     const evidence = JSON.stringify(
       both.map((x) => ({
@@ -478,27 +467,21 @@ export async function exerciseProofWindow(
     );
     for (const [i, x] of both.entries()) {
       if (dual) expect(x.record.atFinish).toEqual({ credentialOk: true, refreshOk: true });
-      const sent =
-        !!dual || contention || mode === "proof-normal-private" || (!initial && !pair && i === 0);
-      expect(x.record.capture, evidence).toBe(
-        initial && i === 1 ? "none" : mode === "proof-denied-private" && i === 1 ? "denied" : "ok",
-      );
+      const denied = mode === "proof-denied-private" && i === 1;
+      const sent = !denied;
+      expect(x.record.capture, evidence).toBe(denied ? "denied" : "ok");
       expect(x.record.late).toBe(mode === "proof-late-private" && i === 1);
       // Independent withdrawal can invalidate the subscription before the
       // credential query finishes. In either order it must deny the query.
-      if (mode === "proof-denied-private" && i === 1)
-        expect(["connection_lost", "route_refused"]).toContain(x.terminal()?.reason);
-      else
-        expect(x.terminal()?.reason).toBe(
-          sent ? "abort_acknowledged" : initial && i === 1 ? "id_unavailable" : "route_refused",
-        );
+      if (denied) expect(["connection_lost", "route_refused"]).toContain(x.terminal()?.reason);
+      else expect(x.terminal()?.reason).toBe("abort_acknowledged");
       expect(x.terminal(), evidence).toMatchObject({
         claimed: sent,
         handedOff: sent,
         acknowledged: sent,
         httpStatus: sent ? 204 : 0,
         releaseConfirmed: true,
-        idBound: !initial || i === 0,
+        idBound: true,
       });
       expect(x.claim).toHaveBeenCalledTimes(sent ? 1 : 0);
       const calls = tls.requests.filter(
@@ -525,6 +508,7 @@ export async function exerciseProofWindow(
     expect(owners.size).toBe(0);
     expect(await b.store.drain(policy.epoch)).toBe("drained");
   } finally {
+    clock?.[Symbol.dispose]();
     deliver.open();
     allowCapture.open();
     releaseReply.open();

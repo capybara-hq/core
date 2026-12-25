@@ -183,8 +183,8 @@ export async function exerciseRevocation({
           () => !socket.destroyed && socket.readable && socket.writable,
         );
       }
-      // This path must send the DELETE, so a slow turn on a busy host may not end its 100 ms
-      // evidence. The observed windows need real time: they may let it lapse.
+      // Once claimed, a slow turn on a busy host may not end the 100 ms evidence. The observed
+      // windows hold the clocks themselves and let them run only to make the evidence lapse.
       using _clock = control ? undefined : heldClock();
       await revoke();
       await notice.promise;
@@ -208,68 +208,42 @@ export async function exerciseRevocation({
       const drained = profile.drainStorage(5000);
       draining = drained;
       await Promise.race([deleted.promise, drained]);
-      if (control && f.requests.length === 1) {
-        expect(f.requests.map((r) => r.method)).toEqual(["POST"]);
-        const local = await drained;
-        expect(local).toBe(true);
-        expect(admission.owners?.size).toBe(0);
-        expect(await attempts()).toEqual([]);
-        const epochDrain = await drain();
-        expect(epochDrain).toBe("drained");
-        blocker = await control.summary();
-        expect(terminal).toEqual([
-          expect.objectContaining({
-            createDispatched: true,
-            idBound: true,
-            claimed: false,
-            handedOff: false,
-            acknowledged: false,
-            httpStatus: 0,
-            releaseConfirmed: true,
-            reason: "route_refused",
-            connectAttempts: 1,
-          }),
-        ]);
-        expect(f.connections()).toBe(1);
-        expect(f.requests.map((r) => [r.method, r.signed])).toEqual([["POST", true]]);
-      } else {
-        expect(f.requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
-        expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
-        expect(await attempts()).toEqual([{ spent: true }]);
-        expect(await drain()).toBe("pending");
-        expect(terminal).toEqual([]);
-        expect(admission.owners?.size).toBe(1);
-        ack.open();
-        expect(await drained).toBe(true);
-        expect(admission.owners?.size).toBe(0);
-        expect(await attempts()).toEqual([]);
-        expect(await drain()).toBe("drained");
-        expect(enteredPart).toHaveBeenCalledTimes(alias ? 1 : 0);
-        expect(f.connections()).toBe(1);
-        expect(f.requests.map(({ method, url, signed }) => [method, url, signed])).toEqual([
-          ["POST", "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploads=", true],
-          [
-            "DELETE",
-            "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploadId=opaque%2B%2F%3D%25%26%3F&x-id=AbortMultipartUpload",
-            true,
-          ],
-        ]);
-        expect(terminal).toEqual([
-          expect.objectContaining({
-            createDispatched: true,
-            idBound: true,
-            claimed: true,
-            handedOff: true,
-            acknowledged: true,
-            httpStatus: 204,
-            releaseConfirmed: true,
-            reason: "abort_acknowledged",
-            connectAttempts: 1,
-          }),
-        ]);
-        expect(log.warn).not.toHaveBeenCalled();
-        if (control) expect(await control.summary()).toBeUndefined();
-      }
+      expect(f.requests.map((r) => r.method)).toEqual(["POST", "DELETE"]);
+      expect(f.requests[0]?.socket).toBe(f.requests[1]?.socket);
+      expect(await attempts()).toEqual([{ spent: true }]);
+      expect(await drain()).toBe("pending");
+      expect(terminal).toEqual([]);
+      expect(admission.owners?.size).toBe(1);
+      ack.open();
+      expect(await drained).toBe(true);
+      expect(admission.owners?.size).toBe(0);
+      expect(await attempts()).toEqual([]);
+      expect(await drain()).toBe("drained");
+      expect(enteredPart).toHaveBeenCalledTimes(alias ? 1 : 0);
+      expect(f.connections()).toBe(1);
+      expect(f.requests.map(({ method, url, signed }) => [method, url, signed])).toEqual([
+        ["POST", "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploads=", true],
+        [
+          "DELETE",
+          "/test-bucket/deployment/prefix/a%20%2B%25.bin?uploadId=opaque%2B%2F%3D%25%26%3F&x-id=AbortMultipartUpload",
+          true,
+        ],
+      ]);
+      expect(terminal).toEqual([
+        expect.objectContaining({
+          createDispatched: true,
+          idBound: true,
+          claimed: true,
+          handedOff: true,
+          acknowledged: true,
+          httpStatus: 204,
+          releaseConfirmed: true,
+          reason: "abort_acknowledged",
+          connectAttempts: 1,
+        }),
+      ]);
+      expect(log.warn).not.toHaveBeenCalled();
+      if (control) blocker = await control.summary();
     } finally {
       try {
         if (observation) {

@@ -21,7 +21,7 @@ type View = {
 // the in-flight map to an assertion. A reused pool session gets a new ticket.
 export function installWaiters(install: PluginInstallLock) {
   const context = new AsyncLocalStorage<Slot>();
-  const initial = new Map<Label, { proof: () => number; revision: number }>();
+  const initial = new Map<Label, number>();
   const active = new Map<Slot, Wait>();
   const observe = (method: "shared" | "lock") => {
     const original = install[method].bind(install);
@@ -45,10 +45,9 @@ export function installWaiters(install: PluginInstallLock) {
   const shared = observe("shared");
   const exclusive = observe("lock");
   const witnesses: Array<() => boolean> = [];
-  const remove: Array<() => void> = [];
   return {
-    // Snapshot both initial windows on the cancellation turn before permitting
-    // the pending Create response. Neither owner has consumed its first check.
+    // Snapshot both owners on the cancellation turn before permitting the
+    // pending Create response. Neither has any evidence yet.
     freezeInitial(known: MultipartOwner, pending: MultipartOwner) {
       const owners = [
         ["known", known],
@@ -59,13 +58,12 @@ export function installWaiters(install: PluginInstallLock) {
         if (
           bound !== (label === "known") ||
           guard.signal.aborted ||
-          !guard.proof ||
-          guard.proof() <= 0 ||
+          guard.proof ||
           guard.verified !== -1 ||
           guard.revision < 0
         )
           throw Error("Invalid initial proof state");
-        initial.set(label, { proof: guard.proof, revision: guard.revision });
+        initial.set(label, guard.revision);
       }
     },
     run(label: Label, role: Role, fn: () => Promise<void>) {
@@ -80,18 +78,16 @@ export function installWaiters(install: PluginInstallLock) {
             const reader = active.get(`${label}:reader`);
             const capture = active.get(`${label}:capture`);
             const first = initial.get(label);
-            const needsCapture = !first || label === "known";
-            const verified = first ? -1 : revision;
+            const needsCapture = first === undefined || label === "known";
+            const verified = first === undefined ? revision : -1;
             if (
               bound !== needsCapture ||
-              !proof ||
               reader?.mode !== "ShareLock" ||
               (needsCapture ? !capture : capture !== undefined) ||
-              (first &&
-                (proof !== first.proof ||
-                  revision !== first.revision ||
-                  guard.verified !== verified ||
-                  (capture && capture.mode !== "ShareLock")))
+              guard.verified !== verified ||
+              (first === undefined
+                ? !proof || proof() <= 0
+                : proof || revision !== first || (capture && capture.mode !== "ShareLock"))
             )
               throw Error("Incomplete install wait");
             return { label, guard, proof, revision, verified, reader, capture };
@@ -122,35 +118,31 @@ export function installWaiters(install: PluginInstallLock) {
               guard.proof !== proof ||
               guard.verified !== verified ||
               guard.revision !== revision ||
-              proof() <= 0
+              (proof && proof() <= 0)
             )
-              throw Error("Install wait not witnessed on a live proof");
+              throw Error("Install wait not witnessed before the proof lapsed");
           }
           for (const { label, guard, proof, revision, verified, reader, capture } of samples) {
-            let expired = false;
-            const abort = () => {
-              expired =
+            witnesses.push(
+              () =>
+                !guard.signal.aborted &&
                 guard.proof === proof &&
-                proof() <= 0 &&
-                !guard.expired &&
+                (!proof || proof() <= 0) &&
                 guard.revision === revision &&
                 guard.verified === verified &&
                 active.get(`${label}:reader`) === reader &&
-                active.get(`${label}:capture`) === capture;
-            };
-            guard.signal.addEventListener("abort", abort, { once: true });
-            remove.push(() => guard.signal.removeEventListener("abort", abort));
-            witnesses.push(() => expired);
+                active.get(`${label}:capture`) === capture,
+            );
           }
         },
         { interval: 2 },
       );
     },
-    expired(count: number) {
+    /** The same waits still hold, the evidence has lapsed and no owner gave up. */
+    lapsed(count: number) {
       return witnesses.length === count && witnesses.every((read) => read());
     },
     [Symbol.dispose]() {
-      for (const off of remove) off();
       exclusive.mockRestore();
       shared.mockRestore();
       context.disable();
