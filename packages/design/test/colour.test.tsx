@@ -133,7 +133,7 @@ describe("the login dither is greyscale", () => {
 describe("dark theme legibility", () => {
   it("disabled, card hairline and scrollbar thumb are tokens", () => {
     expect(tokens.color.disabled).toBeDefined();
-    expect(tokens.color["line-card"]?.dark).toBe("rgba(255,255,255,0.08)");
+    expect(tokens.color["line-card"]?.dark).toBe("rgba(255,255,255,0.0627)");
     expect(tokens.color["scroll-thumb"]?.dark).toBe("rgba(255,255,255,0.15)");
     expect(tokens.color["scroll-thumb"]?.light).toBeDefined();
   });

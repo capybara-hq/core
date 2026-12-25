@@ -73,7 +73,7 @@ describe("resolveToken", () => {
     expect(resolveToken(tokens, "pad.dense.y", "dark")).toBe(4);
     expect(resolveToken(tokens, "layout.sidebar", "dark")).toBe(256);
     expect(resolveToken(tokens, "color.ink", "light")).toBe("#1A1A18");
-    expect(resolveToken(tokens, "color.muted", "dark")).toBe("#8E8E89");
+    expect(resolveToken(tokens, "color.muted", "dark")).toBe("#BEBEBA");
     expect(resolveToken(tokens, "1.5", "dark")).toBe(1.5);
     expect(resolveToken(tokens, "0", "dark")).toBe(0);
     expect(resolveToken(tokens, "50%", "dark")).toBe(50);
