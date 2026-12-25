@@ -119,7 +119,7 @@ A touch type size is never below 13 (`check:tokens`, `tokens-touch-type`); `micr
 | Form | Used for |
 |---|---|
 | Solid (`accent` ground + `on-accent` text) | The **only** primary action in a view |
-| Outline (1px `accent` border + `accent` text) | Secondary actions that need emphasis; a conversation card waiting for a person gets only an outline (`Card tone="accent"`) |
+| Outline (1px `accent` border + `ink` text) | Secondary actions that need emphasis; a conversation card waiting for a person gets only an outline (`Card tone="accent"`) |
 | Tinted ground (`sidebar-active` ground + `ink` text in the sidebar; underline `inset 0 -2px 0 accent` for PageTabs) | The current top-level navigation item (the sidebar is vertical, so it is a tinted ground, not an underline), the current PageTab |
 | Text (`accent` text / the `spinner` icon) | Something is happening: running, live, auto-refresh countdown, cursor |
 | Ground + left marker (`accent-tint` ground + `inset 2px 0 0 accent`) | The selected row / item |
@@ -892,7 +892,7 @@ Every glyph in this section is an `Icon` of §2.6 (rule `design-char-icon`).
 | Variant | Default | Hover | Pressed | Purpose |
 |---|---|---|---|---|
 | primary | `accent` ground, `on-accent` text, 600 | `accent-hover` ground | `accent-press` ground | The only primary action of a view |
-| secondary | transparent, 1px `accent` border and text | `accent-tint` ground | accent @ 20% ground | Secondary actions that need emphasis |
+| secondary | transparent, 1px `accent` border and `ink` text | `accent-tint` ground | accent @ 20% ground | Secondary actions that need emphasis |
 | default | transparent, 1px `line` border, `ink` text | `hover` ground | `selected` ground | Ordinary actions |
 | ghost | no border, `muted` text | `hover` ground + `ink` text | `selected` ground | Cancel, low priority |
 | danger | transparent, 1px `line` border, `fail` text | `hover` ground, `fail` text | fail @ 20% ground | Entry point of a dangerous action |
@@ -902,8 +902,8 @@ Every glyph in this section is an `Icon` of §2.6 (rule `design-char-icon`).
 - Mobile sizes (§2.5, maintainer decision 2026-11-22; compact or touch): 44 / 44 / 52 high by the control scale; a button with text pads `space.4` at the sides at `dense` and `default` and `space.5` at `prominent`, so its side space is greater than the space above and below its text; an icon button is a 44 (52) square.
 - Hover transitions background, border and color over `motion.hover`.
 - Disabled: `disabled` text, transparent ground, and never a border the enabled button lacks (a ghost or icon button stays borderless, so a row of sort arrows never reads inverted; default and danger keep their `line` border, a secondary's `accent` border turns `line`); a disabled primary gets the `selected` ground, a `line` border and weight 400; `cursor: not-allowed`. A disabled icon button draws its icon in `faint` (its enabled icon is already `muted`, so it must drop further to read as off), and when it is off for a reason the person cannot see (a Repeater's remove at its minimum, §6.26) its tooltip and accessible description say why.
-- Loading: the `spinner` icon (14) before the label, in flow (the button grows by the icon and its gap), the variant's colors kept, no repeated clicks (`aria-busy`).
-- A shortcut hint follows the label in the form `⌘S` (`faint`).
+- Loading: center the 14 px spinner over the transparent label. Keep the intrinsic width, accessible name and shortcut. Disable repeat activation and expose `aria-busy`.
+- A shortcut hint follows the label in the form `⌘S` (inherited text color, regular weight).
 - A button that navigates is a link drawn as the button: `LinkButton({ href, variant, density, aria-label? })` (`aria-label` names the object where the visible label repeats per row) (`primary` / `secondary` / `default`), the same steps, colors and states, through the DesignProvider's `link`; never the browser's link colors (the extension detail's 升级).
 - A navigating button stands among other actions (a page head, a dialog footer, an empty state, an item's actions); inside a card or a dialog body a way to another page is a `TextLink`, never a `LinkButton` on its own line, which a column stretches to look like a submit (§5.3).
 

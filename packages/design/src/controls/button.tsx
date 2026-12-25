@@ -41,12 +41,12 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading ? true : undefined}
     >
+      {loading ? (
+        <span className="cb-btn-spin" aria-hidden="true">
+          <Icon name="spinner" size={14} />
+        </span>
+      ) : null}
       <span className="cb-btn-body">
-        {loading ? (
-          <span className="cb-btn-spin" aria-hidden="true">
-            <Icon name="spinner" size={14} />
-          </span>
-        ) : null}
         {children}
         {shortcut ? <span className="cb-btn-shortcut">{shortcut}</span> : null}
       </span>

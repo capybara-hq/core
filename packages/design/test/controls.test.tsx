@@ -636,14 +636,22 @@ describe("Textarea is plain (signed reference)", () => {
   });
 });
 
-describe("Button loading", () => {
-  it("draws the spinner icon in flow before the label, inside the body (spec §6.1)", () => {
-    zh(<Button loading>保存</Button>);
-    const body = screen.getByRole("button").querySelector(":scope > .cb-btn-body");
-    expect(body?.firstElementChild?.getAttribute("class")).toBe("cb-btn-spin");
-    expect(body?.textContent).toBe("保存");
+describe("Button geometry", () => {
+  it("keeps the icon target square when a toolbar is constrained", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../src/styles/controls.css"), "utf8");
-    expect(css).not.toMatch(/\.cb-btn-spin \{[^}]*position: absolute;/);
+    expect(css).toMatch(/\.cb-icon-btn \{[^}]*flex-shrink: 0;/);
+  });
+
+  it("keeps the label in layout and exposes a single busy action without adding width", () => {
+    zh(<Button loading>保存</Button>);
+    const button = screen.getByRole("button", { name: "保存" });
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    expect(button.querySelector(":scope > .cb-btn-body")?.textContent).toBe("保存");
+    expect(button.querySelector(":scope > .cb-btn-spin")?.getAttribute("aria-hidden")).toBe("true");
+    const css = readFileSync(resolve(import.meta.dirname, "../src/styles/controls.css"), "utf8");
+    expect(css).toMatch(/\.cb-btn-spin \{[^}]*position: absolute;/);
+    expect(css).toMatch(/\.cb-btn\[data-state="loading"\] > \.cb-btn-body \{[^}]*opacity: 0;/);
   });
   it("作为 Radix 触发器时保留传入的 data-state", () => {
     zh(<Button {...({ "data-state": "open" } as object)}>更多</Button>);

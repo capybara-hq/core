@@ -318,6 +318,7 @@
 }
 /* Icon-only buttons draw their icon in muted, ink on hover (spec §6.1). */
 .cb-icon-btn {
+  flex-shrink: 0;
   width: var(--cb-control-default);
   padding: 0;
   color: var(--cb-muted);
@@ -353,7 +354,7 @@
 
 .cb-btn[data-variant="secondary"] {
   border-color: var(--cb-accent);
-  color: var(--cb-accent);
+  color: var(--cb-ink);
 }
 .cb-btn[data-variant="secondary"]:hover:not(:disabled) {
   background: var(--cb-accent-tint);
@@ -433,7 +434,12 @@
   color: var(--cb-ink);
 }
 .cb-btn[data-state="loading"] {
+  position: relative;
   cursor: progress;
+}
+/* Retain the intrinsic width and accessible name, including shortcut and icon. */
+.cb-btn[data-state="loading"] > .cb-btn-body {
+  opacity: 0;
 }
 .cb-btn-body {
   display: inline-flex;
@@ -442,11 +448,12 @@
   min-width: 0;
 }
 .cb-btn-spin {
+  position: absolute;
   display: inline-flex;
   animation: cb-spin 1s linear infinite;
 }
 .cb-btn-shortcut {
-  color: var(--cb-faint);
+  color: inherit;
   font-weight: 400;
 }
 @keyframes cb-spin {
