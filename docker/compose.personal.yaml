@@ -79,6 +79,7 @@ services:
     configs:
       - source: personal-local-auth
         target: /etc/capybara-local.conf
+        mode: 0444
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "capybara", "-d", "capybara"]
       interval: 2s
@@ -179,7 +180,9 @@ services:
     depends_on:
       seaweedfs:
         condition: service_healthy
-    secrets: [s3_json]
+    secrets:
+      - source: s3_json
+        mode: 0444
     networks:
       - default
       - objectstore

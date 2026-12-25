@@ -8,6 +8,9 @@ require './docker/personal.pl';
 my $m=decode_json(read_file(shift));
 my $id=$m->{services}{api}{environment}{CAPYBARA_DEPLOYMENT__ID};
 check_model($m,$id);
+# Compose 2.34.0 defaults to 0440 root:root, which these services' users cannot read.
+is($m->{services}{postgres}{configs}[0]{mode},'0444','the postgres user can read its local authentication file');
+is($m->{services}{'seaweedfs-s3'}{secrets}[0]{mode},'0444','the seaweed user can read its identities');
 for my $change (
  sub {delete $_[0]{services}{'store-api-control'}},
  sub {$_[0]{services}{'store-worker-standard'}{command}[0]='foreign'},
@@ -302,8 +305,14 @@ sub check_initializer_cases {
   ['explicit plugins',sub {push @{$_[0]{HostConfig}{Binds}},"other:$plugins:rw"}],
   ['missing image VOLUME',sub {delete $_[1]{Config}{Volumes}{$plugins}}],
   ['extra capability',sub {push @{$_[0]{HostConfig}{CapAdd}},'SYS_ADMIN'}],
+  ['both capability names',sub {$_[0]{HostConfig}{CapAdd}=['CAP_CHOWN','CHOWN']}],
+  ['another capability',sub {$_[0]{HostConfig}{CapAdd}=['CAP_SYS_ADMIN']}],
   ['writable root',sub {$_[0]{HostConfig}{ReadonlyRootfs}=JSON::PP::false}],
  ) { $reject->(@$case) }
+ is_deeply($row->{HostConfig}{CapAdd},['CAP_CHOWN'],'initializer has the capability name Docker Engine 29 reports');
+ my $requested=$copy->($row);
+ $requested->{HostConfig}{CapAdd}=['CHOWN'];
+ ok(eval {$validate->($requested)},'initializer accepts the capability name as requested');
  is($row->{Mounts}[0]{Destination},$plugins,'captured mount zero is the inherited volume');
  eval {$validate->($row,$base,{$row->{Mounts}[0]{Name}=>1})};
  is($@,$refusal,'initializer rejects reuse of an anonymous volume in the project');
