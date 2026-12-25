@@ -32,10 +32,17 @@ export function wrapClientCss(css: string): string {
   return `@layer extensions {\n${css.trimEnd()}\n}\n`;
 }
 
-/** CSS whitespace (CSS Syntax §4.2): only these are trimmed from a URL. */
-const CSS_SPACE = "[ \\t\\n\\r\\f]";
-const CSS_TRIM = new RegExp(`^${CSS_SPACE}+|${CSS_SPACE}+$`, "g");
-const cssTrim = (s: string) => s.replace(CSS_TRIM, "");
+const isNewline = (c: string | undefined) => c === "\n" || c === "\r" || c === "\f";
+const isWhitespace = (c: string | undefined) => c === " " || c === "\t" || isNewline(c);
+
+/** Trims CSS whitespace (CSS Syntax §4.2) only. A loop, as `[ws]+$` is quadratic on inner runs. */
+function cssTrim(s: string): string {
+  let from = 0;
+  let to = s.length;
+  while (from < to && isWhitespace(s[from])) from++;
+  while (to > from && isWhitespace(s[to - 1])) to--;
+  return s.slice(from, to);
+}
 
 /** Whitespace other than CSS's, zero-width characters and U+FEFF: refused anywhere in a file. */
 const INVISIBLE_RE =
@@ -67,25 +74,70 @@ const REFUSED_FUNCTION_RE =
 const functionRefused = (name: string) =>
   `${name}() is not allowed in a client stylesheet; use url(../assets/<file>) directly`;
 
+/** `css` without its closed comments, in one pass; an unclosed one stays, as the scanner refuses it. */
+function withoutComments(css: string): string {
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const open = css.indexOf("/*", from);
+    const close = open < 0 ? -1 : css.indexOf("*/", open + 2);
+    if (close < 0) return out + css.slice(from);
+    out += css.slice(from, open);
+    from = close + 2;
+  }
+}
+
+/**
+ * The argument of every `url(…)` of `css`, without its quotes, in one pass. A single expression for
+ * the whole of it takes cubic time on a long run of spaces, and quadratic time on `url(` repeated.
+ */
+function* urlArguments(css: string): Generator<string> {
+  const open = /url\(/gi;
+  /** The first `)`, `"` or `'` at or after the last place looked from. */
+  let stop = -1;
+  while (open.exec(css) !== null) {
+    let start = open.lastIndex;
+    while (isWhitespace(css[start])) start++;
+    const quote = css[start] === '"' || css[start] === "'" ? css[start] : undefined;
+    if (quote !== undefined) start++;
+    if (stop < start) {
+      stop = start;
+      while (stop < css.length && css[stop] !== ")" && css[stop] !== '"' && css[stop] !== "'") {
+        stop++;
+      }
+    }
+    if (css[stop] !== (quote ?? ")")) continue;
+    let end = stop;
+    if (quote !== undefined) {
+      end++;
+      while (isWhitespace(css[end])) end++;
+      if (css[end] !== ")") continue;
+    }
+    yield css.slice(start, stop);
+    open.lastIndex = end + 1;
+  }
+}
+
 /**
  * The plain-text pass, escapes decoded first: no invisible characters (see the file header), no {@link REFUSED_FUNCTIONS}, no
  * `@import`, and every `url()` is {@link cssUrlProblem}-free. `assets` are the plugin's asset paths
  * relative to `assets/` (`a.png`, `fx/boot.ogg`). Returns the problem, or undefined.
  */
 function cssRemoteProblem(css: string, assets: ReadonlySet<string>): string | undefined {
-  const bare = css
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\\([0-9a-f]{1,6})[ \t\n]?|\\([^\n])/gi, (_m, hex?: string, ch?: string) => {
+  const bare = withoutComments(css).replace(
+    /\\([0-9a-f]{1,6})[ \t\n]?|\\([^\n])/gi,
+    (_m, hex?: string, ch?: string) => {
       if (hex === undefined) return ch ?? "";
       const cp = Number.parseInt(hex, 16);
       return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "�";
-    });
+    },
+  );
   if (INVISIBLE_RE.test(css) || INVISIBLE_RE.test(bare)) return INVISIBLE_REFUSED;
   const fn = REFUSED_FUNCTION_RE.exec(bare);
   if (fn !== null) return functionRefused((fn[1] as string).toLowerCase());
   if (/@import\b/i.test(bare)) return IMPORT_REFUSED;
-  for (const m of bare.matchAll(/url\([ \t\n\r\f]*(["']?)([^)"']*)\1[ \t\n\r\f]*\)/gi)) {
-    const problem = cssUrlProblem(cssTrim(m[2] ?? ""), assets);
+  for (const argument of urlArguments(bare)) {
+    const problem = cssUrlProblem(cssTrim(argument), assets);
     if (problem !== undefined) return problem;
   }
   return undefined;
@@ -109,8 +161,6 @@ function cssUrlProblem(u: string, assets: ReadonlySet<string>): string | undefin
 
 const WRAP_RE = /^@layer extensions \{/;
 
-const isNewline = (c: string | undefined) => c === "\n" || c === "\r" || c === "\f";
-const isWhitespace = (c: string | undefined) => c === " " || c === "\t" || isNewline(c);
 const isHex = (c: string | undefined) => c !== undefined && /^[0-9a-f]$/i.test(c);
 /** A name code point (CSS Syntax §4.2): letters, digits, `-`, `_`, anything non-ASCII. */
 const isNameChar = (c: string | undefined) =>

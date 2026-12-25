@@ -209,9 +209,23 @@ const CREATE_TABLE_RE = new RegExp(
 const normIdent = (s: string) =>
   s.startsWith('"') ? s.slice(1, -1).replaceAll('""', '"') : s.toLowerCase();
 
-/** 把一段 SQL 的 `--` 行注释与 `/* *\/` 块注释去掉（不处理字符串字面量里的注释符：够用即可）。 */
-const stripComments = (sql: string) =>
-  sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\n]*/g, " ");
+/**
+ * SQL without its `--` and closed block comments (comment marks inside string literals are not
+ * told apart: good enough here). Block comments are cut in one pass: `/*` repeated without an end
+ * takes quadratic time as one expression. An unclosed one stays, so nothing after it is hidden.
+ */
+function stripComments(sql: string): string {
+  let out = "";
+  let from = 0;
+  for (;;) {
+    const open = sql.indexOf("/*", from);
+    const close = open < 0 ? -1 : sql.indexOf("*/", open + 2);
+    if (close < 0) break;
+    out += `${sql.slice(from, open)} `;
+    from = close + 2;
+  }
+  return (out + sql.slice(from)).replace(/--[^\n]*/g, " ");
+}
 
 /**
  * 解析 SQL 中 `CREATE [TEMP|UNLOGGED] TABLE [IF NOT EXISTS] [schema.]name` 的表名（按出现顺序，不去重）；
