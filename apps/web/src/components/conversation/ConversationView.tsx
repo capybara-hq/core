@@ -499,7 +499,9 @@ export function useConversationPage(
         pending.add(
           m,
           () => void send(m, pick, true),
-          r.unconfirmed ? undefined : () => pending.drop(id),
+          r.unconfirmed
+            ? undefined
+            : { reason: errorMessage(r.error), dismiss: () => pending.drop(id) },
         );
       } else {
         pending.drop(id);

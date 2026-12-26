@@ -1038,7 +1038,7 @@ describe("the conversation page (ConversationPage)", () => {
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
-    it("a message the kernel wrote but could not deliver shows no line after the error", async () => {
+    it("a late receipt after a gateway 503 leaves no retry or stuck planning line", async () => {
       let cmid = "";
       api({
         [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
@@ -1050,11 +1050,14 @@ describe("the conversation page (ConversationPage)", () => {
       const { container } = await renderChat();
       await screen.findByText("hi");
       sendComposer("next");
-      // the stream delivers the written message, the POST fails
+      await screen.findByText(en.chat.deliveryUnknown);
+      expect(cmid).not.toBe("");
       act(() =>
         FakeEventSource.instances[0]?.emit("event", userMsg(2, "next", { clientMessageId: cmid })),
       );
-      await vi.waitFor(() => expect(draftText()).toBe("next"));
+      await waitFor(() => expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull());
+      expect(draftText()).toBe("");
+      expect(bubbles("next")).toHaveLength(1);
       expect(container.querySelector('[data-part="rail-planning"]')).toBeNull();
       expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
     });
@@ -1117,6 +1120,7 @@ describe("the conversation page (ConversationPage)", () => {
 
   it.each([
     [502, "upstream_unavailable"],
+    [503, "upstream_unavailable"],
     [500, "internal"],
   ] as const)(
     "preserves a pending message after HTTP %i until retry is explicitly refused",
@@ -1138,7 +1142,9 @@ describe("the conversation page (ConversationPage)", () => {
       const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
       expect(screen.getByText("Message not sent")).toBeTruthy();
+      expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeTruthy();
       await user.click(remove);
+      expect(screen.queryByText(en.errors.validation_failed)).toBeNull();
       expect(document.querySelector("[data-pending]")).toBeNull();
       expect(draftText()).toBe("second");
       const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));

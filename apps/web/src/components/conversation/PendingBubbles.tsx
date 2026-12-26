@@ -22,11 +22,13 @@ import { skillChipLabel } from "../../lib/skills";
 import { useErrorMessage } from "../../lib/use-error-message";
 import type { ComposerMessage } from "./ComposerBar";
 
+type Rejection = { reason: string; dismiss(): void };
+
 /** A message sent from this view that the log does not hold yet (conversation send spec §2.1). */
 export type PendingSend = {
   clientMessageId: string;
   retry?: () => void;
-  dismissRejected?: () => void;
+  rejected?: Rejection;
   text: string;
   skill?: string;
   /** The sentence with its inline tokens (absent: `text` alone). */
@@ -50,7 +52,7 @@ export function loggedIds(events: readonly ConversationEvent[] | undefined): Rea
  */
 export function usePendingSends(events: readonly ConversationEvent[] | undefined): {
   shown: PendingSend[];
-  add(m: ComposerMessage, retry?: () => void, dismissRejected?: () => void): void;
+  add(m: ComposerMessage, retry?: () => void, rejected?: Rejection): void;
   drop(clientMessageId: string): void;
 } {
   const [list, setList] = useState<PendingSend[]>([]);
@@ -62,21 +64,18 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
       setList((cur) => cur.filter((p) => !logged.has(p.clientMessageId)));
     }
   }, [list, logged]);
-  const add = useCallback(
-    (m: ComposerMessage, retry?: () => void, dismissRejected?: () => void) => {
-      const p: PendingSend = {
-        clientMessageId: m.clientMessageId,
-        ...(retry ? { retry } : {}),
-        ...(dismissRejected ? { dismissRejected } : {}),
-        text: m.text,
-        ...(m.display?.skill !== undefined ? { skill: m.display.skill } : {}),
-        ...(m.display?.segments !== undefined ? { segments: m.display.segments } : {}),
-        files: m.display?.files ?? [],
-      };
-      setList((cur) => [...cur.filter((x) => x.clientMessageId !== p.clientMessageId), p]);
-    },
-    [],
-  );
+  const add = useCallback((m: ComposerMessage, retry?: () => void, rejected?: Rejection) => {
+    const p: PendingSend = {
+      clientMessageId: m.clientMessageId,
+      ...(retry ? { retry } : {}),
+      ...(rejected ? { rejected } : {}),
+      text: m.text,
+      ...(m.display?.skill !== undefined ? { skill: m.display.skill } : {}),
+      ...(m.display?.segments !== undefined ? { segments: m.display.segments } : {}),
+      files: m.display?.files ?? [],
+    };
+    setList((cur) => [...cur.filter((x) => x.clientMessageId !== p.clientMessageId), p]);
+  }, []);
   const drop = useCallback(
     (id: string) => setList((cur) => cur.filter((x) => x.clientMessageId !== id)),
     [],
@@ -114,15 +113,16 @@ export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
               : {})}
           />
           {p.retry && (
-            <Stack direction="row" align="center" gap={8}>
+            <Stack direction="row" align="center" gap={8} wrap>
               <Text variant="small" tone="warn">
-                {p.dismissRejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
+                {p.rejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
               </Text>
+              {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
               <Button variant="ghost" density="dense" onClick={p.retry}>
                 {t("common.retry")}
               </Button>
-              {p.dismissRejected && (
-                <Button variant="ghost" density="dense" onClick={p.dismissRejected}>
+              {p.rejected && (
+                <Button variant="ghost" density="dense" onClick={p.rejected.dismiss}>
                   {t("chat.dismissRejected")}
                 </Button>
               )}

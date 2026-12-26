@@ -155,11 +155,9 @@ function refreshForEvent(
   }
 }
 
-// A proxy can lose a committed response, and a kernel notification can fail
-// after commit. The explicit queue handoff failure retains its own recovery flow.
+// A proxy can lose a committed response, and a notification can fail after commit.
 function deliveryUnknown(error: unknown) {
   if (!(error instanceof ApiClientError)) return true;
-  if (error.status === 503 && error.code === "upstream_unavailable") return false;
   return error.status === 0 || error.status === 408 || error.status >= 500;
 }
 
@@ -532,9 +530,11 @@ export function useConversation(orgId: string, conversationId: string): Conversa
         // A transport failure gives no evidence that the kernel refused the message.
         // Keep the original submission apart from subsequent edits.
         const unconfirmed = deliveryUnknown(e);
+        const inline =
+          m.retryOf === undefined && (unconfirmed || unresolved.current.has(m.clientMessageId));
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
-        if (!unconfirmed || m.retryOf !== undefined) setErrorText(errorMessage(e));
+        if (!inline) setErrorText(errorMessage(e));
         return { ok: false, error: e, unconfirmed };
       }
     },
