@@ -97,7 +97,11 @@ function DialogDemo() {
 
 const fullDialogTitle = "确认撤销访问权限";
 function FullDialogContents() {
-  return <Text variant="prose">所选账号将无法继续访问。</Text>;
+  return (
+    <Text as="p" variant="prose">
+      所选账号将无法继续访问。
+    </Text>
+  );
 }
 function fullDialogFooter(close: () => void) {
   return (

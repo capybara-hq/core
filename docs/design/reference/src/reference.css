@@ -272,7 +272,7 @@ textarea {
 }
 .r-btn[data-variant="secondary"][data-state~="hover"] {
   background: var(--cb-accent-tint);
-  color: var(--cb-accent);
+  color: var(--cb-ink);
 }
 .r-btn[data-variant="danger"][data-state~="hover"] {
   color: var(--cb-fail);
@@ -343,6 +343,13 @@ textarea {
   transition:
     border-color var(--cb-motion-hover),
     box-shadow var(--cb-motion-hover);
+}
+/* Match the single-line field's content height inside the 1 px border. */
+input.r-input {
+  line-height: calc(var(--cb-control-default) - 2px);
+}
+input.r-input[data-step="dense"] {
+  line-height: calc(var(--cb-control-dense) - 2px);
 }
 .r-input::placeholder {
   color: var(--cb-faint);
