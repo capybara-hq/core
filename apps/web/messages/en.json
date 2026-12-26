@@ -1921,6 +1921,7 @@
     }
   },
   "chat": {
+    "deliveryUnknown": "Delivery unconfirmed",
     "process": {
       "thinking": "Thinking",
       "waiting": "Waiting for you",

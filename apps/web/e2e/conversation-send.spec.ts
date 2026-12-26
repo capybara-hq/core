@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { composer, createAgent, currentOrg, replies, users } from "./support/chat";
+import { composer, createAgent, currentOrg, replies, users, zh } from "./support/chat";
 import { signIn } from "./support/sign-in";
 
 /**
@@ -96,4 +96,37 @@ test("a lost acknowledgement reconciles once and a rejected draft remains editab
   await page.reload();
   await expect(users(page)).toHaveCount(2);
   await expect(users(page).last()).toHaveText("echo:once");
+});
+
+test("an interrupted submission keeps its identity separate from later typing", async ({
+  page,
+}) => {
+  await signIn(page);
+  const orgId = await currentOrg(page);
+  const agentId = await createAgent(page, orgId, "Cap retry");
+  await page.goto(`/?agent=${agentId}`);
+  const input = composer(page);
+  await expect(input).toHaveAttribute("aria-placeholder", /^[^—]+$/);
+  await input.fill("echo:ready");
+  await input.press("Enter");
+  await expect(replies(page).last()).toHaveText("ready");
+  const attempts: string[] = [];
+  await page.route("**/conversations/*/messages", async (route) => {
+    attempts.push(route.request().postDataJSON().clientMessageId);
+    if (attempts.length === 1) await route.abort("internetdisconnected");
+    else await route.continue();
+  });
+  await input.fill("echo:recover");
+  await input.press("Enter");
+  const pending = page.locator("[data-pending]").filter({ hasText: zh.chat.deliveryUnknown });
+  await expect(pending).toBeVisible();
+  await input.fill("another thought");
+  await pending.getByRole("button", { name: zh.common.retry }).click();
+  await expect(replies(page).last()).toHaveText("recover");
+  await expect(pending).toHaveCount(0);
+  await expect(input).toHaveText("another thought");
+  await expect(users(page)).toHaveCount(2);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]).toBeTruthy();
+  expect(attempts[1]).toBe(attempts[0]);
 });

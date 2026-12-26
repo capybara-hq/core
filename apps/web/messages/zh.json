@@ -1921,6 +1921,7 @@
     }
   },
   "chat": {
+    "deliveryUnknown": "尚未确认送达",
     "process": {
       "thinking": "思考中",
       "waiting": "等待你处理",

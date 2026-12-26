@@ -671,8 +671,9 @@ export function appendEvents(
   id: string,
   events: readonly ConversationEvent[],
   people?: Record<string, PersonRef>,
+  onAdded?: (event: ConversationEvent) => void,
 ): { added: number } {
-  let added = 0;
+  let fresh: ConversationEvent[] = [];
   if (people !== undefined) addPeople(qc, orgId, id, people);
   qc.setQueryData<EventWindow>(keys.org(orgId).conversation(id).events(), (win) => {
     if (win === undefined || events.length === 0) return win;
@@ -681,24 +682,22 @@ export function appendEvents(
     const incoming = [...events].sort((a, b) => a.seq - b.seq);
     // The stream's usual case: everything is newer than the log's end.
     if ((incoming[0] as ConversationEvent).seq > last) {
-      const fresh = incoming.filter((e, i) => i === 0 || e.seq !== incoming[i - 1]?.seq);
-      added = fresh.length;
+      fresh = incoming.filter((e, i) => i === 0 || e.seq !== incoming[i - 1]?.seq);
       return { ...win, events: [...cur, ...fresh] };
     }
     // An event older than the window's start is above it: the window stays contiguous.
     const first = cur[0]?.seq ?? 0;
     const seen = new Set(cur.map((e) => e.seq));
-    const fresh: ConversationEvent[] = [];
     for (const e of incoming) {
       if (seen.has(e.seq) || e.seq < first) continue;
       seen.add(e.seq);
       fresh.push(e);
     }
-    added = fresh.length;
-    if (added === 0) return win;
+    if (fresh.length === 0) return win;
     return { ...win, events: [...cur, ...fresh].sort((a, b) => a.seq - b.seq) };
   });
-  return { added };
+  if (onAdded) fresh.forEach(onAdded);
+  return { added: fresh.length };
 }
 
 /**
@@ -710,11 +709,12 @@ export async function catchUpEvents(
   qc: QueryClient,
   orgId: string,
   id: string,
+  onAdded?: (event: ConversationEvent) => void,
 ): Promise<{ added: number }> {
   const cached = qc.getQueryData<EventWindow>(keys.org(orgId).conversation(id).events());
   if (cached === undefined) return { added: 0 };
   const { events, people } = await listAllEvents(orgId, id, cached.events.at(-1)?.seq ?? 0);
-  return appendEvents(qc, orgId, id, events, people);
+  return appendEvents(qc, orgId, id, events, people, onAdded);
 }
 
 /**

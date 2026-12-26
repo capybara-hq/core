@@ -3,6 +3,7 @@
 import {
   type BubbleAttachment,
   BubbleAttachments,
+  Button,
   type ComposerSegment,
   QueuePaused,
   Stack,
@@ -12,7 +13,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { type ConversationEvent, type QueueItem, resumeQueue } from "../../lib/conversations";
 import { retryOnMountOf } from "../../lib/query/client";
 import { queueQuery } from "../../lib/query/conversation";
@@ -24,6 +25,7 @@ import type { ComposerMessage } from "./ComposerBar";
 /** A message sent from this view that the log does not hold yet (conversation send spec §2.1). */
 export type PendingSend = {
   clientMessageId: string;
+  retry?: () => void;
   text: string;
   skill?: string;
   /** The sentence with its inline tokens (absent: `text` alone). */
@@ -47,15 +49,22 @@ export function loggedIds(events: readonly ConversationEvent[] | undefined): Rea
  */
 export function usePendingSends(events: readonly ConversationEvent[] | undefined): {
   shown: PendingSend[];
-  add(m: ComposerMessage): void;
+  add(m: ComposerMessage, retry?: () => void): void;
   drop(clientMessageId: string): void;
 } {
   const [list, setList] = useState<PendingSend[]>([]);
   const logged = useMemo(() => loggedIds(events), [events]);
   const shown = useMemo(() => list.filter((p) => !logged.has(p.clientMessageId)), [list, logged]);
-  const add = useCallback((m: ComposerMessage) => {
+  // A late stream receipt also releases the retry closure and its original files.
+  useEffect(() => {
+    if (list.some((p) => p.retry && logged.has(p.clientMessageId))) {
+      setList((cur) => cur.filter((p) => !logged.has(p.clientMessageId)));
+    }
+  }, [list, logged]);
+  const add = useCallback((m: ComposerMessage, retry?: () => void) => {
     const p: PendingSend = {
       clientMessageId: m.clientMessageId,
+      ...(retry ? { retry } : {}),
       text: m.text,
       ...(m.display?.skill !== undefined ? { skill: m.display.skill } : {}),
       ...(m.display?.segments !== undefined ? { segments: m.display.segments } : {}),
@@ -72,6 +81,7 @@ export function usePendingSends(events: readonly ConversationEvent[] | undefined
 
 /** The pending bubbles after the thread: the user bubble in the queued pattern's pending look. */
 export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
+  const t = useTranslations();
   if (items.length === 0) return null;
   return (
     <Stack gap={12}>
@@ -98,6 +108,16 @@ export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
                 }
               : {})}
           />
+          {p.retry && (
+            <Stack direction="row" align="center" gap={8}>
+              <Text variant="small" tone="warn">
+                {t("chat.deliveryUnknown")}
+              </Text>
+              <Button variant="ghost" density="dense" onClick={p.retry}>
+                {t("common.retry")}
+              </Button>
+            </Stack>
+          )}
         </div>
       ))}
     </Stack>

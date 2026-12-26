@@ -405,6 +405,7 @@ export function useConversationPage(
   // the window's runs after those started above it (history paging spec §5)
   const windowStats = useMemo(() => runStats(conv.events), [conv.events]);
   const pending = usePendingSends(conv.events);
+  const sendingCount = pending.shown.filter((p) => !p.retry).length;
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const qc = useQueryClient();
@@ -427,11 +428,11 @@ export function useConversationPage(
     !isExternal &&
     workingLineVisible(conv.events, conv.state.drafts, {
       waiting: conv.waiting,
-      pending: pending.shown.length,
+      pending: sendingCount,
       sentHere,
       now: awaitAt,
     });
-  const planningAfterPending = planning && windowStats.runId === null && pending.shown.length > 0;
+  const planningAfterPending = planning && windowStats.runId === null && sendingCount > 0;
   const planningInThread = planning && !planningAfterPending;
   // the going run's clock times its latest block's head from the run's start (spec §1.3)
   const threadEntries = useMemo(
@@ -461,8 +462,8 @@ export function useConversationPage(
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
   const busy = isExternal
-    ? externalWorking || pending.shown.length > 0
-    : conv.running || pending.shown.length > 0 || awaiting;
+    ? externalWorking || sendingCount > 0
+    : conv.running || sendingCount > 0 || awaiting;
   const active = isExternal ? busy || externalWaiting : busy || conv.waiting;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const viewerId = session.me.account.id;
@@ -478,24 +479,51 @@ export function useConversationPage(
     [windowStats, conv.turnsBefore],
   );
 
-  // The message shows at once as a pending bubble, until the log has it (spec §2.1).
-  const send = async (m: ComposerMessage): Promise<SendResult> => {
-    const pick = selection.pending;
-    sentHere.set(m.clientMessageId, Date.now());
+  // Keep an ambiguous submission separate from any text typed after it. The retry
+  // holds the same id, files, inline references and selection as the original.
+  const sending = useRef(new Set<string>());
+  const send = async (
+    m: ComposerMessage,
+    pick = selection.pending,
+    again = false,
+  ): Promise<SendResult> => {
+    const id = m.clientMessageId;
+    if (sending.current.has(id)) return { ok: false, error: undefined, unconfirmed: true };
+    sending.current.add(id);
+    sentHere.set(id, Date.now());
     pending.add(m);
-    const r = await conv.send({ ...m, ...pick });
-    // on success the log already holds it; on failure the text goes back to the composer (and a
-    // message the kernel wrote but could not deliver waits for no run here)
-    if (!r.ok) sentHere.delete(m.clientMessageId);
-    pending.drop(m.clientMessageId);
-    if (r.ok) selection.sent(pick);
-    return r;
+    try {
+      const r = await conv.send({ ...m, ...pick });
+      if (!r.ok) sentHere.delete(id);
+      if (!r.ok && (r.unconfirmed || again)) {
+        pending.add(m, () => void send(m, pick, true));
+      } else {
+        pending.drop(id);
+      }
+      if (r.ok) selection.sent(pick);
+      return r;
+    } finally {
+      sending.current.delete(id);
+    }
   };
 
+  // Only the latest failed run can be retried. A second failure of the same
+  // message has a different run key even though retryOf stays the same.
+  const retryState = useRef<{
+    key: string;
+    id: string;
+    busy: boolean;
+    pick: typeof selection.pending;
+  } | null>(null);
   const retry = (d: FailedRun) => {
-    if (d.retry === null) return;
-    const pick = selection.pending;
-    const clientMessageId = newClientMessageId();
+    if (d.retry === null || d.retried) return;
+    const key = JSON.stringify([orgId, conversationId, d.key]);
+    if (retryState.current?.key !== key)
+      retryState.current = { key, id: newClientMessageId(), busy: false, pick: selection.pending };
+    const attempt = retryState.current;
+    if (attempt.busy) return;
+    attempt.busy = true;
+    const { id: clientMessageId, pick } = attempt;
     sentHere.set(clientMessageId, Date.now());
     void conv
       .send({
@@ -509,7 +537,11 @@ export function useConversationPage(
       })
       .then((r) => {
         if (r.ok) selection.sent(pick);
-        else sentHere.delete(clientMessageId);
+        else {
+          sentHere.delete(clientMessageId);
+          attempt.busy = false;
+          if (!r.unconfirmed && retryState.current === attempt) retryState.current = null;
+        }
       });
   };
 

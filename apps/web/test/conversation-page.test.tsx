@@ -1106,12 +1106,39 @@ describe("the conversation page (ConversationPage)", () => {
       await userEvent.setup().click(screen.getByRole("button", { name: en.chat.send }));
       await waitFor(() => expect(calls.some((c) => c.url.includes("/events?after=1"))).toBe(true));
       await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
-      expect(draftText()).toBe(matches ? "" : "repeat");
+      expect(draftText()).toBe("");
+      expect(document.querySelectorAll("[data-pending]")).toHaveLength(matches ? 0 : 1);
+      if (!matches) expect(await screen.findByText(en.chat.deliveryUnknown)).toBeTruthy();
       expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
     },
   );
 
-  it("a late stream receipt clears the restored draft on retry without another POST", async () => {
+  it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
+    let received = false;
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: (c) => {
+        if (!received) {
+          received = true;
+          throw new TypeError("Connection reset");
+        }
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        return json(202, { event: userMsg(2, "original", { clientMessageId }) });
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("original");
+    typeComposer("next draft");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+    const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(draftText()).toBe("next draft");
+  });
+
+  it("a late receipt clears the unconfirmed bubble without contaminating the next draft", async () => {
     const calls = api({
       [`GET ${BASE}/events`]: (c) => {
         if (c.url.includes("after=1")) throw new TypeError("Still offline");
@@ -1127,15 +1154,17 @@ describe("the conversation page (ConversationPage)", () => {
     const user = userEvent.setup();
     const submit = () => user.click(screen.getByRole("button", { name: en.chat.send }));
     await submit();
-    expect(draftText()).toBe("late");
+    expect(draftText()).toBe("");
+    await screen.findByRole("button", { name: "Retry" });
+    typeComposer("independent");
     const { clientMessageId } = bodyOf(posts(calls, `${BASE}/messages`)[0]) as {
       clientMessageId: string;
     };
     act(() => FakeEventSource.instances[0]?.emit("event", userMsg(2, "late", { clientMessageId })));
     await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
-    await submit();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
-    expect(draftText()).toBe("");
+    expect(draftText()).toBe("independent");
   });
 
   it("a failed send keeps the clientMessageId for the retry; a changed draft gets a new one", async () => {
@@ -1451,6 +1480,43 @@ describe("the conversation page (ConversationPage)", () => {
     expect(screen.getByRole("button", { name: /Fresh title/ })).toBeTruthy();
     // the sidebar heard of each new title
     expect(refreshes()).toBe(2);
+  });
+
+  it("a failed run keeps one retry identity during disconnect and repeated clicks", async () => {
+    let reject!: (error: Error) => void;
+    const events = [
+      userMsg(1, "hello"),
+      runStarted(2),
+      ev(3, "run_failed", { error: { code: "model.timeout", message: "x" } }),
+    ];
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events }),
+      [`POST ${BASE}/messages`]: () =>
+        new Promise<Response>((_, fail) => {
+          reject = fail;
+        }),
+    });
+    await renderChat();
+    const first = await screen.findByRole("button", { name: "Retry" });
+    act(() => {
+      first.click();
+      first.click();
+    });
+    const writes = () => posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await act(async () => reject(new TypeError("Connection reset")));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toEqual(writes()[0]);
+    const { clientMessageId } = writes()[0] as { clientMessageId: string };
+    act(() =>
+      FakeEventSource.instances[0]?.emit(
+        "event",
+        userMsg(4, "hello", { clientMessageId, retryOf: 1 }),
+      ),
+    );
+    await act(async () => reject(new TypeError("Connection reset")));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("Retry on the failed run row re-sends the last message with retryOf", async () => {

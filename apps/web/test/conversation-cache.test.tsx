@@ -325,6 +325,30 @@ describe("useConversation and the cache", () => {
     expect(invalidated()).toEqual(side);
   });
 
+  it("a lost send response applies a missed approval update exactly once across SSE replay", async () => {
+    const update = ev(4, "approval_updated", { approvalId: "ap1", callId: "k1" });
+    stubApi({
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Disconnected");
+      },
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: [userMsg(3, "sent", { clientMessageId: "id1" }), update],
+        }),
+    });
+    const qc = cached();
+    const approval = keys.org("o1").approval("ap1");
+    qc.setQueryData(approval, { id: "ap1" });
+    mount(qc);
+    await act(async () => {
+      expect(await latest?.send({ text: "sent", clientMessageId: "id1" })).toEqual({ ok: true });
+    });
+    expect(qc.getQueryState(approval)?.isInvalidated).toBe(true);
+    qc.setQueryData(approval, { id: "ap1" });
+    act(() => FakeEventSource.instances[0]?.emit("event", update));
+    expect(qc.getQueryState(approval)?.isInvalidated).toBe(false);
+  });
+
   it("approval_updated makes the approval's read stale (its card reads it again)", async () => {
     stubApi({ [`GET ${BASE}`]: () => new Response(JSON.stringify(CONV("c1"))) });
     const qc = cached();

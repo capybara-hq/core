@@ -968,7 +968,7 @@ export function ComposerBar({
         void loadSkills(true);
         r = await onSend(message(sent.text, sent.tokens, undefined, sent.shown));
       }
-      if (r.ok) {
+      if (r.ok || r.unconfirmed) {
         draft.current = undefined;
       } else {
         const marks = refusedTokens(r.error, sentSegments);

@@ -104,8 +104,70 @@ function deliveredOf(qc: QueryClient): Map<string, number> {
  */
 export type HistoryState = "more" | "loading" | "failed" | "start";
 
+// A hint that the server's data changed: read it again. A read in flight may have started
+// before the change, and `invalidateQueries` joins a first read (it cancels only a refetch of
+// data the query already has), so the hint would be lost: e.g. the background list read on the
+// launch's tool call answers empty after the kernel announced the task. A first read in flight
+// is cancelled first, then read again.
+function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
+  const firstRead = qc.isFetching({ queryKey, predicate: (q) => q.state.data === undefined }) > 0;
+  if (!firstRead) void qc.invalidateQueries({ queryKey });
+  else void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+}
+
+// A stream frame and a recovery read can race. Apply these effects only when the
+// event first enters the log, regardless of which transport delivered it.
+function refreshForEvent(
+  qc: QueryClient,
+  orgId: string,
+  conversationId: string,
+  e: ConversationEvent,
+) {
+  // an account the page has not read yet: its name and avatar come with one small read
+  void learnPeople(qc, orgId, conversationId, e);
+  // The agent changed something for the person: what the pages show may be stale.
+  if (isPlatformCallDone(e)) void invalidateAfterPlatformCall(qc);
+  // A run start recorded a new project snapshot: the header's project state is the row's.
+  if (e.type === "project_root")
+    invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
+  // A pending approval changed without a decision: its card reads it again.
+  if (e.type === "approval_updated") {
+    invalidateLive(qc, keys.org(orgId).approval(e.payload.approvalId));
+  }
+  // A permission change made this card stale for good (superseded): its approval and the
+  // inbox read again; the log already draws the card as final.
+  if (e.type === "approval_decided" && e.payload.decision === "superseded") {
+    invalidateLive(qc, keys.org(orgId).approval(e.payload.approvalId));
+    for (const k of inboxChangeKeys(orgId)) invalidateLive(qc, k);
+  }
+  // This root's profile changed (here or elsewhere): views naming it are not confirmed
+  // until a read reaches the event's revision (the watermark is raised first). A viewer's
+  // owner read has no observer, so nothing is read for it.
+  if (e.type === "permission_profile_changed") {
+    const accountId = qc.getQueryData<Me>(meQuery().queryKey)?.account.id;
+    if (accountId !== undefined)
+      raisePermissionWatermark(
+        qc,
+        { accountId, orgId, rootId: conversationId },
+        e.payload.revision,
+      );
+    refreshPermissionViews(qc, orgId, conversationId);
+  }
+}
+
+// A structured kernel error (including a failed queue handoff after the log
+// write) is authoritative. A dropped response or gateway error is not.
+function deliveryUnknown(error: unknown) {
+  return (
+    !(error instanceof ApiClientError) ||
+    error.status === 0 ||
+    error.status === 408 ||
+    (error.status >= 500 && error.code === "http_error")
+  );
+}
+
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
-export type SendResult = { ok: true } | { ok: false; error: unknown };
+export type SendResult = { ok: true } | { ok: false; error: unknown; unconfirmed?: boolean };
 
 export type ConversationState = {
   state: ChatState;
@@ -236,17 +298,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     // a suggestion belongs to its conversation: the new stream sends its own (again on each open)
     setSuggestionFrame(null);
     const c = keys.org(orgId).conversation(conversationId);
-    // A hint that the server's data changed: read it again. A read in flight may have started
-    // before the change, and `invalidateQueries` joins a first read (it cancels only a refetch of
-    // data the query already has), so the hint would be lost: e.g. the background list read on the
-    // launch's tool call answers empty after the kernel announced the task. A first read in flight
-    // is cancelled first, then read again.
-    const invalidate = (queryKey: readonly unknown[]) => {
-      const firstRead =
-        qc.isFetching({ queryKey, predicate: (q) => q.state.data === undefined }) > 0;
-      if (!firstRead) void qc.invalidateQueries({ queryKey });
-      else void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
-    };
+    const invalidate = (key: readonly unknown[]) => invalidateLive(qc, key);
     const groups = keys.org(orgId).conversationGroupsAll();
     let disposed = false;
     let close: StreamCloser | undefined;
@@ -346,35 +398,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           flush();
           delivered.set(scope, Math.max(delivered.get(scope) ?? 0, e.seq));
           const { added } = appendEvents(qc, orgId, conversationId, [e]);
-          // an account the page has not read yet: its name and avatar come with one small read
-          if (added > 0) void learnPeople(qc, orgId, conversationId, e);
-          // The agent changed something for the person: what the pages show may be stale.
-          if (added > 0 && isPlatformCallDone(e)) void invalidateAfterPlatformCall(qc);
-          // A run start recorded a new project snapshot: the header's project state is the row's.
-          if (added > 0 && e.type === "project_root") invalidate(c.row());
-          // A pending approval changed without a decision: its card reads it again.
-          if (added > 0 && e.type === "approval_updated") {
-            invalidate(keys.org(orgId).approval(e.payload.approvalId));
-          }
-          // A permission change made this card stale for good (superseded): its approval and the
-          // inbox read again; the log already draws the card as final.
-          if (added > 0 && e.type === "approval_decided" && e.payload.decision === "superseded") {
-            invalidate(keys.org(orgId).approval(e.payload.approvalId));
-            for (const k of inboxChangeKeys(orgId)) invalidate(k);
-          }
-          // This root's profile changed (here or elsewhere): views naming it are not confirmed
-          // until a read reaches the event's revision (the watermark is raised first). A viewer's
-          // owner read has no observer, so nothing is read for it.
-          if (added > 0 && e.type === "permission_profile_changed") {
-            const accountId = qc.getQueryData<Me>(meQuery().queryKey)?.account.id;
-            if (accountId !== undefined)
-              raisePermissionWatermark(
-                qc,
-                { accountId, orgId, rootId: conversationId },
-                e.payload.revision,
-              );
-            refreshPermissionViews(qc, orgId, conversationId);
-          }
+          if (added > 0) refreshForEvent(qc, orgId, conversationId, e);
           // The catch-up delivered something: what lives outside the log may have changed too.
           if (catchingUp.current && added > 0) {
             catchingUp.current = false;
@@ -453,6 +477,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     };
   }, [orgId, conversationId, loaded, qc, errorMessage, t, router]);
 
+  const unresolved = useRef(new Set<string>());
   const sendMutation = useAppMutation({
     fn: async (m: MessageInput) => {
       const logged = () =>
@@ -462,21 +487,27 @@ export function useConversation(orgId: string, conversationId: string): Conversa
             (entry) =>
               entry.type === "user_message" && entry.payload.clientMessageId === m.clientMessageId,
           );
-      // A stream receipt may have arrived since a failed send restored this draft.
-      const previous = logged();
-      if (previous) return previous;
+      const reconcile = async () => {
+        const receipt = logged();
+        if (receipt) return receipt;
+        // Preserve the send error if the connection is still down. The stream may
+        // confirm acceptance even when the read fails.
+        await catchUpEvents(qc, orgId, conversationId, (e) =>
+          refreshForEvent(qc, orgId, conversationId, e),
+        ).catch(() => undefined);
+        return logged();
+      };
+      if (unresolved.current.has(m.clientMessageId)) {
+        const previous = await reconcile();
+        if (previous) return previous;
+      }
       let event: ConversationEvent;
       try {
         ({ event } = await postMessage(orgId, conversationId, m));
       } catch (error) {
         // A lost acknowledgement can follow a committed write. Never replay the POST.
-        if (error instanceof ApiClientError && error.status > 0 && error.status < 500) throw error;
-        if (!logged()) {
-          // Preserve the send error if the connection is still down. The stream may
-          // confirm acceptance even when this read fails.
-          await catchUpEvents(qc, orgId, conversationId).catch(() => undefined);
-        }
-        const confirmed = logged();
+        if (!deliveryUnknown(error)) throw error;
+        const confirmed = await reconcile();
         if (!confirmed) throw error;
         return confirmed;
       }
@@ -497,11 +528,17 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     async (m: MessageInput): Promise<SendResult> => {
       try {
         await sendMutation.mutateAsync(m);
+        unresolved.current.delete(m.clientMessageId);
         setErrorText(undefined);
         return { ok: true };
       } catch (e) {
-        setErrorText(errorMessage(e));
-        return { ok: false, error: e };
+        // A transport failure gives no evidence that the kernel refused the message.
+        // Keep the original submission apart from subsequent edits.
+        const unconfirmed = deliveryUnknown(e);
+        if (unconfirmed) unresolved.current.add(m.clientMessageId);
+        else unresolved.current.delete(m.clientMessageId);
+        if (!unconfirmed || m.retryOf !== undefined) setErrorText(errorMessage(e));
+        return { ok: false, error: e, unconfirmed };
       }
     },
     [sendMutation.mutateAsync, errorMessage],
@@ -511,7 +548,10 @@ export function useConversation(orgId: string, conversationId: string): Conversa
   // request fails, or after the bounded fallback: a re-read of the log from its cached end (a
   // merge, never a wholesale refetch) lets Stop be pressed again (AC5 fix round 1).
   const catchUp = useCallback(
-    () => catchUpEvents(qc, orgId, conversationId),
+    () =>
+      catchUpEvents(qc, orgId, conversationId, (e) =>
+        refreshForEvent(qc, orgId, conversationId, e),
+      ),
     [qc, orgId, conversationId],
   );
   const stopState = useStopUnderWay(conversationId, state.events, catchUp);
