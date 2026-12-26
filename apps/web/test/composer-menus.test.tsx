@@ -345,6 +345,44 @@ describe("the + menu", () => {
     expect(resourceReads(calls)).toEqual([]);
   });
 
+  it("clears the previous connector before accepting a resource click or Enter", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api({
+      [`GET ${MENTIONABLE_URL}`]: () =>
+        json(200, {
+          connectors: [
+            MENTIONABLE.connectors[0],
+            mentionable({ id: "k2", name: "CRM", slug: "crm" }),
+          ],
+        }),
+      [`GET ${RESOURCES}`]: async (c) => {
+        const id = new URL(c.url, "http://x").searchParams.get("connectorId");
+        if (id === "k2") await held;
+        return json(200, { resources: ALL_RESOURCES.filter((r) => r.connectorId === id) });
+      },
+    });
+    await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Attach files" }));
+    await drill(await menu(), "Docs");
+    await screen.findByText("Handbook");
+    const el = await menu();
+    await user.click(within(el).getByRole("button", { name: "CRM" }));
+    try {
+      expect(within(el).queryByText("Handbook")).toBeNull();
+      fireEvent.keyDown(within(el).getByRole("searchbox"), { key: "Enter" });
+      expect(composerTokens()).toHaveLength(0);
+    } finally {
+      release();
+    }
+    await user.click(await within(el).findByText("Accounts"));
+    expect(draftText()).toContain("Accounts");
+  });
+
   it("a connector drill opens a searchable resource panel and keeps the caret", async () => {
     const calls = api();
     await renderChatRoute();

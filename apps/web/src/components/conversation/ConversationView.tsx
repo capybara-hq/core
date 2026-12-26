@@ -539,10 +539,6 @@ export function useConversationPage(
     fn: () => compactConversation(orgId, conversationId),
     invalidates: () => [],
   });
-  // Throws on failure so the composer keeps its draft; the title menu reports it itself.
-  const compact = async () => {
-    await compactMutation.mutateAsync();
-  };
   // Where compaction is possible: an eval conversation never renders this page (the kernel answers
   // 404; the trajectory viewer shows it), and a sub-agent's is refused (conversation.read_only).
   const canCompact =
@@ -550,6 +546,20 @@ export function useConversationPage(
     conv.conversation?.kind === "chat" &&
     conv.conversation.accountId === session.me.account.id;
   const compactBusy = active || conv.compaction !== null || compactMutation.isPending;
+  // One synchronous guard across the title menu, usage panel and slash command.
+  const compactInFlight = useRef(false);
+  const compact = async () => {
+    if (!canCompact || compactBusy || compactInFlight.current) {
+      toast.error(t("compactBusy"));
+      return;
+    }
+    compactInFlight.current = true;
+    try {
+      await compactMutation.mutateAsync();
+    } finally {
+      compactInFlight.current = false;
+    }
+  };
   const compactItem: TitleBarMenuItem[] = canCompact
     ? [
         {
@@ -805,7 +815,7 @@ export function useConversationPage(
               }
             : {})}
           control={composer}
-          {...(canCompact ? { onCompact: compact } : {})}
+          {...(canCompact ? { onCompact: compact, compactBusy } : {})}
           // a prompt suggestion: a root conversation's composer only, hidden while a send is
           // pending or a run is going (the reader's rule, prompt suggestions spec §4)
           {...(isRoot && !active && conv.suggestion !== null

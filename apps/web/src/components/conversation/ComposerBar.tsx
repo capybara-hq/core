@@ -611,6 +611,7 @@ export function ComposerBar({
   initialDraft,
   onBlocked,
   onCompact,
+  compactBusy,
   control,
   suggestion,
   project,
@@ -661,6 +662,8 @@ export function ComposerBar({
    * (a new conversation, a sub-agent's) and for an eval conversation (never shown here).
    */
   onCompact?(): Promise<void>;
+  /** Keep the slash command reserved while its endpoint is busy. */
+  compactBusy?: boolean;
   /** Filled with {@link ComposerControl} while this composer is mounted. */
   control?: Ref<ComposerControl>;
   /**
@@ -738,13 +741,14 @@ export function ComposerBar({
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
-  const [menuScope, setMenuScope] = useState({ key: selection.scopeKey });
+  const menuKey = JSON.stringify([selection.scopeKey, project?.deviceId, project?.name]);
+  const [menuScope, setMenuScope] = useState({ key: menuKey });
   const liveScope = useRef(menuScope);
   useLayoutEffect(() => {
     liveScope.current = menuScope;
   }, [menuScope]);
-  if (menuScope.key !== selection.scopeKey) {
-    setMenuScope({ key: selection.scopeKey });
+  if (menuScope.key !== menuKey) {
+    setMenuScope({ key: menuKey });
     setMenu(null);
     setArgsFor(null);
   }
@@ -752,7 +756,7 @@ export function ComposerBar({
   const [rendering, setRendering] = useState(false);
   const draft = useRef<{ key: string; id: string } | undefined>(initialDraft?.id);
   /** A typed `/name` is being resolved (the skills read): a second ↵ waits for it. */
-  const resolving = useRef(false);
+  const resolving = useRef<typeof menuScope | null>(null);
 
   /** The draft's skill token (at most one counts), and the skill it names as listed. */
   const skillToken = segments.find((s): s is ComposerTokenData => isToken(s) && s.kind === "skill");
@@ -828,6 +832,10 @@ export function ComposerBar({
    */
   async function runCompact(from: ComposerSegment[]) {
     if (onCompact === undefined) return;
+    if (running || compactBusy) {
+      toast.error(t("compactBusy"));
+      return;
+    }
     if (draftKey(segmentsNow.current, [], undefined) === draftKey(from, [], undefined)) {
       editor.current?.clear();
       putSegments([]);
@@ -847,7 +855,7 @@ export function ComposerBar({
     const sent = composerMessageParts(sentSegments);
     const nothing = isEmpty(sent);
     if (sendDisabled && !nothing) onBlocked?.();
-    if (drafts.blocking || sendDisabled || resolving.current) return;
+    if (drafts.blocking || sendDisabled || resolving.current === menuScope) return;
     const uploads = files.flatMap((f) => (f.id !== undefined ? [{ key: f.key, id: f.id }] : []));
     if (nothing) return;
     // The built-in /compact command (context compaction spec §4.10), before the skill lookup: no
@@ -857,7 +865,6 @@ export function ComposerBar({
       const command = parseSlashCommand(sent.text);
       if (command !== null && command.name === "compact") {
         if (command.args !== "") toast.error(t("compactNoArgs"));
-        else if (running) toast.error(t("compactBusy"));
         else await runCompact(sentSegments);
         return;
       }
@@ -882,9 +889,9 @@ export function ComposerBar({
     if (!textOnly && invoke === undefined) {
       const typed = parseSlashCommand(sent.text);
       if (typed !== null) {
-        resolving.current = true;
-        const list = skills ?? (await loadSkills().finally(() => (resolving.current = false)));
-        resolving.current = false;
+        resolving.current = menuScope;
+        const list = skills ?? (await loadSkills());
+        if (resolving.current === menuScope) resolving.current = null;
         if (liveScope.current !== menuScope) return;
         const found = findInvocable(list, typed.name);
         if (found !== undefined) {
@@ -949,6 +956,7 @@ export function ComposerBar({
       let r = await onSend(message(args, sent.tokens, invoke, shown));
       if (
         !r.ok &&
+        liveScope.current === menuScope &&
         typedInvoke &&
         r.error instanceof ApiClientError &&
         r.error.code === "skill.not_invocable" &&
@@ -1136,8 +1144,8 @@ export function ComposerBar({
   const showConversations = firstLevel && menu.scope === undefined;
   const resourcesQ = useQuery({
     ...connectorResourcesQuery(orgId, level?.id ?? "", searched),
+    // A pending resource search must never reuse rows from a different connector or org.
     enabled: level !== undefined,
-    placeholderData: keepPreviousData,
   });
   const resources = resourcesQ.data;
   // The library's files matching the same rested query (composer menus §4), their own cache entry.
@@ -1165,7 +1173,6 @@ export function ComposerBar({
   // matches.
   const staleRows =
     searched !== atQuery ||
-    (level !== undefined && resourcesQ.isPlaceholderData) ||
     (showFiles && filesQ.isPlaceholderData) ||
     (showConversations && conversationsQ.isPlaceholderData);
   const connectorById = new Map<string, ConnectorSummary>(
@@ -1576,10 +1583,6 @@ export function ComposerBar({
               onSelect: () => {
                 const from = segmentsNow.current;
                 closeMenu();
-                if (running) {
-                  toast.error(t("compactBusy"));
-                  return;
-                }
                 void runCompact(from);
               },
             },

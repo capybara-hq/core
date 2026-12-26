@@ -538,6 +538,10 @@ export function useNewConversationPage(
       avatar: targetAvatar(x.target.icon),
     })),
   ];
+  const alternative =
+    local && !pickedTarget && !targetsRead.isPending && rowItems.length === 1
+      ? rowItems[0]
+      : undefined;
   const quickActions = agent?.profile.quickActions ?? [];
   const quickItems = quickActions.map((q, i) => ({ id: String(i), title: q.title }));
   // the zap menu and, on a phone, the list on the page: a pick fills the composer
@@ -672,7 +676,14 @@ export function useNewConversationPage(
           <Text tone="warn">{t("restarting")}</Text>
         )}
         {local && !pickedTarget && !targetsRead.isPending && (
-          <Text tone="warn">{t("targetNotReady")}</Text>
+          <Stack direction="row" align="center" gap={8} wrap>
+            <Text tone="warn">{t("targetNotReady")}</Text>
+            {alternative && (
+              <Button variant="secondary" onClick={() => selectAgent(alternative.id)}>
+                {t("switchTarget", { name: alternative.name })}
+              </Button>
+            )}
+          </Stack>
         )}
         {permission.dialog}
         {device.create && devices ? (

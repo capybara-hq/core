@@ -166,6 +166,45 @@ describe("/compact", () => {
     expect(messagePosts(calls)).toHaveLength(0);
   });
 
+  it.each(["typed", "menu"])(
+    "blocks a second %s compact command while the first request is pending",
+    async (kind) => {
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${COMPACT}`]: async () => {
+          await held;
+          return json(202, { runId: "cr1" });
+        },
+      });
+      await renderChatRoute();
+      await screen.findByText("hi");
+      await findComposerBox();
+      pasteComposer("/compact");
+      pressComposer("Enter");
+      try {
+        await vi.waitFor(() => expect(compactPosts(calls)).toHaveLength(1));
+        if (kind === "typed") {
+          pasteComposer("/compact");
+          pressComposer("Enter");
+        } else {
+          typeComposer("/");
+          await userEvent
+            .setup()
+            .click(await within(await menu()).findByRole("option", { name: "compact" }));
+        }
+        expect(await screen.findByText(en.chat.compactBusy)).toBeTruthy();
+        expect(compactPosts(calls)).toHaveLength(1);
+        expect(messagePosts(calls)).toHaveLength(0);
+      } finally {
+        release();
+      }
+    },
+  );
+
   it("a failed compact shows the kernel error and keeps the draft", async () => {
     const calls = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),

@@ -2148,6 +2148,7 @@
       "auto": "Automatic",
       "full": "Full access"
     },
+    "switchTarget": "Switch to {name}",
     "targetNotReady": "Not set up on this device",
     "targetDeviceOnly": "The only device this local agent is on",
     "targetNoReferences": "Local agents accept text only. Remove inline references and skills or choose a cloud agent.",

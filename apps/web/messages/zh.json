@@ -2148,6 +2148,7 @@
       "auto": "自动",
       "full": "完全访问"
     },
+    "switchTarget": "切换到 {name}",
     "targetNotReady": "此设备上未就绪",
     "targetDeviceOnly": "这个本地智能体只在这台设备上",
     "targetNoReferences": "本地智能体仅支持纯文本。请移除内联引用和技能，或切换到云端智能体。",

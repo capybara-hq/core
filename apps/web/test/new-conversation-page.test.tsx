@@ -1688,10 +1688,10 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         defaults: { model: "m2", effort: "deep.strict" },
       }),
     ]);
-    const { client } = await renderRouteWithCache(
-      "/?agent=target%3Aagent-codex%3Acodex",
-      withTargets([{ ...row, target: { ...row.target, icon: { light: "/codex.svg" } } }]),
-    );
+    const { client } = await renderRouteWithCache("/?agent=target%3Aagent-codex%3Acodex", {
+      ...withTargets([{ ...row, target: { ...row.target, icon: { light: "/codex.svg" } } }]),
+      [`GET ${ORG}/agents`]: () => json(200, { agents: AGENTS.agents.slice(0, 1) }),
+    });
     expect(document.querySelectorAll('[data-part="agent-row"]')).toHaveLength(1);
     const model = await screen.findByRole("button", {
       name: /Switch model: Model Two.*deep.strict/,
@@ -1707,6 +1707,10 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     sendComposer();
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     expect(draftText()).toBe("local draft");
+    await userEvent.setup().click(screen.getByRole("button", { name: /Alpha/ }));
+    expect(picker(en.chat.pickModel)).toBeTruthy();
+    expect(draftText()).toBe("local draft");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
   it("invalidates a pending launch review when another device offers the same mode", async () => {
