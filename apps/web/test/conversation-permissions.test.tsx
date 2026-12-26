@@ -6,7 +6,7 @@ import {
   getPermissionPreview,
   setConversationPermissions,
 } from "../src/lib/permissions";
-import { seedNewConversation } from "../src/lib/query/conversation";
+import { catchUpEvents, seedNewConversation } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
 import { permissionPreviewQuery, permissionsQuery } from "../src/lib/query/permissions";
 import { resetSession } from "../src/lib/query/workspace";
@@ -286,6 +286,25 @@ describe("permission query lifecycle without activating product UI", () => {
     );
     expect(route.client.getQueryData(permissionsQuery("o1", "c1").queryKey)).toBeUndefined();
     probe.unmount();
+  });
+
+  it("catching up after a disconnect preserves permission scope and never invents a decision", async () => {
+    const client = testQueryClient();
+    const key = keys.org("o1").conversation("c1").events();
+    const permissions = permissionsQuery("o1", "c1").queryKey;
+    const view = permissionsView({ revision: 7 });
+    const first = userMsg(1, "first");
+    const second = userMsg(2, "second", { clientMessageId: "accepted" });
+    client.setQueryData(permissions, view);
+    client.setQueryData(key, { events: [first], turnsBefore: 0 });
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1/events": () => json(200, { events: [second] }),
+    });
+    await Promise.all([catchUpEvents(client, "o1", "c1"), catchUpEvents(client, "o1", "c1")]);
+    expect(client.getQueryData(key)).toEqual({ events: [first, second], turnsBefore: 0 });
+    expect(client.getQueryData(permissions)).toEqual(view);
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    client.clear();
   });
 
   it("retains only the last authoritative view when a refresh fails", async () => {

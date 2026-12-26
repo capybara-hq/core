@@ -1084,6 +1084,60 @@ describe("the conversation page (ConversationPage)", () => {
     expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "a lost reply reconciles only the same clientMessageId (match=%s)",
+    async (matches) => {
+      let accepted: string | undefined;
+      const calls = api({
+        [`GET ${BASE}/events`]: (c) =>
+          json(200, {
+            events: c.url.includes("after=1")
+              ? [userMsg(2, "repeat", { clientMessageId: matches ? accepted : "another-id" })]
+              : [userMsg(1, "hi")],
+          }),
+        [`POST ${BASE}/messages`]: (c) => {
+          accepted = (bodyOf(c) as { clientMessageId: string }).clientMessageId;
+          throw new TypeError("Connection reset");
+        },
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      typeComposer("repeat");
+      await userEvent.setup().click(screen.getByRole("button", { name: en.chat.send }));
+      await waitFor(() => expect(calls.some((c) => c.url.includes("/events?after=1"))).toBe(true));
+      await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+      expect(draftText()).toBe(matches ? "" : "repeat");
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    },
+  );
+
+  it("a late stream receipt clears the restored draft on retry without another POST", async () => {
+    const calls = api({
+      [`GET ${BASE}/events`]: (c) => {
+        if (c.url.includes("after=1")) throw new TypeError("Still offline");
+        return json(200, { events: [userMsg(1, "hi")] });
+      },
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Connection reset");
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    typeComposer("late");
+    const user = userEvent.setup();
+    const submit = () => user.click(screen.getByRole("button", { name: en.chat.send }));
+    await submit();
+    expect(draftText()).toBe("late");
+    const { clientMessageId } = bodyOf(posts(calls, `${BASE}/messages`)[0]) as {
+      clientMessageId: string;
+    };
+    act(() => FakeEventSource.instances[0]?.emit("event", userMsg(2, "late", { clientMessageId })));
+    await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+    await submit();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    expect(draftText()).toBe("");
+  });
+
   it("a failed send keeps the clientMessageId for the retry; a changed draft gets a new one", async () => {
     let fail = 1;
     let seq = 2;

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { composer, createAgent, currentOrg, replies } from "./support/chat";
+import { composer, createAgent, currentOrg, replies, users } from "./support/chat";
 import { signIn } from "./support/sign-in";
 
 /**
@@ -46,4 +46,54 @@ test("send from / (the new conversation): the composer clears at once, the plann
   expect(lengths.size).toBeGreaterThanOrEqual(2);
   await expect(line).toHaveCount(0);
   await expect(page).toHaveURL(/\/chat\/[^/?#]+(#.*)?$/);
+});
+
+test("a lost acknowledgement reconciles once and a rejected draft remains editable", async ({
+  page,
+}) => {
+  await signIn(page);
+  const orgId = await currentOrg(page);
+  const agentId = await createAgent(page, orgId, "Cap recovery");
+  await page.goto(`/?agent=${agentId}`);
+  const input = composer(page);
+  await expect(input).toHaveAttribute("aria-placeholder", /^[^—]+$/);
+  await input.fill("echo:begin");
+  await input.press("Enter");
+  await expect(replies(page).last()).toHaveText("begin");
+  const thread = page.url();
+  const attempts: string[] = [];
+  await page.route("**/conversations/*/messages", async (route) => {
+    attempts.push(route.request().postDataJSON().clientMessageId);
+    if (attempts.length === 1) {
+      // Only the response is lost. The real kernel wrote the message.
+      const response = await route.fetch();
+      expect(response.ok()).toBe(true);
+      await route.abort("connectionreset");
+      return;
+    }
+    // Break the second request before the kernel validates it. Forward the real rejection.
+    const response = await route.fetch({
+      postData: { ...route.request().postDataJSON(), clientMessageId: "" },
+    });
+    expect(response.status()).toBe(400);
+    await route.fulfill({ response });
+  });
+  const lost = page.waitForEvent("requestfailed", (r) => r.url().endsWith("/messages"));
+  await input.fill("echo:once");
+  await input.press("Enter");
+  await lost;
+  await expect(replies(page).last()).toHaveText("once");
+  await expect(users(page).filter({ hasText: "echo:once" })).toHaveCount(1);
+  await expect(input).toHaveText("");
+  await input.fill("echo:rejected");
+  await input.press("Enter");
+  await expect.poll(() => attempts.length).toBe(2);
+  await expect(input).toHaveText("echo:rejected");
+  await expect(users(page).filter({ hasText: "echo:rejected" })).toHaveCount(0);
+  expect(attempts).toHaveLength(2);
+  expect(new Set(attempts).size).toBe(2);
+  await expect(page).toHaveURL(thread);
+  await page.reload();
+  await expect(users(page)).toHaveCount(2);
+  await expect(users(page).last()).toHaveText("echo:once");
 });

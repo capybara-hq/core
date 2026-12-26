@@ -455,7 +455,31 @@ export function useConversation(orgId: string, conversationId: string): Conversa
 
   const sendMutation = useAppMutation({
     fn: async (m: MessageInput) => {
-      const { event } = await postMessage(orgId, conversationId, m);
+      const logged = () =>
+        qc
+          .getQueryData<EventWindow>(keys.org(orgId).conversation(conversationId).events())
+          ?.events.findLast(
+            (entry) =>
+              entry.type === "user_message" && entry.payload.clientMessageId === m.clientMessageId,
+          );
+      // A stream receipt may have arrived since a failed send restored this draft.
+      const previous = logged();
+      if (previous) return previous;
+      let event: ConversationEvent;
+      try {
+        ({ event } = await postMessage(orgId, conversationId, m));
+      } catch (error) {
+        // A lost acknowledgement can follow a committed write. Never replay the POST.
+        if (error instanceof ApiClientError && error.status > 0 && error.status < 500) throw error;
+        if (!logged()) {
+          // Preserve the send error if the connection is still down. The stream may
+          // confirm acceptance even when this read fails.
+          await catchUpEvents(qc, orgId, conversationId).catch(() => undefined);
+        }
+        const confirmed = logged();
+        if (!confirmed) throw error;
+        return confirmed;
+      }
       catchingUp.current = false;
       appendEvents(qc, orgId, conversationId, [event]);
       return event;
