@@ -1684,7 +1684,7 @@ div.r-textarea textarea {
 :is([data-ref-block^="template-list-"], [data-ref-block^="template-form-"]) :is(.r-form-card, .r-stat) {
   box-shadow: inset 0 0 0 1px var(--cb-line-card);
 }
-:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"]) .r-sidebar {
+:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"], [data-ref-block^="template-conversation-"]) .r-sidebar {
   & .r-sb-org > .cb-icon,
   & .r-theme {
     display: none;
@@ -3341,6 +3341,9 @@ div.r-textarea textarea {
   height: var(--cb-control-dense);
   color: var(--cb-muted);
 }
+.r-composer:not([data-touch]) .r-context-meter {
+  margin-inline: 2px;
+}
 .r-context-meter[data-tone="fail"] {
   color: var(--cb-fail);
 }
@@ -4280,7 +4283,7 @@ div.r-textarea textarea {
   overflow: clip;
 }
 .r-conv-main {
-  min-width: var(--cb-layout-chat-min);
+  min-width: calc(var(--cb-layout-chat-min) - 2 * var(--cb-space-2));
 }
 .r-conv-cols {
   flex: 1;
@@ -8967,7 +8970,7 @@ span.r-scal-daynum {
   padding: var(--cb-space-1);
   border: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   color: var(--cb-ink);
   box-shadow: var(--cb-shadow-1);
 }
@@ -9072,6 +9075,9 @@ span.r-scal-daynum {
 }
 .r-cmm-badge {
   flex: none;
+  font-size: var(--cb-type-small-size);
+  line-height: 14px;
+  border: 1px solid transparent;
   color: var(--cb-warn);
 }
 /* the drill → on a row with a second level (a connector's resources) */
@@ -9244,6 +9250,9 @@ span.r-scal-daynum {
   background: var(--cb-hover);
   color: var(--cb-ink);
   font: inherit;
+}
+.r-cmm-sheet .r-cmm-search {
+  font-size: 16px;
 }
 .r-cmm-search::placeholder {
   color: var(--cb-faint);
@@ -9598,6 +9607,16 @@ span.r-scal-daynum {
   font: inherit;
   white-space: nowrap;
 }
+.r-options-chip {
+  padding-inline: var(--cb-space-2);
+}
+.r-cframe[data-touch] .r-composer-place .cb-icon {
+  width: 15px;
+  height: 15px;
+}
+.r-cframe[data-bare] > .r-composer-place > .r-picker {
+  padding-inline: var(--cb-space-2);
+}
 .r-options-chip > .r-place-value:nth-of-type(5),
 .r-options-chip > .r-place-sep:nth-of-type(4) {
   display: none;
@@ -9860,4 +9879,94 @@ span.r-scal-daynum {
 .r-fullscreen-dialog .r-btn[data-variant="danger-solid"] {
   background: var(--cb-fail);
   color: var(--cb-on-accent);
+}
+
+/* Conversation templates. The split reserves the two paper margins inside chat-min.
+   At the sheet breakpoint the catalog scopes its inline overlay to the workspace. */
+.r-conv-app[data-sheet] > .r-sheet-scrim {
+  left: var(--cb-layout-sidebar-rail);
+}
+.r-conv-app[data-sheet] > .r-sidebar[data-mode="rail"] .r-sb-foot {
+  padding-left: 0;
+}
+.r-conv-app:has(> .r-rpanel:not(.r-sheet)) .r-conv-composer .r-picker-detail {
+  display: none;
+}
+
+/* New conversation at the 1280 × 820 reference viewport. */
+.r-lake {
+  position: relative;
+  container-type: size;
+}
+.r-lake::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: min(16.7cqw, 31cqh);
+  background: url("/design/styles/lake/afterglow.png") 96% 97.5% / 123% auto no-repeat;
+  mask-image: linear-gradient(transparent, black 25%);
+}
+.r-lake .r-conv-scroll {
+  position: relative;
+  flex-direction: column;
+  padding-bottom: calc(var(--cb-space-8) + var(--cb-space-3));
+}
+.r-sky, .r-lake .r-conv-scroll::after {
+  flex: 1 0 0;
+  width: 100%;
+}
+.r-lake .r-conv-scroll::after {
+  content: "";
+}
+.r-sky {
+  position: relative;
+  overflow: hidden;
+}
+.r-lake-editor {
+  position: relative;
+}
+.r-lake-editor::before {
+  content: "";
+  position: absolute;
+  bottom: calc(100% - 2px);
+  right: var(--cb-space-4);
+  width: 46px;
+  height: 36px;
+  background: url("/design/styles/lake/orange.svg") center / contain no-repeat;
+}
+.r-lake .r-agent-chip[aria-pressed="true"] {
+  border-color: var(--cb-line-strong);
+  box-shadow: inset 0 0 0 1px var(--cb-line-strong);
+}
+[data-theme="dark"] .r-lake {
+  background: linear-gradient(var(--cb-bg) 60%, color-mix(in srgb, var(--cb-bg), var(--cb-accent) 5%));
+}
+[data-theme="dark"] .r-lake::before {
+  background-image: url("/design/styles/lake/amber.png");
+  mask-image: linear-gradient(transparent, black 28%);
+}
+[data-theme="dark"] .r-moon {
+  position: absolute;
+  left: 79%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 284px;
+  height: 168px;
+  background: url("/design/styles/lake/amber.png") -1053px -52px / 1420px auto no-repeat;
+  mask-image: radial-gradient(ellipse, black 30%, transparent 70%);
+}
+[data-theme="dark"] .r-stars {
+  position: absolute;
+  inset: 0 4% 8%;
+}
+[data-theme="dark"] .r-stars i {
+  position: absolute;
+  width: 1.4px;
+  height: 1.4px;
+  background: color-mix(in srgb, var(--cb-ink), var(--cb-accent) 36%);
+  box-shadow: 0 0 3px color-mix(in srgb, var(--cb-accent) 40%, transparent);
+}
+.r-stars i:nth-child(7n) {
+  width: 2px;
+  height: 2px;
 }

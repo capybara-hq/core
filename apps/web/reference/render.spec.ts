@@ -157,11 +157,23 @@ for (const name of PAGES) {
     test(`${name} (${theme})`, async ({ page }) => {
       const errors: string[] = [];
       page.on("pageerror", (e) => errors.push(e.message));
+      const artwork: string[] = [];
+      if (name === "template-conversation") {
+        page.on("response", (response) => {
+          const path = new URL(response.url()).pathname;
+          if (path.startsWith("/design/styles/lake/") && response.ok()) artwork.push(path);
+        });
+      }
       await inject(page);
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.goto(`/${name}.html?theme=${theme}`);
       await expect(page.locator("body")).toHaveAttribute("data-ready", "1");
       expect(errors).toEqual([]);
+      if (name === "template-conversation") {
+        const shore = theme === "dark" ? "amber" : "afterglow";
+        expect(artwork).toContain(`/design/styles/lake/${shore}.png`);
+        expect(artwork).toContain("/design/styles/lake/orange.svg");
+      }
       await page.evaluate(async () => {
         await document.fonts.ready;
       });

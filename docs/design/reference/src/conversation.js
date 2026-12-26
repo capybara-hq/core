@@ -802,7 +802,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function modelSheet() {
     const PU = F.PICKER_UNAVAILABLE_FIXTURE;
     const opt = (m, checked) =>
-      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span><span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
+      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span>${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
     const off = (r) =>
       `<li class="r-options-unavailable-row" data-part="options-unavailable-row"><span class="r-options-body"><span class="r-ellipsis">${esc(r.label)}</span><span class="r-options-desc" data-part="options-desc">${esc(r.status)}</span></span>${r.action ? `<button class="r-btn" data-variant="default" data-step="dense" aria-label="${esc(`${r.action} · ${r.label}`)}">${esc(r.action)}</button>` : ""}</li>`;
     const groups = C.models
@@ -956,7 +956,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
             .map((m) => {
               const sel = g.provider === C.selected.provider && m.id === C.selected.model;
               const tag = gi === 0 && m === g.models[0] ? '<span class="r-tag">智能体默认</span>' : "";
-              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
+              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${icon("cpu", 16)}${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
             })
             .join("");
           return `<div class="r-menu-label">${esc(g.label)}</div>${items}${offRows(g)}`;
@@ -989,7 +989,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const all = L.groups.flatMap((g) => g.models.map((m) => ({ ...m, group: g.label })));
       const at = all.findIndex((m) => m.id === L.selected);
       const item = (m, selected) =>
-        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}"><span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
+        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}">${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
       const rows = `<div class="r-menu-label">当前与默认</div>${item(all[at], true)}<div class="r-menu-label">${esc(L.groups[0].label)}</div>${L.groups[0].models.map(m => item(m, false)).join("")}`;
       body = `<input class="r-menu-filter" placeholder="搜索模型" aria-label="搜索模型"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;
@@ -1089,7 +1089,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function composerMenuSheet(resources) {
     const M = F.COMPOSER_MENU_FIXTURE;
     const title = resources ? esc(M.resources.title) : "技能与命令";
-    const back = resources ? `<button class="r-cmm-sheet-back" aria-label="返回">${icon("chevron-left", 14)}</button>` : "";
+    const back = resources ? `<button class="r-cmm-sheet-back" aria-label="返回">${icon("chevron-left", 16)}</button>` : "";
     const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head">${back}<h2 class="r-cmm-sheet-title">${title}</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
     const body = `<div class="r-cmm-sheet-body"><input class="r-cmm-search" data-part="composer-menu-search" type="search" placeholder="搜索" aria-label="搜索"><div data-part="composer-menu">${cmmList(resources ? M.resources.groups : M.slash, { sheet: true, empty: M.empty.slash })}</div></div>`;
     return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="${title}" data-part="composer-menu-sheet">${head}${body}</div></div>`;
@@ -1436,7 +1436,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
 
   function subPanelBody() {
     const SP = S.panel;
-    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel">已使用 Acme 文档: 搜索文件 <span class="r-em">${esc(SP.current)}</span></span></div></div>`;
+    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b class="r-em">Acme 文档 [search_files]</b> ${esc(SP.current)}</span></div></div>`;
   }
 
   function filePanelBody(kind) {
@@ -1582,7 +1582,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         return sec(
           "后台任务",
           "",
-          `${B.running.map((r) => `<div class="r-bgrow">${spin()}<span class="r-ellipsis r-grow">${esc(r.name)}</span><span class="r-muted">${esc(r.duration)}</span>${iconBtn("square", K.stop, { step: "dense", size: 12 })}</div>`).join("")}<a class="r-pmore" href="#">已完成 ${B.completed} 项${icon("chevron-right", 12)}</a>`,
+          `${B.running.map((r) => `<div class="r-bgrow">${spin()}<span class="r-ellipsis r-grow">${esc(r.name)}</span><span class="r-muted">${esc(r.duration.replace(/^(\d+):(\d+)$/, "$1 分 $2 秒"))}</span>${iconBtn("square", K.stop, { step: "dense", size: 12 })}</div>`).join("")}<a class="r-pmore" href="#">已完成 ${B.completed} 项${icon("chevron-right", 12)}</a>`,
           "",
           true,
         );
@@ -1607,7 +1607,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return `<div class="r-ucol"><div class="r-bubble">有需要规整的吗？</div></div>${prose("<p>文件较多，我先让子智能体列出完整目录树，同时对照流程实际读写的文件。</p>")}<div class="r-chatcol">${subGroup({ state: "running" })}</div>${prose("<p>目录树还在生成，我先整理当前版本流程引用的文件和文件夹 ID……</p>")}`;
     if (kind === "file")
       return `<div class="r-ucol"><div class="r-bubble">把差异整理成表格</div></div>${toolGroup(T.done.slice(0, 3))}${prose("<p>整理好了，一共 14 行差异，按收款人汇总在第二个工作表：</p>")}${fileCard(FI.outputs[0])}`;
-    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel">正在核对总账<span class="r-faint"> · ${esc(C.stats.elapsed)}</span></span></div>`;
+    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b class="r-em">Bash</b> 正在核对总账<span class="r-faint"> · ${esc(C.stats.elapsed)}</span></span></div>`;
   }
 
   function template(o) {
@@ -1616,8 +1616,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     if (o.state === "new") {
       // The new conversation page (agent profile design §4): greeting, agents row, quick actions
       // and the composer without its agent picker (NEW_CONVERSATION, below).
-      const body = `<div class="r-conv-new" data-start>${NEW_CONVERSATION.greeting}${NEW_CONVERSATION.row}${composer({ state: "new", noAgent: true, quick: true })}</div>`;
-      return `<div class="r-app">${sidebar({ mode: "full", active: "new", activeConversation: null })}<main class="r-main"><header class="r-titlebar"><span class="r-title" data-untitled>${esc(F.NEW_CONVERSATION_LABEL)}</span></header><div class="r-conv-scroll" data-center>${body}</div></main></div>`;
+      // The sky and the shore use separate crops of the approved new-chat artwork.
+      const stars = Array.from({ length: 56 }, (_, i) =>
+        `<i style="left:${(i * 137.142 + 8) % 99}%;top:${(i * i * 3.81 + 17 * i + 12) % 91}%;opacity:${0.24 + ((i * 47) % 64) / 100}"></i>`,
+      ).join("");
+      const sky = `<div class="r-sky" aria-hidden="true"><div class="r-moon"></div><div class="r-stars">${stars}</div></div>`;
+      const body = `<div class="r-conv-new" data-start>${NEW_CONVERSATION.greeting}${NEW_CONVERSATION.row}<div class="r-lake-editor">${composer({ state: "new", noAgent: true, quick: true })}</div></div>`;
+      return `<div class="r-app">${sidebar({ mode: "full", active: "new", activeConversation: null })}<main class="r-main"><header class="r-titlebar"><span class="r-title" data-untitled>${esc(F.NEW_CONVERSATION_LABEL)}</span></header><div class="r-conv-center r-lake"><div class="r-conv-scroll" data-center>${sky}${body}</div></div></main></div>`;
     }
     if (o.state === "loading") {
       // Every part on its way (spec §5.4): a title bar, three thread turns, the composer inert, and
@@ -1642,7 +1647,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     // The properties panel in the narrow sheet (spec §6.16.17): the sheet is the box, its sections
     // are heading and hairline groups (no ground, radius or hairline of their own).
     if (o.state === "properties-sheet")
-      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
+      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><header class="r-panel-head"><span class="r-grow">属性面板</span>${iconBtn("x", "关闭")}</header><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
     return `<div class="r-app r-conv-app"${sheet ? " data-sheet" : ""}>${side}${main}${panel}</div>`;
   }
 
