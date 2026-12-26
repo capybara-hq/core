@@ -37,3 +37,14 @@ for (const theme of THEMES) {
     });
   }
 }
+
+test("overview retry stays on the error summary line above the raw detail", async ({ page }) => {
+  await openInteractive(page, "/dev/ui/reference/overview-section");
+  await page.evaluate(() => document.fonts.ready);
+  const error = page.locator('[data-ref-block="overview-section-error"]');
+  const summary = error.locator('[data-part="error-detail-summary"]');
+  const retry = error.locator('[data-part="overview-section-retry"]');
+  await expect(retry).toBeVisible();
+  const top = (element: typeof summary) => element.evaluate((el) => el.getBoundingClientRect().top);
+  expect(Math.abs((await top(summary)) - (await top(retry)))).toBeLessThanOrEqual(1);
+});
