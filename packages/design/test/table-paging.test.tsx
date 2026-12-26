@@ -274,6 +274,29 @@ describe("DataTable paging below 600", () => {
     expect(capped.p.onPage).toHaveBeenCalledWith(501, "append");
   });
 
+  it("shows pending recovery at 320 with no rows to host the list end", () => {
+    const { container } = renderAtClass(320, table({ page: 2, total: 40, loading: true }, []).ui);
+    expect(container.querySelector('[data-empty="loading"]')).not.toBeNull();
+    expect(container.querySelector('[data-part="table"]')?.getAttribute("aria-busy")).toBe("true");
+  });
+
+  it("offers retry at 320 when reading the last remaining page fails", async () => {
+    const onPage = vi.fn();
+    const retry = vi.fn();
+    const view = renderAtClass(320, table({ page: 3, total: 40, onPage }, []).ui);
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(2);
+    view.rerender(
+      <DesignProvider locale="zh">
+        {table({ page: 2, total: 40, onPage, error: { retry, code: "E_TIMEOUT" } }, []).ui}
+      </DesignProvider>,
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("E_TIMEOUT");
+    await userEvent.setup().click(within(alert).getByRole("button", { name: "重试" }));
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(onPage).toHaveBeenCalledTimes(1);
+  });
+
   it("a page in flight is the end's skeleton row; a failure the end's retry", () => {
     const loading = table({ loading: true });
     const r = renderAtClass(390, loading.ui);

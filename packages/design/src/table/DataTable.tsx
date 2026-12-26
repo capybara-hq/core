@@ -165,7 +165,7 @@ export function DataTable<T>({
   const classForm = useClassForm();
   const mappedCompact = mapped && classForm === "compact";
   // From 600 (and before hydration) a paged table shows one page: a page in flight dims it under
-  // the loading bar, a failed page is the error state; below 600 its end carries both.
+  // the loading bar, a failed page is the error state. Compact rows use their list end.
   const pagingWide = paging !== undefined && classForm !== "compact";
   // Rows appended below 600 hold pages `first` to `page`: from 600 only page `page`'s are drawn.
   const rows =
@@ -173,7 +173,9 @@ export function DataTable<T>({
       ? givenRows.slice((paging.page - paging.first) * paging.size)
       : givenRows;
   const pageLoading = pagingWide && paging.loading === true;
-  const pageError = pagingWide && paging.error != null ? paging.error : null;
+  // Recovering from an empty last page leaves no rows to host a compact list end.
+  // Show loading and retry in the table body at every width in that case.
+  const pageError = pagingWide || rows.length === 0 ? (paging?.error ?? null) : null;
   // A settled empty page can follow deletion of its last row. Ask the owner to
   // navigate once, retaining its snapshot and filters. A cap is not an exact count.
   const recoveryPage =
@@ -234,7 +236,7 @@ export function DataTable<T>({
   };
 
   const kind =
-    state === "loading"
+    state === "loading" || (state === "ready" && rows.length === 0 && paging?.loading)
       ? "loading"
       : state === "error" || pageError !== null
         ? "error"
