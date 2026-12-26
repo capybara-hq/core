@@ -894,6 +894,44 @@ describe("host device services", () => {
     }
   });
 
+  it("keeps an open file review stable across page refreshes without extending it", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    setFakeHostConsent(deviceId, KEY, true);
+    const request = async (args: string[] = []) => {
+      await expect(
+        access.ensureHostService(CALLER, person(me, deviceId), { ...echoHostServiceSpec(), args }),
+      ).rejects.toMatchObject({ code: "host_consent_missing" });
+    };
+    const url = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
+    const list = async () => (await me.req({ method: "GET", url })).json().pending;
+    const decide = (intentId: string, allow: boolean) =>
+      me.req({ method: "POST", url, payload: { intentId, allow } });
+    await request();
+    const [first] = await list();
+    await request();
+    expect(await list()).toEqual([first]);
+    // The file digest is unchanged but the launch arguments differ.
+    await request(["changed"]);
+    const [second] = await list();
+    expect(second.digest).toBe(first.digest);
+    expect(second.intentId).not.toBe(first.intentId);
+    expect((await decide(first.intentId, true)).statusCode).toBe(409);
+    await db
+      .updateTable("device_host_decisions")
+      .set({ expires_at: new Date(0) })
+      .where("id", "=", second.intentId)
+      .execute();
+    await request(["changed"]);
+    const [third] = await list();
+    expect(third.intentId).not.toBe(second.intentId);
+    expect((await decide(second.intentId, true)).statusCode).toBe(409);
+    expect((await decide(third.intentId, false)).statusCode).toBe(201);
+    await request(["changed"]);
+    expect((await list())[0].intentId).not.toBe(third.intentId);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+  });
+
   it("binds first start to the owner session and immutable pending files exactly once", async () => {
     const me = await newMember(),
       other = await newMember();
@@ -908,6 +946,9 @@ describe("host device services", () => {
     expect(list.statusCode, list.body).toBe(200);
     const [{ intentId, digest }] = list.json().pending;
     expect(digest).toBe(deviceServiceFilesDigest(echoHostServiceSpec().files));
+    await expect(
+      access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec()),
+    ).rejects.toMatchObject({ code: "host_consent_missing" });
     const payload = { intentId, allow: true };
     const { token } = await apiTokensFor(db).createPersonal(me.accountId, { name: "cli" });
     expect(

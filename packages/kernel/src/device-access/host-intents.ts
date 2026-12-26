@@ -192,6 +192,26 @@ export class HostIntents {
         (r) => r?.revision ?? 0,
       );
       const scope: Start = { ...plan, machineId, epoch, ceilingRevision, revisions };
+      const serialized = JSON.stringify(scope);
+      // Refreshing a page must not invalidate the owner's open review or renew its deadline.
+      // Conversation starts keep their own message binding and expiry job.
+      if (!first) {
+        const pending = await this.db
+          .selectFrom("device_host_decisions")
+          .select("id")
+          .where("org_id", "=", w.orgId)
+          .where("device_id", "=", w.deviceId)
+          .where("account_id", "=", w.accountId)
+          .where("kind", "=", "start")
+          .where("conversation_id", "is", null)
+          .where("turn_id", "is", null)
+          .where("closed_at", "is", null)
+          .where("decision", "is", null)
+          .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+          .where(sql<boolean>`scope = ${serialized}::jsonb`)
+          .executeTakeFirst();
+        if (pending) return null;
+      }
       const id = randomUUID();
       await this.db
         .updateTable("device_host_decisions")
@@ -211,7 +231,7 @@ export class HostIntents {
           org_id: w.orgId,
           device_id: w.deviceId,
           account_id: w.accountId,
-          scope: JSON.stringify(scope),
+          scope: serialized,
           kind: "start",
           expires_at: sql<Date>`clock_timestamp()+interval '10 minutes'`,
         })
