@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.230
+
+### Patch Changes
+
+- 7c831ce: Keep an unexpired host service file approval request valid when a page refresh requests the same launch with the same permissions.
+- Updated dependencies [1bcd47d]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.154
+
 ## 0.1.0-rc.229
 
 ### Patch Changes

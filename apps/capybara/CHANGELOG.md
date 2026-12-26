@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.260
+
+### Patch Changes
+
+- f29202d: Keep desktop search clear of window controls, make long page descriptions keyboard accessible, and keep table filters, selection and paging aligned across screen sizes.
+- Updated dependencies [7c831ce]
+  - @capybara-hq/kernel@0.1.0-rc.230
+
 ## 0.1.0-rc.259
 
 ### Patch Changes
