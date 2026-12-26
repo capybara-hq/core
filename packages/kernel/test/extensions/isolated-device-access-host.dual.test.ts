@@ -32,6 +32,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { grantIsolatedRevisions } from "../../../testing/src/isolation/kernel.js";
 import { closeKernelApp, kernelAppHttp, kernelAppPort, startKernelApp } from "../../src/app.js";
 import { resolveCapacity, STANDARD_CAPACITY } from "../../src/config/capacity-presets.js";
+import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ServiceEventProcessor, ServiceEvents } from "../../src/device-access/service-events.js";
@@ -172,7 +173,15 @@ export default defineExtension({
       async targets() {
         return [{ key: "agent", label: { en: String(process.pid), zh: "智能体" }, devices: [] }];
       },
-      async start() {}, async send() {}, async answer() {}, async stop() {}, async deleted() {},
+      async start() {}, async send() {}, async answer() {}, async stop(a) {
+        try {
+          await ctx.deviceAccess.hostRequest({ person: a.person, deviceId: a.deviceId }, {
+            service: SVC, body: enc(JSON.stringify({ op: "stop", conversationId: a.conversationId })),
+            timeoutMs: 4000, ifRunning: true });
+        } catch (error) {
+          if (error.code !== "not_running") throw error;
+        }
+      }, async deleted() {},
     });
     ctx.deviceAccess.onServiceEvent(SVC, async (e) => {
       const m = JSON.parse(dec(e.body));
@@ -814,6 +823,116 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
       invoke.mockRestore();
       endCall(call);
     }
+  });
+
+  it("delivers target stop to the running service without an ensure or a wake", async () => {
+    const machine = await machineOf(owner);
+    const deviceId = machine.deviceId;
+    const conversationId = await conversation(owner.accountId, deviceId);
+    expect(await action(owner, "run", { deviceId })).toEqual({
+      status: 200,
+      text: 'ok running {"op":"detect"}',
+    });
+    await withOrgScope(orgId, async () => {
+      await db
+        .updateTable("conversations")
+        .set({ external_delivered_seq: 1 })
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .execute();
+      const messageId = randomUUID();
+      const append = (seq: number, type: string, payload: object) =>
+        db
+          .insertInto("conversation_events")
+          .values({
+            org_id: orgId,
+            conversation_id: conversationId,
+            seq,
+            type,
+            payload: JSON.stringify(payload),
+          })
+          .execute();
+      await append(1, "external_user_message", { messageId, deliverySeq: 1, text: "first" });
+      // A late completion of a different turn does not settle this stop.
+      await append(2, "external_turn", { state: "ended", treeId: "tree", turnId: randomUUID() });
+      machine.ops.length = 0;
+      const stop = (seq = 1) =>
+        appA()
+          .get(ExternalConversationsService)
+          .deliver(
+            { orgId, conversationId, call: "stop", seq },
+            false,
+            new AbortController().signal,
+          );
+      await stop();
+      expect(machine.ops).toEqual(["service.status", "service.request"]);
+
+      // A retry after this turn completed must not interrupt the next turn.
+      await append(3, "external_turn", { state: "ended", treeId: "tree", turnId: messageId });
+      const next = randomUUID();
+      await append(4, "external_user_message", {
+        messageId: next,
+        deliverySeq: 2,
+        text: "next",
+      });
+      machine.ops.length = 0;
+      await stop(3);
+      await stop();
+      expect(machine.ops).toEqual([]);
+
+      // A closed unsent claim is reclaimable. Only accepted and closed is terminal
+      // when the daily display budget prevented the end event from being logged.
+      const decision = randomUUID();
+      await db
+        .insertInto("device_host_decisions")
+        .values({
+          id: decision,
+          org_id: orgId,
+          account_id: owner.accountId,
+          device_id: deviceId,
+          conversation_id: conversationId,
+          tree_id: "tree",
+          turn_id: next,
+          kind: "message",
+          scope: "{}",
+          decision: JSON.stringify({ outcome: "unsent" }),
+          closed_at: new Date(),
+        })
+        .execute();
+      const held = hold(machine, (body) => body.op === "service.status");
+      const inFlight = stop(4);
+      try {
+        await Promise.race([held.arrived, inFlight]);
+        await db
+          .updateTable("device_host_decisions")
+          .set({ decision: JSON.stringify({ outcome: "accepted" }) })
+          .where("org_id", "=", orgId)
+          .where("id", "=", decision)
+          .execute();
+      } finally {
+        held.release();
+      }
+      await inFlight;
+      expect(machine.ops).toEqual(["service.status"]);
+      machine.ops.length = 0;
+      await stop(4);
+      expect(machine.ops).toEqual([]);
+      await append(5, "external_user_message", {
+        messageId: randomUUID(),
+        deliverySeq: 3,
+        text: "last",
+      });
+
+      await db
+        .updateTable("device_instances")
+        .set({ status: "suspended" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+      machine.ops.length = 0;
+      await stop(5);
+      expect(machine.ops).toEqual([]);
+    });
   });
 
   it("(a) starts the host service from the child and delivers a real event into the owner's conversation, on either replica", async () => {

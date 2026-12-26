@@ -16,6 +16,7 @@ type AccountPrincipal = Extract<DeviceCallPrincipal, { kind: "account" }>;
  */
 export interface NarrowOwner {
   readonly entry: NarrowEntry;
+  readonly targetCall?: ConversationTargetCall;
   readonly methods: readonly DeviceHostMethod[];
   readonly owner: AccountPrincipal;
   readonly orgId: string;
@@ -188,6 +189,7 @@ async function narrow(
   bind: {
     conversationId: string | null;
     methods?: readonly DeviceHostMethod[];
+    targetCall?: ConversationTargetCall;
     spec?: { service: string; digest: string };
     plugin?: string;
     tag?: string;
@@ -216,6 +218,7 @@ async function narrow(
       deviceId: device.deviceId,
       provider,
       ...(bind.spec && { spec: Object.freeze({ ...bind.spec }) }),
+      ...(bind.targetCall && { targetCall: bind.targetCall }),
       ...(bind.plugin !== undefined && { plugin: bind.plugin }),
       ...(bind.tag !== undefined && { tag: bind.tag }),
       live,
@@ -396,6 +399,7 @@ export async function conversationTargetAuthority(
     conversationId: target.conversationId,
     methods,
     plugin: target.plugin,
+    targetCall: target.call,
     rows: async (owner) => {
       const c = await db
         .selectFrom("conversations")

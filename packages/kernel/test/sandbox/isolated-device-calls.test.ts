@@ -728,7 +728,24 @@ describe("narrow owner entries", () => {
       const stop = await of("stop");
       if (!stop) throw new Error("expected an authority");
       await refused(() => facade(stop).ensureService?.(h, spec(), rules, signal()));
+      const probe: DeviceServiceSpec = {
+        name: "local-agents.agents",
+        runtime: "node",
+        entry: "",
+        args: [],
+        files: {},
+      };
+      await refused(() =>
+        facade(stop).ensureService?.(h, probe, { ...rules, ifRunning: true }, signal()),
+      );
       expect(invoke).toHaveBeenCalledTimes(2);
+      await facade(stop).serviceStatus?.(h, probe.name, signal());
+      expect(principal()).toEqual({ kind: "worker" });
+      await facade(stop).serviceRequest?.(h, probe.name, new Uint8Array(), {
+        timeoutMs: 5000,
+        signal: signal(),
+      });
+      expect(principal()).toEqual({ ...owner, conversationId: "c7" });
     }));
 
   it.each([
