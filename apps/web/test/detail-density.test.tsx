@@ -90,9 +90,9 @@ it("appends compact audit events under the original snapshot and opens full targ
   stubInView();
   const event = {
     at,
-    actor: null,
-    viaToken: false,
-    viaAgent: false,
+    actor: { id: "a1", name: "Analyst".repeat(24), email: "private@example.org", avatarUrl: null },
+    viaToken: true,
+    viaAgent: true,
     action: "org.created",
     target: `target-${"x".repeat(120)}`,
     targetLabel: `${"Quarterly notes ".repeat(9)}2026`,
@@ -101,6 +101,9 @@ it("appends compact audit events under the original snapshot and opens full targ
   const rawAction = `plugin.${"long".repeat(40)}`;
   const first = Array.from({ length: 20 }, (_, i) => ({
     ...event,
+    actor: null,
+    viaToken: false,
+    viaAgent: false,
     id: String(40 - i),
     targetLabel: `Notes ${i}`,
     action: rawAction,
@@ -126,13 +129,72 @@ it("appends compact audit events under the original snapshot and opens full targ
   row.focus();
   await user.keyboard("{Enter}");
   const sheet = within(await screen.findByRole("dialog"));
+  expect(sheet.getByText(event.actor.name).getAttribute("data-pre")).toBe("true");
+  expect(sheet.queryByText(event.actor.email)).toBeNull();
+  expect(sheet.getByText(`${en.admin.audit.viaAgent} · ${en.admin.audit.viaToken}`)).toBeTruthy();
   expect(sheet.getByText(event.targetLabel)).toBeTruthy();
   expect(sheet.getByText(event.target)).toBeTruthy();
   await user.keyboard("{Escape}");
   await vi.waitFor(() => expect(document.activeElement).toBe(row));
   await user.click(table.getByText("Notes 0"));
   const previous = within(await screen.findByRole("dialog"));
+  expect(previous.getByText(en.admin.audit.system)).toBeTruthy();
   expect(previous.getByText(rawAction)).toBeTruthy();
   expect(previous.getByText(en.admin.audit.targetDeleted)).toBeTruthy();
   expect(previous.queryByText(event.targetLabel)).toBeNull();
+});
+
+it("keeps compact rows openable while appending but blocks stale rows during a failed replacement", async () => {
+  const path = "/settings/audit";
+  resetNavigation(path);
+  window.history.replaceState(null, "", path);
+  stubWindowWidth(320);
+  stubInView();
+  const rows = Array.from({ length: 20 }, (_, i) => ({
+    id: String(40 - i),
+    at,
+    actor: null,
+    viaAgent: false,
+    viaToken: false,
+    action: "org.created",
+    target: `target-${i}`,
+    targetLabel: null,
+    targetDeleted: false,
+  }));
+  let release = () => {};
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const routes = {
+    [`GET ${org}/audit`]: () => json(200, kernelPage(rows, { total: 21, asOf: "40", newer: 0 })),
+    [`GET ${org}/audit?page=2&size=20&asOf=40`]: async () => {
+      await pending;
+      return json(200, kernelPage([], { page: 2, total: 20, asOf: "40", newer: 0 }));
+    },
+    [`GET ${org}/audit/actors`]: () => json(200, { accounts: [], tokens: [], truncated: false }),
+  };
+  const calls = stubApi(routes);
+  const view = await renderRouteWithCache(path, routes, { locale: "en" });
+  await vi.waitFor(() => expect(calls.some((c) => c.url.includes("page=2"))).toBe(true));
+  const user = userEvent.setup();
+  await user.click(screen.getByText("target-0"));
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  const replacement = stubApi({
+    ...routes,
+    [`GET ${org}/audit`]: async () => {
+      await pending;
+      return json(403, { error: { code: "permission.denied", message: "Denied" } });
+    },
+  });
+  const next = `${path}?q=another`;
+  window.history.replaceState(null, "", next);
+  await view.navigate(next);
+  await vi.waitFor(() => expect(replacement.some((c) => c.url.includes("q=another"))).toBe(true));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByText("target-0"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  release();
+  await screen.findByRole("button", { name: /retry/i });
+  await user.click(screen.getByText("target-0"));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

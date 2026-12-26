@@ -2532,7 +2532,6 @@
     },
     "keepAwake": {
       "title": "Keep awake",
-      "description": "Whether the computer stops itself from sleeping for this device.",
       "label": "Keep the computer awake",
       "options": {
         "off": "Off",

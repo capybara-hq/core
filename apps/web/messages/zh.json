@@ -2520,7 +2520,6 @@
     },
     "keepAwake": {
       "title": "保持唤醒",
-      "description": "电脑是否为这台设备阻止自己休眠。",
       "label": "让电脑保持唤醒",
       "options": {
         "off": "关闭",

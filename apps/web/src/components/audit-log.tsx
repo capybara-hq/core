@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Avatar,
   Button,
   CellTitle,
   type Column,
@@ -28,6 +29,41 @@ import {
 import { addDays, dayIn, startOfDay } from "../lib/automation-calendar";
 import type { PagedQuery } from "../lib/query/paged";
 
+function actorLabel(e: AuditEvent, t: ReturnType<typeof useTranslations<"admin.audit">>) {
+  const name =
+    e.actor === null ? t("system") : (e.actor.name ?? e.actor.email ?? t("deletedAccount"));
+  const via = [...(e.viaAgent ? [t("viaAgent")] : []), ...(e.viaToken ? [t("viaToken")] : [])].join(
+    " · ",
+  );
+  return { name, via };
+}
+
+function ActorDetail({ event }: { event: AuditEvent }) {
+  const t = useTranslations("admin.audit");
+  const { name, via } = actorLabel(event, t);
+  const url = event.actor?.avatarUrl;
+  return (
+    <>
+      <Stack direction="row" align="start" gap={4}>
+        {event.actor && (
+          <Avatar
+            shape="circle"
+            size={16}
+            name={name}
+            value={url ? { kind: "image", src: url } : null}
+          />
+        )}
+        <Text pre>{name}</Text>
+      </Stack>
+      {via && (
+        <Text variant="small" tone="muted">
+          {via}
+        </Text>
+      )}
+    </>
+  );
+}
+
 /**
  * An audit table's columns, shared by the admin overview, `/admin/audit` and the org's
  * `/settings/audit` (admin overview spec §6.4; table pagination spec §3.1): Time, Actor (the name,
@@ -52,12 +88,7 @@ export function useAuditColumns(): Column<AuditEvent>[] {
       header: t("columns.actor"),
       compact: "subtitle",
       cell: (e) => {
-        const name =
-          e.actor === null ? t("system") : (e.actor.name ?? e.actor.email ?? t("deletedAccount"));
-        const via = [
-          ...(e.viaAgent ? [t("viaAgent")] : []),
-          ...(e.viaToken ? [t("viaToken")] : []),
-        ].join(" · ");
+        const { name, via } = actorLabel(e, t);
         if (e.actor === null) {
           return <CellTitle title={name} {...(via !== "" ? { description: via } : {})} />;
         }
@@ -418,15 +449,25 @@ export function AuditTable<F extends AuditFilters>({
   const t = useTranslations("admin.audit");
   const locale = useLocale();
   const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
-  // Keep only the key so a filter or snapshot change cannot leave stale event data on screen.
-  const [selectedId, select] = useState<string>();
+  // A replacement can retain unrelated rows while pending or after failure. During compact
+  // appends the first read still identifies the current snapshot and its rows remain usable.
+  const first = p.pageReads()[0];
+  const scope =
+    first?.data && !first.isPlaceholderData && !first.error
+      ? JSON.stringify([p.filters, first.data.page, first.data.size, first.data.asOf])
+      : undefined;
+  const [selection, select] = useState<{ scope: string; id: string }>();
   const selected =
-    selectedId === undefined ? undefined : p.rows.find((event) => event.id === selectedId);
-  if (selectedId !== undefined && !selected) select(undefined);
+    selection && selection.scope === scope
+      ? p.rows.find((event) => event.id === selection.id)
+      : undefined;
+  if (selection && !selected) select(undefined);
   const table = (
     <>
       <DataTable<AuditEvent>
-        onOpen={(event) => select(event.id)}
+        {...(scope !== undefined
+          ? { onOpen: (event: AuditEvent) => select({ scope, id: event.id }) }
+          : {})}
         label={label}
         columns={columns}
         rows={p.rows}
@@ -450,7 +491,9 @@ export function AuditTable<F extends AuditFilters>({
                 <Text variant="small" tone="muted">
                   {column.header}
                 </Text>
-                {column.key === "target" && selected.target !== null ? (
+                {column.key === "actor" ? (
+                  <ActorDetail event={selected} />
+                ) : column.key === "target" && selected.target !== null ? (
                   <>
                     {selected.targetLabel && (
                       <Text variant="prose" pre>
