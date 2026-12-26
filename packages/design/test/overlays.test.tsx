@@ -366,6 +366,41 @@ describe("Sheet", () => {
 });
 
 describe("Menu", () => {
+  it("keeps long menus within the available height and opens without moving", () => {
+    const css = readFileSync(resolve(import.meta.dirname, "../src/styles/overlays.css"), "utf8");
+    expect(css).toMatch(
+      /\.cb-menu \{[^}]*max-height: var\(--radix-dropdown-menu-content-available-height/,
+    );
+    expect(css).toMatch(/\.cb-menu \{[^}]*overflow-y: auto/);
+    expect(css).toMatch(/\.cb-popover,\s*\.cb-menu \{[^}]*animation: cb-fade /);
+  });
+
+  it("skips disabled choices and returns focus inside the still open dialog", async () => {
+    const user = userEvent.setup();
+    zh(
+      <Dialog open onOpenChange={vi.fn()} title="设置" footer={null}>
+        <Menu
+          trigger={<Button>操作</Button>}
+          items={[
+            { label: "复制", onSelect() {} },
+            { label: "移动", disabled: true, onSelect() {} },
+            { label: "重命名", onSelect() {} },
+          ]}
+        />
+      </Dialog>,
+    );
+    const trigger = screen.getByRole("button", { name: "操作" });
+    trigger.focus();
+    await user.keyboard("{ArrowDown}");
+    await screen.findByRole("menu");
+    await user.keyboard("{Home}{ArrowDown}");
+    expect(document.activeElement?.textContent).toBe("重命名");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("danger 项排最后且其前有分隔线", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

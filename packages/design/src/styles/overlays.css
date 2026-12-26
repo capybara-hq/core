@@ -59,7 +59,7 @@
   max-height: calc(100dvh - 32px);
   background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-2);
   animation: cb-fade-in var(--cb-motion) ease-out;
@@ -210,10 +210,10 @@
   min-width: 160px;
   background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-1);
-  animation: cb-fade-in var(--cb-motion) ease-out;
+  animation: cb-fade var(--cb-motion) ease-out;
 }
 .cb-popover {
   padding: 12px;
@@ -222,6 +222,9 @@
   padding: 0;
 }
 .cb-menu {
+  max-height: var(--radix-dropdown-menu-content-available-height, 100dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 0;
 }
 /* Below its trigger a menu is at least as wide as the trigger (spec §6.7). */
@@ -307,7 +310,7 @@
   white-space: nowrap;
 }
 .cb-menu-shortcut {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
 }
 .cb-menu-sep {
