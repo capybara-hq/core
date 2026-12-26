@@ -167,25 +167,27 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
         {context ? (
           <div data-tone={context.over || context.pct > 100 ? "fail" : undefined}>
             <div className="cb-usage-line">
-              <span>{used}</span>
-              {"used" in context ? (
-                <small>
-                  {context.used.toLocaleString(locale)} / {context.total.toLocaleString(locale)}
-                </small>
+              <span>
+                {used}
+                {"used" in context ? (
+                  <small>
+                    {context.used.toLocaleString(locale)} / {context.total.toLocaleString(locale)}
+                  </small>
+                ) : null}
+              </span>
+              {usage.onCompact ? (
+                <Button
+                  density="dense"
+                  variant="secondary"
+                  disabled={pending}
+                  loading={pending}
+                  onClick={compact}
+                >
+                  {t("composer.compactNow")}
+                </Button>
               ) : null}
             </div>
             <UsageMeter label={used} pct={context.pct} />
-            {usage.onCompact ? (
-              <Button
-                density="dense"
-                variant="secondary"
-                disabled={pending}
-                loading={pending}
-                onClick={compact}
-              >
-                {t("composer.compactNow")}
-              </Button>
-            ) : null}
             {failed ? <div role="alert">{t("overlay.actionFailed")}</div> : null}
           </div>
         ) : null}

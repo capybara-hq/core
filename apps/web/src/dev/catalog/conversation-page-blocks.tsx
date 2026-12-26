@@ -818,7 +818,18 @@ function composerBlocks(): ReactNode {
       ))}
       {([43, 86] as const).map((pct) => (
         <Block key={pct} id={pct >= 80 ? "composer-context-meter-over" : "composer-context-meter"}>
-          <ComposerBox {...composerProps("idle")} context={{ pct, over: pct >= 80 }} />
+          <ComposerBox
+            {...composerProps("idle")}
+            usage={{
+              context: { pct, over: pct >= 80 },
+              ...(pct === 43
+                ? {
+                    accountWindows: [{ id: "session", label: "5 h", remainingRatio: 0.62 }],
+                    onCompact: async () => {},
+                  }
+                : {}),
+            }}
+          />
         </Block>
       ))}
       {/* the prompt suggestion as the placeholder, with the touch button drawn (spec §6.16.2) */}

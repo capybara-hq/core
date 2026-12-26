@@ -94,3 +94,9 @@
   margin-top: var(--cb-space-2);
   color: var(--cb-fail);
 }
+.cb-usage-body .cb-meter:last-child {
+  margin-bottom: 0;
+}
+.cb-usage-line > span > small {
+  display: block;
+}
