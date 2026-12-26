@@ -25,6 +25,7 @@ const bash: ToolInfo = {
 const info = new Map([[bash.key, bash]]);
 const reasoningOf = () => false;
 const scenes = {
+  p: "prose",
   g: "grow",
   v: "virtual",
   f: "finish",
@@ -85,6 +86,34 @@ function logFor(scene: Scene) {
       type: "run_finished",
       payload: { reason: "end_turn", consumedUpToSeq },
     });
+  }
+  if (scene === "prose") {
+    const columns = Array.from({ length: 20 }, (_, i) => `unit-${i}`);
+    const markdown = [
+      "See `reports/not-an-output.md`.",
+      "",
+      "~~~sh",
+      `echo ${"x".repeat(400)}`,
+      "~~~",
+      "",
+      columns.join(" | "),
+      columns.map(() => "---").join(" | "),
+      columns.join(" | "),
+    ].join("\n");
+    user(text("Check units."));
+    start("report");
+    events.push({
+      ...meta("report"),
+      type: "assistant_message",
+      payload: { step: 0, content: [text(markdown)], stopReason: "end_turn" },
+    });
+    finish("report", 1);
+    events.push({
+      ...meta(null),
+      type: "compaction_summary",
+      payload: { coversUpToSeq: 3, text: `summary-${"x".repeat(400)}`, savedTokens: 100000 },
+    });
+    return { conversationId, events };
   }
   if (!insert) {
     user(text("Review last year."));

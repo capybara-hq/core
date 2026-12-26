@@ -307,13 +307,13 @@ describe("recent standalone command previews", () => {
     "folds only past the thresholds and keeps independent controls in %s",
     (locale) => {
       const lines = "一\r\n2\r\n3\r\n";
-      const eight = `${lines}5\n6\n7\n8\n9\n`;
+      const seven = `${lines}6\n7\n8\n9\n`;
       const view = (command: string, output: string) => (
         <DesignProvider locale={locale}>
           <ToolGroup inRail recent rows={[commandRow(command, output)]} />
         </DesignProvider>
       );
-      const { container, rerender } = render(view(lines, eight));
+      const { container, rerender } = render(view(lines, seven));
       const input = () => container.querySelector('[data-part="tool-command"]');
       const output = () => container.querySelector('[data-part="tool-output"]');
       expect(input()?.textContent).toContain("3");
@@ -322,13 +322,13 @@ describe("recent standalone command previews", () => {
       rerender(view(`${lines}four`, `${lines}omitted-value\n5\n6\n7\n8\n9\n`));
       expect(input()?.textContent).not.toContain("four");
       expect(output()?.textContent).not.toContain("omitted-value");
-      expect(output()?.textContent).toMatch(/一.*2.*3.*1.*5.*6.*7.*8.*9/s);
+      expect(output()?.textContent).toMatch(/一.*2.*3.*3.*7.*8.*9/s);
       overflow(output() as Element);
       rerender(view(`${lines}four`, `${lines}omitted-value\n5\n6\n7\n8\n9\n`));
       const controls = screen.getAllByRole("button", { expanded: false });
       expect(controls).toHaveLength(2);
       const gap = screen.getByRole("button", {
-        name: locale === "zh" ? "展开 1 行输出" : "Show 1 hidden output line",
+        name: locale === "zh" ? "展开 3 行输出" : "Show 3 hidden lines",
       });
       gap.focus();
       fireEvent.click(gap);
@@ -351,7 +351,7 @@ describe("recent standalone command previews", () => {
         <ToolGroup inRail recent rows={[{ ...row, status: "running" }]} />
       </DesignProvider>,
     );
-    expect(screen.queryByRole("button", { name: /hidden output/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /hidden lines/ })).toBeNull();
     for (const name of ["Show full command", "Show full output"]) {
       const button = screen.getByRole("button", { name });
       fireEvent.click(button);

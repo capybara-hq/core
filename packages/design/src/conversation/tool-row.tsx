@@ -542,10 +542,11 @@ export function plainCommand(row: ToolRowData) {
   );
 }
 
-function folded(text: string, tail: number) {
+function folded(text: string, tail: 0 | 3) {
   const lines = text.replaceAll("\r\n", "\n").replace(/\n$/, "").split("\n");
   const hidden = lines.length - 3 - tail;
-  return hidden > 0
+  // Replacing one output line with a disclosure would not save any space.
+  return hidden > (tail ? 1 : 0)
     ? {
         head: lines.slice(0, 3).join("\n"),
         tail: tail ? lines.slice(-tail).join("\n") : "",
@@ -623,7 +624,7 @@ export function ToolDetail({
   const out = row.status === "failed" ? (d.errorText ?? d.output) : d.output;
   const large = partialOutput(d);
   const command = preview && !streaming && d.command ? folded(d.command, 0) : undefined;
-  const result = preview && !isLive(row) && out ? folded(out, 5) : undefined;
+  const result = !large && !isLive(row) && out ? folded(out, 3) : undefined;
   const foot: ReactNode[] = [];
   // a command's exit code, zero too: the row names only a non-zero one (§6.16.9)
   if (row.exitCode !== undefined) {
@@ -736,16 +737,15 @@ export function ToolDetail({
               choice={preview?.choices?.output}
               onChoice={(value) => preview?.onChange?.({ output: value })}
               labels={
-                preview ? { expand: t("tool.showOutput"), collapse: t("tool.hideOutput") } : {}
+                preview || result
+                  ? { expand: t("tool.showOutput"), collapse: t("tool.hideOutput") }
+                  : {}
               }
               preview={
                 result
                   ? {
                       ...result,
-                      label:
-                        result.hidden === 1
-                          ? t("tool.showLine")
-                          : fillCopy(t("tool.showLines"), { n: result.hidden }),
+                      label: fillCopy(t("tool.showLines"), { n: result.hidden }),
                     }
                   : undefined
               }

@@ -161,23 +161,23 @@ describe("ProcessBlock head", () => {
 
 describe("ProcessBlock rail", () => {
   it("fold row opens earlier steps", async () => {
-    const onShowEarlier = vi.fn();
-    wrap(<ProcessBlock {...base({ open: true, hiddenBefore: 3, onShowEarlier })} />);
+    const onToggleSteps = vi.fn();
+    wrap(<ProcessBlock {...base({ open: true, foldedSteps: 3, onToggleSteps })} />);
     const fold = screen.getByRole("button", { name: "前 3 步" });
     expect(fold.getAttribute("aria-expanded")).toBe("false");
     await userEvent.click(fold);
-    expect(onShowEarlier).toHaveBeenCalledTimes(1);
+    expect(onToggleSteps).toHaveBeenCalledTimes(1);
   });
 
   it("names the expanded history in Chinese and accepts Space", async () => {
-    const onShowEarlier = vi.fn();
+    const onToggleSteps = vi.fn();
     wrap(
-      <ProcessBlock {...base({ open: true, hiddenBefore: 3, earlierOpen: true, onShowEarlier })} />,
+      <ProcessBlock {...base({ open: true, foldedSteps: 3, allStepsOpen: true, onToggleSteps })} />,
     );
     const fold = screen.getByRole("button", { name: "收起前 3 步", expanded: true });
     fold.focus();
     await userEvent.keyboard(" ");
-    expect(onShowEarlier).toHaveBeenCalledTimes(1);
+    expect(onToggleSteps).toHaveBeenCalledTimes(1);
   });
 
   it("no fold row without hidden steps; a closed block draws no rail", () => {
@@ -185,7 +185,7 @@ describe("ProcessBlock rail", () => {
     expect(open.container.querySelector('[data-part="process-fold"]')).toBeNull();
     expect(open.container.querySelector('[data-part="process-rail"]')).not.toBeNull();
     cleanup();
-    const closed = wrap(<ProcessBlock {...base({ open: false, hiddenBefore: 3 })} />);
+    const closed = wrap(<ProcessBlock {...base({ open: false, foldedSteps: 3 })} />);
     expect(closed.container.querySelector('[data-part="process-rail"]')).toBeNull();
   });
 
@@ -206,7 +206,7 @@ describe("ProcessBlock rail", () => {
       </>
     );
     const { container } = wrap(
-      <ProcessBlock {...base({ open: true, hiddenBefore: 2 })}>
+      <ProcessBlock {...base({ open: true, foldedSteps: 2 })}>
         <RailStep icon={{ name: "lightbulb" }}>a</RailStep>
         <>
           <Wrapper />
@@ -277,11 +277,15 @@ describe("ProcessBlock rail", () => {
     expect(of(".cb-working-mark").height).toBe("var(--cb-space-5)");
   });
 
-  it("rail steps sit space.2 apart by padding", () => {
+  it("rail steps sit space.1 apart by padding", () => {
     const r = parseCss(css("conversation.css")).find(
       (x) => x.selector === ".cb-rail-step:not(:last-of-type)",
     );
-    expect(r?.decls["padding-bottom"]).toBe("var(--cb-space-2)");
+    expect(r?.decls["padding-bottom"]).toBe("var(--cb-space-1)");
+    const windowed = parseCss(css("conversation.css")).find(
+      (x) => x.selector === ".cb-rail-step[data-edge]",
+    );
+    expect(windowed?.decls["padding-bottom"]).toBe(r?.decls["padding-bottom"]);
   });
 
   it("a step draws its icon in the gutter: kind icon, image, dot; never a spinner", () => {
@@ -656,8 +660,8 @@ describe("ProcessBlock rail list (#924, #925)", () => {
         <ProcessBlock
           {...base({
             open: true,
-            hiddenBefore: rows.length - 4,
-            earlierOpen: expanded,
+            foldedSteps: rows.length - 4,
+            allStepsOpen: expanded,
             rows: expanded ? rows : rows.slice(-4),
           })}
         />

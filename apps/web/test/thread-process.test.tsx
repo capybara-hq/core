@@ -174,26 +174,27 @@ describe("the thread draws process blocks", () => {
     expect(within(block).getByText("Bash")).toBeTruthy();
   });
 
-  it("running block shows the last four steps and the fold row", async () => {
+  it("running block shows the first four steps and the fold row", async () => {
     const events: ConversationEvent[] = [userMsg(1, "go"), runStarted(2)];
     for (let i = 0; i < 6; i++) {
       events.push(step(3 + 2 * i, i, [bash(`t${i}`, `echo ${i}`)]));
-      events.push(result(4 + 2 * i, `t${i}`));
+      if (i < 5) events.push(result(4 + 2 * i, `t${i}`));
     }
     api(events);
     await renderChatRoute();
     const block = await vi.waitFor(theBlock);
     expect(block.getAttribute("data-state")).toBe("running");
     expect(railSteps(block)).toHaveLength(4);
-    expect(within(block).queryByText("echo 0")).toBeNull();
-    expect(within(block).getByText("echo 5", { selector: '[data-part="key-arg"]' })).toBeTruthy();
-    const fold = within(block).getByRole("button", { name: "2 earlier steps" });
+    expect(block.querySelector('[data-part="process-summary"]')?.textContent).toContain("echo 5");
+    expect(within(block).queryByText("echo 5", { selector: '[data-part="key-arg"]' })).toBeNull();
+    expect(within(block).getByText("echo 0", { selector: '[data-part="key-arg"]' })).toBeTruthy();
+    const fold = within(block).getByRole("button", { name: "2 more steps" });
     await userEvent.setup().click(fold);
     expect(railSteps(block)).toHaveLength(6);
-    expect(within(block).getByText("echo 0")).toBeTruthy();
+    expect(within(block).getByText("echo 5", { selector: '[data-part="key-arg"]' })).toBeTruthy();
   });
 
-  it("retains the focused step on arrival of a fifth until focus leaves it", async () => {
+  it("retains the focused step and the first four steps when a fifth arrives", async () => {
     const events = [userMsg(1, "go"), runStarted(2)];
     for (let i = 0; i < 4; i++)
       events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]), result(4 + i * 2, `t${i}`));
@@ -202,26 +203,29 @@ describe("the thread draws process blocks", () => {
     const block = await vi.waitFor(theBlock);
     const first = within(block).getByRole("button", { name: /Bash.*echo 0/ });
     const user = userEvent.setup();
+    expect(railSteps(block)).toHaveLength(4);
+    expect(block.querySelector('[data-part="process-fold"]')).toBeNull();
     act(() => first.focus());
     await user.keyboard("{Enter}");
     const es = FakeEventSource.instances[0] as FakeEventSource;
     act(() => es.emit("event", step(11, 4, [bash("t4", "echo 4")])));
-    await within(block).findByText("echo 4", { selector: '[data-part="key-arg"]' });
+    await within(block).findByRole("button", { name: "1 more step" });
+    expect(within(block).queryByText("echo 4", { selector: '[data-part="key-arg"]' })).toBeNull();
     expect(document.activeElement).toBe(first);
     await user.tab();
-    expect(first.isConnected).toBe(false);
+    expect(first.isConnected).toBe(true);
     expect(railSteps(block)).toHaveLength(4);
-    const fold = within(block).getByRole("button", { name: "1 earlier step" });
+    const fold = within(block).getByRole("button", { name: "1 more step" });
     act(() => fold.focus());
     await user.keyboard("{Enter}");
     expect(document.activeElement).toBe(fold);
     expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(fold.textContent).toBe("Hide 1 earlier step");
+    expect(fold.textContent).toBe("Hide 1 extra step");
     act(() => {
       es.emit("event", result(12, "t4"));
       es.emit("event", step(13, 5, [bash("t5", "echo 5")]));
     });
-    await within(block).findByRole("button", { name: "Hide 2 earlier steps" });
+    await within(block).findByRole("button", { name: "Hide 2 extra steps" });
     expect(document.activeElement).toBe(fold);
     expect(railSteps(block)).toHaveLength(6);
     expect(
@@ -242,14 +246,14 @@ describe("the thread draws process blocks", () => {
       for (let i = 0; i < 5; i++) {
         events.push(
           step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]),
-          result(4 + i * 2, `t${i}`, { content: i === 4 ? "1\n2\n3\n4\n5\n6\n7\n8\n9" : "ok" }),
+          result(4 + i * 2, `t${i}`, { content: i === 3 ? "1\n2\n3\n4\n5\n6\n7\n8\n9" : "ok" }),
         );
       }
       api(events);
       await renderChatRoute();
       const user = userEvent.setup();
       const control = await screen.findByRole("button", {
-        name: target === "fold" ? "1 earlier step" : "Show 1 hidden output line",
+        name: target === "fold" ? "1 more step" : "Show 3 hidden lines",
       });
       act(() => control.focus());
       await user.keyboard(" ");
@@ -270,21 +274,21 @@ describe("the thread draws process blocks", () => {
 
   it.each(["running", "waiting"])("exposes a folded error while %s", async (state) => {
     const events = [userMsg(1, "go"), runStarted(2)];
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       events.push(step(3 + i * 2, i, [bash(`t${i}`, `echo ${i}`)]));
-      if (i < 4)
+      if (i < 5)
         events.push(
           result(4 + i * 2, `t${i}`, {
-            isError: i === 0,
-            content: i === 0 ? "early failure" : "ok",
+            isError: i === 4,
+            content: i === 4 ? "late failure" : "ok",
           }),
         );
     }
     if (state === "waiting")
       events.push(
-        ev(12, "approval_requested", {
-          step: 4,
-          callId: "t4",
+        ev(14, "approval_requested", {
+          step: 5,
+          callId: "t5",
           approvalId: "ap1",
           toolKey: "Bash",
           expiresAt: "2099-01-01T00:00:00.000Z",
@@ -297,12 +301,12 @@ describe("the thread draws process blocks", () => {
     const block = await vi.waitFor(theBlock);
     expect(block.getAttribute("data-state")).toBe(state);
     expect(railSteps(block)).toHaveLength(4);
-    expect(block.textContent).not.toContain("early failure");
+    expect(block.textContent).not.toContain("late failure");
     const head = block.querySelector('[data-part="process-head"]') as HTMLElement;
     expect(within(head).getByRole("img", { name: "1 call returned an error" })).toBeTruthy();
     expect(head.querySelector('[data-part="tool-errors"]')?.textContent).toBe("1");
-    await userEvent.click(within(block).getByRole("button", { name: "1 earlier step" }));
-    expect(block.textContent).toContain("early failure");
+    await userEvent.click(within(block).getByRole("button", { name: "2 more steps" }));
+    expect(block.textContent).toContain("late failure");
   });
 
   it("pending actions link to the handoff target", async () => {
@@ -1286,7 +1290,7 @@ it("copies the complete original text while the middle is folded", async () => {
   expect(theBlock().textContent).not.toContain("secret-middle");
   await user.click(copy);
   expect(await navigator.clipboard.readText()).toBe(content);
-  const gap = screen.getByRole("button", { name: "Show 1 hidden output line" });
+  const gap = screen.getByRole("button", { name: "Show 3 hidden lines" });
   gap.focus();
   await user.keyboard(" ");
   expect(document.activeElement).toBe(gap);
@@ -1316,7 +1320,7 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   const first = within(block).getByRole("button", { name: /Bash.*command-0$/ });
   expect(first.getAttribute("aria-expanded")).toBe("false");
   await user.click(first);
-  await user.click(within(block).getByRole("button", { name: "Show 1 hidden output line" }));
+  await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
   act(() => fold.focus());
   const list = block.querySelector('[data-part="rail-list"]') as HTMLElement;
   const rect = vi
@@ -1670,7 +1674,9 @@ it.each([false, true])(
     await renderChatRoute();
     const firstBlock = await vi.waitFor(theBlock);
     if (done) fireEvent.click(within(firstBlock).getByRole("button", { name: /Worked/ }));
-    const fold = await screen.findByRole("button", { name: "1 earlier step" });
+    const fold = await screen.findByRole("button", {
+      name: done ? "1 earlier step" : "1 more step",
+    });
     fireEvent.click(fold);
     const section = done
       ? within(firstBlock).getByRole("button", { name: /Read the spec/, expanded: false })
@@ -1679,7 +1685,7 @@ it.each([false, true])(
     const closed = await screen.findByRole("button", { name: /Bash.*closed/ });
     fireEvent.click(closed);
     fireEvent.click(screen.getByRole("button", { name: "Show full command" }));
-    fireEvent.click(screen.getByRole("button", { name: "Show 1 hidden output line" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 3 hidden lines" }));
     fireEvent.click(screen.getByRole("button", { name: "Load earlier messages" }));
     await vi.waitFor(() => expect(page).toBe(2));
     const disclosure = within(firstBlock).getByRole("button", { name: "Collapse output" });
@@ -1696,7 +1702,7 @@ it.each([false, true])(
       expect(firstBlock.textContent).toContain("beta");
     }
     expect(document.activeElement === disclosure).toBe(true);
-    expect(fold.textContent).toBe("Hide 2 earlier steps");
+    expect(fold.textContent).toBe(done ? "Hide 2 earlier steps" : "Hide 2 extra steps");
     if (done) {
       const second = processEntries()[1];
       if (!second) throw new Error("missing second block");
@@ -1708,9 +1714,15 @@ it.each([false, true])(
       expect(railSteps(second)).toHaveLength(5);
     }
     expect(theBlock().textContent).toContain("prepended");
+    act(() => fold.focus());
     fireEvent.click(fold);
     expect(railSteps(theBlock())).toHaveLength(4);
-    expect(theBlock().textContent).not.toContain("prepended");
+    if (done) expect(theBlock().textContent).not.toContain("prepended");
+    else {
+      expect(theBlock().textContent).toContain("prepended");
+      expect(theBlock().textContent).not.toContain("expanded-command");
+      fireEvent.click(fold);
+    }
     if (done) expect(screen.getByRole("button", { name: "Hide 1 earlier step" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Bash.*closed/ }).getAttribute("aria-expanded")).toBe(
       "false",

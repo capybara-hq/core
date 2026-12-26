@@ -2207,8 +2207,8 @@ function processBlockBlocks(): ReactNode {
           rail
           elapsedMs={12_000}
           current="读取 report.md"
-          hiddenBefore={3}
-          onShowEarlier={noop}
+          foldedSteps={3}
+          onToggleSteps={noop}
         />
       </Block>
       <Block id="process-block-live-commands">
@@ -2217,8 +2217,8 @@ function processBlockBlocks(): ReactNode {
           open
           elapsedMs={18_000}
           current="检查依赖 等 2 个命令"
-          hiddenBefore={2}
-          onShowEarlier={noop}
+          foldedSteps={2}
+          onToggleSteps={noop}
         >
           <LiveCommandsRail />
         </ProcessBlockFrame>
@@ -2246,7 +2246,7 @@ function processBlockBlocks(): ReactNode {
         <ProcessBlockFrame />
       </Block>
       <Block id="process-block-open">
-        <ProcessBlockFrame open rail waitingStep hiddenBefore={3} onShowEarlier={noop} />
+        <ProcessBlockFrame open rail waitingStep foldedSteps={3} onToggleSteps={noop} />
       </Block>
       <Block id="process-block-sections">
         <ProcessBlockFrame open rows={SECTION_ROWS} />

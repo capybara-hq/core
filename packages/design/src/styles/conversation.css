@@ -784,12 +784,12 @@ span.cb-bubble-conv {
 .cb-run-divider-text {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 /* The link follows the "·" by space.1 (the reference's inline-flex gap), not a 6px space. */
 .cb-run-divider-text > .cb-link-btn {
+  max-width: 100%;
   margin-left: var(--cb-space-1);
 }
 /* A link alone on the line (the thread's "load earlier" edge, §5.4) has no "·" before it. */
@@ -802,6 +802,7 @@ span.cb-bubble-conv {
   background: var(--cb-line);
 }
 .cb-divider-summary {
+  overflow-wrap: anywhere;
   margin-top: var(--cb-space-3);
   padding: var(--cb-space-3);
   border-radius: var(--cb-radius-md);
@@ -1161,8 +1162,23 @@ button.cb-tool-toggle:focus-visible {
   word-break: break-all;
 }
 .cb-tool-fold.cb-link-btn {
-  display: block;
-  font-family: var(--cb-font);
+  display: flex;
+  justify-content: center;
+  gap: var(--cb-space-2);
+  width: 100%;
+  min-height: var(--cb-row-dense);
+  word-break: normal;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-decoration: none;
+  font-family: var(--cb-font-prose);
+}
+.cb-tool-fold::before,
+.cb-tool-fold::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--cb-line);
 }
 .cb-tool-command {
   white-space: pre-wrap;
@@ -1213,8 +1229,9 @@ button.cb-tool-toggle:focus-visible {
 }
 .cb-tool-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--cb-space-3);
+  gap: var(--cb-space-1) var(--cb-space-3);
   color: var(--cb-faint);
   font-size: var(--cb-type-micro-size);
   line-height: var(--cb-type-micro-line);
@@ -2727,9 +2744,9 @@ button.cb-file-card:focus-visible {
 .cb-rail-step:last-of-type::after {
   display: none;
 }
-/* Steps sit space.2 apart; the padding (not a gap) keeps the rule continuous. */
+/* Padding keeps the rule continuous between dense steps. */
 .cb-rail-step:not(:last-of-type) {
-  padding-bottom: var(--cb-space-2);
+  padding-bottom: var(--cb-space-1);
 }
 .cb-rail-gutter {
   position: relative;
@@ -2790,6 +2807,20 @@ button.cb-file-card:focus-visible {
 .cb-rail-body .cb-tool-group > .cb-tool-line,
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
   width: 100%;
+}
+/* Extend the hit area without shifting the label away from the reading axis. */
+.cb-process-head > button.cb-tool-line,
+.cb-rail-body .cb-tool-group > button.cb-tool-line {
+  width: fit-content;
+  margin-inline-start: calc(-1 * var(--cb-space-2));
+  padding-inline: var(--cb-space-2);
+  border-radius: var(--cb-radius-sm);
+}
+@media (hover: hover) {
+  .cb-process-head > button.cb-tool-line:hover,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line:hover {
+    background: var(--cb-hover);
+  }
 }
 /* Keep wrapped text clear of the expand control as the reader scrolls. */
 .cb-rail-body .cb-tool-io [data-viewport]:has(+ .cb-viewport-toggle) {
@@ -2856,7 +2887,7 @@ button.cb-file-card:focus-visible {
   display: none;
 }
 .cb-rail-step[data-edge] {
-  padding-bottom: var(--cb-space-2);
+  padding-bottom: var(--cb-space-1);
 }
 .cb-rail-step[data-edge="last"],
 .cb-rail-step[data-edge="only"] {
@@ -3006,6 +3037,28 @@ button.cb-file-card:focus-visible {
 
 /* Mobile sizes (MOBILE_SIZE_QUERY): the head is a touch row, still one line (the label yields). */
 @media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-run-divider {
+    column-gap: var(--cb-space-1);
+  }
+  .cb-process-chip {
+    width: var(--cb-space-6);
+    height: var(--cb-space-6);
+  }
+  .cb-process-chip .cb-icon,
+  .cb-process-chip .cb-process-img {
+    width: 14px;
+    height: 14px;
+  }
+  .cb-rail-gutter > .cb-icon,
+  .cb-rail-gutter > .cb-process-img,
+  .cb-reply-actions .cb-icon {
+    width: var(--cb-space-4);
+    height: var(--cb-space-4);
+  }
+  .cb-process-head > button.cb-tool-line,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line {
+    width: 100%;
+  }
   .cb-process-head .cb-tool-line {
     width: 100%;
     min-height: var(--cb-touch-hit);
