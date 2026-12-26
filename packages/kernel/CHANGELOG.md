@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.226
+
+### Patch Changes
+
+- 5dbd58e: An approved host service start, a replacement or a conversation message now wakes a suspended local
+  device. A suspended device also accepts owed command stops and the repeated suspension that clears
+  an earlier failed resume, so it can no longer stay stuck.
+
 ## 0.1.0-rc.225
 
 ### Patch Changes
