@@ -856,6 +856,7 @@ export type ExternalTurnFailureCode =
   | "mode_rejected"
   | "invalid_config"
   | "not_logged_in"
+  | "subscription_required"
   | "network"
   | "quota"
   | "rate_limit"

@@ -2054,6 +2054,7 @@
         "mode_rejected": "The local agent rejected the permission mode. Choose a supported mode and try again.",
         "invalid_config": "Check the local agent settings and try again.",
         "not_logged_in": "Sign in to the local agent on your device and try again.",
+        "subscription_required": "Your current plan does not include access to this agent. Check your plan or switch providers on the device.",
         "network": "The local agent could not connect. Check your network and try again.",
         "quota": "The quota is exhausted. Check the remaining quota and reset time in Local agents.",
         "rate_limit": "Requests are too frequent. Check the remaining quota in Local agents and try again later.",
