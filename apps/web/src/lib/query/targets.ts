@@ -10,6 +10,6 @@ import { keys } from "./keys";
 export const conversationTargetsQuery = (orgId: string) =>
   defineQuery({
     key: keys.org(orgId).conversationTargets(),
-    fn: () => listConversationTargets(orgId),
+    fn: ({ signal }) => listConversationTargets(orgId, signal),
     freshness: "live",
   });

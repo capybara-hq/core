@@ -67,7 +67,8 @@ export const targetPickId = (extension: string, targetKey: string): string =>
 export const targetRowId = (t: Pick<ConversationTargetItem, "extension" | "target">): string =>
   targetPickId(t.extension, t.target.key);
 
-export const listConversationTargets = (orgId: string) =>
+export const listConversationTargets = (orgId: string, signal?: AbortSignal) =>
   apiFetch<{ targets: ConversationTargetItem[] }>(
     `/api/v1/orgs/${encodeURIComponent(orgId)}/conversation-targets`,
+    signal ? { signal } : {},
   );

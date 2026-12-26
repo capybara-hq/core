@@ -38,7 +38,6 @@ import {
 } from "../../lib/query/conversation";
 import { keys as queryKeys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWhoWaits } from "../../lib/query/who-waits";
 import { runParts } from "../../lib/run-row";
 import { browserShare, shareOrCopy } from "../../lib/share";
@@ -91,7 +90,7 @@ import {
   type ComposerMessage,
   newClientMessageId,
 } from "./ComposerBar";
-import { LocalMode } from "./LocalMode";
+import { useLocalMode } from "./LocalMode";
 import { latestPromptOf } from "./latest-prompt";
 import { LeftoverBubbles, PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { useConversationPermission } from "./PermissionPicker";
@@ -246,20 +245,20 @@ export function useConversationPage(
     conv.conversation?.deviceId,
   ]);
   const selection = useSelection(providers, agent, conv.conversation?.selection, { ask, scopeKey });
-  const targets = useQuery({
-    ...conversationTargetsQuery(orgId),
-    enabled: !!external?.model && conv.conversation?.accountId === session.me.account.id,
-  });
-  const targetDevice = targets.data?.targets
-    .find((x) => x.extension === external?.extension && x.target.key === external?.targetKey)
-    ?.target.devices.find((d) => d.deviceId === conv.conversation?.deviceId);
-  const recorded = useRecordedSelection(scopeKey, external, targetDevice);
   const deviceQ = conversationDeviceQuery(orgId, conversationId);
   const device = useQuery({
     ...deviceQ,
     retryOnMount: retryOnMountOf(deviceQ.queryKey),
   });
   const deviceName = useDeviceName();
+  const local = useLocalMode(
+    orgId,
+    conversationId,
+    conv.conversation,
+    session.me.account.id,
+    device.data ? deviceName(device.data) : undefined,
+  );
+  const recorded = useRecordedSelection(local.scopeKey, external, local.device);
   const [projectOpen, setProjectOpen] = useState(true);
   const projectNotice = useRef<HTMLDivElement>(null);
   const projectScrollFrame = useRef<number | null>(null);
@@ -774,25 +773,6 @@ export function useConversationPage(
     composer: ({ sendDisabled }) => (
       <Stack gap={8}>
         {conv.error !== undefined && <FormError message={conv.error} />}
-        {external?.modeRevision !== undefined &&
-          conv.conversation?.accountId === session.me.account.id &&
-          conv.conversation.deviceId && (
-            <LocalMode
-              key={JSON.stringify([conversationId, external.modeRevision, external.mode])}
-              currentMode={external.mode}
-              modeRevision={external.modeRevision}
-              orgId={orgId}
-              id={conversationId}
-              deviceId={conv.conversation.deviceId}
-              name={device.data ? deviceName(device.data) : conv.conversation.deviceId}
-              root={
-                conv.conversation.project?.path ??
-                `~/.capybara/workspace/${conv.conversation.deviceId}`
-              }
-              extension={external.extension}
-              agent={external.targetKey}
-            />
-          )}
         {permission.notice}
         <ComposerBar
           orgId={orgId}
@@ -835,7 +815,9 @@ export function useConversationPage(
             : {})}
           selection={
             isExternal
-              ? recorded
+              ? local.mode
+                ? { ...recorded, mode: local.mode }
+                : recorded
               : cloudSelection(scopeKey, selection, permissionPicker, t("permission.modeSwitch"))
           }
           placeholder={t("placeholder")}
@@ -920,6 +902,7 @@ export function useConversationPage(
       ) : null}
       {slot.agentMap}
       {permission.dialog}
+      {local.dialog}
     </>
   );
   return { page, dialogs };

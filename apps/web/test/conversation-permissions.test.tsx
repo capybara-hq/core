@@ -6,9 +6,10 @@ import {
   getPermissionPreview,
   setConversationPermissions,
 } from "../src/lib/permissions";
-import { catchUpEvents, seedNewConversation } from "../src/lib/query/conversation";
+import { catchUpEvents, conversationQuery, seedNewConversation } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
 import { permissionPreviewQuery, permissionsQuery } from "../src/lib/query/permissions";
+import { conversationTargetsQuery } from "../src/lib/query/targets";
 import { resetSession } from "../src/lib/query/workspace";
 import { bodyOf, json, stubApi } from "./support/api";
 import {
@@ -91,6 +92,26 @@ describe("permission HTTP contracts", () => {
     const calls = stubApi({ [`GET ${url}`]: () => json(200, permissionPreview()) });
     await getPermissionPreview("o1", "d1");
     expect(calls[0]?.url).toBe(url);
+  });
+
+  it("cancels both in-flight reads used to confirm a local mode revision", async () => {
+    const client = testQueryClient();
+    const response = deferred<Response>();
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1": () => response.promise,
+      "GET /api/v1/orgs/o1/conversation-targets": () => response.promise,
+    });
+    const row = conversationQuery("o1", "c1");
+    const targets = conversationTargetsQuery("o1");
+    const reads = Promise.allSettled([client.fetchQuery(row), client.fetchQuery(targets)]);
+    await Promise.all(
+      [row, targets].map((q) => client.cancelQueries({ queryKey: q.queryKey, exact: true })),
+    );
+    response.resolve(json(200, {}));
+    await reads;
+    expect(vi.mocked(fetch).mock.calls).toHaveLength(2);
+    for (const [, init] of vi.mocked(fetch).mock.calls) expect(init?.signal?.aborted).toBe(true);
+    client.clear();
   });
 
   it("forwards cancellation to all three HTTP operations", async () => {

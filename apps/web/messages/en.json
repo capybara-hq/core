@@ -68,6 +68,7 @@
     "grant": "Grant access",
     "grantHint": "Save this task, then review device access before enabling unattended runs.",
     "none": "None",
+    "modeUnavailable": "Unavailable in this conversation",
     "switchMode": "Switch mode",
     "launch": "Start a local agent session",
     "confirm": "Confirm",

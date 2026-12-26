@@ -1508,8 +1508,8 @@ export const listConversations = (
     })}`,
   );
 
-export const getConversation = (orgId: string, id: string) =>
-  apiFetch<{ conversation: Conversation }>(one(orgId, id));
+export const getConversation = (orgId: string, id: string, signal?: AbortSignal) =>
+  apiFetch<{ conversation: Conversation }>(one(orgId, id), signal ? { signal } : {});
 
 export const listEvents = (orgId: string, id: string, after: number, limit = EVENTS_PAGE) =>
   apiFetch<{ events: ConversationEvent[]; people: Record<string, PersonRef> }>(

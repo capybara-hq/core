@@ -11,7 +11,6 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { LocalMode } from "../src/components/conversation/LocalMode";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
 import type { LibraryFileView } from "../src/lib/library-files";
@@ -53,7 +52,6 @@ import {
   renderRouteWithCache,
   testQueryClient,
 } from "./support/query";
-import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { stubWindowWidth } from "./support/width";
 

@@ -1,11 +1,20 @@
 "use client";
-import { Button, Dialog, Field, Select, Stack, Text, useToast } from "@capybara-hq/design";
+import {
+  Button,
+  type ComposerSelection,
+  type ComposerSelectionResult,
+  Dialog,
+  Stack,
+  Text,
+  useToast,
+} from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
-import { type LocalLaunch, setLocalMode } from "../../lib/conversations";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ApiClientError } from "../../lib/api";
+import type { TargetDeviceOptions } from "../../lib/conversation-targets";
+import { type Conversation, type LocalLaunch, setLocalMode } from "../../lib/conversations";
 import { conversationQuery } from "../../lib/query/conversation";
-import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useErrorMessage } from "../../lib/use-error-message";
@@ -75,126 +84,226 @@ export function LaunchReview({
     </Dialog>
   );
 }
-export function LocalMode({
-  orgId,
-  id,
-  deviceId,
-  name,
-  agent,
-  extension,
-  root,
-  currentMode,
-  modeRevision,
-}: {
-  orgId: string;
-  id: string;
-  deviceId: string;
-  name: string;
-  extension: string;
-  agent: string;
-  root: string;
-  currentMode?: string | undefined;
-  modeRevision: number | undefined;
-}) {
+
+type Option = TargetDeviceOptions["modes"][number];
+type Selector = NonNullable<ComposerSelection["mode"]>;
+type Switch = LocalLaunch & { expectedRevision: number };
+
+function projected(option: Option) {
+  const p = option.policy;
+  if (
+    !p ||
+    !["read-only", "ask", "edits", "auto", "full"].includes(p.tier) ||
+    typeof p.restarts !== "boolean" ||
+    typeof p.requiresOwnerReview !== "boolean" ||
+    typeof p.canSwitch !== "boolean"
+  )
+    return undefined;
+  return p;
+}
+
+function canSwitch(option: Option, agent: string) {
+  return (
+    projected(option)?.canSwitch === true &&
+    option.launch?.agent === agent &&
+    option.launch.mode === option.id
+  );
+}
+
+type Review = {
+  choice: Option;
+  scope: { scopeKey: string };
+  previous: string | undefined;
+  launch: Switch;
+  resolve(accepted: boolean): void;
+};
+
+/** One target read supplies both the locked model and the live mode of the owner's session. */
+export function useLocalMode(
+  orgId: string,
+  id: string,
+  conversation: Conversation | undefined,
+  accountId: string,
+  deviceName: string | undefined,
+) {
   const t = useTranslations("owner");
+  const chat = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
+  const message = useErrorMessage();
   const toast = useToast();
   const qc = useQueryClient();
-  const row = keys.org(orgId).conversation(id).row();
-  const message = useErrorMessage();
-  const read = useQuery({ ...conversationTargetsQuery(orgId), refetchInterval: 10000 });
-  const device = read.data?.targets
-    .find((x) => x.extension === extension && x.target.key === agent)
-    ?.target.devices.find((d) => d.deviceId === deviceId);
-  const [selected, setSelected] = useState("");
-  type Decision = LocalLaunch & { expectedRevision: number };
-  const [ask, setAsk] = useState<Decision>();
-  const validRevision =
-    modeRevision !== undefined && Number.isSafeInteger(modeRevision) && modeRevision >= 0;
-  const write = useAppMutation({
-    fn: (l: Decision) => setLocalMode(orgId, id, l),
-    invalidates: () => [row, conversationTargetsQuery(orgId).queryKey],
-    onSuccess: () => toast.success(t("next")),
-    onError: async (e) => {
-      if (e.status !== 409) {
-        void qc.invalidateQueries({ queryKey: row });
-        toast.error(message(e));
-        return;
-      }
-      // A conflict can also mean the new revision committed while the previous tree stops.
-      // Never retry the decision automatically or join a read begun before the conflict.
-      setSelected("");
-      await qc.cancelQueries({ queryKey: row });
-      try {
-        await Promise.all([
-          qc.fetchQuery({ ...conversationQuery(orgId, id), staleTime: 0 }),
-          qc.invalidateQueries({ queryKey: conversationTargetsQuery(orgId).queryKey }),
-        ]);
-        toast.error(t("waiting"));
-      } catch (error) {
-        toast.error(message(error));
-      }
-    },
+  const external = conversation?.external;
+  const owner = conversation?.accountId === accountId;
+  const deviceId = conversation?.deviceId;
+  const agent = external?.targetKey;
+  const revision = external?.modeRevision;
+  const current = external?.mode;
+  const root = conversation?.project?.path ?? `~/.capybara/workspace/${deviceId}`;
+  const managed = owner && external?.extension === "local-agents" && !!deviceId;
+  const row = conversationQuery(orgId, id);
+  const targets = conversationTargetsQuery(orgId);
+  const read = useQuery({
+    ...targets,
+    enabled: owner && !!deviceId && !!external,
+    refetchInterval: managed ? 10000 : false,
   });
-  if (device?.restarting) return <Text tone="warn">{t("restarting")}</Text>;
-  const options =
-    device?.modes.filter(
-      (m) => m.policy?.canSwitch && m.launch?.agent === agent && m.launch.mode === m.id,
-    ) ?? [];
-  if (!options[0]) return null;
-  const mode =
-    [selected, currentMode, device?.defaults.mode].find((id) => options.some((o) => o.id === id)) ??
-    options[0].id;
-  const choice = options.find((o) => o.id === mode);
-  const reviewing = options.find((o) => o.id === ask?.mode);
-  return (
-    <Stack gap={4}>
-      {choice?.policy?.restarts && <Text variant="small">{t("restartSession")}</Text>}
-      <Stack direction="row" wrap align="center" gap={8}>
-        <Field label={t("mode")}>
-          <Select
-            value={mode}
-            onChange={(e) => setSelected(e.target.value)}
-            options={options.map((o) => ({ value: o.id, label: o.label[locale] }))}
-          />
-        </Field>
-        <Button
-          density="dense"
-          disabled={!validRevision || write.isPending || read.isFetching || read.isError}
-          onClick={() =>
-            mode &&
-            validRevision &&
-            setAsk({ deviceId, agent, mode, root, expectedRevision: modeRevision })
-          }
-        >
-          {t("switchMode")}
-        </Button>
-      </Stack>
-      {ask && reviewing?.policy && (
-        <LaunchReview
-          switching
-          label={reviewing.label[locale]}
-          full={reviewing.policy.requiresOwnerReview}
-          restart={reviewing.policy.restarts}
-          launch={ask}
-          name={name}
-          cancel={() => setAsk(undefined)}
-          confirm={() => {
-            setAsk(undefined);
-            if (
-              ask.expectedRevision !== modeRevision ||
-              ask.root !== root ||
-              ask.deviceId !== deviceId ||
-              ask.agent !== agent ||
-              !options.some((o) => o.id === ask.mode)
-            ) {
-              toast.error(t("stale"));
-              return;
-            }
-            write.mutate(ask);
-          }}
-        />
-      )}
-    </Stack>
+  const device = owner
+    ? read.data?.targets
+        .find((x) => x.extension === external?.extension && x.target.key === agent)
+        ?.target.devices.find((d) => d.deviceId === deviceId)
+    : undefined;
+  const scopeKey = JSON.stringify([
+    orgId,
+    id,
+    accountId,
+    owner,
+    external?.extension,
+    agent,
+    deviceId,
+    root,
+  ]);
+  const scope = useMemo(() => ({ scopeKey }), [scopeKey]);
+  const active = useRef<typeof scope | null>(null);
+  const [ask, setAsk] = useState<Review>();
+  const ready =
+    managed &&
+    device &&
+    device.ready !== false &&
+    !device.restarting &&
+    !read.isError &&
+    revision !== undefined &&
+    Number.isSafeInteger(revision) &&
+    revision >= 0;
+  const reviewing =
+    ask &&
+    ready &&
+    device.modes.includes(ask.choice) &&
+    ask.scope === scope &&
+    ask.previous === current &&
+    ask.launch.expectedRevision === revision
+      ? ask
+      : undefined;
+  useLayoutEffect(() => {
+    active.current = scope;
+    return () => {
+      active.current = null;
+    };
+  }, [scope]);
+  useLayoutEffect(() => {
+    if (ask && !reviewing) {
+      ask.resolve(false);
+      setAsk(undefined);
+    }
+    return () => ask?.resolve(false);
+  }, [ask, reviewing]);
+
+  const write = useAppMutation({
+    fn: (launch: Switch) => setLocalMode(orgId, id, launch),
+    invalidates: () => [],
+  });
+
+  async function select(mode: string): Promise<ComposerSelectionResult> {
+    const choice = device?.modes.find((o) => o.id === mode);
+    const policy = choice && projected(choice);
+    if (
+      !ready ||
+      !agent ||
+      !choice ||
+      !policy ||
+      !canSwitch(choice, agent) ||
+      current === mode ||
+      active.current !== scope ||
+      write.isPending
+    )
+      return { status: "cancelled" };
+    const launch = { deviceId, agent, root, mode, expectedRevision: revision };
+    if (policy.restarts || policy.requiresOwnerReview) {
+      const accepted = await new Promise<boolean>((resolve) =>
+        setAsk({ choice, launch, resolve, scope, previous: current }),
+      );
+      if (!accepted) return { status: "cancelled" };
+    }
+    // A poll may have finished between the click and the dialog closing. Structural sharing
+    // preserves identical choices. A changed projection always needs a new decision.
+    if (active.current !== scope) return { status: "cancelled" };
+    if (
+      qc.getQueryData(targets.queryKey) !== read.data ||
+      qc.getQueryData(row.queryKey) !== conversation ||
+      qc.getQueryState(targets.queryKey)?.status !== "success" ||
+      qc.getQueryState(row.queryKey)?.status !== "success"
+    )
+      return { status: "failed", message: t("stale") };
+    let conflict = false;
+    try {
+      await write.mutateAsync(launch);
+    } catch (error) {
+      if (active.current !== scope) return { status: "cancelled" };
+      if (!(error instanceof ApiClientError) || error.status !== 409) {
+        void qc.invalidateQueries({ queryKey: row.queryKey });
+        return { status: "failed", message: message(error) };
+      }
+      conflict = true;
+    }
+    if (active.current !== scope) return { status: "cancelled" };
+    // A 409 can mean a committed switch still stopping its previous tree. Never retry the
+    // mutation or join reads started before the server made its decision.
+    try {
+      await Promise.all(
+        [row, targets].map((q) => qc.cancelQueries({ queryKey: q.queryKey, exact: true })),
+      );
+      if (active.current !== scope) return { status: "cancelled" };
+      await Promise.all([
+        qc.fetchQuery({ ...row, staleTime: 0 }),
+        qc.fetchQuery({ ...targets, staleTime: 0 }),
+      ]);
+    } catch (error) {
+      return { status: "failed", message: message(error) };
+    }
+    if (active.current !== scope) return { status: "cancelled" };
+    if (conflict) return { status: "failed", message: t("waiting") };
+    if (policy.restarts) toast.success(t("next"));
+    return { status: "applied" };
+  }
+  const unavailable = t("modeUnavailable");
+  const mode: Selector | undefined =
+    managed && agent && (current !== undefined || device?.modes.length)
+      ? {
+          kind: "session",
+          label: chat("pickMode"),
+          selectedId: current ?? null,
+          selectedLabel: current ?? chat("pickMode"),
+          unavailableReason: unavailable,
+          hint: { keys: ["⇧", "Tab"], text: chat("permission.modeSwitch") },
+          ...(!ready
+            ? { disabledReason: device?.restarting ? t("restarting") : t("waiting") }
+            : {}),
+          options: (device?.modes ?? []).map((option) => {
+            const policy = projected(option);
+            return {
+              id: option.id,
+              label: option.label[locale],
+              ...(policy ? { policy, tierLabel: chat(`modeTier.${policy.tier}`) } : {}),
+              ...(!canSwitch(option, agent) ? { disabledReason: unavailable } : {}),
+            };
+          }),
+          onSelect: select,
+        }
+      : undefined;
+  function finish(accept: boolean) {
+    reviewing?.resolve(accept);
+    setAsk(undefined);
+  }
+  const dialog = reviewing?.choice.policy && (
+    <LaunchReview
+      switching
+      label={reviewing.choice.label[locale]}
+      full={reviewing.choice.policy.requiresOwnerReview}
+      restart={reviewing.choice.policy.restarts}
+      launch={reviewing.launch}
+      name={deviceName ?? reviewing.launch.deviceId}
+      cancel={() => finish(false)}
+      confirm={() => finish(true)}
+    />
   );
+  return { device, scopeKey, mode, dialog };
 }

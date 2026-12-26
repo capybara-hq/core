@@ -57,7 +57,7 @@ import { permissionsQuery } from "./permissions";
 export const conversationQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).conversation(id).row(),
-    fn: () => getConversation(orgId, id).then((r) => r.conversation),
+    fn: ({ signal }) => getConversation(orgId, id, signal).then((r) => r.conversation),
     freshness: "live",
   });
 
