@@ -2969,8 +2969,8 @@ page's order (most recent use, then name).
   in the row's place: three chips with the loaded chip's box (height, border, radius, padding, gap),
   each an avatar-sized block (24) and a name bar, with nothing interactive, so the composer does not
   move when the agents arrive; the page's one busy region announces it.
-- **Panel**: "更多 +N" opens the agent panel in a popover (§6.7 look: `panel` ground, 1px
-  `line-strong` border, radius `md`, `shadow-1`) anchored under the row, as wide as the row (at most
+- **Panel**: "更多 +N" opens the agent panel in a popover (§6.7 look: `raised` ground, 1px
+  `line` border, radius `md`, `shadow-1`) anchored under the row, as wide as the row (at most
   `layout.chat`), padding `space.2`. Top to bottom: a search field (`Input`, placeholder
   "搜索名称或描述" / "Search name or description"), then the groups "最近用过" / "Recently used" (the
   `recent` ids in order; none when empty) and "全部 N 个" / "All N" (every agent), `space.2` apart.
@@ -3012,7 +3012,7 @@ States: `default`, `panel`, `no-match`
 | agent-more | default | height | control.prominent |
 | agent-more | default | color | color.muted |
 | agent-panel-pop | panel | background-color | color.raised |
-| agent-panel-pop | panel | border-top-color | color.line-strong |
+| agent-panel-pop | panel | border-top-color | color.line |
 | agent-panel-pop | panel | border-radius | radius.md |
 | agent-panel-pop | panel | padding-top | space.2 |
 | agent-list | panel | row-gap | space.2 |
@@ -3222,7 +3222,7 @@ States: `tree`, `agents`, `child-task`, `empty`, `tasks`, `loading`, `failed`, `
 | agent-map-dialog | tree | width | 754 |
 | agent-map-dialog | loading | width | 754 |
 | agent-map-dialog | tree | background-color | color.raised |
-| agent-map-dialog | tree | border-top-color | color.line-strong |
+| agent-map-dialog | tree | border-top-color | color.line |
 | agent-map-dialog | tree | border-radius | radius.md |
 | agent-map-head | tree | padding-top | space.2 |
 | agent-map-head | tree | padding-left | space.4 |
@@ -3438,7 +3438,7 @@ States: `root`, `folder`, `filtered`, `selected`, `empty`, `loading`, `unsupport
 | Part | State | Property | Value |
 |---|---|---|---|
 | project-file-picker | root | background-color | color.raised |
-| project-file-picker | root | border-top-color | color.line-strong |
+| project-file-picker | root | border-top-color | color.line |
 | project-file-picker | root | border-radius | radius.md |
 | project-file-segment | root | height | control.dense |
 | project-file-segment | root | color | color.ink |
@@ -4794,7 +4794,7 @@ States: `idle`, `dragging`, `over`, `locked-over`, `empty`, `loading`, `compact`
 `PrincipalPicker({ options, value, onChange, multiple?, placeholder?, groups?, onSearch?, loading?, disabled? })` picks people and agents, one or many (plugin full pages design §7; forwarded to plugins through `@capybara-hq/plugin-client`): `options` are `{ kind: "person" | "agent", id, name, avatar?, hint?, disabled? }`, `value` the chosen ids, `onChange` receives the new ids. It is built from the `Popover` (§6.7), the composer picker's search field and list pieces (`cb-cmenu-filter`, `picker-groups`) and the `Avatar` (§6.13); a person's avatar is a circle (never a preset: the initial instead), an agent's a square with its preset.
 
 - **Closed**: a `Select`-like field (§6.2): a `combobox` button `control.default` high, `radius.sm`, a `line` border, the chevron at the end, `aria-haspopup="listbox"`. The value is the chosen option's 16 circle or square avatar and name (`select-label` rhythm: `space.1` between them); with several chosen the first one and a muted `+N`; nothing chosen shows the placeholder in `faint` (default 选择成员 / Select). A chosen id that matches no option shows the id. `disabled` is the field's disabled state and never opens.
-- **Open** (from 600 up): the `Popover` panel (`menu` ground `panel`, `line-strong` border, `radius.md`, the shadow of §6.7, no padding of its own), at least the field's width and at least 240, at most min(360, the window less 16); the field takes the `accent` border while it is open. A search field first (`control.dense` high, the `cb-cmenu-filter` look, `type.small`, `role="combobox"` with `aria-controls` and `aria-activedescendant`), then the list (`role="listbox"`, capped at `layout.menu-max-height` and scrolling, `aria-multiselectable` for `multiple`). The search field takes the focus as the panel opens; Escape closes and focus returns to the field.
+- **Open** (from 600 up): the `Popover` panel (`raised` ground, `line` border, `radius.md`, the shadow of §6.7, no padding of its own), at least the field's width and at least 240, at most min(360, the window less 16); the field takes the `accent` border while it is open. A search field first (`control.dense` high, the `cb-cmenu-filter` look, `type.small`, `role="combobox"` with `aria-controls` and `aria-activedescendant`), then the list (`role="listbox"`, capped at `layout.menu-max-height` and scrolling, `aria-multiselectable` for `multiple`). The search field takes the focus as the panel opens; Escape closes and focus returns to the field.
 - **Option**: `row.default` high (`row.roomy` when it has a `hint`), `pad.default.x` inline, `radius.sm`; the 24 avatar, the name (`type.body`, `ink`, ellipsis) and, under it, the `hint` (`type.small`, `muted`, ellipsis). The active option (arrows or pointer) is on the `hover` ground, a chosen one on `selected` with a trailing `check`. A **disabled** option is `disabled` ink, not active, not choosable (`aria-disabled`); its hint is the reason. The avatar is `aria-hidden`: the name is the option's name, the hint its description.
 - **Searching**: typing filters the options by name (trimmed, case-insensitive, locally) and calls `onSearch(query)` with the raw text on every change, so a caller can fetch more; the first enabled match becomes active. An empty query keeps everything.
 - **Grouped**: with `groups` the list is two groups, 人员 / People (`kind: "person"`) then 智能体 / Agents (`kind: "agent"`), each a `role="group"` named by its heading (`type.micro`, `muted`, `pad.default.x` inline, `space.2` above and `space.1` below); a group with no option is not drawn; without `groups` the options keep the given order with no headings.
@@ -4818,7 +4818,7 @@ States: `closed`, `open`, `searching`, `grouped`, `multi`, `disabled-option`, `e
 | principal-picker-label[data-placeholder=true] | closed | color | color.faint |
 | principal-picker | open | border-top-color | color.accent |
 | principal-picker-panel | open | background-color | color.raised |
-| principal-picker-panel | open | border-top-color | color.line-strong |
+| principal-picker-panel | open | border-top-color | color.line |
 | principal-picker-panel | open | border-top-left-radius | radius.md |
 | principal-picker-search | open | height | control.dense |
 | principal-picker-search | open | font-size | type.small |
