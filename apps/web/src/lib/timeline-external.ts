@@ -21,6 +21,31 @@ import type { ExternalRequestItem, TimelineEntry, TimelineTool } from "./timelin
 const LINE = /\r?\n/;
 const firstLine = (text: string): string => text.split(LINE, 1)[0] ?? "";
 
+// The kernel can close a failed start before or after the device reports the exact failure.
+// Match only the first delivery, and retain the fallback when replay lacks the correlated detail.
+function redundantStartFailure(events: readonly ConversationEvent[]) {
+  const first = events.find((e) => e.type === "external_user_message");
+  if (first?.payload.deliverySeq !== 1) return;
+  let fallback: ConversationEvent | undefined;
+  let specific = false;
+  for (const e of events) {
+    if (e.seq <= first.seq) continue;
+    if (e.type === "external_user_message") break;
+    if (e.type !== "external_turn" || e.payload.state !== "failed") continue;
+    const { code, turnId, treeId, diagnostic } = e.payload;
+    if (code === "start_failed" && !turnId && !treeId && !diagnostic) fallback = e;
+    if (
+      turnId === first.payload.messageId &&
+      treeId &&
+      code &&
+      code !== "start_failed" &&
+      code !== "stopped"
+    )
+      specific = true;
+  }
+  return specific ? fallback : undefined;
+}
+
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
 export function buildExternalTimeline(
   events: readonly ConversationEvent[],
@@ -31,7 +56,9 @@ export function buildExternalTimeline(
   const activities = new Map<string, TimelineTool>();
   const requests = new Map<string, ExternalRequestItem>();
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
-  for (const e of events.toSorted((a, b) => a.seq - b.seq)) {
+  const ordered = events.toSorted((a, b) => a.seq - b.seq);
+  const redundant = localAgent ? redundantStartFailure(ordered) : undefined;
+  for (const e of ordered) {
     switch (e.type) {
       case "external_user_message":
         out.push({
@@ -124,6 +151,7 @@ export function buildExternalTimeline(
         // the turn is over: an activity still running never ended
         for (const t of activities.values())
           if (t.row.status === "running") t.row.status = "cancelled";
+        if (e === redundant) break;
         out.push({
           kind: "run",
           key: `ext-turn:${e.seq}`,

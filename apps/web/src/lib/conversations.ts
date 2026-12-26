@@ -835,6 +835,8 @@ type EventBody =
       type: "external_turn";
       payload: {
         state: "ended" | "failed";
+        turnId?: string;
+        treeId?: string;
         code?: ExternalTurnFailureCode;
         diagnostic?: string;
         error?: string;

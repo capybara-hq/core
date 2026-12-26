@@ -230,3 +230,36 @@ describe("process blocks of an external thread", () => {
     );
   });
 });
+
+describe("local launch failure details", () => {
+  const start = user(1, "first", "hello");
+  const fallback = (seq: number) =>
+    ev(seq, "external_turn", { state: "failed", code: "start_failed" });
+  const detail = (seq: number, turnId = "first") =>
+    ev(seq, "external_turn", { state: "failed", code: "mode_rejected", turnId, treeId: "tree" });
+  it.each([true, false])("shows the matching device failure once, fallback first: %s", (first) => {
+    const events = [
+      start,
+      ev(2, "external_notice", { noticeId: "warn", code: "version_unverified" }),
+      fallback(first ? 3 : 4),
+      detail(first ? 4 : 3),
+    ];
+    expect(buildExternalTimeline(events.toReversed(), "copilot")).toMatchObject([
+      { kind: "user" },
+      { kind: "external-notice" },
+      { kind: "run", status: "failed", failureCode: "mode_rejected" },
+    ]);
+    expect(events).toHaveLength(4);
+  });
+  it("keeps unconfirmed, unrelated and nonlocal failures", () => {
+    const rows = (events: ConversationEvent[], agent?: string) =>
+      buildExternalTimeline(events, agent).filter((e) => e.kind === "run");
+    expect(rows([start, fallback(2)], "copilot")).toMatchObject([{ failureCode: "start_failed" }]);
+    expect(rows([start, fallback(2), detail(3, "other")], "copilot")).toHaveLength(2);
+    expect(rows([start, fallback(2), detail(3)])).toHaveLength(2);
+    expect(
+      rows([start, fallback(2), user(3, "next", "later"), detail(4, "next")], "copilot"),
+    ).toHaveLength(2);
+    expect(rows([fallback(2), detail(3)], "copilot")).toHaveLength(2);
+  });
+});
