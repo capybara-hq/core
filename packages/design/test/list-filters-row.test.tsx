@@ -1,8 +1,9 @@
 // ListPage `filters` with several controls (design spec §5.1 "Filters"): one wrapping row from
 // 600, one control per line in the compact Filter sheet.
 import { cleanup, fireEvent, screen, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { Button, DataTable, ListPage, Select, Stack } from "../src/index";
+import { Button, DataTable, DesignProvider, ListPage, Select, Stack } from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
@@ -53,8 +54,7 @@ describe("ListPage filter row", () => {
           paging={{ page: 1, size: 20, total: 21, onPage: () => {}, onSize: () => {} }}
         />
       );
-      const { container } = renderAtClass(
-        768,
+      const list = (
         <ListPage header={{ path: [], title: "Audit" }} filters={filters}>
           {refresh ? (
             <Stack>
@@ -66,16 +66,27 @@ describe("ListPage filter row", () => {
           ) : (
             table
           )}
-        </ListPage>,
+        </ListPage>
       );
-      expect(frame).toBeDefined();
-      const surface = container.querySelector(frame?.selector ?? "missing");
-      expect(surface?.querySelector(".cb-list-filters")).toBeTruthy();
-      expect(surface?.querySelector(".cb-pagination")).toBeTruthy();
-      expect(inner).toBeDefined();
-      expect(container.querySelector(inner?.selector ?? "missing")).toBe(
-        container.querySelector(".cb-table-box"),
-      );
+      const server = document.createElement("div");
+      server.innerHTML = renderToString(<DesignProvider locale="zh">{list}</DesignProvider>);
+      expect(server.querySelector('.cb-list-records > [data-class-form="compact"]')).toBeTruthy();
+      const hydrated = renderAtClass(768, list).container;
+      expect(hydrated.querySelector('.cb-list-records > [data-class-form="compact"]')).toBeNull();
+      expect(frame?.decls.display).toBe("block");
+      const inset = rules.find((r) => r.decls.padding === "var(--cb-space-1) var(--cb-space-3)");
+      for (const container of [server, hydrated]) {
+        const surface = container.querySelector(frame?.selector ?? "missing");
+        expect(surface?.querySelector(".cb-list-filters")).toBeTruthy();
+        expect(container.querySelector(inset?.selector ?? "missing")).toBe(
+          surface?.querySelector(".cb-list-filters"),
+        );
+        expect(surface?.querySelector(".cb-pagination")).toBeTruthy();
+        expect(inner).toBeDefined();
+        expect(container.querySelector(inner?.selector ?? "missing")).toBe(
+          container.querySelector(".cb-table-box"),
+        );
+      }
     },
   );
 

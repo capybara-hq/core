@@ -75,14 +75,16 @@
 }
 
 /* Leave ordinary content in the body flow. A wide records list owns the table frame
-   when the filter row precedes a framed table, optionally with an audit refresh row. */
+   when the filter row precedes a framed table, optionally with an audit refresh row.
+   The wide wrapper follows the compact one before hydration and stands alone after it. */
 .cb-list-records {
   display: contents;
 }
 @media (min-width: 600px) {
   .cb-list-records:has(
-    > .cb-table[data-framed="true"]:nth-child(2):last-child,
-    > .cb-stack:nth-child(2):last-child
+    > [data-class-form="wide"] + .cb-table[data-framed="true"]:last-child,
+    > [data-class-form="wide"]
+      + .cb-stack:last-child
       > .cb-stack[data-direction="row"]:first-child
       + .cb-table[data-framed="true"]:last-child
   ) {
@@ -94,8 +96,9 @@
     overflow: clip;
   }
   .cb-list-records:has(
-      > .cb-table[data-framed="true"]:nth-child(2):last-child,
-      > .cb-stack:nth-child(2):last-child
+      > [data-class-form="wide"] + .cb-table[data-framed="true"]:last-child,
+      > [data-class-form="wide"]
+        + .cb-stack:last-child
         > .cb-stack[data-direction="row"]:first-child
         + .cb-table[data-framed="true"]:last-child
     )
@@ -103,9 +106,13 @@
     margin: 0;
     padding: var(--cb-space-1) var(--cb-space-3);
   }
-  .cb-list-records > .cb-table[data-framed="true"]:nth-child(2):last-child > .cb-table-box,
   .cb-list-records
-    > .cb-stack:nth-child(2):last-child
+    > [data-class-form="wide"]
+    + .cb-table[data-framed="true"]:last-child
+    > .cb-table-box,
+  .cb-list-records
+    > [data-class-form="wide"]
+    + .cb-stack:last-child
     > .cb-stack[data-direction="row"]:first-child
     + .cb-table[data-framed="true"]:last-child
     > .cb-table-box {
