@@ -1404,6 +1404,17 @@ div.r-textarea textarea {
   padding-left: var(--cb-space-3);
   width: 34%;
 }
+/* The 1120px catalog example rounds the 34% name and five equal columns before
+   the browser fits them inside the frame. The list template has a different width. */
+[data-ref-block^="table-"] .r-table table {
+  table-layout: auto;
+}
+[data-ref-block^="table-"] .r-table :is(th, td):first-child {
+  width: 381px;
+}
+[data-ref-block^="table-"] .r-table th:not(:first-child, :last-child) {
+  width: 138px;
+}
 .r-table tr[data-state~="hover"] td {
   background: var(--cb-hover);
 }
