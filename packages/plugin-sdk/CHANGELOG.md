@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.156
+
+### Patch Changes
+
+- e28899f: Distinguish subscription restrictions from sign-in failures in external conversations so users can check their plan or switch providers.
+
 ## 0.1.0-rc.155
 
 ### Patch Changes
