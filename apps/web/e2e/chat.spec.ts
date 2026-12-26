@@ -241,3 +241,50 @@ test("image viewer: a thumbnail click opens it in the page and Escape returns th
   await expect(dialog).toHaveCount(0);
   await expect(thumb).toBeFocused();
 });
+
+test("completed reply shares a stable footer with its expandable run", async ({
+  page,
+  context,
+}) => {
+  await signIn(page);
+  const org = await currentOrg(page);
+  const agent = await createAgent(page, org, "Reply footer");
+  await openConversation(page, org, agent);
+  await send(page, "echo:hello footer");
+  const reply = page.locator('[data-part="reply"]');
+  const actions = reply.locator('[data-part="reply-actions"]');
+  const copy = actions.locator('[data-part="reply-copy"]');
+  const run = page.locator('[data-run-status="ok"] [data-part="run-row"]');
+  await expect(run).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  await page.mouse.move(0, 0);
+  await expect(actions).toHaveCSS("opacity", "0");
+  const before = await run.boundingBox();
+  await reply.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
+  const row = await run.boundingBox();
+  const button = await copy.boundingBox();
+  const time = await actions.locator("time").boundingBox();
+  if (!row || !button || !time) throw new Error("Missing reply footer");
+  expect(row).toEqual(before);
+  expect(row.y + row.height / 2).toBeCloseTo(button.y + button.height / 2, 0);
+  expect(row.x + row.width).toBeLessThanOrEqual(time.x);
+  expect(button.x - time.x - time.width).toBeCloseTo(4, 0);
+  await context.grantPermissions(["clipboard-write"], { origin: new URL(page.url()).origin });
+  for (const expanded of [true, false]) {
+    await run.click();
+    await expect(run).toHaveAttribute("aria-expanded", String(expanded));
+    if (expanded) {
+      const detail = page.locator('[data-run-status="ok"] [data-part="run-detail"]');
+      await expect(detail).toBeVisible();
+      expect(await detail.evaluate((el) => el.getBoundingClientRect().width)).toBe(
+        await reply.evaluate((el) => el.getBoundingClientRect().width),
+      );
+      await expect(detail).toHaveCSS("pointer-events", "auto");
+    }
+    await copy.hover();
+    await expect(actions).toHaveCSS("opacity", "1");
+  }
+  await copy.click();
+  await expect(copy).toHaveAccessibleName(designZh("copy.copied"));
+});

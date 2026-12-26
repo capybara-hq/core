@@ -3161,8 +3161,34 @@ button.cb-file-card:focus-visible {
 .cb-reply-actions[data-shown="true"] {
   opacity: 1;
 }
-.cb-reply-actions > .cb-grow {
-  flex: 1;
+/* Adjacent successful runs share a footer with the reply. Keep the detail body full width
+   and reserve the end of the summary for the copy target, five clock digits and their gaps. */
+@media (min-width: 600px) and (hover: hover) and (pointer: fine) {
+  .cb-stack[data-gap="12"] {
+    & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
+      align-self: flex-end;
+      flex-direction: row-reverse;
+      height: var(--cb-row-dense);
+      margin-left: 0;
+    }
+    & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
+      margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
+      /* Pass the unused end of the summary through to the reply controls. */
+      pointer-events: none;
+      & > .cb-run-row > * {
+        pointer-events: auto;
+      }
+      & > .cb-run-row > .cb-tool-line {
+        max-width: calc(100% - 6rem);
+      }
+    }
+    &
+      > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
+      > .cb-reply
+      > .cb-reply-actions {
+      opacity: 1;
+    }
+  }
 }
 .cb-reply-time {
   color: var(--cb-faint);

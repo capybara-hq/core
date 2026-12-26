@@ -70,6 +70,10 @@ for (const touch of [false, true]) {
       }
       await expect(actions).toHaveCSS("opacity", "1");
       await expect(actions.locator("time")).toBeVisible();
+      const button = await copy.boundingBox();
+      const time = await actions.locator("time").boundingBox();
+      if (!button || !time) throw new Error("Missing reply controls");
+      expect(time.x - button.x - button.width).toBeCloseTo(4, 0);
       if (touch) await copy.tap();
       else await copy.press("Enter");
       await expect

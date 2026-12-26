@@ -341,7 +341,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function proseBlock(o) {
     if (o.state === "reply-actions") {
       const R = F.PROSE_FIXTURE.reply;
-      return `<div class="r-reply">${prose(`<p>${esc(R.markdown)}</p>`)}<div class="r-reply-actions" data-part="reply-actions">${iconBtn("copy", "复制", { step: "dense", size: 14 })}<span class="r-grow"></span><time class="r-reply-time" data-part="reply-time">${esc(R.time)}</time></div></div>`;
+      return `<div class="r-reply">${prose(`<p>${esc(R.markdown)}</p>`)}<div class="r-reply-actions" data-part="reply-actions">${iconBtn("copy", "复制", { step: "dense", size: 14 })}<time class="r-reply-time" data-part="reply-time">${esc(R.time)}</time></div></div>`;
     }
     if (o.state === "streaming")
       return prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}<span class="r-cursor" aria-hidden="true"></span></p>`);
