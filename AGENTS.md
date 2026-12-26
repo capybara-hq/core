@@ -139,7 +139,7 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
-  content unless `push.previews` is `titles`, never message text. [mobile app spec §9]
+  content unless `push.previews` is `titles`, never message text. [mobile app spec §9](docs/superpowers/specs/2026-11-20-mobile-app-design.md)
 - **Object storage:** key prefixes are added by the kernel; presigned upload size enforced by the store. [writing-object-store-providers](.agents/skills/writing-object-store-providers/SKILL.md)
 - **Connectors:** protocols are connector extensions (`connector@1`); no stdio MCP. [writing-connectors](.agents/skills/writing-connectors/SKILL.md)
 - **Channels, login, directory:** ack only after `onEvent` resolves; long connections held only by
