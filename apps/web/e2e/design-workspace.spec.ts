@@ -27,33 +27,38 @@ test("visible siblings need both desktop width and room for the label column", a
         });
       }, available);
       for (const count of [3, 2, 1]) {
-        const metrics = await body.evaluate((e, n) => {
-          const sections = Array.from(e.querySelectorAll<HTMLElement>(".cb-form-section"));
-          sections.forEach((s, i) => {
+        await body.evaluate((e, n) => {
+          e.querySelectorAll<HTMLElement>(".cb-form-section").forEach((s, i) => {
             s.hidden = i >= n;
           });
-          const visible = sections.filter((s) => s.offsetWidth);
-          return visible.map((s, i) => {
-            const head = s.querySelector(".cb-form-section-head")?.getBoundingClientRect();
-            const fields = s.querySelector(".cb-form-section-fields")?.getBoundingClientRect();
-            const frame = e.querySelector(".cb-body-frame")?.getBoundingClientRect();
-            if (!head || !fields || !frame) throw new Error("Missing form layout elements");
-            return [
-              frame.width,
-              head.left - frame.left,
-              fields.left - frame.left,
-              frame.right - fields.right,
-              i
-                ? s.getBoundingClientRect().top -
-                  (visible[i - 1]?.getBoundingClientRect().bottom ?? Number.NaN)
-                : 0,
-            ];
-          });
         }, count);
+        // The container and its child grid can finish transitioning on different frames.
+        const metrics = () =>
+          body.evaluate((e) => {
+            const visible = Array.from(e.querySelectorAll<HTMLElement>(".cb-form-section")).filter(
+              (s) => s.offsetWidth,
+            );
+            return visible.map((s, i) => {
+              const head = s.querySelector(".cb-form-section-head")?.getBoundingClientRect();
+              const fields = s.querySelector(".cb-form-section-fields")?.getBoundingClientRect();
+              const frame = e.querySelector(".cb-body-frame")?.getBoundingClientRect();
+              if (!head || !fields || !frame) throw new Error("Missing form layout elements");
+              return [
+                frame.width,
+                head.left - frame.left,
+                fields.left - frame.left,
+                frame.right - fields.right,
+                i
+                  ? s.getBoundingClientRect().top -
+                    (visible[i - 1]?.getBoundingClientRect().bottom ?? Number.NaN)
+                  : 0,
+              ];
+            });
+          });
         const inset = width === 841 && available === 792 && count === 3 ? 272 : 0;
-        expect(metrics).toEqual(
-          Array.from({ length: count }, (_, i) => [available, 0, inset, 0, i ? 24 : 0]),
-        );
+        await expect
+          .poll(metrics)
+          .toEqual(Array.from({ length: count }, (_, i) => [available, 0, inset, 0, i ? 24 : 0]));
       }
     }
   }
@@ -305,6 +310,8 @@ test("compact list reserves the loading action only where it stays in flow", asy
   const slots = page.locator(
     '[data-ref-block="page-header-narrow-loading"] .cb-pageheader-actions',
   );
+  // Let React finish hydrating before changing the shared fixture's child list.
+  await expect(page.locator("[data-ref-pending]")).toHaveCount(0);
   // Exercise the list form with only its primary slot on the shared loading fixture.
   await slots.evaluate((el) => {
     el.setAttribute("data-form", "fab");
