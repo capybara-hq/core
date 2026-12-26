@@ -577,7 +577,7 @@
   // ── Templates ────────────────────────────────────────────────────────────
 
   function listPage() {
-    return `<div class="r-app">${sidebar({ active: "connectors", activeConversation: null })}<main class="r-main"><div class="r-main-scroll"><div class="r-content" data-width="content">${pageHeader({ description: true, actions: true })}${stats({})}${toolbar()}${table({})}${pagination()}</div></div></main></div>`;
+    return `<div class="r-app">${sidebar({ active: "connectors", activeConversation: null })}<main class="r-main"><div class="r-main-scroll"><div class="r-content" data-width="content">${pageHeader({ description: true, actions: true })}${stats({})}<div class="r-records">${toolbar()}${table({})}${pagination()}</div></div></div></main></div>`;
   }
 
   function formPage(o = {}) {

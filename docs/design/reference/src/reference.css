@@ -1473,12 +1473,22 @@ input.r-input[data-step="dense"] {
 .r-pagination > span {
   flex: 1;
 }
-/* A table read page by page (design spec §6.6 "Pages"): the table, then Pagination space.3 under
-   it; a page in flight dims the rows under a 2px accent bar along the panel's top. */
-.r-table-paged {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-3);
+/* One collection surface, including the action slot and footer (§6.6). */
+[data-ref-block^="table-"] > .r-table,
+.r-table-paged,
+.r-records {
+  overflow: clip;
+  border: 1px solid var(--cb-line-card);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-panel);
+}
+.r-records > .r-toolbar {
+  padding: var(--cb-space-1) var(--cb-space-3);
+}
+.r-table-paged > .r-pagination,
+.r-records > .r-pagination {
+  border-top: 1px solid var(--cb-line-soft);
+  padding: 9px var(--cb-space-3);
 }
 .r-table-paged-panel {
   position: relative;
