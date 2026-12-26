@@ -109,7 +109,7 @@
   top: 0;
   right: 0;
   left: 0;
-  z-index: 3;
+  z-index: 4; /* Keep the full sweep above the sticky corner headers. */
   height: 2px;
   background: var(--cb-accent);
   pointer-events: none;

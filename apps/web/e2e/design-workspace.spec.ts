@@ -194,3 +194,27 @@ for (const javaScriptEnabled of [false, true]) {
     });
   });
 }
+
+test("pinned headers do not cover the page loading indicator", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/dev/ui/reference/table");
+  const bar = page.locator(
+    '[data-ref-block="table-paged-loading"] [data-part="table-loading-bar"]',
+  );
+  await bar.scrollIntoViewIfNeeded();
+  const visible = await bar.evaluate((e) => {
+    // Include the non-interactive indicator in hit testing without changing its stacking order.
+    const previous = e.style.pointerEvents;
+    e.style.pointerEvents = "auto";
+    try {
+      const rect = e.getBoundingClientRect();
+      return [0.05, 0.5, 0.95].map(
+        (f) => document.elementFromPoint(rect.left + rect.width * f, rect.top + 1) === e,
+      );
+    } finally {
+      e.style.pointerEvents = previous;
+    }
+  });
+  expect(visible).toEqual([true, true, true]);
+});

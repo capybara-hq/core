@@ -366,11 +366,26 @@ input.r-input[data-step="dense"] {
   background: var(--cb-hover);
   color: var(--cb-disabled);
 }
-.r-textarea {
+textarea.r-textarea {
   height: auto;
   padding: var(--cb-space-1) var(--cb-space-2);
   resize: none;
   display: block;
+}
+div.r-textarea {
+  display: flex;
+  height: auto;
+  padding: 0;
+}
+div.r-textarea textarea {
+  width: 100%;
+  padding: var(--cb-space-1) var(--cb-space-2);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: var(--cb-type-body-line);
+  resize: none;
 }
 .r-prose-input {
   font-family: var(--cb-font-prose);
@@ -1415,7 +1430,7 @@ input.r-input[data-step="dense"] {
   line-height: var(--cb-type-small-line);
 }
 .r-cell-status {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--cb-space-1);
   color: var(--cb-muted);
@@ -1437,6 +1452,10 @@ input.r-input[data-step="dense"] {
 .r-table-empty .r-btn {
   margin-top: var(--cb-space-1);
 }
+.r-records .r-table :is(th, td):first-child {
+  /* At the 1280 px fixture width, reserve room for the scrollbar and row menu. */
+  width: 321px;
+}
 .r-toolbar {
   display: flex;
   align-items: center;
@@ -1452,6 +1471,10 @@ input.r-input[data-step="dense"] {
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-muted);
+}
+[data-ref-block^="template-list-"] .r-search input,
+[data-ref-block^="page-header-"] .r-search input {
+  height: calc(var(--cb-control-default) - 2px);
 }
 .r-search input {
   flex: 1;
