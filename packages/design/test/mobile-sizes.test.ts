@@ -71,7 +71,11 @@ describe("mobile size rules", () => {
         "display.css",
         '.cb-seg:hover:not([data-state="selected"]), .cb-seg[data-state="selected"]',
       ),
-    ).toEqual({ background: "transparent" });
+    ).toEqual({ background: "transparent", "box-shadow": "none" });
+    expect(under("display.css", '.cb-seg[data-state="selected"]::after')).toMatchObject({
+      inset: "3px",
+      "box-shadow": "var(--cb-shadow-segment)",
+    });
   });
 
   it("the touch component forms follow the width; the desktop-only gate stays on the pointer", () => {
