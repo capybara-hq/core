@@ -266,3 +266,17 @@ describe("ComposerBox with a mode menu", () => {
     expect(onMode).toHaveBeenCalledTimes(2);
   });
 });
+
+it("never borrows an unrelated mode's tooltip when no option is checked", () => {
+  wrap(
+    <ModeMenu
+      named
+      label="Mode"
+      status="Custom (unconfirmed)"
+      modes={[...MODES]}
+      onPickMode={() => {}}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Mode: Custom (unconfirmed)" });
+  expect(trigger.getAttribute("title")).toBe("Custom (unconfirmed)");
+});

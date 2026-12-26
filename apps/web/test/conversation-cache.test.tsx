@@ -829,3 +829,55 @@ describe("owner permission read boundaries through the actual route", () => {
     );
   });
 });
+
+describe("external conversation detail after summary writes", () => {
+  const path = "/api/v1/orgs/o1/conversations/c1";
+  const rowKey = keys.org("o1").conversation("c1").row();
+  const external = {
+    extension: "local-agents",
+    targetKey: "codex",
+    label: "Codex",
+    icon: null,
+    state: "idle",
+  };
+  const summary = CONV("c1", { kind: "external", title: "Already named", agentId: null, external });
+  const detail = {
+    conversation: {
+      ...summary.conversation,
+      external: {
+        ...external,
+        model: "locked",
+        effort: "high",
+        modeRevision: 8,
+        unconfirmedMode: "review",
+      },
+    },
+  };
+  it("reads first-send owner detail with a title and no stream", async () => {
+    const qc = testQueryClient();
+    stubApi({ [`GET ${path}`]: () => json(200, detail) });
+    const event = ev(
+      1,
+      "external_user_message",
+      { messageId: "u", text: "hi", interrupt: false, deliverySeq: 1 },
+      null,
+    );
+    seedNewConversation(qc, "o1", summary.conversation as never, { event, events: [event] });
+    await vi.waitFor(() => expect(qc.getQueryData(rowKey)).toEqual(detail.conversation));
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+  it("reads fresh owner detail after a rename without relying on a stream hint", async () => {
+    const qc = testQueryClient();
+    qc.setQueryData(rowKey, {
+      ...detail.conversation,
+      title: "Old",
+      external: { ...detail.conversation.external, modeRevision: 7 },
+    });
+    stubApi({
+      [`PATCH ${path}`]: () => json(200, summary),
+      [`GET ${path}`]: () => json(200, detail),
+    });
+    await renameWithRow(qc, "o1", "c1", "Already named");
+    await vi.waitFor(() => expect(qc.getQueryData(rowKey)).toEqual(detail.conversation));
+  });
+});

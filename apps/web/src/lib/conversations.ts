@@ -1009,6 +1009,8 @@ export interface ExternalConversationView {
   state: ExternalConversationState;
   /** Latest person-mode revision for local agents, including revoked decisions. */
   modeRevision?: number;
+  /** Last revoked choice. It is never a grant and requires a new owner decision. */
+  unconfirmedMode?: string;
   mode?: string;
 }
 

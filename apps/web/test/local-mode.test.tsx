@@ -63,14 +63,14 @@ function targets(restarting = false) {
   };
   return { targets: [{ extension: "local-agents", target: { key: "codex", devices: [device] } }] };
 }
-function external(revision: number | null, mode: string) {
+function external(revision: number | null, mode: string, revoked = false) {
   return {
     extension: "local-agents",
     targetKey: "codex",
     label: "Codex",
     icon: null,
     state: "idle",
-    mode,
+    ...(revoked ? { unconfirmedMode: mode } : { mode }),
     ...(revision === null ? {} : { modeRevision: revision }),
   };
 }
@@ -81,6 +81,7 @@ async function setup({
   mode = "opaque-0",
   owner = true,
   afterMode,
+  revoked,
   post = () => json(409, { message: "pending" }),
 }: {
   locale?: "en" | "zh";
@@ -89,6 +90,7 @@ async function setup({
   mode?: string;
   owner?: boolean;
   afterMode?: string;
+  revoked?: "before" | "after";
   post?: () => Response | Promise<Response>;
 } = {}) {
   const row = CONV("c1", {
@@ -96,7 +98,7 @@ async function setup({
     kind: "external",
     agentId: null,
     deviceId,
-    external: external(revision, mode),
+    external: external(revision, mode, revoked === "before"),
   });
   let posted = false;
   const calls = stubApi({
@@ -105,7 +107,12 @@ async function setup({
       json(
         200,
         posted && afterMode
-          ? { conversation: { ...row.conversation, external: external(8, afterMode) } }
+          ? {
+              conversation: {
+                ...row.conversation,
+                external: external(8, afterMode, revoked === "after"),
+              },
+            }
           : row,
       ),
     [`GET ${base}/events`]: () => json(200, { events: [] }),
@@ -353,3 +360,28 @@ it("a 409 aborts pre-conflict reads and never lets their late answers replace ei
   expect(client.getQueryData(options)).toEqual(targets());
   expect(writes()).toHaveLength(1);
 });
+
+it.each(["before", "after"] as const)(
+  "lets the owner explicitly reconfirm a revoked mode %s a conflict",
+  async (revoked) => {
+    const { user, writes } = await setup({ mode: "opaque-4", afterMode: "opaque-4", revoked });
+    if (revoked === "after") {
+      await user.click(await screen.findByRole("button", { name: "Mode: Choice 4" }));
+      await user.click(await screen.findByText("Choice 1"));
+      await screen.findByText(en.owner.waiting);
+    }
+    const trigger = await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+    await user.click(trigger);
+    expect(screen.queryByRole("menuitemradio", { checked: true })).toBeNull();
+    await user.click(await screen.findByText("Choice 4"));
+    const dialog = await screen.findByRole("dialog");
+    const count = revoked === "before" ? 0 : 1;
+    expect(writes()).toHaveLength(count);
+    await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+    await waitFor(() => expect(writes()).toHaveLength(count + 1));
+    expect(bodyOf(writes()[count])).toMatchObject({
+      expectedRevision: 7 + count,
+      mode: "opaque-4",
+    });
+  },
+);

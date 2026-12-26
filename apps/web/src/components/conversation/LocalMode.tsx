@@ -137,7 +137,8 @@ export function useLocalMode(
   const deviceId = conversation?.deviceId;
   const agent = external?.targetKey;
   const revision = external?.modeRevision;
-  const current = external?.mode;
+  const unconfirmed = external?.unconfirmedMode;
+  const current = unconfirmed === undefined ? external?.mode : undefined;
   const root = conversation?.project?.path ?? `~/.capybara/workspace/${deviceId}`;
   const managed = owner && external?.extension === "local-agents" && !!deviceId;
   const row = conversationQuery(orgId, id);
@@ -179,7 +180,7 @@ export function useLocalMode(
     ready &&
     device.modes.includes(ask.choice) &&
     ask.scope === scope &&
-    ask.previous === current &&
+    ask.previous === (current ?? unconfirmed) &&
     ask.launch.expectedRevision === revision
       ? ask
       : undefined;
@@ -219,7 +220,7 @@ export function useLocalMode(
     const launch = { deviceId, agent, root, mode, expectedRevision: revision };
     if (policy.restarts || policy.requiresOwnerReview) {
       const accepted = await new Promise<boolean>((resolve) =>
-        setAsk({ choice, launch, resolve, scope, previous: current }),
+        setAsk({ choice, launch, resolve, scope, previous: current ?? unconfirmed }),
       );
       if (!accepted) return { status: "cancelled" };
     }
@@ -265,13 +266,19 @@ export function useLocalMode(
     return { status: "applied" };
   }
   const unavailable = t("modeUnavailable");
+  const status =
+    unconfirmed === undefined
+      ? (current ?? chat("pickMode"))
+      : t("unconfirmedMode", {
+          mode: device?.modes.find((o) => o.id === unconfirmed)?.label[locale] ?? unconfirmed,
+        });
   const mode: Selector | undefined =
-    managed && agent && (current !== undefined || device?.modes.length)
+    managed && agent && (current !== undefined || unconfirmed !== undefined || device?.modes.length)
       ? {
           kind: "session",
           label: chat("pickMode"),
           selectedId: current ?? null,
-          selectedLabel: current ?? chat("pickMode"),
+          selectedLabel: status,
           unavailableReason: unavailable,
           hint: { keys: ["⇧", "Tab"], text: chat("permission.modeSwitch") },
           ...(!ready

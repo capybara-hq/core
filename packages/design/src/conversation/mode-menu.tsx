@@ -116,7 +116,7 @@ export function ModeMenu(
   },
 ): JSX.Element {
   const [open, setOpen] = useState(false);
-  const current = p.modes.find((m) => m.checked) ?? p.modes[0];
+  const current = p.modes.find((m) => m.checked);
   const value = p.status ?? current?.label;
   const name = [p.label, value].filter((x) => x !== undefined).join(": ");
   return (
@@ -139,8 +139,8 @@ export function ModeMenu(
           aria-label={name}
           // locked: the reason on hover, as a locked picker's
           title={
-            p.named && current
-              ? `${value}: ${p.locked ?? current.description}`
+            p.named && value
+              ? [value, p.locked ?? current?.description].filter(Boolean).join(": ")
               : (p.locked ?? current?.description)
           }
           data-locked={p.locked !== undefined ? "true" : undefined}

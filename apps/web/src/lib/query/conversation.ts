@@ -794,6 +794,10 @@ export function seedNewConversation(
   if (event.type === "user_message" && event.payload.clientMessageId !== undefined)
     sentHereOf(qc, orgId, conversation.id).set(event.payload.clientMessageId, sentAt);
   qc.setQueryData<Conversation>(c.row(), conversation);
+  // An external create returns a summary, even with a title. The owner detail carries
+  // the recorded model, effort and mode revision. Never wait for an SSE title hint.
+  if (conversation.kind === "external")
+    void qc.prefetchQuery({ ...conversationQuery(orgId, conversation.id), staleTime: 0 });
   const log = [...answer.events].sort((a, b) => a.seq - b.seq);
   qc.setQueryData<EventWindow>(c.events(), (cur) => cur ?? { events: [], turnsBefore: 0 });
   appendEvents(qc, orgId, conversation.id, log);
@@ -884,7 +888,21 @@ export async function renameWithRow(
   if (before !== undefined) qc.setQueryData<Conversation>(rowKey, { ...before, title });
   try {
     const { conversation } = await renameConversation(orgId, conversationId, title);
-    if (before !== undefined) qc.setQueryData<Conversation>(rowKey, conversation);
+    if (before !== undefined && conversation.kind === "external") {
+      // The rename response omits owner fields. Keep the live detail while refreshing,
+      // including any mode change delivered while the PATCH was in flight.
+      await qc.cancelQueries({ queryKey: rowKey, exact: true });
+      qc.setQueryData<Conversation>(
+        rowKey,
+        (current) =>
+          current && {
+            ...current,
+            title: conversation.title,
+            titleSource: conversation.titleSource,
+          },
+      );
+      await qc.prefetchQuery({ ...conversationQuery(orgId, conversationId), staleTime: 0 });
+    } else if (before !== undefined) qc.setQueryData<Conversation>(rowKey, conversation);
     return conversation;
   } catch (e) {
     if (before !== undefined) qc.setQueryData<Conversation>(rowKey, before);
