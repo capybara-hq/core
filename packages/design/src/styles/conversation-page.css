@@ -2224,8 +2224,15 @@ button.cb-property-row {
     flex: 0 1 calc((100% - var(--cb-pad-default-y)) / 2);
     min-width: 0;
     max-width: none;
-    height: var(--cb-touch-hit);
+    height: auto;
     min-height: var(--cb-touch-hit);
+    padding-block: var(--cb-space-1);
+  }
+  .cb-conv-new .cb-agent-chip-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+    line-height: var(--cb-type-small-line);
   }
 }
 /* The quick actions listed on a phone's new conversation (§6.16.27): a heading over plain rows. */

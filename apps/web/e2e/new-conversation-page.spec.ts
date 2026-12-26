@@ -111,6 +111,16 @@ test.describe("compact new conversation", () => {
       const chips = await page
         .locator(".cb-agent-row .cb-agent-chip")
         .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+      const names = page.locator(".cb-agent-row .cb-agent-chip-name");
+      await expect(names.first()).toContainText("Research Assistant");
+      expect(
+        await names.evaluateAll((nodes) =>
+          nodes.every(
+            (node) =>
+              node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight,
+          ),
+        ),
+      ).toBe(true);
       expect(chips.length).toBeGreaterThan(2);
       for (const [index, chip] of chips.entries()) {
         expect(chip.left).toBe(chips[index % 2].left);
