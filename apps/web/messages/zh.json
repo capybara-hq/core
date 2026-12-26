@@ -1921,6 +1921,8 @@
     }
   },
   "chat": {
+    "deliveryRejected": "消息未发送",
+    "dismissRejected": "移除失败消息",
     "deliveryUnknown": "尚未确认送达",
     "process": {
       "thinking": "思考中",

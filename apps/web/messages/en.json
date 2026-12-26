@@ -1921,6 +1921,8 @@
     }
   },
   "chat": {
+    "deliveryRejected": "Message not sent",
+    "dismissRejected": "Dismiss failed message",
     "deliveryUnknown": "Delivery unconfirmed",
     "process": {
       "thinking": "Thinking",

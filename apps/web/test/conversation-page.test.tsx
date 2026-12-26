@@ -1066,7 +1066,9 @@ describe("the conversation page (ConversationPage)", () => {
       sendComposer("next");
       expect(bubbles("next")).toHaveLength(1);
       await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
-      await act(async () => d.answer(json(500, { error: { code: "internal", message: "boom" } })));
+      await act(async () =>
+        d.answer(json(400, { error: { code: "validation_failed", message: "Invalid message" } })),
+      );
       await vi.waitFor(() => expect(draftText()).toBe("next"));
       expect(bubbles("next")).toHaveLength(0);
     });
@@ -1110,6 +1112,38 @@ describe("the conversation page (ConversationPage)", () => {
       expect(document.querySelectorAll("[data-pending]")).toHaveLength(matches ? 0 : 1);
       if (!matches) expect(await screen.findByText(en.chat.deliveryUnknown)).toBeTruthy();
       expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [502, "upstream_unavailable"],
+    [500, "internal"],
+  ] as const)(
+    "preserves a pending message after HTTP %i until retry is explicitly refused",
+    async (status, code) => {
+      let attempt = 0;
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          ++attempt === 1
+            ? json(status, { error: { code, message: "Unavailable" } })
+            : json(400, { error: { code: "validation_failed", message: "Invalid" } }),
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      sendComposer("original");
+      typeComposer("second");
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Retry" }));
+      const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
+      expect(screen.getByText("Message not sent")).toBeTruthy();
+      await user.click(remove);
+      expect(document.querySelector("[data-pending]")).toBeNull();
+      expect(draftText()).toBe("second");
+      const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
     },
   );
 
@@ -1173,7 +1207,8 @@ describe("the conversation page (ConversationPage)", () => {
     const calls = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
       [`POST ${BASE}/messages`]: (c) => {
-        if (fail-- > 0) return json(500, { error: { code: "internal", message: "boom" } });
+        if (fail-- > 0)
+          return json(400, { error: { code: "validation_failed", message: "Invalid message" } });
         return json(202, { event: userMsg(++seq, (bodyOf(c) as { text: string }).text) });
       },
     });

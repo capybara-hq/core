@@ -496,7 +496,11 @@ export function useConversationPage(
       const r = await conv.send({ ...m, ...pick });
       if (!r.ok) sentHere.delete(id);
       if (!r.ok && (r.unconfirmed || again)) {
-        pending.add(m, () => void send(m, pick, true));
+        pending.add(
+          m,
+          () => void send(m, pick, true),
+          r.unconfirmed ? undefined : () => pending.drop(id),
+        );
       } else {
         pending.drop(id);
       }

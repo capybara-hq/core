@@ -155,15 +155,12 @@ function refreshForEvent(
   }
 }
 
-// A structured kernel error (including a failed queue handoff after the log
-// write) is authoritative. A dropped response or gateway error is not.
+// A proxy can lose a committed response, and a kernel notification can fail
+// after commit. The explicit queue handoff failure retains its own recovery flow.
 function deliveryUnknown(error: unknown) {
-  return (
-    !(error instanceof ApiClientError) ||
-    error.status === 0 ||
-    error.status === 408 ||
-    (error.status >= 500 && error.code === "http_error")
-  );
+  if (!(error instanceof ApiClientError)) return true;
+  if (error.status === 503 && error.code === "upstream_unavailable") return false;
+  return error.status === 0 || error.status === 408 || error.status >= 500;
 }
 
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
