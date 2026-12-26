@@ -349,7 +349,8 @@ A failed supervisor never authorizes a switch to in-process execution.
   kernel-minted `DeviceCallAuthority`). `WORKER_AUTHORITY` covers only `WORKER_METHODS` (stops,
   cleanup, limits). An account call carries `accountAuthority`, minted only at the human request
   entries. Each of the seven narrow owner entries (`NARROW_ENTRY_METHODS`) is minted by its named
-  helper in one module (`device-call-authority-callers.test.ts`). A missing authority refuses
+  helper in one module (`device-call-authority-callers.test.ts`). An entry that starts a service
+  may also create or resume the device's instance, within its current limits. A missing authority refuses
   every call.
 - **Outcomes.** Once a frame may have reached the machine, a lost, withheld or tampered answer is
   `SandboxOperationOutcomeUnknownError`, never an ordinary failure. Only a definite "not sent"
@@ -375,8 +376,9 @@ A failed supervisor never authorizes a switch to in-process execution.
   gone devices take the kernel's own direct paths, never the point (`DeviceProviders.isolatedLocal`).
 - **Lane capacity.** Each connection admits 32 outstanding ordinary items, and stops and other
   narrowings (`kill`, `stopTree`, `service.stop`, `service.stopHost`, `lowerCeiling`, `destroy`)
-  up to 40, so abandoned execs never block the kill that ends them. A kill is admitted only on a
-  running instance: an owed kill to a suspended one keeps retrying with its slot charged. An abandoned exec frees its slot when the device confirms its end: its own
+  up to 40, so abandoned execs never block the kill that ends them. A suspended
+  instance still takes `resume`, `suspend`, `destroy` and the stops, because a resume first settles
+  what an earlier one left owed (`SUSPENDED_WORK`). An abandoned exec frees its slot when the device confirms its end: its own
   late answer (which answers nobody) or an authenticated kill that both requested and reported
   its tag stopped (`releaseStoppedExecs`, under the same connection owner check as the
   answer). Without a confirmation the slot stays charged until

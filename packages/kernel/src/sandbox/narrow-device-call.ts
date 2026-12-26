@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { deviceServiceFilesDigest } from "@capybara-hq/plugin-sdk";
 import type { DeviceHostMethod } from "../extensions/isolated/codecs/device-arguments.js";
 import type { NarrowOwner } from "./device-call-authority.js";
@@ -11,12 +12,28 @@ export function narrowAllows(
   named: Record<string, unknown>,
 ): boolean {
   if (narrow.deviceId !== deviceId || narrow.provider !== plugin) return false;
+  // the device's own instance names no service: only its entry's method list and the device's
+  // current limits (`assertWithinAuthority`) decide
+  if (method === "createFileSystem" || method === "create" || method === "resume") return true;
   const spec = method === "ensureService" ? (named.spec as Record<string, unknown>) : undefined;
   // the loopback refresh only reapplies a running service's baseline, never starts one
   if (narrow.entry === "loopbackRefresh" && named.ifRunning !== true) return false;
   // a rotation or an approved start starts exactly the recorded spec (and never one without it)
   if (narrow.spec) {
     if (!spec || spec.name !== narrow.spec.service) return false;
+    // The device codec permits only a name-only probe here (no files, entry, args or env).
+    // The subsequent launch must still match the approved digest.
+    if (named.ifRunning === true)
+      return (
+        named.placement === undefined &&
+        isDeepStrictEqual(spec, {
+          name: narrow.spec.service,
+          runtime: "node",
+          entry: "",
+          args: [],
+          files: {},
+        })
+      );
     try {
       if (deviceServiceFilesDigest(spec.files as never) !== narrow.spec.digest) return false;
     } catch {

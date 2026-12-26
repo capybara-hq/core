@@ -429,15 +429,21 @@ describe("narrow owner entries", () => {
       deletionNotice: ["serviceRequest"],
       loopbackRefresh: ["ensureService"],
       networkDelivery: ["syncServiceNetwork"],
-      grantRotation: ["ensureService"],
-      hostIntent: ["ensureService"],
-      conversationTarget: ["ensureService", "serviceRequest"],
+      grantRotation: ["ensureService", "createFileSystem", "create", "resume"],
+      hostIntent: ["ensureService", "createFileSystem", "create", "resume"],
+      conversationTarget: [
+        "ensureService",
+        "serviceRequest",
+        "createFileSystem",
+        "create",
+        "resume",
+      ],
       operationReconcile: ["backgroundStatus"],
     });
     expect(authorityModule.CONVERSATION_TARGET_METHODS).toEqual({
-      start: ["ensureService", "serviceRequest"],
-      send: ["ensureService", "serviceRequest"],
-      answer: ["ensureService", "serviceRequest"],
+      start: ["ensureService", "serviceRequest", "createFileSystem", "create", "resume"],
+      send: ["ensureService", "serviceRequest", "createFileSystem", "create", "resume"],
+      answer: ["ensureService", "serviceRequest", "createFileSystem", "create", "resume"],
       stop: ["serviceRequest"],
       deleted: ["serviceRequest"],
     });

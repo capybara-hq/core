@@ -122,6 +122,7 @@ import {
   operationReconcileAuthority,
   WORKER_AUTHORITY,
 } from "../../src/sandbox/device-call-authority.js";
+import { nameOnlySpec } from "../../src/sandbox/device-services.js";
 import { installIsolatedDeviceCalls } from "../../src/sandbox/isolated-device-calls.js";
 import { SandboxLeases } from "../../src/sandbox/leases.js";
 import { OPERATION_REVOKE, SandboxOperationIntents } from "../../src/sandbox/operation-intents.js";
@@ -659,6 +660,9 @@ it("requires the named test admission on both instances and refuses a disabled h
         service.installIsolatedForTest(a.app.get(KernelDb), options),
       ).rejects.toThrow();
   }
+  // Replace and dispose the boot holder even when this test runs alone.
+  const holder = await gateway.installIsolatedForTest(a.app.get(KernelDb), optIn);
+  await holder.dispose();
   const { caller } = await install(b);
   const m = await enroll();
   retention = true;
@@ -2582,7 +2586,7 @@ it("refuses mismatched or absent work before any frame", async () => {
     const h = { id: x.deviceId };
     // The fixture advertises no list: the isolated point keeps it absent.
     expect(child.point.list).toBeUndefined();
-    // The instance is suspended: only resume and destroy may target it.
+    // The instance is suspended: only its lifecycle and stops may target it.
     await instanceStatus(x.deviceId, "suspended");
     const owner = { kind: "account", accountId: x.m.who.accountId, conversationId: null } as const;
     await expect(
@@ -3856,6 +3860,14 @@ it("starts an approved host service once, from its claimed decision, as the owne
     );
   const started = await s.drive(() => ensure(), { "service.ensure": seamStatus(plan.service) });
   expect(started.bodies).toEqual([expect.objectContaining({ op: "service.ensure" })]);
+  // A name-only probe cannot reach another service or carry a launch payload.
+  for (const probe of [nameOnlySpec("local-agents.other"), seamSpec(plan.service)]) {
+    await s.silent(() =>
+      s.as(authority)((p, sig) =>
+        p.ensureService?.(s.h, probe, { ifRunning: true, rules: seamRules }, sig),
+      ),
+    );
+  }
   // another digest: refused before the machine
   await s.silent(() => ensure({ "main.js": Uint8Array.from([1]) }));
   // another account's or a refused decision never yields the owner
@@ -3899,6 +3911,129 @@ it("starts an approved host service once, from its claimed decision, as the owne
   );
   expect(await scoped(() => hostIntentAuthority(s.kdb, intent))).toBeNull();
   await s.silent(() => ensure());
+});
+
+/** Suspends the seam's device as the idle sweep does, optionally after a failed resume. */
+async function suspendSeam(s: Awaited<ReturnType<typeof seam>>, pending = false) {
+  const limits = { mode: "auto", network: { kind: "open-public", hosts: [] } };
+  await db
+    .updateTable("device_instances")
+    .set({
+      status: "suspended",
+      instance_limits: JSON.stringify({
+        ...limits,
+        networkGeneration: 0,
+        ...(pending && { pending: limits }),
+      }),
+    })
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", s.x.deviceId)
+    .execute();
+}
+
+/** An owner-approved start of `name`: the authority its job is given, and its one use. */
+async function approvedStart(s: Awaited<ReturnType<typeof seam>>, name: string) {
+  const spec = seamSpec(name);
+  const plan = hostPlan(
+    {
+      extension: "local-agents",
+      services: [name],
+      hostServices: [name],
+      sha256: "0".repeat(64),
+      revision: 1,
+    } as never,
+    spec,
+  );
+  const { machineId } = s.x.m;
+  const epoch = s.x.m.consent.epoch;
+  await sql`insert into capybara.device_owner_consents(id,org_id,device_id,account_id,machine_id,epoch,kind,service,files_digest,decision)
+    values(${randomUUID()},${orgId},${s.x.deviceId},${s.owner},${machineId},${epoch},'hostServices',null,null,'{}'),
+      (${randomUUID()},${orgId},${s.x.deviceId},${s.owner},${machineId},${epoch},'service',${plan.service},${plan.digest},'{}')`.execute(
+    raw,
+  );
+  const intentId = randomUUID();
+  await db
+    .insertInto("device_host_decisions")
+    .values({
+      id: intentId,
+      org_id: orgId,
+      device_id: s.x.deviceId,
+      account_id: s.owner,
+      kind: "start",
+      scope: JSON.stringify({ ...plan, machineId, epoch, ceilingRevision: 1, revisions: [] }),
+      decision: JSON.stringify({ actor: s.owner, allow: true }),
+      expires_at: new Date(Date.now() + 600_000),
+      closed_at: new Date(),
+    })
+    .execute();
+  const claimed = await scoped(() => b.app.get(HostIntents).claim(orgId, intentId));
+  if (!claimed) throw Error("Expected the claimed decision");
+  const authority = await scoped(() =>
+    hostIntentAuthority(s.kdb, {
+      orgId,
+      deviceId: s.x.deviceId,
+      intentId,
+      dispatchedAt: claimed.dispatchedAt,
+      spec: { service: plan.service, digest: plan.digest },
+    }),
+  );
+  if (!authority) throw Error("Expected the approving owner");
+  const use = (as: DeviceCallAuthority) => () =>
+    s.sandbox.withDeviceServices(
+      {
+        orgId,
+        deviceId: s.x.deviceId,
+        holderConversationId: null,
+        actor: { accountId: s.owner, conversationId: null },
+        authority: as,
+      } as never,
+      () => {},
+      async (h, p, sig) => {
+        await p.ensureService?.(
+          h,
+          nameOnlySpec(plan.service),
+          { ifRunning: true, rules: seamRules },
+          sig,
+        );
+        return p.ensureService?.(h, seamSpec(plan.service), { rules: seamRules }, sig);
+      },
+      AbortSignal.timeout(20_000),
+    );
+  return { plan, authority, use };
+}
+
+// P8 acceptance: the approved start reached a device the idle sweep had suspended.
+it("wakes a suspended device for the start its owner approved", async () => {
+  const s = await seam();
+  const start = await approvedStart(s, "wake");
+  await suspendSeam(s);
+  const started = await s.drive(start.use(start.authority), {
+    resume: { state: "resumed" },
+    "service.ensure": seamStatus(start.plan.service),
+  });
+  expect(started.outcome).toMatchObject({ ok: true });
+  expect(started.bodies.map((x) => x.op)).toEqual(["resume", "service.ensure", "service.ensure"]);
+});
+
+it("recovers a suspended device whose earlier resume left its outcome open", async () => {
+  const s = await seam();
+  const start = await approvedStart(s, "recover");
+  await suspendSeam(s, true);
+  const started = await s.drive(
+    start.use(accountAuthority({ accountId: s.owner, conversationId: null })),
+    {
+      suspend: null,
+      resume: { state: "resumed" },
+      "service.ensure": seamStatus(start.plan.service),
+    },
+  );
+  expect(started.outcome).toMatchObject({ ok: true });
+  expect(started.bodies.map((x) => x.op)).toEqual([
+    "suspend",
+    "resume",
+    "service.ensure",
+    "service.ensure",
+  ]);
 });
 
 it("uploads bounded chunks on one owner connection before the single launch", async () => {
@@ -4293,6 +4428,14 @@ it("delivers a cancelled isolated exec's owed kill at once, settles it once and 
   await scoped(() => c.job.revoke(c.intent.operation_id, undefined, orgId));
   await scoped(() => c.job.revoke(c.intent.operation_id, 0, orgId));
   expect(c.kills()).toHaveLength(1);
+});
+
+it("sends an owed isolated kill to a suspended device", async () => {
+  const s = await seam();
+  const c = await cancelledExec(s);
+  await instanceStatus(s.x.deviceId, "suspended");
+  await c.revoke();
+  expect(await c.row()).toMatchObject({ state: "revoked", revoke_acknowledged: true });
 });
 
 it("defers an owed isolated kill behind an exclusive holder, with its slot still charged", async () => {
