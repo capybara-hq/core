@@ -910,8 +910,23 @@ span.cb-title-btn {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The model picker's effort word (§6.16.3): after the model's name in `faint`, never cut (the
- * model's name gives way first). */
+/* Wrap the complete effort (including its separator) onto a clipped second line
+   before truncating the model. The trigger name and picker retain both full labels. */
+.cb-model-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-height: 1lh;
+  overflow: hidden;
+  column-gap: var(--cb-space-1);
+  white-space: nowrap;
+}
+.cb-options-effort {
+  display: inline-flex;
+  gap: var(--cb-space-1);
+  max-width: 100%;
+  min-width: 0;
+}
 .cb-picker-detail {
   flex: none;
   color: var(--cb-faint);
@@ -949,7 +964,7 @@ span.cb-title-btn {
   white-space: nowrap;
 }
 .cb-options-value[data-part="options-effort"] {
-  flex: none;
+  flex: 0 1 auto;
 }
 .cb-options-value[data-part="options-device"] {
   flex: 0 1 auto;
@@ -972,6 +987,7 @@ span.cb-title-btn {
   display: contents;
 }
 .cb-composer-bar .cb-mode-button.cb-btn {
+  max-width: min(40%, 16em);
   flex: none;
 }
 .cb-mode-button.cb-btn .cb-icon {
@@ -2701,7 +2717,7 @@ button.cb-property-row {
   }
   .cb-composer-field {
     grid-template-columns: auto minmax(0, 1fr) auto auto auto;
-    column-gap: 3px;
+    column-gap: 10px;
   }
   .cb-composer-bar {
     display: contents;
@@ -2732,6 +2748,7 @@ button.cb-property-row {
     grid-column: 3;
   }
   .cb-composer-mode .cb-mode-button.cb-btn {
+    max-width: none;
     grid-row: 5;
     grid-column: 4;
   }
@@ -2755,6 +2772,36 @@ button.cb-property-row {
     padding: 0;
     border-radius: var(--cb-radius-control-prominent);
   }
+  /* Each 34px surface reserves a 5px hit extension on both sides in the
+     10px grid gap. Center from the padding box to handle different borders. */
+  .cb-composer-box
+  :is(
+    .cb-composer-attach,
+    .cb-composer-usage,
+    .cb-mode-button,
+    .cb-stop,
+    .cb-send,
+    .cb-composer-options
+  ) {
+    position: relative;
+  }
+  .cb-composer-box
+    :is(
+      .cb-composer-attach,
+      .cb-composer-usage,
+      .cb-mode-button,
+      .cb-stop,
+      .cb-send,
+      .cb-composer-options
+    )::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    height: var(--cb-touch-hit);
+    width: max(var(--cb-touch-hit), 100%);
+  }
   .cb-composer-box > .cb-btn .cb-icon,
   .cb-composer-mode .cb-mode-button .cb-icon {
     width: 18px;
@@ -2768,7 +2815,7 @@ button.cb-property-row {
     align-items: center;
     gap: var(--cb-space-1);
     min-width: 0;
-    margin-top: var(--cb-space-1);
+    margin-top: 6px;
   }
   .cb-composer-extras:has(~ .cb-composer-suggestion-use) {
     grid-column: 1 / 3;
@@ -2777,13 +2824,13 @@ button.cb-property-row {
     grid-row: 6;
     grid-column: 3 / -1;
     justify-self: end;
-    margin-top: var(--cb-space-1);
+    margin-top: 6px;
   }
   .cb-composer-bar > .cb-picker.cb-btn {
     grid-row: 7;
     grid-column: 1 / -1;
     justify-self: start;
-    margin-top: var(--cb-space-1);
+    margin-top: 6px;
   }
 
   /* The composer floats over the thread's bottom; the thread's padding clears it. The page lifts
@@ -2889,10 +2936,7 @@ button.cb-property-row {
   }
 }
 @container composer (max-width: 320px) {
-  .cb-options-value[data-part="options-model"] ~ .cb-options-sep,
-  .cb-options-value[data-part="options-model"] ~ .cb-options-value,
-  .cb-options-value[data-part="options-effort"] ~ .cb-options-sep,
-  .cb-options-value[data-part="options-effort"] ~ .cb-options-value {
+  .cb-options-value[data-part="options-model"] + .cb-options-effort {
     display: none;
   }
 }

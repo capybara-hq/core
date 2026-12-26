@@ -108,7 +108,7 @@ for (const width of [320, 390]) {
     expect(field.right - send.right).toBeCloseTo(8, 0);
     const extras = await box(b.locator(".cb-composer-extras"));
     expect(field.bottom - extras.bottom).toBeCloseTo(8, 0);
-    expect(extras.top - send.bottom).toBeCloseTo(4, 0);
+    expect(extras.top - send.bottom).toBeCloseTo(6, 0);
     let x = field.left;
     for (const current of [...boxes, send]) {
       expect(current.left).toBeGreaterThanOrEqual(x);
@@ -171,3 +171,75 @@ test("320: the running hint clears the stop action and does not overflow the fie
   expect(stop.top - hint.bottom).toBeGreaterThanOrEqual(8);
   expect(await composer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });
+
+// Exercise the real controls together without altering the reviewed catalog examples.
+for (const theme of ["light", "dark"] as const) {
+  for (const width of [320, 390, 1280]) {
+    test(`${theme} ${width}: long target labels leave usage and stop reachable`, async ({
+      page,
+      baseURL,
+    }) => {
+      await page
+        .context()
+        .addCookies([{ name: "cb-theme", value: theme, url: baseURL ?? page.url() }]);
+      await page.setViewportSize({ width, height: 844 });
+      await openInteractive(page, "/dev/ui/reference/composer");
+      const frame = block(page, "place").locator(".cb-composer");
+      await frame.evaluate((el, w) => {
+        const required = (root: ParentNode, selector: string) => {
+          const node = root.querySelector(selector);
+          if (!node) throw new Error(`Missing catalog control: ${selector}`);
+          return node;
+        };
+        el.style.width = `${Math.min(w - 16, 550)}px`;
+        const meter = required(
+          document,
+          '[data-ref-block="composer-context-meter"] .cb-composer-usage',
+        );
+        const stop = required(document, '[data-ref-block="composer-running"] .cb-stop');
+        required(el, ".cb-composer-mode").before(meter.cloneNode(true));
+        required(el, ".cb-send").replaceWith(stop.cloneNode(true));
+        for (const item of el.querySelectorAll(
+          '[data-part="options-model"],.cb-composer-pickers .cb-picker-value',
+        ))
+          item.textContent = "DeepSeek-V4.1-Flash";
+        for (const item of el.querySelectorAll('[data-part="options-effort"],.cb-picker-detail'))
+          item.textContent = "Maximum extended thinking";
+        required(el, ".cb-mode-button .cb-picker-value").textContent =
+          "Review and approve each individual update before any changes";
+      }, width);
+      await frame.scrollIntoViewIfNeeded();
+      const model = frame.locator(
+        width < 600 ? '[data-part="options-model"]' : ".cb-composer-pickers .cb-picker-value",
+      );
+      const controls = frame.locator(
+        ".cb-composer-attach,.cb-composer-usage,.cb-mode-button,.cb-stop",
+      );
+      await expect(controls).toHaveCount(4);
+      if (width < 600) {
+        for (const button of await controls.all()) {
+          const hits = await button.evaluate((el) => {
+            const b = el.getBoundingClientRect();
+            return [-21, 0, 21].flatMap((x) =>
+              [-21, 0, 21].map((y) =>
+                el.contains(
+                  document.elementFromPoint(b.x + b.width / 2 + x, b.y + b.height / 2 + y),
+                ),
+              ),
+            );
+          });
+          expect.soft(hits.every(Boolean), (await button.getAttribute("class")) ?? "").toBeTruthy();
+        }
+      }
+      const label = await box(model);
+      expect(label.right - label.left).toBeGreaterThan(30);
+      const usage = await box(frame.locator(".cb-composer-usage"));
+      const mode = await box(frame.locator(".cb-mode-button"));
+      const stop = await box(frame.locator(".cb-stop"));
+      expect(label.right).toBeLessThanOrEqual(usage.left);
+      expect(usage.right).toBeLessThanOrEqual(mode.left);
+      expect(mode.right).toBeLessThanOrEqual(stop.left);
+      expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    });
+  }
+}

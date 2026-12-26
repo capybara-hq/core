@@ -460,25 +460,27 @@ export function ComposerOptions({
           aria-label={`${name}: ${full.join(" · ")}`}
           title={full.join(" · ")}
         >
-          {model ? (
-            <>
-              <ModelMark item={selectedModel(model.groups)} />
-              <span className="cb-options-value" data-part="options-model">
-                {shortModelLabel(model.value)}
-              </span>
-            </>
-          ) : null}
-          {effort ? (
-            <>
+          {model ? <ModelMark item={selectedModel(model.groups)} /> : null}
+          {model || effort ? (
+            <span className="cb-model-summary">
               {model ? (
-                <span className="cb-options-sep" aria-hidden="true">
-                  ·
+                <span className="cb-options-value" data-part="options-model">
+                  {shortModelLabel(model.value)}
                 </span>
               ) : null}
-              <span className="cb-options-value" data-part="options-effort" data-short="true">
-                {effort.value}
-              </span>
-            </>
+              {effort ? (
+                <span className="cb-options-effort">
+                  {model ? (
+                    <span className="cb-options-sep" aria-hidden="true">
+                      ·
+                    </span>
+                  ) : null}
+                  <span className="cb-options-value" data-part="options-effort" data-short="true">
+                    {effort.value}
+                  </span>
+                </span>
+              ) : null}
+            </span>
           ) : null}
           {device ? (
             <>

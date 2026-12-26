@@ -9538,7 +9538,7 @@ span.r-scal-daynum {
   margin-bottom: 10px;
 }
 :is(.r-cframe,.r-composer)[data-touch] .r-composer-bar {
-  gap: 3px;
+  gap: 10px;
 }
 :is(.r-cframe,.r-composer)[data-touch] .r-composer-bar > :is(.r-icon-btn, .r-context-meter) {
   flex: none;
@@ -9576,7 +9576,7 @@ span.r-scal-daynum {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  margin-top: var(--cb-space-1);
+  margin-top: 6px;
 }
 .r-place-value {
   min-width: 0;

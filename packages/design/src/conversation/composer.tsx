@@ -421,11 +421,12 @@ export function Picker({
           data-short={isShortPickerValue(full) ? "true" : undefined}
         >
           {leading}
-          {/* a long label (the model's) gives way with an ellipsis on a phone (AC3 fix round 1) */}
-          <span className="cb-picker-value" data-part="picker-value">
-            {value}
+          <span className="cb-model-summary">
+            <span className="cb-picker-value" data-part="picker-value">
+              {value}
+            </span>
+            {detailNode}
           </span>
-          {detailNode}
           <Icon name="chevron-down" size={12} />
         </Button>
       }

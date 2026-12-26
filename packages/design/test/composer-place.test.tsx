@@ -753,3 +753,33 @@ describe("the place tray and the even inset", () => {
     expect(frame().getAttribute("data-cap-part")).toBeNull();
   });
 });
+
+it("keeps the complete target choices accessible when toolbar labels collapse", () => {
+  const effort = "Maximum extended thinking";
+  const review = "Review and approve each individual update before any changes";
+  const model = "DeepSeek-V4.1-Flash";
+  const value = props();
+  wrap(
+    <ComposerBox
+      {...value}
+      pickers={{
+        model: { label: "Model", value: model, groups: [], onPick: vi.fn() },
+        effort: { label: "Effort", value: effort, groups: [], onPick: vi.fn() },
+      }}
+      mode={{
+        ...mode,
+        label: "Mode",
+        modes: mode.modes.map((item) => (item.checked ? { ...item, label: review } : item)),
+      }}
+      usage={{ context: { pct: 40, over: false } }}
+      send={{ mode: "stop", onClick: vi.fn() }}
+    />,
+    "en",
+  );
+  expect(screen.getByRole("button", { name: `Model: ${model} ${effort}` })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: `Conversation options: ${model} · ${effort}` }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: `Mode: ${review}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+});
