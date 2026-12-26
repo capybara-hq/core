@@ -288,6 +288,38 @@ describe("one device page for every provider", () => {
     expect(screen.queryByText(E.detail.debtKeyUnavailable)).toBeNull();
   });
 
+  it.each([
+    ["en", E],
+    ["zh", Z],
+  ] as const)(
+    "keeps reconnect visible and secondary guidance on demand (%s)",
+    async (locale, messages) => {
+      await renderDevice(
+        dev({ provider: "device-local", online: false, machine: null, loggedOut: true }),
+        { locale },
+      );
+      const note = await screen.findByText(messages.detail.loggedOutNote);
+      expect(note.textContent).toContain("capybara-device login");
+      expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+      const rename = screen.getByRole("button", { name: messages.detail.rename });
+      const help = screen.getByRole("button", {
+        name: messages.detail.loggedOutHelp,
+        expanded: false,
+      });
+      expect(screen.queryByText(messages.detail.loggedOutDetails)).toBeNull();
+      const user = userEvent.setup();
+      help.focus();
+      await user.keyboard("{Enter}");
+      expect(screen.getAllByText(messages.detail.loggedOutDetails)).toHaveLength(1);
+      expect(screen.getByRole("button", { name: messages.detail.rename })).toBe(rename);
+      const awake = screen.getByRole("region", { name: messages.keepAwake.title });
+      expect(awake.querySelector('[data-part="form-section-head"]')?.textContent).toBe(
+        messages.keepAwake.title,
+      );
+      expect(within(awake).getByRole("combobox", { name: messages.keepAwake.label })).toBeTruthy();
+    },
+  );
+
   // #1556 e4: a logged-out machine is not an offline one, and the device can still be deleted
   it("a device whose computer logged out says so, distinct from offline, and keeps delete", async () => {
     await renderDevice(

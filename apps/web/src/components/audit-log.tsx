@@ -10,6 +10,7 @@ import {
   PersonName,
   Select,
   type SelectEntry,
+  Sheet,
   Stack,
   Text,
   useTimeZone,
@@ -417,17 +418,59 @@ export function AuditTable<F extends AuditFilters>({
   const t = useTranslations("admin.audit");
   const locale = useLocale();
   const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
+  // Keep only the key so a filter or snapshot change cannot leave stale event data on screen.
+  const [selectedId, select] = useState<string>();
+  const selected =
+    selectedId === undefined ? undefined : p.rows.find((event) => event.id === selectedId);
+  if (selectedId !== undefined && !selected) select(undefined);
   const table = (
-    <DataTable<AuditEvent>
-      label={label}
-      columns={columns}
-      rows={p.rows}
-      rowKey={(e) => e.id}
-      state="ready"
-      empty={empty}
-      {...(p.filtered ? { noResults: { description: bar.summary, onClear: bar.clear } } : {})}
-      paging={p.paging}
-    />
+    <>
+      <DataTable<AuditEvent>
+        onOpen={(event) => select(event.id)}
+        label={label}
+        columns={columns}
+        rows={p.rows}
+        rowKey={(e) => e.id}
+        state="ready"
+        empty={empty}
+        {...(p.filtered ? { noResults: { description: bar.summary, onClear: bar.clear } } : {})}
+        paging={p.paging}
+      />
+      {selected && (
+        <Sheet
+          open
+          onOpenChange={(open) => {
+            if (!open) select(undefined);
+          }}
+          title={label}
+        >
+          <Stack gap={16}>
+            {columns.map((column) => (
+              <Stack key={column.key} gap={4}>
+                <Text variant="small" tone="muted">
+                  {column.header}
+                </Text>
+                {column.key === "target" && selected.target !== null ? (
+                  <>
+                    {selected.targetLabel && (
+                      <Text variant="prose" pre>
+                        {selected.targetLabel}
+                      </Text>
+                    )}
+                    <Text pre>{selected.target}</Text>
+                    {selected.targetDeleted && <Text tone="muted">{t("targetDeleted")}</Text>}
+                  </>
+                ) : column.key === "action" && auditActionKey(selected.action) === null ? (
+                  <Text pre>{selected.action}</Text>
+                ) : (
+                  column.cell(selected)
+                )}
+              </Stack>
+            ))}
+          </Stack>
+        </Sheet>
+      )}
+    </>
   );
   if (p.newer <= 0) return table;
   // the kernel stops counting at 1,000
