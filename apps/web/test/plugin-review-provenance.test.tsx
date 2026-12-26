@@ -607,8 +607,15 @@ describe("PluginContents stages, audiences and the row slots", () => {
     expect(screen.queryByText(R.build)).toBeNull();
   });
 
+  it("a truly empty platform package has one detail empty state", () => {
+    renderPage(<PluginContents model={model(review)} audience="platform" stage="detail" />, zh);
+    expect(screen.getByText(zhMessages.catalog.admin.meta.components.none)).toBeTruthy();
+    expect(screen.queryByText(/^没有扩展、/)).toBeNull();
+  });
+
   it("detail: no head, description or facts (the page has its own) and no note line", () => {
     renderPage(<PluginContents model={model(deviceE2b)} audience="platform" stage="detail" />, zh);
+    expect(screen.queryByText("没有技能、连接器模板、智能体模板和依赖。")).toBeNull();
     expect(screen.queryByText("v0.1.0-rc.28")).toBeNull();
     expect(screen.queryByText(firstSentence(deviceE2b.description))).toBeNull();
     expect(screen.queryByRole("button", { name: R.fullDescription })).toBeNull();

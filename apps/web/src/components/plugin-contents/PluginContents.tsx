@@ -7,6 +7,7 @@ import {
   CodeBlock,
   Dialog,
   DisclosureLink,
+  EmptyState,
   ExpandableProse,
   KeyValue,
   Stack,
@@ -49,7 +50,7 @@ export type { Audience, Stage } from "./model";
  * whenever the model has one (only the package adapters set it, so an org sees it on its own
  * upload, an org's own new version included, and never on a catalog read), then the sections that
  * hold something (extension, skills, connector templates, agent templates, themes, dependencies);
- * the empty ones are one closing line. Each row draws its change mark and the surface's trailing
+ * reviews and enablement summarize missing kinds. Each row draws its change mark and trailing
  * slot. At `detail` (a page of its own) the head, the description and the facts are the page's.
  */
 export function PluginContents({
@@ -57,16 +58,20 @@ export function PluginContents({
   audience,
   stage,
   mismatch = null,
+  detailEmpty,
 }: {
   model: PluginContentsModel;
   audience: Audience;
   stage: Stage;
   /** A marketplace import's permission summary that differs from the package. */
   mismatch?: PermissionsMismatch;
+  /** The org also reads scoped components. Only show its empty message after that read succeeds. */
+  detailEmpty?: ReactNode;
 }) {
   const t = useTranslations("catalog.admin.review");
   const tt = useTranslations("catalog.admin.review.translation");
   const tc = useTranslations("catalog.components");
+  const meta = useTranslations("catalog.admin.meta.components");
   const origin = useOrigin();
   const locale = useLocale();
   const platform = audience === "platform";
@@ -74,6 +79,18 @@ export function PluginContents({
   // A page of its own (the plugin pages, `detail`) has its page header and facts: the head, the
   // description and the facts are left to it
   const detail = stage === "detail";
+  if (
+    detail &&
+    !ext &&
+    !model.translation &&
+    mismatch === null &&
+    Object.keys(model.notices ?? {}).length === 0 &&
+    [model.skills, model.templates, model.agents, model.themes, model.dependencies].every(
+      (rows) => rows.length === 0,
+    )
+  ) {
+    return platform ? <EmptyState text={meta("none")} /> : detailEmpty;
+  }
   const description = detail ? "" : model.description.trim();
   const versionChip =
     stage === "enable" || stage === "detail"
@@ -249,7 +266,7 @@ export function PluginContents({
           <DependencyLines rows={model.dependencies} stage={stage} />
         </ComponentSection>
       )}
-      {emptyKinds.length > 0 && (
+      {!detail && emptyKinds.length > 0 && (
         <Text variant="small" tone="muted">
           {t("noneOf", {
             // "No skills or agent templates." in English; zh joins them with "and"

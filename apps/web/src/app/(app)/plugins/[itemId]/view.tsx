@@ -6,6 +6,7 @@ import {
   ContentSection,
   DateTime,
   DetailPage,
+  EmptyState,
   FormSection,
   ItemList,
   type ItemListRow,
@@ -264,10 +265,7 @@ function CatalogItemDetail({
       {...(pending ? { loading: { content: OVERVIEW_SHAPE } } : {})}
     >
       {pending ? null : active === "components" ? (
-        <Stack gap={24}>
-          <OrgComponentsSection orgId={orgId} itemId={item.id} admin={admin} />
-          <OrgContents orgId={orgId} detail={detail} extension={ext} admin={admin} />
-        </Stack>
+        <OrgContents orgId={orgId} detail={detail} extension={ext} admin={admin} />
       ) : active === "permissions" ? (
         <OrgPackagePermissions
           detail={detail}
@@ -607,33 +605,6 @@ function BundleSection({
 }
 
 /**
- * The plugin's skills, agent templates and connector templates in this org (spec §9, §13.5): each
- * one's state and, for org admins, its own switch (a component of an `all` plugin or scope has
- * none). A section: nothing while it loads, a line when it failed.
- */
-function OrgComponentsSection({
-  orgId,
-  itemId,
-  admin,
-}: {
-  orgId: string;
-  itemId: string;
-  admin: boolean;
-}) {
-  const t = useTranslations("orgComponents");
-  const q = orgComponentsQuery(orgId, { itemId });
-  const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
-  if (read.data === undefined) {
-    return read.error === null ? null : <Text tone="muted">{t("unavailable")}</Text>;
-  }
-  return (
-    <ComponentSection title={t("inOrg")} count={read.data.components.length} empty={t("noneInOrg")}>
-      <ComponentSwitchList orgId={orgId} admin={admin} components={read.data.components} />
-    </ComponentSection>
-  );
-}
-
-/**
  * The latest version's contents (the shared contents view, detail stage, org audience): the
  * extension, skills, agent templates, connector templates and dependencies. The org section above
  * shows skill and agent descriptions beside their switches. The org extension list supplies the
@@ -653,6 +624,10 @@ function OrgContents({
   admin: boolean;
 }) {
   const locale = useLocale();
+  const t = useTranslations("orgComponents");
+  const q = orgComponentsQuery(orgId, { itemId: detail.item.id });
+  const read = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
+  const components = read.data?.components;
   // the state words only (a member's say who configures it)
   const { rows } = useOrgExtensionActions({
     orgId,
@@ -670,7 +645,24 @@ function OrgContents({
         />
       ),
   });
-  return <PluginContents model={model} audience="org" stage="detail" />;
+  return (
+    <Stack gap={24}>
+      {components === undefined && read.error !== null && (
+        <Text tone="muted">{t("unavailable")}</Text>
+      )}
+      {components !== undefined && components.length > 0 && (
+        <ComponentSection title={t("inOrg")} count={components.length}>
+          <ComponentSwitchList orgId={orgId} admin={admin} components={components} />
+        </ComponentSection>
+      )}
+      <PluginContents
+        model={model}
+        audience="org"
+        stage="detail"
+        detailEmpty={components?.length === 0 ? <EmptyState text={t("noneInOrg")} /> : null}
+      />
+    </Stack>
+  );
 }
 
 /**

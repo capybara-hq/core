@@ -1526,6 +1526,45 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     expect(screen.queryAllByRole("switch")).toEqual([]);
   });
 
+  it.each(LOCALES)(
+    "extension-only details omit both empty component messages (%s)",
+    async (locale) => {
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL("crm", { skills: [] })),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+        [`GET ${ORG}/components?itemId=${ID}`]: () => json(200, { components: [] }),
+      });
+      await renderDetail({ locale, me: MEMBER }, "components");
+      const m = msgs[locale];
+      const block = await screen.findByRole("region", { name: m.catalog.components.extension });
+      expect(within(block).getByRole("link", { name: m.extensionPage.open })).toBeTruthy();
+      expect(screen.queryByText(m.orgComponents.inOrg)).toBeNull();
+      expect(screen.queryByText(m.orgComponents.noneInOrg)).toBeNull();
+      expect(screen.queryByText(locale === "zh" ? /^没有技能、/ : /^No skills,/)).toBeNull();
+      expect(screen.queryAllByRole("switch")).toEqual([]);
+    },
+  );
+
+  it.each([200, 503])(
+    "an empty package distinguishes no org components from a failed read (%s)",
+    async (status) => {
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL(null, { skills: [] })),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [] }),
+        [`GET ${ORG}/components?itemId=${ID}`]: () =>
+          json(status, status === 200 ? { components: [] } : { error: { code: "internal" } }),
+      });
+      await renderDetail({ me: MEMBER }, "components");
+      expect(
+        await screen.findByText(
+          status === 200 ? en.orgComponents.noneInOrg : en.orgComponents.unavailable,
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByText(/^No extension, /)).toBeNull();
+      if (status !== 200) expect(screen.queryByText(en.orgComponents.noneInOrg)).toBeNull();
+    },
+  );
+
   it("组件: the extension row says its state and opens the extension page", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
