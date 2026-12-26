@@ -1377,7 +1377,9 @@ let provisioned = false;
  * own entry (the SandboxService path through the installed seam) gets a test grant that stays
  * live while the child runs; the helpers below set their own.
  */
-async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } = {}) {
+async function childRevision(
+  opts: { openGrant?: boolean; caller?: TestKernel; hostStop?: boolean } = {},
+) {
   const controller = new AbortController();
   const revision = randomUUID();
   const password = fixturePassword;
@@ -1408,7 +1410,11 @@ async function childRevision(opts: { openGrant?: boolean; caller?: TestKernel } 
     new URL("../fixtures/plugins/isolated-device-provider/index.ts", import.meta.url),
     "utf8",
   );
-  await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(source));
+  // The shared fixture omits this optional broker method for the absence tests.
+  const childSource = opts.hostStop
+    ? source.replace("stopService: refused,", "stopService: refused, stopHostService: refused,")
+    : source;
+  await writeFile(join(root, "index.mjs"), stripTypeScriptTypes(childSource));
   const children = new Set<ReturnType<typeof spawn>>();
   vi.spyOn(sandboxLauncher, "startExtensionSandbox").mockImplementation(async () => {
     const worker = spawn(
@@ -3377,9 +3383,9 @@ async function execUse(
 // The #2272 seam suite: the isolated seam installed over the real child, its host and the
 // authenticated socket, nothing mocked. Every kernel entry reaches the point only bound to a lease
 // and an explicit authority; what each one may do is what the host and the facade admit.
-async function seam() {
+async function seam(hostStop = false) {
   const x = await workSetup();
-  const child = await childRevision({ openGrant: true });
+  const child = await childRevision({ openGrant: true, hostStop });
   releases.add(() => child.close());
   const registry = b.app.get(ExtensionRegistry);
   const list = registry.list.bind(registry);
@@ -4019,6 +4025,71 @@ async function approvedStart(s: Awaited<ReturnType<typeof seam>>, name: string) 
     );
   return { plan, authority, use };
 }
+
+it("retires a suspended local host without resuming it and only on the exact receipt", async () => {
+  const s = await seam(true);
+  const { deviceId } = s.x;
+  const { machineId } = s.x.m;
+  const extension = "local-agents";
+  const service = "agents";
+  const placementId = randomUUID();
+  const key = { orgId, deviceId, extension, service, placementId };
+  const plan = hostPlan(
+    {
+      extension,
+      services: [service],
+      hostServices: [service],
+      sha256: "0".repeat(64),
+      revision: 1,
+    } as never,
+    { ...seamSpec(service), host: true },
+  );
+  await db
+    .insertInto("device_service_placements")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: s.owner,
+      machine_id: machineId,
+      epoch: s.x.m.consent.epoch,
+      extension,
+      service,
+      placement_id: placementId,
+      generation: 1,
+      digest: plan.digest,
+      spec: JSON.stringify(plan),
+      status: "sealed",
+      install_dispatched_at: new Date(),
+    })
+    .execute();
+  await suspendSeam(s);
+  const stop = { service: plan.service, machineId, placementId };
+  const retire = () => b.app.get(HostPlacements).retire(key);
+  const status = async () =>
+    (
+      await db
+        .selectFrom("device_service_placements")
+        .select("status")
+        .where("org_id", "=", orgId)
+        .where("placement_id", "=", placementId)
+        .executeTakeFirstOrThrow()
+    ).status;
+  const bad = await s.drive(retire, { "service.stopHost": { ...stop, placementId: randomUUID() } });
+  expect(bad.bodies).toEqual([{ op: "service.stopHost", ...stop }]);
+  expect(bad.outcome.ok).toBe(false);
+  expect(await status()).toBe("retiring");
+  const result = await s.drive(retire, { "service.stopHost": stop });
+  expect(result.bodies).toEqual([{ op: "service.stopHost", ...stop }]);
+  expect(result.outcome).toEqual({ ok: true, value: true });
+  expect(await status()).toBe("retired");
+  const instance = await db
+    .selectFrom("device_instances")
+    .select("status")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", deviceId)
+    .executeTakeFirstOrThrow();
+  expect(instance.status).toBe("suspended");
+});
 
 // P8 acceptance: the approved start reached a device the idle sweep had suspended.
 it("wakes a suspended device for the start its owner approved", async () => {

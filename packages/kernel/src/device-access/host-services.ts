@@ -250,7 +250,8 @@ function resolveAt(at: HostAt, extension: string): Resolved {
  * account's disabling marks its rows owed in the same transaction, and {@link deliverOwedStops}
  * delivers them (again on the machine's next connect when it is away, and by
  * `HostServiceStopSweepJob` while it stays connected).
- * The provider gets each service by its id (`<extension>.<name>`). Every call goes through the
+ * The provider gets each service by its id (`<extension>.<name>`). An exact local stop may run
+ * under a shared lease during suspension. Other calls go through the
  * device's use ({@link SandboxService.withDeviceServices}: the instance is resumed, the lease and
  * fencing apply), silently: a host service's lifetime is not the sandbox's, the machine keeps it
  * across suspension.
@@ -260,7 +261,10 @@ export class HostServiceAccess {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(SandboxService)
-    private readonly sandbox: Pick<SandboxService, "withDeviceServices" | "devicePolicy">,
+    private readonly sandbox: Pick<
+      SandboxService,
+      "withDeviceServices" | "devicePolicy" | "stopSuspendedLocalHost"
+    >,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
     @Inject(DeviceProviders) private readonly providers: Pick<DeviceProviders, "forDevice">,
@@ -847,8 +851,9 @@ export class HostServiceAccess {
       machineId: origin.machineId,
       placementId: k.placementId,
     };
-    const normal = (signal: AbortSignal) =>
-      this.sandbox.withDeviceServices(
+    const normal = async (signal: AbortSignal) => {
+      if (await this.sandbox.stopSuspendedLocalHost(use, expected, signal)) return;
+      await this.sandbox.withDeviceServices(
         use,
         requireHostServices,
         async (h, p, sig) => {
@@ -857,6 +862,7 @@ export class HostServiceAccess {
         },
         signal,
       );
+    };
 
     if (emergency && owed) {
       const startedAt = performance.now();

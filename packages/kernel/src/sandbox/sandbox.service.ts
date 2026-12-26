@@ -74,11 +74,13 @@ import {
   type DeviceProvider,
   type ExecResult,
   type FileSystemHandle,
+  type HostServiceStop,
   isDialInAnswerTimeoutError,
   isFileSystemGoneError,
   isSandboxGoneError,
   isSandboxOperationOutcomeUnknownError,
   isStaleFenceError,
+  parseHostServiceStop,
   rootsOf,
   type SandboxHandle,
   type SandboxLimits,
@@ -161,6 +163,7 @@ import {
   type DeviceProviderEntry,
   DeviceProviders,
   isInProcessName,
+  LOCAL_DEVICE_PROVIDER,
   servesDialIn,
 } from "./providers.js";
 import { isDeviceRequestNotSent } from "./request-not-sent.js";
@@ -1432,6 +1435,49 @@ export class SandboxService {
       signal: sig,
       release,
     };
+  }
+
+  /**
+   * A local machine accepts an exact host stop during suspension. The worker must not
+   * resume it or acquire the owner's authority to retire a placement. Keep the instance
+   * pinned across dispatch and verification. Other cases use the ordinary service path.
+   */
+  async stopSuspendedLocalHost(
+    ctx: SandboxUseContext,
+    expected: HostServiceStop,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    const before = await this.readRow(ctx);
+    if (before?.status !== "suspended" || before.provider !== LOCAL_DEVICE_PROVIDER) return false;
+    const lease = await this.leases.acquireShared(
+      ctx.deviceId,
+      this.cap,
+      signal,
+      this.config.get().sandbox.lockWaitSeconds * 1000,
+    );
+    try {
+      const row = await this.readRow(ctx);
+      if (row?.status !== "suspended") return false;
+      const found = await this.require(ctx.deviceId, ctx.orgId);
+      if (row.provider !== LOCAL_DEVICE_PROVIDER || found.plugin !== row.provider || !row.handle)
+        throw deviceUnavailable(row.provider);
+      const p = this.bindProvider(found, {
+        deviceId: ctx.deviceId,
+        lease,
+        authority: WORKER_AUTHORITY,
+      });
+      if (!p.impl.stopHostService) throw deviceUnavailable(row.provider);
+      // abort-any(rare): one exact stop during local service retirement
+      const sig = AbortSignal.any([signal, lease.signal]);
+      sig.throwIfAborted();
+      const receipt = await p.impl.stopHostService(bareHandle(row.handle), { ...expected }, sig);
+      parseHostServiceStop(receipt, expected);
+      if (!(await lease.renew())) throw new SandboxLockLostError(ctx.deviceId);
+      sig.throwIfAborted();
+      return true;
+    } finally {
+      await lease.release();
+    }
   }
 
   /**
