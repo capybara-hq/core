@@ -444,6 +444,7 @@ export interface EmptyStateProps {
         onSelect?: undefined;
     });
     hint?: string;
+    reason?: "no-results" | "forbidden" | "error";
     size?: "page" | "panel" | "compact";
     text: string;
 }

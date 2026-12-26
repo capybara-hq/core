@@ -305,6 +305,8 @@ interface ActionButton {
   disabled?: boolean;
 }
 export interface EmptyStateProps {
+  /** Specific feedback replaces decorative brand art. Compact rows remain text-only. */
+  reason?: "no-results" | "forbidden" | "error";
   text: string;
   hint?: string;
   action?:

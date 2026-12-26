@@ -65,7 +65,7 @@ export function BrandFixtureCatalog() {
   );
 }
 
-/** The empty state's theme-art states (spec §6.18), 752 wide with the reference's padding. */
+/** Brand art and semantic feedback in the same theme (spec §6.18). */
 function emptyStateBlocks(): ReactNode {
   return (
     <FixtureBrand>
@@ -74,6 +74,15 @@ function emptyStateBlocks(): ReactNode {
       </RefBlock>
       <RefBlock id="empty-state-branded-panel" width={400} pad>
         <EmptyState text="还没有连接器" size="panel" />
+      </RefBlock>
+      <RefBlock id="empty-state-no-results" width={400} pad>
+        <EmptyState text="没有匹配的智能体" size="panel" reason="no-results" />
+      </RefBlock>
+      <RefBlock id="empty-state-forbidden" width={400} pad>
+        <EmptyState text="没有查看权限" size="panel" reason="forbidden" />
+      </RefBlock>
+      <RefBlock id="empty-state-error" width={400} pad>
+        <EmptyState text="未能加载智能体" size="panel" reason="error" />
       </RefBlock>
     </FixtureBrand>
   );

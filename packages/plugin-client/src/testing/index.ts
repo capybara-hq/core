@@ -30,6 +30,7 @@ import {
   DESIGN_NAMES,
   type DialogProps,
   type DisclosureProps,
+  type EmptyStateProps,
   type InputProps,
   type LinkButtonProps,
   type ObjectCardProps,
@@ -162,6 +163,26 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.Select = FakeSelect as ComponentType<never>;
+  const FakeEmptyState = ({ reason, text, hint, action }: EmptyStateProps) =>
+    createElement(
+      "div",
+      { "data-fake-design": "EmptyState", "data-reason": reason },
+      createElement("p", null, text),
+      hint && createElement("p", null, hint),
+      action &&
+        (action.href !== undefined
+          ? createElement("a", { href: action.href }, action.label)
+          : createElement(
+              "button",
+              {
+                type: "button",
+                disabled: action.disabled || action.loading,
+                onClick: action.onSelect,
+              },
+              action.label,
+            )),
+    );
+  out.EmptyState = FakeEmptyState as ComponentType<never>;
   const FakeCard = (p: CardProps) =>
     createElement(
       "section",

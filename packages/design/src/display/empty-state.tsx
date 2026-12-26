@@ -8,6 +8,8 @@ import { brandArtStyle } from "./brand-art";
 import { LogoLine } from "./logo";
 
 export type EmptyStateProps = {
+  /** Specific feedback replaces decorative brand art. Compact rows remain text-only. */
+  reason?: "no-results" | "forbidden" | "error";
   /** One sentence saying what will be here (ink). */
   text: string;
   /** An optional second line (muted). */
@@ -28,6 +30,8 @@ export type EmptyStateProps = {
   size?: "page" | "panel" | "compact";
 };
 
+const reasonIcon = { "no-results": "search", forbidden: "lock", error: "circle-alert" } as const;
+
 /**
  * The empty state (spec §6.18), in three styles: `page`, the pixel capybara drawn in faint lines
  * over one sentence in ink, an optional muted second line and the primary action; `panel`, the
@@ -36,7 +40,7 @@ export type EmptyStateProps = {
  * `compact`, the same words without the art, for the DataTable's empty area. Used by every list
  * page, the inbox, every ItemList, the DataTable and the sidebar.
  */
-export function EmptyState({ text, hint, action, size = "page" }: EmptyStateProps) {
+export function EmptyState({ text, hint, action, reason, size = "page" }: EmptyStateProps) {
   const Link = useDesignLink();
   const compact = size === "compact";
   const dense = size !== "page";
@@ -46,7 +50,16 @@ export function EmptyState({ text, hint, action, size = "page" }: EmptyStateProp
   const artUrl = brand?.illustrationUrl || brand?.markUrl || null;
   return (
     <div className="cb-empty-state" data-part="empty-state" data-size={size}>
-      {compact ? null : artUrl ? (
+      {compact ? null : reason ? (
+        <span
+          className="cb-empty-state-art"
+          data-part="empty-illustration"
+          data-art="reason"
+          aria-hidden="true"
+        >
+          <Icon name={reasonIcon[reason]} size={20} />
+        </span>
+      ) : artUrl ? (
         <span
           className="cb-empty-state-art"
           data-part="empty-illustration"

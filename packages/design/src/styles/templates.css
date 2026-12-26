@@ -1542,6 +1542,9 @@ a.cb-object-name:hover {
   display: flex;
   margin-bottom: var(--cb-space-1);
 }
+.cb-empty-state-art[data-art="reason"] {
+  color: var(--cb-muted);
+}
 .cb-empty-state-art[data-art="brand"] {
   width: 96px;
   height: 60px;

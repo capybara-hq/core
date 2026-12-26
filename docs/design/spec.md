@@ -3511,9 +3511,9 @@ States: `person`, `compact`
 
 ### 6.18 EmptyState
 
-One empty state for the whole product, in three styles. `EmptyState({ text, hint?, action?, size? })`:
+One empty state for the whole product, in three styles. `EmptyState({ text, hint?, action?, size?, reason? })`:
 
-- **Illustration**: the pixel capybara of §3 drawn as a line (`LogoLine`: the outer edges of the bitmap's cells, the eye included, 1 px `faint` stroke, no fill), decorative, on the `page` and `panel` styles (never `compact`). No other art or icon stands in for it (a search that matched nothing is the same style with its own sentence).
+- **Illustration**: the pixel capybara of §3 drawn as a line (`LogoLine`: the outer edges of the bitmap's cells, the eye included, 1 px `faint` stroke, no fill), decorative, on the `page` and `panel` styles (never `compact`). For specific feedback, pass `reason` to replace even custom art with one decorative 20 px muted icon. Use `no-results` for search, `forbidden` for a lock and `error` for a circle alert. Explain the state in text. Offer retry only when the caller can retry. Pending requests use the existing loading primitives. Compact rows omit all art.
 - **Themed art** (the theme gives `illustrationUrl` or `markUrl`): `page` and `panel` draw `illustrationUrl ?? markUrl` instead of the line-art capybara, as a CSS mask (`data-part="empty-brand-art"`, from `--cb-brand-art`, §3) filled with `faint`, inside `data-part="empty-illustration"`, a fixed box (`page` 96 × 60, `panel` 64 × 40), `mask-size: contain`, centred, `aria-hidden`. `compact` stays text only. A file that fails to load leaves the box empty (the mask hides it; the box keeps its size, the words stay).
 - **Copy**: one sentence in `ink` (prose font) saying what will be here ("还没有 agent" / "No agents yet"), an optional second line in `muted` (`small`, prose font), and at most one action, the primary next step (a `default` or `primary` button or link). A `primary` action here is the screen's one primary: `ListPage` hides the head's primary while it is shown (§5.1). Never a table header over an icon, never a sentence about the absence of data in general ("暂无数据" is only the DataTable's fallback).
 - **Styles**: `page` (default) is the line-art capybara over the words, centered in the content frame, no frame of its own, `space.8` × 2 above and below, the illustration at scale 6 (85 × 61). `panel` (an empty region inside a box) is the same centered look sized down: the illustration at scale 4 (57 × 41), the sentence (+ hint) centered under it, the action `dense`, `space.8` above and below and `space.2` at the sides so it fits the 240 px sidebar. `compact` is the words alone, no art: left-aligned with `space.3` padding (none inside a card body, which pads it already) and `space.2` gaps, the action `dense`; inside a DataTable it is centered horizontally in the table body instead (§6.6).
@@ -3524,9 +3524,9 @@ One empty state for the whole product, in three styles. `EmptyState({ text, hint
   - The action stays `default` (dense in `panel` and `compact`) unless it is the page's one primary.
 
 <!-- states: empty-state -->
-States: `branded-page`, `branded-panel`
+States: `branded-page`, `branded-panel`, `no-results`, `forbidden`, `error`
 
-The list covers only the theme-art states; the built-in line art is unchanged and measured elsewhere.
+The built-in line art remains covered separately.
 
 <!-- size-table: empty-state -->
 | Part | State | Property | Value |

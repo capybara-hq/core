@@ -10,14 +10,19 @@ import {
   ObjectList,
   ObjectRow,
   ProviderList,
+  Spinner,
+  Stack,
+  Text,
 } from "@capybara-hq/design";
 import { PLUGIN_ICON_FIXTURE } from "@capybara-hq/design/fixtures";
+import { useState } from "react";
 import { Row, Section } from "../frame";
 
 const noop = () => {};
 
 /** Spec §6.17–§6.19: object list and rows, empty state, callout. */
 export function ObjectsSection() {
+  const [recovered, setRecovered] = useState(false);
   return (
     <Section title="对象列表 ObjectList" note="一行一个对象；空状态；需要处理的提示条">
       <Row label="ObjectList · 对象行（范围芯片、说明、元信息、最近使用、操作、菜单）">
@@ -177,21 +182,56 @@ export function ObjectsSection() {
           </Callout>
         </Grid>
       </Row>
-      <Row label="EmptyState">
-        <Grid columns={1}>
-          <EmptyState
-            text="还没有智能体"
-            hint="新建一个智能体，就能和它对话。"
-            action={{ label: "新建智能体", icon: "plus", variant: "primary", onSelect: noop }}
-          />
+      <Text variant="small" tone="muted">
+        加载与恢复
+      </Text>
+      <Spinner label="正在加载智能体" size={16} />
+      <Stack direction="row" align="center" justify="center" gap={16} wrap>
+        <EmptyState
+          size="panel"
+          reason="no-results"
+          text="没有匹配的智能体"
+          hint="试试其他名称或调整筛选条件。"
+        />
+        <EmptyState
+          size="panel"
+          reason="forbidden"
+          text="没有查看权限"
+          hint="请联系组织管理员申请访问。"
+        />
+        {recovered ? (
           <EmptyState
             size="panel"
-            text="还没有会话"
-            action={{ label: "新会话", variant: "default", onSelect: noop }}
+            text="加载成功"
+            action={{ label: "重新演示", variant: "default", onSelect: () => setRecovered(false) }}
           />
-          <EmptyState size="compact" text="没有匹配的结果。" />
-        </Grid>
-      </Row>
+        ) : (
+          <EmptyState
+            size="panel"
+            reason="error"
+            text="未能加载智能体"
+            action={{ label: "重试", variant: "default", onSelect: () => setRecovered(true) }}
+          />
+        )}
+      </Stack>
+
+      <Text variant="small" tone="muted">
+        EmptyState
+      </Text>
+      <Stack direction="row" align="center" justify="center" gap={16} wrap>
+        <EmptyState
+          text="还没有智能体"
+          hint="新建一个智能体，就能和它对话。"
+          action={{ label: "新建智能体", icon: "plus", variant: "primary", onSelect: noop }}
+        />
+        <EmptyState
+          size="panel"
+          text="还没有会话"
+          action={{ label: "新会话", variant: "default", onSelect: noop }}
+        />
+        <EmptyState size="compact" text="没有匹配的结果。" />
+      </Stack>
+
       <Row label="ProviderList 提供方（§6.33a）：图标、名称与说明、状态词、操作、开关列；无开关的行留空列">
         <Grid columns={1}>
           <FormSection id="catalog-providers" title="提供方" flush>
