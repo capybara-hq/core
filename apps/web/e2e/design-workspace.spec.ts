@@ -69,6 +69,12 @@ for (const colorScheme of ["light", "dark"] as const) {
       await summary.locator('[data-part="page-header-description"]').evaluate((e) => {
         e.textContent = "长".repeat(4096);
       });
+      const offsets = () =>
+        page
+          .locator('[data-part="page-header-avatar"] > *, .cb-pageheader-actions')
+          .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top));
+      const initial = await offsets();
+      expect(initial).toHaveLength(2);
       await summary.press("Enter");
       await expect(summary).toHaveAttribute("aria-expanded", "true");
       await page.keyboard.press("End");
@@ -77,6 +83,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         .toBeLessThanOrEqual(1);
       await expect(page.locator(".cb-body-content")).toBeInViewport();
       await expect(page.locator(".cb-pageheader-actions")).toBeInViewport();
+      expect(await offsets()).toEqual(initial);
       await page.keyboard.press("Escape");
       await expect(summary).toHaveAttribute("aria-expanded", "false");
       await expect(summary).toBeFocused();
