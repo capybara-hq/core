@@ -517,6 +517,20 @@ describe("scroll restoration", () => {
     geo.g.top = 0;
   }
 
+  it("records and restores the body scroller on a wide list", () => {
+    const view = renderAtClass(1440, agents());
+    const body = view.container.querySelector(".cb-body-content") as HTMLElement;
+    body.scrollTop = 740;
+    body.dispatchEvent(new Event("scroll"));
+    flushFrames();
+    expect(sessionStorage.getItem("cb-list-scroll:/agents")).toBe("740");
+    leave(view);
+    geo.g.top = 0;
+    popstate();
+    const back = renderAtClass(1440, agents());
+    expect(back.container.querySelector(".cb-body-content")?.scrollTop).toBe(740);
+  });
+
   it("back from a detail to a scrolled list: scroll position and the scrolled title together", () => {
     scrolledAway(400);
     popstate();
