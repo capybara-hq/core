@@ -175,10 +175,16 @@ test("320: the running hint clears the stop action and does not overflow the fie
 // Render the controlled component against the live catalog styles, without changing
 // the reviewed examples or relying on a particular target being available.
 const selected = "Review and approve each individual update before any changes";
-async function targetFrame(page: Page, width: number, model = false, effort = false) {
+async function targetFrame(
+  page: Page,
+  width: number,
+  model = false,
+  effort = false,
+  mapCount?: "idle" | "agents" | "tasks",
+) {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { ComposerBox, DesignProvider } = await import("@capybara-hq/design");
+  const { AgentsChip, ComposerBox, DesignProvider } = await import("@capybara-hq/design");
   const choice = (label: string, value: string, locked: boolean) => ({
     label,
     selectedId: "target",
@@ -197,9 +203,27 @@ async function targetFrame(page: Page, width: number, model = false, effort = fa
         placeholder: "Draft",
         onAttach() {},
         pickers: {},
+        ...(mapCount !== undefined
+          ? {
+              agents: createElement(AgentsChip, {
+                count: mapCount === "agents" ? 3 : 0,
+                taskCount: mapCount === "tasks" ? 2 : 0,
+                running: 0,
+                onOpen() {},
+              }),
+            }
+          : {}),
         place: {
           device: { label: "Device", value: "Dev sandbox", groups: [], onPick() {} },
-          project: { label: "Project", value: "capybara-core", groups: [], onPick() {} },
+          project: {
+            label: "Project",
+            value:
+              mapCount === undefined
+                ? "capybara-core"
+                : "capybara-very-long-project-for-a-small-screen",
+            groups: [],
+            onPick() {},
+          },
         },
         selection: {
           scopeKey: "target",
@@ -300,3 +324,42 @@ test("550: controlled model and effort locks cannot displace the selected mode o
     expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   }
 });
+
+for (const width of [320, 390]) {
+  test(`${width}: idle map shares the place tray and an active count stays below the controls`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openInteractive(page, "/dev/ui/reference/composer");
+    for (const count of ["idle", "agents", "tasks"] as const) {
+      const frame = await targetFrame(page, width - 32, false, false, count);
+      await frame.scrollIntoViewIfNeeded();
+      const chip = frame.locator('[data-part="agents-chip"]');
+      await chip.focus();
+      await expect(chip).toBeFocused();
+      const map = await box(chip);
+      const tray = await box(frame.locator('[data-part="composer-place"]'));
+      const field = await box(frame.locator('[data-part="composer-field"]'));
+      expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+      if (count !== "idle") {
+        expect(map.top).toBeGreaterThan((await box(frame.locator(".cb-stop"))).bottom);
+        continue;
+      }
+      expect(map.top).toBeCloseTo(tray.top, 0);
+      expect(map.right - map.left).toBeGreaterThanOrEqual(44);
+      expect(map.bottom - map.top).toBeGreaterThanOrEqual(44);
+      expect(map.bottom).toBeLessThanOrEqual(field.top);
+      expect((await box(frame.locator(".cb-composer-place-full"))).right).toBeLessThanOrEqual(
+        map.left,
+      );
+      expect(
+        await chip.evaluate((el) => {
+          const b = el.getBoundingClientRect();
+          return [2, 22, 42].every((x) =>
+            [2, 22, 42].every((y) => el.contains(document.elementFromPoint(b.left + x, b.top + y))),
+          );
+        }),
+      ).toBe(true);
+    }
+  });
+}

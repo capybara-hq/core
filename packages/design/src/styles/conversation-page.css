@@ -2824,6 +2824,28 @@ button.cb-property-row {
     min-width: 0;
     margin-top: 6px;
   }
+  /* With no other auxiliary controls, lift the idle map across the field's 1px border. */
+  .cb-composer[data-place="true"]:not([data-frame="bare"]):has(
+    .cb-composer-extras > .cb-agents-chip:only-child
+  ):not(:has(.cb-agents-chip-count, .cb-composer-suggestion-use)) {
+    & > .cb-composer-place {
+      padding-inline-end: calc(var(--cb-touch-hit) + var(--cb-space-2));
+      height: var(--cb-touch-hit);
+    }
+    & .cb-composer-extras {
+      position: absolute;
+      grid-area: auto;
+      bottom: calc(100% + 1px);
+      inset-inline-end: 0;
+      margin: 0;
+    }
+    & .cb-agents-chip.cb-btn {
+      width: var(--cb-touch-hit);
+      height: var(--cb-touch-hit);
+      min-height: var(--cb-touch-hit);
+      justify-content: center;
+    }
+  }
   .cb-composer-extras:has(~ .cb-composer-suggestion-use) {
     grid-column: 1 / 3;
   }
