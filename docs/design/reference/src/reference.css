@@ -5974,13 +5974,16 @@ div.r-textarea textarea {
   gap: var(--cb-space-3);
   padding: var(--cb-space-4);
 }
+/* A warning mark is unboxed (§2.4, §6.5). */
 .r-badge-warn {
-  padding: 0 6px;
-  border: 1px solid var(--cb-warn);
-  border-radius: var(--cb-radius-sm);
+  border: 1px solid transparent;
   color: var(--cb-warn);
   font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  line-height: 14px;
+}
+.r-item-lines .r-warn > .cb-icon {
+  margin-right: var(--cb-space-1);
+  vertical-align: -2px;
 }
 .r-warn {
   color: var(--cb-warn);
@@ -6057,8 +6060,8 @@ div.r-textarea textarea {
 .r-item-meta,
 .r-item-status {
   color: var(--cb-muted);
-  font-size: var(--cb-type-small-size);
-  line-height: var(--cb-type-small-line);
+  font-size: var(--cb-type-micro-size);
+  line-height: var(--cb-type-micro-line);
 }
 .r-item-lines {
   display: flex;
