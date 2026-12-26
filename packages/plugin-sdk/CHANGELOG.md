@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.155
+
+### Patch Changes
+
+- 7a02a7b: Allow conversation targets to declare effort options per model. Check explicit effort choices against the selected or default model, falling back to device options when the model omits its list.
+
 ## 0.1.0-rc.154
 
 ### Patch Changes
