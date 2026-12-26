@@ -179,6 +179,8 @@ export interface ExternalConversationView {
   icon: NamedIcon | null;
   modeRevision?: number;
   mode?: string;
+  /** A revoked choice on an owned detail read. It confers no authority. */
+  unconfirmedMode?: string;
   extension: string;
   targetKey: string;
   label: string;
@@ -1639,8 +1641,10 @@ export class ConversationsService {
         .orderBy("revision", "desc")
         .executeTakeFirst();
       view.external.modeRevision = latest?.revision ?? 0;
-      const mode = latest?.revoked_at === null ? latest.mode : row.external?.options?.mode;
-      if (mode) view.external.mode = mode;
+      // The launch option can outlive its grant. A revoked decision must stay
+      // selectable for explicit confirmation after the previous tree stops.
+      if (latest?.revoked_at === null) view.external.mode = latest.mode;
+      else if (latest) view.external.unconfirmedMode = latest.mode;
     }
     return view;
   }

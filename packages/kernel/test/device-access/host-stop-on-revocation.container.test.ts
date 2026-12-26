@@ -1321,7 +1321,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     ),
   );
   expect(received).toHaveLength(3);
-  const change = (via: typeof first) =>
+  const change = (via: typeof first, expectedRevision = 1) =>
     via({
       method: "POST",
       url: `${url}/${conversationId}/local-mode`,
@@ -1330,7 +1330,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
         agent: "claude",
         mode: "manual",
         root: `~/.capybara/workspace/${deviceId}`,
-        expectedRevision: 1,
+        expectedRevision,
       },
     });
   const changes = await Promise.all([change(first), change(second)]);
@@ -1343,6 +1343,12 @@ it("delivers the owner's exact local launch and answer across replicas and fence
     .orderBy("revision", "desc")
     .executeTakeFirstOrThrow();
   expect(latest).toMatchObject({ revision: 2, revoked_at: expect.any(Date) });
+  const afterConflict = await second({ method: "GET", url: `${url}/${conversationId}` });
+  expect(afterConflict.json().conversation.external).toMatchObject({
+    modeRevision: 2,
+    unconfirmedMode: "manual",
+  });
+  expect(afterConflict.json().conversation.external).not.toHaveProperty("mode");
   const staleId = randomUUID();
   const turnId = turn.action.messageId;
   const otherId = randomUUID();
@@ -1435,4 +1441,10 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .where("request_id", "=", staleId)
       .execute(),
   ).toEqual([]);
+  // Once the old tree has stopped, only a new explicit decision restores authority.
+  const explicit = await change(second, 2);
+  expect(explicit.statusCode, explicit.body).toBe(201);
+  const active = await first({ method: "GET", url: `${url}/${conversationId}` });
+  expect(active.json().conversation.external).toMatchObject({ modeRevision: 3, mode: "manual" });
+  expect(active.json().conversation.external).not.toHaveProperty("unconfirmedMode");
 });
