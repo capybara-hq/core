@@ -9,6 +9,13 @@ export function Lake() {
   return (
     <div className="cb-lake" data-part="lake" aria-hidden="true">
       <div className="cb-lake-shore" />
+    </div>
+  );
+}
+
+export function LakeSky() {
+  return (
+    <div className="cb-lake-sky" aria-hidden="true">
       <div className="cb-lake-moon" />
       <div className="cb-lake-stars">
         {stars.map((style) => (

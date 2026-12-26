@@ -183,6 +183,19 @@ test("catalog: history and editor share both edges as the file workspace resizes
 
 test.describe("compact reading", () => {
   test.use({ hasTouch: true, reducedMotion: "reduce" });
+  test("catalog: tapping a file returns focus to that card, even without pointer focus", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 740 });
+    await page.goto("/dev/ui/templates/conversation?state=thread");
+    await expect(page.locator(".cb-conv-page")).toHaveAttribute("data-right", "none");
+    const card = page.locator('[data-part="thread"] [data-part="file-card"]');
+    await card.tap();
+    await expect(page.locator('[data-part="pushed"] [data-part="right-panel"]')).toBeFocused();
+    await page.locator('[data-lead="back"] button').tap();
+    await expect(card).toBeFocused();
+  });
+
   test("catalog: Back returns from session information to the same prompt and menu", async ({
     page,
   }) => {

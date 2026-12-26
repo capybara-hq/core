@@ -3,6 +3,7 @@ import {
   type CSSProperties,
   type HTMLAttributes,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type ReactNode,
   type Ref,
@@ -14,7 +15,7 @@ import {
 } from "react";
 import { IconButton } from "../controls/button";
 import { AgentRowLoading } from "../conversation/agent-row";
-import { Lake } from "../conversation/lake";
+import { Lake, LakeSky } from "../conversation/lake";
 import { PropertiesPanel, PropertySection, RightPanel } from "../conversation/panels";
 import { RightFullContext, RightPushedContext } from "../conversation/right-full";
 import { ThreadHistory, type ThreadHistoryProps } from "../conversation/thread-history";
@@ -205,18 +206,21 @@ function focusArea(target: HTMLElement, from: Element | null) {
 function useInlineFocus(
   root: { readonly current: HTMLElement | null },
   shown: "none" | "sheet" | "properties" | "panel",
-): void {
+) {
   const opener = useRef<HTMLElement | null>(null);
   const last = useRef(shown);
+  const fallback = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (last.current === shown) return;
     last.current = shown;
     if (shown === "sheet") {
       opener.current = null;
+      fallback.current = null;
       return;
     }
     if (shown === "none") {
-      const el = opener.current;
+      const el = opener.current?.isConnected ? opener.current : fallback.current;
+      fallback.current = null;
       opener.current = null;
       // only when focus was lost with the area (not when the person moved it elsewhere)
       const focus = document.activeElement;
@@ -230,10 +234,11 @@ function useInlineFocus(
     }
     // A compact overflow item lives in a portal and disappears on selection. Its trigger
     // survives underneath the detail view, even when the browser has already blurred the item.
-    if (root.current?.dataset.right === "pushed" && !root.current.contains(opener.current)) {
+    if (root.current?.dataset.right === "pushed") {
       const buttons = root.current.querySelectorAll<HTMLElement>('[data-part="title-more"]');
-      opener.current =
+      fallback.current =
         Array.from(buttons).find((b) => b.getClientRects().length > 0) ?? buttons[0] ?? null;
+      if (!root.current.contains(opener.current)) opener.current = null;
     }
     const area = root.current?.querySelector<HTMLElement>(
       shown === "panel"
@@ -242,6 +247,14 @@ function useInlineFocus(
     );
     if (area && !area.contains(document.activeElement)) return focusArea(area, active);
   }, [root, shown]);
+  // WebKit does not focus a tapped button. Capture the button before the conversation
+  // becomes inert. A portal menu item will instead return to the surviving overflow button.
+  return (event: MouseEvent<HTMLDivElement>) => {
+    if (shown !== "none") return;
+    const button =
+      event.target instanceof Element ? event.target.closest<HTMLElement>("button, a[href]") : null;
+    opener.current = button && event.currentTarget.contains(button) ? button : null;
+  };
 }
 
 // The focus-visible outline and its offset are each 2px (base.css, spec §2.5).
@@ -485,6 +498,7 @@ export function ConversationPage({
     <div className="cb-conv-center">
       {lake ? <Lake /> : null}
       <div ref={keepNewComposerVisible} className="cb-conv-scroll" data-center="true">
+        {lake ? <LakeSky /> : null}
         <div
           className="cb-conv-new"
           data-part="new-conversation-body"
@@ -627,7 +641,7 @@ export function ConversationPage({
     return () => document.removeEventListener("keydown", onKey);
   }, [pushed]);
   const inlineArea = open ? right : "none";
-  useInlineFocus(root, open && !full && sheet ? "sheet" : inlineArea);
+  const rememberOpener = useInlineFocus(root, open && !full && sheet ? "sheet" : inlineArea);
   // The open panel beside the thread, or maximised: one slot element either way, so a full-mode
   // switch keeps the panel's DOM (an embed's iframe and its document survive; moving an iframe in
   // the DOM would reload it). Maximised, the slot leaves the flow and lies over the content area
@@ -684,6 +698,7 @@ export function ConversationPage({
         <div
           className="cb-conv-main"
           data-part="conv-main"
+          onClickCapture={rememberOpener}
           // covered by the pushed page: out of the tab order and the reading order. In a shell it
           // stays laid out under the pushed section (`data-covered`, not `hidden`), so the thread
           // keeps its scroll position when the right area closes.

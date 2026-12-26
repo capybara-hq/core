@@ -1742,7 +1742,7 @@ type TemplateState =
   | "properties-sheet"
   | "loading";
 
-function thread(kind: "main" | "file" | "subagent"): ReactNode {
+function thread(kind: "main" | "file" | "subagent", onOpen: () => void): ReactNode {
   if (kind === "subagent")
     return (
       <>
@@ -1754,7 +1754,7 @@ function thread(kind: "main" | "file" | "subagent"): ReactNode {
     );
   const card = FI.outputs[0] as FixtureFile;
   const fileCard = (
-    <FileCard name={card.name} contentType="" size={bytes(card.size)} onOpen={noop} />
+    <FileCard name={card.name} contentType="" size={bytes(card.size)} onOpen={onOpen} />
   );
   if (kind === "file")
     return (
@@ -1792,10 +1792,12 @@ function TemplateBlock({
   state,
   live,
   shut,
+  greetingCase,
   flow,
 }: {
   flow?: Pick<ConversationPageProps, "thread" | "latestPrompt">;
   state: TemplateState;
+  greetingCase?: "new-long" | "new-single";
   live?: boolean;
   /** The right area shut at first (the live demo's `?state=thread`). */
   shut?: boolean;
@@ -1836,6 +1838,15 @@ function TemplateBlock({
     }
   }, [live, right, panel]);
   const isNew = state === "new";
+  const singleName = "AgentName".repeat(7);
+  const agents = greetingCase
+    ? NEW_CONVERSATION_AGENTS.slice(0, greetingCase === "new-single" ? 1 : 6).map(
+        (agent, index) => ({
+          ...agent,
+          name: greetingCase === "new-single" ? singleName : `Research Assistant ${index}`,
+        }),
+      )
+    : NEW_CONVERSATION_AGENTS;
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     isNew ? { active: "new" } : { activeConversation: "cnv_r1", activeTitle: C.title },
     () => "/dev/ui/reference/template-conversation",
@@ -1893,10 +1904,20 @@ function TemplateBlock({
               // The new conversation page (agent profile design §4): the greeting and the agents
               // row over the composer, which holds the selected agent's quick actions.
               newConversation: {
-                greeting: <Greeting text={NEW_CONVERSATION_FIXTURE.greeting} still />,
+                greeting: (
+                  <Greeting
+                    text={
+                      greetingCase
+                        ? "Welcome back, Alexander Wilson"
+                        : NEW_CONVERSATION_FIXTURE.greeting
+                    }
+                    {...(greetingCase === "new-single" ? { sub: `Start with ${singleName}` } : {})}
+                    still
+                  />
+                ),
                 agents: (
                   <AgentRow
-                    agents={NEW_CONVERSATION_AGENTS}
+                    agents={agents}
                     selected={NEW_CONVERSATION_FIXTURE.selected}
                     recent={NEW_CONVERSATION_FIXTURE.recent}
                     onSelect={noop}
@@ -1917,6 +1938,10 @@ function TemplateBlock({
                     : state === "properties"
                       ? "main"
                       : "file",
+                  () => {
+                    setPanel("files");
+                    setRight("panel");
+                  },
                 )
         }
         composer={({ sendDisabled }) => {
@@ -1998,10 +2023,13 @@ const ConversationFlow = lazy(async () => ({
 export function ConversationTemplateDemo() {
   // `?state=new`: the new conversation page; `?state=thread`: the thread with the right area shut
   // (the compact composer checks). Read after hydration, so the server render stays the file panel.
-  const [state, setState] = useState<"file-panel" | "new" | "thread" | "flow">("file-panel");
+  const [state, setState] = useState<
+    "file-panel" | "new" | "new-long" | "new-single" | "thread" | "flow"
+  >("file-panel");
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("state");
-    if (q !== "new" && q !== "thread" && q !== "flow") return;
+    if (q !== "new" && q !== "new-long" && q !== "new-single" && q !== "thread" && q !== "flow")
+      return;
     replaceAddress(window.location.pathname + window.location.search);
     setState(q);
   }, []);
@@ -2021,6 +2049,8 @@ export function ConversationTemplateDemo() {
       </Suspense>
     );
   }
+  if (state === "new-long" || state === "new-single")
+    return <TemplateBlock state="new" live greetingCase={state} />;
   return state === "thread" ? (
     <TemplateBlock key={state} state="file-panel" live shut />
   ) : (

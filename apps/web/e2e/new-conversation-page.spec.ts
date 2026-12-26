@@ -90,6 +90,40 @@ test("the old /chat redirects permanently to /, the new conversation, keeping it
 test.describe("compact new conversation", () => {
   test.use({ hasTouch: true, reducedMotion: "reduce" });
 
+  test("catalog: a single unbroken agent name wraps within the greeting", async ({ page }) => {
+    await page.goto("/dev/ui/templates/conversation?state=new-single");
+    const sub = page.locator(".cb-greeting-sub");
+    await expect(sub).toContainText("AgentName".repeat(7));
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 746 });
+      await expect.poll(() => sub.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+    }
+  });
+
+  test("catalog: long agent rows keep the moon clear of the greeting", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 746 });
+    await page.goto("/dev/ui/templates/conversation?state=new-long");
+    const greeting = page.locator(".cb-greeting");
+    await expect(greeting).toContainText("Alexander Wilson");
+    await page.evaluate(() => document.fonts.ready);
+    const moon = page.locator(".cb-lake-moon");
+    await expect(moon).toBeAttached();
+    await expect
+      .poll(() =>
+        moon.evaluate(
+          (e) =>
+            e.getBoundingClientRect().bottom <=
+            (document.querySelector(".cb-greeting")?.getBoundingClientRect().top ?? 0),
+        ),
+      )
+      .toBe(true);
+    await page.locator(".cb-composer-input").focus();
+    await page.setViewportSize({ width: 390, height: 340 });
+    await expect(moon).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 990 });
+    await expect(moon).toBeVisible();
+  });
+
   test("catalog: lake stays behind the tray and a short viewport keeps send reachable", async ({
     page,
   }) => {
