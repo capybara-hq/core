@@ -1,4 +1,5 @@
 import {
+  Avatar,
   Badge,
   BarChart,
   Button,
@@ -85,6 +86,9 @@ function DetailBody() {
           { label: "support-triage" },
         ],
         title: "support-triage",
+        avatar: (
+          <Avatar value={{ kind: "preset", id: "capybara" }} name="support-triage" size={40} />
+        ),
         description:
           "收到客户工单后，先查找同一客户最近提交的相关问题，再按影响范围和紧急程度分派给对应的支持小组。遇到服务中断或多个客户报告同一故障时，立即通知值班工程师，并附上受影响的服务和复现步骤。",
         count: "v12",

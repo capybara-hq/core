@@ -664,6 +664,20 @@ a.cb-pageheader-path-seg:hover {
 .cb-pageheader-row[data-avatar="true"] > .cb-pageheader-actions {
   min-height: 0;
 }
+/* Centre the avatar and actions on the title and first summary line even when the rest opens.
+   Compact actions have their own row below the summary. */
+@media (min-width: 600px) {
+  .cb-pageheader-row[data-avatar="true"]:has(.cb-pageheader-disclosure)
+    > :is(.cb-pageheader-avatar, .cb-pageheader-actions) {
+    align-self: flex-start;
+    align-items: center;
+    min-height: calc(
+      var(--cb-type-h1-line) +
+      var(--cb-layout-head-description) +
+      var(--cb-type-prose-small-line)
+    );
+  }
+}
 /* Compact (below 600; design spec §4.2 "Compact head"): the title and the description take the
    full width (the description wraps) and the actions go under them, start-aligned. The secondary
    actions are in the shell's "…" (or the head's ⋯ outside a shell, page-header.tsx); the primary
