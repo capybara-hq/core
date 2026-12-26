@@ -374,16 +374,16 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     // The log can load before the row. Join that initial read without delaying
     // the stream, then check for changes between the snapshot and subscription.
     const checkRow = async () => {
-      const query = { queryKey: c.row(), exact: true };
-      if (!qc.getQueryData(c.row()) && qc.isFetching(query)) {
-        await qc.refetchQueries(query, { cancelRefetch: false });
+      const queryKey = c.row();
+      if (!qc.getQueryData(queryKey) && qc.isFetching({ queryKey, exact: true })) {
+        await qc.refetchQueries({ queryKey, exact: true }, { cancelRefetch: false });
       }
-      const before = qc.getQueryData<Conversation>(c.row());
+      const before = qc.getQueryData<Conversation>(queryKey);
       if (disposed || !before) return;
       if (before.kind !== "external" && (titleChecked || before.title !== null)) return;
       titleChecked = true;
-      await qc.refetchQueries(query);
-      const after = qc.getQueryData<Conversation>(c.row());
+      await qc.refetchQueries({ queryKey, exact: true });
+      const after = qc.getQueryData<Conversation>(queryKey);
       if (
         !disposed &&
         after &&
