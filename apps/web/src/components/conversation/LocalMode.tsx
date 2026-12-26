@@ -234,30 +234,48 @@ export function useLocalMode(
       qc.getQueryState(row.queryKey)?.status !== "success"
     )
       return { status: "failed", message: t("stale") };
+    // A remount owns a new UI, but the original cache may still show the old authorization.
+    // Session reset clears the query object. Never refresh a replacement account or device.
+    const cachedRow = () => qc.getQueryCache().find({ queryKey: row.queryKey, exact: true });
+    const originalRow = cachedRow();
+    function sameTarget() {
+      const cached = qc.getQueryData<Conversation>(row.queryKey);
+      return (
+        originalRow &&
+        cachedRow() === originalRow &&
+        cached?.accountId === accountId &&
+        cached.deviceId === deviceId &&
+        cached.external?.extension === external?.extension &&
+        cached.external?.targetKey === agent &&
+        cached.project?.path === conversation?.project?.path
+      );
+    }
     let conflict = false;
     try {
       await write.mutateAsync(launch);
     } catch (error) {
-      if (active.current !== scope) return { status: "cancelled" };
+      if (!sameTarget()) return { status: "cancelled" };
       if (!(error instanceof ApiClientError) || error.status !== 409) {
-        void qc.invalidateQueries({ queryKey: row.queryKey });
+        void qc.invalidateQueries({ queryKey: row.queryKey, exact: true });
+        if (active.current !== scope) return { status: "cancelled" };
         return { status: "failed", message: message(error) };
       }
       conflict = true;
     }
-    if (active.current !== scope) return { status: "cancelled" };
+    if (!sameTarget()) return { status: "cancelled" };
     // A 409 can mean a committed switch still stopping its previous tree. Never retry the
     // mutation or join reads started before the server made its decision.
     try {
       await Promise.all(
         [row, targets].map((q) => qc.cancelQueries({ queryKey: q.queryKey, exact: true })),
       );
-      if (active.current !== scope) return { status: "cancelled" };
+      if (!sameTarget()) return { status: "cancelled" };
       await Promise.all([
         qc.fetchQuery({ ...row, staleTime: 0 }),
         qc.fetchQuery({ ...targets, staleTime: 0 }),
       ]);
     } catch (error) {
+      if (active.current !== scope) return { status: "cancelled" };
       return { status: "failed", message: message(error) };
     }
     if (active.current !== scope) return { status: "cancelled" };

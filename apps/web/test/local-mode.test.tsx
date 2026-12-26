@@ -103,6 +103,8 @@ async function setup({
   let posted = false;
   const calls = stubApi({
     ...snapshotDefaults(),
+    [`GET ${org}/conversations/c2`]: () => json(200, CONV("c2")),
+    [`GET ${org}/conversations/c2/events`]: () => json(200, { events: [] }),
     [`GET ${base}`]: () =>
       json(
         200,
@@ -275,6 +277,27 @@ it("does not change the displayed mode while pending and accepts only the refres
   await screen.findByRole("button", { name: "Mode: Choice 3" });
   expect(writes()).toHaveLength(1);
 });
+
+it.each([200, 409])(
+  "refreshes a revisited conversation on a late mode response %i",
+  async (status) => {
+    const pending = pendingResponse();
+    const { user, writes, navigate } = await setup({ post: pending.post, afterMode: "opaque-3" });
+    await user.click(await screen.findByRole("button", { name: "Mode: Choice 0" }));
+    await user.click(await screen.findByText("Choice 1"));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await navigate("/chat/c2");
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Mode: Choice 0" })).toBeNull(),
+    );
+    await navigate("/chat/c1");
+    await screen.findByRole("button", { name: "Mode: Choice 0" });
+    await act(async () => pending.reply(json(status, { message: "pending" })));
+    await screen.findByRole("button", { name: "Mode: Choice 3" });
+    expect(writes()).toHaveLength(1);
+    expect(screen.queryByText(en.owner.waiting)).toBeNull();
+  },
+);
 
 it("discards a late response after changing device instead of refreshing over the new target", async () => {
   const pending = pendingResponse();
