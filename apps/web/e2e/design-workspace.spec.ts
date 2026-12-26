@@ -132,26 +132,45 @@ test("pinned and scrolling cells share the hover transition on entry and exit", 
   await openTemplate(page, "list", 1440);
   const row = page.locator(".cb-table-row").first();
   await expect(row).toHaveCSS("transition-duration", "0.12s");
+  const idle = await row.evaluate((e) => getComputedStyle(e).backgroundColor);
   for (const enter of [true, false]) {
+    const start = await row.evaluate((e, entering) => {
+      const color = getComputedStyle(e).backgroundColor;
+      // Freeze on the event itself so a slow worker cannot miss the 120 ms transition.
+      e.addEventListener(
+        entering ? "pointerenter" : "pointerleave",
+        () => {
+          for (const animation of e.getAnimations()) animation.pause();
+        },
+        { once: true },
+      );
+      return color;
+    }, enter);
     if (enter) await row.hover();
     else await page.mouse.move(1, 1);
-    const samples = await row.evaluate(async (e) => {
+    const sample = await row.evaluate((e) => {
       const pinned = e.querySelectorAll("td")[1];
       const adjacent = e.querySelectorAll("td")[2];
       if (!pinned || !adjacent) throw new Error("Expected pinned and scrolling cells");
-      const frames = [];
-      do {
-        await new Promise(requestAnimationFrame);
-        const ground = getComputedStyle(e).backgroundColor;
-        frames.push([
-          getComputedStyle(pinned).position,
-          getComputedStyle(pinned).backgroundImage.includes(ground),
-          getComputedStyle(adjacent).getPropertyValue("--cb-row-ground").trim() === ground,
-        ]);
-      } while (e.getAnimations().length);
-      return frames;
+      const animation = e
+        .getAnimations()
+        .find((a) => a instanceof CSSTransition && a.transitionProperty === "--cb-row-ground");
+      if (!animation) throw new Error("Missing row transition");
+      animation.currentTime = 60;
+      const mid = getComputedStyle(e).backgroundColor;
+      const sticky = getComputedStyle(pinned).position;
+      const layer = getComputedStyle(pinned).backgroundImage;
+      const other = getComputedStyle(adjacent).getPropertyValue("--cb-row-ground").trim();
+      animation.finish();
+      return { mid, sticky, layer, other, end: getComputedStyle(e).backgroundColor };
     });
-    for (const frame of samples) expect(frame).toEqual(["sticky", true, true]);
+    expect(sample.sticky).toBe("sticky");
+    expect(sample.layer).toContain(sample.mid);
+    expect(sample.other).toBe(sample.mid);
+    expect(sample.mid).not.toBe(start);
+    expect(sample.mid).not.toBe(sample.end);
+    expect(sample.end).not.toBe(start);
+    if (!enter) expect(sample.end).toBe(idle);
   }
 });
 
