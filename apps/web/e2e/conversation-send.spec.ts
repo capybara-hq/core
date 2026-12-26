@@ -183,6 +183,40 @@ test("catalog: history and editor share both edges as the file workspace resizes
 
 test.describe("compact reading", () => {
   test.use({ hasTouch: true, reducedMotion: "reduce" });
+  test("returning from properties keeps the title clear of the navigation button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 320, height: 610 });
+    await signIn(page);
+    const agent = await createAgent(page, await currentOrg(page), "Reading");
+    await page.goto(`/?agent=${agent}`);
+    await composer(page).fill("echo:Reading");
+    await page.locator('[data-part="send"]').tap();
+    await expect(replies(page).last()).toContainText("Reading");
+    const more = page.locator('[data-part="title-overflow"] button');
+    await more.tap();
+    await page.getByRole("menuitem", { name: designZh("titlebar.properties") }).tap();
+    const back = page.locator('[data-lead="back"] button');
+    await expect(back).toBeVisible();
+    // Observe the first frame with the drawer restored. A settled screenshot misses the overlap.
+    const frames = await page.evaluateHandle(() => {
+      const gaps: number[] = [];
+      function measure() {
+        const lead = document.querySelector('[data-lead="menu"] button');
+        const title = document.querySelector(".cb-title-bar .cb-title-btn");
+        if (lead && title && title.getBoundingClientRect().width > 0)
+          gaps.push(title.getBoundingClientRect().left - lead.getBoundingClientRect().right);
+        if (gaps.length < 3) requestAnimationFrame(measure);
+      }
+      requestAnimationFrame(measure);
+      return gaps;
+    });
+    await back.tap();
+    await expect(more).toBeFocused();
+    await expect.poll(() => frames.evaluate((gaps) => gaps.length)).toBe(3);
+    expect(Math.min(...(await frames.jsonValue()))).toBeGreaterThanOrEqual(0);
+  });
+
   test("catalog: tapping a file returns focus to that card, even without pointer focus", async ({
     page,
   }) => {

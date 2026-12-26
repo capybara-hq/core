@@ -176,9 +176,12 @@ button.cb-tool-line:focus-visible {
 .cb-md > * + .cb-md-h {
   margin-top: var(--cb-space-5);
 }
-.cb-md ul,
-.cb-md ol {
+.cb-md ul {
   padding-left: var(--cb-space-5);
+}
+.cb-md ol {
+  /* Keep native decimal markers inside the reply, including non-default start values. */
+  padding-left: calc(var(--cb-space-5) + (var(--cb-list-digits, 1) - 1) * 1ch);
 }
 .cb-md li > p,
 .cb-md li > ul,

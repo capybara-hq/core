@@ -390,6 +390,8 @@ span.cb-title-btn {
     --cb-float-size: var(--cb-touch-hit);
 
     & .cb-title-bar {
+      /* The leading slot must change in the same frame as the drawer button. */
+      transition-property: none;
       position: relative;
       inset: auto;
       z-index: auto;

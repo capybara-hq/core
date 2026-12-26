@@ -16,7 +16,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { cjkFriendlyExtension } from "micromark-extension-cjk-friendly";
 import { gfmStrikethroughCjkFriendly } from "micromark-extension-cjk-friendly-gfm-strikethrough";
 import { gfm } from "micromark-extension-gfm";
-import { Fragment, type JSX, type ReactNode, useMemo, useRef } from "react";
+import { type CSSProperties, Fragment, type JSX, type ReactNode, useMemo, useRef } from "react";
 import { FileChip } from "../conversation/files";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
@@ -347,7 +347,15 @@ function block(
       );
     case "list":
       return node.ordered ? (
-        <ol key={key} start={node.start === 1 || node.start == null ? undefined : node.start}>
+        <ol
+          key={key}
+          start={node.start === 1 || node.start == null ? undefined : node.start}
+          style={
+            {
+              "--cb-list-digits": String((node.start ?? 1) + node.children.length - 1).length,
+            } as CSSProperties
+          }
+        >
           {listItems(node, ctx, depth + 1, tail)}
         </ol>
       ) : (
