@@ -1967,6 +1967,44 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     });
   });
 
+  it("does not restore a withdrawn effort after two refreshes of the same device", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const target = (efforts: string[]) =>
+      targetItem("codex", "Codex CLI", [
+        deviceOptions("e2", true, {
+          models: [{ ...opt("m1", "Model One"), efforts }],
+        }),
+      ]);
+    const { client } = await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([target(["low", "high"])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    const model = () => picker(en.chat.pickModel) as HTMLElement;
+    await user.click(model());
+    await user.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(model().textContent).toContain("High"));
+    for (const efforts of [[], ["low", "high"]]) {
+      act(() => {
+        client.setQueryData(conversationTargetsQuery("o1").queryKey, {
+          targets: [target(efforts)],
+        });
+      });
+      await vi.waitFor(() =>
+        expect(model().textContent).toContain(efforts.length ? "Low" : "Model One"),
+      );
+      await vi.waitFor(() => expect(model().textContent).not.toContain("High"));
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m1",
+      effort: "low",
+    });
+  });
+
   it("rechecks model-specific effort before accepting an owner review", async () => {
     const calls = stubApi({ [FIRST]: created });
     const target = (efforts: string[]) => ({
