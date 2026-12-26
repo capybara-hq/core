@@ -817,6 +817,20 @@ type Operation =
   /** A bound isolated stream to one service (`stream-binding.ts`): facts only, no request. */
   | { stream: string };
 
+/**
+ * The work a suspended instance still takes. A resume must first settle the stops owed to the
+ * instance and repeat the suspension of an earlier resume with an unknown outcome, so refusing
+ * either would leave the device suspended for good. Trees and host services run outside it.
+ */
+const SUSPENDED_WORK: ReadonlySet<unknown> = new Set([
+  "resume",
+  "suspend",
+  "destroy",
+  "kill",
+  "stopTree",
+  "service.stopHost",
+]);
+
 /** The instance states each isolated work request may target. */
 function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
   if (typeof op === "string" || !("work" in op)) return ["running"];
@@ -824,10 +838,7 @@ function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
   if (!op.work) return ["creating", "running", "suspended"];
   const name = (op.work as { op?: unknown }).op;
   if (name === "create") return ["creating"];
-  // A stop never waits for the sandbox: trees and host services run outside it.
-  if (name === "resume" || name === "destroy" || name === "stopTree" || name === "service.stopHost")
-    return ["running", "suspended"];
-  return ["running"];
+  return name !== undefined && SUSPENDED_WORK.has(name) ? ["running", "suspended"] : ["running"];
 }
 type Transport = Omit<z.infer<typeof publication>, "isolatedV1" | "draining">;
 

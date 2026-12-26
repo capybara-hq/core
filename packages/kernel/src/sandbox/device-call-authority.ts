@@ -83,6 +83,13 @@ export function accountAuthority(who: {
 }
 
 /**
+ * What brings the device's own instance up before a service starts on it. An entry that starts a
+ * service holds these too, or its start is refused whenever the device was suspended. Each is
+ * checked against the device's current limits (`assertWithinAuthority`), so none widens access.
+ */
+const INSTANCE_START = ["createFileSystem", "create", "resume"] as const;
+
+/**
  * The narrow owner entries and the methods each may call as the owner. Each is minted only by its
  * resolver below, from the kernel's own rows, and only by the one kernel module named (the
  * call-site check in `device-call-authority-callers.test.ts`).
@@ -95,14 +102,14 @@ export const NARROW_ENTRY_METHODS = Object.freeze({
   /** The service network renewal job (`ServiceNetworkDelivery.deliver`). */
   networkDelivery: ["syncServiceNetwork"],
   /** A grant rotation's replacement of the host service it retired (`HostServiceAccess.rotate`). */
-  grantRotation: ["ensureService"],
+  grantRotation: ["ensureService", ...INSTANCE_START],
   /** The start the owner approved, carried out by its job (`HostServiceAccess.retryHostIntent`). */
-  hostIntent: ["ensureService"],
+  hostIntent: ["ensureService", ...INSTANCE_START],
   /**
    * A conversation target's call for the owner's own message (`ExternalConversationsService`);
    * the methods are fixed by the call kind ({@link CONVERSATION_TARGET_METHODS}).
    */
-  conversationTarget: ["ensureService", "serviceRequest"],
+  conversationTarget: ["ensureService", "serviceRequest", ...INSTANCE_START],
   /**
    * The reconcile job's status read of an uncertain command (`SandboxOperationReconcileJob`):
    * the operation row's own tag only, while the row is still unresolved.
@@ -113,9 +120,9 @@ export type NarrowEntry = keyof typeof NARROW_ENTRY_METHODS;
 
 /** A conversation target call's owner methods, fixed by the call kind (never the extension's). */
 export const CONVERSATION_TARGET_METHODS = Object.freeze({
-  start: ["ensureService", "serviceRequest"],
-  send: ["ensureService", "serviceRequest"],
-  answer: ["ensureService", "serviceRequest"],
+  start: ["ensureService", "serviceRequest", ...INSTANCE_START],
+  send: ["ensureService", "serviceRequest", ...INSTANCE_START],
+  answer: ["ensureService", "serviceRequest", ...INSTANCE_START],
   stop: ["serviceRequest"],
   deleted: ["serviceRequest"],
 } as const satisfies Record<string, readonly DeviceHostMethod[]>);

@@ -39,6 +39,9 @@ export class SandboxOperationReconcileJob {
     @Optional() @Inject(EventLog) private readonly events?: Pick<EventLog, "publishChanged">,
     @Optional() @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
     @Optional() @Inject(KernelDb) private readonly db?: KernelDb,
+    @Optional()
+    @Inject(KERNEL_LOGGER)
+    private readonly log?: Pick<KernelLogger, "warn">,
   ) {}
   private async lookup(id: string) {
     try {
@@ -204,7 +207,15 @@ export class SandboxOperationReconcileJob {
         () => finish(destroyed),
         destroyed ? () => this.intents.retireDestroyed(original) : undefined,
       );
-    } catch {
+    } catch (error) {
+      // Names only: a provider's message can carry command output.
+      this.log?.warn("an owed command stop was not confirmed", {
+        operationId: id,
+        deviceId: original.device_id,
+        provider: original.provider,
+        attempt: original.revoke_attempt,
+        error: error instanceof Error ? error.name : typeof error,
+      });
       await this.intents.defer(original, true);
     }
   }

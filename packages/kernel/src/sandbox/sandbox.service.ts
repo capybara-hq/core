@@ -3906,7 +3906,7 @@ export class SandboxService {
       // A crashed holder may have started work remotely without recording running.
       const settled = await this.quarantine(row, p, held, fence, row.handle);
       if (!(await held.renew())) throw new SandboxLockLostError(id);
-      this.assertNetworkProvider(p);
+      if (!p.impl.declarations.owner) this.assertNetworkProvider(p);
       if (settled === "destroyed") handle = null;
       else {
         // Only the committed suspension CAS retires the earlier attempt. Resume must start
@@ -3974,7 +3974,15 @@ export class SandboxService {
           if (result === "gone") goneResumeGeneration = fence.gen;
           return result;
         } catch (error) {
-          if (!isSandboxGoneError(error)) await this.quarantine(row, p, held, fence, handle);
+          if (!isSandboxGoneError(error)) {
+            // The suspension's own failure would replace this one.
+            this.log.warn("sandbox resume refused or lost; suspending the instance again", {
+              deviceId: id,
+              provider: p.plugin,
+              error: error instanceof Error ? error.name : typeof error,
+            });
+            await this.quarantine(row, p, held, fence, handle);
+          }
           throw error;
         }
       });
