@@ -919,7 +919,7 @@ function fixtureProviderFlags() {
     outsideSandbox: true,
     privateHosts: true,
     egressAllowlist: false,
-    hostServices: false,
+    hostServices: true,
   };
 }
 

@@ -8,7 +8,12 @@ import {
   parseOpResult,
 } from "@capybara-hq/plugin-sdk/device-protocol";
 import { z } from "zod";
-import { timedBody, timedFrame, wireFrameOf } from "../../dial-in/envelope.js";
+import {
+  ISOLATED_UNARY_DEADLINE_MS,
+  timedBody,
+  timedFrame,
+  wireFrameOf,
+} from "../../dial-in/envelope.js";
 import {
   type DeviceControls,
   deviceJson,
@@ -694,7 +699,8 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
             const ms = remaining();
             if (!g.captureUpload || ms < 1) refuse();
             requireBudget(c, g, ms);
-            const capture = await g.captureUpload(ms);
+            // A chunk has no readiness wait and keeps its own unary cap.
+            const capture = await g.captureUpload(Math.min(ms, ISOLATED_UNARY_DEADLINE_MS));
             try {
               const sub = pin(capture.gateway);
               sameRoute(sub.g);
@@ -702,7 +708,11 @@ export function prepareLocal(call: BoundDeviceCall, options: Options): Prepared 
               await verify(signal);
               const left = remaining();
               if (left < 1) refuse();
-              const reply = await sub.request(piece, left, signal);
+              const reply = await sub.request(
+                piece,
+                Math.min(left, ISOLATED_UNARY_DEADLINE_MS),
+                signal,
+              );
               if (!reply.ok) refuse();
               sdk.assertDeviceServiceUploadAck(piece, reply.result);
               await sub.check(signal);

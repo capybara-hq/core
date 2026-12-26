@@ -560,7 +560,7 @@ async function invokeBound(
         lease: {
           hardMs: Math.min(
             limits.maxTimeoutMs,
-            scheduled === "serviceRequest.leased"
+            scheduled === "serviceRequest.leased" || scheduled === "ensureService.leased"
               ? bound.parentDeadline - performance.now()
               : codec.remainingMs(),
           ),

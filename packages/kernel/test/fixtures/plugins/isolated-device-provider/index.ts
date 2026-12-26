@@ -11,7 +11,7 @@ const provider: DeviceProvider = {
     outsideSandbox: true,
     privateHosts: true,
     egressAllowlist: false,
-    hostServices: false,
+    hostServices: true,
   },
   async report(device, signal) {
     checkConfig();

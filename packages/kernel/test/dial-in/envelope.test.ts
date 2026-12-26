@@ -260,6 +260,26 @@ describe("isolated queue v1", () => {
       expiresAt: item.queuedAt + deadlineMs,
       request: { deadlineMs, body },
     });
+    const start = {
+      op: "service.ensure",
+      rules: { writeRoots: [], privateHosts: [], publicNetwork: "open" },
+      spec: { name: "demo.echo", entry: "main.js", args: [] },
+      filesDigest: `sha256:${"1".repeat(64)}`,
+    };
+    const host = { ...start, host: true, placement: { placementId: "p7", generation: 7 } };
+    expect(encodeIsolated(at(90_000, host)).item.request.deadlineMs).toBe(90_000);
+    expect(() => encodeIsolated(at(90_001, host))).toThrow();
+    expect(() => encodeIsolated(at(60_001, start))).toThrow();
+    expect(() =>
+      encodeIsolated(
+        at(60_001, {
+          op: "service.ensure",
+          rules: start.rules,
+          spec: { name: "demo.echo" },
+          ifRunning: true,
+        }),
+      ),
+    ).toThrow();
     const long = 640_000;
     expect(encodeIsolated(at(long, exec)).item.request.deadlineMs).toBe(long);
     expect(encodeIsolated(at(ISOLATED_EXEC_DEADLINE_MS, exec)).item.request.deadlineMs).toBe(

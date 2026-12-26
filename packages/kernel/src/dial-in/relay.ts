@@ -51,6 +51,7 @@ import {
   type DialInConnectionFence,
   dispatchPair,
   encodeIsolated,
+  HOST_LAUNCH_DEADLINE_MS,
   hostStopOf,
   ISOLATED_EXEC_DEADLINE_MS,
   ISOLATED_UNARY_DEADLINE_MS,
@@ -1262,7 +1263,10 @@ export function serviceCaptureMs(timeoutMs: number, answerMarginMs: number) {
   );
 }
 
-type CaptureWork = ExpectedWork | { op: "service.request"; timeoutMs: number };
+type CaptureWork =
+  | ExpectedWork
+  | { op: "service.ensure"; name: string }
+  | { op: "service.request"; timeoutMs: number };
 
 async function captureIsolated(
   host: FixtureHost,
@@ -1309,6 +1313,7 @@ async function captureIsolated(
       timeoutMs > serviceCaptureMs(expectedWork.timeoutMs, host.margin()))
   )
     refused();
+  if (expectedWork?.op === "service.ensure" && timeoutMs > HOST_LAUNCH_DEADLINE_MS) refused();
   const long = timeoutMs > ISOLATED_UNARY_CAPTURE_MS;
   const op: Operation = work
     ? { work: null }
@@ -1408,6 +1413,14 @@ async function captureIsolated(
       if (expectedWork?.op === "service.request") {
         if (parsed.op !== "service.request" || parsed.timeoutMs !== expectedWork.timeoutMs)
           refused();
+      } else if (expectedWork?.op === "service.ensure") {
+        if (
+          parsed.op !== "service.ensure" ||
+          !("host" in parsed) ||
+          parsed.host !== true ||
+          (parsed.spec as { name: string }).name !== expectedWork.name
+        )
+          refused();
       } else if (long && (parsed as { op: string }).op !== "exec") refused();
       workBody = parsed;
       const bound = await read();
@@ -1462,7 +1475,12 @@ async function captureIsolated(
         // a one-time approval is the device owner's
         const approval = onceApprovalOf(body);
         if (
-          !workMatches(body, expectedWork?.op === "service.request" ? undefined : expectedWork) ||
+          !workMatches(
+            body,
+            expectedWork?.op === "service.request" || expectedWork?.op === "service.ensure"
+              ? undefined
+              : expectedWork,
+          ) ||
           approval === null ||
           (approval && approval.accountId !== pin.accountId)
         )

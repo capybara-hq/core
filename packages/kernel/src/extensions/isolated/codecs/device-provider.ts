@@ -80,6 +80,12 @@ export const deviceProviderCodec = {
 } as const satisfies ExtensionCodec;
 /** Only the host can select a leased variant. The advertised method stays unchanged. */
 export function scheduledDeviceMethod(method: DeviceMethod, localBudgetMs: number | undefined) {
+  if (
+    method === "ensureService" &&
+    localBudgetMs !== undefined &&
+    localBudgetMs > unary.maxTimeoutMs
+  )
+    return "ensureService.leased";
   return method === "serviceRequest" &&
     localBudgetMs !== undefined &&
     localBudgetMs > unary.maxTimeoutMs
