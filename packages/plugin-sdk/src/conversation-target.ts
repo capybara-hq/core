@@ -448,6 +448,7 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
   "mode_rejected",
   "invalid_config",
   "not_logged_in",
+  "subscription_required",
   "network",
   "quota",
   "rate_limit",
