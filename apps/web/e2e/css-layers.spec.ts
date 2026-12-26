@@ -123,15 +123,18 @@ test.describe("CSS cascade layers", () => {
     await expect(button).toHaveCSS("transition-duration", kept);
   });
 
-  test("no plugin css: the design and theme still apply", async ({ page }) => {
-    const button = await primaryButton(page);
-    const theme = await page.evaluate(() => document.documentElement.dataset.theme);
-    // tokens.css (built-in theme) values, read through the design rules that use them
-    const accent = theme === "light" ? "rgb(204, 70, 9)" : "rgb(255, 106, 19)";
-    const bg = theme === "light" ? "rgb(253, 253, 252)" : "rgb(10, 10, 10)";
-    await expect(button).toHaveCSS("background-color", accent);
-    await expect(page.locator("body")).toHaveCSS("background-color", bg);
-    await expect(button).toHaveCSS("border-top-style", "solid");
-    // The visual and fidelity suites (playwright.visual.config.ts) cover the rest pixel for pixel
-  });
+  // Pin both palettes independently of the runner's preferred color scheme.
+  for (const [theme, accent, bg] of [
+    ["light", "rgb(204, 70, 9)", "rgb(253, 253, 252)"],
+    ["dark", "rgb(243, 133, 69)", "rgb(22, 22, 21)"],
+  ] as const) {
+    test(`no plugin CSS: the design and ${theme} theme still apply`, async ({ page }) => {
+      await page.emulateMedia({ colorScheme: theme });
+      const button = await primaryButton(page);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(button).toHaveCSS("background-color", accent);
+      await expect(page.locator("body")).toHaveCSS("background-color", bg);
+      await expect(button).toHaveCSS("border-top-style", "solid");
+    });
+  }
 });
