@@ -1,7 +1,7 @@
 /* ── The project file picker (spec §6.16.31) ── */
 
 /* The body: the path row, the filter, then the rows (or their status) under one another, inside
-   the 640 dialog's body (a bottom sheet's below 600); no box of its own (spec §1). */
+   the responsive dialog body; no box of its own (spec §1). */
 .cb-pfp {
   display: flex;
   flex-direction: column;
@@ -211,28 +211,22 @@ button.cb-pfp-segment:hover {
   min-width: 0;
 }
 
-/* Below 600 (the Dialog's bottom sheet, §6.59): the rows follow the sheet's scroll; the footer
-   stacks the count over the full-width buttons, 「引用」 first so Cancel lies under it (§2.4). */
-.cb-dialog-sheet .cb-pfp-scroll,
-.cb-dialog-sheet .cb-pfp-error {
-  height: auto;
-  margin: 0;
-  min-height: calc(var(--cb-row-default) * 5);
-}
-.cb-dialog-sheet-foot > .cb-pfp-foot {
-  flex-direction: column;
-  align-items: stretch;
-}
-.cb-dialog-sheet-foot > .cb-pfp-foot > .cb-btn {
-  width: 100%;
-}
-.cb-dialog-sheet-foot > .cb-pfp-foot > .cb-pfp-count {
-  order: -2;
-  text-align: center;
-}
-.cb-dialog-sheet-foot > .cb-pfp-foot > .cb-btn[data-variant="primary"] {
-  order: -1;
-}
-.cb-dialog-sheet-foot > .cb-pfp-foot > .cb-pfp-grow {
-  display: none;
+@media not all and (min-width: 600px) {
+  [data-ref-block="project-file-picker-compact"] {
+    display: grid;
+    place-items: center;
+  }
+  .cb-dialog .cb-pfp-scroll,
+  .cb-dialog .cb-pfp-error {
+    height: auto;
+    margin: 0;
+    min-height: calc(var(--cb-row-default) * 5);
+  }
+  .cb-dialog-foot > .cb-pfp-foot {
+    flex-wrap: wrap;
+    row-gap: var(--cb-space-2);
+  }
+  .cb-dialog-foot > .cb-pfp-foot > .cb-pfp-count {
+    flex-basis: 100%;
+  }
 }

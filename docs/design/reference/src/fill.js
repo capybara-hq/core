@@ -331,7 +331,7 @@
 
   function pageHeader(o) {
     const L = F.LIST_PAGE_FIXTURE;
-    const title = o.title || L.title;
+    const title = o.fixtureTitle ? F.PAGE_HEADER_FIXTURE.title : o.title || L.title;
     // Loading (spec §4.2): a title-size bar, two action blocks and two tab bars; nothing known yet.
     if (o.loading) {
       // A loading head whose title is unknown keeps a 2-segment path when the page has one
@@ -380,7 +380,7 @@
       .join('<span aria-hidden="true">/</span>')}</nav>`;
     const desc = o.description ? `<p class="r-ph-desc">${esc(L.description)}</p>` : "";
     const secondary = o.narrow
-      ? `<button class="r-icon-btn" data-variant="default" aria-label="更多操作">${icon("more-horizontal", 14)}</button>`
+      ? `<button class="r-icon-btn" data-variant="default" aria-label="更多操作">${icon("more-horizontal", 16)}</button>`
       : `<button class="r-btn" data-variant="default">${esc(L.secondaryAction)}</button>`;
     const actions = o.actions
       ? `<div class="r-ph-actions">${secondary}<button class="r-btn" data-variant="primary">${icon("plus", 14)}${esc(L.primaryAction)}</button></div>`
@@ -388,7 +388,7 @@
     // Phones (spec §4.2): the search on its own line above the tabs, which scroll on theirs.
     const P = F.PAGE_HEADER_FIXTURE;
     const tabs = o.tabs
-      ? `<div class="r-ph-tabs"${o.narrow ? " data-seg" : ""}><label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label><div class="r-ph-tablist" role="tablist">${P.tabs
+      ? `<div class="r-ph-tabs"><label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label><div class="r-ph-tablist" role="tablist">${P.tabs
           .map(
             (t, i) =>
               `<span role="tab" aria-selected="${i === 0}">${esc(t.label)}${o.pending ? '<span class="r-ph-count" data-pending="true">–</span>' : `<span class="r-ph-count">${t.count}</span>`}</span>`,
@@ -400,10 +400,14 @@
     if (o.titleHidden) {
       return `<header class="r-ph"><div class="r-ph-titleless"><h1 class="r-sr">${esc(title)}</h1>${crumb || '<span class="r-grow"></span>'}${actions}</div></header>`;
     }
+    // The 40 px capybara preset uses a centred 12-cell grid at 3 px per cell (§6.30).
+    const avatar = o.avatar
+      ? `<span class="r-avatar" data-part="avatar" data-kind="preset" data-preset="capybara" data-size="40" aria-hidden="true"><svg width="40" height="40" viewBox="-2 -2 40 40" shape-rendering="crispEdges"><path fill="var(--cb-accent)" d="M24 3h3v3h-3zM21 6h9v3h-9zM6 9h30v3H6zM3 12h24v3H3zM30 12h6v3h-6zM3 15h33v6H3zM3 21h30v3H3zM6 24h24v3H6zM6 27h6v6H6zM15 27h3v6h-3zM24 27h6v6h-6z"/></svg></span>`
+      : "";
     // Compact (spec §4.2 "Compact head"): no path row; the large title with its count (the first
     // tab's) beside it in muted mono; the secondary actions are the head's ⋯ (outside a shell).
     const count = o.narrow && o.tabs ? `<span class="r-ph-count-mono">${P.tabs[0].count}</span>` : "";
-    return `<header class="r-ph"${o.narrow ? " data-narrow" : ""}>${o.narrow ? "" : crumb}<div class="r-ph-row"><div class="r-ph-text"><h1 class="r-ph-title" title="${esc(title)}">${esc(title)}${count}</h1>${desc}</div>${actions}</div>${tabs}</header>`;
+    return `<header class="r-ph"${o.narrow ? " data-narrow" : ""}>${o.narrow ? "" : crumb}<div class="r-ph-row">${avatar}<div class="r-ph-text"><h1 class="r-ph-title" title="${esc(title)}">${esc(title)}</h1>${count}${desc}</div>${actions}</div>${tabs}</header>`;
   }
 
   function stats(o) {
@@ -463,7 +467,7 @@
       return `<div class="r-table" aria-busy="true"><table>${head}<tbody>${body}</tbody></table></div>`;
     }
     if (o.state === "empty") {
-      body = `<tr><td colspan="7" class="r-table-empty"><div>${icon("empty", 16)}<span>${esc(L.empty.title)}</span><button class="r-btn" data-variant="default">${esc(L.empty.action)}</button></div></td></tr>`;
+      body = `<tr><td colspan="7" class="r-table-empty"><div><span>${esc(L.empty.title)}</span><button class="r-btn" data-variant="default">${esc(L.empty.action)}</button></div></td></tr>`;
       return `<div class="r-table"><table>${head}<tbody>${body}</tbody></table></div>`;
     }
     if (o.narrow) {
@@ -472,7 +476,7 @@
         `<div class="r-stack-line"><span class="r-stack-label">${esc(label)}</span><span class="r-ellipsis${cls}">${value}</span></div>`;
       const cards = (o.rows ? L.rows.slice(0, o.rows) : L.rows).map(
         (r) =>
-          `<div class="r-stack-row"><div class="r-stack-title"><div class="r-cell-name"><span class="r-initial" aria-hidden="true">${esc(r.name.slice(0, 1))}</span><div class="r-min0"><div class="r-ellipsis">${esc(r.name)}</div><div class="r-cell-desc r-ellipsis">${esc(r.description)}</div></div></div><button class="r-icon-btn" data-step="touch" aria-label="${esc(L.rowActions)}">${icon("more-horizontal", 14)}</button></div>${line(C.type, esc(r.type), " r-muted")}${line(C.status, statusCell(r.status))}${line(C.tools, esc(String(r.tools)))}${line(C.calls7d, esc(r.calls7d), " r-muted")}${line(C.owner, esc(r.owner), " r-muted")}</div>`,
+          `<div class="r-stack-row"><div class="r-stack-title"><div class="r-cell-name"><span class="r-initial" aria-hidden="true">${esc(r.name.slice(0, 1))}</span><div class="r-min0"><div class="r-ellipsis">${esc(r.name)}</div><div class="r-cell-desc r-ellipsis">${esc(r.description)}</div></div></div><button class="r-icon-btn" data-step="dense" aria-label="${esc(L.rowActions)}">${icon("more-horizontal", 14)}</button></div>${line(C.type, esc(r.type), " r-muted")}${line(C.status, statusCell(r.status))}${line(C.tools, esc(String(r.tools)))}${line(C.calls7d, esc(r.calls7d), " r-muted")}${line(C.owner, esc(r.owner), " r-muted")}</div>`,
       );
       return `<div class="r-table r-stacked">${cards.join("")}</div>`;
     }
@@ -524,7 +528,7 @@
       case "input":
         return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><input class="r-input" id="f-${f.id}" value="${esc(f.value)}"${f.error ? ' aria-invalid="true" data-state="error"' : ""}>${f.error ? `<span class="r-field-error">${icon("circle-alert", 12)}${esc(f.error)}</span>` : ""}</div>`;
       case "textarea":
-        return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><textarea class="r-input r-textarea${f.mono ? "" : " r-prose-input"}" id="f-${f.id}" rows="${f.mono ? 4 : 2}"${f.focus ? ' data-state="focus"' : ""}>${esc(f.value)}</textarea>${f.counter ? `<span class="r-field-counter">${esc(f.counter)}</span>` : ""}</div>`;
+        return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><div class="r-input r-textarea"${f.focus ? ' data-state="focus"' : ""}><textarea id="f-${f.id}" rows="${f.mono ? 4 : 2}">${esc(f.value)}</textarea></div>${f.counter ? `<span class="r-field-counter">${esc(f.counter)}</span>` : ""}</div>`;
       case "select":
         return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}</label><div class="r-select"><select class="r-input" id="f-${f.id}"><option>${esc(f.value)}</option></select>${icon("chevron-down", 14)}</div></div>`;
       case "segmented":
@@ -542,9 +546,12 @@
     return "";
   }
 
-  /** A loading field (spec §5.3): the field head holds a 30% body slot, then a control-height box. */
-  function loadingField() {
-    return '<div class="r-field" data-part="loading-field"><div class="r-field-head"><div class="r-skel-text" data-part="skeleton-text" data-size="body" style="width:30%"><span class="r-skel-bar" data-part="skeleton-bar"></span></div></div><div class="r-skel-box" data-part="skeleton-box" data-box="default"></div></div>';
+  /** The placeholder keeps the loaded control height and any error or counter line (§5.3). */
+  function loadingField(f) {
+    const help = f.error || f.counter ? skelText("55%", "small") : "";
+    const rows = f.kind === "textarea" ? (f.mono ? 4 : 2) : 0;
+    const shape = rows ? ` data-lines="${rows}"` : "";
+    return `<div class="r-field" data-part="loading-field"><div class="r-field-head">${skelText("30%")}</div><div class="r-skel-box" data-part="skeleton-box" data-box="default"${shape}></div>${help}</div>`;
   }
 
   /** A loading switch row (spec §5.3): name and description slots, a 32 x 20 box. */
@@ -555,15 +562,14 @@
   function formSections(o = {}) {
     return F.FORM_PAGE_FIXTURE.sections
       .map((s) => {
-        if (o.loading) {
-          const sw = s.fields[0]?.kind === "switches" ? s.fields[0] : null;
-          const body = sw
-            ? `<div class="r-switch-list">${sw.rows.map(loadingSwitchRow).join("")}</div>`
-            : s.fields.map(loadingField).join("");
-          return `<section class="r-form-section"><div class="r-form-intro"><h2 class="r-h2">${esc(s.title)}</h2><p class="r-prose-small r-muted">${esc(s.description)}</p></div><div class="r-form-card${sw ? " r-form-card-flush" : ""}">${body}</div></section>`;
-        }
         const pairs = [];
-        const fields = s.fields.map(field);
+        const fields = s.fields.map((f) => {
+          if (!o.loading) return field(f);
+          if (f.kind === "switches") {
+            return `<div class="r-switch-list">${f.rows.map(loadingSwitchRow).join("")}</div>`;
+          }
+          return loadingField(f);
+        });
         // The model select and the effort control share a row (canvas FormPage).
         if (s.fields[0]?.kind === "select" && s.fields[1]?.kind === "segmented") {
           pairs.push(`<div class="r-field-pair">${fields[0]}${fields[1]}</div>`, ...fields.slice(2));
@@ -577,7 +583,7 @@
   // ── Templates ────────────────────────────────────────────────────────────
 
   function listPage() {
-    return `<div class="r-app">${sidebar({ active: "connectors", activeConversation: null })}<main class="r-main"><div class="r-main-scroll"><div class="r-content" data-width="content">${pageHeader({ description: true, actions: true })}${stats({})}${toolbar()}${table({})}${pagination()}</div></div></main></div>`;
+    return `<div class="r-app">${sidebar({ active: "connectors", activeConversation: null })}<main class="r-main"><div class="r-main-scroll"><div class="r-content" data-width="content">${pageHeader({ description: true, actions: true })}${stats({})}<div class="r-records">${toolbar()}${table({})}${pagination()}</div></div></div></main></div>`;
   }
 
   function formPage(o = {}) {
@@ -593,11 +599,37 @@
   const skelText = (w, size = "body") =>
     `<div class="r-skel-text" data-part="skeleton-text" data-size="${size}" style="width:${w}"><span class="r-skel-bar" data-part="skeleton-bar"></span></div>`;
 
-  /** The objects list while loading: the real header with dashes for the counts, three object rows. */
-  function listLoadingObjects() {
-    const row = `<li class="r-lrow" data-part="loading-row"><span class="r-lrow-mark" data-part="object-row-mark"><div class="r-skel-box" data-part="skeleton-box" data-box="mark"></div></span><div class="r-lrow-text">${skelText("30%")}${skelText("55%")}</div></li>`;
-    const head = pageHeader({ title: F.PAGE_HEADER_FIXTURE.title, actions: true, tabs: true, pending: true });
-    return `<div class="r-tpl" aria-busy="true"><div class="r-tpl-head">${head}</div><div class="r-tpl-body"><div class="r-tpl-main"><ul class="r-llist" data-part="loading-list">${row.repeat(3)}</ul></div></div></div>`;
+  function listObjects(loading) {
+    const rows = ["研究助手", "周报助手", "客服助手"].map((name) => {
+      const mark = loading
+        ? '<div class="r-skel-box" data-part="skeleton-box" data-box="mark"></div>'
+        : name[0];
+      const text = loading
+        ? skelText("30%") + skelText("55%")
+        : `<span class="r-list-name">${esc(name)}</span><span class="r-list-description">检索资料并整理</span>`;
+      return `<li class="r-lrow" data-part="${loading ? "loading-row" : "object-row"}"><span class="r-lrow-mark" data-part="object-row-mark">${mark}</span><div class="r-lrow-text">${text}</div></li>`;
+    });
+    return `<ul class="r-llist" data-part="${loading ? "loading-list" : "object-list"}">${rows.join("")}</ul>`;
+  }
+
+  function listContent({ variant, loading }) {
+    const P = F.PAGE_HEADER_FIXTURE;
+    const head = pageHeader({ title: P.title, actions: true });
+    const tabs = P.tabs.map((t, i) =>
+      `<span role="tab" aria-selected="${i === 0}">${esc(t.label)}<span class="r-ph-count" data-pending="${loading}">${loading ? "–" : t.count}</span></span>`,
+    ).join("");
+    const search = `<label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label>`;
+    let body;
+    if (variant === "keep") {
+      const address = { kind: "input", id: "address", label: "地址", value: "https://example.com" };
+      const control = loading ? loadingField(address) : field(address);
+      body = `<section class="r-form-section r-form-section-stacked"><div class="r-form-intro"><h2 class="r-h2">内置市场</h2><p class="r-prose-small r-muted">官方市场</p></div><div class="r-form-card">${control}</div></section>`;
+    } else if (variant === "cards") {
+      body = document.getElementById(loading ? "cards-loading" : "cards-default").innerHTML;
+    } else {
+      body = listObjects(loading);
+    }
+    return `<div class="r-tpl r-list-content" aria-busy="${loading}"><div class="r-tpl-head">${head}<div class="r-ph-tabs"><div class="r-ph-tablist" role="tablist">${tabs}</div></div></div><div class="r-tpl-body"><div class="r-tpl-main" data-part="content">${search}${body}</div></div></div>`;
   }
 
   /** The trace page while loading: stat slots, 11 waterfall rows (the loaded fixture's spans), a card. */
@@ -691,7 +723,7 @@
       const filter = long ? '<input class="r-menu-filter" data-part="menu-filter" placeholder="筛选" aria-label="筛选">' : "";
       list = `<div class="r-menu r-select-list${long ? " r-menu-capped" : ""}" data-part="menu" role="listbox">${filter}<div class="r-menu-list">${rows}</div></div>`;
     }
-    return `<div class="r-field"><label class="r-label">${esc(long ? S.longLabel : S.label)}</label><div class="r-select-stage">${field}${list}</div>${error}</div>`;
+    return `<div class="r-field"><label class="r-label">${esc(long ? S.longLabel : person ? F.SELECT_PERSON_FIXTURE.label : S.label)}</label><div class="r-select-stage">${field}${list}</div>${error}</div>`;
   }
 
   const RENDER = {
@@ -706,7 +738,7 @@
     "table-paged": tablePaged,
     "form-sections": formSections,
     "list-page": listPage,
-    "list-loading-objects": listLoadingObjects,
+    "list-content": listContent,
     "trace-loading": traceLoading,
     "form-page": formPage,
     "icon-grid": iconGrid,

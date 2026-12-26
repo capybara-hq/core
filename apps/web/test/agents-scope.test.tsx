@@ -1,5 +1,5 @@
-// `/agents` declares its All / Mine / Shared choice as ListPage's `scope`: three chips on a
-// compact window (a radiogroup), a Segmented on a wide one (responsive spec §4, §6.1).
+// `/agents` declares its All / Mine / Shared choice as ListPage's `scope`: a segmented
+// radiogroup at both widths (responsive spec §4, §6.1).
 import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
@@ -89,14 +89,14 @@ describe("/agents scope", () => {
     expect(chips.map((c) => c.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
   });
 
-  it("at 390 the chips are there while the agents load", async () => {
+  it("at 390 the scope options remain visible while the agents load", async () => {
     vi.stubGlobal("matchMedia", mediaFor(390));
     resetNavigation("/agents");
     const held = () => new Promise<Response>(() => {});
     await renderRouteEmptyCache("/agents", { ...served(), [`GET ${O}/agents`]: held }, { me: ME });
-    // the loading skeleton is one aria-busy group: look the chips up by their part
+    // the loading skeleton is one aria-busy group: look the options up by their part
     await vi.waitFor(() => {
-      const chips = document.querySelectorAll('[data-part="scope-chips"] [role="radio"]');
+      const chips = document.querySelectorAll('[data-part="segmented"] [role="radio"]');
       expect(chips).toHaveLength(3);
     });
   });

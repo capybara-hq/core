@@ -4,6 +4,9 @@
 /** The built-in token values a theme overrides (design spec §2). */
 export const THEME_TOKENS = {
   color: {
+    "segment-active": { dark: "#424650", light: "#FFFFFF" },
+    "dialog-edge": { dark: "rgba(255,255,255,0.102)", light: "rgba(0,0,0,0)" },
+    "dialog-scrim": { dark: "rgba(0,0,0,.60)", light: "rgba(24,24,24,.22)" },
     "bg": { dark: "#161615", light: "#FDFDFC" },
     "panel": { dark: "#1E1E1C", light: "#F9F8F5" },
     "panel-2": { dark: "#1B1B19", light: "#FBFAF8" },
@@ -70,6 +73,9 @@ export const THEME_TOKENS = {
     "avatar-whale-spout": { dark: "#8EC3E8", light: "#8EC3E8" },
   },
   shadow: {
+    "shadow-dialog-near": { dark: "0 0 0 rgba(0,0,0,0)", light: "0 1px 3px rgba(0,0,0,.047)" },
+    "shadow-dialog": { dark: "0 16px 48px rgba(0,0,0,.50)", light: "0 5px 14px rgba(0,0,0,.051)" },
+    "shadow-segment": { dark: "0 1px 3px rgba(0,0,0,.13)", light: "0 1px 3px rgba(0,0,0,.13)" },
     "shadow-1": { dark: "0 8px 24px rgba(0,0,0,.40)", light: "0 2px 8px rgba(10,10,10,.08)" },
     "shadow-2": { dark: "0 16px 48px rgba(0,0,0,.50)", light: "0 8px 24px rgba(10,10,10,.12)" },
     "shadow-sheet": { dark: "-16px 0 40px rgba(0,0,0,.40)", light: "-4px 0 16px rgba(10,10,10,.08)" },
@@ -92,6 +98,9 @@ export const THEME_FONTS = {
 /** The tokens a theme may override: no avatar colors, no color-mix values (they derive). */
 export const THEME_OVERRIDABLE = {
   color: [
+    "segment-active",
+    "dialog-edge",
+    "dialog-scrim",
     "bg",
     "panel",
     "panel-2",
@@ -126,6 +135,9 @@ export const THEME_OVERRIDABLE = {
     "diff-del",
   ],
   shadow: [
+    "shadow-dialog-near",
+    "shadow-dialog",
+    "shadow-segment",
     "shadow-1",
     "shadow-2",
     "shadow-sheet",
@@ -137,6 +149,7 @@ export const THEME_OVERRIDABLE = {
 
 /** [foreground, background, floor] or, with a fourth element, the surface it sits on. */
 export const THEME_CONTRAST: readonly (readonly [fg: string, bg: string, floor: number, over?: string])[] = [
+  ["ink","segment-active",4.5,"hover"],
   ["ink","bg",4.5],
   ["muted","bg",4.5],
   ["muted","panel",4.5],

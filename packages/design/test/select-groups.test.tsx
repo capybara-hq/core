@@ -1,5 +1,5 @@
 // Select option groups (spec §6.2 "Option groups"): titled groups of options in the anchored
-// listbox and the compact sheet; the titles are never options.
+// wide and compact listboxes; the titles are never options.
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
@@ -228,48 +228,38 @@ describe("Select option groups: the list", () => {
 });
 
 describe("Select option groups on compact", () => {
-  it("draws one sheet group per title, plain options in an untitled group first", async () => {
+  it("keeps labelled groups and plain options in one anchored listbox", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="操作" options={ACTIONS} defaultValue="plugin" />);
-    await user.click(screen.getByRole("combobox", { name: "操作" }));
-    const sheet = await screen.findByRole("dialog", { name: "操作" });
-    const groups = [...sheet.querySelectorAll('[data-part="sheet-group"]')];
-    expect(groups).toHaveLength(3);
+    await user.click(screen.getByRole("combobox"));
+    const list = await screen.findByRole("listbox", { name: "操作" });
+    expect(within(list).getAllByRole("group")).toHaveLength(2);
+    const group = within(list).getByRole("group", { name: "插件" });
     expect(
-      [...sheet.querySelectorAll('[data-part="sheet-group-heading"]')].map((h) => h.textContent),
-    ).toEqual(["插件", "成员"]);
-    expect(within(sheet).getByRole("group", { name: "插件" })).toBe(groups[1]);
+      within(group)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["全部插件操作", "启用插件", "停用插件"]);
     expect(
-      within(groups[1] as HTMLElement)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
-    ).toEqual(["plugin", "plugin.enable", "plugin.disable"]);
-    expect(within(sheet).getByRole("radio", { name: "全部插件操作" })).toHaveProperty(
-      "checked",
-      true,
-    );
+      within(group).getByRole("option", { name: "全部插件操作" }).getAttribute("aria-selected"),
+    ).toBe("true");
   });
 
-  it("the sheet's search matches group titles and labels", async () => {
+  it("matches both group titles and individual labels", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="操作" options={LONG} />);
-    await user.click(screen.getByRole("combobox", { name: "操作" }));
-    const sheet = await screen.findByRole("dialog", { name: "操作" });
-    await user.type(within(sheet).getByRole("searchbox"), "安全");
+    await user.click(screen.getByRole("combobox"));
+    const list = await screen.findByRole("listbox");
+    const filter = within(list).getByRole("textbox");
+    await user.type(filter, "安全");
+    expect(within(list).getAllByRole("option")).toHaveLength(3);
+    await user.clear(filter);
+    await user.type(filter, "删除");
     expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
-    ).toEqual(["security", "security.token.revoke", "security.password"]);
-    await user.clear(within(sheet).getByRole("searchbox"));
-    await user.type(within(sheet).getByRole("searchbox"), "删除");
-    expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
-    ).toEqual(["device.delete"]);
-    expect(
-      [...sheet.querySelectorAll('[data-part="sheet-group-heading"]')].map((h) => h.textContent),
-    ).toEqual(["设备"]);
+      within(list)
+        .getAllByRole("option")
+        .map((o) => o.textContent),
+    ).toEqual(["删除设备"]);
+    expect(within(list).getByRole("group", { name: "设备" })).toBeTruthy();
   });
 });

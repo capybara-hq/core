@@ -1,5 +1,5 @@
 // The template lists' owner filter is (the marketplace sources: catalog-pages.test.tsx)
-// `ListPage.scope`: chips on a compact window, a Segmented on a wide one (responsive spec §4, §6.1).
+// `ListPage.scope`: segmented at both widths (responsive spec §4, §6.1).
 import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -65,9 +65,9 @@ const templates = () => ({
 const T_ = en.adminComponents.tabs;
 
 describe("admin view choices are ListPage.scope", () => {
-  it("the owner filter of the template lists: chips at 390, a Segmented at 1440", async () => {
+  it("the owner filter of the template lists: segmented at both widths", async () => {
     for (const [width, part] of [
-      [390, "scope-chips"],
+      [390, "segmented"],
       [1440, "segmented"],
     ] as const) {
       stubWindowWidth(width);

@@ -372,7 +372,11 @@ describe("AgentRow and AgentPanel (spec §6.16.26)", () => {
       "utf8",
     );
     const m = page.indexOf('.cb-cmenu[data-anchored="true"] {');
-    expect(page.slice(m, page.indexOf("}", m))).toContain("min(320px, calc(100vw - 16px))");
+    const menu = page.slice(m, page.indexOf("}", m));
+    expect(menu).toContain(
+      "--cb-menu-room: calc(100vw - var(--cb-inset-left) - var(--cb-inset-right) - 16px)",
+    );
+    expect(menu).toContain("max-width: min(320px, var(--cb-menu-room))");
   });
 
   it("the panel alone calls onClose on Escape and speaks English", async () => {

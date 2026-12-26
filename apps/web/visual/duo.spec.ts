@@ -126,10 +126,67 @@ test("duo-outer-list-native-nav", async ({ page }) => {
   await expect(page).toHaveScreenshot("duo-outer-list-native-nav.png");
 });
 
+test("duo dialog clears the native strip and the visual keyboard", async ({ page }) => {
+  await open(page, "/dev/ui/overlays/dialog", OUTER, true);
+  await expect(page.locator(".cb-scrim")).toHaveCSS("width", `${OUTER.width}px`);
+  const dialog = page.getByRole("dialog");
+  const edge = OUTER.width - STRIP;
+  await expect(dialog).toBeVisible();
+  for (const keyboard of [0, 440, 0]) {
+    // AppShell exposes the occlusion on the root even for portals outside the shell.
+    await page.evaluate((height) => {
+      document.documentElement.style.setProperty("--cb-keyboard-inset", `${height}px`);
+    }, keyboard);
+    await expect
+      .poll(async () => {
+        const box = await dialog.boundingBox();
+        return (
+          box && [
+            Math.round(box.x),
+            Math.round(box.x + box.width),
+            Math.round(box.y + box.height / 2),
+          ]
+        );
+      })
+      .toEqual([12, edge - 12, (HEIGHT - keyboard) / 2]);
+    expect(await overrunning(page, ".cb-dialog", edge)).toEqual([]);
+    const foot = await dialog.locator(".cb-dialog-foot").boundingBox();
+    expect(foot && foot.y + foot.height).toBeLessThanOrEqual(HEIGHT - keyboard - 12);
+  }
+});
+
+test("duo anchored listbox keeps long choices clear of the native strip", async ({ page }) => {
+  await open(page, "/dev/ui/templates/form", OUTER, true);
+  await page.locator(".cb-select").first().tap();
+  const menu = page.getByRole("listbox");
+  await expect(menu).toBeVisible();
+  // Force the panel to its CSS width limit independently of the fixture's label lengths.
+  await menu.evaluate((el) => {
+    el.style.width = "max-content";
+    el.querySelector('[role="option"]')?.append(" Long model identifier".repeat(8));
+  });
+  for (const left of [0, STRIP, 0]) {
+    await page.evaluate(
+      ([start, end]) => {
+        const root = document.documentElement;
+        root.style.setProperty("--cb-shell-inset-left", `${start}px`);
+        root.style.setProperty("--cb-shell-inset-right", `${end}px`);
+      },
+      [left, STRIP - left],
+    );
+    await expect
+      .poll(async () => {
+        const box = await menu.boundingBox();
+        return box && [Math.round(box.x), Math.round(box.x + box.width)];
+      })
+      .toEqual([left + 8, OUTER.width - STRIP + left - 8]);
+  }
+});
+
 test("duo-outer-sheet-native-nav", async ({ page }) => {
   const { width, inset } = OUTER;
-  // the dialog is a bottom sheet on compact (interaction model D1), open on arrival
-  await open(page, "/dev/ui/overlays/dialog", OUTER, true);
+  await open(page, "/dev/ui/templates/list", OUTER, true);
+  await page.getByRole("button", { name: /筛选/ }).first().click();
   // the scrim runs under the strip, the panel ends at it (D13)
   const scrim = await page.locator(".cb-bsheet-scrim").boundingBox();
   expect(scrim && [Math.round(scrim.x), Math.round(scrim.x + scrim.width)]).toEqual([0, width]);

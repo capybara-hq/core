@@ -73,3 +73,50 @@
     display: none;
   }
 }
+
+/* Leave ordinary content in the body flow. A wide records list owns the table frame
+   when the filter row precedes a framed table, optionally with an audit refresh row.
+   The wide wrapper follows the compact one before hydration and stands alone after it. */
+.cb-list-records {
+  display: contents;
+}
+@media (min-width: 600px) {
+  .cb-list-records:has(
+    > [data-class-form="wide"] + .cb-table[data-framed="true"]:last-child,
+    > [data-class-form="wide"]
+      + .cb-stack:last-child
+      > .cb-stack[data-direction="row"]:first-child
+      + .cb-table[data-framed="true"]:last-child
+  ) {
+    display: block;
+    min-width: 0;
+    background: var(--cb-panel);
+    border: 1px solid var(--cb-line-card);
+    border-radius: var(--cb-radius-md);
+    overflow: clip;
+  }
+  .cb-list-records:has(
+      > [data-class-form="wide"] + .cb-table[data-framed="true"]:last-child,
+      > [data-class-form="wide"]
+        + .cb-stack:last-child
+        > .cb-stack[data-direction="row"]:first-child
+        + .cb-table[data-framed="true"]:last-child
+    )
+    :is(.cb-list-filters, .cb-stack[data-direction="row"]:has(+ .cb-table)) {
+    margin: 0;
+    padding: var(--cb-space-1) var(--cb-space-3);
+  }
+  .cb-list-records
+    > [data-class-form="wide"]
+    + .cb-table[data-framed="true"]:last-child
+    > .cb-table-box,
+  .cb-list-records
+    > [data-class-form="wide"]
+    + .cb-stack:last-child
+    > .cb-stack[data-direction="row"]:first-child
+    + .cb-table[data-framed="true"]:last-child
+    > .cb-table-box {
+    border: 0;
+    border-radius: 0;
+  }
+}

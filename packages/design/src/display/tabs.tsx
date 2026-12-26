@@ -49,8 +49,8 @@ export type TabsProps = {
   onChange?: (id: string) => void;
   label: string;
   /**
-   * `segmented-compact`: with 2 or 3 tabs, below 600 the list is a full-width segmented control
-   * (spec D4). With 4 or more it stays a scrolling row. Default `underline`.
+   * `segmented-compact` adds compact touch padding to two or three tabs below 600px.
+   * The active underline and horizontal scrolling remain available at every width.
    */
   look?: "underline" | "segmented-compact";
 };

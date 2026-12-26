@@ -83,11 +83,11 @@ describe("the floating row in the frame", () => {
   );
 
   it.each(["/conversations", "/inbox", "/agents", "/agents/new", "/account/profile"])(
-    "%s is pushed: back, no menu button",
+    "%s keeps both back and drawer navigation",
     (path) => {
       resetNavigation(path);
       renderFrame(shellOf(ME, pending));
-      expect(menuButton()).toBeNull();
+      expect(menuButton()?.closest('[data-part="web-path"]')).toBeTruthy();
       expect(within(bar()).getByLabelText("返回")).toBeTruthy();
       expect(document.querySelector(".cb-shell")?.getAttribute("data-surface")).toBe("pushed");
     },

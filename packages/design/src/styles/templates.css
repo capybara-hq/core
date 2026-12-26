@@ -115,48 +115,65 @@
   }
 }
 
+/* Overview card rows reflow with the body. Keep grids inside individual cards intact. */
+@container cb-body (max-width: 579px) {
+  .cb-template[data-template="OverviewPage"]
+    .cb-body-frame
+    > .cb-stack
+    > .cb-grid[data-columns="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cb-template[data-template="OverviewPage"]
+    .cb-body-frame
+    > .cb-stack
+    > .cb-grid[data-columns="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /*
  * FormSection (spec §5.3): the head (the h2 title over a prose-small muted description) above the
  * field card (panel, radius md, space.4 padding, space.3 between fields); sections are separated
  * by spacing (the frame's space.6). Columns by count (spec §5.3): a template holding three or
  * more sibling sections (never a SettingsPage, whose sub-nav is the title column) puts each head
  * in a 240 column beside its card, while the label column fits (the body leaves content-min for
- * the fields, §4.3 "side columns fit", and always below 841); one or two sections stay stacked.
+ * the fields, §4.3 "side columns fit", and stacks below 841); one or two sections stay stacked.
  */
 .cb-form-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--cb-space-3);
 }
+.cb-form-section[hidden] {
+  display: none;
+}
+/* Only the parent with three visible sections can give its own children columns. A mounted
+   inactive panel cannot affect its neighbour, even when both sit in the same body. */
 @container cb-body (min-width: 792px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"]) {
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: 240px minmax(0, 1fr);
     gap: var(--cb-space-7);
   }
   /* After columned sections the danger zone sits in their field column, not under their titles. */
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"])
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"])
     ~ .cb-danger-zone {
     margin-left: calc(240px + var(--cb-space-7));
   }
 }
 @media (max-width: 840px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"]) {
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--cb-space-3);
   }
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"])
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"])
     ~ .cb-danger-zone {
     margin-left: 0;
   }
@@ -166,6 +183,7 @@
   flex-direction: column;
   gap: var(--cb-space-1);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* The title with its marks (a muted state word) on one line; the marks wrap under a long title. */
 .cb-form-section-title {
@@ -245,9 +263,6 @@
 }
 .cb-settings-content > .cb-settings-description + * {
   margin-top: calc(var(--cb-space-3) - var(--cb-space-6));
-}
-.cb-settings-content > .cb-form-section + .cb-form-section {
-  margin-top: 0;
 }
 /* A filtered section's field filters (SettingsPage `filters`): the row from 600, the Filter button
    below, space.3 above the table they filter; the button sits on the column's edge. */
@@ -1119,14 +1134,15 @@ a.cb-item-list-title:hover {
   }
 }
 
-/* Sections inside a page's own wrapper (not the form frame's direct children) keep space.6 apart;
-   a Stack already spaces its children by its gap, so the margin would double it (#1725). */
-.cb-form-section + .cb-form-section {
-  margin-top: var(--cb-space-6);
+/* Flex frames own the sibling gap, including a detail frame or Stack with a smaller default.
+   A plain block wrapper (including the name band's content) needs the spacing on the child. */
+:is(.cb-body-frame[data-width="content"], .cb-stack:not([data-direction="row"])):has(
+  > .cb-form-section ~ .cb-form-section
+) {
+  row-gap: var(--cb-space-6);
 }
-.cb-body-frame[data-gap="loose"] > .cb-form-section + .cb-form-section,
-.cb-stack > .cb-form-section + .cb-form-section {
-  margin-top: 0;
+:not(.cb-body-frame, .cb-stack, .cb-settings-content) > .cb-form-section + .cb-form-section {
+  margin-top: var(--cb-space-6);
 }
 
 /* ObjectList / ObjectRow (spec §6.17) */
@@ -2792,7 +2808,7 @@ li:first-child > .cb-setup-step {
    accessibility tree): a touch.prominent square fixed at the bottom end, radius md, accent, the
    icon (default plus) 24, the label visually hidden but still its accessible name. */
 @media not all and (min-width: 600px) {
-  .cb-template[data-fab="true"] [data-head-primary="true"] > .cb-btn {
+  :root[data-shell="desktop"] .cb-template[data-fab="true"] [data-head-primary="true"] > .cb-btn {
     position: fixed;
     right: calc(var(--cb-space-4) + var(--cb-inset-right, 0px));
     bottom: calc(var(--cb-space-4) + var(--cb-inset-bottom, 0px));
@@ -2806,18 +2822,29 @@ li:first-child > .cb-setup-step {
     border-radius: var(--cb-radius-md);
     box-shadow: var(--cb-shadow-float-touch);
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-btn-body {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-btn-body {
     justify-content: center;
     gap: 0;
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-pageheader-primary-icon {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-pageheader-primary-icon {
     display: inline-flex;
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-pageheader-primary-icon > .cb-icon {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-pageheader-primary-icon
+    > .cb-icon {
     width: 24px;
     height: 24px;
   }
-  .cb-template[data-fab="true"]
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
     [data-head-primary="true"]
     :is(.cb-pageheader-primary-label, .cb-btn-shortcut) {
     position: absolute;
@@ -2828,7 +2855,9 @@ li:first-child > .cb-setup-step {
     white-space: nowrap;
   }
   /* the list ends above the button (none under the Duo strip, which hides it: list-page.css) */
-  :root:not([data-native-nav]) .cb-template[data-fab="true"] .cb-body-content {
+  :root[data-shell="desktop"]:not([data-native-nav])
+    .cb-template[data-fab="true"]
+    .cb-body-content {
     padding-bottom: calc(var(--cb-touch-prominent) + 2 * var(--cb-space-4));
   }
 }

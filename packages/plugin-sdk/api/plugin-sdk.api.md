@@ -7185,8 +7185,8 @@ export const THEME_LIMITS: {
 
 // @public
 export const THEME_OVERRIDABLE: {
-    readonly color: readonly ["bg", "panel", "panel-2", "sidebar", "sidebar-active", "raised", "field", "selected", "hover", "line-soft", "line", "line-strong", "line-card", "scroll-thumb", "ink", "muted", "faint", "disabled", "accent", "accent-hover", "accent-press", "on-accent", "focus-ring", "ok", "fail", "warn", "scrim", "lightbox", "float-ground", "float-line", "diff-add", "diff-del"];
-    readonly shadow: readonly ["shadow-1", "shadow-2", "shadow-sheet", "shadow-float", "shadow-float-touch"];
+    readonly color: readonly ["segment-active", "dialog-edge", "dialog-scrim", "bg", "panel", "panel-2", "sidebar", "sidebar-active", "raised", "field", "selected", "hover", "line-soft", "line", "line-strong", "line-card", "scroll-thumb", "ink", "muted", "faint", "disabled", "accent", "accent-hover", "accent-press", "on-accent", "focus-ring", "ok", "fail", "warn", "scrim", "lightbox", "float-ground", "float-line", "diff-add", "diff-del"];
+    readonly shadow: readonly ["shadow-dialog-near", "shadow-dialog", "shadow-segment", "shadow-1", "shadow-2", "shadow-sheet", "shadow-float", "shadow-float-touch"];
     readonly radius: readonly ["sm", "md", "bubble"];
 };
 
@@ -7196,6 +7196,18 @@ export const THEME_SEPARATION: readonly (readonly [ground: string, surface: stri
 // @public
 export const THEME_TOKENS: {
     readonly color: {
+        readonly "segment-active": {
+            readonly dark: "#424650";
+            readonly light: "#FFFFFF";
+        };
+        readonly "dialog-edge": {
+            readonly dark: "rgba(255,255,255,0.102)";
+            readonly light: "rgba(0,0,0,0)";
+        };
+        readonly "dialog-scrim": {
+            readonly dark: "rgba(0,0,0,.60)";
+            readonly light: "rgba(24,24,24,.22)";
+        };
         readonly bg: {
             readonly dark: "#161615";
             readonly light: "#FDFDFC";
@@ -7454,6 +7466,18 @@ export const THEME_TOKENS: {
         };
     };
     readonly shadow: {
+        readonly "shadow-dialog-near": {
+            readonly dark: "0 0 0 rgba(0,0,0,0)";
+            readonly light: "0 1px 3px rgba(0,0,0,.047)";
+        };
+        readonly "shadow-dialog": {
+            readonly dark: "0 16px 48px rgba(0,0,0,.50)";
+            readonly light: "0 5px 14px rgba(0,0,0,.051)";
+        };
+        readonly "shadow-segment": {
+            readonly dark: "0 1px 3px rgba(0,0,0,.13)";
+            readonly light: "0 1px 3px rgba(0,0,0,.13)";
+        };
         readonly "shadow-1": {
             readonly dark: "0 8px 24px rgba(0,0,0,.40)";
             readonly light: "0 2px 8px rgba(10,10,10,.08)";

@@ -335,8 +335,9 @@ describe("ProjectFilePicker", () => {
       max: 10,
       onConfirm: () => {},
     };
-    for (const form of [{ referenceDialog: true }, { referenceSheet: {} }]) {
-      const r = wrap(<ProjectFilePicker {...props} {...form} />);
+    for (const width of [390, 1440]) {
+      window.matchMedia = matchMediaFor(width).matchMedia;
+      const r = wrap(<ProjectFilePicker {...props} referenceDialog />);
       expect(r.container.querySelector('[data-part="project-file-picker"]')).toBeTruthy();
       expect(findNestedBoxes(r.container).map(describeNestedBox)).toEqual([]);
       cleanup();
@@ -345,13 +346,13 @@ describe("ProjectFilePicker", () => {
 });
 
 describe("ProjectFilePicker (compact)", () => {
-  it("is a bottom sheet holding the rows and the footer", () => {
+  it("keeps a centred dialog holding the rows and the footer", () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     const onConfirm = vi.fn();
     wrap(<Harness spy={{ onConfirm }} />);
-    const sheet = document.querySelector<HTMLElement>('[data-part="dialog-sheet"]');
+    const sheet = document.querySelector<HTMLElement>(".cb-dialog");
     expect(sheet).toBeTruthy();
-    expect(document.querySelector(".cb-dialog")).toBeNull();
+    expect(document.querySelector(".cb-bsheet")).toBeNull();
     fireEvent.click(within(sheet as HTMLElement).getByRole("option", { name: "README.md" }));
     fireEvent.click(within(sheet as HTMLElement).getByRole("button", { name: "引用" }));
     expect(onConfirm).toHaveBeenCalledWith(["README.md"]);

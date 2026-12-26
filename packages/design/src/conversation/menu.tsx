@@ -524,6 +524,7 @@ export function ConvMenu({
   const notes = entries.flatMap((e, i) => (e.kind === "note" ? [`${noteId}-${i}`] : []));
   const [own, setOwn] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const touchOpen = useRef(false);
   // A listbox left with Tab / Shift+Tab: where the focus goes once it has closed.
   const tabOut = useRef<1 | -1 | 0>(0);
   const isOpen = open ?? own;
@@ -595,6 +596,7 @@ export function ConvMenu({
       size={size}
       sideOffset={sideOffset}
       triggerRef={triggerRef}
+      touchOpen={touchOpen}
       listbox={listbox === true}
       filter={filter}
       onClose={() => setOpen(false)}
@@ -623,7 +625,17 @@ export function ConvMenu({
         ? { open: true, modal: false, onOpenChange: () => {} }
         : { open: isOpen, onOpenChange: setOpen })}
     >
-      <RM.Trigger ref={triggerRef} asChild {...nativeTrigger}>
+      <RM.Trigger
+        ref={triggerRef}
+        asChild
+        {...nativeTrigger}
+        onPointerDownCapture={(event) => {
+          touchOpen.current = event.pointerType === "touch";
+        }}
+        onKeyDownCapture={() => {
+          touchOpen.current = false;
+        }}
+      >
         {trigger}
       </RM.Trigger>
       {inline ? content : <RM.Portal>{content}</RM.Portal>}
@@ -664,6 +676,40 @@ const typesIntoFilter = (e: KeyboardEvent): boolean =>
   (e.key.length === 1 || e.key === "Backspace") &&
   !(e.key === " " && e.target instanceof Element && e.target.matches(ITEM_SELECTOR));
 
+function useMenuPadding(inline: boolean) {
+  const [padding, setPadding] = useState<
+    number | Record<"top" | "right" | "bottom" | "left", number>
+  >(MENU_COLLISION_PADDING);
+  useLayoutEffect(() => {
+    if (inline) return;
+    // Custom properties can contain max(env(...), ...). Measure their resolved lengths only
+    // while the menu is open, including when the shell moves its strip without resizing.
+    const probe = document.createElement("div");
+    probe.className = "cb-cmenu-insets";
+    document.body.append(probe);
+    const measure = () => {
+      const style = getComputedStyle(probe);
+      const edge = (value: string) => MENU_COLLISION_PADDING + (Number.parseFloat(value) || 0);
+      setPadding({
+        top: edge(style.paddingTop),
+        right: edge(style.paddingRight),
+        bottom: edge(style.paddingBottom),
+        left: edge(style.paddingLeft),
+      });
+    };
+    measure();
+    const observer = new MutationObserver(measure);
+    observer.observe(document.documentElement, { attributeFilter: ["style"] });
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      probe.remove();
+    };
+  }, [inline]);
+  return padding;
+}
+
 /** The content of an anchored menu: placement, the height cap, the filter and the scrolling list. */
 function AnchoredContent({
   shared,
@@ -674,6 +720,7 @@ function AnchoredContent({
   prefer,
   sideOffset,
   triggerRef,
+  touchOpen,
   listbox,
   onClose,
   onTabOut,
@@ -690,6 +737,7 @@ function AnchoredContent({
   prefer: "top" | "bottom";
   sideOffset: number;
   triggerRef: RefObject<HTMLButtonElement | null>;
+  touchOpen: RefObject<boolean>;
   listbox: boolean;
   onClose(): void;
   /** A listbox's Tab / Shift+Tab: close without a pick, the focus moving on from the trigger. */
@@ -701,6 +749,7 @@ function AnchoredContent({
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const countId = useId();
+  const collisionPadding = useMenuPadding(inline);
   const [query, setQuery] = useState("");
   // The side it opens on (menuPlacement, once); the height is CSS's, from Radix's live room on
   // that side, so it stays right after a resize, a zoom or a phone keyboard.
@@ -744,11 +793,15 @@ function AnchoredContent({
     if (item && item.offsetTop + item.offsetHeight > list.clientHeight)
       list.scrollTop = item.offsetTop + item.offsetHeight - list.clientHeight;
   }, [inline, prefer, sideOffset, triggerRef]);
-  // After Radix has focused the menu: a listbox without a filter starts on its selected option
-  // (else its first), as a native select does.
+  // After Radix moves focus, a tap starts on an option so the soft keyboard
+  // stays out of the way. Keyboard users can immediately type into the filter.
   useEffect(() => {
-    if (!listbox || filterable || inline) return;
+    if (inline || (!listbox && !filterable)) return;
     const id = setTimeout(() => {
+      if (filterable && !(listbox && touchOpen.current)) {
+        filterRef.current?.focus();
+        return;
+      }
       const list = listRef.current;
       const start =
         list?.querySelector<HTMLElement>('[aria-selected="true"]:not([data-disabled])') ??
@@ -756,13 +809,7 @@ function AnchoredContent({
       start?.focus({ preventScroll: true });
     }, 0);
     return () => clearTimeout(id);
-  }, [listbox, filterable, inline]);
-  // After Radix has focused the menu: typing starts in the filter.
-  useEffect(() => {
-    if (!filterable || inline) return;
-    const id = setTimeout(() => filterRef.current?.focus(), 0);
-    return () => clearTimeout(id);
-  }, [filterable, inline]);
+  }, [listbox, filterable, inline, touchOpen]);
 
   const focusFilter = () => {
     const f = filterRef.current;
@@ -834,7 +881,7 @@ function AnchoredContent({
       {...(inline ? { "data-inline": "true" } : {})}
       side={side}
       avoidCollisions={!inline}
-      collisionPadding={MENU_COLLISION_PADDING}
+      collisionPadding={collisionPadding}
       onKeyDownCapture={onContentKeyCapture}
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}

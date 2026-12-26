@@ -506,6 +506,19 @@ describe("parseThemeFile", () => {
     ]);
   });
 
+  it("checks translucent selected segments over the actual track", () => {
+    const errors = errorsOf(dark({ color: { "segment-active": "rgba(255,255,255,0.36)" } }));
+    expect(errors.some((e) => e.includes("ink on segment-active"))).toBe(true);
+  });
+
+  it("accepts each built-in shadow as a theme override", () => {
+    for (const [name, shadow] of Object.entries(THEME_TOKENS.shadow)) {
+      for (const value of Object.values(shadow)) {
+        expect(canonicalThemeValue("shadow", value), name).toBeDefined();
+      }
+    }
+  });
+
   it("an unreadable merged scheme is reported with the failing pair", () => {
     const e = errorsOf(dark({ color: { bg: "#8E8E89" } }));
     expect(e.some((x) => x.startsWith("unreadable:") && x.includes("muted on bg"))).toBe(true);

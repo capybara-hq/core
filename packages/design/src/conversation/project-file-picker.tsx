@@ -14,7 +14,6 @@ import { formatBytes } from "../display/attachments";
 import { EmptyState } from "../display/empty-state";
 import { Icon } from "../icons/icon";
 import { BoxScope } from "../layout/box";
-import { BottomSheetFrame } from "../overlays/bottom-sheet";
 import { Dialog } from "../overlays/dialog";
 import { useDesignT } from "../provider";
 import { TypeBadge, typeBadge } from "./files";
@@ -68,8 +67,6 @@ export type ProjectFilePickerProps = {
    * scrim or a focus trap.
    */
   referenceDialog?: boolean;
-  /** The reference set and `/dev/ui` only: the compact bottom sheet drawn in place over `page`. */
-  referenceSheet?: { page?: ReactNode };
 };
 
 const fill = (text: string, values: Record<string, string | number>) =>
@@ -364,8 +361,7 @@ function PickerFooter(p: ProjectFilePickerProps) {
 }
 
 /**
- * The project file picker (spec §6.16.31): a 640 dialog from 600 up, a bottom sheet below 600
- * (the Dialog's compact form, one history entry). Folders navigate, files toggle; the selection,
+ * The project file picker (spec §6.16.31): one responsive dialog. Folders navigate, files toggle; the selection,
  * the path and the filter belong to the caller, so a choice survives moving between folders.
  */
 export function ProjectFilePicker(props: ProjectFilePickerProps): JSX.Element | null {
@@ -374,21 +370,6 @@ export function ProjectFilePicker(props: ProjectFilePickerProps): JSX.Element | 
   const title = t("projectFiles.title");
   const body = <PickerBody {...props} listRef={listRef} />;
   const footer = <PickerFooter {...props} />;
-  if (props.referenceSheet) {
-    return (
-      <BottomSheetFrame
-        title={title}
-        state="idle"
-        share={0}
-        page={props.referenceSheet.page}
-        footer={<div className="cb-dialog-sheet-foot">{footer}</div>}
-      >
-        <div className="cb-dialog-sheet" data-part="project-file-picker" data-form="sheet">
-          <BoxScope kind="dialog">{body}</BoxScope>
-        </div>
-      </BottomSheetFrame>
-    );
-  }
   if (props.referenceDialog) {
     if (!props.open) return null;
     return (

@@ -47,29 +47,15 @@ describe("Tabs segmented look CSS", () => {
         .includes(selector),
     );
 
-  it("below 600 (ClassForms' query) the tabs share the width equally at control.default", () => {
-    expect(find('.cb-tabs[data-look="segmented-compact"] > .cb-tab')?.decls.flex).toBe("1 1 0");
-    expect(find('.cb-tabs[data-look="segmented-compact"]')?.decls.height).toBe(
-      "var(--cb-control-default)",
+  it("preserves intrinsic tab widths, a baseline and a touch target", () => {
+    expect(find('.cb-tabs[data-look="segmented-compact"]')?.decls["border-bottom"]).toBe(
+      "1px solid var(--cb-line)",
     );
-  });
-
-  it("the tabs fill the whole box, so nothing is clipped and the hit area is the box's 44", () => {
-    const box = find('.cb-tabs[data-look="segmented-compact"]')?.decls ?? {};
-    const tab = find('.cb-tabs[data-look="segmented-compact"] > .cb-tab')?.decls ?? {};
-    expect(tab.height).toBe("100%");
-    expect(tab["min-height"]).toBeUndefined();
-    // the frame line is an inset outline: it takes no room from the tabs and paints over them
-    expect(box.border).toBe("0");
-    expect(box.outline).toBe("1px solid var(--cb-line)");
-    expect(box["outline-offset"]).toBe("-1px");
-  });
-
-  it("the selected tab takes the selected ground and tabs keep the touch padding", () => {
-    const sel = find('.cb-tabs[data-look="segmented-compact"] > .cb-tab[data-state="selected"]');
-    expect(sel?.decls.background).toBe("var(--cb-selected)");
-    expect(find('.cb-tabs[data-look="segmented-compact"] > .cb-tab')?.decls.padding).toBe(
-      "0 var(--cb-space-4)",
-    );
+    expect(find('.cb-tabs[data-look="segmented-compact"] > .cb-tab')?.decls).toMatchObject({
+      flex: "none",
+      "padding-inline": "var(--cb-space-4)",
+      "min-width": "var(--cb-touch-hit)",
+      height: "var(--cb-touch-hit)",
+    });
   });
 });

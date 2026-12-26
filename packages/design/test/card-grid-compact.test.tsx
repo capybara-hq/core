@@ -5,9 +5,7 @@ import { CardGrid, ObjectCard, type ObjectCardProps } from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
-// CardGrid on compact (design spec §6.34 "Phones", responsive system spec §0 item 4, §2.3, §2.4):
-// one rounded card of grouped rows, no buttons in a row, the card's primary and menu in an
-// ActionSheet on long press or context menu.
+// Compact cards retain visible actions and share one sheet for long press and context menus.
 
 /** The ActionSheets mounted right now (the real sheet, counted). */
 const sheets = vi.hoisted(() => ({ live: 0 }));
@@ -105,20 +103,22 @@ const prevented = (el: Element, type: "click" | "contextmenu") => {
 };
 
 describe("CardGrid at 390", () => {
-  it("at 390 cards have no buttons", () => {
+  it("keeps both actions next to the card link", () => {
     const { container } = renderAtClass(390, three());
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    for (const item of screen.getAllByRole("listitem")) {
+      expect(within(item).getByRole("button", { name: "开始会话" })).toBeTruthy();
+      expect(within(item).getByRole("button", { name: "更多操作" })).toBeTruthy();
+    }
     expect(screen.getAllByRole("link")).toHaveLength(3);
     expect(container.querySelector('[data-class-form="wide"]')).toBeNull();
     // the row's one link keeps the name as its accessible name
     expect(screen.getByRole("link", { name: "研究助手" }).getAttribute("href")).toBe("/a/0");
   });
 
-  it("at 390 the chevron is drawn for a card with href", () => {
+  it("keeps the web card without a disclosure chevron", () => {
     renderAtClass(390, grid([card(), without(card({ title: "只读助手" }), "href")]));
     const chevron = row("研究助手").querySelector('[data-part="object-card-chevron"]');
-    expect(chevron).not.toBeNull();
-    expect(chevron?.getAttribute("aria-hidden")).toBe("true");
+    expect(chevron).toBeNull();
     const items = screen.getAllByRole("listitem");
     expect(items[1]?.querySelector('[data-part="object-card-chevron"]')).toBeNull();
   });
@@ -131,14 +131,11 @@ describe("CardGrid at 390", () => {
     expect(sheet()).toBeNull();
   });
 
-  it("a card without href keeps only its primary; its menu items go to the sheet", () => {
+  it("offers the same menu by button and long press without href", () => {
     renderAtClass(390, grid([without(card(), "href")]));
     const item = screen.getByRole("listitem");
-    expect(
-      within(item)
-        .getAllByRole("button")
-        .map((b) => b.textContent),
-    ).toEqual(["开始会话"]);
+    expect(within(item).getByRole("button", { name: "开始会话" })).toBeTruthy();
+    expect(within(item).getByRole("button", { name: "更多操作" })).toBeTruthy();
     expect(prevented(item, "contextmenu")).toBe(true);
     expect(within(sheet() as HTMLElement).getByRole("heading").textContent).toBe("研究助手");
     expect(sheetItems()).toEqual(["设置", "运行记录"]);
@@ -247,7 +244,7 @@ describe("CardGrid at 1440", () => {
     const item = screen.getByRole("listitem");
     expect(within(item).getByRole("button", { name: "开始会话" })).toBeTruthy();
     expect(within(item).getByRole("button", { name: "更多操作" })).toBeTruthy();
-    expect(item.querySelector('[data-part="object-card-chevron"]')).not.toBeNull();
+    expect(item.querySelector('[data-part="object-card-chevron"]')).toBeNull();
     expect(prevented(screen.getByRole("link", { name: "研究助手" }), "contextmenu")).toBe(false);
     expect(sheet()).toBeNull();
   });
@@ -276,81 +273,23 @@ describe("compact CSS (below 600)", () => {
         .map((r) => r.decls),
     );
 
-  it("hides neutral chips but keeps warn chips", () => {
-    expect(at('.cb-object-card-chips > .cb-object-chip:not([data-tone="warn"])').display).toBe(
-      "none",
-    );
-    const all = rules.filter((r) => r.at === "not all and (min-width: 600px)");
-    expect(
-      all.some(
-        (r) =>
-          r.selector.startsWith(".cb-object-card-chips") &&
-          r.decls.display === "none" &&
-          !r.selector.includes('"warn"'),
-      ),
-    ).toBe(false);
+  it("keeps independent surfaces and a single column", () => {
+    expect(at(".cb-card-grid")["grid-template-columns"]).toBe("1fr");
+    expect(at(".cb-card-grid", null).gap).toBe("var(--cb-space-3)");
+    expect(at(".cb-card-grid").gap).toBeUndefined();
+    expect(at(".cb-object-card", null)).toMatchObject({
+      border: "1px solid var(--cb-line-card)",
+      background: "var(--cb-panel)",
+      "border-radius": "var(--cb-radius-md)",
+    });
+    expect(at(".cb-object-card").padding).toBe("var(--cb-space-3)");
   });
-
-  it("the grid is one rounded card (panel, line-soft, radius.md) with no gap", () => {
-    const g = at(".cb-card-grid");
-    expect(g["grid-template-columns"]).toBe("1fr");
-    expect(g.gap).toBe("0");
-    expect(g.border).toBe("var(--cb-grouped-line)");
-    expect(g["border-radius"]).toBe("var(--cb-radius-md)");
-    expect(g.background).toBe("var(--cb-panel)");
-    expect(g.overflow).toBe("hidden");
-  });
-
-  it("a row is at least 64 (the 40 avatar and space.3 twice), padded space.3 space.4, no box", () => {
-    const r = at(".cb-object-card");
-    expect(r["min-height"]).toBe("var(--cb-grouped-row-lead)");
-    expect(r.padding).toBe("var(--cb-grouped-pad)");
-    expect(r.border).toBe("0");
-    expect(r["border-radius"]).toBe("0");
-    expect(r["-webkit-touch-callout"]).toBe("none");
-  });
-
-  it("the text column fits the 40 lead, so name + one line + padding is exactly 64", () => {
-    // spec §6.34 size table: object-card narrow height 64 (fidelity measures it at 390 under the
-    // compact type scale, whose body / prose-small lines are 24 / 22 and would make it 70)
-    const half = "calc(var(--cb-grouped-lead) / 2)";
-    expect(at(".cb-object-card .cb-object-card-name")["line-height"]).toBe(half);
-    expect(at(".cb-object-card-desc")["line-height"]).toBe(half);
-    expect(at(".cb-object-card-meta")["line-height"]).toBe(half);
-    expect(at(".cb-object-card").padding).toBe("var(--cb-grouped-pad)");
-    const base = css("base.css");
-    expect(base).toMatch(/--cb-grouped-lead: 40px;/);
-    expect(base).toMatch(/--cb-grouped-pad: var\(--cb-space-3\) var\(--cb-space-4\);/);
-    expect(css("tokens.css")).toMatch(/--cb-space-3: 12px;/);
-    // 2 × (40 / 2) + 2 × 12 = 64; no other part of the row is taller than the lead
-    expect(at(".cb-object-card-chevron")["line-height"]).toBe("0");
-  });
-
-  it("the name is 500 and the description one muted line, the meta only without a description", () => {
-    expect(at(".cb-object-card .cb-object-card-link")["font-weight"]).toBe("500");
-    expect(at(".cb-object-card-desc")["-webkit-line-clamp"]).toBe("1");
-    expect(at(".cb-object-card-desc ~ .cb-object-card-foot .cb-object-card-meta").display).toBe(
-      "none",
-    );
-  });
-
-  it("a name with nothing under it spans both lines, centred against the avatar", () => {
-    const rule = rules.find(
-      (r) => r.at === "not all and (min-width: 600px)" && r.selector.includes(":not(:has("),
-    );
-    expect(rule?.selector).toContain(".cb-object-card-desc, .cb-object-card-meta:not(:empty)");
-    expect(rule?.selector).toContain(".cb-object-card-link");
-    expect(rule?.decls["grid-row"]).toBe("1 / span 2");
-  });
-
-  it("the compact block uses ClassForms' query, never max-width 599", () => {
-    expect(rules.some((r) => r.at === "(max-width: 599px)")).toBe(false);
-  });
-
-  it("the chevron shows only below 600; the skeleton draws no button box", () => {
-    expect(at(".cb-object-card-chevron", null).display).toBe("none");
-    expect(at(".cb-object-card-chevron").display).toBe("block");
-    expect(at(".cb-object-card-foot > .cb-skeleton-box").display).toBe("none");
+  it("lets actions wrap independently of long metadata", () => {
+    expect(at(".cb-object-card-foot")).toMatchObject({
+      "border-top": "1px solid var(--cb-line-soft)",
+      "flex-wrap": "wrap",
+    });
+    expect(at(".cb-object-card-meta")["max-width"]).toBe("100%");
   });
 });
 
@@ -386,7 +325,7 @@ describe("CardGrid's one action sheet", () => {
   });
 });
 
-describe("one grouped list look (CardGrid on phones, DataTable's grouped rows)", () => {
+describe("DataTable grouped rows", () => {
   const root = Object.assign(
     {},
     ...parseCss(css("base.css"))
@@ -411,9 +350,9 @@ describe("one grouped list look (CardGrid on phones, DataTable's grouped rows)",
   });
 
   it("DataTable's grouped rows take the same values", () => {
-    expect(tableRule('.cb-table:not([data-framed="false"]) .cb-table-compact').border).toBe(
-      "var(--cb-grouped-line)",
-    );
+    expect(
+      tableRule('.cb-table[data-framed="true"][data-compact-map="true"] > .cb-table-box').border,
+    ).toBe("var(--cb-grouped-line)");
     expect(tableRule(".cb-table-compact-row").padding).toBe("var(--cb-grouped-pad)");
     expect(tableRule('.cb-table-compact-row[data-lead="true"]')["min-height"]).toBe(
       "var(--cb-grouped-row-lead)",
@@ -425,15 +364,5 @@ describe("one grouped list look (CardGrid on phones, DataTable's grouped rows)",
       "var(--cb-grouped-inset-lead)",
     );
     expect(tableRule(".cb-table-compact-lead").width).toBe("var(--cb-grouped-lead)");
-  });
-
-  it("CardGrid's hairline uses the shared inset", () => {
-    const sep = Object.assign(
-      {},
-      ...parseCss(css("card-grid.css"))
-        .filter((r) => r.selector === ".cb-object-card + .cb-object-card")
-        .map((r) => r.decls),
-    );
-    expect(sep.background).toContain("calc(100% - var(--cb-grouped-inset-lead)) 1px");
   });
 });

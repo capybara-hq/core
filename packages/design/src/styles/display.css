@@ -125,9 +125,9 @@
   height: var(--cb-control-default);
   padding: 2px;
   gap: 2px;
-  border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-sm);
-  background: var(--cb-field);
+  border: 1px solid transparent;
+  border-radius: var(--cb-radius-control-prominent);
+  background: var(--cb-hover);
 }
 .cb-segmented[data-density="dense"] {
   height: var(--cb-control-dense);
@@ -158,14 +158,16 @@
   color: var(--cb-ink);
 }
 .cb-seg[data-state="selected"] {
-  background: var(--cb-selected);
+  font-weight: 600;
+  background: var(--cb-segment-active);
   color: var(--cb-ink);
 }
 .cb-seg[data-state="selected"]::after {
   content: "";
   position: absolute;
   inset: 0;
-  border: 1px solid var(--cb-muted);
+  border: 1px solid var(--cb-line-soft);
+  box-shadow: var(--cb-shadow-segment);
   border-radius: inherit;
   pointer-events: none;
 }
@@ -220,23 +222,24 @@
     position: absolute;
     z-index: -1;
     inset: 3px;
-    border-radius: calc(var(--cb-radius-sm) - 3px);
+    border-radius: calc(var(--cb-radius-control-prominent) - 3px);
   }
   .cb-seg[data-state="selected"]::after {
     inset: 3px;
-    border-radius: calc(var(--cb-radius-sm) - 3px);
+    border-radius: calc(var(--cb-radius-control-prominent) - 3px);
   }
   .cb-seg:hover:not([data-state="selected"])::before {
     background: var(--cb-hover);
   }
   .cb-seg[data-state="selected"]::before {
-    background: var(--cb-selected);
+    background: var(--cb-segment-active);
   }
 }
 
 /* Pagination (the signed reference: summary left, icon buttons right) */
 .cb-pagination {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--cb-space-2);
   color: var(--cb-muted);
@@ -245,8 +248,14 @@
   font-variant-numeric: tabular-nums;
 }
 .cb-pagination-info {
-  flex: 1;
+  flex: 1 1 max-content;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cb-pagination-buttons {
+  display: flex;
+  gap: var(--cb-space-2);
+  margin-inline-start: auto;
 }
 /* the icon buttons stay squares of the control height in a narrow row (spec §2.5) */
 .cb-pagination .cb-icon-btn {
@@ -2529,35 +2538,17 @@ a.cb-attachment:hover {
   opacity: 0.7;
 }
 
-/* Tabs segmented-compact (spec D4): 2-3 tabs below 600 become a full-width segmented control, same
-   DOM. The selected tab takes the selected ground instead of the underline. The box is
-   control.default high (44 on compact) and the tabs fill it, so each tab's hit area is the full
-   44; the frame line is an inset outline, which takes no room and paints over the selected
-   ground. The query is ClassForms' compact one (the complement of min-width 600). */
+/* Keep the underline and horizontal scrolling at compact widths. */
 @media not all and (min-width: 600px) {
   .cb-tabs[data-look="segmented-compact"] {
-    box-sizing: border-box;
-    width: 100%;
-    height: var(--cb-control-default);
-    overflow: hidden;
-    border: 0;
-    outline: 1px solid var(--cb-line);
-    outline-offset: -1px;
-    border-radius: var(--cb-radius-sm);
-    -webkit-mask-image: none;
-    mask-image: none;
+    gap: 0;
+    min-width: 0;
+    border-bottom: 1px solid var(--cb-line);
   }
   .cb-tabs[data-look="segmented-compact"] > .cb-tab {
-    flex: 1 1 0;
-    min-width: 0;
-    height: 100%;
-    justify-content: center;
-    padding: 0 var(--cb-space-4);
-    box-shadow: none;
-  }
-  .cb-tabs[data-look="segmented-compact"] > .cb-tab[data-state="selected"],
-  .cb-tabs[data-look="segmented-compact"] > .cb-tab[aria-current="page"] {
-    background: var(--cb-selected);
-    box-shadow: none;
+    flex: none;
+    min-width: var(--cb-touch-hit);
+    padding-inline: var(--cb-space-4);
+    height: var(--cb-touch-hit);
   }
 }

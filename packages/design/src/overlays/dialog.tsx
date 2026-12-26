@@ -1,15 +1,5 @@
 import * as RD from "@radix-ui/react-dialog";
-import {
-  Children,
-  Fragment,
-  isValidElement,
-  type ReactNode,
-  type Ref,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
 import { FIELDS } from "../controls/a11y";
 import { Button, IconButton } from "../controls/index";
 import { Input } from "../controls/inputs";
@@ -17,9 +7,9 @@ import { Icon } from "../icons/icon";
 import { BoxScope } from "../layout/box";
 import { useHaptics } from "../native";
 import { useDesignT } from "../provider";
-import { ClassForms, useClassForm } from "../shell/class-forms";
-import { BottomSheet } from "./bottom-sheet";
+import { useClassForm } from "../shell/class-forms";
 import { useFocusReturn } from "./focus-return";
+import { FIRST_FOCUSABLE, focusOnOpen } from "./quiet-focus";
 import { useOverlayHistory } from "./use-overlay-history";
 
 export type DialogProps = {
@@ -28,14 +18,14 @@ export type DialogProps = {
   title: string;
   /** 480 / 640 for ordinary dialogs; 760 / 1060 wide ones (§6.7). */
   size?: 480 | 640 | 760 | 1060;
-  /** Below 600, fill the viewport with the modal Dialog instead of a bottom sheet (§6.7). */
+  /** Below 600, fill the viewport with the modal Dialog instead of centring it (§6.7). */
   compactForm?: "fullscreen";
   /** Refuse dismissals and keep the compact Back entry while a submission is pending. */
   closeBlocked?: boolean;
   footer: ReactNode;
   /**
    * Where focus starts: from 600 up by default the first field of the body when the dialog asks
-   * for input, else the primary action; below 600 the sheet's close (§6.59); `cancel` (a dangerous
+   * for input, else the primary action; below 600 the close (§6.59); `cancel` (a dangerous
    * dialog) always starts on Cancel.
    */
   initialFocus?: "primary" | "cancel" | undefined;
@@ -54,14 +44,9 @@ export type DialogProps = {
   children?: ReactNode;
 };
 
-/**
- * The footer's Cancel, picked by its place among all the footer's controls (first as given, last
- * when drawn reversed), never among the enabled ones only: a disabled Cancel gives `undefined`
- * (focus falls back to the close), never the destructive button beside it.
- */
-function cancelButton(footer: HTMLElement | null, reversed: boolean): HTMLElement | undefined {
-  const all = Array.from(footer?.querySelectorAll<HTMLElement>("button, a[href]") ?? []);
-  const cancel = reversed ? all[all.length - 1] : all[0];
+/** Never skip a disabled Cancel and land on a destructive action. */
+function cancelButton(footer: HTMLElement | null): HTMLElement | undefined {
+  const cancel = footer?.querySelector<HTMLElement>("button, a[href]") ?? undefined;
   return cancel === undefined || cancel.matches(":disabled") ? undefined : cancel;
 }
 
@@ -75,7 +60,7 @@ function focusTarget(
   footer: HTMLElement | null,
   initialFocus: DialogProps["initialFocus"],
 ): HTMLElement | undefined {
-  if (initialFocus === "cancel") return cancelButton(footer, false);
+  if (initialFocus === "cancel") return cancelButton(footer);
   const buttons = Array.from(
     footer?.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]") ?? [],
   );
@@ -89,38 +74,8 @@ function focusTarget(
   );
 }
 
-/**
- * A modal dialog: centred from 600 up; below 600 the same dialog is a bottom sheet (interaction
- * model spec §2.2, D1; design spec §6.59): the sheet's handle and head (the centred title, the
- * round close), the body, then the footer's buttons full width, the primary on top. The two forms
- * differ in interaction (a drag, the system back), so each class draws its own (`ClassForms`).
- *
- * Both forms portal their content out of ClassForms' wrappers, so the `inert` it sets on the hidden
- * copy before the prune does not reach it. Accepted: a portal draws nothing until it has mounted,
- * after hydration, by which time only the matching copy is left (one dialog, one focus trap).
- */
-type ModalDialogFocus = ReturnType<typeof useFocusReturn>;
-
-export function Dialog(props: DialogProps) {
-  const focusReturn = useFocusReturn();
-  if (props.compactForm === "fullscreen") {
-    return <ResponsiveModalDialog {...props} focusReturn={focusReturn} />;
-  }
-  return (
-    <ClassForms
-      compact={<DialogSheet {...props} />}
-      wide={<ModalDialog {...props} focusReturn={focusReturn} />}
-    />
-  );
-}
-
-function ResponsiveModalDialog(props: DialogProps & { focusReturn: ModalDialogFocus }) {
-  // Both widths use the same modal frame. Keeping it mounted preserves the focus trap.
-  const form = useClassForm();
-  return <ModalDialog {...props} fullscreen={form === "compact"} />;
-}
-
-function ModalDialog({
+/** Keep a single focus trap and the caller's form mounted across width changes. */
+export function Dialog({
   open,
   onOpenChange,
   title,
@@ -129,14 +84,17 @@ function ModalDialog({
   initialFocus = "primary",
   danger,
   describedBy,
-  children,
-  fullscreen = false,
   closeBlocked = false,
-  focusReturn,
-}: DialogProps & { fullscreen?: boolean; focusReturn: ModalDialogFocus }) {
+  compactForm,
+  children,
+}: DialogProps) {
+  const compact = useClassForm() === "compact";
+  const fullscreen = compact && compactForm === "fullscreen";
+  const focusReturn = useFocusReturn();
+  const contentRef = useRef<HTMLDivElement>(null);
   const t = useDesignT();
   useOverlayHistory(
-    fullscreen && open,
+    compact && open,
     () => onOpenChange(false),
     () => closeBlocked,
   );
@@ -152,6 +110,7 @@ function ModalDialog({
       <RD.Portal>
         <RD.Overlay className="cb-scrim" />
         <RD.Content
+          ref={contentRef}
           className="cb-dialog"
           data-cap-part="dialog"
           data-size={fullscreen ? undefined : size}
@@ -162,6 +121,16 @@ function ModalDialog({
           onCloseAutoFocus={focusReturn.restore}
           onOpenAutoFocus={(e) => {
             focusReturn.capture();
+            if (compact && !fullscreen) {
+              // Opening a touch form should not summon the keyboard or select a destructive action.
+              e.preventDefault();
+              const cancel =
+                initialFocus === "cancel" ? cancelButton(footerRef.current) : undefined;
+              focusOnOpen(
+                cancel ?? contentRef.current?.querySelector<HTMLElement>(FIRST_FOCUSABLE),
+              );
+              return;
+            }
             const target = focusTarget(bodyRef.current, footerRef.current, initialFocus);
             if (target) {
               e.preventDefault();
@@ -248,68 +217,6 @@ export function FullscreenDialogReference({
         {children}
       </DialogFrame>
     </div>
-  );
-}
-
-/**
- * A footer's items drawn last first (a fragment's or an array's children), so the compact stack
- * puts the primary on top with the tab order matching; `null` when the footer is one element.
- */
-function reversedItems(footer: ReactNode): ReactNode[] | null {
-  if (Array.isArray(footer)) return Children.toArray(footer).reverse();
-  if (isValidElement<{ children?: ReactNode }>(footer) && footer.type === Fragment) {
-    return Children.toArray(footer.props.children).reverse();
-  }
-  return null;
-}
-
-/**
- * The compact form: a bottom sheet (§6.59) with the dialog's body in its scrolling body and the
- * footer's buttons, primary first, in its footer under it. Focus starts on the sheet's close
- * (§6.59: no keyboard jumps up for a field), on Cancel for a dangerous dialog, quietly after a
- * pointer (§2.5), and returns to the opener; the sheet holds one history entry on a compact touch
- * window, so the system back closes it. The size does not apply: a sheet spans the window.
- */
-function DialogSheet({
-  open,
-  onOpenChange,
-  title,
-  footer,
-  initialFocus = "primary",
-  danger,
-  describedBy,
-  children,
-  closeBlocked = false,
-}: DialogProps) {
-  const footerRef = useRef<HTMLDivElement>(null);
-  const reversed = reversedItems(footer);
-  return (
-    <BottomSheet
-      open={open}
-      closeBlocked={closeBlocked}
-      onOpenChange={onOpenChange}
-      title={title}
-      part="dialog-sheet"
-      describedBy={describedBy}
-      initialFocus={() => {
-        if (initialFocus !== "cancel") return undefined;
-        // Cancel comes first in the footer as given, so last once it is drawn reversed
-        return cancelButton(footerRef.current, reversed !== null);
-      }}
-      footer={
-        <div className="cb-dialog-sheet-foot" ref={footerRef}>
-          {reversed ?? footer}
-        </div>
-      }
-    >
-      <div
-        className="cb-dialog-sheet"
-        data-cap-part="dialog"
-        data-danger={danger ? "true" : undefined}
-      >
-        <BoxScope kind="dialog">{children}</BoxScope>
-      </div>
-    </BottomSheet>
   );
 }
 

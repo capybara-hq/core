@@ -74,6 +74,8 @@ export function BandSearch({ onOpen }: { onOpen(): void }): JSX.Element {
     // a page or title change, and the sidebar's form (collapsed, rail), which moves the band
     const shellEl = field.closest(".cb-shell");
     const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(schedule);
+    // The shell can report new insets or controls after resize, without changing the root size.
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
     if (shellEl)
       mo?.observe(shellEl, {
         subtree: true,

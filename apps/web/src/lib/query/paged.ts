@@ -224,8 +224,9 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
       return;
     }
     if (p === url.page && last === first) return;
-    // Past page 1 the pages keep the snapshot they were read under (page 1 alone stays live).
-    const asOf = url.asOf ?? (p > 1 ? snapshot : undefined);
+    // Keep a shared page's first snapshot even if recovery jumps straight to page 1
+    // before the adoption effect runs. Only a live first page stays unsnapshotted.
+    const asOf = url.asOf ?? (p > 1 || url.page > 1 ? snapshot : undefined);
     write({ ...url, page: p, ...(asOf !== undefined ? { asOf } : {}) });
   };
   const fresh = (next: Partial<Pick<PagedUrl<F>, "size" | "filters">>): PagedUrl<F> => ({
@@ -251,6 +252,10 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
   // biome-ignore lint/correctness/useExhaustiveDependencies: the snapshot names the change
   useEffect(() => {
     if (adoptAsOf === undefined || shown === undefined) return;
+    // An empty page past the end is redirected by DataTable under this snapshot.
+    // Adopting the old page here would overwrite the child's navigation.
+    if (!shown.totalCapped && shown.items.length === 0 && (url.page - 1) * url.size >= shown.total)
+      return;
     const next = { ...url, asOf: adoptAsOf };
     qc.setQueryData(def(pagedArgsOf(next)).queryKey, shown);
     write(next);

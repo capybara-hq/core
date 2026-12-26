@@ -2,6 +2,9 @@
 
 /** Every color and shadow token name (design spec §2), each a `--cb-<name>` variable. */
 export const TOKEN_NAMES = [
+  "segment-active",
+  "dialog-edge",
+  "dialog-scrim",
   "bg",
   "panel",
   "panel-2",
@@ -66,6 +69,9 @@ export const TOKEN_NAMES = [
   "avatar-whale",
   "avatar-whale-belly",
   "avatar-whale-spout",
+  "shadow-dialog-near",
+  "shadow-dialog",
+  "shadow-segment",
   "shadow-1",
   "shadow-2",
   "shadow-sheet",
@@ -84,7 +90,15 @@ export const SIZES = {
   row: { dense: 28, default: 32, roomy: 44 },
   space: { "1": 4, "2": 8, "3": 12, "4": 16, "5": 20, "6": 24, "7": 32, "8": 40 },
   pad: { dense: [4, 8], default: [6, 12] },
-  radius: { sm: 4, md: 8, bubble: 10, pill: 999 },
+  radius: {
+    sm: 4,
+    md: 8,
+    "control-dense": 5,
+    "control-default": 6,
+    "control-prominent": 7,
+    bubble: 10,
+    pill: 999,
+  },
   type: {
     micro: [11, 14],
     small: [12, 16],

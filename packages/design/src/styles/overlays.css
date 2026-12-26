@@ -46,32 +46,53 @@
   animation: cb-fade var(--cb-motion) ease-out;
 }
 
+/* Only the dialog scrim softens the background. Sheets keep their own elevation. */
+.cb-scrim:has(+ .cb-dialog) {
+  background: var(--cb-dialog-scrim);
+}
+:root[data-theme="light"] .cb-scrim:has(+ .cb-dialog) {
+  backdrop-filter: blur(1.5px);
+}
+
 /* Dialog */
 .cb-dialog {
   position: fixed;
-  top: 50%;
-  left: 50%;
+  --cb-dialog-bottom: max(var(--cb-inset-bottom), var(--cb-keyboard-inset, 0px));
+  --cb-dialog-margin: 32px;
+  --cb-dialog-room: calc(
+    100% -
+    var(--cb-inset-left) -
+    var(--cb-inset-right) -
+    var(--cb-dialog-margin)
+  );
+  top: calc((100dvh + var(--cb-inset-top) - var(--cb-dialog-bottom)) / 2);
+  left: calc((100% + var(--cb-inset-left) - var(--cb-inset-right)) / 2);
   z-index: var(--cb-z-dialog);
   translate: -50% -50%;
   display: flex;
   flex-direction: column;
-  width: min(480px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  width: min(480px, var(--cb-dialog-room));
+  max-height: calc(
+    100dvh -
+    var(--cb-dialog-margin) -
+    var(--cb-inset-top) -
+    var(--cb-dialog-bottom)
+  );
   background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line);
+  border: 1px solid var(--cb-dialog-edge);
   border-radius: var(--cb-radius-md);
-  box-shadow: var(--cb-shadow-2);
+  box-shadow: var(--cb-shadow-dialog-near), var(--cb-shadow-dialog);
   animation: cb-fade-in var(--cb-motion) ease-out;
 }
 .cb-dialog[data-size="640"] {
-  width: min(640px, calc(100vw - 32px));
+  width: min(640px, var(--cb-dialog-room));
 }
 .cb-dialog[data-size="760"] {
-  width: min(760px, calc(100vw - 32px));
+  width: min(760px, var(--cb-dialog-room));
 }
 .cb-dialog[data-size="1060"] {
-  width: min(1060px, calc(100vw - 32px));
+  width: min(1060px, var(--cb-dialog-room));
 }
 .cb-dialog-head,
 .cb-sheet-head {
@@ -149,16 +170,23 @@
   font-family: var(--cb-font-code);
   font-weight: 600;
 }
-/* A Dialog below 600 (interaction model spec §2.2, D1; §6.59): its body in the bottom sheet's
-   body, its footer in the sheet's footer; the buttons run full width, stacked, drawn primary first
-   (a DangerConfirm's destructive button) so Cancel lies under it (§2.4). */
-.cb-dialog-sheet-foot {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-2);
-}
-.cb-dialog-sheet-foot > .cb-btn {
-  width: 100%;
+/* A short viewport scrolls the body independently of the title and actions. */
+@media not all and (min-width: 600px) {
+  .cb-dialog:not([data-compact-form="fullscreen"]) {
+    --cb-dialog-margin: var(--cb-space-6);
+    width: min(var(--cb-dialog-room), 480px);
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-head,
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-foot {
+    flex: none;
+    padding: var(--cb-space-2) var(--cb-space-3);
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-foot {
+    flex-wrap: wrap;
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-body {
+    padding: var(--cb-space-3);
+  }
 }
 
 /* Sheet */
@@ -381,6 +409,10 @@
     right: calc(var(--cb-inset-right) + var(--cb-space-4));
     width: auto;
     translate: none;
+  }
+  /* The responsive web path occupies a single in-flow touch row. */
+  :root:has(.cb-web-path) .cb-toast-region {
+    --cb-toast-row: var(--cb-touch-hit);
   }
   /* The flat title bar where the desktop shell reports controls (a step: the floating row's
      height when `--cb-shell-row` is 0). */

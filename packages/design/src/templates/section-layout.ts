@@ -4,7 +4,7 @@
  * sections in a page, or in the tab's panel on show, every section is stacked: its head above its
  * card across the full width. The template decides, never the page: the stylesheet switches the
  * sections of a template to columns when it holds {@link SECTION_COLUMNS_MIN} or more sibling
- * `FormSection`s (`.cb-form-section ~ .cb-form-section ~ .cb-form-section` under `:has()`, so the
+ * `FormSection`s (the third visible sibling under `:has()`, so the
  * server render is right without JS), and a SettingsPage never does (its sub-nav is the title
  * column). This module is the same rule in script, for tests and the development guard.
  */
@@ -16,6 +16,7 @@ const SECTION = ".cb-form-section";
 function sectionGroups(root: Element): Element[][] {
   const groups = new Map<Element, Element[]>();
   for (const s of root.querySelectorAll(SECTION)) {
+    if (s.closest("[hidden]")) continue;
     const parent = s.parentElement;
     if (parent === null) continue;
     const g = groups.get(parent);

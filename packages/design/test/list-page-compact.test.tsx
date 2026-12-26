@@ -166,7 +166,7 @@ const contextMenu = (el: Element) => {
 };
 
 describe("ListPage at 390", () => {
-  it("at 390 no path, FAB with 新建智能体, segmented tabs, scope chips, rows without buttons", () => {
+  it("at 390 retains the primary, search, scope selector and both card actions", () => {
     const { container } = renderAtClass(390, agents());
     expect(container.querySelector('[data-part="path"]')).toBeNull();
     // the count beside the large title is the first tab's (D10)
@@ -181,14 +181,13 @@ describe("ListPage at 390", () => {
     expect(within(b).getByRole("searchbox", { name: "搜索智能体" })).toBeTruthy();
     const tabs = within(b).getByRole("tablist");
     expect(tabs.getAttribute("data-look")).toBe("segmented-compact");
-    expect(within(b).getByRole("radiogroup", { name: "范围" }).className).toContain(
-      "cb-scope-chips",
-    );
+    expect(within(b).getByRole("radiogroup", { name: "范围" }).className).toContain("cb-segmented");
     // the head holds no tab row of its own any more
     expect(container.querySelector('[data-part="page-header-tabs"]')).toBeNull();
-    // the rows carry no buttons
+    // Keep keyboard access to actions without a long press.
     const list = screen.getByRole("list", { name: "智能体" });
-    expect(within(list).queryAllByRole("button")).toHaveLength(0);
+    expect(within(list).getAllByRole("button", { name: "开始会话" })).toHaveLength(3);
+    expect(within(list).getAllByRole("button", { name: "更多操作" })).toHaveLength(3);
   });
 
   it("more than 5 options without avatars: one select in the bar, no chip strip", () => {

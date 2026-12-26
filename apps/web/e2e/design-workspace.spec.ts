@@ -1,0 +1,355 @@
+import { expect, type Page, test } from "@playwright/test";
+
+async function openTemplate(page: Page, name: string, width: number) {
+  await page.setViewportSize({ width, height: 800 });
+  await page.goto(`/dev/ui/templates/${name}`);
+  await expect(page.locator(".cb-body-frame")).toBeVisible();
+  await expect(page.locator("[data-ref-pending]")).toHaveCount(0);
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator(".cb-band-search")).not.toBeVisible();
+}
+
+test("visible siblings need both desktop width and room for the label column", async ({ page }) => {
+  await openTemplate(page, "form", 840);
+  const body = page.locator(".cb-body-content");
+  // Exercise the two independent thresholds, including combinations the sidebar normally excludes.
+  for (const width of [840, 841]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const available of [791, 792]) {
+      await body.evaluate((e, w) => {
+        Object.assign(e.style, {
+          flex: "none",
+          width: `${w}px`,
+          overflow: "clip",
+          scrollbarGutter: "auto",
+          boxSizing: "content-box",
+          maxWidth: "none",
+        });
+      }, available);
+      for (const count of [3, 2, 1]) {
+        const metrics = await body.evaluate((e, n) => {
+          const sections = Array.from(e.querySelectorAll<HTMLElement>(".cb-form-section"));
+          sections.forEach((s, i) => {
+            s.hidden = i >= n;
+          });
+          const visible = sections.filter((s) => s.offsetWidth);
+          return visible.map((s, i) => {
+            const head = s.querySelector(".cb-form-section-head")?.getBoundingClientRect();
+            const fields = s.querySelector(".cb-form-section-fields")?.getBoundingClientRect();
+            const frame = e.querySelector(".cb-body-frame")?.getBoundingClientRect();
+            if (!head || !fields || !frame) throw new Error("Missing form layout elements");
+            return [
+              frame.width,
+              head.left - frame.left,
+              fields.left - frame.left,
+              frame.right - fields.right,
+              i
+                ? s.getBoundingClientRect().top -
+                  (visible[i - 1]?.getBoundingClientRect().bottom ?? Number.NaN)
+                : 0,
+            ];
+          });
+        }, count);
+        const inset = width === 841 && available === 792 && count === 3 ? 272 : 0;
+        expect(metrics).toEqual(
+          Array.from({ length: count }, (_, i) => [available, 0, inset, 0, i ? 24 : 0]),
+        );
+      }
+    }
+  }
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme, reducedMotion: "reduce" });
+    test("a long summary stays readable without displacing the page", async ({ page }) => {
+      await openTemplate(page, "detail", 800);
+      await page.setViewportSize({ width: 800, height: 500 });
+      const summary = page.locator(".cb-pageheader-disclosure");
+      await summary.locator('[data-part="page-header-description"]').evaluate((e) => {
+        e.textContent = "长".repeat(4096);
+      });
+      const offsets = () =>
+        page
+          .locator('[data-part="page-header-avatar"] > *, .cb-pageheader-actions')
+          .evaluateAll((nodes) => nodes.map((n) => n.getBoundingClientRect().top));
+      const initial = await offsets();
+      expect(initial).toHaveLength(2);
+      await summary.press("Enter");
+      await expect(summary).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("End");
+      await expect
+        .poll(() => summary.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight))
+        .toBeLessThanOrEqual(1);
+      await expect(page.locator(".cb-body-content")).toBeInViewport();
+      await expect(page.locator(".cb-pageheader-actions")).toBeInViewport();
+      expect(await offsets()).toEqual(initial);
+      await page.keyboard.press("Escape");
+      await expect(summary).toHaveAttribute("aria-expanded", "false");
+      await expect(summary).toBeFocused();
+    });
+    for (const width of [320, 1440]) {
+      test(`selection preserves the first row at ${width}px`, async ({ page }) => {
+        await openTemplate(page, "list", width);
+        const table = page.locator(".cb-table").first();
+        const row = table.locator(".cb-table-row").first();
+        await expect(row).toBeVisible();
+        const top = () =>
+          row.evaluate(
+            (e) =>
+              e.getBoundingClientRect().top -
+              (e.closest(".cb-table-box")?.getBoundingClientRect().top ?? Number.NaN),
+          );
+        const initial = await top();
+        const slot = table.locator(".cb-table-actions");
+        const height = width === 320 ? "52px" : "36px";
+        await expect(slot).toHaveCSS("height", height);
+        await table.getByRole("checkbox").first().click();
+        await expect(table.locator(".cb-table-bulk")).toBeVisible();
+        await expect(table.locator(".cb-table-toolbar")).toHaveCSS("opacity", "0");
+        await expect(slot).toHaveCSS("height", height);
+        expect(await top()).toBe(initial);
+        await page.keyboard.press("Escape");
+        await expect(table.locator(".cb-table-bulk")).toHaveCount(0);
+        expect(await top()).toBe(initial);
+        expect(await table.evaluate((t) => t.scrollWidth - t.clientWidth)).toBe(0);
+        if (width === 1440) {
+          expect(
+            await row.evaluate((e) => Number.parseFloat(getComputedStyle(e).transitionDuration)),
+          ).toBeLessThan(0.001);
+          const pager = table.locator(".cb-pagination");
+          await expect(pager).toHaveCSS("padding", "9px 12px");
+          expect(
+            await pager.evaluate(
+              (p) =>
+                (p.closest(".cb-list-records")?.getBoundingClientRect().bottom ?? Number.NaN) -
+                p.getBoundingClientRect().bottom,
+            ),
+          ).toBe(1);
+        }
+      });
+    }
+  });
+}
+
+test("pinned and scrolling cells share the hover transition on entry and exit", async ({
+  page,
+}) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await openTemplate(page, "list", 1440);
+  const row = page.locator(".cb-table-row").first();
+  await expect(row).toHaveCSS("transition-duration", "0.12s");
+  const idle = await row.evaluate((e) => getComputedStyle(e).backgroundColor);
+  for (const enter of [true, false]) {
+    const start = await row.evaluate((e, entering) => {
+      const color = getComputedStyle(e).backgroundColor;
+      // Freeze on the event itself so a slow worker cannot miss the 120 ms transition.
+      e.addEventListener(
+        entering ? "pointerenter" : "pointerleave",
+        () => {
+          for (const animation of e.getAnimations()) animation.pause();
+        },
+        { once: true },
+      );
+      return color;
+    }, enter);
+    if (enter) await row.hover();
+    else await page.mouse.move(1, 1);
+    const sample = await row.evaluate((e) => {
+      const pinned = e.querySelectorAll("td")[1];
+      const adjacent = e.querySelectorAll("td")[2];
+      if (!pinned || !adjacent) throw new Error("Expected pinned and scrolling cells");
+      const animation = e
+        .getAnimations()
+        .find((a) => a instanceof CSSTransition && a.transitionProperty === "--cb-row-ground");
+      if (!animation) throw new Error("Missing row transition");
+      animation.currentTime = 60;
+      const mid = getComputedStyle(e).backgroundColor;
+      const sticky = getComputedStyle(pinned).position;
+      const layer = getComputedStyle(pinned).backgroundImage;
+      const other = getComputedStyle(adjacent).getPropertyValue("--cb-row-ground").trim();
+      animation.finish();
+      return { mid, sticky, layer, other, end: getComputedStyle(e).backgroundColor };
+    });
+    expect(sample.sticky).toBe("sticky");
+    expect(sample.layer).toContain(sample.mid);
+    expect(sample.other).toBe(sample.mid);
+    expect(sample.mid).not.toBe(start);
+    expect(sample.mid).not.toBe(sample.end);
+    expect(sample.end).not.toBe(start);
+    if (!enter) expect(sample.end).toBe(idle);
+  }
+});
+
+for (const javaScriptEnabled of [false, true]) {
+  test.describe(javaScriptEnabled ? "hydrated records" : "server records", () => {
+    test.use({ javaScriptEnabled });
+    test("one frame includes filters and table", async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto("/dev/ui/templates/list");
+      const records = page.locator(".cb-list-records");
+      await expect(records).toHaveCSS("border-left-width", "1px");
+      await expect(records.locator(".cb-list-filters")).toHaveCSS("padding-left", "12px");
+      await expect(records.locator(".cb-table-box")).toHaveCSS("border-left-width", "0px");
+    });
+  });
+}
+
+test("pinned headers do not cover the page loading indicator", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/dev/ui/reference/table");
+  const bar = page.locator(
+    '[data-ref-block="table-paged-loading"] [data-part="table-loading-bar"]',
+  );
+  await bar.scrollIntoViewIfNeeded();
+  const visible = await bar.evaluate((e) => {
+    // Include the non-interactive indicator in hit testing without changing its stacking order.
+    const previous = e.style.pointerEvents;
+    e.style.pointerEvents = "auto";
+    try {
+      const rect = e.getBoundingClientRect();
+      return [0.05, 0.5, 0.95].map(
+        (f) => document.elementFromPoint(rect.left + rect.width * f, rect.top + 1) === e,
+      );
+    } finally {
+      e.style.pointerEvents = previous;
+    }
+  });
+  expect(visible).toEqual([true, true, true]);
+});
+
+test("a resizing WebView keeps the focused field above sticky actions", async ({ page }) => {
+  await openTemplate(page, "form", 402);
+  const field = page.locator(".cb-body-frame textarea").first();
+  await field.focus();
+  await page.setViewportSize({ width: 402, height: 477 });
+  await expect(field).toBeFocused();
+  await expect
+    .poll(() =>
+      field.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const row = document.querySelector(".cb-actionrow")?.getBoundingClientRect();
+        return row !== undefined && box.top >= 0 && box.bottom < row.top;
+      }),
+    )
+    .toBe(true);
+});
+
+test("list search stays visible when the keyboard shrinks the layout viewport", async ({
+  page,
+}) => {
+  await openTemplate(page, "list", 402);
+  const search = page.locator(".cb-table-toolbar input").first();
+  await search.focus();
+  await page.setViewportSize({ width: 402, height: 477 });
+  await expect(search).toBeFocused();
+  await expect(search).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('[data-head-primary="true"] > .cb-btn')).not.toHaveCSS(
+    "position",
+    "fixed",
+  );
+});
+
+test("a tall editor keeps its first line below the compact title", async ({ page }) => {
+  await openTemplate(page, "form", 402);
+  const editor = page.locator(".cb-body-frame textarea").last();
+  await editor.evaluate((el: HTMLTextAreaElement) => {
+    el.rows = 16;
+    el.setSelectionRange(0, 0);
+    el.focus();
+  });
+  await page.setViewportSize({ width: 402, height: 477 });
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect
+    .poll(() => editor.evaluate((el) => el.getBoundingClientRect().top))
+    .toBeGreaterThan(40);
+});
+
+test("compact Web keeps navigation in flow and the list primary in the page header", async ({
+  page,
+}) => {
+  await openTemplate(page, "list", 390);
+  const primary = page.locator('[data-head-primary="true"] > .cb-btn');
+  await expect(primary).toBeVisible();
+  await expect(primary).not.toHaveCSS("position", "fixed");
+  const path = page.locator('[data-part="web-path"]');
+  await expect(path).toBeVisible();
+  const row = page.locator(".cb-shell-float");
+  await expect(row).toHaveCSS("position", "static");
+  await expect(page.locator(".cb-shell-main")).toHaveCSS("animation-name", "none");
+  for (const width of [320, 390, 599]) {
+    await page.setViewportSize({ width, height: 800 });
+    const title = await page.locator(".cb-pageheader-title").first().boundingBox();
+    const action = await primary.boundingBox();
+    expect(
+      title &&
+        action &&
+        title.y < action.y + action.height &&
+        title.y + title.height > action.y &&
+        action.x + action.width <= width,
+    ).toBe(true);
+  }
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(path).toBeHidden();
+});
+
+test("compact list reserves the loading action only where it stays in flow", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/dev/ui/reference/page-header");
+  const slots = page.locator(
+    '[data-ref-block="page-header-narrow-loading"] .cb-pageheader-actions',
+  );
+  // Exercise the list form with only its primary slot on the shared loading fixture.
+  await slots.evaluate((el) => {
+    el.setAttribute("data-form", "fab");
+    el.querySelector('.cb-class-form[data-class-form="compact"] > :first-child')?.remove();
+  });
+  const primary = slots.locator('[data-class-form="compact"] .cb-skeleton-box');
+  await expect(primary).toHaveCount(1);
+  await expect(primary).toBeVisible();
+  for (const attr of ["data-native-nav", "data-shell"]) {
+    await page.evaluate((key) => document.documentElement.setAttribute(key, "desktop"), attr);
+    await expect(primary).toBeHidden();
+    await expect(slots).toHaveCSS("display", "contents");
+    await page.evaluate((key) => document.documentElement.removeAttribute(key), attr);
+    await expect(primary).toBeVisible();
+  }
+});
+
+test("a compact project card keeps the short title, attention and status readable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 804 });
+  await page.goto("/dev/ui/reference/card-grid");
+  const block = page.locator('[data-ref-block="card-grid-narrow-attention"]');
+  const head = block.locator(".cb-object-card-head").first();
+  await expect(head).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [390, 375, 320]) {
+    await page.setViewportSize({ width, height: 804 });
+    // The catalog block has a fixed width. Exercise the available width of a real page.
+    await block.evaluate((el, w) => {
+      el.style.width = `${w}px`;
+    }, width);
+    const parts = head.locator(".cb-object-card-name, .cb-object-chip, .cb-object-card-state");
+    await expect(parts).toHaveCount(4);
+    for (const part of await parts.all()) {
+      expect.soft(await part.evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
+    }
+    expect.soft(await head.evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
+  }
+});
+
+test("compact page header retains one baseline under its scrolling tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 804 });
+  await page.goto("/dev/ui/reference/page-header");
+  const row = page.locator('[data-ref-block="page-header-narrow"] .cb-pageheader-tabs');
+  await expect(row).toHaveCSS("border-bottom-width", "1px");
+  await expect(row.getByRole("tablist")).toHaveCSS("border-bottom-width", "0px");
+});

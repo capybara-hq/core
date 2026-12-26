@@ -81,8 +81,8 @@ describe("resolveToken", () => {
 
   it("takes the touch.size override for a mobile (phone window) state", () => {
     expect(resolveToken(tokens, "control.default", "dark", true)).toBe(44);
-    expect(resolveToken(tokens, "type.small", "dark", true)).toBe(15);
-    expect(resolveToken(tokens, "type.body.line", "dark", true)).toBe(24);
+    expect(resolveToken(tokens, "type.small", "dark", true)).toBe(13);
+    expect(resolveToken(tokens, "type.body.line", "dark", true)).toBe(21);
     expect(resolveToken(tokens, "pad.default.x", "dark", true)).toBe(12);
     expect(resolveToken(tokens, "control.default", "dark")).toBe(28);
   });
