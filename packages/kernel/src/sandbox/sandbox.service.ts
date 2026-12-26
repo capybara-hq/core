@@ -120,6 +120,7 @@ import { canonicalJson } from "../tools/canonical-json.js";
 import { attachmentsDir } from "./attachments-path.js";
 import {
   accountAuthority,
+  authorityGrant,
   type DeviceCallAuthority,
   WORKER_AUTHORITY,
 } from "./device-call-authority.js";
@@ -1435,6 +1436,91 @@ export class SandboxService {
       signal: sig,
       release,
     };
+  }
+
+  /**
+   * A local host can outlive sandbox suspension. Expose only a status read and the exact
+   * turn stop, both under one shared lease. The caller gates each dispatch separately.
+   */
+  async withTargetStop<T>(
+    ctx: Pick<SandboxUseContext, "orgId" | "deviceId" | "authority">,
+    conversationId: string,
+    timeoutMs: number,
+    run: (
+      instanceId: string,
+      running: () => Promise<boolean>,
+      stop: () => Promise<Uint8Array>,
+    ) => Promise<T>,
+    signal: AbortSignal,
+  ): Promise<T | undefined> {
+    const { deviceId, orgId, authority } = ctx;
+    const grant = authorityGrant(authority)?.narrow;
+    if (
+      grant?.entry !== "conversationTarget" ||
+      grant.targetCall !== "stop" ||
+      grant.orgId !== orgId ||
+      grant.deviceId !== deviceId ||
+      grant.plugin !== "local-agents" ||
+      grant.owner.conversationId !== conversationId ||
+      !(await grant.live())
+    )
+      throw new Error("Invalid local turn stop authority");
+    const current = await this.currentInstance(deviceId);
+    if (!current) return;
+    const invoke = async (p: TaggedProvider, h: SandboxHandle, sig: AbortSignal) => {
+      const name = "local-agents.agents";
+      const status = p.serviceStatus?.bind(p);
+      const request = p.serviceRequest?.bind(p);
+      if (!status || !request) throw deviceUnavailable(grant.provider);
+      const body = new TextEncoder().encode(JSON.stringify({ op: "stop", conversationId }));
+      return run(
+        h.id,
+        async () => (await status(h, name, sig)).state === "running",
+        () => request(h, name, body, { timeoutMs, signal: sig }),
+      );
+    };
+    const result = await this.ifRunning(
+      deviceId,
+      { createdAt: current.createdAt, maintenance: true, authority },
+      invoke,
+      signal,
+    );
+    if (result.kind === "ran") return result.value;
+    if (
+      result.kind !== "not_running" ||
+      result.status !== "suspended" ||
+      grant.provider !== LOCAL_DEVICE_PROVIDER
+    )
+      return;
+    const lease = await this.leases.acquireShared(
+      deviceId,
+      this.cap,
+      signal,
+      this.config.get().sandbox.lockWaitSeconds * 1000,
+    );
+    try {
+      const row = await this.readRow(ctx);
+      if (
+        !row?.handle ||
+        row.provider !== grant.provider ||
+        row.created_at.getTime() !== current.createdAt.getTime() ||
+        (row.status !== "suspended" && row.status !== "running")
+      )
+        return;
+      const found = await this.require(deviceId, orgId);
+      if (found.plugin !== grant.provider || !(await grant.live()))
+        throw deviceUnavailable(grant.provider);
+      const p = this.bindProvider(found, { deviceId, lease, authority });
+      // abort-any(rare): one owner-requested turn stop under a shared lease
+      const sig = AbortSignal.any([signal, lease.signal]);
+      sig.throwIfAborted();
+      const answer = await invoke(p.impl, bareHandle(row.handle), sig);
+      if (!(await lease.renew())) throw new SandboxLockLostError(deviceId);
+      sig.throwIfAborted();
+      return answer;
+    } finally {
+      await lease.release();
+    }
   }
 
   /**

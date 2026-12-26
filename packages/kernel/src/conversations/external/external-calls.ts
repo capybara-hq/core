@@ -36,7 +36,7 @@ export interface ExternalCallJobData {
   call: ExternalCall;
   /**
    * `start` / `send`: the `deliverySeq` of the `external_user_message` it delivers; `stop` /
-   * `deleted`: the conversation's last event seq when it was owed (only its job id uses it).
+   * `deleted`: the conversation's last event seq when owed. Local stop retries also check this boundary.
    */
   seq?: number;
   /** `answer`: the request and the chosen option. */

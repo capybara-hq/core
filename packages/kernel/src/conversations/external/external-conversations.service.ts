@@ -1409,6 +1409,31 @@ export class ExternalConversationsService {
     return stalled.rows.length;
   }
 
+  /** Stop jobs carry the event position at the click. A delayed retry must not
+   * interrupt a later turn or append a failure after the original turn finished.
+   * Ignore unattributed notices and terminal events for other messages. */
+  private async stoppedTurnFinished(d: ExternalCallJobData): Promise<boolean> {
+    if (d.seq === undefined) return false;
+    const events = this.db
+      .selectFrom("conversation_events")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId);
+    const atClick = events
+      .select(sql<string>`payload->>'messageId'`.as("message_id"))
+      .where("type", "=", "external_user_message")
+      .where("seq", "<=", d.seq)
+      .orderBy("seq", "desc")
+      .limit(1);
+    const terminal = await events
+      .select("seq")
+      .where("seq", ">", d.seq)
+      .where("type", "=", "external_turn")
+      .where(sql<string>`payload->>'treeId'`, "is not", null)
+      .where(sql<string>`payload->>'turnId'`, "=", atClick)
+      .executeTakeFirst();
+    return !!terminal;
+  }
+
   private async deliverOne(
     d: ExternalCallJobData,
     last: boolean,
@@ -1464,6 +1489,8 @@ export class ExternalConversationsService {
       }
     }
     const ext = conv.external;
+    const localStop = ext.extension === "local-agents" && d.call === "stop";
+    if (localStop && (await this.stoppedTurnFinished(d))) return;
     const localMessage = ext.extension === "local-agents" ? message?.messageId : undefined;
     let startedApproved = false;
     const skipped: { start?: SkippedHostStart } = {};
@@ -1700,6 +1727,7 @@ export class ExternalConversationsService {
         }
       }
       if (!last) throw err;
+      if (localStop && (await this.stoppedTurnFinished(d))) return;
       this.log.error("external call dropped after its retries", {
         ...fields,
         seq,

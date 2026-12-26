@@ -83,7 +83,7 @@ import {
 } from "./host-service-stop.js";
 import { HOST_STOP_REOWE_AFTER_MS } from "./host-service-stop-sweep.js";
 import { forgetHostStart, recordHostStart } from "./host-starts.js";
-import { LocalAdmissions } from "./local-admissions.js";
+import { LocalAdmissions, localRequest } from "./local-admissions.js";
 import { issuePersonHandle, personOf, revokePersonHandle } from "./person-handles.js";
 import { HOST_SCOPE_TEXT } from "./scope-text.js";
 
@@ -263,7 +263,7 @@ export class HostServiceAccess {
     @Inject(SandboxService)
     private readonly sandbox: Pick<
       SandboxService,
-      "withDeviceServices" | "devicePolicy" | "stopSuspendedLocalHost"
+      "withDeviceServices" | "devicePolicy" | "stopSuspendedLocalHost" | "withTargetStop"
     >,
     @Inject(DeviceAccess) private readonly access: Pick<DeviceAccess, "usable">,
     @Inject(DevicesService) private readonly devices: Pick<DevicesService, "list">,
@@ -657,6 +657,57 @@ export class HostServiceAccess {
     a.digest = placement.digest;
     const refusal = await this.startRefusal(caller, a.orgId, req.service);
     if (refusal) throw refusal;
+    const invocation = r.invocation;
+    // A stop has no ensure authority, including name-only probes. Keep both calls
+    // gated and recheck placement, consent and policy between status and dispatch.
+    if (invocation?.call === "stop") {
+      const body = localRequest(req.body);
+      if (
+        body.op !== "stop" ||
+        body.conversationId !== invocation.conversationId ||
+        id !== "local-agents.agents"
+      )
+        throw new DeviceAccessError("invalid_request", HOST_SCOPE_TEXT);
+      const guarded = <T>(send: () => Promise<T>) =>
+        this.gate.admit(
+          a,
+          id,
+          placement.digest,
+          () => {
+            if (!a.live()) throw restarting();
+            return send();
+          },
+          () => this.admissions.validate(a, id, placement.placement_id),
+          async () => {
+            const denied = await this.startRefusal(caller, a.orgId, req.service);
+            if (denied) throw denied;
+          },
+        );
+      const response = await this.sandbox.withTargetStop(
+        a.use,
+        body.conversationId,
+        req.timeoutMs,
+        async (instanceId, running, stop) => {
+          await this.admissions.prepare(
+            a,
+            id,
+            placement.placement_id,
+            instanceId,
+            req.body,
+            invocation,
+          );
+          if (!(await guarded(running))) return;
+          return guarded(stop);
+        },
+        a.signal,
+      );
+      if (!response)
+        throw new DeviceAccessError(
+          "not_running",
+          "The host service is not running; nothing was started.",
+        );
+      return response;
+    }
     const { network } = await this.sandbox.devicePolicy({ orgId: a.orgId, deviceId: a.deviceId });
     if (ifRunning) {
       const st = await this.onDevice(caller, req.service, a, (h, p, sig) =>
@@ -675,7 +726,6 @@ export class HostServiceAccess {
     }
     // from here the service may act: a timeout of this call never says nothing was sent
     if (scope !== null) scope.reached = true;
-    const invocation = r.invocation;
     return this.sandbox.withDeviceServices(
       a.use,
       requireHostServices,

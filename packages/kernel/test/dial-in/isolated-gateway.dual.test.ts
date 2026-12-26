@@ -4235,6 +4235,65 @@ it("reaches a conversation target's own services by its call kind, as the owner"
   const stop = await of("stop");
   if (!stop) throw Error("Expected the conversation's owner");
   await s.silent(() => ensure(stop));
+  // The local host outlives idle suspension. Only the exact owner stop may reach it.
+  await suspendSeam(s);
+  // The same 40 s budget covers 5 s plus the 30 s answer margin in every case.
+  const rawRequest = async (payload: unknown, service = name) =>
+    s.child.work(
+      await s.x.capture(40000),
+      {
+        method: "serviceRequest",
+        args: {
+          h: s.h,
+          name: service,
+          body: new TextEncoder().encode(JSON.stringify(payload)),
+          timeoutMs: 5000,
+        },
+      } as never,
+      { kind: "account", accountId: s.owner, conversationId },
+      40000,
+    );
+  const exact = { op: "stop", conversationId };
+  await s.silent(() => rawRequest({ op: "detect" }));
+  await s.silent(() => rawRequest({ ...exact, extra: true }));
+  await s.silent(() => rawRequest({ ...exact, conversationId: "invalid" }));
+  await s.silent(() => rawRequest(exact, "browser.browser"));
+  const control = await s.drive(() => rawRequest(exact), {
+    "service.request": { body: Buffer.from("ok").toString("base64") },
+  });
+  expect(control.outcome).toMatchObject({ ok: true });
+  expect(control.bodies).toEqual([expect.objectContaining({ op: "service.request", name })]);
+  const interrupt = (authority: DeviceCallAuthority, target = conversationId) =>
+    s.sandbox.withTargetStop(
+      { orgId, deviceId: s.x.deviceId, authority },
+      target,
+      5000,
+      async (_handle, running, sendStop) => (await running()) && (await sendStop()),
+      AbortSignal.timeout(10000),
+    );
+  await s.silent(() => interrupt(send));
+  await s.silent(() => interrupt(stop, randomUUID()));
+  const interrupted = await s.drive(() => interrupt(stop), {
+    "service.status": seamStatus(name),
+    "service.request": { body: Buffer.from("ok").toString("base64") },
+  });
+  expect(interrupted.outcome).toMatchObject({ ok: true });
+  expect(interrupted.bodies).toEqual([
+    { op: "service.status", name },
+    expect.objectContaining({
+      op: "service.request",
+      name,
+      body: Buffer.from(JSON.stringify({ op: "stop", conversationId })).toString("base64"),
+    }),
+  ]);
+  const row = await db
+    .selectFrom("device_instances")
+    .select("status")
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", s.x.deviceId)
+    .executeTakeFirstOrThrow();
+  expect(row.status).toBe("suspended");
+  await instanceStatus(s.x.deviceId, "running");
   // another plugin borrows nothing
   expect(await of("send", "other-target")).toBeNull();
   // the owner changed, then the conversation was deleted: dropped, and the held authority ends
