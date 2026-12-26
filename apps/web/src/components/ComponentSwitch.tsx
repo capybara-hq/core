@@ -368,13 +368,7 @@ export function ComponentSwitchList({
             <ItemListItem
               key={keyOf(c)}
               title={name}
-              tag={{ label: t(`kind.${c.kind}`) }}
               mark={{ text: name, image: c.icon ?? null }}
-              marks={
-                <Text variant="small" tone={state.tone}>
-                  {state.label}
-                </Text>
-              }
               actions={
                 actions.length > 0 &&
                 actions.map((a) =>
@@ -398,14 +392,24 @@ export function ComponentSwitchList({
                 )
               }
               meta={
-                description && (
-                  <>
-                    <Text variant="prose" tone="muted">
-                      {description}
+                <>
+                  <Stack direction="row" gap={8} align="center" wrap>
+                    <Text variant="small" tone="muted">
+                      {t(`kind.${c.kind}`)}
                     </Text>
-                    <HiddenCharactersWarning texts={[description]} />
-                  </>
-                )
+                    <Text variant="small" tone={state.tone}>
+                      {state.label}
+                    </Text>
+                  </Stack>
+                  {description && (
+                    <>
+                      <Text variant="prose" tone="muted" pre>
+                        {description}
+                      </Text>
+                      <HiddenCharactersWarning texts={[description]} />
+                    </>
+                  )}
+                </>
               }
             />
           );
