@@ -1142,6 +1142,7 @@ describe("/admin/plugins/extensions/[name]: the extension page of a plugin's own
       "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
       "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
       "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
+      "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
       [`GET /api/v1/admin/catalog/items/${ITEM_ID}`]: () =>
         json(200, {
           item: {
