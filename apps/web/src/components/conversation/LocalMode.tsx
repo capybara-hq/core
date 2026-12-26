@@ -236,7 +236,7 @@ export function useLocalMode(
       return { status: "failed", message: t("stale") };
     // A remount owns a new UI, but the original cache may still show the old authorization.
     // Session reset clears the query object. Never refresh a replacement account or device.
-    const cachedRow = () => qc.getQueryCache().find({ queryKey: row.queryKey, exact: true });
+    const cachedRow = () => qc.getQueryCache().find(row);
     const originalRow = cachedRow();
     function sameTarget() {
       const cached = qc.getQueryData<Conversation>(row.queryKey);
