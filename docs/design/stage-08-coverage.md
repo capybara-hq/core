@@ -28,7 +28,13 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
   row 83 at y=474.5 on desktop and y=411 on compact after Back. The selected graph
   used three memories and reduced motion. Opening its controls preserved canvas pixels. At plugins `afed8739`, opening a
   search hit moved focus to the detail panel and closing returned it to search.
+  At plugins `b075be5f`, the workflow list owns the inset within its flush settings card.
+  The owner fixture exposed General and the member fixture omitted it.
   These runs do not verify live service data, release packages or operating system input.
+- **Input boundaries**. Chromium and WebKit each passed four navigation scenarios
+  (`playwright-both.log` and `webkit-both.log`). A narrow fine pointer retains management
+  pages. With touch emulation, audit and evaluation offer the desktop notice while
+  identities, channels and connectors remain readable. Back returns to the list.
 - **Open work**. Pending entries, unsupported fixture variants, real phone keyboard,
   assistive technology, Windows and deployment permissions remain separate gates.
 
@@ -156,7 +162,7 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 | `collab · org.page index` | ListPage | Test admin, owner fixture | project cards | en 390/1440 | System default | Opened via project card | `../08-D-plugins/collab-green.log` |
 | `collab · org.page ?project=KEY` | ListPage | Test admin, owner fixture | board | en 390/1440 | System default | Opened via project card | `../08-D-plugins/collab-green.log` |
 | `collab · org.page ?project=KEY&view=list` | ListPage | Test admin, owner fixture | filters, sort, URL page, Back and reload | en 390/1440 | System default | Page, filter and sort retained. Anchor restored on Back | `../08-D-plugins/collab-green.log` |
-| `collab · org.page ?project=KEY&settings=1` | SettingsPage | — | access and sections | — | — | Pending | — |
+| `collab · org.page ?project=KEY&settings=1` | SettingsPage | Test admin, owner and member fixtures | Keyboard section changes and workflow rows | zh/en 320/390/1440 | Both | Current section visible on 108 visits, no page overflow | `settings2/observed.json` |
 | `collab · org.page ?item=KEY-n` | DetailPage | Test admin, owner fixture | summary and history | en 390/1440 | System default | Page, filter and sort retained. Anchor restored on Back | `../08-D-plugins/collab-green.log` |
 | `collab · conversation.panel ItemPanel` | slot | — | slot | — | — | Pending | — |
 | `collab · conversation.properties.section ItemProperties` | slot | — | slot | — | — | Pending | — |
