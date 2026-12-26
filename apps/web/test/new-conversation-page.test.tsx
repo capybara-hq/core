@@ -18,9 +18,16 @@ import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { conversationTargetsQuery } from "../src/lib/query/targets";
 import { onboardingConversationPath } from "../src/lib/routes";
 import { bodyOf, json, stubApi } from "./support/api";
-import { draftText, sendComposer, typeComposer } from "./support/composer";
+import {
+  appendTokens,
+  draftSegments,
+  draftText,
+  sendComposer,
+  typeComposer,
+} from "./support/composer";
 import {
   CONV,
   DEVICES,
@@ -1655,6 +1662,105 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box");
   });
 
+  it("keeps references intact when a local launch cannot accept them", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    const user = userEvent.setup();
+    typeComposer("read ");
+    appendTokens([{ kind: "file", id: "lf1", label: "report.pdf" }]);
+    const before = draftSegments();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    sendComposer();
+    expect(await screen.findByText(en.chat.targetNoReferences)).toBeTruthy();
+    await vi.waitFor(() => expect(draftSegments()).toEqual(before));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("never falls back to a cloud agent when a local target disappears mid-draft", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const row = targetItem("codex", "Codex CLI", [
+      deviceOptions("e1", true, {
+        efforts: ["deep.strict"],
+        defaults: { model: "m2", effort: "deep.strict" },
+      }),
+    ]);
+    const { client } = await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([{ ...row, target: { ...row.target, icon: { light: "/codex.svg" } } }]),
+    );
+    expect(document.querySelectorAll('[data-part="agent-row"]')).toHaveLength(1);
+    const model = await screen.findByRole("button", {
+      name: /Switch model: Model Two.*deep.strict/,
+    });
+    expect(model.querySelector("img")?.getAttribute("src")).toBe("/codex.svg");
+    typeComposer("local draft");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    expect(picker(en.chat.pickModel)).toBeNull();
+    expect(picker(en.chat.permission.label)).toBeNull();
+    sendComposer();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(draftText()).toBe("local draft");
+  });
+
+  it("invalidates a pending launch review when another device offers the same mode", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const policy = { tier: "full", requiresOwnerReview: true, canSwitch: false, restarts: false };
+    const first = deviceOptions("e1", true, {
+      modes: [{ ...opt("plan", "Elevated"), policy, launch: { agent: "codex", mode: "plan" } }],
+    });
+    const second = deviceOptions("e2", true, {
+      models: [],
+      efforts: [],
+      modes: [
+        {
+          ...opt("plan", "Inspect"),
+          policy: { ...policy, tier: "read-only", requiresOwnerReview: false },
+        },
+      ],
+      defaults: { model: "m1", effort: "low", mode: "missing" },
+    });
+    const target = (devices: unknown[]) => targetItem("codex", "Codex CLI", devices);
+    const { client } = await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([target([first, second])]),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Mode: Elevated/ }));
+    expect((await screen.findByRole("menuitemradio", { name: "Elevated" })).textContent).toContain(
+      "Full access",
+    );
+    await user.keyboard("{Escape}");
+    sendComposer("go");
+    expect((await screen.findByRole("dialog")).textContent).toContain("Elevated");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [target([second])] });
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+    expect(picker(en.chat.pickModel)).toBeNull();
+    expect(picker(en.chat.pickEffort)).toBeNull();
+    expect(picker(en.chat.pickMode)?.textContent).toContain(en.chat.effortDefault);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await user.click(picker(en.chat.pickMode) as HTMLElement);
+    const item = await screen.findByRole("menuitemradio", { name: "Inspect" });
+    expect(item.textContent).toContain("Read only");
+    await user.click(item);
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ deviceId: "e2", mode: "plan", message: { text: "go" } });
+    expect(body).not.toHaveProperty("confirmedLaunch");
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("effort");
+  });
+
   it("pickers show the target's models, efforts and modes", async () => {
     await renderRouteWithCache(
       "/",
@@ -1846,7 +1952,8 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       await user.click(sheet.getByText("High"));
       await user.keyboard("{Escape}");
     } else {
-      const trigger = picker(en.chat.pickModel) as HTMLButtonElement;
+      expect(picker(en.chat.pickModel)).toBeNull();
+      const trigger = picker(en.chat.pickEffort) as HTMLButtonElement;
       expect(trigger.disabled).toBe(false);
       await user.click(trigger);
       const menu = within(await screen.findByRole("menu"));

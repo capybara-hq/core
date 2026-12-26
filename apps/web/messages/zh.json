@@ -2141,8 +2141,16 @@
     "deviceDeleted": "设备已删除",
     "pickEffort": "思考程度",
     "pickMode": "模式",
+    "modeTier": {
+      "read-only": "只读",
+      "ask": "询问",
+      "edits": "可编辑",
+      "auto": "自动",
+      "full": "完全访问"
+    },
     "targetNotReady": "此设备上未就绪",
     "targetDeviceOnly": "这个本地智能体只在这台设备上",
+    "targetNoReferences": "本地智能体仅支持纯文本。请移除内联引用和技能，或切换到云端智能体。",
     "targetNoFiles": "本地智能体只接收文字。请移除附件后再发送。",
     "nextMessage": "从下一条消息起生效",
     "agentDefault": "智能体默认",

@@ -4,7 +4,6 @@ import {
   Button,
   Dialog,
   type IconName,
-  type ModeMenuProps,
   type PickerProps,
   Stack,
   Text,
@@ -161,44 +160,6 @@ function fullAccessBody(
   return p.owner === true
     ? t("full.bodyOwner", { outside: outside ? t("full.outsideOwner") : "" })
     : t("full.body", { outside: outside ? t("full.outside") : "" });
-}
-
-/**
- * The composer's mode menu (design `ModeMenu`) from the permission picker a page passes: the
- * profiles with their icons and sentences, the review model action and the Shift+Tab hint while
- * the profile can change. A locked picker (a recorded or inherited profile) gives read-only modes
- * with its hint. The effort is not the mode menu's: the composer puts it in the model menu.
- */
-export function modeMenuFromPickers(
-  permission: PickerProps,
-  hint: NonNullable<ModeMenuProps["hint"]>,
-): ModeMenuProps {
-  const items = permission.groups.flatMap((g) => g.items);
-  return {
-    label: permission.label,
-    ...(!items.some((it) => it.checked) && permission.value && { status: permission.value }),
-    modes: items.map((it) => ({
-      id: it.id,
-      label: it.label,
-      icon: it.icon ?? "shield-check",
-      description: it.description ?? "",
-      ...(it.checked ? { checked: true } : {}),
-      ...(it.disabled ? { disabled: true } : {}),
-      ...(it.tag !== undefined ? { tag: it.tag } : {}),
-      ...(it.detail !== undefined ? { detail: it.detail } : {}),
-    })),
-    onPickMode: permission.onPick,
-    ...(permission.note !== undefined ? { note: permission.note } : {}),
-    ...(permission.notice !== undefined ? { notice: permission.notice } : {}),
-    ...(permission.locked !== undefined
-      ? { locked: permission.locked.hint }
-      : permission.disabled
-        ? {}
-        : { hint }),
-    ...(permission.disabled ? { disabled: true } : {}),
-    ...(permission.action !== undefined ? { action: permission.action } : {}),
-    ...(permission.manage !== undefined ? { manage: permission.manage } : {}),
-  };
 }
 
 type Consent = { deviceId: string; project: string | null; scopeRevision: string };

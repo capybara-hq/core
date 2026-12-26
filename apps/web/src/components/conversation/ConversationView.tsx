@@ -38,6 +38,7 @@ import {
 } from "../../lib/query/conversation";
 import { keys as queryKeys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
+import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWhoWaits } from "../../lib/query/who-waits";
 import { runParts } from "../../lib/run-row";
 import { browserShare, shareOrCopy } from "../../lib/share";
@@ -100,7 +101,13 @@ import { PlanningBlock, Thread, type ThreadProps } from "./Thread";
 import { useBackgroundLive } from "./useBackgroundLive";
 import { type SendResult, useConversation } from "./useConversation";
 import { useRootPermissionSubscription } from "./useRootPermissionSubscription";
-import { lockedDevicePicker, lockedProjectPicker, useSelection } from "./useSelection";
+import {
+  cloudSelection,
+  lockedDevicePicker,
+  lockedProjectPicker,
+  useRecordedSelection,
+  useSelection,
+} from "./useSelection";
 
 /**
  * "Turn N · <elapsed> elapsed" in the properties panel's Context section (layered shell spec §6):
@@ -231,7 +238,22 @@ export function useConversationPage(
   const providers = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) }).data
     ?.providers;
   const ask = useEnableAsk(orgId);
-  const selection = useSelection(providers, agent, conv.conversation?.selection, { ask });
+  const scopeKey = JSON.stringify([
+    orgId,
+    "conversation",
+    conversationId,
+    external ? [external.extension, external.targetKey] : conv.conversation?.agentId,
+    conv.conversation?.deviceId,
+  ]);
+  const selection = useSelection(providers, agent, conv.conversation?.selection, { ask, scopeKey });
+  const targets = useQuery({
+    ...conversationTargetsQuery(orgId),
+    enabled: !!external?.model && conv.conversation?.accountId === session.me.account.id,
+  });
+  const targetDevice = targets.data?.targets
+    .find((x) => x.extension === external?.extension && x.target.key === external?.targetKey)
+    ?.target.devices.find((d) => d.deviceId === conv.conversation?.deviceId);
+  const recorded = useRecordedSelection(scopeKey, external, targetDevice);
   const deviceQ = conversationDeviceQuery(orgId, conversationId);
   const device = useQuery({
     ...deviceQ,
@@ -524,14 +546,17 @@ export function useConversationPage(
   // Where compaction is possible: an eval conversation never renders this page (the kernel answers
   // 404; the trajectory viewer shows it), and a sub-agent's is refused (conversation.read_only).
   const canCompact =
-    conv.conversation !== undefined && !conv.conversation.parentConversationId && !isExternal;
+    isRoot &&
+    conv.conversation?.kind === "chat" &&
+    conv.conversation.accountId === session.me.account.id;
+  const compactBusy = active || conv.compaction !== null || compactMutation.isPending;
   const compactItem: TitleBarMenuItem[] = canCompact
     ? [
         {
           id: "compact",
           label: t("compact"),
           icon: "chevrons-up-down",
-          disabled: active,
+          disabled: compactBusy,
           onSelect: () => {
             void compact().catch((e: unknown) => toast.error(errorMessage(e)));
           },
@@ -760,32 +785,22 @@ export function useConversationPage(
                 },
               }
             : {})}
-          pickers={
-            external !== null
-              ? {
-                  // a local agent keeps its own model and effort: shown, not chosen
-                  model: {
-                    label: t("pickModel"),
-                    value: external.label,
-                    locked: { hint: t("external.modelLocked") },
-                    groups: [],
-                    onPick: () => {},
-                  },
-                }
-              : {
-                  ...(permissionPicker ? { permission: permissionPicker } : {}),
-                  model: selection.modelPicker,
-                  ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
-                }
+          selection={
+            isExternal
+              ? recorded
+              : cloudSelection(scopeKey, selection, permissionPicker, t("permission.modeSwitch"))
           }
           placeholder={t("placeholder")}
           // the context window used; `fail` from the default compaction threshold (members cannot
           // read the org's own setting)
           {...(contextPct !== null
             ? {
-                context: {
-                  pct: contextPct,
-                  over: contextPct >= COMPACTION_DEFAULTS.threshold * 100,
+                usage: {
+                  context: {
+                    pct: contextPct,
+                    over: contextPct >= COMPACTION_DEFAULTS.threshold * 100,
+                  },
+                  ...(canCompact && !compactBusy ? { onCompact: compact } : {}),
                 },
               }
             : {})}

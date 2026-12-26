@@ -1,4 +1,4 @@
-import { cleanup, renderHook, screen, within } from "@testing-library/react";
+import { act, cleanup, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import type { ReactNode } from "react";
@@ -234,6 +234,32 @@ describe("bulk follows the rows on screen", () => {
 });
 
 describe("a model disabled after it was saved keeps its name", () => {
+  it("ignores a late cloud pick acknowledgement after a device round trip", () => {
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <NextIntlClientProvider locale="en" messages={en}>
+        {children}
+      </NextIntlClientProvider>
+    );
+    const { result, rerender } = renderHook(
+      (scopeKey: string) =>
+        useSelection(
+          [{ provider: "a", models: [model("one") as ModelInfo] }],
+          undefined,
+          undefined,
+          { scopeKey },
+        ),
+      { initialProps: "device A", wrapper },
+    );
+    const old = result.current;
+    act(() => old.modelPicker.onPick("a\u0000one"));
+    const pending = result.current.pending;
+    expect(pending.model?.model).toBe("one");
+    rerender("device B");
+    rerender("device A");
+    act(() => old.sent(pending));
+    expect(result.current.model).toBeNull();
+  });
+
   it("the composer's picker shows the model id when the list no longer has it", () => {
     const wrapper = ({ children }: { children: ReactNode }) => (
       <NextIntlClientProvider locale="en" messages={en}>

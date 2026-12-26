@@ -13,9 +13,11 @@ import {
   type ComposerMenuProps,
   type ComposerPlace,
   type ComposerSegment,
+  type ComposerSelection,
   type ComposerTokenData,
   type ComposerTokenKind,
   type ComposerTrigger,
+  type ComposerUsage,
   commandScore,
   Dialog,
   Field,
@@ -24,7 +26,6 @@ import {
   formatRelative,
   Input,
   isTouchPointer,
-  type PickerProps,
   Stack,
   typeBadge,
   useComposerMenu,
@@ -41,6 +42,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -86,7 +88,6 @@ import { useErrorMessage } from "../../lib/use-error-message";
 import { useRunStateValue } from "../client-ext/run-state";
 import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { type DraftFile, useDraftFiles } from "../use-draft-files";
-import { modeMenuFromPickers } from "./PermissionPicker";
 import { MAX_PROJECT_FILES, ProjectFilesPicker } from "./ProjectFilesPicker";
 import type { SendResult } from "./useConversation";
 
@@ -425,7 +426,7 @@ export const promptCommand = (p: Pick<ConnectorPrompt, "connectorSlug" | "name">
 /**
  * The open composer menu (composer menus spec §1–§4, composer inline tokens spec §4): its kind;
  * whether it follows a trigger typed in the text (`@` or `/`; its query is the text typed after
- * it) or was opened without one (+, whose query is `q`, the compact sheet's search field); where
+ * it) or came from + (the panel search never changes the draft); where
  * a `/` trigger stands (`atStart`); what an `@` menu lists (everything, or the library's files
  * only: + → File library); and the connector whose resources it lists (its second level).
  */
@@ -600,11 +601,11 @@ export function ComposerBar({
   waiting,
   stop,
   onSend,
-  pickers,
+  selection,
   place,
   quickActions,
   agents,
-  context,
+  usage,
   placeholder,
   sendDisabled,
   initialDraft,
@@ -636,14 +637,7 @@ export function ComposerBar({
   waiting?: "skip" | "hold" | null | undefined;
   stop?: { onStop(): void; stopping: boolean };
   onSend(m: ComposerMessage): Promise<SendResult>;
-  /** The agent picker is absent on the new conversation page (its agents row picks). */
-  pickers: {
-    agent?: PickerProps;
-    /** The conversation's permission profile (design slot order). */
-    permission?: PickerProps;
-    model: PickerProps;
-    effort?: PickerProps;
-  };
+  selection: ComposerSelection;
   /**
    * The top strip (composer menus spec §6, §7): the device, then its project (absent when the
    * device offers none); both locked on an existing conversation. Absent without a device choice.
@@ -653,8 +647,7 @@ export function ComposerBar({
   quickActions?: ReactNode;
   /** The agent map's entry (`AgentsChip`, AC3), after the quick actions; a conversation's only. */
   agents?: ReactNode;
-  /** The context meter before the mode button: `pct` of the window used, `over` from the threshold. */
-  context?: { pct: number; over: boolean } | undefined;
+  usage?: ComposerUsage;
   placeholder: string;
   /** Nothing can be sent yet (a new conversation whose agent, or a thread, is still loading). */
   sendDisabled?: boolean;
@@ -743,9 +736,18 @@ export function ComposerBar({
   };
 
   const [menu, setMenu] = useState<MenuState | null>(null);
-  /** What a menu opened through `openTrigger` (a + row) lists once its trigger is reported. */
-  const opening = useRef<Pick<MenuState, "scope" | "level"> | null>(null);
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
+  // Results from a previous scope cannot insert text into the current draft.
+  const [menuScope, setMenuScope] = useState({ key: selection.scopeKey });
+  const liveScope = useRef(menuScope);
+  useLayoutEffect(() => {
+    liveScope.current = menuScope;
+  }, [menuScope]);
+  if (menuScope.key !== selection.scopeKey) {
+    setMenuScope({ key: selection.scopeKey });
+    setMenu(null);
+    setArgsFor(null);
+  }
   const [args, setArgs] = useState<Record<string, string>>({});
   const [rendering, setRendering] = useState(false);
   const draft = useRef<{ key: string; id: string } | undefined>(initialDraft?.id);
@@ -877,12 +879,13 @@ export function ComposerBar({
     let args = sent.text;
     let shown = sent.shown;
     let typedInvoke = false;
-    if (invoke === undefined) {
+    if (!textOnly && invoke === undefined) {
       const typed = parseSlashCommand(sent.text);
       if (typed !== null) {
         resolving.current = true;
         const list = skills ?? (await loadSkills().finally(() => (resolving.current = false)));
         resolving.current = false;
+        if (liveScope.current !== menuScope) return;
         const found = findInvocable(list, typed.name);
         if (found !== undefined) {
           // a project skill typed by its bare name is invoked as `project:<name>`
@@ -1001,15 +1004,10 @@ export function ComposerBar({
       return;
     }
     const kind = tr.trigger === "@" ? "at" : "slash";
-    // what a + row asked the new menu to list, taken once here: the updater below stays pure
-    // (StrictMode calls it twice)
-    const following = menu?.trigger === true && menu.kind === kind;
-    const extra = following ? {} : (opening.current ?? {});
-    if (!following) opening.current = null;
     setMenu((cur) =>
       cur?.trigger && cur.kind === kind
         ? { ...cur, q: tr.query, atStart: tr.atStart }
-        : { kind, trigger: true, q: tr.query, atStart: tr.atStart, ...extra },
+        : { kind, trigger: true, q: tr.query, atStart: tr.atStart },
     );
     if (kind === "slash" && !(menu?.trigger && menu.kind === "slash")) {
       void loadSkills(true);
@@ -1017,23 +1015,24 @@ export function ComposerBar({
     }
   }
 
-  /** + (or the footer's `/`): the `/` menu, its trigger typed at the caret. */
-  function openSlash() {
+  // The footer opens an inline trigger. The add panels keep their searches out of the draft.
+  function openInline(kind: "slash" | "at") {
     setMenu(null);
-    opening.current = null;
-    editor.current?.openTrigger("/");
+    editor.current?.openTrigger(kind === "slash" ? "/" : "@");
     refocus();
   }
 
-  /**
-   * + (or the footer's `@`): the `@` menu, its trigger typed at the caret; `files` lists only the
-   * library's files (+ → File library), `level` opens straight on a connector's resources.
-   */
-  function openAt(extra: Pick<MenuState, "scope" | "level"> = {}) {
-    setMenu(null);
-    opening.current = extra;
-    editor.current?.openTrigger("@");
-    refocus();
+  function openPanel(source: "skills" | "files" | MentionableConnector) {
+    openMenu({
+      kind: source === "skills" ? "slash" : "at",
+      trigger: false,
+      q: "",
+      ...(source === "files"
+        ? { scope: "files" }
+        : typeof source === "object"
+          ? { level: source }
+          : {}),
+    });
   }
 
   /**
@@ -1086,6 +1085,7 @@ export function ComposerBar({
     setRendering(true);
     try {
       const r = await renderPrompt({ p, values });
+      if (liveScope.current !== menuScope) return;
       // where the `/` and its query stood; the rest of the draft stays
       editor.current?.insertText(r.text);
       setArgsFor(null);
@@ -1118,7 +1118,9 @@ export function ComposerBar({
     ...connectorsQuery(orgId),
     enabled: menu?.kind === "slash",
   }).data?.connectors;
-  const wantsConnectors = menu !== null && menu.kind !== "slash" && agentId !== undefined;
+  const addPanel = menu !== null && !menu.trigger && menu.kind !== "plus";
+  const wantsConnectors =
+    menu !== null && (menu.kind !== "slash" || addPanel) && agentId !== undefined;
   const mentionableQ = useQuery({
     ...mentionableConnectorsQuery(orgId, agentId ?? ""),
     enabled: wantsConnectors,
@@ -1319,7 +1321,7 @@ export function ComposerBar({
         ? {
             drill: {
               label: t("composerMenu.drill", { name: c.name }),
-              onDrill: () => (fromPlus ? openAt({ level: c }) : drillInto(c)),
+              onDrill: () => (fromPlus ? openPanel(c) : drillInto(c)),
             },
           }
         : {}),
@@ -1501,7 +1503,7 @@ export function ComposerBar({
           ...(drafts.limits.available
             ? {}
             : { disabled: true, description: t("filesUnavailable") }),
-          onSelect: () => openAt({ scope: "files" }),
+          onSelect: () => openPanel("files"),
         },
         ...(project !== undefined
           ? [
@@ -1525,7 +1527,12 @@ export function ComposerBar({
       id: "abilities",
       label: t("composerMenu.abilities"),
       items: [
-        { id: "skills", label: t("composerMenu.skills"), icon: "skills", onSelect: openSlash },
+        {
+          id: "skills",
+          label: t("composerMenu.skills"),
+          icon: "skills",
+          onSelect: () => openPanel("skills"),
+        },
       ],
     },
     {
@@ -1628,6 +1635,28 @@ export function ComposerBar({
         : "composerMenu.noAtMatch",
     );
   };
+  const panel: ComposerMenuProps["panel"] = addPanel
+    ? {
+        activeId: level ? `connector:${level.id}` : menu.kind === "slash" ? "skills" : "library",
+        title: level
+          ? t("composerMenu.resourcesHead", { name: level.name })
+          : t(menu.kind === "slash" ? "composerMenu.skills" : "composerMenu.library"),
+        groups: plusContent().map((group) =>
+          group.id === "connectors"
+            ? {
+                ...group,
+                items: group.items.map((item) =>
+                  item.drill ? { ...item, onSelect: item.drill.onDrill } : item,
+                ),
+              }
+            : group,
+        ),
+        onBack: () => {
+          setMenu({ kind: "plus", trigger: false, q: "" });
+          refocus();
+        },
+      }
+    : undefined;
   const menuProps: ComposerMenuProps | null =
     menu === null
       ? null
@@ -1658,21 +1687,23 @@ export function ComposerBar({
                 ? { notice: { action: guidanceAction } }
                 : {}
             : {}),
-          ...(level !== undefined
-            ? {
-                level: {
-                  title: t("composerMenu.resourcesHead", { name: level.name }),
-                  onBack: () =>
-                    setMenu((cur) => {
-                      if (cur === null) return cur;
-                      const { level: _level, ...rest } = cur;
-                      return rest;
-                    }),
-                },
-              }
-            : {}),
+          ...(panel
+            ? { panel }
+            : level !== undefined
+              ? {
+                  level: {
+                    title: t("composerMenu.resourcesHead", { name: level.name }),
+                    onBack: () =>
+                      setMenu((cur) => {
+                        if (cur === null) return cur;
+                        const { level: _level, ...rest } = cur;
+                        return rest;
+                      }),
+                  },
+                }
+              : {}),
           onClose: closeMenu,
-          onSwitch: (kind) => (kind === "at" ? openAt() : openSlash()),
+          onSwitch: openInline,
           onQueryChange: (q) => {
             if (!menu.trigger) {
               setMenu({ ...menu, q });
@@ -1832,7 +1863,7 @@ export function ComposerBar({
         : {})}
       // + opens the + menu (its upload row is the file picker) and closes it again
       onAttach={() => {
-        if (menu?.kind === "plus") {
+        if (menu?.kind === "plus" || addPanel) {
           setMenu(null);
           return;
         }
@@ -1841,7 +1872,7 @@ export function ComposerBar({
         openMenu({ kind: "plus", trigger: false, q: "" });
         refocus();
       }}
-      attachOpen={menu?.kind === "plus"}
+      attachOpen={menu?.kind === "plus" || addPanel}
       menu={{
         ...(menuProps !== null
           ? { node: <ComposerMenu {...menuProps} controller={menuController} /> }
@@ -1849,20 +1880,12 @@ export function ComposerBar({
         combobox: menuController.combobox,
         onKeyDown: menuController.onKeyDown,
       }}
-      pickers={pickers}
+      pickers={{}}
+      selection={selection}
       {...(place !== undefined ? { place } : {})}
-      // one mode button before send holds the permission profiles; the effort is the model menu's
-      {...(pickers.permission !== undefined
-        ? {
-            mode: modeMenuFromPickers(pickers.permission, {
-              keys: ["⇧", "Tab"],
-              text: t("permission.modeSwitch"),
-            }),
-          }
-        : {})}
       {...(quickActions !== undefined ? { quickActions } : {})}
       {...(agents !== undefined ? { agents } : {})}
-      {...(context !== undefined ? { context } : {})}
+      {...(usage !== undefined ? { usage } : {})}
       send={
         running && stop
           ? { mode: "stop", busy: stop.stopping, onClick: stop.onStop }

@@ -291,6 +291,44 @@ describe("the conversation page (ConversationPage)", () => {
       ev(4, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 }),
     ];
 
+    it("offers compaction on activation with no account window for a cloud reading", async () => {
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }),
+        [`POST ${BASE}/compact`]: () => json(202, { runId: "compact1" }),
+      });
+      await renderChat();
+      const user = userEvent.setup();
+      const trigger = await screen.findByRole("button", { name: "Context 43% used" });
+      await user.hover(trigger);
+      expect(posts(calls, `${BASE}/compact`)).toHaveLength(0);
+      await user.click(trigger);
+      const panel = await screen.findByRole("dialog");
+      expect(within(panel).getAllByRole("meter")).toHaveLength(1);
+      await user.click(within(panel).getByRole("button", { name: "Compact now" }));
+      await vi.waitFor(() => expect(posts(calls, `${BASE}/compact`)).toHaveLength(1));
+    });
+
+    it("never offers another account's compaction action", async () => {
+      api({
+        [`GET ${BASE}`]: () => json(200, CONV("c1", { accountId: "other" })),
+        [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }),
+      });
+      await renderChat();
+      fireEvent.click(await screen.findByRole("button", { name: "Context 43% used" }));
+      expect(
+        within(await screen.findByRole("dialog")).queryByRole("button", { name: "Compact now" }),
+      ).toBeNull();
+    });
+
+    it("shows usage without a compaction action during a run", async () => {
+      api({ [`GET ${BASE}/events`]: () => json(200, { events: finished(400).slice(0, -1) }) });
+      await renderChat();
+      fireEvent.click(await screen.findByRole("button", { name: "Context 43% used" }));
+      expect(
+        within(await screen.findByRole("dialog")).queryByRole("button", { name: "Compact now" }),
+      ).toBeNull();
+    });
+
     it("the composer shows the context meter at 43%", async () => {
       api({ [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }) });
       const { container } = await renderChat("en");
@@ -2798,16 +2836,44 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await vi.waitFor(() => expect(posts(calls, `${BASE}/abort`)).toHaveLength(1));
   });
 
-  it("the composer takes text only: + is disabled, the model is shown locked, not chosen", async () => {
+  it("shows the recorded local model and effort as locked values", async () => {
+    const row = external("idle");
+    api({
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...row.conversation,
+            external: {
+              extension: "local-agents",
+              targetKey: "claude-code",
+              label: "Claude Code",
+              icon: null,
+              state: "idle",
+              model: "native-7",
+              effort: "high",
+            },
+          },
+        }),
+      [`GET ${BASE}/events`]: () => json(200, { events: [log[0]] }),
+    });
+    const { container } = await renderChat();
+    await screen.findByText("fix the bug");
+    const bar = container.querySelector('[data-part="composer"]') as HTMLElement;
+    expect([...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent)).toEqual(
+      expect.arrayContaining(["native-7", "High"]),
+    );
+  });
+
+  it("the composer takes text only and omits an unrecorded local model", async () => {
     apiExternal("idle", [log[0] as never]);
     const { container } = await renderChat("en");
     await screen.findByText("fix the bug");
     const bar = container.querySelector('[data-part="composer"]') as HTMLElement;
     expect(bar.querySelector(".cb-composer-attach")?.hasAttribute("disabled")).toBe(true);
     expect(within(bar).queryByRole("button", { name: /Switch model/ })).toBeNull();
-    expect([...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent)).toContain(
-      "Claude Code",
-    );
+    expect(
+      [...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent),
+    ).not.toContain("Claude Code");
   });
 
   it.each([

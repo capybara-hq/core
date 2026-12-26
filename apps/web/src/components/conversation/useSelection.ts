@@ -1,6 +1,11 @@
 "use client";
 
-import type { PickerProps, PickerUnavailableItem } from "@capybara-hq/design";
+import type {
+  ComposerSelection,
+  ComposerSelector,
+  PickerProps,
+  PickerUnavailableItem,
+} from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useCallback, useMemo, useState } from "react";
@@ -13,8 +18,8 @@ import {
   type ProviderModels,
 } from "../../lib/agents";
 import { modelSubject } from "../../lib/catalog";
-import type { TargetDeviceOptions, TargetOption } from "../../lib/conversation-targets";
-import type { ModelRef, Selection } from "../../lib/conversations";
+import type { TargetDeviceOptions, TargetIcon } from "../../lib/conversation-targets";
+import type { ExternalConversationView, ModelRef, Selection } from "../../lib/conversations";
 import {
   chosenDeviceId,
   type Device,
@@ -41,6 +46,20 @@ export function declaredEfforts(m: ModelInfo | undefined): Effort[] {
   if (p?.schema.type !== "string" || !("enum" in p.schema)) return [];
   const values = new Set(p.schema.enum);
   return EFFORTS.filter((e) => values.has(e));
+}
+
+/** Each visit has its own identity, even when returning to the same device or conversation. */
+function useScopedChoice<T>(scopeKey: string | undefined, initial: T) {
+  const [state, setState] = useState({ scope: { scopeKey }, value: initial });
+  const { scope } = state;
+  if (scope.scopeKey !== scopeKey) setState({ scope: { scopeKey }, value: initial });
+  const update = useCallback(
+    (change: (current: T) => T) => {
+      setState((cur) => (cur.scope === scope ? { scope, value: change(cur.value) } : cur));
+    },
+    [scope],
+  );
+  return [state.value, update] as const;
 }
 
 /** What a send carries: the switch picked since the last message (sent once). */
@@ -80,6 +99,7 @@ export function useSelection(
    * message on" note (acceptance 2026-11-07). */
   opts: {
     newConversation?: boolean;
+    scopeKey?: string;
     /** "Ask to turn on" (`useEnableAsk`): each requestable model's row, and the read on open. */
     ask?: {
       rowOf(subject: ReturnType<typeof modelSubject>, entry: Requestable): EnableAskRow | null;
@@ -89,10 +109,11 @@ export function useSelection(
 ): SelectionView {
   const t = useTranslations("chat");
   const nextNote = opts.newConversation ? {} : { note: t("nextMessage") };
-  const [pending, setPending] = useState<PendingSwitch>({});
-  // The picks that just went out, shown until the next conversation read (`base` is the selection
-  // object they were sent against), so the picker does not flicker back to the old model (m6).
-  const [shown, setShown] = useState<{ pick: PendingSwitch; base: Selection | undefined }>();
+  const [{ pending, shown }, update] = useScopedChoice<{
+    pending: PendingSwitch;
+    // Acknowledged picks remain visible until the next authoritative conversation read.
+    shown?: { pick: PendingSwitch; base: Selection | undefined };
+  }>(opts.scopeKey, { pending: {} });
   const sentPick = shown !== undefined && shown.base === selection ? shown.pick : {};
   const view: PendingSwitch = { ...sentPick, ...pending };
   const agentModel = agent?.definition.model ?? null;
@@ -139,6 +160,7 @@ export function useSelection(
           const ref = { provider: p.provider, model: m.id };
           return {
             id: refId(ref),
+            ...(p.icon ? { providerIcon: { light: p.icon } } : {}),
             label: m.displayName || m.id,
             // the agent's default leads a long list with the current model (§6.16.2, §6.16.3)
             ...(sameRef(ref, agentModel) ? { tag: t("agentDefault"), pinned: true } : {}),
@@ -155,13 +177,13 @@ export function useSelection(
         for (const m of p.models) {
           const ref = { provider: p.provider, model: m.id };
           if (refId(ref) === id) {
-            setPending({ model: ref });
+            update((cur) => ({ ...cur, pending: { model: ref } }));
             return;
           }
         }
       }
     },
-    [providers],
+    [providers, update],
   );
 
   // A provider's models the org turned off that the reader may ask for follow its choices under
@@ -213,7 +235,8 @@ export function useSelection(
             },
           ],
           ...nextNote,
-          onPick: (id) => setPending((p) => ({ ...p, effort: id as Effort })),
+          onPick: (id) =>
+            update((cur) => ({ ...cur, pending: { ...cur.pending, effort: id as Effort } })),
         };
 
   return {
@@ -222,10 +245,12 @@ export function useSelection(
     pending,
     sent: useCallback(
       (p: PendingSwitch) => {
-        setPending((cur) => (cur.model === p.model && cur.effort === p.effort ? {} : cur));
-        setShown({ pick: p, base: selection });
+        update(({ pending: cur }) => ({
+          pending: cur.model === p.model && cur.effort === p.effort ? {} : cur,
+          shown: { pick: p, base: selection },
+        }));
       },
-      [selection],
+      [selection, update],
     ),
     modelPicker,
     effortPicker,
@@ -516,93 +541,173 @@ export function lockedProjectPicker(
 /** What a local agent's first message carries from the composer's pickers. */
 export type TargetPicks = { model?: string; effort?: string; mode?: string };
 
-export type TargetChoice = {
-  /** The model, effort and mode the first message carries (the person's pick, else the default). */
-  picks: TargetPicks;
-  modelPicker: PickerProps;
-  /** Undefined when the agent offers no effort on the device (the picker hides). */
-  effortPicker: PickerProps | undefined;
-  /** Takes the permission picker's place; undefined when the agent offers no mode. */
-  modePicker: PickerProps | undefined;
-};
+/** Preserve the cloud pickers' menu actions, locked values and unavailable request rows. */
+function cloudSelector(picker: PickerProps): ComposerSelector {
+  const { label, value, groups, note, notice, action, onOpen } = picker;
+  const items = groups.flatMap((g) => g.items);
+  const reason = picker.locked?.hint ?? (picker.disabled ? value : undefined);
+  return {
+    label,
+    selectedId: items.find((i) => i.checked)?.id ?? null,
+    selectedLabel: value,
+    ...(reason !== undefined ? { disabledReason: reason } : {}),
+    options: groups.flatMap(({ label: group, items }) =>
+      items.map(({ checked: _checked, description, disabled, ...option }) => ({
+        ...option,
+        ...(description ? { hint: description } : {}),
+        ...(disabled ? { disabledReason: option.tag ?? label } : {}),
+        ...(group !== undefined ? { group } : {}),
+      })),
+    ),
+    unavailable: groups.flatMap(({ label: group, unavailable }) =>
+      (unavailable ?? []).map((row) => ({
+        ...row,
+        ...(group !== undefined ? { group } : {}),
+      })),
+    ),
+    menu: {
+      ...(note !== undefined ? { note } : {}),
+      ...(notice !== undefined ? { notice } : {}),
+      ...(action ? { action } : {}),
+      ...(onOpen ? { onOpen } : {}),
+    },
+    async onSelect(id) {
+      if (reason !== undefined || !items.some((i) => i.id === id && !i.disabled))
+        return { status: "cancelled" };
+      // PermissionPicker still owns consent and the authoritative mutation result.
+      picker.onPick(id);
+      return { status: "applied" };
+    },
+  };
+}
 
-/**
- * The composer's pickers for a local agent on its chosen device: models, efforts and modes are
- * what the target lists for that device, each starting on the target's default. A pick belongs to
- * its target and device (another one starts again from the defaults).
- */
+export function cloudSelection(
+  scopeKey: string,
+  { modelPicker, effortPicker }: Pick<SelectionView, "modelPicker" | "effortPicker">,
+  permission: PickerProps | undefined,
+  switchHint: string,
+): ComposerSelection {
+  return {
+    scopeKey,
+    model: cloudSelector(modelPicker),
+    ...(effortPicker ? { effort: cloudSelector(effortPicker) } : {}),
+    ...(permission
+      ? {
+          mode: {
+            ...cloudSelector(permission),
+            kind: "cloud",
+            ...(permission.locked || permission.disabled
+              ? {}
+              : { hint: { keys: ["⇧", "Tab"], text: switchHint } }),
+            ...(permission.manage ? { manage: permission.manage } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function useEffortLabel() {
+  const t = useTranslations("chat");
+  return (id: string) => (EFFORTS.some((e) => e === id) ? t(`effort.${id as Effort}`) : id);
+}
+
+/** A launch choice belongs only to this draft, target and device. Session switching is separate. */
 export function useTargetChoice(
-  scope: string,
+  scopeKey: string,
   device: TargetDeviceOptions | undefined,
-): TargetChoice {
+  icon: TargetIcon | undefined,
+): { picks: TargetPicks; selection: ComposerSelection } {
   const t = useTranslations("chat");
   const locale = useLocale() === "zh" ? "zh" : "en";
-  const [picked, setPicked] = useState<{ scope: string; picks: TargetPicks }>({
-    scope,
-    picks: {},
+  const effortLabel = useEffortLabel();
+  const [picked, update] = useScopedChoice<TargetPicks>(scopeKey, {});
+  const picks: TargetPicks = {};
+  function selector<Option extends ComposerSelector["options"][number]>(
+    key: keyof TargetPicks,
+    label: string,
+    options: Option[],
+  ): ComposerSelector<Option> {
+    const known = (id: string | undefined) => (options.some((o) => o.id === id) ? id : undefined);
+    const selectedId = known(picked[key]) ?? known(device?.defaults[key]) ?? null;
+    if (selectedId !== null) picks[key] = selectedId;
+    return {
+      label,
+      selectedId,
+      selectedLabel: t("effortDefault"),
+      options,
+      async onSelect(id) {
+        if (known(id) === undefined) return { status: "cancelled" };
+        update((cur) => ({ ...cur, [key]: id }));
+        return { status: "applied" };
+      },
+    };
+  }
+  const selection: ComposerSelection = { scopeKey };
+  if (device?.models.length)
+    selection.model = selector(
+      "model",
+      t("pickModel"),
+      device.models.map((o) => ({
+        id: o.id,
+        label: o.label[locale],
+        ...(icon ? { providerIcon: icon } : {}),
+      })),
+    );
+  if (device?.efforts.length)
+    selection.effort = selector(
+      "effort",
+      t("pickEffort"),
+      device.efforts.map((id) => ({ id, label: effortLabel(id) })),
+    );
+  if (device?.modes.length)
+    selection.mode = {
+      kind: "launch",
+      ...selector(
+        "mode",
+        t("pickMode"),
+        device.modes.map(({ id, label, policy }) => ({
+          id,
+          label: label[locale],
+          ...(policy ? { policy, tierLabel: t(`modeTier.${policy.tier}`) } : {}),
+        })),
+      ),
+      hint: { keys: ["⇧", "Tab"], text: t("permission.modeSwitch") },
+    };
+  return { picks, selection };
+}
+
+/** Never infer a recorded model or effort from a device's current launch defaults. */
+export function useRecordedSelection(
+  scopeKey: string,
+  external: ExternalConversationView | null,
+  device: TargetDeviceOptions | undefined,
+): ComposerSelection {
+  const t = useTranslations("chat");
+  const locale = useLocale() === "zh" ? "zh" : "en";
+  const effortLabel = useEffortLabel();
+  const locked = (
+    label: string,
+    id: string,
+    display: string,
+    icon?: TargetIcon,
+  ): ComposerSelector => ({
+    label,
+    selectedId: id,
+    options: [{ id, label: display, ...(icon ? { providerIcon: icon } : {}) }],
+    disabledReason: t("external.modelLocked"),
+    onSelect: async () => ({ status: "cancelled" }),
   });
-  const mine = picked.scope === scope ? picked.picks : {};
-  const pick = (p: TargetPicks) => setPicked({ scope, picks: { ...mine, ...p } });
-  const known = (id: string | undefined, options: readonly { id: string }[]) =>
-    id !== undefined && options.some((o) => o.id === id) ? id : undefined;
-  const models = device?.models ?? [];
-  const modes = device?.modes ?? [];
-  const efforts = device?.efforts ?? [];
-  const model = known(mine.model, models) ?? known(device?.defaults.model, models);
-  const mode = known(mine.mode, modes) ?? known(device?.defaults.mode, modes);
-  const modeItems = modes.map((o) => ({
-    id: o.id,
-    checked: o.id === mode,
-    label: o.label[locale],
-  }));
-  const effort =
-    (mine.effort !== undefined && efforts.includes(mine.effort) ? mine.effort : undefined) ??
-    (device?.defaults.effort !== undefined && efforts.includes(device.defaults.effort)
-      ? device.defaults.effort
-      : undefined);
-  const optionLabel = (o: TargetOption) => o.label[locale];
-  const effortLabel = (e: string) => (t.has(`effort.${e}`) ? t(`effort.${e as Effort}`) : e);
-  const items = (options: readonly TargetOption[], current: string | undefined) => [
-    { items: options.map((o) => ({ id: o.id, label: optionLabel(o), checked: o.id === current })) },
-  ];
-  return {
-    picks: {
-      ...(model !== undefined ? { model } : {}),
-      ...(effort !== undefined ? { effort } : {}),
-      ...(mode !== undefined ? { mode } : {}),
-    },
-    modelPicker: {
-      label: t("pickModel"),
-      value: models.find((o) => o.id === model)?.label[locale] ?? t("effortDefault"),
-      groups: models.length ? items(models, model) : [],
-      disabled: models.length === 0 && efforts.length === 0,
-      onPick: (id) => pick({ model: id }),
-    },
-    effortPicker:
-      efforts.length === 0
-        ? undefined
-        : {
-            label: t("pickEffort"),
-            value: effort !== undefined ? effortLabel(effort) : t("effortDefault"),
-            groups: [
-              {
-                items: efforts.map((e) => ({
-                  id: e,
-                  label: effortLabel(e),
-                  checked: e === effort,
-                })),
-              },
-            ],
-            onPick: (id) => pick({ effort: id }),
-          },
-    modePicker:
-      modes.length === 0
-        ? undefined
-        : {
-            label: t("pickMode"),
-            value: modeItems.find((o) => o.checked)?.label ?? t("effortDefault"),
-            groups: [{ items: modeItems }],
-            onPick: (id) => pick({ mode: id }),
-          },
-  };
+  const selection: ComposerSelection = { scopeKey };
+  if (external?.model) {
+    const model = device?.models.find((o) => o.id === external.model);
+    selection.model = locked(
+      t("pickModel"),
+      external.model,
+      model?.label[locale] ?? external.model,
+      external.icon,
+    );
+  }
+  if (external?.effort)
+    selection.effort = locked(t("pickEffort"), external.effort, effortLabel(external.effort));
+  return selection;
 }

@@ -1,4 +1,4 @@
-import { Picker } from "@capybara-hq/design";
+import { ComposerBox } from "@capybara-hq/design";
 import { describeNestedBox, findNestedBoxes } from "@capybara-hq/design/reference";
 import { useQuery } from "@tanstack/react-query";
 import { act, cleanup, screen, within } from "@testing-library/react";
@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { useSelection } from "../src/components/conversation/useSelection";
+import { cloudSelection, useSelection } from "../src/components/conversation/useSelection";
 import { useEnableAsk } from "../src/components/use-enable-ask";
 import { enableSubjectHref, modelSubject } from "../src/lib/catalog";
 import { modelsQuery } from "../src/lib/query/conversation";
@@ -114,8 +114,19 @@ afterEach(() => {
 function ComposerModelPicker() {
   const list = useQuery(modelsQuery("o1")).data?.providers;
   const ask = useEnableAsk("o1");
-  const { modelPicker } = useSelection(list, undefined, undefined, { newConversation: true, ask });
-  return <Picker {...modelPicker} searchable />;
+  const selection = useSelection(list, undefined, undefined, { newConversation: true, ask });
+  return (
+    <ComposerBox
+      pickers={{}}
+      selection={cloudSelection("draft", selection, undefined, "")}
+      segments={[]}
+      onChange={() => {}}
+      onAttach={() => {}}
+      onSubmit={() => {}}
+      placeholder="Message"
+      send={{ mode: "send", onClick: () => {} }}
+    />
+  );
 }
 
 const openPicker = async (user: ReturnType<typeof userEvent.setup>) => {

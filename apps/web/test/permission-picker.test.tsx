@@ -5,10 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import {
-  modeMenuFromPickers,
-  usePermissionChoice,
-} from "../src/components/conversation/PermissionPicker";
+import { usePermissionChoice } from "../src/components/conversation/PermissionPicker";
+import { cloudSelection } from "../src/components/conversation/useSelection";
 import { GrantDialog } from "../src/components/Grant";
 import type { PermissionPreview, PermissionProfile } from "../src/lib/permissions";
 import { invalidateDeviceModes } from "../src/lib/query/admin";
@@ -87,16 +85,21 @@ function Harness({ deviceId, project, deviceLabel = "Laptop", initial }: Where) 
         onAttach={() => {}}
         pickers={{
           device: { label: "Device", value: deviceLabel, groups: [], onPick: () => {} },
-          permission: choice.picker,
-          model: {
-            label: "Model",
-            value: "gpt-6",
-            groups: [{ items: [{ id: "gpt-6", label: "gpt-6", checked: true }] }],
-            onPick: () => {},
-          },
-          effort,
         }}
-        mode={modeMenuFromPickers(choice.picker, { keys: ["⇧", "Tab"], text: "to switch" })}
+        selection={cloudSelection(
+          deviceId ?? "draft",
+          {
+            modelPicker: {
+              label: "Model",
+              value: "gpt-6",
+              groups: [{ items: [{ id: "gpt-6", label: "gpt-6", checked: true }] }],
+              onPick: () => {},
+            },
+            effortPicker: effort,
+          },
+          choice.picker,
+          "to switch",
+        )}
         send={{ mode: "send", onClick: () => {} }}
       />
       <output data-testid="selection">{JSON.stringify(choice.selection ?? null)}</output>
@@ -884,7 +887,7 @@ describe("phones: the options sheet", () => {
     const profiles = within(group).getAllByRole("menuitemradio");
     expect(profiles.map((r) => r.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
     expect(group.querySelectorAll('[data-icon="check"]')).toHaveLength(1);
-    await user.click(profiles[0]!);
+    await user.click(profiles[0] as HTMLElement);
     expect(selection()).toEqual({ profile: "request-approval" });
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });

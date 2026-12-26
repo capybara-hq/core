@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue, setupReady } from "../../lib/agents";
 import { targetAvatar, targetRowId } from "../../lib/conversation-targets";
@@ -76,7 +76,7 @@ import { PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
 import type { SendResult } from "./useConversation";
-import { useDeviceChoice, useSelection, useTargetChoice } from "./useSelection";
+import { cloudSelection, useDeviceChoice, useSelection, useTargetChoice } from "./useSelection";
 
 /** The new composer belongs to the current workspace and only mounts once the org can run. */
 export function NewConversationWorkspace({ children }: { children: (orgId: string) => ReactNode }) {
@@ -168,15 +168,15 @@ export function useNewConversationPage(
   const targets = targetsRead.data?.targets ?? [];
   // A local agent picked in the row (its id never equals an agent's): no agent then.
   // (`/?agent=target:<extension>:<key>` starts with one picked, as a sidebar group's plus button does)
-  const pickedTarget = targets.find((x) => targetRowId(x) === (picked ?? preferredAgent));
-  const fromGroup =
-    picked === null && preferredAgent?.startsWith("target:") && preferredDevice !== null;
-  const agent =
-    pickedTarget !== undefined || fromGroup
-      ? undefined
-      : (usable.find((a) => a.id === picked) ??
-        usable.find((a) => a.id === preferredAgent) ??
-        (recentKnown ? usable[0] : undefined));
+  const requested = picked ?? preferredAgent;
+  const local = requested?.startsWith("target:") === true;
+  const pickedTarget = targets.find((x) => targetRowId(x) === requested);
+  const fromGroup = picked === null && local && preferredDevice !== null;
+  const agent = local
+    ? undefined
+    : (usable.find((a) => a.id === picked) ??
+      usable.find((a) => a.id === preferredAgent) ??
+      (recentKnown ? usable[0] : undefined));
   const composer = useRef<ComposerControl>(null);
   const pending = usePendingSends(undefined);
   // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
@@ -257,18 +257,31 @@ export function useNewConversationPage(
   const device = useDeviceChoice(
     orgId,
     devicesRead,
-    pickedTarget?.target.devices,
+    local ? (pickedTarget?.target.devices ?? []) : undefined,
     fromGroup ? preferredDevice : null,
   );
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);
-  const selection = useSelection(providers, agent, undefined, { newConversation: true, ask });
-  // the local agent's pickers on the chosen device (a pick belongs to its target and device)
-  const targetChoice = useTargetChoice(
-    pickedTarget === undefined ? "" : `${targetRowId(pickedTarget)}|${device.deviceId ?? ""}`,
-    pickedTarget?.target.devices.find((d) => d.deviceId === device.deviceId),
-  );
+  const draftId = useId();
+  const scopeKey = JSON.stringify([
+    orgId,
+    "draft",
+    draftId,
+    pickedTarget
+      ? [pickedTarget.extension, pickedTarget.target.key]
+      : local
+        ? requested
+        : agent?.id,
+    device.deviceId,
+  ]);
+  const selection = useSelection(providers, agent, undefined, {
+    newConversation: true,
+    ask,
+    scopeKey,
+  });
+  const targetDevice = pickedTarget?.target.devices.find((d) => d.deviceId === device.deviceId);
+  const targetChoice = useTargetChoice(scopeKey, targetDevice, pickedTarget?.target.icon);
   // The profile the first message carries; Auto only through its confirmation, for the
   // device and scope on display (none without a device: no preview is read).
   const permission = usePermissionChoice({
@@ -367,16 +380,37 @@ export function useNewConversationPage(
   };
 
   const [review, setReview] = useState<{
+    key: string;
     launch: LocalLaunch;
     label: string;
     answer: (yes: boolean) => void;
   }>();
+  const option = targetDevice?.modes.find((m) => m.id === targetChoice.picks.mode);
+  // A refreshed device list can replace a target while its owner review is still open.
+  const reviewKey = JSON.stringify([
+    scopeKey,
+    device.project,
+    device.projectPath,
+    targetChoice.picks,
+    option?.launch,
+    option?.policy,
+  ]);
+  useEffect(() => {
+    if (review && review.key !== reviewKey) {
+      review.answer(false);
+      setReview(undefined);
+    }
+  }, [review, reviewKey]);
   const send = async (m: ComposerMessage): Promise<SendResult> => {
     if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
     let request: FirstMessageRequest;
     if (pickedTarget !== undefined) {
       if (device.deviceId === undefined) return { ok: false, error: new Error("no device") };
+      if (m.tokens?.length || m.skill) {
+        setError(t("targetNoReferences"));
+        return { ok: false, error: new Error("A local target cannot resolve inline references") };
+      }
       if ((m.files?.length ?? 0) > 0) {
         setError(t("targetNoFiles"));
         return { ok: false, error: new Error("a local agent takes text only") };
@@ -388,9 +422,6 @@ export function useNewConversationPage(
         ...(device.project !== undefined ? { project: device.project } : {}),
         ...targetChoice.picks,
       };
-      const mode = targetChoice.picks.mode;
-      const targetDevice = pickedTarget.target.devices.find((d) => d.deviceId === device.deviceId);
-      const option = targetDevice?.modes.find((m) => m.id === mode);
       if (option?.policy?.requiresOwnerReview) {
         const launch = option.launch;
         if (targetDevice?.restarting || !launch || (device.project && !device.projectPath)) {
@@ -405,7 +436,12 @@ export function useNewConversationPage(
         };
         inFlight.current = true;
         const accepted = await new Promise<boolean>((answer) =>
-          setReview({ launch: confirmedLaunch, label: option.label[locale], answer }),
+          setReview({
+            key: reviewKey,
+            launch: confirmedLaunch,
+            label: option.label[locale],
+            answer,
+          }),
         );
         inFlight.current = false;
         if (!accepted || !alive.current) return { ok: false, error: new Error("Cancelled") };
@@ -616,7 +652,7 @@ export function useNewConversationPage(
             {device.unavailable}
           </Text>
         ) : null}
-        {review && (
+        {review && review.key === reviewKey && (
           <LaunchReview
             launch={review.launch}
             label={review.label}
@@ -635,7 +671,7 @@ export function useNewConversationPage(
         {pickedTarget?.target.devices.some((d) => d.restarting) && !device.deviceId && (
           <Text tone="warn">{t("restarting")}</Text>
         )}
-        {fromGroup && !pickedTarget && !targetsRead.isPending && (
+        {local && !pickedTarget && !targetsRead.isPending && (
           <Text tone="warn">{t("targetNotReady")}</Text>
         )}
         {permission.dialog}
@@ -666,6 +702,7 @@ export function useNewConversationPage(
             ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
             : {})}
           initialDraft={sent ? undefined : restore.draft}
+          textOnly={local}
           running={false}
           // one message at a time until the conversation exists (it has no queue yet); with
           // every local device offline the first send goes without one (Auto needs a device)
@@ -683,7 +720,7 @@ export function useNewConversationPage(
           {...(device.deviceId !== undefined && device.project !== undefined
             ? { project: { deviceId: device.deviceId, name: device.project } }
             : {})}
-          {...(device.picker
+          {...(device.picker && (!local || pickedTarget)
             ? {
                 place: {
                   device: device.picker,
@@ -691,19 +728,10 @@ export function useNewConversationPage(
                 },
               }
             : {})}
-          pickers={
-            pickedTarget !== undefined
-              ? {
-                  // the mode picker stands where the permission picker does
-                  ...(targetChoice.modePicker ? { permission: targetChoice.modePicker } : {}),
-                  model: targetChoice.modelPicker,
-                  ...(targetChoice.effortPicker ? { effort: targetChoice.effortPicker } : {}),
-                }
-              : {
-                  permission: permission.picker,
-                  model: selection.modelPicker,
-                  ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
-                }
+          selection={
+            local
+              ? targetChoice.selection
+              : cloudSelection(scopeKey, selection, permission.picker, t("permission.modeSwitch"))
           }
           // the agent's quick actions: a zap menu after +, none without any
           {...(!sent && quickActions.length > 0
