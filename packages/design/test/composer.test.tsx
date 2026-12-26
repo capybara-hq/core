@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -567,6 +567,76 @@ describe("controlled composer selections", () => {
     expect(meter.getAttribute("aria-valuenow")).toBe("80");
     expect(meter.getAttribute("data-tone")).toBe("fail");
   });
+
+  const openOptions = async () => {
+    await userEvent.click(screen.getByRole("button", { name: /^Conversation options/ }));
+    return screen.getByRole("dialog", { name: "Conversation options" });
+  };
+
+  it.each(["model", "effort"] as const)(
+    "announces a failed %s inside the open sheet and clears it on retry and scope change",
+    async (field) => {
+      const onSelect = vi
+        .fn<ComposerSelector["onSelect"]>()
+        .mockResolvedValueOnce({ status: "failed", message: "Reload choices." })
+        .mockResolvedValueOnce({ status: "cancelled" })
+        .mockRejectedValueOnce(new Error("network"));
+      const choices = { [field]: model(onSelect) };
+      const { rerender } = render(box({ scopeKey: "a", ...choices }));
+      const sheet = await openOptions();
+      const pick = async () => {
+        if (field === "model")
+          await userEvent.click(within(sheet).getByRole("button", { name: /^Model/ }));
+        await userEvent.click(within(sheet).getByRole("radio", { name: "Available" }));
+      };
+      await pick();
+      expect(within(sheet).getByRole("alert").textContent).toBe("Reload choices.");
+      await pick();
+      expect(within(sheet).queryByRole("alert")).toBeNull();
+      await pick();
+      expect(within(sheet).getByRole("alert").textContent).toBe("Action failed. Please try again.");
+      rerender(box({ scopeKey: "b", ...choices }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(await openOptions()).queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each(["locked", "removed"])(
+    "returns from the model page when a same-scope refresh leaves it %s",
+    async (change) => {
+      const onSelect = vi.fn();
+      const original = model(onSelect);
+      const base = {
+        scopeKey: "same",
+        effort: { ...model(vi.fn()), options: [{ id: "old", label: "Normal" }] },
+      };
+      const { rerender } = render(box({ ...base, model: original }));
+      const sheet = await openOptions();
+      await userEvent.click(within(sheet).getByRole("button", { name: /^Model/ }));
+      const old = within(sheet).getByRole("radio", { name: "Available" });
+      rerender(
+        box(
+          change === "locked"
+            ? { ...base, model: { ...original, disabledReason: "Recorded at launch" } }
+            : base,
+        ),
+      );
+      expect(screen.getByRole("dialog", { name: "Conversation options" })).toBe(sheet);
+      expect(
+        within(sheet).queryByRole("button", { name: "Back to conversation options" }),
+      ).toBeNull();
+      expect(within(sheet).queryByRole("radio", { name: "Available" })).toBeNull();
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      if (change === "locked")
+        expect(document.activeElement?.textContent).toContain("Recorded at launch");
+      else
+        expect(document.activeElement).toBe(within(sheet).getByRole("radio", { name: "Normal" }));
+      fireEvent.click(old);
+      expect(onSelect).not.toHaveBeenCalled();
+      rerender(box({ ...base, model: original }));
+      expect(within(sheet).getByRole("button", { name: /^Model/ })).toBeTruthy();
+    },
+  );
 
   it("keeps locked values, requires a complete switchable policy only for existing local sessions", async () => {
     const onSelect = vi.fn(async () => ({ status: "cancelled" as const }));

@@ -16,6 +16,7 @@ import { Badge } from "../display/basic";
 import { useFocusFallback } from "../display/focus-fallback";
 import { Segmented } from "../display/tabs";
 import { Icon } from "../icons/icon";
+import { Text } from "../layout/index";
 import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overlays/bottom-sheet";
 import { focusOnOpen, lastInputWasKey } from "../overlays/quiet-focus";
 import { SheetGroup, SheetRow } from "../overlays/sheet-parts";
@@ -266,6 +267,8 @@ export function useComposerSelection(selection?: ComposerSelection) {
 }
 
 export type ComposerOptionsProps = {
+  /** Keep selection failures visible and announced while the modal hides the editor. */
+  selectionError?: string;
   device?: PickerProps;
   permission?: PickerProps;
   model?: PickerProps;
@@ -289,6 +292,7 @@ export type ComposerOptionsProps = {
  * includes the full permission value when supplied.
  */
 export function ComposerOptions({
+  selectionError,
   device,
   permission,
   model,
@@ -299,6 +303,14 @@ export function ComposerOptions({
   const [open, setOpenState] = useState(false);
   // The sheet's page: the options, or the model page drilled into from the model row.
   const [page, setPage] = useState<"options" | "model">("options");
+  // An in-place refresh can remove or lock the model without changing the target.
+  // Pop before painting so the title, back action and focus all follow the available page.
+  const canDrill =
+    model !== undefined &&
+    !model.locked &&
+    !model.disabled &&
+    (model.groups.length > 0 || model.action !== undefined);
+  if (page === "model" && !canDrill) setPage("options");
   // a closed sheet opens on the options again
   const setOpen = (o: boolean) => {
     setOpenState(o);
@@ -308,6 +320,7 @@ export function ComposerOptions({
   };
   // Back closes the open sheet first on a compact touch window (mobile app plan Decision 25).
   const history = useOverlayHistory(open, () => setOpen(false));
+  const optionsBody = useRef<HTMLDivElement>(null);
   const modelRow = useRef<HTMLButtonElement>(null);
   const modelPage = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -326,7 +339,18 @@ export function ComposerOptions({
       const item = [...(radios ?? [])].find((r) => r.checked) ?? radios?.[0];
       focusOnOpen(lastInputWasKey() && search.current ? search.current : (item ?? search.current));
     } else {
-      focusOnOpen(modelRow.current);
+      const body = optionsBody.current;
+      focusOnOpen(
+        modelRow.current && !modelRow.current.disabled
+          ? modelRow.current
+          : (body?.querySelector<HTMLElement>(
+              '[data-group="model"] [data-part="options-locked"]',
+            ) ??
+              body?.querySelector<HTMLElement>(
+                "input:checked:not(:disabled), button:not(:disabled), input:not(:disabled)",
+              ) ??
+              body),
+      );
     }
   }, [page, open]);
   // the mobile form of the sheet (a Segmented for the effort, the note) follows the mobile sizes
@@ -380,7 +404,7 @@ export function ComposerOptions({
     );
   }
   const body = (
-    <>
+    <div ref={optionsBody} tabIndex={-1}>
       {groups.map((g) =>
         g.key === "model" && !g.picker.locked ? (
           <section
@@ -397,7 +421,7 @@ export function ComposerOptions({
                 value={g.picker.value}
                 chevron
                 part="options-model"
-                disabled={g.picker.disabled === true}
+                disabled={!canDrill}
                 onClick={() => setPage("model")}
               />
             </SheetGroup>
@@ -419,7 +443,7 @@ export function ComposerOptions({
           />
         ),
       )}
-    </>
+    </div>
   );
   return (
     <RD.Root open={open} onOpenChange={setOpen}>
@@ -472,6 +496,15 @@ export function ComposerOptions({
       <BottomSheetContent
         title={page === "model" ? t("composer.options.model") : name}
         part="composer-options-sheet"
+        footer={
+          selectionError ? (
+            <div role="alert">
+              <Text tone="fail" variant="prose" icon="circle-alert">
+                {selectionError}
+              </Text>
+            </div>
+          ) : undefined
+        }
         onDismiss={() => setOpen(false)}
         page={page}
         back={
@@ -539,7 +572,12 @@ function OptionsGroup({
         </p>
       ) : null}
       {picker.locked ? (
-        <p className="cb-options-locked" data-part="options-locked" data-locked="true">
+        <p
+          tabIndex={-1}
+          className="cb-options-locked"
+          data-part="options-locked"
+          data-locked="true"
+        >
           <span className="cb-options-locked-value">{picker.value}</span>
           <span className="cb-options-hint">{picker.locked.hint}</span>
           {picker.locked.warning ? (

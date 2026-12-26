@@ -819,6 +819,7 @@ export function ComposerBox({
   const options =
     model || effort || device || permission ? (
       <ComposerOptions
+        {...(controlled.error ? { selectionError: controlled.error } : {})}
         {...(device ? { device } : {})}
         {...(permission ? { permission } : {})}
         {...(model ? { model } : {})}
