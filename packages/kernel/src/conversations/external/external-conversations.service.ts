@@ -233,10 +233,15 @@ function assertOptionsFit(
 ): void {
   const offered = target.devices.find((d) => d.deviceId === deviceId);
   const wrong: { path: string[]; message: string }[] = [];
-  if (req.model !== undefined && !offered?.models.some((m) => m.id === req.model))
+  const modelId = req.model ?? offered?.defaults.model;
+  const model = offered?.models.find((m) => m.id === modelId);
+  if (req.model !== undefined && !model)
     wrong.push({ path: ["model"], message: "not a model the target offers on the device" });
-  if (req.effort !== undefined && !offered?.efforts.includes(req.effort))
-    wrong.push({ path: ["effort"], message: "not an effort the target offers on the device" });
+  if (req.effort !== undefined && !(model?.efforts ?? offered?.efforts)?.includes(req.effort))
+    wrong.push({
+      path: ["effort"],
+      message: "not an effort the target offers for this model on the device",
+    });
   if (req.mode !== undefined && !offered?.modes.some((m) => m.id === req.mode))
     wrong.push({ path: ["mode"], message: "not a mode the target offers on the device" });
   if (wrong.length > 0)

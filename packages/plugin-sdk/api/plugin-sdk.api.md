@@ -7133,7 +7133,7 @@ export interface TargetDeviceOptions {
     };
     deviceId: string;
     efforts: string[];
-    models: TargetOption[];
+    models: TargetModelOption[];
     modes: TargetOption[];
     ready: boolean | null;
 }
@@ -7142,6 +7142,11 @@ export interface TargetDeviceOptions {
 export interface TargetLaunch {
     agent: LocalAgentKind;
     mode: LocalAgentMode;
+}
+
+// @public
+export interface TargetModelOption extends TargetOption {
+    efforts?: string[];
 }
 
 // @public

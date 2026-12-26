@@ -538,6 +538,38 @@ describe("targets and the first message", () => {
     expect(chosen.statusCode, chosen.body).toBe(201);
   });
 
+  it("checks effort against the explicit or default model before starting", async () => {
+    const label = { zh: "M", en: "M" };
+    const models = [
+      { id: "limited", label, efforts: ["vendor-id"] },
+      { id: "off", label, efforts: [] },
+      { id: "legacy", label },
+    ];
+    setFakeTargetDevices([
+      { ...onDevice(device), models, efforts: ["high"], defaults: { model: "limited" } },
+    ]);
+    for (const choice of [
+      { effort: "high" },
+      { model: "limited", effort: "high" },
+      { model: "off", effort: "high" },
+      { model: "legacy", effort: "vendor-id" },
+    ]) {
+      const result = await firstMessage("invalid effort", choice);
+      expect(result.statusCode, result.body).toBe(400);
+      expect(result.json()).toMatchObject({
+        error: { code: "conversation.target_fields", details: [{ path: ["effort"] }] },
+      });
+    }
+    for (const choice of [
+      { effort: "vendor-id" },
+      { model: "legacy", effort: "high" },
+      { model: "off" },
+    ]) {
+      const result = await firstMessage("allowed", choice);
+      expect(result.statusCode, result.body).toBe(201);
+    }
+  });
+
   it("a message over the external text limit is refused with 400, never stored", async () => {
     const tooLong = "字".repeat(Math.floor(EXTERNAL_EVENT_LIMITS.textBytes / 3) + 1);
     const first = await firstMessage(tooLong);
