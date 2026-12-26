@@ -397,6 +397,35 @@ export function ListPage({
   );
   const slots = loading && (header.metrics ?? []).length === 0 ? (spec.stats ?? 0) : 0;
   const hasFilters = filters != null && filters !== false;
+  const results = (
+    <>
+      {wideScope ? (
+        // The scope and the field filters share one row (they wrap when it is too narrow)
+        <ClassForms
+          compact={null}
+          wide={
+            <div
+              className="cb-list-filters cb-list-scope"
+              data-part="list-scope"
+              data-filters={hasFilters ? "true" : undefined}
+              data-search={search ? "true" : undefined}
+            >
+              {search ? (
+                <div className="cb-list-search" data-part="list-search">
+                  <HeadSearch search={search} />
+                </div>
+              ) : null}
+              {wideScope}
+              {hasFilters ? filters : null}
+            </div>
+          }
+        />
+      ) : hasFilters || search ? (
+        <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
+      ) : null}
+      {content}
+    </>
+  );
   const page = (
     <>
       <TemplateHead header={loading ? loadingHeader(shownHead) : shownHead} primaryForm="fab" />
@@ -417,31 +446,11 @@ export function ListPage({
         >
           <WithStats header={header}>
             <LoadingStats count={slots} />
-            {wideScope ? (
-              // The scope and the field filters share one row (they wrap when it is too narrow)
-              <ClassForms
-                compact={null}
-                wide={
-                  <div
-                    className="cb-list-filters cb-list-scope"
-                    data-part="list-scope"
-                    data-filters={hasFilters ? "true" : undefined}
-                    data-search={search ? "true" : undefined}
-                  >
-                    {search ? (
-                      <div className="cb-list-search" data-part="list-search">
-                        <HeadSearch search={search} />
-                      </div>
-                    ) : null}
-                    {wideScope}
-                    {hasFilters ? filters : null}
-                  </div>
-                }
-              />
-            ) : hasFilters || search ? (
-              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
-            ) : null}
-            {content}
+            {variant === "records" && (wideScope || hasFilters || search) ? (
+              <div className="cb-list-records">{results}</div>
+            ) : (
+              results
+            )}
           </WithStats>
         </SectionColumn>
       </Body>
