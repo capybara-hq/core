@@ -3601,6 +3601,9 @@
 <h2>Tokens (docs/design/tokens.json)</h2>
 <details open><summary>Colors and shadows</summary>
 <table><tr><th>Token</th><th>Dark</th><th>Light</th><th>Purpose</th></tr>
+<tr><td><code>segment-active</code></td><td><span class="sw" style="background:#424650"></span><code>#424650</code></td><td><span class="sw" style="background:#FFFFFF"></span><code>#FFFFFF</code></td><td>Raised active option in a segmented control</td></tr>
+<tr><td><code>dialog-edge</code></td><td><span class="sw" style="background:rgba(255,255,255,0.102)"></span><code>rgba(255,255,255,0.102)</code></td><td><span class="sw" style="background:rgba(0,0,0,0)"></span><code>rgba(0,0,0,0)</code></td><td>Modal boundary above the backdrop</td></tr>
+<tr><td><code>dialog-scrim</code></td><td><span class="sw" style="background:rgba(0,0,0,.60)"></span><code>rgba(0,0,0,.60)</code></td><td><span class="sw" style="background:rgba(24,24,24,.22)"></span><code>rgba(24,24,24,.22)</code></td><td>Dim the workspace behind a modal dialog</td></tr>
 <tr><td><code>bg</code></td><td><span class="sw" style="background:#161615"></span><code>#161615</code></td><td><span class="sw" style="background:#FDFDFC"></span><code>#FDFDFC</code></td><td>Page background</td></tr>
 <tr><td><code>panel</code></td><td><span class="sw" style="background:#1E1E1C"></span><code>#1E1E1C</code></td><td><span class="sw" style="background:#F9F8F5"></span><code>#F9F8F5</code></td><td>Cards on the paper (object cards and lists, tables, stat cards, form section fields, property sections, the tool box, code and io): one step from the paper toward the middle</td></tr>
 <tr><td><code>panel-2</code></td><td><span class="sw" style="background:#1B1B19"></span><code>#1B1B19</code></td><td><span class="sw" style="background:#FBFAF8"></span><code>#FBFAF8</code></td><td>Half a step from the paper toward panel: code and copy fields inside a box (an inset back toward the paper), Action row; the right panel's ground as a side sheet or a pushed page (inline it is paper, bg)</td></tr>
@@ -3665,6 +3668,9 @@
 <tr><td><code>avatar-whale</code></td><td><span class="sw" style="background:#5A92D6"></span><code>#5A92D6</code></td><td><span class="sw" style="background:#3A72B5"></span><code>#3A72B5</code></td><td>Agent avatars only (§3): the whale's body</td></tr>
 <tr><td><code>avatar-whale-belly</code></td><td><span class="sw" style="background:#DCEAF5"></span><code>#DCEAF5</code></td><td><span class="sw" style="background:#FFFFFF"></span><code>#FFFFFF</code></td><td>Agent avatars only (§3): the whale's belly</td></tr>
 <tr><td><code>avatar-whale-spout</code></td><td><span class="sw" style="background:#8EC3E8"></span><code>#8EC3E8</code></td><td><span class="sw" style="background:#8EC3E8"></span><code>#8EC3E8</code></td><td>Agent avatars only (§3): the whale's spout</td></tr>
+<tr><td><code>shadow-dialog-near</code></td><td><code>0 0 0 rgba(0,0,0,0)</code></td><td><code>0 1px 3px rgba(0,0,0,.047)</code></td><td>Short contact shadow under a dialog</td></tr>
+<tr><td><code>shadow-dialog</code></td><td><code>0 16px 48px rgba(0,0,0,.50)</code></td><td><code>0 5px 14px rgba(0,0,0,.051)</code></td><td>Dialog elevation above the workspace</td></tr>
+<tr><td><code>shadow-segment</code></td><td><code>0 1px 3px rgba(0,0,0,.13)</code></td><td><code>0 1px 3px rgba(0,0,0,.13)</code></td><td>Lift the selected segment without resizing it</td></tr>
 <tr><td><code>shadow-1</code></td><td><code>0 8px 24px rgba(0,0,0,.40)</code></td><td><code>0 2px 8px rgba(10,10,10,.08)</code></td><td>Popovers, menus</td></tr>
 <tr><td><code>shadow-2</code></td><td><code>0 16px 48px rgba(0,0,0,.50)</code></td><td><code>0 8px 24px rgba(10,10,10,.12)</code></td><td>Dialogs</td></tr>
 <tr><td><code>shadow-sheet</code></td><td><code>-16px 0 40px rgba(0,0,0,.40)</code></td><td><code>-4px 0 16px rgba(10,10,10,.08)</code></td><td>Side sheets</td></tr>
@@ -3676,7 +3682,7 @@
 <tr><td><code>row</code></td><td>dense 28 · default 32 · roomy 44</td></tr>
 <tr><td><code>space</code></td><td>1 4 · 2 8 · 3 12 · 4 16 · 5 20 · 6 24 · 7 32 · 8 40</td></tr>
 <tr><td><code>pad</code></td><td>dense 4/8 · default 6/12</td></tr>
-<tr><td><code>radius</code></td><td>sm 4 · md 8 · bubble 10 · pill 999</td></tr>
+<tr><td><code>radius</code></td><td>sm 4 · md 8 · control-dense 5 · control-default 6 · control-prominent 7 · bubble 10 · pill 999</td></tr>
 <tr><td><code>type</code></td><td>micro 11/14 · small 12/16 · body 13/20 · h2 16/24 · h1 20/28 · prose 15/26 · prose-small 13/20 · metric 18/24</td></tr>
 <tr><td><code>layout</code></td><td>sidebar 256 · sidebar-rail 48 · content 1120 · chat 720 · action-row 40 · gutter 20 · title-bar 48 · properties 300 · panel-min 360 · panel 560 · chat-min 480 · tool-detail 204 · file-card 240 · thumb 56 · inline-image 360 · menu-max-height 328 · bubble-clamp 208 · head-path 12 · head-description 4 · head-tabs 16 · head-tabs-content 16 · head-content 24 · card-min 280 · policy-select 160 · swatch-min 160 · calendar-axis 48 · calendar-hour 48 · calendar-day-min 76 · calendar-cell 112 · content-min 552 · bottom-nav 56 · top-bar 44 · drawer 320 · board-column 280 · board-column-min 240 · board-gap 12</td></tr>
 <tr><td><code>touch</code></td><td>hit 44 · float 48 · primary 48 · prominent 52 · composer 60 · row 52 · row-roomy 56 · icon 22 · icon-float 24 · sheet-inset 14 · sheet-close 30 · sheet-close-icon 14 · sheet-title 15</td></tr></table></details>
