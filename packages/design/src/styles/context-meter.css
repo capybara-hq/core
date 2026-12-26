@@ -100,3 +100,15 @@
 .cb-usage-line > span > small {
   display: block;
 }
+
+/* Keep the reading distinct even when the system maps both strokes to one color. */
+@media (forced-colors: active) {
+  .cb-context-meter-track {
+    stroke: ButtonText;
+    stroke-width: 1;
+  }
+  .cb-context-meter-arc {
+    stroke: ButtonText;
+    stroke-width: 3;
+  }
+}

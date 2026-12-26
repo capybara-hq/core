@@ -25,3 +25,29 @@ test("context preview stays passive, activation opens details and Escape restore
   await details.getByRole("button").click();
   await expect(details).toHaveCount(0);
 });
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`forced ${colorScheme} preserves context and account meter contrast`, async ({ page }) => {
+    await page.emulateMedia({ forcedColors: "active", colorScheme });
+    await openInteractive(page, "/dev/ui/reference/composer");
+    const trigger = page
+      .locator('[data-ref-block="composer-context-meter"]')
+      .getByRole("button", { name: /43%/ });
+    const track = trigger.locator(".cb-context-meter-track");
+    const arc = trigger.locator(".cb-context-meter-arc");
+    const ink = await trigger.evaluate((el) => getComputedStyle(el).color);
+    await expect.soft(track).toHaveCSS("stroke", ink);
+    await expect.soft(arc).toHaveCSS("stroke", ink);
+    const width = (el: Element) => Number.parseFloat(getComputedStyle(el).strokeWidth);
+    expect.soft(await arc.evaluate(width)).toBeGreaterThan(await track.evaluate(width));
+    await trigger.click();
+    const bars = page.locator('[data-part="composer-usage-details"]').getByRole("meter");
+    await expect(bars).toHaveCount(2);
+    for (const meter of await bars.all()) {
+      const fill = await meter
+        .locator("span")
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+      await expect.soft(meter).not.toHaveCSS("background-color", fill);
+    }
+  });
+}

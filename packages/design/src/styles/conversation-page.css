@@ -1719,6 +1719,16 @@ span.cb-title-btn {
   height: 100%;
   background: var(--cb-ink);
 }
+@media (forced-colors: active) {
+  .cb-meter {
+    outline: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .cb-meter[data-part="meter"] > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}
 /* The Context section's facts (spec §6.16.17): label and value rows in `small`, the labels
    `muted` in a column as wide as the widest, the values `ink`. A value breaks between its words,
    never inside one (「已暂/停」): CJK runs keep together like Latin words, and only a word longer
