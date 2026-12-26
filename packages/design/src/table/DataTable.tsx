@@ -174,6 +174,29 @@ export function DataTable<T>({
       : givenRows;
   const pageLoading = pagingWide && paging.loading === true;
   const pageError = pagingWide && paging.error != null ? paging.error : null;
+  // A settled empty page can follow deletion of its last row. Ask the owner to
+  // navigate once, retaining its snapshot and filters. A cap is not an exact count.
+  const recoveryPage =
+    paging &&
+    state === "ready" &&
+    !paging.loading &&
+    !paging.error &&
+    !paging.hasNext &&
+    !paging.totalCapped &&
+    rows.length === 0 &&
+    paging.page > 1
+      ? Math.max(1, Math.ceil(paging.total / paging.size))
+      : undefined;
+  const recovering = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!paging || recoveryPage === undefined || recoveryPage >= paging.page) {
+      recovering.current = undefined;
+      return;
+    }
+    if (recovering.current === recoveryPage) return;
+    recovering.current = recoveryPage;
+    paging.onPage(recoveryPage);
+  }, [paging, recoveryPage]);
   const rootRef = useRef<HTMLDivElement>(null);
   // A new page from 600 brings the table's head into view when it is above the viewport.
   const shownPage = paging?.page;
@@ -254,8 +277,12 @@ export function DataTable<T>({
     onOpen?.(row);
   };
 
-  const clearSelection = () => selection?.onChange(new Set());
-  const hasSelection = selected.size > 0;
+  const bulkRef = useRef<HTMLDivElement>(null);
+  const clearSelection = () => {
+    if (tabKey && bulkRef.current?.contains(document.activeElement)) focusRow(tabKey);
+    selection?.onChange(new Set());
+  };
+  const hasSelection = selected.size > 0 && !mappedCompact;
   const clearRef = useRef(clearSelection);
   clearRef.current = clearSelection;
   useEffect(() => {
@@ -267,7 +294,7 @@ export function DataTable<T>({
     return () => document.removeEventListener("keydown", onKey);
   }, [hasSelection]);
 
-  const bulk = selection && selected.size > 0 && !mappedCompact;
+  const bulk = selection && hasSelection;
   const colCount = wideColumns.length + (selection ? 1 : 0) + (rowMenu ? 1 : 0);
 
   // Explicit roles throughout ({@link ROLE}).
@@ -596,29 +623,44 @@ export function DataTable<T>({
       data-compact-map={mapped ? "true" : undefined}
       data-error={kind === "error" ? "true" : undefined}
     >
-      {bulk ? (
-        <div className="cb-table-bulk">
-          <strong>{t("table.selected").replace("{n}", String(selected.size))}</strong>
-          {bulkActions?.(selected)}
-          <span className="cb-table-bulk-spacer" />
-          <Button variant="ghost" shortcut="Esc" onClick={clearSelection}>
-            {t("table.clearSelection")}
-          </Button>
-        </div>
-      ) : toolbar || toolbarEnd ? (
-        <div className="cb-table-toolbar" data-part="table-toolbar">
-          {toolbar}
-          {toolbarEnd ? (
-            <div className="cb-table-toolbar-end" data-part="table-toolbar-end">
-              {toolbarEnd}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {narrowBar}
-      {/* The table and its pager are one box: framed (on the page ground), a card holding both
-          (spec §6.6 "Card and table"); unframed, a plain column in the box around it. */}
       <div className="cb-table-box" data-part="table-box">
+        {toolbar || toolbarEnd || (selection && !mappedCompact) ? (
+          <div className="cb-table-actions" data-part="table-actions">
+            {toolbar || toolbarEnd ? (
+              <div
+                className="cb-table-toolbar"
+                data-part="table-toolbar"
+                inert={bulk}
+                aria-hidden={bulk || undefined}
+              >
+                {toolbar}
+                {toolbarEnd ? (
+                  <div className="cb-table-toolbar-end" data-part="table-toolbar-end">
+                    {toolbarEnd}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {bulk ? (
+              <div ref={bulkRef} className="cb-table-bulk" data-part="table-bulk">
+                <strong>{t("table.selected").replace("{n}", String(selected.size))}</strong>
+                <div className="cb-table-bulk-actions">{bulkActions?.(selected)}</div>
+                {narrow ? (
+                  <IconButton
+                    label={t("table.clearSelection")}
+                    icon={<Icon name="x" size={16} />}
+                    onClick={clearSelection}
+                  />
+                ) : (
+                  <Button variant="ghost" shortcut="Esc" onClick={clearSelection}>
+                    {t("table.clearSelection")}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {narrowBar}
         <div
           className="cb-table-panel"
           data-part="table"

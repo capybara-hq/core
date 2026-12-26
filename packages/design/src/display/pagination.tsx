@@ -65,22 +65,24 @@ export function Pagination({
           }))}
         />
       ) : null}
-      <IconButton
-        density="dense"
-        variant="default"
-        label={t("pagination.prev")}
-        icon={<Icon name="chevron-left" size={14} />}
-        disabled={page <= 1}
-        onClick={() => onPage(page - 1)}
-      />
-      <IconButton
-        density="dense"
-        variant="default"
-        label={t("pagination.next")}
-        icon={<Icon name="chevron-right" size={14} />}
-        disabled={!next}
-        onClick={() => onPage(page + 1)}
-      />
+      <div className="cb-pagination-buttons">
+        <IconButton
+          density="dense"
+          variant="default"
+          label={t("pagination.prev")}
+          icon={<Icon name="chevron-left" size={14} />}
+          disabled={page <= 1}
+          onClick={() => onPage(page - 1)}
+        />
+        <IconButton
+          density="dense"
+          variant="default"
+          label={t("pagination.next")}
+          icon={<Icon name="chevron-right" size={14} />}
+          disabled={!next}
+          onClick={() => onPage(page + 1)}
+        />
+      </div>
     </nav>
   );
 }

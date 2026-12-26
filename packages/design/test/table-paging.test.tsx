@@ -150,6 +150,36 @@ describe("DataTable paging from 600", () => {
     expect(container.querySelector(".cb-table-empty-hint")).toBeNull();
   });
 
+  it.each([0, 1, 20, 21])("shows paging only past the first 20 results for %i rows", (total) => {
+    const rows = Array.from({ length: Math.min(total, 20) }, (_, i) => ({
+      id: String(i),
+      name: String(i),
+      at: "",
+    }));
+    renderAtClass(1024, table({ page: 1, total }, rows).ui);
+    expect(Boolean(screen.queryByRole("navigation"))).toBe(total > 20);
+  });
+
+  it.each([320, 1024])("returns to the last remaining page after deletion at %i", (width) => {
+    const onPage = vi.fn();
+    const view = renderAtClass(width, table({ page: 3, total: 41, onPage }, ROWS.slice(0, 1)).ui);
+    const update = (paging: Partial<TablePaging>) =>
+      view.rerender(
+        <DesignProvider locale="zh">
+          {table({ page: 3, total: 40, onPage, ...paging }, []).ui}
+        </DesignProvider>,
+      );
+    update({ loading: true });
+    update({ error: { retry: vi.fn() } });
+    update({ totalCapped: true });
+    expect(onPage).not.toHaveBeenCalled();
+    update({});
+    update({});
+    expect(onPage).toHaveBeenCalledExactlyOnceWith(2);
+    update({ page: 2, total: 20 });
+    expect(onPage).toHaveBeenLastCalledWith(1);
+  });
+
   it("no pagination under an empty table", () => {
     const { ui } = table({ page: 1, total: 0 }, []);
     renderAtClass(1024, ui);
@@ -193,9 +223,40 @@ describe("DataTable paging from 600", () => {
 });
 
 describe("DataTable paging below 600", () => {
-  it("draws the infinite-scroll end, no Pagination, and asks for the next page", () => {
+  it("keeps explicit pagination keyboard operable at 320", async () => {
+    const onPage = vi.fn();
+    const user = userEvent.setup();
+    renderAtClass(
+      320,
+      <DataTable
+        label="Rows"
+        columns={COLUMNS}
+        rows={ROWS}
+        rowKey={(r) => r.id}
+        pagination={{
+          page: 2,
+          pageSize: 20,
+          total: 41,
+          pageSizes: [20, 50, 100],
+          onPage,
+          onPageSize: vi.fn(),
+        }}
+      />,
+    );
+    const nav = screen.getByRole("navigation");
+    within(nav).getByRole("combobox").focus();
+    await user.tab();
+    expect(document.activeElement).toBe(within(nav).getByRole("button", { name: "上一页" }));
+    await user.keyboard("{Enter}");
+    expect(onPage).toHaveBeenLastCalledWith(1);
+    await user.tab();
+    await user.keyboard(" ");
+    expect(onPage).toHaveBeenLastCalledWith(3);
+  });
+
+  it.each([320, 390])("uses the infinite-scroll end to ask for the next page at %i", (width) => {
     const { p, ui } = table({ page: 1 });
-    renderAtClass(390, ui);
+    renderAtClass(width, ui);
     expect(screen.queryByRole("navigation", { name: "分页" })).toBeNull();
     expect(document.querySelector('[data-part="list-end"]')).not.toBeNull();
     scrollToEnd();

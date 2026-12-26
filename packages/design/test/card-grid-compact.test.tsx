@@ -411,9 +411,9 @@ describe("one grouped list look (CardGrid on phones, DataTable's grouped rows)",
   });
 
   it("DataTable's grouped rows take the same values", () => {
-    expect(tableRule('.cb-table:not([data-framed="false"]) .cb-table-compact').border).toBe(
-      "var(--cb-grouped-line)",
-    );
+    expect(
+      tableRule('.cb-table[data-framed="true"][data-compact-map="true"] > .cb-table-box').border,
+    ).toBe("var(--cb-grouped-line)");
     expect(tableRule(".cb-table-compact-row").padding).toBe("var(--cb-grouped-pad)");
     expect(tableRule('.cb-table-compact-row[data-lead="true"]')["min-height"]).toBe(
       "var(--cb-grouped-row-lead)",

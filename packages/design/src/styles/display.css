@@ -237,6 +237,7 @@
 /* Pagination (the signed reference: summary left, icon buttons right) */
 .cb-pagination {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--cb-space-2);
   color: var(--cb-muted);
@@ -245,8 +246,14 @@
   font-variant-numeric: tabular-nums;
 }
 .cb-pagination-info {
-  flex: 1;
+  flex: 1 1 max-content;
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cb-pagination-buttons {
+  display: flex;
+  gap: var(--cb-space-2);
+  margin-inline-start: auto;
 }
 /* the icon buttons stay squares of the control height in a narrow row (spec §2.5) */
 .cb-pagination .cb-icon-btn {

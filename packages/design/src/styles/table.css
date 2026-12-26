@@ -1,11 +1,6 @@
-/* DataTable (spec §6.6): dense throughout; the table itself is square with no border, row
-   dividers in line-soft. On the page ground (framed) the table and its pager stand in one card
-   (the card-and-table form); the toolbar and bulk bar sit above it on the page ground. */
+/* DataTable (§6.6): one surface for filters, rows and paging. */
 .cb-table {
   --cb-table-ground: var(--cb-panel);
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-3);
   min-width: 0;
 }
 .cb-table[data-framed="false"] {
@@ -17,78 +12,80 @@
 .cb-property-section .cb-table[data-framed="false"] {
   --cb-table-ground: var(--cb-panel);
 }
-/* A box that zeroes its padding for an only-child table (a flush form card, a card body) leaves
-   the cells' space.3 edge inset to the cells: the toolbar and the pager take the same inset, so
-   they line up with the columns instead of touching the box's edges (#1725). */
-.cb-form-section-fields[data-flush="true"] .cb-table[data-framed="false"] .cb-pagination,
-.cb-card-body:has(> .cb-table[data-framed="false"]:only-child) .cb-pagination {
-  padding: 0 var(--cb-space-3) var(--cb-space-3);
-}
-.cb-form-section-fields[data-flush="true"] .cb-table[data-framed="false"] .cb-table-toolbar,
-.cb-card-body:has(> .cb-table[data-framed="false"]:only-child) .cb-table-toolbar {
-  padding: var(--cb-space-3) var(--cb-space-3) 0;
-}
 .cb-dialog .cb-table[data-framed="false"],
 .cb-sheet .cb-table[data-framed="false"],
 .cb-icard .cb-table[data-framed="false"] {
   --cb-table-ground: var(--cb-raised);
 }
 
-/* The toolbar is as high as its controls (`control.default`), as the signed reference draws it. */
+/* The hidden toolbar keeps its intrinsic height, even if the filters wrap.
+   Selectable tables without filters reserve the same slot before selection. */
+.cb-table-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-height: calc(var(--cb-control-default) + 2 * var(--cb-space-1));
+  padding: var(--cb-space-1) var(--cb-space-3);
+}
 .cb-table-toolbar,
 .cb-table-bulk {
+  grid-area: 1 / 1;
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);
-  min-height: var(--cb-control-default);
+  min-width: 0;
+}
+.cb-table-toolbar[inert] {
+  visibility: hidden;
+}
+.cb-table-toolbar,
+.cb-table-toolbar-end {
+  flex-wrap: wrap;
 }
 .cb-table-toolbar-end {
   display: flex;
-  flex: none;
   align-items: center;
   gap: var(--cb-space-2);
   margin-left: auto;
+  min-width: 0;
 }
-/* The toolbar's search field is 240 wide (spec §6.6). */
 .cb-table-toolbar .cb-input {
   width: 240px;
-}
-.cb-table-bulk {
-  padding: 0 var(--cb-space-3);
-  border-radius: var(--cb-radius-sm);
-  background: var(--cb-panel);
+  max-width: 100%;
 }
 .cb-table-bulk strong {
   font-weight: 600;
+  white-space: nowrap;
 }
-/* The narrow bar (select-all, sort) exists only below 600, where the header row is hidden. */
+.cb-table-bulk-actions {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: var(--cb-space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  /* Keep focus outlines inside the scrollport and cancellation always visible. */
+  margin: calc(-1 * var(--cb-space-1));
+  padding: var(--cb-space-1);
+}
+.cb-table-bulk-actions > * {
+  flex: none;
+}
 .cb-table-narrow-bar {
   display: none;
 }
-.cb-table-bulk-spacer {
-  flex: 1;
-}
-
-/* The table and its pager. Inside a box it is a plain column; framed, from 600 up, it is the
-   card: the panel ground, the line-card hairline and radius md (the Card's look, spec §2.5), the
-   table running to its edges and the pager inset by the cells' space.3 so it lines up with the
-   columns. Below 600 the rows draw their own grouped or stacked form. */
 .cb-table-box {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-3);
   min-width: 0;
 }
-@media (min-width: 600px) {
-  .cb-table[data-framed="true"] > .cb-table-box {
-    overflow: clip;
-    border: 1px solid var(--cb-line-card);
-    border-radius: var(--cb-radius-md);
-    background: var(--cb-panel);
-  }
-  .cb-table[data-framed="true"] > .cb-table-box .cb-pagination {
-    padding: 0 var(--cb-space-3) var(--cb-space-3);
-  }
+.cb-table[data-framed="true"] > .cb-table-box {
+  overflow: clip;
+  border: 1px solid var(--cb-line-card);
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-table-ground);
+}
+.cb-table-box .cb-pagination {
+  border-top: 1px solid var(--cb-line-soft);
+  padding: 9px var(--cb-space-3);
 }
 
 .cb-table-panel {
@@ -182,24 +179,37 @@
   display: inline-flex;
   visibility: hidden;
 }
-.cb-table-sort:hover .cb-table-arrow,
 .cb-table-sort:focus-visible .cb-table-arrow,
 .cb-table-el th[data-sorted="true"] .cb-table-arrow {
   visibility: visible;
 }
 /* The header is sticky: the hover ground (translucent in light) is laid over the table ground so
    scrolled rows never show through it. */
-.cb-table-el th:hover:has(.cb-table-sort) {
-  background: linear-gradient(var(--cb-hover), var(--cb-hover)), var(--cb-table-ground);
+@media (hover: hover) {
+  .cb-table-sort:hover .cb-table-arrow {
+    visibility: visible;
+  }
+  .cb-table-el th:hover:has(.cb-table-sort) {
+    background: linear-gradient(var(--cb-hover), var(--cb-hover)), var(--cb-table-ground);
+  }
 }
 
-/* Row grounds: the row paints its state; cells stay transparent except the sticky first column,
-   which repaints the same ground over the table ground so scrolled content doesn't show through. */
+/* Animate once on the row. Sticky cells inherit that frame's color and composite
+   it over the opaque panel, keeping scrolling text out of view. */
+@property --cb-row-ground {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: transparent;
+}
 .cb-table-el .cb-table-row {
   --cb-row-ground: transparent;
   background-color: var(--cb-row-ground);
   cursor: default;
-  transition: background-color var(--cb-motion-hover);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cb-table-el .cb-table-row {
+    transition: --cb-row-ground var(--cb-motion-hover);
+  }
 }
 .cb-table-el td {
   height: var(--cb-row-default);
@@ -316,18 +326,13 @@
 .cb-table-el .cb-table-row[data-state~="active"] td:first-child {
   box-shadow: inset 2px 0 0 var(--cb-accent);
 }
-.cb-table[data-framed="false"] .cb-table-el tbody td.cb-table-check,
-.cb-table[data-framed="false"] .cb-table-el[data-select="true"] tbody td:nth-child(2),
-.cb-table[data-framed="false"] .cb-table-el:not([data-select="true"]) tbody td:first-child {
-  background: transparent;
-}
-
-/* Row states, priority high to low: focus ring > selected > checked > hover > default. */
-.cb-table-el .cb-table-row:hover {
-  --cb-row-ground: var(--cb-hover);
-}
-.cb-table-el .cb-table-row:hover .cb-box {
-  border-color: var(--cb-ink);
+@media (hover: hover) {
+  .cb-table-el .cb-table-row:hover {
+    --cb-row-ground: var(--cb-hover);
+  }
+  .cb-table-el .cb-table-row:hover .cb-box {
+    border-color: var(--cb-ink);
+  }
 }
 .cb-table-el .cb-table-row[data-state~="active"] {
   --cb-row-ground: var(--cb-accent-tint);
@@ -559,21 +564,15 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-/* The one rounded box of the grouped rows (the panel has no radius of its own). */
 .cb-table-compact {
   min-width: 0;
-  overflow: hidden;
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-table-ground);
 }
-/* Framed (on the page ground or in a pane), the box has the grouped list's line; inside a box it
-   has none (one box is enough). */
-.cb-table:not([data-framed="false"]) .cb-table-compact {
-  border: var(--cb-grouped-line);
-}
-/* A declaring table has no bulk bar below 600; before hydration it would flash. */
 @media not all and (min-width: 600px) {
-  .cb-table[data-compact-map="true"] .cb-table-bulk {
+  .cb-table[data-framed="true"][data-compact-map="true"] > .cb-table-box {
+    border: var(--cb-grouped-line);
+  }
+  /* Before hydration, mapped rows have neither selection nor a bulk slot. */
+  .cb-table[data-compact-map="true"] .cb-table-actions:not(:has(.cb-table-toolbar)) {
     display: none;
   }
 }
