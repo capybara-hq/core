@@ -374,8 +374,12 @@ for (const hasTouch of [false, true]) {
       const more = header.locator('[data-part="title-overflow"] button');
       for (const state of ["flow", "new", "thread"]) {
         await page.goto(`/dev/ui/templates/conversation?state=${state}`);
+        await expect(page.locator('.cb-shell[data-surface="chat"]')).toBeVisible();
+        // The server starts on the file panel. Wait for the long transcript before measuring it.
         if (state === "flow")
-          await expect(page.locator('.cb-shell[data-surface="chat"]')).toBeVisible();
+          await expect(page.locator("[data-prompt-key]").first()).toBeAttached();
+        if (state === "thread")
+          await expect(page.locator(".cb-conv-page")).toHaveAttribute("data-right", "none");
         if (state === "new") await expect(header).toHaveAttribute("data-new", "true");
         await expect(page.locator('[data-part="pushed"]')).toHaveCount(0);
         await expect(header).toBeVisible();
@@ -384,14 +388,16 @@ for (const hasTouch of [false, true]) {
           await page.setViewportSize({ width, height: 780 });
           await expect(title).toBeVisible();
           await expect(title).toHaveCSS("box-shadow", "none");
-          const metrics = await page.locator(".cb-conv-main").evaluate((main) => {
-            const bar = main.querySelector(".cb-title-bar")?.getBoundingClientRect();
-            const scroll = main.querySelector(".cb-conv-scroll")?.getBoundingClientRect();
-            if (!bar || !scroll) throw new Error("Missing conversation layout");
-            return [scroll.top - bar.bottom, main.scrollWidth - main.clientWidth];
-          });
-          expect(metrics[0]).toBeGreaterThanOrEqual(0);
-          expect(metrics[1]).toBe(0);
+          // Resizing crosses the shell and conversation breakpoints in separate frames.
+          const metrics = () =>
+            page.locator(".cb-conv-main").evaluate((main) => {
+              const bar = main.querySelector(".cb-title-bar")?.getBoundingClientRect();
+              const scroll = main.querySelector(".cb-conv-scroll")?.getBoundingClientRect();
+              if (!bar || !scroll) throw new Error("Missing conversation layout");
+              return [scroll.top - bar.bottom, main.scrollWidth - main.clientWidth];
+            });
+          await expect.poll(async () => (await metrics())[0]).toBeGreaterThanOrEqual(0);
+          await expect.poll(async () => (await metrics())[1]).toBe(0);
           if (state === "new" || width >= 600) {
             await expect(more).toBeHidden();
             continue;

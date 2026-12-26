@@ -1625,7 +1625,7 @@ function sheetCsv(): string {
   return csvText().split("\n").slice(0, P.csvRows.length).join("\n");
 }
 
-function FilePanel({ switching }: { switching?: boolean }) {
+function FilePanel({ switching, onClose = noop }: { switching?: boolean; onClose?: () => void }) {
   const f = FI.outputs[0] as FixtureFile;
   const [sheet, setSheet] = useState(FI.sheets[0] ?? "");
   return (
@@ -1639,7 +1639,7 @@ function FilePanel({ switching }: { switching?: boolean }) {
         <IconButton label={K.download} icon={<Icon name="download" size={16} />} onClick={noop} />
       }
       onFullscreen={noop}
-      onClose={noop}
+      onClose={onClose}
       body="flush"
     >
       <PanelTabs
@@ -1867,7 +1867,7 @@ function TemplateBlock({
     panel === "subagent" ? (
       <SubagentPanel />
     ) : panel === "files" ? (
-      <FilePanel />
+      <FilePanel onClose={() => setRight("none")} />
     ) : (
       <RightPanel
         title={panel === "todo" ? "待办" : "任务看板"}
@@ -1879,7 +1879,7 @@ function TemplateBlock({
     );
   return (
     <AppShell
-      chatSurface={!!flow}
+      chatSurface={live === true}
       sidebar={sidebar}
       commands={COMMANDS}
       {...(state === "sheet" || state === "properties-sheet"

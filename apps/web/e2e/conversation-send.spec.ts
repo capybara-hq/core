@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { composer, createAgent, currentOrg, replies, users, zh } from "./support/chat";
+import { expect, type Page, test } from "@playwright/test";
+import { composer, createAgent, currentOrg, designZh, replies, users, zh } from "./support/chat";
 import { signIn } from "./support/sign-in";
 
 /**
@@ -26,6 +26,7 @@ test("send from / (the new conversation): the composer clears at once, the plann
   // the planning row (the process block's live tail, §6.16.8a) shows before the first token
   const line = page.locator('[data-part="rail-planning"]');
   await expect(line).toBeVisible();
+  await expect(page.locator('[data-part="lake"], [data-part="lake-mascot"]')).toHaveCount(0);
   await expect(replies(page)).toHaveCount(0);
   // the reply streams: at least two growth steps before it is whole
   const lengths = new Set<number>();
@@ -129,4 +130,85 @@ test("an interrupted submission keeps its identity separate from later typing", 
   expect(attempts).toHaveLength(2);
   expect(attempts[0]).toBeTruthy();
   expect(attempts[1]).toBe(attempts[0]);
+});
+
+async function expectReadingAxis(page: Page) {
+  await expect
+    .poll(() =>
+      page.locator(".cb-conv-center").evaluate((el) => {
+        const history = el.querySelector('[data-part="thread"]')?.getBoundingClientRect();
+        const editor = el.querySelector('[data-part="composer"]')?.getBoundingClientRect();
+        const scroll = el.querySelector(".cb-conv-scroll");
+        if (!history || !editor || !scroll) return null;
+        return [
+          Math.round(history.left - editor.left),
+          Math.round(history.right - editor.right),
+          Math.max(0, history.width - 720),
+          scroll.scrollWidth - scroll.clientWidth,
+        ];
+      }),
+    )
+    .toEqual([0, 0, 0, 0]);
+}
+
+test("catalog: history and editor share both edges as the file workspace resizes", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 820 });
+  await page.goto("/dev/ui/templates/conversation?state=flow");
+  await expect(page.locator("[data-prompt-key]").first()).toBeAttached();
+  await page.evaluate(() => document.fonts.ready);
+  await expectReadingAxis(page);
+  await page
+    .locator('[data-part="title-bar"]')
+    .getByRole("button", { name: "文件", exact: true })
+    .click();
+  const panel = page.locator('[data-part="panel-slot"]');
+  const handle = panel.getByRole("separator");
+  await expect(handle).toBeVisible();
+  await expectReadingAxis(page);
+  for (const [key, width] of [
+    ["Home", 360],
+    ["ArrowLeft", 376],
+    ["End", 864],
+  ] as const) {
+    await handle.press(key);
+    await expect(handle).toHaveAttribute("aria-valuenow", String(width));
+    await expectReadingAxis(page);
+  }
+  await panel.getByRole("button", { name: designZh("overlay.close") }).click();
+  await expect(panel).toHaveCount(0);
+  await expectReadingAxis(page);
+});
+
+test.describe("compact reading", () => {
+  test.use({ hasTouch: true, reducedMotion: "reduce" });
+  test("catalog: Back returns from session information to the same prompt and menu", async ({
+    page,
+  }) => {
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 610 });
+      await page.goto("/dev/ui/templates/conversation?state=flow");
+      await expect(page.locator("[data-prompt-key]").first()).toBeAttached();
+      await page.evaluate(() => document.fonts.ready);
+      const scroll = page.locator(".cb-conv-scroll");
+      const more = page.locator('[data-part="title-overflow"] button');
+      await expectReadingAxis(page);
+      await scroll.evaluate((el) => {
+        el.scrollTop = -120;
+      });
+      await expect.poll(() => scroll.evaluate((el) => el.scrollTop)).toBe(-120);
+      await more.tap();
+      await page.getByRole("menuitem", { name: designZh("titlebar.properties") }).tap();
+      await expect(page.locator('[data-part="pushed"] [data-part="properties"]')).toBeFocused();
+      const back = page
+        .locator('[data-lead="back"]')
+        .getByRole("button", { name: designZh("shell.back") });
+      await expect(back).toBeInViewport({ ratio: 1 });
+      await back.tap();
+      await expect(more).toBeFocused();
+      await expect(page.locator('[data-part="pushed"]')).toHaveCount(0);
+      expect(await scroll.evaluate((el) => el.scrollTop)).toBe(-120);
+    }
+  });
 });

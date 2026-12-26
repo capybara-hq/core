@@ -55,6 +55,7 @@ import { ExtensionSlot } from "../extension-ui/ExtensionSlot";
 import { FormError } from "../form-error";
 import { NoAccess } from "../NoAccess";
 import { useSession } from "../shell/session";
+import { useResolvedTheme } from "../theme-root";
 import { useDeviceName } from "../use-device-name";
 import { useEnableAsk } from "../use-enable-ask";
 import {
@@ -146,6 +147,7 @@ export function useNewConversationPage(
   preferredDevice: string | null = null,
 ): ConversationPageProps {
   const t = useTranslations("chat");
+  const theme = useResolvedTheme();
   const locale = useLocale() === "zh" ? "zh" : "en";
   const router = useRouter();
   const qc = useQueryClient();
@@ -620,6 +622,7 @@ export function useNewConversationPage(
         }
       : {
           newConversation: {
+            scene: theme === null,
             // a plugin may replace the hero (client extensions spec §6.2); Greeting is the default
             greeting: (
               <ExtensionSlot

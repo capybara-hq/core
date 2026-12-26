@@ -790,8 +790,15 @@ describe("the device picker (environments design §4.1)", () => {
       createdAt: "2026-11-01T08:00:00Z",
       previewable: null,
     };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const calls = stubApi({
-      [`POST ${ORG}/conversations/first-message`]: createdAt,
+      [`POST ${ORG}/conversations/first-message`]: async () => {
+        await held;
+        return createdAt();
+      },
       [`GET ${LIBRARY}`]: () => json(200, { files: [libraryFile], next: null }),
       [`GET ${ORG}/connectors`]: () => json(200, { connectors: [] }),
       [`GET ${ORG}/connectors/resources`]: () => json(200, { resources: [], unavailable: [] }),
@@ -805,7 +812,18 @@ describe("the device picker (environments design §4.1)", () => {
     expect(libraryReads()).toHaveLength(1);
     // a library file picked by @ is a file token in the sentence, not an upload
     expect(screen.getByRole("img", { name: "File: report.pdf" })).toBeTruthy();
+    expect(document.querySelector('[data-part="lake"]')).not.toBeNull();
     sendComposer("go");
+    await vi.waitFor(() => {
+      const bubble = document.querySelector<HTMLElement>('[data-pending] [data-part="bubble"]');
+      expect(bubble).not.toBeNull();
+      expect(
+        within(bubble as HTMLElement).getByRole("img", { name: "File: report.pdf" }),
+      ).toBeTruthy();
+      expect(bubble?.textContent).toContain("go");
+      expect(document.querySelector('[data-part="lake"], [data-part="lake-mascot"]')).toBeNull();
+    });
+    await act(async () => release());
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     const message = (bodyOf(calls.find((c) => c.method === "POST")) as { message: unknown })
       .message;

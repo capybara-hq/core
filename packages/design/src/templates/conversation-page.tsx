@@ -14,6 +14,7 @@ import {
 } from "react";
 import { IconButton } from "../controls/button";
 import { AgentRowLoading } from "../conversation/agent-row";
+import { Lake } from "../conversation/lake";
 import { PropertiesPanel, PropertySection, RightPanel } from "../conversation/panels";
 import { RightFullContext, RightPushedContext } from "../conversation/right-full";
 import { ThreadHistory, type ThreadHistoryProps } from "../conversation/thread-history";
@@ -24,7 +25,7 @@ import { Icon } from "../icons/icon";
 import { BoxScope } from "../layout/box";
 import { useDragDismiss } from "../overlays/drag";
 import { useFocusReturn } from "../overlays/focus-return";
-import { useDesignT } from "../provider";
+import { useBrand, useDesignT } from "../provider";
 import { DragFill } from "../shell/drag-fill";
 import { useViewportSegments } from "../shell/segments";
 import { useHasShell, useRegisterShellPage } from "../shell/shell-page";
@@ -75,11 +76,12 @@ export type ConversationPageProps = {
   /**
    * A new conversation (nothing created yet; spec §5.4, agent profile design §4): top to bottom
    * the greeting (else the agent's name and description), the agents row and the composer (the
-   * selected agent's quick actions are a button in the composer's control row, §6.16.27). Below
-   * 600 the greeting and the agents row (one scrolling line) sit at the top, the quick actions are
-   * listed under them and the composer is pinned at the bottom, as on a conversation.
+   * selected agent's quick actions stay in flow on compact). The complete group can scroll when
+   * the keyboard or a long draft leaves too little room to center it.
    */
   newConversation?: {
+    /** Disable the built-in lake for theme plugins, including palette-only themes. */
+    scene?: boolean;
     agentName?: string;
     description?: string;
     /** `Greeting` (§6.16.25); replaces the name and description. */
@@ -179,6 +181,22 @@ function LoadingThread() {
   );
 }
 
+// The overflow's modal focus scope and the shell Back button can outlive a panel change
+// until the next frame. Hand off focus once they release it, without interrupting a new focus.
+function focusArea(target: HTMLElement, from: Element | null) {
+  target.focus({ preventScroll: true });
+  if (target === document.activeElement) return;
+  const frame = requestAnimationFrame(() => {
+    if (
+      target.isConnected &&
+      (document.activeElement === document.body || document.activeElement === from)
+    ) {
+      target.focus({ preventScroll: true });
+    }
+  });
+  return () => cancelAnimationFrame(frame);
+}
+
 /**
  * Focus for the inline right area (m11; the sheet has Radix's): when it opens or changes (Back
  * to the properties panel), the new area takes focus unless focus is already inside it, and when
@@ -201,20 +219,28 @@ function useInlineFocus(
       const el = opener.current;
       opener.current = null;
       // only when focus was lost with the area (not when the person moved it elsewhere)
-      const lost = document.activeElement === null || document.activeElement === document.body;
-      if (el?.isConnected && lost) el.focus();
+      const focus = document.activeElement;
+      const lost = !focus || focus === document.body || focus.closest('[data-lead="back"]');
+      if (el?.isConnected && lost) return focusArea(el, focus);
       return;
     }
     const active = document.activeElement;
     if (opener.current === null && active instanceof HTMLElement && active !== document.body) {
       opener.current = active;
     }
+    // A compact overflow item lives in a portal and disappears on selection. Its trigger
+    // survives underneath the detail view, even when the browser has already blurred the item.
+    if (root.current?.dataset.right === "pushed" && !root.current.contains(opener.current)) {
+      const buttons = root.current.querySelectorAll<HTMLElement>('[data-part="title-more"]');
+      opener.current =
+        Array.from(buttons).find((b) => b.getClientRects().length > 0) ?? buttons[0] ?? null;
+    }
     const area = root.current?.querySelector<HTMLElement>(
       shown === "panel"
         ? '[data-part="panel-slot"] > aside, [data-part="panel-full"] > aside, [data-part="pushed-body"] > aside'
         : '[data-part="properties"]',
     );
-    if (area && !area.contains(document.activeElement)) area.focus({ preventScroll: true });
+    if (area && !area.contains(document.activeElement)) return focusArea(area, active);
   }, [root, shown]);
 }
 
@@ -311,6 +337,22 @@ function PromptPreview({
       {visible ? prompt.text : null}
     </div>
   );
+}
+
+// iOS shrinks the available column after the editor receives focus. Keep the whole tray
+// in sight if it fits, without scrolling the outer shell or taking over a long draft.
+function keepNewComposerVisible(view: HTMLDivElement | null) {
+  const tray = view?.querySelector<HTMLElement>('[data-part="new-composer"]');
+  if (!view || !tray || typeof ResizeObserver === "undefined") return;
+  const observer = new ResizeObserver(() => {
+    if (!tray.contains(document.activeElement) || tray.offsetHeight > view.clientHeight) return;
+    if (tray.getBoundingClientRect().bottom > view.getBoundingClientRect().bottom) {
+      view.scrollTop = view.scrollHeight;
+    }
+  });
+  observer.observe(view);
+  observer.observe(tray);
+  return () => observer.disconnect();
 }
 
 export function ConversationPage({
@@ -437,9 +479,12 @@ export function ConversationPage({
     typeof composer === "function"
       ? composer({ sendDisabled: loading?.thread === true })
       : composer;
+  const brand = useBrand();
+  const lake = newConversation?.greeting != null && newConversation.scene !== false && !brand;
   const center = newConversation ? (
     <div className="cb-conv-center">
-      <div className="cb-conv-scroll" data-center="true">
+      {lake ? <Lake /> : null}
+      <div ref={keepNewComposerVisible} className="cb-conv-scroll" data-center="true">
         <div
           className="cb-conv-new"
           data-part="new-conversation-body"
@@ -467,6 +512,9 @@ export function ConversationPage({
             </div>
           ) : null}
           <div className="cb-conv-new-composer" data-part="new-composer">
+            {lake ? (
+              <span className="cb-lake-mascot" data-part="lake-mascot" aria-hidden="true" />
+            ) : null}
             {composerNode}
           </div>
         </div>
@@ -579,7 +627,7 @@ export function ConversationPage({
     return () => document.removeEventListener("keydown", onKey);
   }, [pushed]);
   const inlineArea = open ? right : "none";
-  useInlineFocus(root, pushed ? inlineArea : full ? "panel" : sheet ? "sheet" : inlineArea);
+  useInlineFocus(root, open && !full && sheet ? "sheet" : inlineArea);
   // The open panel beside the thread, or maximised: one slot element either way, so a full-mode
   // switch keeps the panel's DOM (an embed's iframe and its document survive; moving an iframe in
   // the DOM would reload it). Maximised, the slot leaves the flow and lies over the content area

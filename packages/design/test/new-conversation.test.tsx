@@ -457,7 +457,6 @@ describe("QuickActions (spec §6.16.27)", () => {
     // the line icon of the set, not a character
     expect(button.querySelector("svg.cb-icon")).not.toBeNull();
     expect(button.textContent).toBe("");
-    const parts = [...bar.children].map((e) => e.getAttribute("data-part") ?? e.className);
     expect(button.parentElement?.getAttribute("data-part")).toBe("composer-extras");
     const pickers = bar.querySelector('[data-part="composer-pickers"]') as HTMLElement;
     expect(button.compareDocumentPosition(pickers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -508,18 +507,34 @@ describe("ConversationPage new-conversation slots", () => {
     reducedMotion();
     const start = { greeting: <Greeting text="Hello" /> };
     const { container, rerender } = render(
-      <DesignProvider locale="en"><ConversationPage {...base} newConversation={start} /></DesignProvider>
+      <DesignProvider locale="en">
+        <ConversationPage {...base} newConversation={start} />
+      </DesignProvider>,
     );
     const art = () => container.querySelectorAll('[data-part="lake"], [data-part="lake-mascot"]');
     expect(art()).toHaveLength(2);
     for (const item of art()) expect(item.getAttribute("aria-hidden")).toBe("true");
-    rerender(<DesignProvider locale="en"><ConversationPage {...base} thread="Hello" /></DesignProvider>);
+    rerender(
+      <DesignProvider locale="en">
+        <ConversationPage {...base} thread="Hello" />
+      </DesignProvider>,
+    );
     expect(art()).toHaveLength(0);
-    rerender(<DesignProvider locale="en"><ConversationPage {...base} newConversation={{ ...start, scene: false }} /></DesignProvider>);
+    rerender(
+      <DesignProvider locale="en">
+        <ConversationPage {...base} newConversation={{ ...start, scene: false }} />
+      </DesignProvider>,
+    );
     expect(art()).toHaveLength(0);
-    rerender(<DesignProvider locale="en" brand={brandOf("/custom.svg")}><ConversationPage {...base} newConversation={start} /></DesignProvider>);
+    rerender(
+      <DesignProvider locale="en" brand={brandOf("/custom.svg")}>
+        <ConversationPage {...base} newConversation={start} />
+      </DesignProvider>,
+    );
     expect(art()).toHaveLength(0);
-    expect(container.querySelector('[data-part="greeting-mark"]')?.getAttribute("src")).toBe("/custom.svg");
+    expect(container.querySelector('[data-part="greeting-mark"]')?.getAttribute("src")).toBe(
+      "/custom.svg",
+    );
   });
 
   it("draws the greeting and the agents row above the composer (the quick actions are in it)", () => {

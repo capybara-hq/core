@@ -1,0 +1,152 @@
+/* Capybara Lake, from the approved 1774 × 887 Afterglow and Amber Moon concepts.
+   Only the lower shoreline and the moon are artwork. Keep the two windows independent so no
+   pictured UI enters either crop when the viewport changes shape. */
+.cb-lake {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  container-type: size;
+}
+.cb-lake-shore {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  height: min(16.7cqw, 31cqh);
+  background: url("./lake/afterglow.png") 96% 97.5% / 123% auto no-repeat;
+  mask-image: linear-gradient(transparent, black 25%);
+}
+.cb-lake-moon,
+.cb-lake-stars {
+  display: none;
+}
+:root[data-theme="dark"] .cb-lake {
+  background: linear-gradient(
+    var(--cb-bg) 60%,
+    color-mix(in srgb, var(--cb-bg), var(--cb-accent) 5%)
+  );
+}
+:root[data-theme="dark"] .cb-lake-shore {
+  background-image: url("./lake/amber.png");
+  mask-image: linear-gradient(transparent, black 28%);
+}
+:root[data-theme="dark"] .cb-lake-moon {
+  display: block;
+  position: absolute;
+  left: 79%;
+  top: 18%;
+  transform: translate(-50%, -50%);
+  width: 284px;
+  height: 168px;
+  background: url("./lake/amber.png") -1053px -52px / 1420px auto no-repeat;
+  mask-image: radial-gradient(ellipse, black 30%, transparent 70%);
+}
+:root[data-theme="dark"] .cb-lake-stars {
+  display: block;
+  position: absolute;
+  inset: 0 4% 70%;
+}
+.cb-lake-stars i {
+  position: absolute;
+  width: 1.4px;
+  height: 1.4px;
+  background: color-mix(in srgb, var(--cb-ink), var(--cb-accent) 36%);
+  box-shadow: 0 0 3px color-mix(in srgb, var(--cb-accent) 40%, transparent);
+}
+.cb-lake-stars i:nth-child(7n) {
+  width: 2px;
+  height: 2px;
+}
+
+@container (max-width: 760px) {
+  .cb-lake-shore {
+    height: clamp(100px, 19cqh, 170px);
+    /* Preserve the crop when the keyboard caps the strip height. Scaling from its
+       rendered height would reveal the original sidebar at the leading edge. */
+    background-size: clamp(980px, 186.2cqh, 1666px) auto;
+    background-position-x: calc(82.2% - 3cqw);
+  }
+  :root[data-theme="dark"] .cb-lake-moon {
+    scale: 0.74;
+    transform-origin: 0 0;
+  }
+}
+@container (min-aspect-ratio: 2 / 1) {
+  .cb-lake-shore {
+    height: 31cqh;
+    background-size: 123% 368%;
+    background-position-x: 96%;
+  }
+}
+@container (max-height: 690px) {
+  :root[data-theme="dark"] .cb-lake-moon {
+    top: 12%;
+    scale: 0.58;
+    transform-origin: 0 0;
+  }
+  :root[data-theme="dark"] .cb-lake-stars {
+    bottom: 84%;
+  }
+}
+@container (max-height: 560px) {
+  .cb-lake-shore {
+    max-height: 19cqh;
+    opacity: 0.5;
+  }
+  :root[data-theme="dark"] .cb-lake-moon,
+  :root[data-theme="dark"] .cb-lake-stars {
+    display: none;
+  }
+}
+.cb-conv-new-composer {
+  position: relative;
+}
+/* Static SVG export of the project's approved Orange() pixel artwork. */
+.cb-lake-mascot {
+  position: absolute;
+  background: url("./lake/orange.svg") center / contain no-repeat;
+  width: 46px;
+  height: 36px;
+  bottom: calc(100% - 2px);
+  right: var(--cb-space-4);
+  pointer-events: none;
+}
+/* Leave the space above the tray available to a plugin replacing the greeting. */
+.cb-conv-center:not(:has(.cb-greeting)) :is(.cb-lake, .cb-lake-mascot) {
+  display: none;
+}
+.cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting)
+  > :is(.cb-agent-row, .cb-greeting, .cb-conv-new-quick) {
+  padding-inline-end: 70px;
+}
+.cb-conv-new .cb-agent-chip[aria-pressed="true"] {
+  background: var(--cb-selected);
+  border-color: var(--cb-line-strong);
+  box-shadow: inset 0 0 0 1px var(--cb-line-strong);
+}
+@media not all and (min-width: 600px) {
+  .cb-lake-mascot {
+    width: 40px;
+    height: 32px;
+    right: var(--cb-space-3);
+  }
+  .cb-conv-new:has(.cb-lake-mascot):has(.cb-greeting)
+    > :is(.cb-agent-row, .cb-greeting, .cb-conv-new-quick) {
+    padding-inline-end: 54px;
+  }
+}
+@media (max-height: 479px) {
+  .cb-conv-scroll[data-center="true"] {
+    padding-block: var(--cb-space-3);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cb-lake {
+    animation: cb-lake-arrive var(--cb-motion-expand) ease-out;
+  }
+}
+@keyframes cb-lake-arrive {
+  from {
+    opacity: 0;
+  }
+}

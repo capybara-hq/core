@@ -948,28 +948,33 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
     expect(onCloseRight).toHaveBeenCalledTimes(1);
   });
 
-  it("closing a pushed right area in a shell keeps the conversation's scroll position", () => {
+  it("closing a pushed area returns focus to the overflow and keeps the reading anchor", () => {
     phone(true);
     const register = vi.fn();
     const at = (right: "none" | "properties") => (
       <DesignProvider locale="zh">
         <ShellPageContext.Provider value={register}>
-          <ConversationPage {...page({ right, layout: "auto" })} />
+          <ConversationPage {...page({ right, properties: <PropertiesPanel />, layout: "auto" })} />
         </ShellPageContext.Provider>
       </DesignProvider>
     );
     const { rerender } = render(at("none"));
     const thread = document.querySelector('[data-part="thread"]') as HTMLElement;
-    thread.scrollTop = 480;
+    const scroll = thread.parentElement as HTMLElement;
+    scroll.scrollTop = -480;
+    const overflow = document.querySelector('[data-part="title-overflow"] button');
+    // Selecting from a portal removes its focused item before the panel can remember it.
     rerender(at("properties"));
+    expect(document.activeElement).toBe(document.querySelector('[data-part="properties"]'));
     rerender(at("none"));
     const after = document.querySelector('[data-part="thread"]') as HTMLElement;
     expect(after).toBe(thread);
-    expect(after.scrollTop).toBe(480);
+    expect(after.parentElement?.scrollTop).toBe(-480);
+    expect(document.activeElement).toBe(overflow);
     // the covered conversation stays laid out (display: none would drop its scroll position)
     const rules = parseCss(css("conversation-page.css"));
     const covered = rules.filter((r) => r.selector.includes(".cb-conv-main[data-covered"));
-    expect(covered.map((r) => r.decls.visibility)).toContain("hidden");
+    expect(covered.map((r) => r.decls.opacity)).toContain("0");
     expect(covered.map((r) => r.decls.position)).toContain("absolute");
     expect(covered.some((r) => r.decls.display === "none")).toBe(false);
     expect(rules.some((r) => r.selector === ".cb-conv-main[hidden]")).toBe(false);
