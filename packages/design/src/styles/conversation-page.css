@@ -394,7 +394,8 @@ span.cb-title-btn {
       inset: auto;
       z-index: auto;
       display: flex;
-      padding-inline: var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-inset-right));
+      padding-left: var(--cb-space-2);
+      padding-right: calc(var(--cb-space-2) + var(--cb-inset-right));
       pointer-events: auto;
     }
     &[data-surface="chat"] {
