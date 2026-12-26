@@ -6,7 +6,11 @@ import {
   getPermissionPreview,
   setConversationPermissions,
 } from "../src/lib/permissions";
-import { catchUpEvents, conversationQuery, seedNewConversation } from "../src/lib/query/conversation";
+import {
+  catchUpEvents,
+  conversationQuery,
+  seedNewConversation,
+} from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
 import { permissionPreviewQuery, permissionsQuery } from "../src/lib/query/permissions";
 import { conversationTargetsQuery } from "../src/lib/query/targets";
