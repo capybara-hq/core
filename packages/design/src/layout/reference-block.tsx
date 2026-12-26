@@ -84,3 +84,8 @@ export function ReferenceScreen({
     </div>
   );
 }
+
+/** Scope the responsive sample grids to the development catalog, outside product pages. */
+export function CatalogExamples({ children }: { children: ReactNode }) {
+  return <div className="cb-catalog-examples">{children}</div>;
+}

@@ -191,3 +191,32 @@ for (const theme of THEMES) {
     });
   });
 }
+
+for (const theme of THEMES) {
+  test(`component examples fit their viewport in ${theme}`, async ({ page }) => {
+    await open(page, "components", theme, 320, 800);
+    for (const width of [320, 390, 768, 840, 841, 1024, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+        .toBe(width);
+    }
+  });
+}
+
+test("waterfall names retain space when the track moves to the first line", async ({ page }) => {
+  await open(page, "components", "light", 503, 800);
+  const tree = page.locator(".cb-waterfall").first();
+  const gutter = 503 - (await tree.evaluate((node) => node.clientWidth));
+  for (const width of [479, 480]) {
+    await page.setViewportSize({ width: width + gutter, height: 800 });
+    const row = tree
+      .locator(".cb-waterfall-row")
+      .filter({ has: page.locator(".cb-waterfall-meta") })
+      .first();
+    const label = await row.locator(".cb-waterfall-label").boundingBox();
+    const track = await row.locator(".cb-waterfall-track").boundingBox();
+    expect(label?.width).toBeGreaterThanOrEqual(40);
+    expect(track && label && track.y >= label.y + label.height).toBe(width < 480);
+  }
+});

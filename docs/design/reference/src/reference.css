@@ -1828,8 +1828,10 @@ input.r-input[data-step="dense"] {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.r-agent-panel {
+.r-agent-panel:only-child {
   margin-top: var(--cb-space-1);
+}
+.r-agent-panel {
   padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
@@ -8045,7 +8047,7 @@ span.r-scal-daynum {
   flex-direction: column;
   border-top: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   box-shadow: var(--cb-shadow-1);
   transform: translateY(calc(var(--r-drag) * 100%));
 }
@@ -9180,6 +9182,9 @@ span.r-scal-daynum {
 }
 .r-pfp-search {
   width: auto;
+}
+.r-pfp-search input {
+  height: calc(var(--cb-control-default) - 2px);
 }
 .r-pfp-search[data-disabled] {
   border-color: var(--cb-line);
