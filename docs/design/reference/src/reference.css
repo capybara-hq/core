@@ -3390,6 +3390,7 @@ div.r-textarea textarea {
   box-shadow: var(--cb-shadow-1);
 }
 .r-menu.r-select-list,
+.r-menu.r-switch-menu,
 .r-menu.r-title-menu,
 .r-menu.r-more-menu {
   background: var(--cb-raised);
@@ -4101,7 +4102,7 @@ div.r-textarea textarea {
 .r-panel-title.r-btn {
   gap: var(--cb-space-1);
 }
-.r-panel-title .cb-icon {
+.r-panel-title:not([aria-expanded="true"]) .cb-icon {
   color: var(--cb-muted);
 }
 .r-panel-body {
