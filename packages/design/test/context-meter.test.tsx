@@ -176,5 +176,41 @@ describe("ComposerUsageButton", () => {
     fireEvent.focus(button);
     expect((await screen.findByRole("tooltip")).textContent).toContain("Daily <1% remaining");
     expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(button);
+    const meter = await screen.findByRole("meter");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.1");
+    expect(meter.getAttribute("aria-valuetext")).toBe("<1% remaining");
+  });
+
+  it("drops impossible or malformed resets while preserving the balances", async () => {
+    wrap(
+      <ComposerUsageButton
+        usage={{
+          accountWindows: ["2027-02-30T12:00:00Z", "1Z", "2028-02-29T08:30:00+08:00"].map(
+            (resetsAt, i) => ({ id: String(i), label: String(i), remainingRatio: 1, resetsAt }),
+          ),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelectorAll("time")).toHaveLength(1);
+    expect(dialog.querySelector("time")?.dateTime).toBe("2028-02-29T08:30:00+08:00");
+    expect(screen.getAllByRole("meter")).toHaveLength(3);
+  });
+
+  it("does not reopen when usage disappears and returns within one scope", async () => {
+    const view = (show: boolean) => (
+      <DesignProvider locale="en">
+        <ComposerUsageButton usage={show ? { context: { used: 11, total: 10 } } : {}} />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByRole("button"));
+    const meter = await screen.findByRole("meter");
+    expect(meter.getAttribute("aria-valuetext")).toBe("Context 110% used");
+    rerender(view(false));
+    rerender(view(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

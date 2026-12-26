@@ -83,6 +83,16 @@ function reading(context: ComposerUsage["context"]) {
   if (Number.isFinite(pct)) return { pct, over: !!context.over || used > total, used, total };
 }
 
+// Date.parse alone accepts short strings and silently carries February 30 into March.
+function validReset(value: string): boolean {
+  const match =
+    /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.exec(
+      value,
+    );
+  if (!match || !Number.isFinite(Date.parse(value))) return false;
+  return new Date(`${match[1]}T00:00:00Z`).toISOString().slice(0, 10) === match[1];
+}
+
 function UsageTrigger({
   summary,
   expanded,
@@ -115,7 +125,12 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
         w.remainingRatio >= 0 &&
         w.remainingRatio <= 1,
     ) ?? [];
-  if (!context && !windows.length) return null;
+  if (!context && !windows.length) {
+    // Do not resurrect a dismissed panel when a refresh restores the readings.
+    if (open) setOpen(false);
+    if (failed) setFailed(false);
+    return null;
+  }
   const used = context ? fillCopy(t("composer.contextUsed"), { n: Math.round(context.pct) }) : "";
   const left = (ratio: number) =>
     fillCopy(t("composer.quotaLeft"), {
@@ -187,7 +202,7 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
                 </Button>
               ) : null}
             </div>
-            <UsageMeter label={used} pct={context.pct} />
+            <UsageMeter label={used} valueText={used} pct={context.pct} />
             {failed ? <div role="alert">{t("overlay.actionFailed")}</div> : null}
           </div>
         ) : null}
@@ -197,10 +212,13 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
               <span>{label}</span>
               <span>{left(remainingRatio)}</span>
             </div>
-            <UsageMeter label={label} pct={remainingRatio * 100} remaining />
-            {resetsAt &&
-            /(Z|[+-]\d{2}:\d{2})$/i.test(resetsAt) &&
-            Number.isFinite(Date.parse(resetsAt)) ? (
+            <UsageMeter
+              label={label}
+              valueText={left(remainingRatio)}
+              pct={remainingRatio * 100}
+              remaining
+            />
+            {resetsAt && validReset(resetsAt) ? (
               <small>
                 {t("composer.quotaReset")} <DateTime value={resetsAt} />
               </small>
