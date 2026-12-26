@@ -331,7 +331,7 @@
 
   function pageHeader(o) {
     const L = F.LIST_PAGE_FIXTURE;
-    const title = o.title || L.title;
+    const title = o.fixtureTitle ? F.PAGE_HEADER_FIXTURE.title : o.title || L.title;
     // Loading (spec §4.2): a title-size bar, two action blocks and two tab bars; nothing known yet.
     if (o.loading) {
       // A loading head whose title is unknown keeps a 2-segment path when the page has one
@@ -380,7 +380,7 @@
       .join('<span aria-hidden="true">/</span>')}</nav>`;
     const desc = o.description ? `<p class="r-ph-desc">${esc(L.description)}</p>` : "";
     const secondary = o.narrow
-      ? `<button class="r-icon-btn" data-variant="default" aria-label="更多操作">${icon("more-horizontal", 14)}</button>`
+      ? `<button class="r-icon-btn" data-variant="default" aria-label="更多操作">${icon("more-horizontal", 16)}</button>`
       : `<button class="r-btn" data-variant="default">${esc(L.secondaryAction)}</button>`;
     const actions = o.actions
       ? `<div class="r-ph-actions">${secondary}<button class="r-btn" data-variant="primary">${icon("plus", 14)}${esc(L.primaryAction)}</button></div>`
@@ -400,10 +400,14 @@
     if (o.titleHidden) {
       return `<header class="r-ph"><div class="r-ph-titleless"><h1 class="r-sr">${esc(title)}</h1>${crumb || '<span class="r-grow"></span>'}${actions}</div></header>`;
     }
+    // The 40 px capybara preset uses a centred 12-cell grid at 3 px per cell (§6.30).
+    const avatar = o.avatar
+      ? `<span class="r-avatar" data-part="avatar" data-kind="preset" data-preset="capybara" data-size="40" aria-hidden="true"><svg width="40" height="40" viewBox="-2 -2 40 40" shape-rendering="crispEdges"><path fill="var(--cb-accent)" d="M24 3h3v3h-3zM21 6h9v3h-9zM6 9h30v3H6zM3 12h24v3H3zM30 12h6v3h-6zM3 15h33v6H3zM3 21h30v3H3zM6 24h24v3H6zM6 27h6v6H6zM15 27h3v6h-3zM24 27h6v6h-6z"/></svg></span>`
+      : "";
     // Compact (spec §4.2 "Compact head"): no path row; the large title with its count (the first
     // tab's) beside it in muted mono; the secondary actions are the head's ⋯ (outside a shell).
     const count = o.narrow && o.tabs ? `<span class="r-ph-count-mono">${P.tabs[0].count}</span>` : "";
-    return `<header class="r-ph"${o.narrow ? " data-narrow" : ""}>${o.narrow ? "" : crumb}<div class="r-ph-row"><div class="r-ph-text"><h1 class="r-ph-title" title="${esc(title)}">${esc(title)}${count}</h1>${desc}</div>${actions}</div>${tabs}</header>`;
+    return `<header class="r-ph"${o.narrow ? " data-narrow" : ""}>${o.narrow ? "" : crumb}<div class="r-ph-row">${avatar}<div class="r-ph-text"><h1 class="r-ph-title" title="${esc(title)}">${esc(title)}</h1>${count}${desc}</div>${actions}</div>${tabs}</header>`;
   }
 
   function stats(o) {
