@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.261
+
+### Patch Changes
+
+- 8c30272: Show one specific failure when the local agent reports why the same conversation start failed. Keep the generic failure visible when no matching detail arrives.
+- Updated dependencies [7a02a7b]
+- Updated dependencies [c6997a8]
+  - @capybara-hq/kernel@0.1.0-rc.231
+
 ## 0.1.0-rc.260
 
 ### Patch Changes
