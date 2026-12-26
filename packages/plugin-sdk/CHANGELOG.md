@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.153
+
+### Patch Changes
+
+- 29e88d3: Update the built-in dark theme and shared theme defaults for readable controls, selected rows and raised surfaces. Preserve the light palette.
+
 ## 0.1.0-rc.152
 
 ### Minor Changes

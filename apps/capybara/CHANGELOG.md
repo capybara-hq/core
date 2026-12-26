@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.257
+
+### Patch Changes
+
+- 29e88d3: Update the built-in dark theme and shared theme defaults for readable controls, selected rows and raised surfaces. Preserve the light palette.
+- Updated dependencies [bfe5393]
+  - @capybara-hq/kernel@0.1.0-rc.227
+
 ## 0.1.0-rc.256
 
 ### Patch Changes
