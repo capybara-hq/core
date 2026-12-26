@@ -843,3 +843,39 @@ for (const state of ["new", "thread"]) {
     await expect(page.locator(".cb-shell-main")).toBeFocused();
   });
 }
+
+test("reduced motion keeps the thread aligned on the first resized frame", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openInteractive(page, "/dev/ui/templates/conversation?state=thread");
+  const offsets = await page.locator(".cb-conv-center").evaluate(async (center) => {
+    const thread = center.querySelector('[data-part="thread"]');
+    const composer = center.querySelector('[data-part="composer"]');
+    if (!thread || !composer) throw new Error("Missing conversation columns");
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const results = [];
+    for (const width of [1016, 791, 792, 590, 900]) {
+      await frame();
+      center.style.flex = `0 0 ${width}px`;
+      // Flush layout so a transition from the previous width is visible on the next frame.
+      void center.clientWidth;
+      await frame();
+      const actual = center.clientWidth;
+      const text = thread.getBoundingClientRect();
+      const input = composer.getBoundingClientRect();
+      results.push({
+        width,
+        actual,
+        left: text.left - input.left,
+        right: text.right - input.right,
+      });
+    }
+    return results;
+  });
+  for (const { width, actual, left, right } of offsets) {
+    expect(actual).toBe(width);
+    expect(Math.max(Math.abs(left), Math.abs(right)), `center width ${width}`).toBeLessThanOrEqual(
+      1,
+    );
+  }
+});

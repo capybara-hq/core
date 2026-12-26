@@ -2017,6 +2017,8 @@ button.cb-property-row {
    centered on the middle column (100cqw), where the composer is centered, so a classic scrollbar
    on the end side never moves it; it stretches to the content box when the column is narrower. */
 .cb-conv-scroll:not([data-center="true"]) > .cb-conv-thread {
+  /* Reduced motion still gives implicit transitions a duration. Resize with the composer. */
+  transition-property: none;
   flex: none;
   margin: 0 0 auto;
   /* A classic scrollbar takes its width from the end gutter, never from the text column. */
