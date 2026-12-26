@@ -21,7 +21,7 @@ import { ActionSheet, actionSheetItems } from "../overlays/action-sheet";
 import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
-import { ClassForms, useClassForm } from "../shell/class-forms";
+import { useClassForm } from "../shell/class-forms";
 import { menuWithoutDesktopOnly } from "../shell/desktop-only";
 import { useTouch } from "../shell/touch";
 import { Avatar, type AvatarValue } from "./avatar";
@@ -498,11 +498,8 @@ function CardProgress({ done, total }: { done: number; total: number }) {
  * beside the link (never nested in it), so pressing them does not navigate. `{ loading: true }`
  * draws the skeleton card.
  *
- * Below 600 (spec §6.34 "Phones", responsive system spec §2.3) the card is a row of the grid's one
- * grouped card, restyled from the same DOM: the name over one muted line and a chevron. A card with
- * `href` mounts no buttons there (they live in `ClassForms`' wide copy); its primary and menu open
- * as an ActionSheet on a long press or a context menu instead. A card without `href` keeps its
- * buttons, and a card with nothing to offer leaves the browser's context menu alone.
+ * Compact cards keep the link and visible actions in one column. Long press and the
+ * context menu also offer the actions in a shared sheet when available.
  */
 export function ObjectCard(props: ObjectCardProps) {
   if (props.loading === true) return <SkeletonCard />;
@@ -608,10 +605,7 @@ function LoadedCard({
   const host = useContext(SheetHostContext);
   // Outside a grid the card keeps its own sheet; in a grid it uses the grid's one sheet.
   const [ownSheetOpen, setOwnSheetOpen] = useState(false);
-  // Compact (spec §6.34 "Phones", responsive system spec §2.3): a linked card draws no button and
-  // offers its primary and menu in the sheet; a card without a link keeps its one button (the
-  // primary, else the lone item) and offers the rest of its menu there. A running primary makes
-  // every item wait, as the wide card's buttons do.
+  // Long press supplements the visible actions. Avoid repeating a lone, unlinked action.
   const listed: MenuItem[] =
     href !== undefined
       ? actionSheetItems({ ...(primary ? { primary } : {}), items: menu ?? [] })
@@ -870,21 +864,8 @@ function LoadedCard({
               aria-describedby={nameId}
             />
           ) : null}
-          {/* Interaction differs per class (spec §6.64): buttons from 600, the action sheet below. */}
-          <ClassForms
-            compact={href === undefined && buttons[0] !== undefined ? button(buttons[0], 0) : null}
-            wide={controls}
-          />
+          {controls}
         </span>
-        {href === undefined ? null : (
-          <span
-            className="cb-object-card-chevron"
-            data-part="object-card-chevron"
-            aria-hidden="true"
-          >
-            <Icon name="chevron-right" size={16} />
-          </span>
-        )}
       </li>
       {host === null && (pressable || ownSheetOpen) ? (
         // Beside the row, not inside it: the sheet's own presses never reach the row's long press.

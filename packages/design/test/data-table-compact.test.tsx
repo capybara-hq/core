@@ -473,11 +473,11 @@ describe("DataTable compactOnly columns", () => {
     const bar = container.querySelector<HTMLElement>('[data-part="table-narrow-bar"]');
     expect(bar).not.toBeNull();
     await userEvent.click(within(bar as HTMLElement).getByRole("combobox"));
-    const sheet = await screen.findByRole("dialog");
+    const list = await screen.findByRole("listbox");
     expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
+      within(list)
+        .getAllByRole("option")
+        .map((r) => r.getAttribute("data-value")),
     ).toEqual(["name:asc", "name:desc"]);
   });
 

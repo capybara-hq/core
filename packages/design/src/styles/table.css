@@ -238,6 +238,12 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Keep the identity readable alongside fit columns. The table owns any horizontal overflow. */
+@media (min-width: 600px) {
+  .cb-table-el td[data-lead="true"]:has(.cb-avatar) {
+    min-width: 11em;
+  }
+}
 /* A wrapping column (Column.wrap, spec §6.6): its text wraps onto more lines, never an ellipsis;
    the row grows and the extra lines get space.1 above and below. */
 .cb-table-el td[data-wrap="true"],
@@ -489,6 +495,8 @@
     border-top: 1px solid var(--cb-line-soft);
   }
   .cb-table .cb-table-el tbody .cb-table-row > td {
+    /* Reset the wide table's one-percent fit columns when cells stack as records. */
+    width: auto;
     position: static;
     display: flex;
     grid-column: 2;

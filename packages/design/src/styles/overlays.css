@@ -46,6 +46,14 @@
   animation: cb-fade var(--cb-motion) ease-out;
 }
 
+/* Only the dialog scrim softens the background. Sheets keep their own elevation. */
+.cb-scrim:has(+ .cb-dialog) {
+  background: var(--cb-dialog-scrim);
+}
+:root[data-theme="light"] .cb-scrim:has(+ .cb-dialog) {
+  backdrop-filter: blur(1.5px);
+}
+
 /* Dialog */
 .cb-dialog {
   position: fixed;
@@ -59,9 +67,9 @@
   max-height: calc(100dvh - 32px);
   background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line);
+  border: 1px solid var(--cb-dialog-edge);
   border-radius: var(--cb-radius-md);
-  box-shadow: var(--cb-shadow-2);
+  box-shadow: var(--cb-shadow-dialog-near), var(--cb-shadow-dialog);
   animation: cb-fade-in var(--cb-motion) ease-out;
 }
 .cb-dialog[data-size="640"] {
@@ -149,16 +157,23 @@
   font-family: var(--cb-font-code);
   font-weight: 600;
 }
-/* A Dialog below 600 (interaction model spec §2.2, D1; §6.59): its body in the bottom sheet's
-   body, its footer in the sheet's footer; the buttons run full width, stacked, drawn primary first
-   (a DangerConfirm's destructive button) so Cancel lies under it (§2.4). */
-.cb-dialog-sheet-foot {
-  display: flex;
-  flex-direction: column;
-  gap: var(--cb-space-2);
-}
-.cb-dialog-sheet-foot > .cb-btn {
-  width: 100%;
+/* A short viewport scrolls the body independently of the title and actions. */
+@media not all and (min-width: 600px) {
+  .cb-dialog:not([data-compact-form="fullscreen"]) {
+    width: min(100% - var(--cb-space-6), 480px);
+    max-height: calc(100dvh - var(--cb-space-6) - var(--cb-inset-top) - var(--cb-inset-bottom));
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-head,
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-foot {
+    flex: none;
+    padding: var(--cb-space-2) var(--cb-space-3);
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-foot {
+    flex-wrap: wrap;
+  }
+  .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-body {
+    padding: var(--cb-space-3);
+  }
 }
 
 /* Sheet */

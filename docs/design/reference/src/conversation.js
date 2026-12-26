@@ -1175,10 +1175,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     return `<div class="r-pfp-foot" data-part="project-file-foot"><span class="r-pfp-count" data-part="project-file-count"${n >= o.max ? " data-max" : ""}>${esc(count)}</span><span class="r-grow"></span><button class="r-btn" data-variant="ghost">取消</button><button class="r-btn" data-variant="primary"${n === 0 ? " disabled" : ""}>引用</button></div>`;
   }
 
-  /**
-   * The picker (§6.16.31): the 640 dialog from 600 up; compact: the Dialog's bottom sheet at rest,
-   * the count centred over the full-width buttons, Reference first.
-   */
+  /** The responsive dialog uses the same header, body and footer at every width. */
   function projectFilePicker(o) {
     const P = F.PROJECT_FILES_FIXTURE;
     const s = {
@@ -1192,10 +1189,6 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       compact: { path: "", entries: P.root, selected: ["README.md"] },
     }[o.state];
     const v = { ...s, max: P.max };
-    if (o.state === "compact") {
-      const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head"><h2 class="r-cmm-sheet-title">引用项目文件</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
-      return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-pfp-sheet" role="dialog" aria-modal="true" aria-label="引用项目文件" data-part="project-file-picker">${head}<div class="r-pfp-sheet-body">${pfpBody(v)}</div><div class="r-pfp-sheet-foot">${pfpFoot(v)}</div></div></div>`;
-    }
     return `<div class="r-pfp-dialog" role="dialog" aria-label="引用项目文件" data-part="project-file-picker"><div class="r-pfp-head"><h2 class="r-pfp-title">引用项目文件</h2><button class="r-icon-btn" data-step="dense" aria-label="关闭">${icon("x", 14)}</button></div><div class="r-pfp-body">${pfpBody(v)}</div><div class="r-pfp-dfoot">${pfpFoot(v)}</div></div>`;
   }
 

@@ -64,7 +64,7 @@ describe("mobile size rules", () => {
       inset: "3px",
     });
     expect(under("display.css", '.cb-seg[data-state="selected"]::before')).toEqual({
-      background: "var(--cb-selected)",
+      background: "var(--cb-segment-active)",
     });
     expect(
       under(

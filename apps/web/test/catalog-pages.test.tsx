@@ -4636,10 +4636,10 @@ describe("/admin/plugins and marketplace entries", () => {
   });
 
   it.each([
-    [390, "scope-chips"],
+    [390, "segmented"],
     [1440, "segmented"],
   ] as const)(
-    "entries: the sources scope is chips at 390 and a Segmented at 1440 (%s)",
+    "entries: the sources scope is segmented at both widths (%s)",
     async (width, part) => {
       stubWindowWidth(width);
       stubApi({

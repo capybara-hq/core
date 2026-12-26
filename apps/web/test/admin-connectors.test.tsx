@@ -435,12 +435,12 @@ describe("/admin/connectors/[id]", () => {
     await user.click(screen.getByRole("button", { name: "Filters" }));
     const sheet = await screen.findByRole("dialog", { name: "Filters" });
     await user.click(within(sheet).getByRole("combobox", { name: C.detail.toolsTable.status }));
-    const picker = await screen.findByRole("dialog", { name: C.detail.toolsTable.status });
+    const picker = await screen.findByRole("listbox", { name: C.detail.toolsTable.status });
     await user.click(
       within(picker).getByText(`${C.detail.toolsTable.status} · ${C.detail.toolStatus.disabled}`),
     );
     await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: C.detail.toolsTable.status })).toBeNull(),
+      expect(screen.queryByRole("listbox", { name: C.detail.toolsTable.status })).toBeNull(),
     );
     await user.keyboard("{Escape}");
     expect(screen.queryByText("Tool 1")).toBeNull();

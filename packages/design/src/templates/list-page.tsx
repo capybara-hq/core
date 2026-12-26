@@ -273,7 +273,31 @@ export function ListPage({
     />
   ) : null;
 
-  // The compact bar: the search, the head's tabs and the scope chips (spec §2.6).
+  // Wide (spec §2.2 level 2): a Segmented for five options or fewer, one Select for more
+  // (its filter input from ten options); a scope whose chips carry avatars (the conversations'
+  // agents) stays chips, since neither draws an avatar (§6.63).
+  const scopeControl = !scope ? null : scopeAvatars ? (
+    <ScopeChips
+      label={scope.label}
+      value={scope.value}
+      options={scope.options}
+      onChange={scope.onChange}
+    />
+  ) : scope.options.length <= SEGMENTED_MAX ? (
+    <Segmented
+      label={scope.label}
+      value={scope.value}
+      onChange={scope.onChange}
+      options={scope.options.map((o) => ({
+        value: o.value,
+        label: o.count !== undefined ? `${o.label} ${o.count}` : o.label,
+      }))}
+    />
+  ) : (
+    scopeSelect
+  );
+
+  // The compact bar: the search, the head's tabs and the shared scope control (spec §2.6).
   const tabItems = head.tabs ?? [];
   const tabSlots = tabItems.length === 0 ? (head.loading?.tabs ?? 0) : 0;
   const hasBar =
@@ -302,18 +326,7 @@ export function ListPage({
           ))}
         </div>
       ) : null}
-      {scope ? (
-        !scopeAvatars && scope.options.length > SEGMENTED_MAX ? (
-          scopeSelect
-        ) : (
-          <ScopeChips
-            label={scope.label}
-            value={scope.value}
-            options={scope.options}
-            onChange={scope.onChange}
-          />
-        )
-      ) : null}
+      {scopeControl}
     </div>
   ) : null;
   // On compact after hydration the head gives its tab row up to the bar and keeps the first
@@ -333,30 +346,6 @@ export function ListPage({
     };
   };
   const shownHead = form === "compact" && hasBar ? compactHead() : wideHead;
-
-  // Wide (spec §2.2 level 2): a Segmented for five options or fewer, one Select for more
-  // (its filter input from ten options); a scope whose chips carry avatars (the conversations'
-  // agents) stays chips, since neither draws an avatar (§6.63).
-  const wideScope = !scope ? null : scopeAvatars ? (
-    <ScopeChips
-      label={scope.label}
-      value={scope.value}
-      options={scope.options}
-      onChange={scope.onChange}
-    />
-  ) : scope.options.length <= SEGMENTED_MAX ? (
-    <Segmented
-      label={scope.label}
-      value={scope.value}
-      onChange={scope.onChange}
-      options={scope.options.map((o) => ({
-        value: o.value,
-        label: o.count !== undefined ? `${o.label} ${o.count}` : o.label,
-      }))}
-    />
-  ) : (
-    scopeSelect
-  );
 
   const loadingList =
     variant === "objects" ? (
@@ -399,7 +388,7 @@ export function ListPage({
   const hasFilters = filters != null && filters !== false;
   const results = (
     <>
-      {wideScope ? (
+      {scopeControl ? (
         // The scope and the field filters share one row (they wrap when it is too narrow)
         <ClassForms
           compact={null}
@@ -415,7 +404,7 @@ export function ListPage({
                   <HeadSearch search={search} />
                 </div>
               ) : null}
-              {wideScope}
+              {scopeControl}
               {hasFilters ? filters : null}
             </div>
           }
@@ -446,7 +435,7 @@ export function ListPage({
         >
           <WithStats header={header}>
             <LoadingStats count={slots} />
-            {variant === "records" && (wideScope || hasFilters || search) ? (
+            {variant === "records" && (scopeControl || hasFilters || search) ? (
               <div className="cb-list-records">{results}</div>
             ) : (
               results

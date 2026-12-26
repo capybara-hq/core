@@ -2808,7 +2808,7 @@ li:first-child > .cb-setup-step {
    accessibility tree): a touch.prominent square fixed at the bottom end, radius md, accent, the
    icon (default plus) 24, the label visually hidden but still its accessible name. */
 @media not all and (min-width: 600px) {
-  .cb-template[data-fab="true"] [data-head-primary="true"] > .cb-btn {
+  :root[data-shell="desktop"] .cb-template[data-fab="true"] [data-head-primary="true"] > .cb-btn {
     position: fixed;
     right: calc(var(--cb-space-4) + var(--cb-inset-right, 0px));
     bottom: calc(var(--cb-space-4) + var(--cb-inset-bottom, 0px));
@@ -2822,18 +2822,29 @@ li:first-child > .cb-setup-step {
     border-radius: var(--cb-radius-md);
     box-shadow: var(--cb-shadow-float-touch);
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-btn-body {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-btn-body {
     justify-content: center;
     gap: 0;
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-pageheader-primary-icon {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-pageheader-primary-icon {
     display: inline-flex;
   }
-  .cb-template[data-fab="true"] [data-head-primary="true"] .cb-pageheader-primary-icon > .cb-icon {
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
+    [data-head-primary="true"]
+    .cb-pageheader-primary-icon
+    > .cb-icon {
     width: 24px;
     height: 24px;
   }
-  .cb-template[data-fab="true"]
+  :root[data-shell="desktop"]
+    .cb-template[data-fab="true"]
     [data-head-primary="true"]
     :is(.cb-pageheader-primary-label, .cb-btn-shortcut) {
     position: absolute;
@@ -2844,7 +2855,9 @@ li:first-child > .cb-setup-step {
     white-space: nowrap;
   }
   /* the list ends above the button (none under the Duo strip, which hides it: list-page.css) */
-  :root:not([data-native-nav]) .cb-template[data-fab="true"] .cb-body-content {
+  :root[data-shell="desktop"]:not([data-native-nav])
+    .cb-template[data-fab="true"]
+    .cb-body-content {
     padding-bottom: calc(var(--cb-touch-prominent) + 2 * var(--cb-space-4));
   }
 }

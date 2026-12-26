@@ -116,7 +116,7 @@ export function useCompactScroll(
       const box = el.getBoundingClientRect();
       const rect = field.getBoundingClientRect();
       let bottom = actions?.getBoundingClientRect().top ?? box.bottom;
-      if (el.dataset.fab === "true") {
+      if (el.dataset.fab === "true" && document.documentElement.dataset.shell === "desktop") {
         const button = el.querySelector('[data-head-primary="true"] > .cb-btn');
         const fab = button?.getBoundingClientRect();
         if (button && fab?.height && fab.left < rect.right && fab.right > rect.left) {

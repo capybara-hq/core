@@ -160,10 +160,10 @@ describe("the compact frame", () => {
     expect(bar().querySelectorAll("button, a")).toHaveLength(1);
   });
 
-  it("a pushed page: a back button and no menu button", () => {
+  it("keeps navigation available alongside back on pushed web pages", () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     render(shell({ pathname: "/inbox", chatSurface: false, drawer: drawerData() }));
-    expect(menuButton()).toBeNull();
+    expect(menuButton()?.closest('[data-part="web-path"]')).toBeTruthy();
     expect(within(bar()).getByRole("link", { name: "返回" }).getAttribute("href")).toBe("/");
     expect(document.querySelector(".cb-shell")?.getAttribute("data-surface")).toBe("pushed");
   });

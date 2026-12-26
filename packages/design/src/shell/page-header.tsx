@@ -504,17 +504,8 @@ export function PageHeader(p: PageHeaderProps) {
   const loading = p.loading;
   const actionSlots = actions.length === 0 ? (loading?.actions ?? 0) : 0;
   const tabSlots = tabItems.length === 0 ? (loading?.tabs ?? 0) : 0;
-  // On compact the placeholders are what the loaded actions line will show (design spec §4.2), so
-  // the head keeps its height: in a shell the secondaries go to its "…" and one slot stands for
-  // the primary (none for a FAB, which is out of flow); outside a shell the ⋯ and the primary.
-  const compactSlots =
-    primaryForm === "fab"
-      ? hasShell || actionSlots < 2
-        ? 0
-        : 1
-      : hasShell
-        ? Math.min(actionSlots, 1)
-        : Math.min(actionSlots, 2);
+  // Web keeps the primary in the header. Only desktop floats it outside the row.
+  const compactSlots = Math.min(actionSlots, hasShell ? 1 : 2);
   const slotBoxes = (n: number) =>
     n === 0
       ? null

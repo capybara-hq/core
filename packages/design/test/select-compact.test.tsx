@@ -1,5 +1,4 @@
-// Select on the compact class (interaction spec §2.5 Pickers): the field opens a bottom sheet
-// with a radio list instead of the anchored dropdown.
+// Compact Select uses the anchored listbox with touch Back and focus return.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -23,7 +22,7 @@ const MANY = Array.from({ length: MENU_FILTER_THRESHOLD + 5 }, (_, i) => ({
 }));
 
 describe("Select on compact", () => {
-  it("opens a sheet with radio rows", async () => {
+  it("opens a list with options", async () => {
     const user = userEvent.setup();
     renderAtClass(
       390,
@@ -32,30 +31,48 @@ describe("Select on compact", () => {
       </Field>,
     );
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog", { name: "模型" });
-    expect(screen.queryByRole("listbox")).toBeNull();
-    const radios = within(sheet).getAllByRole("radio");
-    expect(radios.map((r) => (r as HTMLInputElement).value)).toEqual(["fast", "balanced", "deep"]);
-    expect(within(sheet).getByRole("radio", { name: "均衡" })).toHaveProperty("checked", true);
-    expect(within(sheet).queryByRole("searchbox")).toBeNull();
+    const list = await screen.findByRole("listbox", { name: "模型" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const radios = within(list).getAllByRole("option");
+    expect(radios.map((r) => r.textContent)).toEqual(["快速", "均衡", "深度"]);
+    expect(within(list).getByRole("option", { name: "均衡" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    expect(within(list).queryByRole("textbox")).toBeNull();
+  });
+
+  it("touch opens a searchable list on the chosen option without starting text input", async () => {
+    const user = userEvent.setup();
+    renderAtClass(390, <Select aria-label="模型" options={MANY} defaultValue="m2" />);
+    const box = screen.getByRole("combobox");
+    await user.pointer([{ keys: "[TouchA]", target: box }]);
+    const list = await screen.findByRole("listbox");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(within(list).getByRole("option", { name: "model-2" })),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.keyboard("{Enter}");
+    const filter = within(await screen.findByRole("listbox")).getByRole("textbox");
+    await waitFor(() => expect(document.activeElement).toBe(filter));
   });
 
   it("over 10 options shows a search field that filters", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="模型" options={MANY} />);
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog", { name: "模型" });
-    const search = within(sheet).getByRole("searchbox");
+    const list = await screen.findByRole("listbox", { name: "模型" });
+    const search = within(list).getByRole("textbox");
     await user.type(search, "model-1");
-    const names = within(sheet)
-      .getAllByRole("radio")
-      .map((r) => (r as HTMLInputElement).value);
-    expect(names).toContain("m1");
-    expect(names).toContain("m10");
-    expect(names).not.toContain("m2");
+    const names = within(list)
+      .getAllByRole("option")
+      .map((r) => r.textContent);
+    expect(names).toContain("model-1");
+    expect(names).toContain("model-10");
+    expect(names).not.toContain("model-2");
   });
 
-  it("a pick closes the sheet and calls onChange with the selection haptic", async () => {
+  it("a pick closes the list and calls onChange with the selection haptic", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const haptics = vi.fn();
@@ -66,12 +83,12 @@ describe("Select on compact", () => {
       </DesignProvider>,
     );
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog", { name: "模型" });
-    fireEvent.click(within(sheet).getByRole("radio", { name: "深度" }));
+    const list = await screen.findByRole("listbox", { name: "模型" });
+    fireEvent.click(within(list).getByRole("option", { name: "深度" }));
     expect(onChange).toHaveBeenCalledTimes(1);
     expect(onChange.mock.calls[0]?.[0].target.value).toBe("deep");
     expect(haptics).toHaveBeenCalledWith("selection");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
   });
 
   it("keeps the anchored listbox at 1440", async () => {
@@ -82,7 +99,7 @@ describe("Select on compact", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("tapping the current option closes the sheet without onChange or haptic", async () => {
+  it("tapping the current option closes the list without onChange or haptic", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const haptics = vi.fn();
@@ -93,9 +110,9 @@ describe("Select on compact", () => {
       </DesignProvider>,
     );
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog", { name: "模型" });
-    await user.click(within(sheet).getByRole("radio", { name: "均衡" }));
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const list = await screen.findByRole("listbox", { name: "模型" });
+    await user.click(within(list).getByRole("option", { name: "均衡" }));
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(onChange).not.toHaveBeenCalled();
     expect(haptics).not.toHaveBeenCalled();
   });
@@ -105,13 +122,13 @@ describe("Select on compact", () => {
     renderAtClass(390, <Select aria-label="模型" options={MODELS} />);
     const trigger = screen.getByRole("combobox", { name: "模型" });
     await user.click(trigger);
-    await screen.findByRole("dialog");
+    await screen.findByRole("listbox");
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("listbox")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 
-  it("back closes the sheet", async () => {
+  it("back closes the list", async () => {
     const user = userEvent.setup();
     const mm = matchMediaFor(390).matchMedia;
     // the overlay history only runs on a touch window
@@ -125,21 +142,21 @@ describe("Select on compact", () => {
       </DesignProvider>,
     );
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    await screen.findByRole("dialog");
+    await screen.findByRole("listbox");
     act(() => window.history.back());
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   });
 
-  it("ArrowUp opens the sheet, not the listbox", async () => {
+  it("ArrowUp opens the anchored listbox", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="模型" options={MODELS} />);
     screen.getByRole("combobox", { name: "模型" }).focus();
     await user.keyboard("{ArrowUp}");
-    expect(await screen.findByRole("dialog")).toBeTruthy();
-    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(await screen.findByRole("listbox")).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("arrow keys move the radio choice in the group", async () => {
+  it("arrow keys move the focused option in the group", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     renderAtClass(
@@ -147,9 +164,11 @@ describe("Select on compact", () => {
       <Select aria-label="模型" options={MODELS} defaultValue="fast" onChange={onChange} />,
     );
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog");
-    within(sheet).getByRole("radio", { name: "快速" }).focus();
+    const list = await screen.findByRole("listbox");
+    within(list).getByRole("option", { name: "快速" }).focus();
     await user.keyboard("{ArrowDown}");
+    expect(onChange).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     expect(onChange.mock.calls[0]?.[0].target.value).toBe("balanced");
   });
 
@@ -157,17 +176,18 @@ describe("Select on compact", () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="模型" options={MANY} />);
     await user.click(screen.getByRole("combobox", { name: "模型" }));
-    const sheet = await screen.findByRole("dialog");
-    await user.type(within(sheet).getByRole("searchbox"), "zzz");
-    expect(within(sheet).queryAllByRole("radio")).toHaveLength(0);
-    expect(within(sheet).getByText("没有匹配项")).toBeTruthy();
+    const list = await screen.findByRole("listbox");
+    await user.type(within(list).getByRole("textbox"), "zzz");
+    expect(within(list).queryAllByRole("option")).toHaveLength(0);
+    expect(within(list).getByRole("status").textContent).toBe("没有匹配项");
+    expect(list.querySelector('[data-part="menu-empty"]')?.textContent).toBe("没有匹配项");
   });
 
-  it("an unlabelled select still names its sheet", async () => {
+  it("an unlabelled select still names its list", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select options={MODELS} />);
     await user.click(screen.getByRole("combobox"));
-    expect(await screen.findByRole("dialog", { name: "快速" })).toBeTruthy();
+    expect(await screen.findByRole("listbox", { name: "快速" })).toBeTruthy();
   });
 
   it("keeps the trigger mounted across the hydration class change", async () => {

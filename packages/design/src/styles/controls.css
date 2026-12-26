@@ -274,7 +274,7 @@
   white-space: nowrap;
 }
 
-/* Button (spec §6.1): density steps dense 24 / default 28 / prominent 32, radius sm. */
+/* Button (spec §6.1): density steps dense 24 / default 28 / prominent 32, density-specific corners. */
 .cb-btn {
   display: inline-flex;
   align-items: center;
@@ -283,7 +283,7 @@
   height: var(--cb-control-default);
   padding: 0 var(--cb-pad-default-x);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-sm);
+  border-radius: var(--cb-radius-control-default);
   background: transparent;
   color: var(--cb-ink);
   font: inherit;
@@ -308,11 +308,13 @@
   user-select: none;
 }
 .cb-btn[data-density="dense"] {
+  border-radius: var(--cb-radius-control-dense);
   height: var(--cb-control-dense);
   padding: 0 var(--cb-pad-dense-x);
   gap: var(--cb-space-1);
 }
 .cb-btn[data-density="prominent"] {
+  border-radius: var(--cb-radius-control-prominent);
   height: var(--cb-control-prominent);
   padding: 0 var(--cb-space-4);
 }
@@ -566,7 +568,7 @@
   line-height: var(--cb-type-small-line);
 }
 
-/* Input / Select / Textarea / Stepper (spec §6.2): radius sm, focus = accent border + halo. */
+/* Input / Select / Textarea / Stepper (spec §6.2): focus = accent border + halo. */
 .cb-input,
 .cb-select,
 .cb-textarea,
@@ -577,7 +579,7 @@
   --cb-field-height: var(--cb-control-default);
   min-height: var(--cb-field-height);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-sm);
+  border-radius: var(--cb-radius-control-default);
   background: var(--cb-field);
   color: var(--cb-ink);
   transition:
@@ -586,10 +588,12 @@
 }
 .cb-input[data-density="dense"],
 .cb-select[data-density="dense"] {
+  border-radius: var(--cb-radius-control-dense);
   --cb-field-height: var(--cb-control-dense);
 }
 .cb-input[data-density="prominent"],
 .cb-select[data-density="prominent"] {
+  border-radius: var(--cb-radius-control-prominent);
   --cb-field-height: var(--cb-control-prominent);
 }
 .cb-input:hover,
@@ -626,7 +630,7 @@
   flex: 1;
   min-width: 0;
   height: calc(var(--cb-field-height) - 2px);
-  padding: 0 var(--cb-space-2);
+  padding: 0 calc(var(--cb-space-2) + 2px);
   border: 0;
   outline: 0;
   background: transparent;
@@ -678,9 +682,12 @@
   min-width: 0;
   height: calc(var(--cb-field-height) - 2px);
   align-items: center;
-  padding: 0 0 0 var(--cb-space-2);
+  padding: 0 0 0 calc(var(--cb-space-2) + 2px);
   color: inherit;
   font-variant-numeric: tabular-nums;
+}
+.cb-pagination .cb-select-value {
+  padding-left: var(--cb-space-2);
 }
 .cb-select-label {
   grid-area: 1 / 1;
@@ -1348,11 +1355,4 @@
   .cb-select-value {
     padding-left: var(--cb-space-3);
   }
-}
-
-/* The picker sheet's search field (compact Select): pinned at the top of the sheet's scroll. */
-.cb-select-sheet-search {
-  position: sticky;
-  top: 0;
-  z-index: 1;
 }

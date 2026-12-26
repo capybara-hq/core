@@ -1074,11 +1074,8 @@ function composerMenuBlocks(): ReactNode {
 
 // ── Project file picker (§6.16.31: project files, referenced without an upload) ──
 
-/** The picker drawn in place (the dialog, or the compact sheet) for one state, with fixed data. */
-function ProjectFilePickerBlock({
-  sheet = false,
-  ...over
-}: Partial<ProjectFilePickerProps> & { sheet?: boolean }) {
+/** Use the same inline dialog frame at both widths. */
+function ProjectFilePickerBlock(over: Partial<ProjectFilePickerProps>) {
   const P = PROJECT_FILES_FIXTURE;
   const props: ProjectFilePickerProps = {
     open: true,
@@ -1095,11 +1092,7 @@ function ProjectFilePickerBlock({
     onConfirm: noop,
     ...over,
   };
-  return sheet ? (
-    <ProjectFilePicker {...props} referenceSheet={{}} />
-  ) : (
-    <ProjectFilePicker {...props} referenceDialog />
-  );
+  return <ProjectFilePicker {...props} referenceDialog />;
 }
 
 function projectFilePickerBlocks(): ReactNode {
@@ -1128,7 +1121,7 @@ function projectFilePickerBlocks(): ReactNode {
         <ProjectFilePickerBlock entries={[]} error={<ErrorDetail summary={P.unsupported} />} />
       </RefBlock>
       <RefBlock id="project-file-picker-compact" width={390} height={844}>
-        <ProjectFilePickerBlock sheet selected={["README.md"]} />
+        <ProjectFilePickerBlock selected={["README.md"]} />
       </RefBlock>
     </>
   );

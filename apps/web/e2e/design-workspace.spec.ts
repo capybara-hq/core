@@ -245,14 +245,10 @@ test("list search stays visible when the keyboard shrinks the layout viewport", 
   await page.setViewportSize({ width: 402, height: 477 });
   await expect(search).toBeFocused();
   await expect(search).toBeInViewport({ ratio: 1 });
-  await expect
-    .poll(() =>
-      search.evaluate((el) => {
-        const fab = document.querySelector('[data-head-primary="true"] > .cb-btn');
-        return fab && el.getBoundingClientRect().bottom < fab.getBoundingClientRect().top;
-      }),
-    )
-    .toBe(true);
+  await expect(page.locator('[data-head-primary="true"] > .cb-btn')).not.toHaveCSS(
+    "position",
+    "fixed",
+  );
 });
 
 test("a tall editor keeps its first line below the compact title", async ({ page }) => {
@@ -273,4 +269,55 @@ test("a tall editor keeps its first line below the compact title", async ({ page
   await expect
     .poll(() => editor.evaluate((el) => el.getBoundingClientRect().top))
     .toBeGreaterThan(40);
+});
+
+test("compact Web keeps navigation in flow and the list primary in the page header", async ({
+  page,
+}) => {
+  await openTemplate(page, "list", 390);
+  const primary = page.locator('[data-head-primary="true"] > .cb-btn');
+  await expect(primary).toBeVisible();
+  await expect(primary).not.toHaveCSS("position", "fixed");
+  const path = page.locator('[data-part="web-path"]');
+  await expect(path).toBeVisible();
+  const row = page.locator(".cb-shell-float");
+  await expect(row).toHaveCSS("position", "static");
+  await expect(page.locator(".cb-shell-main")).toHaveCSS("animation-name", "none");
+  for (const width of [320, 390, 599]) {
+    await page.setViewportSize({ width, height: 800 });
+    const title = await page.locator(".cb-pageheader-title").first().boundingBox();
+    const action = await primary.boundingBox();
+    expect(
+      title &&
+        action &&
+        title.y < action.y + action.height &&
+        title.y + title.height > action.y &&
+        action.x + action.width <= width,
+    ).toBe(true);
+  }
+  await page.setViewportSize({ width: 600, height: 800 });
+  await expect(path).toBeHidden();
+});
+
+test("compact list reserves the loading action only where it stays in flow", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/dev/ui/reference/page-header");
+  const slots = page.locator(
+    '[data-ref-block="page-header-narrow-loading"] .cb-pageheader-actions',
+  );
+  // Exercise the list form with only its primary slot on the shared loading fixture.
+  await slots.evaluate((el) => {
+    el.setAttribute("data-form", "fab");
+    el.querySelector('.cb-class-form[data-class-form="compact"] > :first-child')?.remove();
+  });
+  const primary = slots.locator('[data-class-form="compact"] .cb-skeleton-box');
+  await expect(primary).toHaveCount(1);
+  await expect(primary).toBeVisible();
+  for (const attr of ["data-native-nav", "data-shell"]) {
+    await page.evaluate((key) => document.documentElement.setAttribute(key, "desktop"), attr);
+    await expect(primary).toBeHidden();
+    await expect(slots).toHaveCSS("display", "contents");
+    await page.evaluate((key) => document.documentElement.removeAttribute(key), attr);
+    await expect(primary).toBeVisible();
+  }
 });

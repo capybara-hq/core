@@ -719,6 +719,18 @@ a.cb-pageheader-path-seg:hover {
     overflow-wrap: anywhere;
     white-space: normal;
   }
+  :root:is([data-shell="desktop"], [data-native-nav])
+    .cb-pageheader-actions[data-form="fab"]
+    > .cb-class-form[data-class-form="compact"]
+    > .cb-skeleton-box:last-child {
+    display: none;
+  }
+  :root:is([data-shell="desktop"], [data-native-nav])
+    .cb-pageheader-actions[data-form="fab"]:has(
+      > .cb-class-form[data-class-form="compact"] > .cb-skeleton-box:only-child
+    ) {
+    display: contents;
+  }
   /* The block primary fills the line (the room the head's ⋯ leaves when there is no shell). */
   .cb-pageheader-primary[data-form="block"] > .cb-btn,
   .cb-pageheader-actions[data-form="block"] > .cb-class-form > .cb-skeleton-box:last-child {
@@ -1150,4 +1162,87 @@ a.cb-stat-card:focus-visible {
   :is(.cb-shell-main, [data-scroll="one"]):not(:has(.cb-conv-page))
   :not(textarea) {
   scroll-padding-bottom: var(--cb-keyboard-inset, 0px);
+}
+
+/* Narrow web pages keep navigation in the column. Desktop controls and native strips
+   retain their own insets. The page itself remains the only scrolling surface. */
+.cb-web-path {
+  display: none;
+}
+@media not all and (min-width: 600px) {
+  :root:not([data-shell="desktop"]) .cb-shell:not([data-native-nav])[data-surface="pushed"] {
+    --cb-float-row: 0px;
+    --cb-float-size: var(--cb-touch-hit);
+    & .cb-shell-float {
+      position: static;
+      flex: none;
+      padding: var(--cb-inset-top) calc(var(--cb-space-2) + var(--cb-inset-right)) 0
+        var(--cb-space-2);
+      background: var(--cb-sidebar);
+      color: var(--cb-muted);
+      pointer-events: auto;
+    }
+    & .cb-floatbar {
+      gap: 0;
+    }
+    & .cb-floatbar-gap,
+    & .cb-floating-title,
+    & .cb-shell-column::before {
+      display: none;
+    }
+    & .cb-web-path {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: var(--cb-space-1);
+      font-size: var(--cb-type-small-size);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    & .cb-web-path > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    & .cb-web-path a {
+      display: inline-block;
+      line-height: var(--cb-touch-hit);
+      text-decoration: none;
+      color: inherit;
+    }
+    & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn) {
+      width: var(--cb-touch-hit);
+      height: var(--cb-touch-hit);
+      flex: none;
+      border: 0;
+      border-radius: var(--cb-radius-sm);
+      box-shadow: none;
+      background: transparent;
+      color: inherit;
+    }
+    & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn):active {
+      background: var(--cb-hover);
+    }
+    & .cb-shell-main[data-nav] {
+      animation: none;
+    }
+  }
+  :root:not([data-shell="desktop"]):not([data-native-nav]) .cb-template[data-fab="true"] {
+    & .cb-pageheader-row {
+      align-items: center;
+    }
+    & .cb-pageheader-actions[data-form="fab"] {
+      flex: none;
+      max-width: 55%;
+    }
+    & .cb-pageheader-primary[data-form="fab"] {
+      min-width: 0;
+      max-width: 100%;
+    }
+    & .cb-pageheader-primary-label {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
 }

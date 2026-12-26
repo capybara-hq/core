@@ -221,9 +221,9 @@ describe("PageHeader compact form", () => {
 
   it.each([
     ["in a shell, head form: one slot for the primary", true, "head", 1],
-    ["in a shell, fab form: none (the FAB is out of flow)", true, "fab", 0],
+    ["in a shell, fab form: one in-flow web primary", true, "fab", 1],
     ["outside a shell, head form: the ⋯ and the primary", false, "head", 2],
-    ["outside a shell, fab form: the ⋯ only", false, "fab", 1],
+    ["outside a shell, fab form: the ⋯ and primary", false, "fab", 2],
   ] as const)("loading placeholders at 390 follow the loaded line: %s", (_n, inShell, form, n) => {
     const shell = shellStub();
     const ui = head({ actions: [], primaryForm: form, loading: { actions: 2 } });

@@ -68,21 +68,21 @@ body {
    1440 window, where MOBILE_SIZE_QUERY never matches, so the block takes the overrides itself.
    The fonts stay (their override is the touch pointer's, not the width's). */
 [data-ref-block][data-mobile-sizes] {
-  --cb-type-body-size: 17px;
-  --cb-type-body-line: 24px;
-  --cb-type-small-size: 15px;
-  --cb-type-small-line: 20px;
+  --cb-type-body-size: 14px;
+  --cb-type-body-line: 21px;
+  --cb-type-small-size: 13px;
+  --cb-type-small-line: 18px;
   --cb-type-micro-size: 13px;
-  --cb-type-micro-line: 18px;
-  --cb-type-h2-size: 22px;
-  --cb-type-h2-line: 28px;
-  --cb-type-h1-size: 28px;
-  --cb-type-h1-line: 34px;
-  --cb-type-prose-size: 17px;
-  --cb-type-prose-line: 26px;
-  --cb-type-prose-small-size: 15px;
-  --cb-type-prose-small-line: 22px;
-  --cb-type-metric-size: 22px;
+  --cb-type-micro-line: 16px;
+  --cb-type-h2-size: 16px;
+  --cb-type-h2-line: 24px;
+  --cb-type-h1-size: 20px;
+  --cb-type-h1-line: 28px;
+  --cb-type-prose-size: 15px;
+  --cb-type-prose-line: 23px;
+  --cb-type-prose-small-size: 14px;
+  --cb-type-prose-small-line: 21px;
+  --cb-type-metric-size: 20px;
   --cb-type-metric-line: 28px;
   --cb-control-dense: 44px;
   --cb-control-default: 44px;
@@ -90,9 +90,9 @@ body {
   --cb-row-dense: 44px;
   --cb-row-default: 44px;
   --cb-row-roomy: 56px;
-  --cb-radius-sm: 12px;
-  --cb-radius-md: 20px;
-  --cb-radius-bubble: 20px;
+  --cb-radius-sm: 5px;
+  --cb-radius-md: 8px;
+  --cb-radius-bubble: 12px;
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
@@ -209,7 +209,7 @@ textarea {
   height: var(--cb-control-default);
   padding: 0 var(--cb-pad-default-x);
   border: 1px solid transparent;
-  border-radius: var(--cb-radius-sm);
+  border-radius: var(--cb-radius-control-default);
   background: transparent;
   color: var(--cb-ink);
   white-space: nowrap;
@@ -225,19 +225,23 @@ textarea {
   color: var(--cb-muted);
 }
 .r-btn[data-step="dense"] {
+  border-radius: var(--cb-radius-control-dense);
   height: var(--cb-control-dense);
   padding: 0 var(--cb-pad-dense-x);
   gap: var(--cb-space-1);
 }
 .r-icon-btn[data-step="dense"] {
+  border-radius: var(--cb-radius-control-dense);
   width: var(--cb-control-dense);
   height: var(--cb-control-dense);
 }
 .r-btn[data-step="prominent"] {
+  border-radius: var(--cb-radius-control-prominent);
   height: var(--cb-control-prominent);
   padding: 0 var(--cb-space-4);
 }
 .r-icon-btn[data-step="prominent"] {
+  border-radius: var(--cb-radius-control-prominent);
   width: var(--cb-control-prominent);
   height: var(--cb-control-prominent);
 }
@@ -334,9 +338,9 @@ textarea {
 .r-input {
   width: 100%;
   height: var(--cb-control-default);
-  padding: 0 var(--cb-space-2);
+  padding: 0 10px;
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-sm);
+  border-radius: var(--cb-radius-control-default);
   background: var(--cb-field);
   color: var(--cb-ink);
   outline: none;
@@ -349,6 +353,7 @@ input.r-input {
   line-height: calc(var(--cb-control-default) - 2px);
 }
 input.r-input[data-step="dense"] {
+  border-radius: var(--cb-radius-control-dense);
   line-height: calc(var(--cb-control-dense) - 2px);
 }
 .r-input::placeholder {
@@ -481,13 +486,13 @@ div.r-textarea textarea {
 /* ── Segmented, switch, filter chip ──────────────────────────────────────── */
 
 .r-seg {
-  background: var(--cb-field);
+  background: var(--cb-hover);
   display: inline-flex;
   height: var(--cb-control-default);
   padding: 2px;
   gap: 2px;
-  border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-sm);
+  border: 1px solid transparent;
+  border-radius: var(--cb-radius-control-prominent);
 }
 .r-seg > button {
   padding: 0 var(--cb-space-2);
@@ -498,8 +503,9 @@ div.r-textarea textarea {
   cursor: pointer;
 }
 .r-seg > button[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1px var(--cb-muted);
-  background: var(--cb-selected);
+  box-shadow: inset 0 0 0 1px var(--cb-line-soft), var(--cb-shadow-segment);
+  font-weight: 600;
+  background: var(--cb-segment-active);
   color: var(--cb-ink);
 }
 .r-seg-fill {
@@ -5453,9 +5459,9 @@ div.r-textarea textarea {
   flex-direction: column;
   width: calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px);
   background: var(--cb-raised);
-  border: 1px solid var(--cb-line);
+  border: 1px solid var(--cb-dialog-edge);
   border-radius: var(--cb-radius-md);
-  box-shadow: var(--cb-shadow-2);
+  box-shadow: var(--cb-shadow-dialog-near), var(--cb-shadow-dialog);
 }
 .r-amap-head {
   display: flex;
@@ -6452,47 +6458,25 @@ div.r-textarea textarea {
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
-/* A phone (the `narrow` block, 390; spec §6.34 "Phones"): one grouped card of rows, each card a
-   64 px row (the avatar, the name over one muted line, a chevron), no buttons, the hairlines
-   inset to the text column. */
+/* Compact Web retains each card's surface, metadata and direct actions. */
 [data-narrow] .r-card-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  overflow: hidden;
-  border: 1px solid var(--cb-line-soft);
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-panel);
+  grid-template-columns: 1fr;
 }
 [data-narrow] .r-ocard {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: var(--cb-space-3);
-  box-sizing: border-box;
-  height: 64px;
-  padding: var(--cb-space-3) var(--cb-space-4);
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  padding: var(--cb-space-3);
+  gap: var(--cb-space-2);
 }
-[data-narrow] .r-ocard + .r-ocard {
-  background-image: linear-gradient(var(--cb-line-soft), var(--cb-line-soft));
-  background-repeat: no-repeat;
-  background-position: right top;
-  background-size: calc(100% - var(--cb-space-4) - 40px - var(--cb-space-3)) 1px;
+[data-narrow] .r-ocard-foot {
+  padding-top: var(--cb-space-2);
+  border-top: 1px solid var(--cb-line-soft);
+  flex-wrap: wrap;
 }
-[data-narrow] .r-ocard-text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
+[data-narrow] .r-ocard-meta {
+  flex: 1 1 auto;
+  max-width: 100%;
 }
-[data-narrow] .r-ocard-desc {
-  -webkit-line-clamp: 1;
-}
-.r-ocard-chevron {
-  color: var(--cb-faint);
-  line-height: 0;
+[data-narrow] .r-ocard-foot .r-btn {
+  padding-inline: var(--cb-space-4);
 }
 /* The page empty state (spec §6.18): the line-art capybara over the words, centered. */
 .r-empty-page {
@@ -9264,9 +9248,9 @@ span.r-scal-daynum {
   width: 640px;
   background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line);
+  border: 1px solid var(--cb-dialog-edge);
   border-radius: var(--cb-radius-md);
-  box-shadow: var(--cb-shadow-2);
+  box-shadow: var(--cb-shadow-dialog-near), var(--cb-shadow-dialog);
 }
 .r-pfp-head {
   display: flex;
@@ -9440,40 +9424,30 @@ span.r-scal-daynum {
 .r-pfp-count[data-max] {
   color: var(--cb-warn);
 }
-/* Compact: the Dialog's bottom sheet (§6.59); the count over the full-width buttons, 「引用」 first. */
-.r-pfp-sheet {
-  max-height: 85%;
+[data-ref-block="project-file-picker-compact"] {
+  display: grid;
+  place-items: center;
 }
-.r-pfp-sheet-body {
-  min-height: 0;
-  overflow: hidden;
-  padding: var(--cb-space-2) var(--cb-touch-sheet-inset);
+[data-mobile-sizes] .r-pfp-dialog {
+  width: calc(100% - var(--cb-space-6));
 }
-.r-pfp-sheet .r-pfp-scroll {
+[data-mobile-sizes] .r-pfp-head,
+[data-mobile-sizes] .r-pfp-dfoot {
+  padding: var(--cb-space-2) var(--cb-space-3);
+}
+[data-mobile-sizes] .r-pfp-body {
+  padding: var(--cb-space-3);
+}
+[data-mobile-sizes] .r-pfp-scroll {
   height: auto;
-  min-height: calc(var(--cb-row-default) * 5);
   margin: 0;
+  min-height: calc(var(--cb-row-default) * 5);
 }
-.r-pfp-sheet-foot {
-  padding: var(--cb-space-2) var(--cb-touch-sheet-inset) var(--cb-space-4);
+[data-mobile-sizes] .r-pfp-foot {
+  flex-wrap: wrap;
 }
-.r-pfp-sheet-foot > .r-pfp-foot {
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--cb-space-2);
-}
-.r-pfp-sheet-foot .r-btn {
-  width: 100%;
-}
-.r-pfp-sheet-foot .r-pfp-count {
-  order: -2;
-  text-align: center;
-}
-.r-pfp-sheet-foot .r-btn[data-variant="primary"] {
-  order: -1;
-}
-.r-pfp-sheet-foot .r-grow {
-  display: none;
+[data-mobile-sizes] .r-pfp-count {
+  flex-basis: 100%;
 }
 
 /* ── Composer top strip (spec §6.16.2 "Top strip") ── */
@@ -9794,19 +9768,6 @@ span.r-scal-daynum {
   display: inline-flex;
   flex: none;
 }
-/* The phone row with an attention chip: the chip and the state trail the text column, each in
-   its own column, before the chevron. */
-[data-narrow] .r-ocard:has(> .r-ocard-chips) {
-  grid-template-columns: 40px minmax(0, 1fr) auto auto auto;
-}
-[data-narrow] .r-ocard:not(:has(> .r-ocard-chips)):has(> .r-ocard-state) {
-  grid-template-columns: 40px minmax(0, 1fr) auto auto;
-}
-[data-narrow] .r-ocard-chips {
-  flex-wrap: nowrap;
-  max-width: none;
-}
-
 /* Full-screen compact Dialog (§6.7). */
 .r-fullscreen-dialog {
   display: flex;

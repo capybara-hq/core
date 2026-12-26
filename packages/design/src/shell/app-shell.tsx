@@ -17,7 +17,7 @@ import { Icon } from "../icons/icon";
 import type { NativeNavHandle } from "../native";
 import { type CommandGroup, CommandPalette } from "../overlays/index";
 import type { MenuItem } from "../overlays/menus";
-import { useDesignT } from "../provider";
+import { useDesignLink, useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
 import { BandSearch } from "./band-search";
 import { DragFill } from "./drag-fill";
@@ -495,6 +495,9 @@ export function AppShell({
       touch === true,
     ),
   );
+  const Link = useDesignLink();
+  const webPath = !surface && !nativeNav && shellKind !== "desktop";
+  const segments = page.path?.slice(-2) ?? [];
   const titleAway = page.titleAway === true && page.title !== undefined;
   // The collapsed sidebar's expand button in the desktop's top row (desktop client spec §7.3):
   // drawn inside a desktop shell while the person has collapsed the sidebar on the expanded class
@@ -582,22 +585,47 @@ export function AppShell({
               lead={lead}
               title={titleAway ? page.title : undefined}
               trailing={
-                overflow.length > 0 ? (
-                  <ConvMenu
-                    label={t("shell.moreActions")}
-                    align="end"
-                    size="touch"
-                    sideOffset={2}
-                    entries={overflow}
-                    trigger={
-                      <IconButton
-                        part="more"
-                        label={t("shell.moreActions")}
-                        icon={<Icon name="more-horizontal" />}
-                      />
-                    }
-                  />
-                ) : null
+                <>
+                  {webPath ? (
+                    <div className="cb-web-path" data-part="web-path">
+                      {drawer && lead?.kind === "back" && !page.onBack && setup === null ? (
+                        <IconButton
+                          label={t("shell.menu")}
+                          icon={<Icon name="panel-left" />}
+                          onClick={() => setDrawerOpen(true)}
+                        />
+                      ) : null}
+                      {segments.map((part, index) => (
+                        // biome-ignore lint/suspicious/noArrayIndexKey: breadcrumb positions repeat across paths
+                        <span key={index}>
+                          {index > 0 ? <span aria-hidden="true"> / </span> : null}
+                          {part.href && index < segments.length - 1 ? (
+                            <Link href={part.href}>{part.label}</Link>
+                          ) : (
+                            part.label
+                          )}
+                        </span>
+                      ))}
+                      {segments.length === 0 ? page.title : null}
+                    </div>
+                  ) : null}
+                  {overflow.length > 0 ? (
+                    <ConvMenu
+                      label={t("shell.moreActions")}
+                      align="end"
+                      size="touch"
+                      sideOffset={2}
+                      entries={overflow}
+                      trigger={
+                        <IconButton
+                          part="more"
+                          label={t("shell.moreActions")}
+                          icon={<Icon name="more-horizontal" />}
+                        />
+                      }
+                    />
+                  ) : null}
+                </>
               }
             />
           </div>

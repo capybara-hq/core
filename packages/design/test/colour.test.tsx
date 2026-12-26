@@ -196,6 +196,9 @@ it("marks the selected segment independently of the hover fill without changing 
   const css = style("display.css");
   const marker = rule(css, '.cb-seg[data-state="selected"]::after');
   expect(marker).toContain("position: absolute");
-  expect(marker).toContain("border: 1px solid var(--cb-muted)");
+  expect(marker).toContain("box-shadow: var(--cb-shadow-segment)");
+  const active = rule(css, '.cb-seg[data-state="selected"]');
+  expect(active).toContain("background: var(--cb-segment-active)");
+  expect(active).toContain("font-weight: 600");
   expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });

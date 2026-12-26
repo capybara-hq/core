@@ -14,10 +14,8 @@ import {
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
-// Dialogs on compact (interaction model spec §2.2, §2.4, D1): what is a centred Dialog from 600 up
-// is a bottom sheet below 600 (the §6.59 sheet: handle, centred title, round close, body), the
-// footer's buttons full width with the primary on top; DangerConfirm keeps its typed name; the
-// system back closes it (one history entry on a compact touch window).
+// Compact dialogs retain the web frame, avoid opening the keyboard on pointer input,
+// and consume a single Back entry on touch windows.
 
 type Win = { width: number; coarse: boolean };
 /** A `matchMedia` stand-in for a window `width` wide with a coarse or a fine pointer. */
@@ -62,7 +60,7 @@ const markerOf = () => (history.state as Record<string, unknown> | null)?.[OVERL
 const markerIn = (call: unknown[] | undefined) =>
   (call?.[0] as Record<string, unknown> | undefined)?.[OVERLAY_HISTORY_MARKER];
 const settled = () => new Promise<void>((r) => setTimeout(r, 0));
-const sheet = () => document.querySelector<HTMLElement>('[data-part="dialog-sheet"]');
+const modal = () => document.querySelector<HTMLElement>(".cb-dialog");
 
 let win: ReturnType<typeof stubWindow>;
 beforeEach(() => {
@@ -122,30 +120,20 @@ function Delete({ onConfirm = () => {} }: { onConfirm?: () => void }) {
 }
 
 describe("Dialog on compact (390)", () => {
-  it("renders as a bottom sheet with the sheet head", async () => {
+  it("keeps the dialog header, scrolling body and ordered footer at 390", async () => {
     render(<Rename />);
     await userEvent.click(screen.getByText("open"));
-    const s = sheet();
-    expect(s).not.toBeNull();
-    expect(s?.getAttribute("role")).toBe("dialog");
-    expect(document.querySelector(".cb-dialog")).toBeNull();
-    const head = s?.querySelector('[data-part="sheet-head"]');
-    expect(head?.querySelector(".cb-bsheet-title")?.textContent).toBe("重命名");
-    expect(head?.querySelector('[data-part="sheet-close"]')?.getAttribute("aria-label")).toBe(
-      "关闭",
-    );
-    expect(s?.querySelector('[data-part="sheet-handle"]')).not.toBeNull();
-    expect(screen.getByRole("dialog", { name: "重命名" })).toBe(s);
-    // the body scrolls in the sheet's body; the footer stays under it, outside the scroller
-    const body = s?.querySelector('[data-part="bsheet-body"]');
-    expect(body?.textContent).toContain("正文");
-    expect(body?.textContent).not.toContain("保存");
-    const foot = s?.querySelector('[data-part="bsheet-foot"]');
+    const dialog = screen.getByRole("dialog", { name: "重命名" });
+    expect(dialog).toBe(modal());
+    expect(dialog.querySelector(".cb-dialog-title")?.textContent).toBe("重命名");
+    expect(dialog.querySelector('[data-part="sheet-handle"]')).toBeNull();
+    const body = dialog.querySelector(".cb-dialog-body");
+    expect(body?.textContent).toBe("正文");
+    const foot = dialog.querySelector(".cb-dialog-foot");
     expect(foot?.previousElementSibling).toBe(body);
-    // drawn primary first, so the tab order is the visual order (primary on top)
-    expect(Array.from(foot?.querySelectorAll("button") ?? []).map((b) => b.textContent)).toEqual([
-      "保存",
+    expect(Array.from(foot?.querySelectorAll("button") ?? [], (b) => b.textContent)).toEqual([
       "取消",
+      "保存",
     ]);
   });
 
@@ -157,7 +145,7 @@ describe("Dialog on compact (390)", () => {
     await waitFor(() => expect(document.activeElement).toBe(close));
     expect(close.getAttribute("data-quiet-focus")).toBe("true");
     await userEvent.click(screen.getByText("取消"));
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
     expect(document.activeElement).toBe(trigger);
   });
 
@@ -169,22 +157,16 @@ describe("Dialog on compact (390)", () => {
     );
   });
 
-  it("stacks the footer's buttons full width in a non-scrolling foot (CSS)", () => {
+  it("wraps actions without scrolling the footer with the body", () => {
     const rules = parseCss(css("overlays.css"));
-    const foot = rules.find((r) => r.at === null && r.selector === ".cb-dialog-sheet-foot");
-    expect(foot?.decls["flex-direction"]).toBe("column");
-    const sheetRules = parseCss(css("conversation-page.css"));
-    const bfoot = sheetRules.find((r) => r.at === null && r.selector === ".cb-bsheet-foot");
-    expect(bfoot?.decls.flex).toBe("none");
-    expect(bfoot?.decls.padding).toContain("var(--cb-inset-bottom)");
-    const bodyAbove = sheetRules.find(
-      (r) => r.at === null && r.selector === ".cb-bsheet-body:has(+ .cb-bsheet-foot)",
+    const footer = rules.filter(
+      (r) => r.at === "not all and (min-width: 600px)" && r.selector.includes(".cb-dialog-foot"),
     );
-    expect(bodyAbove?.decls["padding-bottom"]).toBe("var(--cb-space-2)");
-    const btn = rules.find(
-      (r) => r.at === null && r.selector === ".cb-dialog-sheet-foot > .cb-btn",
-    );
-    expect(btn?.decls.width).toBe("100%");
+    expect(Object.assign({}, ...footer.map((r) => r.decls))).toMatchObject({
+      flex: "none",
+      "flex-wrap": "wrap",
+    });
+    expect(rules.find((r) => r.selector === ".cb-dialog-body")?.decls.overflow).toBe("auto");
   });
 });
 
@@ -349,21 +331,20 @@ describe("a dangerous dialog whose Cancel is disabled", () => {
 });
 
 describe("DangerConfirm on compact (390)", () => {
-  it("puts the fail button full width above 取消", async () => {
+  it("keeps Cancel before the destructive action", async () => {
     render(<Delete />);
     await userEvent.click(screen.getByText("open"));
-    const s = sheet();
-    expect(s?.querySelector(".cb-dialog-sheet")?.getAttribute("data-danger")).toBe("true");
-    expect(s?.querySelector(".cb-bsheet-title")?.textContent).toBe("删除 “研究助手”？");
-    const foot = s?.querySelector(".cb-dialog-sheet-foot");
+    const s = modal();
+    expect(s?.getAttribute("data-danger")).toBe("true");
+    expect(s?.querySelector(".cb-dialog-title")?.textContent).toBe("删除 “研究助手”？");
+    const foot = s?.querySelector(".cb-dialog-foot");
     const buttons = Array.from(foot?.querySelectorAll("button") ?? []).map((b) => [
       b.textContent,
       b.getAttribute("data-variant"),
     ]);
-    // the destructive one first (on top), then cancel: DOM order is the visual order
     expect(buttons).toEqual([
-      ["删除", "danger"],
       ["取消", "ghost"],
+      ["删除", "danger"],
     ]);
     // one sentence of consequence, named as the sheet's description
     const desc = screen.getByText("删除后无法恢复。");
@@ -395,7 +376,7 @@ describe("DangerConfirm on compact (390)", () => {
     expect(push).toHaveBeenCalledTimes(1);
     expect(typeof markerOf()).toBe("string");
     act(() => history.back());
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
     await settled();
     expect(markerOf()).toBeUndefined();
     // reopened and cancelled: its entry is popped once
@@ -403,7 +384,7 @@ describe("DangerConfirm on compact (390)", () => {
     expect(typeof markerOf()).toBe("string");
     const back = vi.spyOn(history, "back");
     await userEvent.click(screen.getByText("取消"));
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
     await waitFor(() => expect(markerOf()).toBeUndefined());
     expect(back).toHaveBeenCalledTimes(1);
   });
@@ -422,7 +403,7 @@ describe("DangerConfirm on compact (390)", () => {
     await userEvent.click(screen.getByText("row"));
     expect(push).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(sheet()).not.toBeNull());
+    await waitFor(() => expect(modal()).not.toBeNull());
     await settled();
     await settled();
     expect(document.querySelector('[data-part="action-sheet"]')).toBeNull();
@@ -433,7 +414,7 @@ describe("DangerConfirm on compact (390)", () => {
     const confirmEntry = markerIn(push.mock.calls[1]);
     expect(markerOf()).toBe(confirmEntry);
     act(() => history.back());
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
     await settled();
     expect(markerOf()).toBeUndefined();
   });
@@ -448,7 +429,7 @@ describe("DangerConfirm on compact (390)", () => {
     vi.spyOn(history, "back").mockImplementation(() => held.push(realBack));
     const push = vi.spyOn(history, "pushState");
     await userEvent.click(screen.getByRole("button", { name: "删除" }));
-    await waitFor(() => expect(sheet()).not.toBeNull());
+    await waitFor(() => expect(modal()).not.toBeNull());
     await settled();
     expect(held).toHaveLength(1);
     expect(push).not.toHaveBeenCalled();
@@ -458,33 +439,33 @@ describe("DangerConfirm on compact (390)", () => {
     expect(markerOf()).toBe(confirmEntry);
     vi.mocked(history.back).mockRestore();
     act(() => history.back());
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
   });
 });
 
 describe("Dialog across 600 while open", () => {
-  it("swaps forms with the caller's state, one history entry and focus inside", async () => {
+  it("preserves the same modal with the caller's state, one history entry and focus inside", async () => {
     render(<Delete />);
     await userEvent.click(screen.getByText("open"));
     await userEvent.type(screen.getByRole("textbox"), "研究");
     expect(typeof markerOf()).toBe("string");
-    // to 1440: the centred dialog, the sheet's entry popped
+    const original = modal();
     act(() => win.resize(1440));
     await waitFor(() => expect(document.querySelector(".cb-dialog")).not.toBeNull());
-    expect(sheet()).toBeNull();
+    expect(modal()).toBe(original);
     await waitFor(() => expect(markerOf()).toBeUndefined());
     await waitFor(() =>
       expect(document.querySelector(".cb-dialog")?.contains(document.activeElement)).toBe(true),
     );
     expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("研究");
-    // back to 390: the sheet again, holding one entry
+    // Compact owns one Back entry.
     act(() => win.resize(390));
-    await waitFor(() => expect(sheet()).not.toBeNull());
+    await waitFor(() => expect(modal()).not.toBeNull());
     await waitFor(() => expect(typeof markerOf()).toBe("string"));
-    await waitFor(() => expect(sheet()?.contains(document.activeElement)).toBe(true));
+    await waitFor(() => expect(modal()?.contains(document.activeElement)).toBe(true));
     expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("研究");
     act(() => history.back());
-    await waitFor(() => expect(sheet()).toBeNull());
+    await waitFor(() => expect(modal()).toBeNull());
     await settled();
     expect(markerOf()).toBeUndefined();
   });
@@ -502,13 +483,13 @@ describe("Dialog from 600 up", () => {
     expect(dialog?.getAttribute("data-size")).toBe("640");
     expect(dialog?.querySelector(".cb-dialog-title")?.textContent).toBe("重命名");
     expect(dialog?.querySelector(".cb-dialog-foot")?.textContent).toBe("保存");
-    expect(sheet()).toBeNull();
+    expect(dialog).toBe(modal());
     expect(document.querySelector('[data-part="sheet-head"]')).toBeNull();
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
     container.remove();
   });
 
-  it("an open dialog hydrated at 390 draws one sheet", () => {
+  it("an open dialog hydrated at 390 draws one modal", () => {
     const { container } = renderAtClass(
       390,
       <Dialog open onOpenChange={() => {}} title="重命名" footer={<Button>保存</Button>}>
@@ -516,8 +497,8 @@ describe("Dialog from 600 up", () => {
       </Dialog>,
     );
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
-    expect(sheet()).not.toBeNull();
-    expect(document.querySelector(".cb-dialog")).toBeNull();
+    expect(modal()).not.toBeNull();
+    expect(document.querySelector(".cb-bsheet")).toBeNull();
     container.remove();
   });
 });

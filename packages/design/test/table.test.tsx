@@ -750,16 +750,15 @@ describe("DataTable semantics and the narrow controls (spec §6.6)", () => {
     expect(screen.getByText("已选 3 项")).toBeTruthy();
     // sort: the sortable columns, each way
     const select = within(bar).getByRole("combobox", { name: "排序" }) as HTMLButtonElement;
-    // a narrow window: the select opens a picker sheet with radio rows (interaction spec §2.5)
     await user.click(select);
-    const sheet = await screen.findByRole("dialog", { name: "排序" });
+    const list = await screen.findByRole("listbox", { name: "排序" });
     expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
+      within(list)
+        .getAllByRole("option")
+        .map((r) => r.getAttribute("data-value")),
     ).toEqual(["name:asc", "name:desc"]);
     expect(select.value).toBe("name:asc");
-    await user.click(within(sheet).getByRole("radio", { name: "名称 降序" }));
+    await user.click(within(list).getByRole("option", { name: "名称 降序" }));
     expect(onChange).toHaveBeenCalledWith("name", "desc");
   });
 
