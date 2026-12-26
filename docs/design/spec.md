@@ -526,7 +526,7 @@ only its content.
 | Section navigation and audit records | Use `SettingsPage` with `nav` and `activeNav`. Give a `DataTable` a label and a `compact: "title"` column. Use `CellTitle` for the record and `PersonName` for the actor. |
 | Object details and permissions | Give `DetailPage` a short `header.title`, optional `header.description`, `Badge` in `header.status` and the permitted next step in `header.actions`. Put scope in `facts` with `KeyValue`, components in `ItemList` and extended help in `Disclosure`. Keep impact visible and use `DangerConfirm` for typed confirmation. |
 | Project index and items | Use `ListPage` with `variant="cards"` and `ObjectCard` children for the index. For records, use `variant="records"` and `DataTable` with the current query's rows and `pagination`. The host's `paging` prop is outside the forwarded subset. |
-| Diagram controls | Keep the trigger in the diagram's own control area. Use `<Popover trigger={<Button>{legendLabel}</Button>}>` with the legend as children. Use `open` and `onOpenChange` when controls share state. The host portals the panel so opening it does not take space from the diagram. |
+| Diagram controls | Keep the trigger in the diagram's own control area. Use `<Popover trigger={<Button>{legendLabel}</Button>}>` with the legend as children. Use `open` and `onOpenChange` when controls share state. The host portals that panel. For a canvas with selection bounds, use a forwarded Disclosure in a bounded visualization overlay and keep the scaled selection ring clear. |
 
 For a project list, read the project, filter and page from `usePageParams()`. Validate the page
 as a positive integer before calling `usePluginQuery`. With `const navigate = useNavigate()`,
@@ -5056,6 +5056,32 @@ Playwright screenshots the `/dev/ui` catalog and compares against the baseline; 
 
 - `pnpm check` (lint job, full on every PR) runs §9.1. The measuring, state-coverage and interaction specs run in the `visual` job, by diff: `apps/web/**`, `packages/design/**`, and `docs/design/{spec.md,tokens.json}` through `EXTRA_INPUTS`. `compare` is a local review tool, not CI.
 - Every UI PR is checked against this spec for template choice, density steps, accent color usage, status encoding and ActionRow rules.
+
+### 9.9 Route and plugin coverage
+
+Run `pnpm --filter @capybara-hq/checks --silent inventory:templates "$PWD/apps/web/src" --json`
+from the root. Join the result to the App Router entry files and to each official plugin's
+`defineComponent` and embed registrations. Expand query-driven views separately. Record the
+two revisions, path, template, fixture, role, language, viewport, theme, action, observed result
+and evidence in the delivery report. A shared template covers geometry only. A route's access
+checks, lifecycle and content still need their own evidence.
+
+| Surface | Fixture and audience | Interaction and expected result | Regression evidence |
+| --- | --- | --- | --- |
+| Public entry | Guest, login and unusable invitation | Read the failure on AuthPage and go Back to login | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts) |
+| Account, settings and lists | Signed-in account, identities, channels, connectors and evaluations | Reach a single title and return to the previous list without page overflow | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts) |
+| Agent and device | Reader and editor, absent or multiline summary, signed-out device | Reveal the full text, preserve paragraph breaks and return focus on Escape. Keep the device action visible before opening help | [Detail density](../../apps/web/test/detail-density.test.tsx), [device](../../apps/web/test/device-page.test.tsx) |
+| Section navigation and audit | Administrator, long actor, replacement filter and narrow row | Reveal the current section after resize and font changes. Keep manual scrolling until the geometry changes. Close stale event details when the scope changes | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts), [detail density](../../apps/web/test/detail-density.test.tsx) |
+| Organization plugin | Member and org admin, extension only, empty and multi-component | Keep one empty state only when empty. Wrap standalone component names before acting. Inspect prefetch and switches separately | [Components](../../apps/web/test/workspace-components.test.tsx), [hidden actions](../../apps/web/test/plugin-page-hidden.test.tsx) |
+| Platform plugin | Super admin plus denied org roles | Preserve permission impact, provenance and confirmation. Denied roles must make no platform management request | [Review](../../apps/web/test/plugin-review-provenance.test.tsx) |
+| Forwarded full page | Fake host and Web host | Check the page query, detail fields, disclosure, floating controls and focus return | [Client](../../packages/plugin-client/test/design-forward.test.tsx), [host](../../apps/web/test/client-host-templates.test.tsx) |
+| Project cards and items | Project member, more than one page of matching rows | Filter, sort, open a page-two row, go Back and reload. Restore the compact frame or wide body scroll position on traversal | [List restoration](../../packages/design/test/list-page-compact.test.tsx) and official collaboration host run |
+| Memory graph | Member, selected node and reduced motion | Opening the legend preserves canvas bounds and the selected ring. Test keyboard dismissal, zoom and touch inside the visualization | Official memory client tests and host run |
+
+For each representative template run both themes and languages at the widths in the
+[acceptance plan](../superpowers/specs/2026-12-25-capybara-design-upgrade-design.md#delivery-and-acceptance).
+Include a real soft keyboard, desktop shells and assistive technology in the delivery report.
+Keep unavailable environments and untested variants open.
 
 ## 10. Change process
 
