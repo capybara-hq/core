@@ -1339,7 +1339,8 @@ input.r-input[data-step="dense"] {
 }
 .r-table table {
   width: 100%;
-  border-collapse: collapse;
+  border-collapse: separate;
+  border-spacing: 0;
   table-layout: fixed;
 }
 .r-table th {
@@ -1427,7 +1428,10 @@ input.r-input[data-step="dense"] {
   flex-direction: column;
   align-items: center;
   gap: var(--cb-space-2);
-  color: var(--cb-muted);
+  color: var(--cb-ink);
+}
+.r-table-empty .r-btn {
+  margin-top: var(--cb-space-1);
 }
 .r-toolbar {
   display: flex;
@@ -1506,7 +1510,8 @@ input.r-input[data-step="dense"] {
   background: var(--cb-accent);
 }
 .r-pagination-size {
-  width: auto;
+  width: 88px;
+  height: var(--cb-control-dense);
   flex: none;
 }
 
@@ -4488,6 +4493,9 @@ input.r-input[data-step="dense"] {
   gap: var(--cb-space-2);
   padding: 0 var(--cb-space-2) 0 var(--cb-space-3);
   font-weight: 500;
+}
+.r-stacked .r-cell-desc {
+  font-weight: 400;
 }
 .r-stacked .r-stack-title > .r-cell-name {
   flex: 1;

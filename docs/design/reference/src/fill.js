@@ -463,7 +463,7 @@
       return `<div class="r-table" aria-busy="true"><table>${head}<tbody>${body}</tbody></table></div>`;
     }
     if (o.state === "empty") {
-      body = `<tr><td colspan="7" class="r-table-empty"><div>${icon("empty", 16)}<span>${esc(L.empty.title)}</span><button class="r-btn" data-variant="default">${esc(L.empty.action)}</button></div></td></tr>`;
+      body = `<tr><td colspan="7" class="r-table-empty"><div><span>${esc(L.empty.title)}</span><button class="r-btn" data-variant="default">${esc(L.empty.action)}</button></div></td></tr>`;
       return `<div class="r-table"><table>${head}<tbody>${body}</tbody></table></div>`;
     }
     if (o.narrow) {
@@ -472,7 +472,7 @@
         `<div class="r-stack-line"><span class="r-stack-label">${esc(label)}</span><span class="r-ellipsis${cls}">${value}</span></div>`;
       const cards = (o.rows ? L.rows.slice(0, o.rows) : L.rows).map(
         (r) =>
-          `<div class="r-stack-row"><div class="r-stack-title"><div class="r-cell-name"><span class="r-initial" aria-hidden="true">${esc(r.name.slice(0, 1))}</span><div class="r-min0"><div class="r-ellipsis">${esc(r.name)}</div><div class="r-cell-desc r-ellipsis">${esc(r.description)}</div></div></div><button class="r-icon-btn" data-step="touch" aria-label="${esc(L.rowActions)}">${icon("more-horizontal", 14)}</button></div>${line(C.type, esc(r.type), " r-muted")}${line(C.status, statusCell(r.status))}${line(C.tools, esc(String(r.tools)))}${line(C.calls7d, esc(r.calls7d), " r-muted")}${line(C.owner, esc(r.owner), " r-muted")}</div>`,
+          `<div class="r-stack-row"><div class="r-stack-title"><div class="r-cell-name"><span class="r-initial" aria-hidden="true">${esc(r.name.slice(0, 1))}</span><div class="r-min0"><div class="r-ellipsis">${esc(r.name)}</div><div class="r-cell-desc r-ellipsis">${esc(r.description)}</div></div></div><button class="r-icon-btn" data-step="dense" aria-label="${esc(L.rowActions)}">${icon("more-horizontal", 14)}</button></div>${line(C.type, esc(r.type), " r-muted")}${line(C.status, statusCell(r.status))}${line(C.tools, esc(String(r.tools)))}${line(C.calls7d, esc(r.calls7d), " r-muted")}${line(C.owner, esc(r.owner), " r-muted")}</div>`,
       );
       return `<div class="r-table r-stacked">${cards.join("")}</div>`;
     }
