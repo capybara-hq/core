@@ -178,8 +178,7 @@ const selected = "Review and approve each individual update before any changes";
 async function targetFrame(page: Page, width: number, model = false, effort = false) {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
-  const { ComposerBox } = await import("../../../packages/design/src/conversation/composer");
-  const { DesignProvider } = await import("../../../packages/design/src/provider");
+  const { ComposerBox, DesignProvider } = await import("@capybara-hq/design");
   const choice = (label: string, value: string, locked: boolean) => ({
     label,
     selectedId: "target",
