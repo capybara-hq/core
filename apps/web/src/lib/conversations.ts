@@ -801,7 +801,13 @@ type EventBody =
   // by the kernel (the person's messages and answers) or appended by the target
   | {
       type: "external_user_message";
-      payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
+      payload: {
+        messageId: string;
+        clientMessageId?: string;
+        text: string;
+        interrupt: boolean;
+        deliverySeq: number;
+      };
     }
   | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }

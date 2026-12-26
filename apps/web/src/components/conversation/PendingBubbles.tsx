@@ -40,7 +40,10 @@ export type PendingSend = {
 export function loggedIds(events: readonly ConversationEvent[] | undefined): ReadonlySet<string> {
   const out = new Set<string>();
   for (const e of events ?? [])
-    if (e.type === "user_message" && e.payload.clientMessageId !== undefined)
+    if (
+      (e.type === "user_message" || e.type === "external_user_message") &&
+      e.payload.clientMessageId !== undefined
+    )
       out.add(e.payload.clientMessageId);
   return out;
 }

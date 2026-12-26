@@ -2592,6 +2592,37 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     });
   type ConversationEventLike = ReturnType<typeof ev>;
 
+  it("reconciles an external send using its client receipt, never the target turn id", async () => {
+    let receipt = "";
+    const calls = apiExternal("idle", [], {
+      [`GET ${BASE}/events`]: (c) =>
+        json(200, {
+          events: c.url.includes("after=1")
+            ? [
+                x(2, "external_user_message", {
+                  messageId: "independent-turn",
+                  text: "second",
+                  interrupt: false,
+                  deliverySeq: 2,
+                  clientMessageId: receipt,
+                }),
+              ]
+            : log.slice(0, 1),
+        }),
+      [`POST ${BASE}/messages`]: (c) => {
+        receipt = (bodyOf(c) as { clientMessageId: string }).clientMessageId;
+        throw new TypeError("Lost response");
+      },
+    });
+    await renderChat();
+    await screen.findByText("fix the bug");
+    sendComposer("second");
+    await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+    expect(screen.getAllByText("second")).toHaveLength(1);
+    expect(document.querySelector("[data-pending]")).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+  });
+
   it("draws the thread as a Capybara agent's: bubble, one process block, prose, the request", async () => {
     apiExternal();
     const { container } = await renderChat("en");

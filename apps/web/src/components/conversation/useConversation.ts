@@ -480,7 +480,8 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           .getQueryData<EventWindow>(keys.org(orgId).conversation(conversationId).events())
           ?.events.findLast(
             (entry) =>
-              entry.type === "user_message" && entry.payload.clientMessageId === m.clientMessageId,
+              (entry.type === "user_message" || entry.type === "external_user_message") &&
+              entry.payload.clientMessageId === m.clientMessageId,
           );
       const reconcile = async () => {
         const receipt = logged();

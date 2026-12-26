@@ -459,7 +459,7 @@ describe("targets and the first message", () => {
     expect(out.event).toMatchObject({
       seq: 1,
       type: "external_user_message",
-      payload: { text: "  hello there  ", interrupt: false, deliverySeq: 1 },
+      payload: { text: "  hello there  ", interrupt: false, deliverySeq: 1, clientMessageId },
     });
     await waitFor(async () => (await echoes(id)).length === 1, 30_000, "the echo");
     expect(await echoes(id)).toEqual(["echo:   hello there  "]);
@@ -696,8 +696,12 @@ describe("later calls", () => {
     const id = await startConversation("first");
     hold = true;
     for (const text of ["a", "b", "c"]) {
-      const r = await send(id, { text, clientMessageId: randomUUID() });
+      const clientMessageId = randomUUID();
+      const r = await send(id, { text, clientMessageId });
       expect(r.statusCode, r.body).toBe(202);
+      expect(r.json().event.payload.clientMessageId).toBe(clientMessageId);
+      const repeated = await send(id, { text, clientMessageId });
+      expect(repeated.json().event).toEqual(r.json().event);
     }
     const sends = (await eventsOf(id)).filter((e) => e.type === "external_user_message");
     expect(sends.map((e) => (e.payload as { deliverySeq: number }).deliverySeq)).toEqual([
@@ -708,6 +712,7 @@ describe("later calls", () => {
     await waitFor(async () => callsOf(id, "send").length >= 3, 30_000, "three sends");
     await waitFor(async () => (await echoes(id)).length === 4, 30_000, "four echoes");
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["a", "b", "c"]);
+    for (const call of callsOf(id, "send")) expect(call.args).not.toHaveProperty("clientMessageId");
     await waitFor(async () => (await deliveredSeq(id)) === "4", 30_000, "the cursor at 4");
 
     // only text: other message fields are refused, and interrupt is for external conversations

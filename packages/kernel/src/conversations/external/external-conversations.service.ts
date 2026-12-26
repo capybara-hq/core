@@ -845,6 +845,7 @@ export class ExternalConversationsService {
         idemKey: userMessageIdemKey(req.clientMessageId),
         payload: {
           messageId: randomUUID(),
+          clientMessageId: req.clientMessageId,
           text: req.text,
           interrupt: false,
           deliverySeq: 1,
@@ -1019,6 +1020,7 @@ export class ExternalConversationsService {
         }),
         payload: {
           messageId: randomUUID(),
+          ...(input.clientMessageId !== undefined && { clientMessageId: input.clientMessageId }),
           text: input.text,
           interrupt: input.interrupt,
           deliverySeq: seq,
