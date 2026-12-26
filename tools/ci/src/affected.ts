@@ -122,7 +122,8 @@ const EXTRA_INPUTS: { match: (f: string) => boolean; dirs: string[] }[] = [
   { match: (f) => f === ".github/workflows/isolation-load.yml", dirs: ["tools/ci"] },
   // tools/worktree's tests execute the hooks directly.
   {
-    match: (f) => f.startsWith(".claude/hooks/") || f === ".claude/settings.json",
+    match: (f) =>
+      f.startsWith(".githooks/") || f.startsWith(".claude/hooks/") || f === ".claude/settings.json",
     dirs: ["tools/worktree"],
   },
   // check:config-docs compares it with the kernel config schema.

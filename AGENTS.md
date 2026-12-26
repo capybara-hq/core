@@ -182,7 +182,7 @@ pnpm exec vitest run <path>   # a single test: from the repo root, not pnpm --fi
 pnpm check       # custom checks
 pnpm dev:kernel  # capybara start, pretty logs, copied to /tmp/capybara-dev-kernel.log
 pnpm dev:web     # the web app, output copied to /tmp/capybara-dev-web.log
-pnpm wt:new <branch>   # start a task worktree
+pnpm wt:new <branch>   # start a task worktree (`pnpm wt:prune` cleans merged ones)
 pnpm doctor:env  # check your environment
 pnpm verify --fast   # the local check before pushing: lint, typecheck, custom checks, CI's PR-only
                      # checks against the local origin/main (English comments, commitlint, applied
@@ -212,10 +212,10 @@ docker compose -f docker/compose.dev.yaml up -d   # local postgres + valkey
 ## Branches and worktrees
 
 - The main checkout's HEAD stays on `main`. All task work happens in a worktree:
-  `pnpm wt:new <branch> [--from origin/main] [--no-install]` creates `.claude/worktrees/<dir>`; work
-  there; after merge, `pnpm wt:rm <branch>`. The branch name is the first argument.
-- `.claude/hooks/branch-safety.sh` enforces it: no pushes to `main`, no switching the main checkout
-  to `feat/` `fix/` `docs/` `chore/` `test/` `refactor/` branches.
+  `pnpm wt:new <branch> [--from origin/main] [--no-install]` creates `.worktrees/<dir>`; work
+  there; after merge, `pnpm wt:rm <branch>` or `pnpm wt:prune`. The branch name is the first argument.
+- `.githooks/` (`core.hooksPath`, plus `.claude/hooks/branch-safety.sh`) enforces it: no commits or
+  pushes on `main`, no switching the main checkout to `feat/` `fix/` `docs/` `chore/` `test/` `refactor/`.
 - Don't run the dev stack in two worktrees at once: the ports collide.
 
 ## CI and checks

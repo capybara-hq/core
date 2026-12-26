@@ -424,6 +424,7 @@ describe("planFromFiles: by diff", () => {
   });
 
   it("extra inputs outside packages map to the package whose tests read them", () => {
+    expect(plan(".githooks/pre-push").testDirs).toEqual(["tools/checks", "tools/worktree"]);
     expect(plan(".claude/hooks/guard.sh").testDirs).toEqual(["tools/checks", "tools/worktree"]);
     expect(plan(".claude/settings.json").testDirs).toEqual(["tools/checks", "tools/worktree"]);
     expect(plan("docs/config.md").testDirs).toEqual(["tools/checks"]);
