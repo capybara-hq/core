@@ -634,11 +634,6 @@
   font: inherit;
   font-variant-numeric: tabular-nums;
 }
-/* The line fills the field, so the text (and the placeholder) sits where the signed reference's
-   field draws it: with a shorter line Chrome puts it 1px under the centre. */
-.cb-input input {
-  line-height: calc(var(--cb-field-height) - 2px);
-}
 .cb-input input::placeholder,
 .cb-textarea textarea::placeholder {
   color: var(--cb-faint);
