@@ -313,12 +313,18 @@ export interface TargetOption {
   answer?: PendingAnswer;
 }
 
+/** A model as offered by a conversation target on a specific device. */
+export interface TargetModelOption extends TargetOption {
+  /** Raw effort IDs. Omit to inherit the device list. An empty list disables effort selection. */
+  efforts?: string[];
+}
+
 /** What a target offers on one of the person's devices. */
 export interface TargetDeviceOptions {
   deviceId: string;
   /** Whether the target is ready on this device; null when the provider cannot tell. */
   ready: boolean | null;
-  models: TargetOption[];
+  models: TargetModelOption[];
   efforts: string[];
   modes: TargetOption[];
   defaults: { model?: string; effort?: string; mode?: string };
