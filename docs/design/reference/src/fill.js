@@ -546,9 +546,12 @@
     return "";
   }
 
-  /** A loading field (spec §5.3): the field head holds a 30% body slot, then a control-height box. */
-  function loadingField() {
-    return '<div class="r-field" data-part="loading-field"><div class="r-field-head"><div class="r-skel-text" data-part="skeleton-text" data-size="body" style="width:30%"><span class="r-skel-bar" data-part="skeleton-bar"></span></div></div><div class="r-skel-box" data-part="skeleton-box" data-box="default"></div></div>';
+  /** The placeholder keeps the loaded control height and any error or counter line (§5.3). */
+  function loadingField(f) {
+    const help = f.error || f.counter ? skelText("55%", "small") : "";
+    const rows = f.kind === "textarea" ? (f.mono ? 4 : 2) : 0;
+    const shape = rows ? ` data-lines="${rows}"` : "";
+    return `<div class="r-field" data-part="loading-field"><div class="r-field-head">${skelText("30%")}</div><div class="r-skel-box" data-part="skeleton-box" data-box="default"${shape}></div>${help}</div>`;
   }
 
   /** A loading switch row (spec §5.3): name and description slots, a 32 x 20 box. */
@@ -559,15 +562,14 @@
   function formSections(o = {}) {
     return F.FORM_PAGE_FIXTURE.sections
       .map((s) => {
-        if (o.loading) {
-          const sw = s.fields[0]?.kind === "switches" ? s.fields[0] : null;
-          const body = sw
-            ? `<div class="r-switch-list">${sw.rows.map(loadingSwitchRow).join("")}</div>`
-            : s.fields.map(loadingField).join("");
-          return `<section class="r-form-section"><div class="r-form-intro"><h2 class="r-h2">${esc(s.title)}</h2><p class="r-prose-small r-muted">${esc(s.description)}</p></div><div class="r-form-card${sw ? " r-form-card-flush" : ""}">${body}</div></section>`;
-        }
         const pairs = [];
-        const fields = s.fields.map(field);
+        const fields = s.fields.map((f) => {
+          if (!o.loading) return field(f);
+          if (f.kind === "switches") {
+            return `<div class="r-switch-list">${f.rows.map(loadingSwitchRow).join("")}</div>`;
+          }
+          return loadingField(f);
+        });
         // The model select and the effort control share a row (canvas FormPage).
         if (s.fields[0]?.kind === "select" && s.fields[1]?.kind === "segmented") {
           pairs.push(`<div class="r-field-pair">${fields[0]}${fields[1]}</div>`, ...fields.slice(2));
@@ -597,11 +599,37 @@
   const skelText = (w, size = "body") =>
     `<div class="r-skel-text" data-part="skeleton-text" data-size="${size}" style="width:${w}"><span class="r-skel-bar" data-part="skeleton-bar"></span></div>`;
 
-  /** The objects list while loading: the real header with dashes for the counts, three object rows. */
-  function listLoadingObjects() {
-    const row = `<li class="r-lrow" data-part="loading-row"><span class="r-lrow-mark" data-part="object-row-mark"><div class="r-skel-box" data-part="skeleton-box" data-box="mark"></div></span><div class="r-lrow-text">${skelText("30%")}${skelText("55%")}</div></li>`;
-    const head = pageHeader({ title: F.PAGE_HEADER_FIXTURE.title, actions: true, tabs: true, pending: true });
-    return `<div class="r-tpl" aria-busy="true"><div class="r-tpl-head">${head}</div><div class="r-tpl-body"><div class="r-tpl-main"><ul class="r-llist" data-part="loading-list">${row.repeat(3)}</ul></div></div></div>`;
+  function listObjects(loading) {
+    const rows = ["研究助手", "周报助手", "客服助手"].map((name) => {
+      const mark = loading
+        ? '<div class="r-skel-box" data-part="skeleton-box" data-box="mark"></div>'
+        : name[0];
+      const text = loading
+        ? skelText("30%") + skelText("55%")
+        : `<span class="r-list-name">${esc(name)}</span><span class="r-list-description">检索资料并整理</span>`;
+      return `<li class="r-lrow" data-part="${loading ? "loading-row" : "object-row"}"><span class="r-lrow-mark" data-part="object-row-mark">${mark}</span><div class="r-lrow-text">${text}</div></li>`;
+    });
+    return `<ul class="r-llist" data-part="${loading ? "loading-list" : "object-list"}">${rows.join("")}</ul>`;
+  }
+
+  function listContent({ variant, loading }) {
+    const P = F.PAGE_HEADER_FIXTURE;
+    const head = pageHeader({ title: P.title, actions: true });
+    const tabs = P.tabs.map((t, i) =>
+      `<span role="tab" aria-selected="${i === 0}">${esc(t.label)}<span class="r-ph-count">${loading ? "–" : t.count}</span></span>`,
+    ).join("");
+    const search = `<label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label>`;
+    let body;
+    if (variant === "keep") {
+      const address = { kind: "input", id: "address", label: "地址", value: "https://example.com" };
+      const control = loading ? loadingField(address) : field(address);
+      body = `<section class="r-form-section r-form-section-stacked"><div class="r-form-intro"><h2 class="r-h2">内置市场</h2><p class="r-prose-small r-muted">官方市场</p></div><div class="r-form-card">${control}</div></section>`;
+    } else if (variant === "cards") {
+      body = document.getElementById(loading ? "cards-loading" : "cards-default").innerHTML;
+    } else {
+      body = listObjects(loading);
+    }
+    return `<div class="r-tpl r-list-content" aria-busy="${loading}"><div class="r-tpl-head">${head}<div class="r-ph-tabs"><div class="r-ph-tablist" role="tablist">${tabs}</div></div></div><div class="r-tpl-body"><div class="r-tpl-main" data-part="content">${search}${body}</div></div></div>`;
   }
 
   /** The trace page while loading: stat slots, 11 waterfall rows (the loaded fixture's spans), a card. */
@@ -710,7 +738,7 @@
     "table-paged": tablePaged,
     "form-sections": formSections,
     "list-page": listPage,
-    "list-loading-objects": listLoadingObjects,
+    "list-content": listContent,
     "trace-loading": traceLoading,
     "form-page": formPage,
     "icon-grid": iconGrid,

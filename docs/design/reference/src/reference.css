@@ -1604,6 +1604,95 @@ input.r-input[data-step="dense"] {
   margin-top: calc(var(--cb-layout-head-tabs-content) - var(--cb-space-3));
 }
 
+/* Full list and form templates share the shell gutter, column edges and account footer.
+   The individual sidebar blocks also cover switches absent in the single-org fixture. */
+:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"]) .r-main-scroll {
+  padding-top: var(--cb-space-5);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+[data-ref-block^="template-form-"] .r-actionrow {
+  padding-inline: var(--cb-space-6);
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+[data-ref-block^="template-form-"] .r-content {
+  gap: var(--cb-space-6);
+}
+[data-ref-block^="template-form-"] .r-content > .r-ph + * {
+  margin-top: 0;
+}
+[data-ref-block^="template-form-"] .r-skel-box[data-lines] {
+  height: calc(var(--lines) * var(--cb-type-body-line) + 2 * var(--cb-space-1) + 2px);
+}
+[data-ref-block^="template-form-"] [data-lines="2"] {
+  --lines: 2;
+}
+[data-ref-block^="template-form-"] [data-lines="4"] {
+  --lines: 4;
+}
+:is([data-ref-block^="template-list-"], [data-ref-block^="template-form-"]) :is(.r-form-card, .r-stat) {
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
+}
+:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"]) .r-sidebar {
+  & .r-sb-org > .cb-icon,
+  & .r-theme {
+    display: none;
+  }
+  & :is(.r-nav-more, .r-sb-admin) > .r-ellipsis {
+    flex: 1;
+  }
+  & .r-rail-badge {
+    background-image:
+      linear-gradient(var(--cb-selected), var(--cb-selected)),
+      linear-gradient(var(--cb-sidebar), var(--cb-sidebar));
+  }
+  & .r-sb-foot {
+    min-height: calc(var(--cb-row-default) + var(--cb-space-2));
+    padding-left: var(--cb-space-2);
+  }
+  & .r-sb-foot > .r-avatar,
+  & .r-group-toggle > .cb-icon {
+    color: var(--cb-muted);
+  }
+}
+
+/* List variants keep view tabs in the header and the search field in the body. */
+.r-list-content {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+.r-list-content :is(.r-tpl-head, .r-tpl-main) {
+  padding-inline: 0;
+}
+.r-list-content .r-ph-tabs {
+  align-items: flex-end;
+  box-sizing: content-box;
+  height: calc(var(--cb-control-default) + 2 * var(--cb-space-1));
+}
+.r-list-content .r-ph-tablist > span {
+  height: var(--cb-control-default);
+}
+[data-ref-block^="template-list-"] .r-search {
+  background: var(--cb-field);
+}
+.r-list-content[aria-busy="false"] .r-lrow-mark {
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--cb-radius-md);
+  background: var(--cb-selected);
+  font-weight: 600;
+}
+.r-list-name {
+  font-weight: 600;
+}
+.r-list-description {
+  color: var(--cb-muted);
+  font-family: var(--cb-font-prose);
+}
+
 /* ── Icon grid ───────────────────────────────────────────────────────────── */
 
 .r-icon-grid {
