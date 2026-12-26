@@ -1,5 +1,15 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.262
+
+### Patch Changes
+
+- e28899f: Distinguish subscription restrictions from sign-in failures in external conversations so users can check their plan or switch providers.
+- 69f8ed3: Bring the shared composer to cloud and local conversations, show the lake on new chats, and keep tool progress, approvals and message recovery usable on narrow screens.
+- Updated dependencies [e28899f]
+- Updated dependencies [a0ff267]
+  - @capybara-hq/kernel@0.1.0-rc.232
+
 ## 0.1.0-rc.261
 
 ### Patch Changes

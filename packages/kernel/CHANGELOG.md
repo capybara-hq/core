@@ -1,5 +1,18 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.232
+
+### Patch Changes
+
+- e28899f: Distinguish subscription restrictions from sign-in failures in external conversations so users can check their plan or switch providers.
+- a0ff267: Return recorded model and effort IDs on the owner's external conversation detail so the composer can show launch choices when device defaults change.
+  
+  Include the optional client message ID on new external conversation events so the Web client can reconcile interrupted sends without changing target delivery.
+  
+  Distinguish a revoked local mode from an active decision on owner detail reads so it can be confirmed again after the previous session stops.
+- Updated dependencies [e28899f]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.156
+
 ## 0.1.0-rc.231
 
 ### Patch Changes
