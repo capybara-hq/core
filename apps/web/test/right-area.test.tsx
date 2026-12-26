@@ -299,9 +299,11 @@ describe("the right area", () => {
     await renderChatRoute();
     const meter = await screen.findByRole("meter", { name: "Context" });
     await vi.waitFor(() => expect(meter.getAttribute("aria-valuenow")).toBe("50"));
-    // The composer's meter shows it too.
+    // The trigger previews the same value. The interactive meter lives in its popover.
+    await userEvent.setup().click(screen.getByRole("button", { name: "Context 50% used" }));
+    const usage = await screen.findByRole("dialog");
     expect(
-      screen.getByRole("meter", { name: "Context 50% used" }).getAttribute("aria-valuenow"),
+      within(usage).getByRole("meter", { name: "Context 50% used" }).getAttribute("aria-valuenow"),
     ).toBe("50");
   });
 });
