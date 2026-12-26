@@ -19,11 +19,16 @@ const MODES = [
   { name: "390 touch", width: 390, touch: true, desktop: false },
   { name: "480 desktop shell", width: 480, touch: false, desktop: true },
 ] as const;
-const HEIGHT = 480;
+// Leave enough scroll travel for the return gesture with the shorter in-flow web path.
+const HEIGHT = 400;
 
-/** The bottom of the top row's strip (the shell column's `::before`, `--cb-float-row` high). */
+/** Web has an in-flow path. The desktop shell reserves its controls in the column strip. */
 async function rowBottom(page: Page): Promise<number> {
   return page.evaluate(() => {
+    const path = document.querySelector(".cb-shell-float:has(.cb-web-path)");
+    if (path?.getClientRects().length) {
+      return path.getBoundingClientRect().bottom;
+    }
     const col = document.querySelector(".cb-shell-column") as HTMLElement;
     return (
       col.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(col, "::before").height)

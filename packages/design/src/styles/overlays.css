@@ -410,6 +410,10 @@
     width: auto;
     translate: none;
   }
+  /* The responsive web path occupies a single in-flow touch row. */
+  :root:has(.cb-web-path) .cb-toast-region {
+    --cb-toast-row: var(--cb-touch-hit);
+  }
   /* The flat title bar where the desktop shell reports controls (a step: the floating row's
      height when `--cb-shell-row` is 0). */
   :root[data-shell="desktop"] .cb-toast-region {
