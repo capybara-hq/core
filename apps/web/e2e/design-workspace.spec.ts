@@ -321,3 +321,27 @@ test("compact list reserves the loading action only where it stays in flow", asy
     await expect(primary).toBeVisible();
   }
 });
+
+test("a compact project card keeps the short title, attention and status readable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 804 });
+  await page.goto("/dev/ui/reference/card-grid");
+  const block = page.locator('[data-ref-block="card-grid-narrow-attention"]');
+  const head = block.locator(".cb-object-card-head").first();
+  await expect(head).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [390, 375, 320]) {
+    await page.setViewportSize({ width, height: 804 });
+    // The catalog block has a fixed width. Exercise the available width of a real page.
+    await block.evaluate((el, w) => {
+      el.style.width = `${w}px`;
+    }, width);
+    const parts = head.locator(".cb-object-card-name, .cb-object-chip, .cb-object-card-state");
+    await expect(parts).toHaveCount(4);
+    for (const part of await parts.all()) {
+      expect.soft(await part.evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
+    }
+    expect.soft(await head.evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
+  }
+});

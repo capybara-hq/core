@@ -92,12 +92,12 @@
 }
 /* The link stays unpositioned (also while its navigation is pending), so its ::after covers the
    card and the pending mark runs along the card's bottom edge. */
-/* The name keeps at least a third of the head: badges and a long state shrink before it, so
-   「平台」 and 「已启用 · 平台统一」 beside it never cut it to 「skil…」 (#1725). */
+/* The automatic minimum uses the smaller of the intrinsic title and 35% of the
+   header. A short title releases space to the status, a long one keeps its share (#1725). */
 .cb-object-card .cb-object-card-link {
   position: static;
-  flex: 1;
-  min-width: 35%;
+  flex: 1 1 0;
+  width: 35%;
   color: var(--cb-ink);
   font-weight: 600;
   text-decoration: none;
@@ -127,7 +127,7 @@
 /* Badges after the title: they wrap among themselves and leave the title its room. */
 .cb-object-card-chips {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
@@ -275,6 +275,10 @@
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
   white-space: nowrap;
+}
+/* Wrap the badges before collapsing the short status beside them. */
+.cb-object-card-chips + .cb-object-card-state {
+  min-width: min(3em, 25%);
 }
 .cb-object-card-state[data-tone="ok"] {
   color: var(--cb-ok);

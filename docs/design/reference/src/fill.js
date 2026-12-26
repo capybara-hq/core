@@ -388,7 +388,7 @@
     // Phones (spec §4.2): the search on its own line above the tabs, which scroll on theirs.
     const P = F.PAGE_HEADER_FIXTURE;
     const tabs = o.tabs
-      ? `<div class="r-ph-tabs"${o.narrow ? " data-seg" : ""}><label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label><div class="r-ph-tablist" role="tablist">${P.tabs
+      ? `<div class="r-ph-tabs"><label class="r-search">${icon("search", 14)}<span class="r-sr">${esc(P.search)}</span><input placeholder="${esc(P.search)}"></label><div class="r-ph-tablist" role="tablist">${P.tabs
           .map(
             (t, i) =>
               `<span role="tab" aria-selected="${i === 0}">${esc(t.label)}${o.pending ? '<span class="r-ph-count" data-pending="true">–</span>' : `<span class="r-ph-count">${t.count}</span>`}</span>`,
@@ -723,7 +723,7 @@
       const filter = long ? '<input class="r-menu-filter" data-part="menu-filter" placeholder="筛选" aria-label="筛选">' : "";
       list = `<div class="r-menu r-select-list${long ? " r-menu-capped" : ""}" data-part="menu" role="listbox">${filter}<div class="r-menu-list">${rows}</div></div>`;
     }
-    return `<div class="r-field"><label class="r-label">${esc(long ? S.longLabel : S.label)}</label><div class="r-select-stage">${field}${list}</div>${error}</div>`;
+    return `<div class="r-field"><label class="r-label">${esc(long ? S.longLabel : person ? F.SELECT_PERSON_FIXTURE.label : S.label)}</label><div class="r-select-stage">${field}${list}</div>${error}</div>`;
   }
 
   const RENDER = {
