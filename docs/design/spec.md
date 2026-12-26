@@ -1764,7 +1764,7 @@ States: `idle`, `new`, `running`, `attachments`, `focus`, `no-effort`, `skill`, 
 | mode-button | compact | width | 34 |
 | mode-button | compact | height | 34 |
 | composer-options | compact | height | 34 |
-| composer-options | compact | padding-left | space.1 |
+| composer-options | compact | padding-left | space.2 |
 | composer-options | compact | border-top-left-radius | radius.control-default |
 | composer-options | compact | color | color.muted |
 | composer-context-meter | compact | width | 34 |
