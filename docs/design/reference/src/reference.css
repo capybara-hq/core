@@ -248,7 +248,7 @@ textarea {
 }
 .r-btn[data-variant="secondary"] {
   border-color: var(--cb-accent);
-  color: var(--cb-accent);
+  color: var(--cb-ink);
 }
 .r-btn[data-variant="default"],
 .r-icon-btn[data-variant="default"] {
@@ -304,7 +304,14 @@ textarea {
   font-weight: 400;
 }
 .r-btn[data-state~="loading"] {
+  position: relative;
   cursor: progress;
+}
+.r-btn[data-state~="loading"] > span {
+  opacity: 0;
+}
+.r-btn[data-state~="loading"] > svg {
+  position: absolute;
 }
 
 /* ── Inputs ──────────────────────────────────────────────────────────────── */
