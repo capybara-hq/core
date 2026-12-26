@@ -29,7 +29,7 @@ import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
 import { OwnedItemDeleteDialog } from "../../../../components/OwnedItemDeleteDialog";
 import { PluginInstallsSection } from "../../../../components/PluginInstallCards";
-import { usePluginActions, usePluginState } from "../../../../components/PluginSwitch";
+import { usePluginActions } from "../../../../components/PluginSwitch";
 import { fromOrgDetail } from "../../../../components/plugin-contents/from-org";
 import { PluginContents } from "../../../../components/plugin-contents/PluginContents";
 import { ExtensionRowLink } from "../../../../components/plugin-contents/rows";
@@ -125,7 +125,7 @@ export default function PluginItemView({
 /** The overview's loading shape: the status section, the facts, then the sections. */
 const OVERVIEW_SHAPE = [
   { kind: "card" as const, card: { field: { control: "switch" as const } } },
-  { kind: "key-value" as const, rows: 3 },
+  { kind: "key-value" as const, rows: 2 },
   { kind: "list" as const },
 ];
 
@@ -234,6 +234,7 @@ function CatalogItemDetail({
           />
         ),
         title: name,
+        description: descriptionOf(item, locale),
         count: versionLabel(item.latestVersion),
         ...(owned && { status: <Badge>{t("chips.ownUpload")}</Badge> }),
         // The org's own plugin's Delete, in the More menu (a destructive item, spec §6.7)
@@ -320,59 +321,49 @@ function Overview({
   const t = useTranslations("catalog.org");
   const tp = useTranslations("plugins");
   const tx = useTranslations("extensionPage");
-  const locale = useLocale();
   const statusOf = usePluginStatus();
   const ownerLabel = useOwnerLabel(orgId);
   const item = detail.item;
-  const description = descriptionOf(item, locale);
   const status = statusOf(item, own);
   // its extension is configured (and read) on its own page
+  const statusLink = admin && linked !== undefined && status.href === extensionHref(linked);
   const extensionLink =
-    linked === undefined ? null : (
+    linked === undefined ? null : statusLink ? (
+      <PluginStatusText status={status} name={item.name} />
+    ) : (
       <Text>
         <TextLink href={extensionHref(linked)}>
           {own !== undefined ? tx("open") : tp("details.sharedExtension")}
         </TextLink>
       </Text>
     );
+  const next = (
+    <>
+      {item.setup === "pending" && !status.settingUp && (
+        <Text tone="muted">{tp("status.settingUp")}</Text>
+      )}
+      {extensionLink}
+    </>
+  );
   return (
     <Stack gap={24}>
       {admin ? (
-        <BundleSection orgId={orgId} item={item}>
-          {extensionLink}
+        <BundleSection orgId={orgId} item={item} status={statusLink ? undefined : status}>
+          {next}
         </BundleSection>
       ) : (
         <MemberStatusSection item={item} status={status}>
-          {extensionLink}
+          {next}
         </MemberStatusSection>
       )}
       <FormSection id="plugin-details" title={tp("details.title")}>
-        <Stack gap={12}>
-          {description !== "" && (
-            <Text variant="prose" tone="muted" pre>
-              {description}
-            </Text>
-          )}
-          <KeyValue
-            keyWidth="10ch"
-            rows={[
-              { k: t("detail.fields.publisher"), v: item.publisher || "—" },
-              { k: t("detail.fields.owner"), v: ownerLabel(item.owner) },
-              {
-                k: t("detail.fields.status"),
-                // a member reads the state; its links lead to where an org admin acts
-                v: admin ? (
-                  <PluginStatusText status={status} name={displayNameOf(item, locale)} />
-                ) : (
-                  <Text tone={status.tone}>{status.label}</Text>
-                ),
-              },
-              ...(item.setup !== undefined
-                ? [{ k: t("detail.fields.setup"), v: t(`detail.setup.${item.setup}`) }]
-                : []),
-            ]}
-          />
-        </Stack>
+        <KeyValue
+          keyWidth="10ch"
+          rows={[
+            { k: t("detail.fields.publisher"), v: item.publisher || "—" },
+            { k: t("detail.fields.owner"), v: ownerLabel(item.owner) },
+          ]}
+        />
       </FormSection>
       {admin && <PluginInstallsSection orgId={orgId} itemId={item.id} />}
       <OrgConnectorsSection orgId={orgId} itemId={item.id} admin={admin} />
@@ -399,7 +390,7 @@ function MemberStatusSection({
     // no description: the plugin's switch is the org admins' (what switching does is theirs)
     <FormSection id="plugin-status" title={t("bundle.title")}>
       <Stack gap={12}>
-        <Text tone={status.tone}>{status.label}</Text>
+        {item.setup !== "install_failed" && <Text tone={status.tone}>{status.label}</Text>}
         {item.builtin && (
           <Text variant="prose" tone="muted">
             {t("bundle.locked")}
@@ -491,7 +482,6 @@ function PlatformApproval({ disclosure }: { disclosure: FullAccessDisclosure }) 
         <KeyValue
           keyWidth="12ch"
           rows={[
-            { k: td("revision"), v: version },
             { k: td("approvedBy"), v: td(`authority.${disclosure.approverAuthority}`) },
             { k: td("approvedAt"), v: <DateTime value={disclosure.approvedAt} /> },
           ]}
@@ -542,16 +532,17 @@ function OwnVersions({ item }: { item: OrgCatalogItem }) {
 function BundleSection({
   orgId,
   item,
+  status,
   children,
 }: {
   orgId: string;
   item: OrgCatalogItem;
+  status: PluginStatus | undefined;
   children: ReactNode;
 }) {
   const t = useTranslations("plugins");
   const locale = useLocale();
   const router = useRouter();
-  const stateOf = usePluginState();
   const { actionsOf, dialog, error, busy } = usePluginActions({ orgId, admin: true });
   const actions = actionsOf(item);
   const enable = actions.find((a) => a.id === "enable");
@@ -564,7 +555,6 @@ function BundleSection({
     if (a?.href !== undefined) router.push(a.href);
     else a?.onSelect?.();
   };
-  const state = stateOf(item);
   const lines: { text: string; tone: "muted" | "warn" | "fail" }[] = [
     ...(item.builtin ? [{ text: t("bundle.locked"), tone: "muted" as const }] : []),
     // on, not built in, and still not switchable here: the platform keeps it on for the org
@@ -575,14 +565,6 @@ function BundleSection({
       ? [
           { text: t("bundle.setupFailed"), tone: "fail" as const },
           { text: t("bundle.setupFailedNext"), tone: "muted" as const },
-        ]
-      : []),
-    ...(!item.builtin && !canSwitch && (item.request !== null || !on)
-      ? [
-          {
-            text: state.label,
-            tone: state.tone === "warn" ? ("warn" as const) : ("muted" as const),
-          },
         ]
       : []),
   ];
@@ -596,6 +578,9 @@ function BundleSection({
           disabled={!canSwitch || busy}
           onChange={change}
         />
+        {status !== undefined && !status.locked && item.setup !== "install_failed" && (
+          <Text tone={status.tone}>{status.label}</Text>
+        )}
         {lines.map((l) => (
           <Text
             key={l.text}
@@ -650,9 +635,9 @@ function OrgComponentsSection({
 
 /**
  * The latest version's contents (the shared contents view, detail stage, org audience): the
- * extension, skills, agent templates, connector templates and dependencies. The descriptions of
- * the skills and agent templates come from the org's components, the extension's name, what it
- * provides and whether it needs config from the org's extensions (read by members too). The
+ * extension, skills, agent templates, connector templates and dependencies. The org section above
+ * shows skill and agent descriptions beside their switches. The org extension list supplies the
+ * extension name, what it provides and whether it needs configuration. The
  * extension row says its state in the org and links to its page (the one it ships or one several
  * plugins ship); an extension the org's list does not have (not on the deployment) has no page.
  */
@@ -668,8 +653,6 @@ function OrgContents({
   admin: boolean;
 }) {
   const locale = useLocale();
-  const cq = orgComponentsQuery(orgId, { itemId: detail.item.id });
-  const components = useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) });
   // the state words only (a member's say who configures it)
   const { rows } = useOrgExtensionActions({
     orgId,
@@ -678,7 +661,7 @@ function OrgContents({
     onOpen: () => {},
   });
   const state = rows[0]?.state;
-  const model = fromOrgDetail(detail, components.data?.components ?? [], extension, locale, {
+  const model = fromOrgDetail(detail, [], extension, locale, {
     extension: (e) =>
       e === undefined ? null : (
         <ExtensionRowLink

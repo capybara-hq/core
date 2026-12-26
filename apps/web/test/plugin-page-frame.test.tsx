@@ -671,6 +671,23 @@ describe("component queries", () => {
     expect(ClientHost.load).toHaveBeenCalled();
   });
 
+  it("an organization owner has no platform page or platform component queries", async () => {
+    const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
+    const client = testQueryClient();
+    client.setQueryData(meQuery().queryKey, me);
+    const calls = stubApi({});
+    renderPage(<AdminPluginPageView plugin={PLUGIN} id="platform-board" />, {
+      locale: "en",
+      client,
+      me,
+    });
+    await flush();
+    expect(document.querySelector('[data-template="StatusPage"]')?.getAttribute("data-kind")).toBe(
+      "no-access",
+    );
+    expect(calls.filter((c) => c.url.includes("/admin/"))).toEqual([]);
+  });
+
   it("platform.page components run usePluginQuery against /api/v1/admin/ui/query and refetch on platform stream invalidation", async () => {
     const PLATFORM_BOARD: UiContributionItem = {
       plugin: PLUGIN,

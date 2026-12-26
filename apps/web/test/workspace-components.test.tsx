@@ -783,6 +783,11 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
     const s = await section();
     expect(within(s).getByText("pdf")).toBeTruthy();
     expect(within(s).getByText(en.plugins.state.platform)).toBeTruthy();
+    const [row] = within(s).getAllByRole("listitem");
+    if (!row) throw new Error("Expected an organization component");
+    expect(within(row).getByText("Use for pdf.")).toBeTruthy();
+    expect(screen.getAllByText("Use for pdf.")).toHaveLength(1);
+    expect(within(row).getByRole("button", { name: `${C.action.disable} pdf` })).toBeTruthy();
     const buttons = within(s).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([`${C.action.disable} pdf`]);
     await userEvent.setup().click(buttons[0] as HTMLElement);

@@ -4,6 +4,8 @@ import {
   Button,
   Dialog,
   ImpactPreview,
+  ItemList,
+  ItemListItem,
   LinkButton,
   Stack,
   Text,
@@ -14,6 +16,7 @@ import { type ReactNode, useState } from "react";
 import { ApiClientError, issueLines } from "../lib/api";
 import {
   type ComponentSwitchPreview,
+  componentDescription,
   componentLabel,
   type OrgComponent,
   setOrgComponentSwitch,
@@ -21,7 +24,7 @@ import {
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import { useErrorMessage } from "../lib/use-error-message";
-import { useCatalogErrorLines } from "./CatalogParts";
+import { HiddenCharactersWarning, useCatalogErrorLines } from "./CatalogParts";
 import { FormError } from "./form-error";
 import {
   onStateOf,
@@ -355,40 +358,59 @@ export function ComponentSwitchList({
   return (
     <Stack gap={8}>
       {error !== undefined && <FormError message={error.message} extra={error.extra} />}
-      {components.map((c) => {
-        const state = stateOf(c);
-        const name = componentLabel(c, locale);
-        return (
-          <Stack key={`${c.kind}:${c.id}`} direction="row" gap={12} align="center" wrap>
-            <Text variant="small" tone="muted">
-              {t(`kind.${c.kind}`)}
-            </Text>
-            <Text>{name}</Text>
-            <Text variant="small" tone={state.tone}>
-              {state.label}
-            </Text>
-            {actionsOf(c).map((a) =>
-              a.href !== undefined ? (
-                <LinkButton key={a.id} href={a.href}>
-                  {a.label}
-                </LinkButton>
-              ) : (
-                <Button
-                  key={a.id}
-                  density="dense"
-                  {...(a.danger === true ? { variant: "danger" as const } : {})}
-                  aria-label={`${a.label} ${name}`}
-                  loading={a.loading === true}
-                  disabled={busy}
-                  onClick={a.onSelect}
-                >
-                  {a.label}
-                </Button>
-              ),
-            )}
-          </Stack>
-        );
-      })}
+      <ItemList label={t("inOrg")} inset="flush">
+        {components.map((c) => {
+          const state = stateOf(c);
+          const name = componentLabel(c, locale);
+          const description = componentDescription(c, locale);
+          const actions = actionsOf(c);
+          return (
+            <ItemListItem
+              key={keyOf(c)}
+              title={name}
+              tag={{ label: t(`kind.${c.kind}`) }}
+              mark={{ text: name, image: c.icon ?? null }}
+              marks={
+                <Text variant="small" tone={state.tone}>
+                  {state.label}
+                </Text>
+              }
+              actions={
+                actions.length > 0 &&
+                actions.map((a) =>
+                  a.href !== undefined ? (
+                    <LinkButton key={a.id} href={a.href}>
+                      {a.label}
+                    </LinkButton>
+                  ) : (
+                    <Button
+                      key={a.id}
+                      density="dense"
+                      {...(a.danger === true ? { variant: "danger" as const } : {})}
+                      aria-label={`${a.label} ${name}`}
+                      loading={a.loading === true}
+                      disabled={busy}
+                      onClick={a.onSelect}
+                    >
+                      {a.label}
+                    </Button>
+                  ),
+                )
+              }
+              meta={
+                description && (
+                  <>
+                    <Text variant="prose" tone="muted">
+                      {description}
+                    </Text>
+                    <HiddenCharactersWarning texts={[description]} />
+                  </>
+                )
+              }
+            />
+          );
+        })}
+      </ItemList>
       {dialog}
     </Stack>
   );

@@ -6,6 +6,8 @@ import { FakeEventSource } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteWithCache } from "./support/query";
 
+import { ME } from "./support/render";
+
 const params = vi.hoisted(() => ({ current: { plugin: "board", id: "two" } }));
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({ useParams: () => params.current }));
@@ -42,4 +44,22 @@ describe("a page the contributions list leaves out", () => {
     const reads = [...server, ...calls].filter((c) => c.url.endsWith("/ui/arrangement"));
     expect(reads).toHaveLength(1);
   });
+});
+
+it("an org owner cannot prefetch or open a platform package's permissions", async () => {
+  const path = "/admin/plugins/crm?tab=permissions";
+  resetNavigation(path);
+  const browser = stubApi({});
+  const { calls } = await renderRouteWithCache(
+    path,
+    {},
+    {
+      me: { ...ME, account: { ...ME.account, isSuperAdmin: false } },
+    },
+  );
+  expect(document.querySelector('[data-template="StatusPage"]')?.getAttribute("data-kind")).toBe(
+    "no-access",
+  );
+  expect([...calls, ...browser].filter((c) => c.url.includes("/admin/"))).toEqual([]);
+  expect(screen.queryByRole("link", { name: en.packagePermissions.grants.confirm })).toBeNull();
 });

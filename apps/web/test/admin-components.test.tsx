@@ -890,6 +890,8 @@ describe("admin plugin detail: components and the platform update", () => {
     const skills = await screen.findByRole("list", { name: R.skills });
     const row = (name: string) => within(skills).getByText(name).closest("li") as HTMLElement;
     expect(within(row("web-research")).getByRole("link", { name: C.follow })).toBeTruthy();
+    expect(within(row("web-research")).getByText("Research the web")).toBeTruthy();
+    expect(within(row("web-research")).getByText("2 orgs using it")).toBeTruthy();
     expect(
       within(row("summarize")).getByRole("link", { name: "summarize" }).getAttribute("href"),
     ).toBe("/admin/skills/s3");
@@ -919,7 +921,7 @@ describe("admin plugin detail: components and the platform update", () => {
     // the manifest carries no tool data: the agent template claims nothing about its tools
     expect(within(agents).queryByText(R.agentToolsInherit)).toBeNull();
     expect(within(agents).queryByText(en.catalog.admin.review.tools)).toBeNull();
-    // the page's facts carry the description and the publisher: the contents repeat neither
+    // The heading and facts carry the description and publisher once.
     expect(
       screen.queryByRole("button", { name: en.catalog.admin.review.fullDescription }),
     ).toBeNull();

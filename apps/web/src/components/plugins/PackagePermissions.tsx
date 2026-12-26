@@ -292,7 +292,9 @@ export function PackagePermissions({
       <FormSection
         id="package-permissions"
         title={t("declared.title")}
-        description={t("declared.description", { version: versionLabel(version) })}
+        {...(realms.length === 0 && {
+          description: t("declared.description", { version: versionLabel(version) }),
+        })}
       >
         {declared.length === 0 ? (
           <Text tone="muted">{t("declared.none")}</Text>

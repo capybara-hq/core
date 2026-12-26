@@ -1300,6 +1300,8 @@ describe("/plugins/extensions/[name]: the extension's own page", () => {
       await renderDetail({ locale });
       const needs = await screen.findByRole("link", { name: p.status.needsConfig });
       expect(needs.getAttribute("href")).toBe("/plugins/extensions/crm");
+      const status = screen.getByRole("region", { name: p.bundle.title });
+      expect(within(status).getAllByRole("link")).toEqual([needs]);
     },
   );
 
@@ -1505,6 +1507,25 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     sectionsClean();
   });
 
+  it("a member sees a pending setup once alongside the extension link", async () => {
+    stubApi({
+      [`GET ${ORG}/catalog/${ID}`]: () =>
+        json(
+          200,
+          DETAIL("crm", {
+            item: orgItem({ name: "crm", state: "on", installed: ON, setup: "pending" }),
+          }),
+        ),
+      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+    });
+    await renderDetail({ me: { ...MEMBER, account: { ...MEMBER.account, isSuperAdmin: false } } });
+    const status = await screen.findByRole("region", { name: en.plugins.bundle.title });
+    expect(within(status).getByText(en.plugins.status.settingUp)).toBeTruthy();
+    expect(within(status).getByRole("link", { name: en.extensionPage.open })).toBeTruthy();
+    expect(screen.queryByText("api.crm.example")).toBeNull();
+    expect(screen.queryAllByRole("switch")).toEqual([]);
+  });
+
   it("组件: the extension row says its state and opens the extension page", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
@@ -1548,7 +1569,11 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
           ],
         }),
     });
-    await renderDetail({}, "permissions");
+    const { calls } = await renderDetail(
+      { me: { ...ME, account: { ...ME.account, isSuperAdmin: false } } },
+      "permissions",
+    );
+    expect(calls.filter((c) => c.url.includes("/admin/"))).toEqual([]);
     const declared = await screen.findByRole("region", {
       name: en.packagePermissions.declared.title,
     });
@@ -1564,6 +1589,7 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
       within(grants).getByText(en.pluginFullAccessDisclosure.authority.super_admin),
     ).toBeTruthy();
     expect(within(grants).getByText(en.pluginFullAccessDisclosure.approvedAt)).toBeTruthy();
+    expect(grants.textContent?.match(/v1\.0\.0/g)).toHaveLength(1);
     // consent is the platform's: no confirm action here
     expect(screen.queryByRole("link", { name: en.packagePermissions.grants.confirm })).toBeNull();
     expect(screen.queryAllByRole("switch")).toEqual([]);
@@ -1637,6 +1663,8 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     await settle();
     const urls = [...calls, ...more.calls, ...asked.calls, ...browser].map((c) => c.url);
     expect(adminReads(urls)).toEqual([]);
+    expect(urls.filter((url) => /\/admin\/|\/secrets|\/config/.test(url))).toEqual([]);
+    expect(screen.queryByText("api.crm.example")).toBeNull();
     expect(browser.filter((c) => c.method !== "GET")).toEqual([]);
   });
 
@@ -5434,7 +5462,7 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
     agents: [],
   };
 
-  it("plugin page: the description and the publisher are the page's facts, once", async () => {
+  it("plugin page keeps one description in the heading across tabs and publisher in overview", async () => {
     params.current = { itemId: ID };
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
@@ -5449,11 +5477,13 @@ describe("phase A1: the org plugin page and skill conflicts", () => {
     expect(outsidePath(screen.getAllByText("Acme"))).toHaveLength(1);
     expect(screen.getAllByText("Takes notes. Keeps them tidy.")).toHaveLength(1);
     cleanup();
-    // Components: the contents leave the description and the facts to the overview
+    // The purpose stays visible above the components.
     await renderDetail({}, "components");
     await screen.findByText(en.catalog.components.skills);
     expect(screen.queryByText(en.catalog.org.detail.fields.publisher)).toBeNull();
-    expect(screen.queryByText("Takes notes. Keeps them tidy.")).toBeNull();
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(
+      "Takes notes. Keeps them tidy.",
+    );
     expect(
       screen.queryByRole("button", { name: en.catalog.admin.review.fullDescription }),
     ).toBeNull();
@@ -5970,7 +6000,7 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
     expect(within(table).getByText(d.format.claudeCode)).toBeTruthy();
   });
 
-  it("item detail: one centred column: the full description first, the facts as a KeyValue, 删除 in the head's menu, the license folded last", async () => {
+  it("platform package keeps a long purpose in the heading, delete in the menu and license in the facts", async () => {
     params.current = { itemId: ID };
     const tr = en.catalog.admin.review.translation;
     const d = en.catalog.admin.detail;
@@ -5985,13 +6015,9 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
     await screen.findByRole("region", { name: tr.title });
     // No right inspector: the single centred column
     expect(document.querySelector(".cb-body")?.getAttribute("data-layout")).toBe("single");
-    // The head carries no description: the full text (line breaks kept) leads the facts block,
-    // the column's first block, above the tab
-    expect(document.querySelector('[data-part="page-header-description"]')).toBeNull();
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(LONG);
     const block = document.querySelector('[data-part="detail-facts"]');
-    const first = block?.querySelector(".cb-stack")?.firstElementChild;
-    expect(first?.textContent).toBe(LONG);
-    expect(first?.getAttribute("data-pre")).toBe("true");
+    expect(block?.textContent).not.toContain("Use when a meeting ends.");
     // The facts are one KeyValue in that block
     const facts = block?.querySelector('[data-part="key-value"]');
     expect(facts?.textContent).toContain(d.fields.publisher);
@@ -6187,13 +6213,13 @@ describe("/plugins and /plugins/[itemId] render on the server (web-SSR spec §6)
     });
     expect(document.querySelector("[aria-busy='true']")).not.toBeNull();
     expect(screen.queryByRole("heading", { level: 1, name: "crm" })).toBeNull();
-    // one column (layout A): the plugin's switch section, the facts (three rows), then the
+    // one column (layout A): the plugin's switch section, the publisher and owner, then the
     // component sections; no tab row until the extension is known, no inspector
     const page = template("DetailPage") as HTMLElement;
     expect(page.querySelector('[data-part="page-tabs"]')).toBeNull();
     expect(page.querySelectorAll('[data-part="loading-inspector-row"]')).toHaveLength(0);
     const facts = page.querySelector('[data-part="loading-key-value"]');
-    expect(facts?.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(3);
+    expect(facts?.querySelectorAll('[data-part="key-value-row"]')).toHaveLength(2);
     await release();
     expect(await screen.findByRole("heading", { level: 1, name: "crm" })).toBeTruthy();
     await vi.waitFor(() => expect(document.querySelector("[aria-busy='true']")).toBeNull());
@@ -6564,6 +6590,34 @@ describe("/admin/plugins: installed, detail with scope, pending", () => {
     expect(router.push).toHaveBeenCalledWith(
       expect.stringMatching(/^\/admin\/plugins\/[0-9a-f-]+$/),
     );
+  });
+
+  it("a super admin sees the full-access warning and one confirmation for a pending version", async () => {
+    const path = `/admin/plugins/${ID}?tab=permissions`;
+    window.history.replaceState(null, "", path);
+    const inventory = "/api/v1/admin/extension-permissions";
+    const browser = stubApi({
+      ...listRoutes,
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
+        json(200, detail(item({ platformVersion: "1.2.0" }))),
+      [`GET ${inventory}`]: () =>
+        json(200, {
+          entries: [
+            inventoryEntry("jina-web", "realm_uncovered", {
+              uncoveredForcing: { server: ["http"] },
+            }),
+          ],
+          missingRequired: [],
+        }),
+    });
+    const { calls } = await renderRouteWithCache(path, lastStubRoutes());
+    const labels = en.packagePermissions;
+    expect(await screen.findByText(labels.realms.mode["full-access"])).toBeTruthy();
+    expect(screen.getByRole("link", { name: labels.grants.confirm }).getAttribute("href")).toBe(
+      "/admin/plugins/extensions/jina-web/permissions",
+    );
+    expect(calls.filter((c) => c.url === inventory)).toHaveLength(1);
+    expect(browser.filter((c) => c.url === inventory || c.method !== "GET")).toEqual([]);
   });
 
   it("detail: the Organizations tab of an all-orgs plugin reads every org page by page under its own address names", async () => {

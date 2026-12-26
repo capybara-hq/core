@@ -22,6 +22,8 @@ export interface PluginStatus {
   href?: string;
   /** Built in: a disabled switch is drawn beside the label. */
   locked?: boolean;
+  /** The label already reports a pending installation. */
+  settingUp?: boolean;
   /** 0 needs attention, 1 on, 2 off or waiting: the list puts attention rows first. */
   rank: 0 | 1 | 2;
 }
@@ -55,7 +57,8 @@ export function usePluginStatus(): (
       if (ext !== undefined && !ext.enabled)
         return { label: t("extensionOff"), tone: "warn", href: tab, rank: 0 };
       if (needsConfig) return { label: t("needsConfig"), tone: "warn", href: tab, rank: 0 };
-      if (item.setup === "pending") return { label: t("settingUp"), tone: "muted", rank: 1 };
+      if (item.setup === "pending")
+        return { label: t("settingUp"), tone: "muted", rank: 1, settingUp: true };
       return { label: t("enabled"), tone: "ok", rank: 1 };
     }
     const s = stateOf(item);

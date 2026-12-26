@@ -189,6 +189,19 @@ const claudeSessionDriver: PluginReview = {
 const zh = { locale: "zh" } as const;
 
 describe("PluginReviewBody contents", () => {
+  it("keeps the unverified build and sensitive total visible while the purpose expands", async () => {
+    renderPage(
+      <PluginReviewBody review={{ ...deviceE2b, description: deviceE2b.description.repeat(40) }} />,
+      zh,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: R.fullDescription }));
+    expect(
+      screen.getByText("https://github.com/acme/demo@0123456").parentElement?.textContent,
+    ).toContain(R.unverified);
+    expect(screen.getByText("2 项敏感")).toBeTruthy();
+    expect(screen.getByText("device-provider@1")).toBeTruthy();
+  });
+
   it("the head shows the version chip and one sensitive total", () => {
     renderPage(<PluginReviewBody review={deviceE2b} />, zh);
     expect(screen.getByText("安装 v0.1.0-rc.28")).toBeTruthy();

@@ -116,8 +116,8 @@ type Tab = AdminPluginTab;
  * scope (follow the plugin or the component's own, linking to the component); its dependencies;
  * the translation report), 权限 (where the platform version runs, its declared permissions and
  * each revision's grant), 版本 (each version's source, origin and import time) and 范围 (the scope
- * and the orgs it names, or how many turned it on). One centred column (no inspector): the full
- * description first, the notes and the facts (the icon is the head's 40 px mark) (package, source,
+ * and the orgs it names, or how many turned it on). The expandable description sits in
+ * the header. The centred column starts with the package facts (package, source,
  * publisher, owner, scope, orgs using it, updated, the license, whose full text opens a Dialog) as
  * a KeyValue, then the tab; Delete is the head's ⋯ menu item. Apply this plugin's appearance (a
  * plugin with a suggested appearance, client extensions spec §6.5) previews the platform changes
@@ -179,9 +179,9 @@ function PluginDetailRead({
           value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of eight), then the contents' sections
+        // The facts (a KeyValue of eight), then the contents' sections
         loading={{
-          facts: { rows: 8, keyWidth: "10ch", lead: true },
+          facts: { rows: 8, keyWidth: "10ch" },
           content: [{ kind: "list" }, { kind: "list" }],
         }}
       />
@@ -444,9 +444,10 @@ function PluginDetail({
             />
           ),
           title: name,
+          description,
           count: versionLabel(platformVersion),
           status: (
-            <Stack direction="row" gap={8} align="center">
+            <Stack direction="row" gap={8} align="center" wrap>
               {item.builtin && <Badge>{t("chips.builtin")}</Badge>}
               {owner !== null && <Badge>{t("chips.owner", { org: owner.name })}</Badge>}
               {claudeCode && <Badge>{t("chips.claudeCode")}</Badge>}
@@ -476,43 +477,35 @@ function PluginDetail({
           ? {}
           : {
               facts: (
-                <Stack gap={12}>
-                  {/* The full description (the head's line would cut it), then the facts */}
-                  {description !== "" && (
-                    <Text variant="prose" tone="muted" pre>
-                      {description}
-                    </Text>
-                  )}
-                  <KeyValue
-                    keyWidth="10ch"
-                    rows={[
-                      { k: t("detail.fields.package"), v: item.packageName ?? "—" },
-                      { k: t("detail.fields.source"), v: sourceLabel(item) },
-                      ...(latest?.sourceDetail
-                        ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
-                        : []),
-                      { k: t("detail.fields.publisher"), v: item.publisher || "—" },
-                      {
-                        k: t("detail.fields.owner"),
-                        v:
-                          owner === null
-                            ? tc("owner.platform")
-                            : t("detail.ownerValue", { org: owner.name }),
-                      },
-                      { k: t("detail.fields.scope"), v: scopeLabel(item) },
-                      { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
-                      { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
-                      ...(license !== undefined
-                        ? [
-                            {
-                              k: td("admin.review.facts.license"),
-                              v: <LicenseFact license={license} />,
-                            },
-                          ]
-                        : []),
-                    ]}
-                  />
-                </Stack>
+                <KeyValue
+                  keyWidth="10ch"
+                  rows={[
+                    { k: t("detail.fields.package"), v: item.packageName ?? "—" },
+                    { k: t("detail.fields.source"), v: sourceLabel(item) },
+                    ...(latest?.sourceDetail
+                      ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
+                      : []),
+                    { k: t("detail.fields.publisher"), v: item.publisher || "—" },
+                    {
+                      k: t("detail.fields.owner"),
+                      v:
+                        owner === null
+                          ? tc("owner.platform")
+                          : t("detail.ownerValue", { org: owner.name }),
+                    },
+                    { k: t("detail.fields.scope"), v: scopeLabel(item) },
+                    { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
+                    { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
+                    ...(license !== undefined
+                      ? [
+                          {
+                            k: td("admin.review.facts.license"),
+                            v: <LicenseFact license={license} />,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               ),
             })}
         tabs={{
@@ -674,9 +667,18 @@ function ComponentsTab({
             {tcs("follow")}
           </Text>
         ) : (
-          <Link href={`${COMPONENT_ROUTES[c.kind]}/${encodeURIComponent(c.id)}`}>
-            {c.scopeMode === "follow" ? tcs("follow") : scopeText(c)}
-          </Link>
+          <Stack direction="row" gap={8} align="center" wrap>
+            <Text variant="small" tone={c.disabled || c.pluginStopped ? "warn" : "muted"}>
+              {c.disabled
+                ? tcs("state.disabled")
+                : c.pluginStopped
+                  ? tcs("state.pluginStopped")
+                  : tcs("orgsUsing", { n: c.onIn.length })}
+            </Text>
+            <Link href={`${COMPONENT_ROUTES[c.kind]}/${encodeURIComponent(c.id)}`}>
+              {c.scopeMode === "follow" ? tcs("follow") : scopeText(c)}
+            </Link>
+          </Stack>
         ),
       extensionLines: (client, ui) => (
         <Stack gap={4}>
