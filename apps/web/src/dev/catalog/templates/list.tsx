@@ -21,35 +21,59 @@ const COLUMNS: Column<AgentRow>[] = [
   {
     key: "name",
     header: "名称",
+    width: 184,
     cell: (a) => (
-      <Stack direction="row" gap={8} align="baseline">
-        <Text>{a.name}</Text>
+      <Stack direction="row" gap={8} align="baseline" wrap>
+        <Text truncate>{a.name}</Text>
         <Text variant="small" tone="faint">
           {a.ver}
         </Text>
       </Stack>
     ),
   },
-  { key: "status", header: "状态", cell: () => <StatusMark status="success" label="已发布" /> },
-  { key: "model", header: "模型", tone: "muted", cell: (a) => a.model },
+  {
+    key: "status",
+    header: "状态",
+    width: 100,
+    cell: () => <StatusMark status="success" label="已发布" />,
+  },
+  {
+    key: "model",
+    header: "模型",
+    width: 136,
+    cell: (a) => (
+      <Text tone="muted" pre>
+        {a.model}
+      </Text>
+    ),
+  },
   {
     key: "runs",
     header: "24H 运行",
+    width: 116,
     cell: (a) => (
-      <Stack direction="row" gap={8} align="center">
-        <Sparkline label={`${a.name} 24 小时运行趋势`} values={a.spark} />
+      <Stack direction="row" gap={4} align="center" justify="between" wrap>
         <Text>{a.runs}</Text>
+        <Sparkline label={`${a.name} 24 小时运行趋势`} values={a.spark} />
       </Stack>
     ),
   },
   {
     key: "rate",
     header: "成功率",
+    width: 64,
     align: "right",
     cell: (a) => <Text tone={rateTone(a.rate)}>{a.rate}</Text>,
   },
-  { key: "owner", header: "所有者", cell: (a) => a.owner },
-  { key: "updated", header: "更新", tone: "muted", sortable: true, cell: (a) => a.updated },
+  { key: "owner", header: "所有者", width: 56, cell: (a) => a.owner },
+  {
+    key: "updated",
+    header: "更新",
+    width: 80,
+    tone: "muted",
+    sortable: true,
+    cell: (a) => a.updated,
+  },
 ];
 
 /** 分面筛选：组标题 muted + 复选项 + 计数 faint（spec §5.1）。 */
