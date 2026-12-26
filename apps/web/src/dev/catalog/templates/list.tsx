@@ -96,7 +96,22 @@ const SOURCES = [
   ...Array.from({ length: 11 }, (_, i) => ({ value: `src-${i + 1}`, label: `来源 ${i + 1}` })),
 ];
 
+// Keep the original newest-first examples, then add older batches for the pager.
+const LIST_AGENTS = Array.from({ length: Math.ceil(128 / AGENTS.length) }, (_, batch) =>
+  batch === 0
+    ? AGENTS
+    : AGENTS.map((agent) => ({
+        ...agent,
+        name: `${agent.name}-${batch + 1}`,
+        updated: `${batch + 3} 周前`,
+      })),
+)
+  .flat()
+  .slice(0, 128);
+
 function ListBody() {
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
   const [source, setSource] = useState("all");
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [page, setPage] = useState(1);
@@ -108,12 +123,18 @@ function ListBody() {
     key: "updated",
     dir: "desc",
   });
+  const matches = LIST_AGENTS.filter((agent) => agent.name.toLowerCase().includes(query));
+  if (sort.dir === "asc") matches.reverse();
+  function resetPage() {
+    setPage(1);
+    setSelected(new Set());
+  }
   return (
     <ListPage
       header={{
         path: [{ label: "capybara", href: "/dev/ui" }, { label: "agents" }],
         title: "智能体",
-        count: "24",
+        count: String(LIST_AGENTS.length),
         metrics: LIST_KPIS,
         actions: [
           { label: "导入", variant: "default" },
@@ -122,7 +143,15 @@ function ListBody() {
         ],
       }}
       rail={<Facets />}
-      scope={{ label: "来源", value: source, options: SOURCES, onChange: setSource }}
+      scope={{
+        label: "来源",
+        value: source,
+        options: SOURCES,
+        onChange: (value) => {
+          setSource(value);
+          resetPage();
+        },
+      }}
       // several field filters in one row after the scope (spec §5.1 "Filters"): unlabelled
       // selects whose values name themselves, a grouped one, and Clear filters
       filters={
@@ -130,7 +159,10 @@ function ListBody() {
           <Select
             aria-label="时间"
             value={time}
-            onChange={(e) => setTime(e.target.value)}
+            onChange={(e) => {
+              setTime(e.target.value);
+              resetPage();
+            }}
             options={[
               { value: "24h", label: "最近 24 小时" },
               { value: "7d", label: "最近 7 天" },
@@ -140,13 +172,18 @@ function ListBody() {
           <Select
             aria-label="操作"
             value={action}
-            onChange={(e) => setAction(e.target.value)}
+            onChange={(e) => {
+              setAction(e.target.value);
+              resetPage();
+            }}
             options={SELECT_GROUPS_FIXTURE.options}
           />
-          {active > 0 ? (
+          {active > 0 || search ? (
             <Button
               variant="ghost"
               onClick={() => {
+                setSearch("");
+                resetPage();
                 setTime("all");
                 setAction("");
               }}
@@ -161,40 +198,45 @@ function ListBody() {
       <DataTable<AgentRow>
         label="智能体"
         columns={COLUMNS}
-        rows={AGENTS}
+        rows={matches.slice(0, page * pageSize)}
         rowKey={(a) => a.name}
         rowLabel={(a) => a.name}
         selection={{ selected, onChange: setSelected }}
         bulkActions={() => <Button density="dense">停用</Button>}
         rowMenu={() => AGENT_MENU}
-        sort={{ ...sort, onChange: (key, dir) => setSort({ key, dir }) }}
+        sort={{
+          ...sort,
+          onChange: (key, dir) => {
+            setSort({ key, dir });
+            resetPage();
+          },
+        }}
         toolbar={
-          <Stack direction="row" gap={8} align="center">
-            <Input
-              aria-label="搜索智能体"
-              placeholder="搜索"
-              prefix={<Icon name="search" size={14} />}
-              suffix="/"
-            />
-            <Button density="dense">
-              状态: 已发布
-              <Icon name="x" size={14} />
-            </Button>
-            <Button density="dense" variant="ghost">
-              清除全部
-            </Button>
-            <Button density="dense" variant="ghost">
-              排序 最近更新
-              <Icon name="chevron-down" size={14} />
-            </Button>
-          </Stack>
+          <Input
+            type="search"
+            aria-label="搜索智能体"
+            placeholder="搜索"
+            prefix={<Icon name="search" size={14} />}
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              resetPage();
+            }}
+          />
         }
         paging={{
           page,
+          first: 1,
           size: pageSize,
-          total: 128,
-          onPage: setPage,
-          onSize: setPageSize,
+          total: matches.length,
+          onPage: (next, how) => {
+            setPage(next);
+            if (how !== "append") setSelected(new Set());
+          },
+          onSize: (size) => {
+            setPageSize(size);
+            resetPage();
+          },
         }}
       />
     </ListPage>

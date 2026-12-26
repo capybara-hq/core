@@ -7,7 +7,8 @@ import {
   parseStateLists,
   partSelector,
 } from "@capybara-hq/design/reference";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Catalog } from "../src/dev/catalog";
 import {
@@ -94,6 +95,34 @@ describe("/dev/ui 目录页", () => {
   it.each(CATALOG_ROUTES)("%s 能渲染且不抛错", (route) => {
     const { container } = renderRoute(route);
     expect(container.textContent?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("pages and sorts the same agent rows and resets the page when searching", () => {
+    renderRoute("templates/list");
+    const search = screen.getByLabelText("搜索智能体");
+    expect(screen.getByText("support-triage")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(screen.queryByText("support-triage")).toBeNull();
+    fireEvent.change(search, { target: { value: " CONTRACT-review " } });
+    expect(screen.getByText("contract-review")).toBeTruthy();
+    expect(screen.queryByText("support-triage")).toBeNull();
+    expect(screen.queryByRole("button", { name: "下一页" })).toBeNull();
+    fireEvent.click(screen.getByText("清除筛选"));
+    expect(search).toHaveProperty("value", "");
+    expect(screen.getByText("support-triage")).toBeTruthy();
+    fireEvent.click(screen.getByText("更新"));
+    expect(screen.queryByText("support-triage")).toBeNull();
+    expect(screen.getByText("contract-review-11")).toBeTruthy();
+  });
+
+  it("starts at the first agent after changing the page size", async () => {
+    renderRoute("templates/list");
+    const user = userEvent.setup();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await user.click(screen.getByLabelText("每页"));
+    await user.click(screen.getByRole("option", { name: "每页 50" }));
+    expect(screen.getByText("support-triage")).toBeTruthy();
+    expect(screen.getByText("support-triage-5")).toBeTruthy();
   });
 
   it("lists the catalog routes on the index", () => {

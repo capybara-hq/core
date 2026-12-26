@@ -115,6 +115,22 @@
   }
 }
 
+/* Overview card rows reflow with the body. Keep grids inside individual cards intact. */
+@container cb-body (max-width: 579px) {
+  .cb-template[data-template="OverviewPage"]
+    .cb-body-frame
+    > .cb-stack
+    > .cb-grid[data-columns="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cb-template[data-template="OverviewPage"]
+    .cb-body-frame
+    > .cb-stack
+    > .cb-grid[data-columns="2"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 /*
  * FormSection (spec §5.3): the head (the h2 title over a prose-small muted description) above the
  * field card (panel, radius md, space.4 padding, space.3 between fields); sections are separated
