@@ -103,6 +103,12 @@
   );
 }
 
+/* The fixed skip link sits outside the padded flow. Clear the entire draggable row on focus. */
+:root[data-shell] .cb-skip-link:focus {
+  top: calc(max(var(--cb-shell-band), var(--cb-shell-row)) + var(--cb-space-2));
+  left: calc(var(--cb-inset-left) + var(--cb-space-2));
+}
+
 /* The whole shell starts below the band (the banner, the sidebar, the content column and the
    compact floating row alike), so the floating row adds no top inset of its own; on medium and
    expanded the shell pads the bottom inset too (the compact pages pad it themselves). */

@@ -812,3 +812,34 @@ for (const width of [390, 768, 1280]) {
     });
   }
 }
+
+for (const state of ["new", "thread"]) {
+  test(`desktop skip link clears the window controls and focuses ${state} content`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { capybaraShell: unknown }).capybaraShell = {
+        version: 1,
+        kind: "desktop",
+        platform: "macos",
+        on: () => () => {},
+        insets: { top: 0, right: 0, bottom: 0, left: 0 },
+        controls: { x: 0, y: 0, width: 92, height: 48 },
+        capabilities: {},
+      };
+    });
+    await openInteractive(page, `/dev/ui/templates/conversation?state=${state}`);
+    await expect(page.locator("html")).toHaveAttribute("data-shell", "desktop");
+    const skip = page.locator(".cb-skip-link");
+    for (const width of [841, 600, 480]) {
+      await page.setViewportSize({ width, height: 760 });
+      await skip.focus();
+      await expect(skip).toBeFocused();
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      const box = await skip.boundingBox();
+      expect(box && (box.y >= 48 || box.x >= 92)).toBe(true);
+    }
+    await skip.press("Enter");
+    await expect(page.locator(".cb-shell-main")).toBeFocused();
+  });
+}
