@@ -2940,6 +2940,8 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   it.each([
     ["claude", "not_installed", "@anthropic-ai/claude-code"],
     ["codex", "not_logged_in", "codex login"],
+    ["kimi", "not_logged_in", "kimi login"],
+    ["kimi", "subscription_required", "current plan"],
     ["kimi", "outdated", "@moonshot-ai/kimi-code@latest"],
     ["qwen", "not_logged_in", "/auth"],
     ["copilot", "not_installed", "@github/copilot"],

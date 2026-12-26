@@ -1,5 +1,14 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.231
+
+### Patch Changes
+
+- 7a02a7b: Allow conversation targets to declare effort options per model. Check explicit effort choices against the selected or default model, falling back to device options when the model omits its list.
+- c6997a8: Notify the conversation view when a failed local agent start ends the conversation or a dropped message returns it to idle.
+- Updated dependencies [7a02a7b]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.155
+
 ## 0.1.0-rc.230
 
 ### Patch Changes
