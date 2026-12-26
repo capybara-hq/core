@@ -2221,6 +2221,10 @@ button.cb-property-row {
     gap: var(--cb-pad-default-y);
   }
   .cb-conv-new .cb-agent-chip {
+    flex: 0 1 calc((100% - var(--cb-pad-default-y)) / 2);
+    min-width: 0;
+    max-width: none;
+    height: var(--cb-touch-hit);
     min-height: var(--cb-touch-hit);
   }
 }

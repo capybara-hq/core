@@ -106,6 +106,21 @@ test.describe("compact new conversation", () => {
     const greeting = page.locator(".cb-greeting");
     await expect(greeting).toContainText("Alexander Wilson");
     await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 746 });
+      const chips = await page
+        .locator(".cb-agent-row .cb-agent-chip")
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+      expect(chips.length).toBeGreaterThan(2);
+      for (const [index, chip] of chips.entries()) {
+        expect(chip.left).toBe(chips[index % 2].left);
+        expect(chip.top).toBe(chips[index - (index % 2)].top);
+        expect(chip.width).toBeCloseTo(chips[0].width, 0);
+        expect(chip.height).toBeGreaterThanOrEqual(44);
+        expect(chip.right).toBeLessThanOrEqual(width);
+      }
+      expect(chips[1].left).toBeGreaterThan(chips[0].right);
+    }
     const moon = page.locator(".cb-lake-moon");
     await expect(moon).toBeAttached();
     await expect
