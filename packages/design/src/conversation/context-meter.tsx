@@ -1,6 +1,12 @@
-import type { JSX } from "react";
+import { type ComponentPropsWithRef, type JSX, useId, useRef, useState } from "react";
+import { Button } from "../controls/button";
+import { DateTime } from "../display/date-time";
 import { Tooltip } from "../display/tooltip";
-import { useDesignT } from "../provider";
+import { UsageMeter } from "../display/usage-meter";
+import { Icon } from "../icons/icon";
+import { Popover } from "../overlays/menus";
+import { useDesignLocale, useDesignT } from "../provider";
+import type { ComposerUsage } from "./composer-options";
 import { fillCopy } from "./tool-copy";
 
 // The composer's context meter (layered shell spec §6): a small ring before send / stop showing how
@@ -18,37 +24,188 @@ export function ContextMeter({ pct, over }: { pct: number; over?: boolean }): JS
   const label = fillCopy(t("composer.contextUsed"), { n: value });
   return (
     <Tooltip content={label} side="top">
-      {/* biome-ignore lint/a11y/useSemanticElements: a <meter> can't draw the ring */}
-      <svg
-        className="cb-context-meter"
-        data-part="composer-context-meter"
-        data-tone={over ? "fail" : undefined}
-        role="meter"
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={value}
-        viewBox={`0 0 ${BOX} ${BOX}`}
-      >
-        <circle
-          className="cb-context-meter-track"
-          cx={BOX / 2}
-          cy={BOX / 2}
-          r={RADIUS}
-          strokeWidth={STROKE}
-          fill="none"
-        />
-        <circle
-          className="cb-context-meter-arc"
-          cx={BOX / 2}
-          cy={BOX / 2}
-          r={RADIUS}
-          strokeWidth={STROKE}
-          fill="none"
-          pathLength={100}
-          strokeDasharray={`${value} ${100 - value}`}
-        />
-      </svg>
+      <Ring value={value} label={label} over={!!over} />
     </Tooltip>
+  );
+}
+
+function Ring({
+  value,
+  label,
+  over,
+  ...props
+}: ComponentPropsWithRef<"svg"> & { value: number; label: string; over: boolean }) {
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a native meter cannot draw a ring
+    <svg
+      {...props}
+      className="cb-context-meter"
+      data-part="composer-context-meter"
+      data-tone={over ? "fail" : undefined}
+      role="meter"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={value}
+      viewBox={`0 0 ${BOX} ${BOX}`}
+    >
+      <circle
+        className="cb-context-meter-track"
+        cx={BOX / 2}
+        cy={BOX / 2}
+        r={RADIUS}
+        strokeWidth={STROKE}
+        fill="none"
+      />
+      <circle
+        className="cb-context-meter-arc"
+        cx={BOX / 2}
+        cy={BOX / 2}
+        r={RADIUS}
+        strokeWidth={STROKE}
+        fill="none"
+        pathLength={100}
+        strokeDasharray={`${value} ${100 - value}`}
+      />
+    </svg>
+  );
+}
+
+function reading(context: ComposerUsage["context"]) {
+  if (!context) return;
+  if ("pct" in context) {
+    if (Number.isFinite(context.pct) && context.pct >= 0) return context;
+    return;
+  }
+  const { used, total } = context;
+  if (!Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0) return;
+  const pct = (used / total) * 100;
+  if (Number.isFinite(pct)) return { pct, over: !!context.over || used > total, used, total };
+}
+
+function UsageTrigger({
+  summary,
+  expanded,
+  ...button
+}: ComponentPropsWithRef<"button"> & { summary: string; expanded: boolean }) {
+  const [preview, setPreview] = useState(false);
+  return (
+    <Tooltip side="top" content={summary} open={preview && !expanded} onOpenChange={setPreview}>
+      <button {...button} type="button" className="cb-composer-usage" aria-label={summary} />
+    </Tooltip>
+  );
+}
+
+/** Only activation opens details. Account limits never stand in for context usage. */
+export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
+  const t = useDesignT();
+  const locale = useDesignLocale();
+  const heading = useId();
+  const [open, setOpen] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const busy = useRef(false);
+  const context = reading(usage.context);
+  const windows =
+    usage.accountWindows?.filter(
+      (w) =>
+        w.id.trim() &&
+        w.label.trim() &&
+        Number.isFinite(w.remainingRatio) &&
+        w.remainingRatio >= 0 &&
+        w.remainingRatio <= 1,
+    ) ?? [];
+  if (!context && !windows.length) return null;
+  const used = context ? fillCopy(t("composer.contextUsed"), { n: Math.round(context.pct) }) : "";
+  const left = (ratio: number) =>
+    fillCopy(t("composer.quotaLeft"), {
+      n: ratio > 0 && ratio < 0.01 ? "<1" : Math.round(ratio * 100),
+    });
+  const summary = [used, ...windows.map((w) => `${w.label} ${left(w.remainingRatio)}`)]
+    .filter(Boolean)
+    .join(" · ");
+  async function compact() {
+    if (!usage.onCompact || busy.current) return;
+    busy.current = true;
+    setPending(true);
+    setFailed(false);
+    try {
+      await usage.onCompact();
+      setOpen(false);
+    } catch {
+      setFailed(true);
+    } finally {
+      busy.current = false;
+      setPending(false);
+    }
+  }
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      labelledBy={heading}
+      side="top"
+      align="end"
+      part="composer-usage-details"
+      trigger={
+        <UsageTrigger summary={summary} expanded={open}>
+          {context ? (
+            <Ring
+              aria-hidden="true"
+              value={Math.min(100, Math.round(context.pct))}
+              label={used}
+              over={context.over || context.pct > 100}
+            />
+          ) : (
+            <Icon name="gauge" />
+          )}
+        </UsageTrigger>
+      }
+    >
+      <div className="cb-usage-body">
+        <strong id={heading}>{t("composer.usageDetails")}</strong>
+        {context ? (
+          <div data-tone={context.over || context.pct > 100 ? "fail" : undefined}>
+            <div className="cb-usage-line">
+              <span>{used}</span>
+              {"used" in context ? (
+                <small>
+                  {context.used.toLocaleString(locale)} / {context.total.toLocaleString(locale)}
+                </small>
+              ) : null}
+            </div>
+            <UsageMeter label={used} pct={context.pct} />
+            {usage.onCompact ? (
+              <Button
+                density="dense"
+                variant="secondary"
+                disabled={pending}
+                loading={pending}
+                onClick={compact}
+              >
+                {t("composer.compactNow")}
+              </Button>
+            ) : null}
+            {failed ? <div role="alert">{t("overlay.actionFailed")}</div> : null}
+          </div>
+        ) : null}
+        {windows.map(({ id, label, remainingRatio, resetsAt }) => (
+          <div key={id}>
+            <div className="cb-usage-line">
+              <span>{label}</span>
+              <span>{left(remainingRatio)}</span>
+            </div>
+            <UsageMeter label={label} pct={remainingRatio * 100} remaining />
+            {resetsAt &&
+            /(Z|[+-]\d{2}:\d{2})$/i.test(resetsAt) &&
+            Number.isFinite(Date.parse(resetsAt)) ? (
+              <small>
+                {t("composer.quotaReset")} <DateTime value={resetsAt} />
+              </small>
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </Popover>
   );
 }

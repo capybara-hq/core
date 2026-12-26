@@ -23,5 +23,74 @@
   transform-origin: center;
 }
 
-/* In the composer the ring is a control row item after the flexible space, before the mode
-   button; the touch form lays it over the pill before send (conversation-page.css). */
+.cb-composer-usage {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--cb-control-default);
+  height: var(--cb-control-default);
+  border: 0;
+  padding: 0;
+  border-radius: var(--cb-radius-control-default);
+  background: transparent;
+  color: var(--cb-muted);
+  cursor: pointer;
+}
+.cb-composer-usage .cb-context-meter {
+  width: var(--cb-space-6);
+  height: var(--cb-space-6);
+}
+.cb-composer-usage[aria-expanded="true"],
+.cb-composer-usage:focus-visible {
+  background: var(--cb-selected);
+  color: var(--cb-ink);
+}
+.cb-composer-usage:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: 1px;
+}
+@media (hover: hover) {
+  .cb-composer-usage:hover {
+    color: var(--cb-ink);
+    background: var(--cb-hover);
+  }
+}
+.cb-popover[data-part="composer-usage-details"] {
+  width: min(288px, var(--radix-popover-content-available-width, 90vw));
+  max-height: var(--radix-popover-content-available-height, 80dvh);
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.cb-usage-body {
+  display: grid;
+  gap: var(--cb-space-3);
+  font-size: var(--cb-type-body-size);
+  line-height: var(--cb-type-body-line);
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.cb-usage-body > div + div {
+  border-top: 1px solid var(--cb-line);
+  padding-top: var(--cb-space-3);
+}
+.cb-usage-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--cb-space-1);
+  margin-bottom: var(--cb-space-2);
+}
+.cb-usage-body small {
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-usage-body [data-tone="fail"] > .cb-meter > span {
+  background: var(--cb-fail);
+}
+.cb-usage-body [role="alert"] {
+  margin-top: var(--cb-space-2);
+  color: var(--cb-fail);
+}

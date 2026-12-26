@@ -563,9 +563,29 @@ describe("controlled composer selections", () => {
         {...props({ pickers: {}, usage: { context: { used: 8, total: 10, over: true } } })}
       />,
     );
-    const meter = screen.getByRole("meter");
+    const trigger = screen.getByRole("button", { name: "Context 80% used" });
+    const meter = within(trigger).getByRole("meter", { hidden: true });
     expect(meter.getAttribute("aria-valuenow")).toBe("80");
     expect(meter.getAttribute("data-tone")).toBe("fail");
+  });
+
+  it("closes the quota view when changing conversation targets", async () => {
+    const view = (scopeKey: string) => (
+      <DesignProvider locale="en">
+        <ComposerBox
+          {...props({
+            pickers: {},
+            selection: { scopeKey },
+            usage: { accountWindows: [{ id: "day", label: "Daily", remainingRatio: 0.4 }] },
+          })}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view("device-1"));
+    await userEvent.click(screen.getByRole("button", { name: "Daily 40% remaining" }));
+    expect(screen.getByRole("dialog", { name: "Usage details" })).toBeTruthy();
+    rerender(view("device-2"));
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   const openOptions = async () => {

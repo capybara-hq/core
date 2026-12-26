@@ -32,7 +32,7 @@ import {
   useComposerSelection,
 } from "./composer-options";
 import { type ComposerPlace, ComposerPlaceStrip } from "./composer-place";
-import { ContextMeter } from "./context-meter";
+import { ComposerUsageButton, ContextMeter } from "./context-meter";
 import { ConvMenu, type ConvMenuEntry } from "./menu";
 import { ModeMenu, type ModeMenuProps, nextMode } from "./mode-menu";
 import { arrangePickerGroups, LONG_PICKER_THRESHOLD } from "./picker-groups";
@@ -634,7 +634,6 @@ export function ComposerBox({
   const separateEffort = !model || (selection && (model.locked || effort?.locked));
   const permission = selection || mode ? undefined : pickers.permission;
   const device = place ? undefined : pickers.device;
-  const context = usage ? usage.context : hostContext;
   // The prompt suggestion shows only over an empty, idle draft (a skill token is not empty).
   const suggested = suggestion && segments.length === 0 && !hint ? suggestion : undefined;
   // A touch device has no Tab key: the suggestion gets a button. Read after mounting, never in
@@ -936,18 +935,10 @@ export function ComposerBox({
           </span>
         ) : null}
         <span className="cb-grow" />
-        {context && "pct" in context && Number.isFinite(context.pct) ? (
-          <ContextMeter pct={context.pct} over={context.over} />
-        ) : context &&
-          "used" in context &&
-          Number.isFinite(context.used) &&
-          context.used >= 0 &&
-          Number.isFinite(context.total) &&
-          context.total > 0 ? (
-          <ContextMeter
-            pct={(context.used / context.total) * 100}
-            over={context.over === true || context.used > context.total}
-          />
+        {usage ? (
+          <ComposerUsageButton key={selection?.scopeKey} usage={usage} />
+        ) : hostContext ? (
+          <ContextMeter {...hostContext} />
         ) : null}
         {mode ? (
           <span className="cb-composer-mode" data-part="composer-mode">
