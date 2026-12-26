@@ -1,10 +1,11 @@
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { DataTable } from "@capybara-hq/design";
+import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type PagedArgs, pagedUrlOf } from "../src/lib/paged-url";
 import { defineQuery } from "../src/lib/query/define";
 import { type PagedAnswer, usePagedQuery } from "../src/lib/query/paged";
-import { pageElement, testQueryClient } from "./support/render";
+import { pageElement, renderPage, testQueryClient } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -106,6 +107,45 @@ describe("usePagedQuery", () => {
     await waitFor(() => expect(window.location.search).toBe("?page=2&asOf=s45"));
     expect(result.current.state).toBe("ready");
     expect(s.calls.filter((c) => c.page === 2)).toHaveLength(1);
+  });
+
+  it.each([
+    [40, 2],
+    [20, 1],
+  ])("recovers a shared empty page under its snapshot with %i results", async (total, last) => {
+    at("?page=3&actor=a1&tab=x#events");
+    const s = server(total);
+    const initial = pagedUrlOf(new URLSearchParams(window.location.search), blank);
+    function Events() {
+      const { rows, paging } = usePagedQuery(s.def, initial);
+      return (
+        <DataTable
+          label="Events"
+          rows={rows}
+          rowKey={(r) => String(r.id)}
+          columns={[{ key: "id", header: "ID", cell: (r) => String(r.id) }]}
+          paging={paging}
+        />
+      );
+    }
+    renderPage(<Events />, { client: testQueryClient() });
+    const asOf = `s${total}`;
+    const filters = { actor: "a1" };
+    await waitFor(() =>
+      expect(pagedUrlOf(new URLSearchParams(window.location.search), blank)).toEqual({
+        page: last,
+        size: 20,
+        asOf,
+        filters,
+      }),
+    );
+    expect(await screen.findByRole("cell", { name: "20" })).toBeTruthy();
+    expect(s.calls).toEqual([
+      { page: 3, size: 20, filters },
+      { page: last, size: 20, asOf, filters },
+    ]);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("x");
+    expect(window.location.hash).toBe("#events");
   });
 
   it("a filter or size change goes to page 1 and drops the snapshot", async () => {

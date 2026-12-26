@@ -36,7 +36,8 @@
   min-width: 0;
 }
 .cb-table-toolbar[inert] {
-  visibility: hidden;
+  /* Hide the whole layer immediately, including descendants with visible labels. */
+  opacity: 0;
 }
 .cb-table-toolbar,
 .cb-table-toolbar-end {
