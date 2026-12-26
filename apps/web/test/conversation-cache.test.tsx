@@ -866,6 +866,31 @@ describe("external conversation detail after summary writes", () => {
     await vi.waitFor(() => expect(qc.getQueryData(rowKey)).toEqual(detail.conversation));
     expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
   });
+  it.each(["Proposed", "Newer"])(
+    "a failed rename preserves a concurrent revocation and any newer title (%s)",
+    async (title) => {
+      const qc = testQueryClient();
+      qc.setQueryData(rowKey, {
+        ...summary.conversation,
+        title: "Old",
+        external: { ...external, modeRevision: 7, mode: "review" },
+      });
+      stubApi({
+        [`PATCH ${path}`]: () => {
+          expect(qc.getQueryData(rowKey)).toMatchObject({ title: "Proposed" });
+          qc.setQueryData(rowKey, { ...detail.conversation, title });
+          return json(500, { error: { code: "internal", message: "Rename failed" } });
+        },
+      });
+      await expect(renameWithRow(qc, "o1", "c1", "Proposed")).rejects.toMatchObject({
+        status: 500,
+      });
+      expect(qc.getQueryData(rowKey)).toEqual({
+        ...detail.conversation,
+        title: title === "Proposed" ? "Old" : title,
+      });
+    },
+  );
   it("reads fresh owner detail after a rename without relying on a stream hint", async () => {
     const qc = testQueryClient();
     qc.setQueryData(rowKey, {

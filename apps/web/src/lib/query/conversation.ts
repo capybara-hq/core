@@ -873,7 +873,8 @@ export const CONVERSATION_SIDE_KEYS = (orgId: string, id: string): (readonly unk
 /**
  * Renames a conversation with its cached row taking the title first: the stream's `changed: title`
  * for this rename then finds the row unchanged and reads the sidebar's groups no second time. The
- * answer replaces the row; a failure restores the row as it was. A row not cached is left alone.
+ * answer refreshes the row. A failure rolls back only its optimistic title, preserving concurrent
+ * updates such as a revoked local mode. A row not cached is left alone.
  */
 export async function renameWithRow(
   qc: QueryClient,
@@ -905,7 +906,13 @@ export async function renameWithRow(
     } else if (before !== undefined) qc.setQueryData<Conversation>(rowKey, conversation);
     return conversation;
   } catch (e) {
-    if (before !== undefined) qc.setQueryData<Conversation>(rowKey, before);
+    if (before !== undefined) {
+      qc.setQueryData<Conversation>(rowKey, (current) =>
+        current?.title === title && current.titleSource === before.titleSource
+          ? { ...current, title: before.title }
+          : undefined,
+      );
+    }
     throw e;
   }
 }
