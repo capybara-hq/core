@@ -521,6 +521,18 @@ describe("targets and the first message", () => {
     ]);
     const fits = await firstMessage("fits", { model: "m1", effort: "high", mode: "plan" });
     expect(fits.statusCode, fits.body).toBe(201);
+    const detail = (created: typeof fits) => {
+      const id = (created.json() as { conversation: ConversationOut }).conversation.id;
+      return `/api/v1/orgs/${orgId}/conversations/${id}`;
+    };
+    const url = detail(fits);
+    const read = await owner({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    const external = read.json().conversation.external;
+    expect(external).toMatchObject({ model: "m1", effort: "high" });
+    expect(external).not.toHaveProperty("options");
+    expect(external).not.toHaveProperty("launch");
+    expect((await other({ method: "GET", url })).statusCode).toBe(404);
     // m2 is offered only on the other device; the default device is the one bound
     const otherDevice = await firstMessage("elsewhere", { model: "m2" });
     expect(otherDevice.statusCode).toBe(400);
@@ -536,6 +548,9 @@ describe("targets and the first message", () => {
     // chosen with its device, m2 fits
     const chosen = await firstMessage("there", { model: "m2", deviceId: second });
     expect(chosen.statusCode, chosen.body).toBe(201);
+    const onSecond = await owner({ method: "GET", url: detail(chosen) });
+    expect(onSecond.json().conversation.external).toMatchObject({ model: "m2" });
+    expect(onSecond.json().conversation.external).not.toHaveProperty("effort");
   });
 
   it("a message over the external text limit is refused with 400, never stored", async () => {

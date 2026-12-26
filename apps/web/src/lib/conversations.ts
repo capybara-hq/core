@@ -992,6 +992,9 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 
 /** An external conversation's target and state (kernel `ConversationView.external`). */
 export interface ExternalConversationView {
+  /** Recorded launch choices on an owned detail read. Missing values have no inferred default. */
+  model?: string;
+  effort?: string;
   extension: string;
   targetKey: string;
   /** The target's name for people (its newest label). */
