@@ -6784,6 +6784,9 @@ div.r-textarea textarea {
   justify-content: space-between;
   gap: var(--cb-space-2);
 }
+.r-osec-head .r-link {
+  text-underline-offset: 3px;
+}
 .r-osec-error {
   display: flex;
   flex-wrap: wrap;
