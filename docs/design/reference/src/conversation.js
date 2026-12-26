@@ -746,7 +746,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const mode = compact
       ? `<button class="r-icon-btn" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 18)}</button>`
       : modeButton({ form: o.form });
-    return `<div class="r-cframe" data-part="composer"${compact ? " data-touch" : ""}><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${compact ? optionsChip([model, effort]) : modelPicker(C.selected)}<span class="r-grow"></span>${mode}${send}</div></div></div>`;
+    return `<div class="r-cframe" data-part="composer"${o.bare ? " data-bare" : ""}${compact ? " data-touch" : ""}><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"${o.focus ? ' data-state="focus"' : ""}><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${compact ? optionsChip([model, effort]) : modelPicker(C.selected)}<span class="r-grow"></span>${mode}${send}</div></div></div>`;
   }
 
   /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" in the toolbar. */
@@ -1066,26 +1066,33 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    */
   function composerMenu(o) {
     const M = F.COMPOSER_MENU_FIXTURE;
-    if (o.state === "compact") return composerMenuSheet();
-    const kind = { plus: "plus", slash: "slash" }[o.state] ?? "at";
+    if (o.state.startsWith("compact")) return composerMenuSheet(o.state === "compact-resources");
+    const kind = { plus: "plus", slash: "slash", "slash-one-skill": "slash" }[o.state] ?? "at";
     // conversations: the @ menu's Conversations group after the files (at-conversation spec §3)
-    const groups = { plus: M.plus, slash: M.slash, at: M.at, conversations: [M.at[0], M.conversations] }[o.state] ?? [];
-    const value = { plus: "", slash: "/", at: `对比一下 @${M.atQuery}`, conversations: `对比一下 @${M.atQuery}`, empty: `@${M.emptyQuery}`, loading: `@${M.atQuery}` }[o.state];
+    const groups = { plus: M.plus, slash: M.slash, at: M.at, "at-connectors": M.atConnectors, "at-resources": M.resources.groups, "slash-one-skill": M.slashOneSkill, conversations: [M.at[0], M.conversations] }[o.state] ?? [];
+    const value = { plus: "", slash: "/", "slash-one-skill": "/", "at-connectors": "@", "at-resources": "@", at: `对比一下 @${M.atQuery}`, conversations: `对比一下 @${M.atQuery}`, empty: `@${M.emptyQuery}`, loading: `@${M.atQuery}` }[o.state];
     const key = (k, label) => `<span class="r-cmm-key">${esc(k)}</span> ${esc(label)}`;
     const sw = (k, label, on) => `<button class="r-cmm-switch" data-part="composer-menu-switch" aria-pressed="${on}">${key(k, label)}</button>`;
     const dot = '<span aria-hidden="true">·</span>';
-    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
-    const menu = `<div class="r-cmm" data-part="composer-menu" data-kind="${kind}"><div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
+    const level = o.state === "at-resources"
+      ? `<div class="r-cmm-level" data-part="composer-menu-level"><button class="r-cmm-back" data-part="composer-menu-back" aria-label="返回">${icon("chevron-left", 16)}</button><span>${esc(M.resources.title)}</span></div>`
+      : "";
+    const drill = !level && groups.some(g => g.items.some(it => it.drill))
+      ? `<span data-part="composer-menu-drill-hint">→ 资源</span>${dot}` : "";
+    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}${drill}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
+    const menu = `<div class="r-cmm" data-part="composer-menu" data-kind="${kind}">${level}<div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
     const bar = composer({ state: "idle", value, plusOpen: kind === "plus" });
-    return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
+    return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : level || o.state === "slash-one-skill" ? " data-medium" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
   }
 
   /** Compact: the `/` menu as a bottom sheet at rest (§6.59 anatomy), a search field on top. */
-  function composerMenuSheet() {
+  function composerMenuSheet(resources) {
     const M = F.COMPOSER_MENU_FIXTURE;
-    const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head"><h2 class="r-cmm-sheet-title">技能与命令</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
-    const body = `<div class="r-cmm-sheet-body"><input class="r-cmm-search" data-part="composer-menu-search" type="search" placeholder="搜索" aria-label="搜索"><div data-part="composer-menu">${cmmList(M.slash, { sheet: true, empty: M.empty.slash })}</div></div>`;
-    return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="技能与命令" data-part="composer-menu-sheet">${head}${body}</div></div>`;
+    const title = resources ? esc(M.resources.title) : "技能与命令";
+    const back = resources ? `<button class="r-cmm-sheet-back" aria-label="返回">${icon("chevron-left", 14)}</button>` : "";
+    const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head">${back}<h2 class="r-cmm-sheet-title">${title}</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
+    const body = `<div class="r-cmm-sheet-body"><input class="r-cmm-search" data-part="composer-menu-search" type="search" placeholder="搜索" aria-label="搜索"><div data-part="composer-menu">${cmmList(resources ? M.resources.groups : M.slash, { sheet: true, empty: M.empty.slash })}</div></div>`;
+    return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="${title}" data-part="composer-menu-sheet">${head}${body}</div></div>`;
   }
 
   // ── Project file picker (§6.16.31: project files, one folder at a time, a multi-select) ─
@@ -1646,7 +1653,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     "conv-template": template,
     "title-bar": (o) => `<div class="r-titlebar-stage">${titleBar(o)}</div>`,
     composer: (o) => (o.sheet ? placeSheet() : o.modelSheet ? modelSheet() : col(composer(o))),
-    "composer-menu": (o) => (o.state === "compact" ? composerMenu(o) : col(composerMenu(o))),
+    "composer-menu": (o) => (o.state.startsWith("compact") ? composerMenu(o) : col(composerMenu(o))),
     "project-file-picker": projectFilePicker,
     "picker-menu": (o) => col(pickerMenu({ menu: o.state })),
     "mode-menu": (o) => col(modeMenu(o)),

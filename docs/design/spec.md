@@ -3383,7 +3383,7 @@ The composer's ＋, `/` and `@` menus (`ComposerMenu`, `useComposerMenu`; compos
 - **Accessibility**: the composer editor is the combobox (§6.16.2 "Menus"); the list is a `listbox` named by the menu's title, groups `group`s named by their label, rows `option`s named by their name (and badge) and described by their line, a disabled row `aria-disabled`; the ＋ button keeps `aria-haspopup="menu"` with `aria-expanded`, and while its menu is open `aria-controls` the listbox.
 
 <!-- states: composer-menu -->
-States: `plus`, `slash`, `at`, `at-resources`, `conversations`, `empty`, `loading`, `compact`
+States: `plus`, `slash`, `slash-one-skill`, `at`, `at-connectors`, `at-resources`, `conversations`, `empty`, `loading`, `compact`, `compact-resources`
 
 <!-- size-table: composer-menu -->
 | Part | State | Property | Value |

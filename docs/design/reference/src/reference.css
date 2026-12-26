@@ -8924,6 +8924,28 @@ span.r-scal-daynum {
 .r-cmm-stage {
   padding-top: 420px;
 }
+.r-cmm-stage[data-medium] {
+  padding-top: 320px;
+}
+.r-cmm-level {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--cb-space-1);
+  padding: 0 var(--cb-space-1);
+  border-bottom: 1px solid var(--cb-line-soft);
+  color: var(--cb-ink);
+}
+.r-cmm-back {
+  display: grid;
+  place-items: center;
+  width: var(--cb-row-default);
+  height: var(--cb-row-default);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cb-muted);
+}
 .r-cmm-stage[data-short] {
   padding-top: 160px;
 }
@@ -9491,6 +9513,18 @@ span.r-scal-daynum {
   border-radius: 15px;
   background: var(--cb-panel);
   box-shadow: 0 0 0 1px var(--cb-line), var(--cb-shadow-dialog-near);
+}
+.r-cframe[data-bare],
+.r-cframe[data-bare] > .r-composer {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.r-cframe[data-bare] > .r-composer-place {
+  margin-bottom: var(--cb-space-1);
+  padding: 0;
 }
 .r-cframe > .r-composer-place {
   padding: 4px 6px;
