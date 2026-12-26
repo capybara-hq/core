@@ -3008,6 +3008,106 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(container.querySelector("[data-streaming]")).toBeNull();
   });
 
+  it.each(["ended", "idle"] as const)(
+    "refreshes the authoritative %s state when a failed turn arrives without a change frame",
+    async (next) => {
+      let state: "running" | "idle" | "ended" = "running";
+      const calls = apiExternal("running", [log[0] as never], {
+        [`GET ${BASE}`]: () => json(200, external(state)),
+      });
+      await renderChat("en");
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() => es.emit("event", log[1]));
+      await screen.findByText("Run tests");
+      await vi.waitFor(() => expect(calls.some((c) => c.url === BASE)).toBe(true));
+      state = next;
+      const turn = x(3, "external_turn", { state: "failed", code: "process_exited" });
+      act(() => es.emit("event", turn));
+      const label = next === "ended" ? en.chat.external.ended : en.chat.status.idle;
+      await vi.waitFor(() =>
+        expect(screen.getByText(/^Claude Code ·/).textContent).toContain(label),
+      );
+      expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+      const count = calls.filter((c) => c.url === BASE).length;
+      await act(async () => es.emit("event", turn));
+      expect(calls.filter((c) => c.url === BASE)).toHaveLength(count);
+    },
+  );
+
+  it("keeps the latest row when a rejected mode follows a failed start", async () => {
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let response = Promise.resolve(json(200, external("running")));
+    const calls = apiExternal("running", [log[0] as never], {
+      [`GET ${BASE}`]: () => response,
+    });
+    await renderChat("en");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    const count = calls.filter((c) => c.url === BASE).length;
+    const refreshes = sidebarRefreshes();
+    response = stale;
+    act(() => es.emit("event", x(2, "external_turn", { state: "failed", code: "start_failed" })));
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.url === BASE).length).toBeGreaterThan(count),
+    );
+    response = Promise.resolve(json(200, external("ended")));
+    act(() => es.emit("event", x(3, "external_turn", { state: "failed", code: "mode_rejected" })));
+    const header = () => screen.getByText(/^Claude Code ·/).textContent;
+    await vi.waitFor(() => expect(header()).toContain(en.chat.external.ended));
+    await act(async () => release(json(200, external("running"))));
+    expect(header()).toContain(en.chat.external.ended);
+    expect(refreshes()).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+  });
+
+  it("rechecks a slow first row when the log already contains a failed start", async () => {
+    let release!: (response: Response) => void;
+    const initial = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    apiExternal(
+      "running",
+      [log[0] as never, x(2, "external_turn", { state: "failed", code: "start_failed" })],
+      {
+        [`GET ${BASE}`]: () => (++reads === 1 ? initial : json(200, external("ended"))),
+      },
+    );
+    await renderRouteEmptyCache(
+      "/chat/c1",
+      { ...snapshotDefaults("c1"), ...lastStubRoutes() },
+      { locale: "en" },
+    );
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    act(() => FakeEventSource.instances[0]?.emit("open"));
+    await act(async () => release(json(200, external("running"))));
+    await vi.waitFor(() =>
+      expect(screen.getByText(/^Claude Code ·/).textContent).toContain(en.chat.external.ended),
+    );
+  });
+
+  it("recovers a missed state notification on reopening a named external conversation", async () => {
+    let state: "running" | "ended" = "running";
+    const calls = apiExternal("running", [log[0] as never], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: { ...external(state).conversation, title: "Local work" },
+        }),
+    });
+    await renderChat("en");
+    await screen.findByRole("button", { name: en.chat.stop });
+    const count = calls.filter((c) => c.url === BASE).length;
+    await act(async () => FakeEventSource.instances[0]?.emit("open"));
+    expect(calls.filter((c) => c.url === BASE)).toHaveLength(count + 1);
+    state = "ended";
+    act(() => FakeEventSource.instances[0]?.emit("open"));
+    await vi.waitFor(() =>
+      expect(screen.getByText(/^Claude Code ·/).textContent).toContain(en.chat.external.ended),
+    );
+  });
+
   it("a state change frame reads the row again", async () => {
     let state: "running" | "idle" = "running";
     apiExternal("running", [log[0] as never], {

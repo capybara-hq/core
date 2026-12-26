@@ -122,11 +122,18 @@ function refreshForEvent(
   orgId: string,
   conversationId: string,
   e: ConversationEvent,
+  refreshingSideKeys = false,
 ) {
   // an account the page has not read yet: its name and avatar come with one small read
   void learnPeople(qc, orgId, conversationId, e);
   // The agent changed something for the person: what the pages show may be stale.
   if (isPlatformCallDone(e)) void invalidateAfterPlatformCall(qc);
+  // A turn is durable but its state notification is not. A failed turn can leave
+  // the session idle, ended or already running again. Only the row can tell us.
+  if (e.type === "external_turn") {
+    if (!refreshingSideKeys) invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
+    invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+  }
   // A run start recorded a new project snapshot: the header's project state is the row's.
   if (e.type === "project_root")
     invalidateLive(qc, keys.org(orgId).conversation(conversationId).row());
@@ -364,6 +371,27 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     };
     // A log read in full is complete up to its end (the layout's or this page's first read).
     if (!delivered.has(scope)) delivered.set(scope, resumeAt());
+    // The log can load before the row. Join that initial read without delaying
+    // the stream, then check for changes between the snapshot and subscription.
+    const checkRow = async () => {
+      const query = { queryKey: c.row(), exact: true };
+      if (!qc.getQueryData(c.row()) && qc.isFetching(query)) {
+        await qc.refetchQueries(query, { cancelRefetch: false });
+      }
+      const before = qc.getQueryData<Conversation>(c.row());
+      if (disposed || !before) return;
+      if (before.kind !== "external" && (titleChecked || before.title !== null)) return;
+      titleChecked = true;
+      await qc.refetchQueries(query);
+      const after = qc.getQueryData<Conversation>(c.row());
+      if (
+        !disposed &&
+        after &&
+        (after.title !== before.title || after.external?.state !== before.external?.state)
+      ) {
+        invalidate(groups);
+      }
+    };
     const open = () => {
       catchingUp.current = !seeded;
       close = openConversationStream(orgId, conversationId, resumeAt(), {
@@ -372,18 +400,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           // The browser's own reconnect: its catch-up follows the same rule.
           catchingUp.current = !seeded;
           seeded = false;
-          // An untitled conversation's title may have been generated before the stream was open
-          // (its `changed: title` reached nobody): read the row once. A named one reads nothing.
-          const row = qc.getQueryData<Conversation>(c.row());
-          if (!titleChecked && row !== undefined && row.title === null) {
-            titleChecked = true;
-            // A title found that way shows in the sidebar too (its groups missed the frame).
-            void qc.refetchQueries({ queryKey: c.row(), exact: true }).then(() => {
-              if (!disposed && qc.getQueryData<Conversation>(c.row())?.title != null) {
-                invalidate(groups);
-              }
-            });
-          }
+          void checkRow();
         },
         // An extension view changed: read again, coalesced (at most one read in flight).
         onUi: (r) =>
@@ -393,7 +410,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           flush();
           delivered.set(scope, Math.max(delivered.get(scope) ?? 0, e.seq));
           const { added } = appendEvents(qc, orgId, conversationId, [e]);
-          if (added > 0) refreshForEvent(qc, orgId, conversationId, e);
+          if (added > 0) refreshForEvent(qc, orgId, conversationId, e, catchingUp.current);
           // The catch-up delivered something: what lives outside the log may have changed too.
           if (catchingUp.current && added > 0) {
             catchingUp.current = false;
