@@ -5059,6 +5059,8 @@ Playwright screenshots the `/dev/ui` catalog and compares against the baseline; 
 
 ### 9.9 Route and plugin coverage
 
+See the [observed route and plugin matrix](stage-08-coverage.md) for stage 08.
+
 Run `pnpm --filter @capybara-hq/checks --silent inventory:templates "$PWD/apps/web/src" --json`
 from the root. Join the result to the App Router entry files and to each official plugin's
 `defineComponent` and embed registrations. Expand query-driven views separately. Record the
