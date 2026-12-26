@@ -1053,6 +1053,11 @@ a.cb-item-list-title:hover {
   min-width: 0;
   font-weight: 500;
 }
+/* An unlinked component has no detail page to reveal a distinguishing suffix. */
+.cb-item-list-head > .cb-item-list-titles > span.cb-item-list-title:only-child {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .cb-item-list-code {
   font-family: var(--cb-font-code);
   flex: none;
