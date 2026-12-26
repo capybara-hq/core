@@ -432,7 +432,8 @@ div.r-textarea textarea {
 }
 .r-select .cb-icon {
   position: absolute;
-  right: var(--cb-space-2);
+  /* Match the inset measured from the field’s inner border. */
+  right: calc(var(--cb-space-2) + 1px);
   color: var(--cb-muted);
   pointer-events: none;
 }
@@ -1449,12 +1450,18 @@ div.r-textarea textarea {
   gap: var(--cb-space-2);
   color: var(--cb-ink);
 }
+.r-table-empty > div > span {
+  font-family: var(--cb-font-prose);
+}
 .r-table-empty .r-btn {
   margin-top: var(--cb-space-1);
 }
 .r-records .r-table :is(th, td):first-child {
   /* At the 1280 px fixture width, reserve room for the scrollbar and row menu. */
   width: 321px;
+}
+.r-records .r-table th:nth-child(n + 2):nth-child(-n + 4) {
+  width: 116px;
 }
 .r-toolbar {
   display: flex;

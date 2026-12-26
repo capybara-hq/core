@@ -528,7 +528,7 @@
       case "input":
         return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><input class="r-input" id="f-${f.id}" value="${esc(f.value)}"${f.error ? ' aria-invalid="true" data-state="error"' : ""}>${f.error ? `<span class="r-field-error">${icon("circle-alert", 12)}${esc(f.error)}</span>` : ""}</div>`;
       case "textarea":
-        return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><div class="r-input r-textarea${f.mono ? "" : " r-prose-input"}"${f.focus ? ' data-state="focus"' : ""}><textarea id="f-${f.id}" rows="${f.mono ? 4 : 2}">${esc(f.value)}</textarea></div>${f.counter ? `<span class="r-field-counter">${esc(f.counter)}</span>` : ""}</div>`;
+        return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}${opt}</label><div class="r-input r-textarea"${f.focus ? ' data-state="focus"' : ""}><textarea id="f-${f.id}" rows="${f.mono ? 4 : 2}">${esc(f.value)}</textarea></div>${f.counter ? `<span class="r-field-counter">${esc(f.counter)}</span>` : ""}</div>`;
       case "select":
         return `<div class="r-field"><label class="r-label" for="f-${f.id}">${esc(f.label)}</label><div class="r-select"><select class="r-input" id="f-${f.id}"><option>${esc(f.value)}</option></select>${icon("chevron-down", 14)}</div></div>`;
       case "segmented":
