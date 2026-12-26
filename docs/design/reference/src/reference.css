@@ -9887,7 +9887,8 @@ span.r-scal-daynum {
   left: var(--cb-layout-sidebar-rail);
 }
 .r-conv-app[data-sheet] > .r-sidebar[data-mode="rail"] .r-sb-foot {
-  padding-left: 0;
+  min-height: calc(var(--cb-row-default) + var(--cb-space-3));
+  padding: var(--cb-space-2) 0 var(--cb-space-1);
 }
 .r-conv-app:has(> .r-rpanel:not(.r-sheet)) .r-conv-composer .r-picker-detail {
   display: none;

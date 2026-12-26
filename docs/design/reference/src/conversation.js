@@ -1436,7 +1436,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
 
   function subPanelBody() {
     const SP = S.panel;
-    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b class="r-em">Acme 文档 [search_files]</b> ${esc(SP.current)}</span></div></div>`;
+    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Acme 文档 [search_files]</b> <span class="r-faint">${esc(SP.current)}</span></span></div></div>`;
   }
 
   function filePanelBody(kind) {
@@ -1607,7 +1607,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return `<div class="r-ucol"><div class="r-bubble">有需要规整的吗？</div></div>${prose("<p>文件较多，我先让子智能体列出完整目录树，同时对照流程实际读写的文件。</p>")}<div class="r-chatcol">${subGroup({ state: "running" })}</div>${prose("<p>目录树还在生成，我先整理当前版本流程引用的文件和文件夹 ID……</p>")}`;
     if (kind === "file")
       return `<div class="r-ucol"><div class="r-bubble">把差异整理成表格</div></div>${toolGroup(T.done.slice(0, 3))}${prose("<p>整理好了，一共 14 行差异，按收款人汇总在第二个工作表：</p>")}${fileCard(FI.outputs[0])}`;
-    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b class="r-em">Bash</b> 正在核对总账<span class="r-faint"> · ${esc(C.stats.elapsed)}</span></span></div>`;
+    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Bash</b> <span class="r-faint">正在核对总账 · ${esc(C.stats.elapsed)}</span></span></div>`;
   }
 
   function template(o) {
@@ -1647,7 +1647,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     // The properties panel in the narrow sheet (spec §6.16.17): the sheet is the box, its sections
     // are heading and hairline groups (no ground, radius or hairline of their own).
     if (o.state === "properties-sheet")
-      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><header class="r-panel-head"><span class="r-grow">属性面板</span>${iconBtn("x", "关闭")}</header><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
+      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><header class="r-panel-head"><span class="r-panel-title r-grow">属性面板</span>${iconBtn("x", "关闭")}</header><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
     return `<div class="r-app r-conv-app"${sheet ? " data-sheet" : ""}>${side}${main}${panel}</div>`;
   }
 
