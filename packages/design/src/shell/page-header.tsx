@@ -253,17 +253,20 @@ export function headPath(
 }
 
 /** Measure the actual text column, which can change without a window resize (rail or actions).
- * The disclosure keeps the same width and type as the text so it never causes its own clipping. */
+ * Measure across both columns so the chevron cannot keep an otherwise fitting summary clipped. */
 function HeaderDescription({ text }: { text: string }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [open, setOpen] = useState(false);
   const [clipped, setClipped] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: wrapping the text replaces its node
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || open) return;
-    const measure = () =>
-      setClipped(el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
+    const measure = () => {
+      if (clipped) el.setAttribute("data-measuring", "");
+      const overflow = el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight;
+      if (clipped) el.removeAttribute("data-measuring");
+      setClipped(overflow);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -285,9 +288,41 @@ function HeaderDescription({ text }: { text: string }) {
       type="button"
       className="cb-pageheader-disclosure"
       aria-expanded={open}
-      onClick={() => setOpen(!open)}
+      onClick={(event) => {
+        event.currentTarget.scrollTop = 0;
+        setOpen(!open);
+      }}
+      onKeyDown={(event) => {
+        if (!open || event.altKey || event.ctrlKey || event.metaKey) return;
+        const view = event.currentTarget;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          view.scrollTop = 0;
+          setOpen(false);
+          return;
+        }
+        // Keep the toggle focused so a reader at the last line can still collapse it.
+        const end = view.scrollHeight - view.clientHeight;
+        if (end <= 0) return;
+        const page = view.clientHeight * 0.9;
+        const positions: Record<string, number> = {
+          Home: 0,
+          End: end,
+          PageUp: view.scrollTop - page,
+          PageDown: view.scrollTop + page,
+          ArrowUp: view.scrollTop - 40,
+          ArrowDown: view.scrollTop + 40,
+        };
+        const top = positions[event.key];
+        if (top === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        view.scrollTop = top;
+      }}
     >
       {summary}
+      <Icon name={open ? "chevron-up" : "chevron-down"} size={14} />
     </button>
   ) : (
     summary

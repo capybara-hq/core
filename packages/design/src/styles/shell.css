@@ -606,7 +606,10 @@ a.cb-pageheader-path-seg:hover {
   line-height: var(--cb-type-body-line);
 }
 .cb-pageheader-disclosure {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--cb-space-1);
+  align-items: start;
   width: 100%;
   padding: 0;
   border: 0;
@@ -627,9 +630,21 @@ a.cb-pageheader-path-seg:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.cb-pageheader-disclosure > .cb-pageheader-description {
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
+.cb-pageheader-disclosure > .cb-pageheader-description[data-measuring] {
+  grid-area: 1 / 1 / 2 / -1;
+}
+.cb-pageheader-disclosure > .cb-icon {
+  grid-area: 1 / 2;
+  position: sticky;
+  top: var(--cb-layout-head-description);
+  margin-top: var(--cb-layout-head-description);
+  color: var(--cb-muted);
+}
+/* Above the compact class the head stays fixed. Leave room for actions and a scrolling body
+   even when a description spans many screens. */
+.cb-pageheader-disclosure[aria-expanded="true"] {
+  max-height: 20dvh;
+  overflow-y: auto;
 }
 .cb-pageheader-disclosure[aria-expanded="true"] > .cb-pageheader-description {
   display: block;

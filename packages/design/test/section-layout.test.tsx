@@ -145,14 +145,22 @@ describe("FormSection columns by count", () => {
         act(measure);
         const toggle = getByRole("button", { name: description });
         expect(toggle.getAttribute("aria-expanded")).toBe("false");
+        expect(toggle.querySelector('[data-icon="chevron-down"]')?.getAttribute("width")).toBe(
+          "14",
+        );
         toggle.focus();
         await user.keyboard("{Enter}");
+        expect(toggle.querySelector('[data-icon="chevron-up"]')).toBeTruthy();
         expect(toggle.getAttribute("aria-expanded")).toBe("true");
         expect(toggle.textContent).toBe(description);
         await user.keyboard(" ");
         expect(toggle.getAttribute("aria-expanded")).toBe("false");
         expect(document.activeElement).toBe(toggle);
-        extent.mockReturnValue(0);
+        // The text now fits the whole width but would still clip beside the chevron.
+        extent.mockImplementation(function (this: HTMLElement) {
+          return this.closest("button") && !this.hasAttribute("data-measuring") ? 100 : 0;
+        });
+        act(measure);
         act(measure);
         expect(queryByRole("button", { name: description })).toBeNull();
       } finally {
@@ -161,6 +169,44 @@ describe("FormSection columns by count", () => {
       }
     },
   );
+
+  it("keeps a long summary scrollable from its toggle and returns to the first line on collapse", async () => {
+    const user = userEvent.setup();
+    const description = "说明".repeat(2048);
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockReturnValue(1800);
+    try {
+      const { getByRole } = render(
+        <DesignProvider locale="zh">
+          <DetailPage header={{ ...header, description }} />
+        </DesignProvider>,
+      );
+      const toggle = getByRole("button", { name: description });
+      Object.defineProperty(toggle, "clientHeight", { value: 100 });
+      toggle.focus();
+      await user.keyboard("{Enter}{End}");
+      expect(toggle.scrollTop).toBe(1700);
+      await user.keyboard("{PageUp}");
+      expect(toggle.scrollTop).toBeLessThan(1700);
+      await user.keyboard("{Home}");
+      expect(toggle.scrollTop).toBe(0);
+      await user.keyboard("{PageDown}");
+      expect(toggle.scrollTop).toBeGreaterThan(0);
+      await user.keyboard("{End}{Escape}");
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      expect(toggle.scrollTop).toBe(0);
+      expect(document.activeElement).toBe(toggle);
+      await user.keyboard("{Enter}{End} ");
+      expect(toggle.scrollTop).toBe(0);
+      expect(document.activeElement).toBe(toggle);
+      const rule = parseCss(css("shell.css")).find(
+        (r) => r.selector === '.cb-pageheader-disclosure[aria-expanded="true"]',
+      );
+      expect(rule?.decls["overflow-y"]).toBe("auto");
+      expect(rule?.decls["max-height"]).toBe("20dvh");
+    } finally {
+      height.mockRestore();
+    }
+  });
 
   it("FormSection takes no columns layout: only `stacked` can be forced", () => {
     // @ts-expect-error the columns are the template's choice
