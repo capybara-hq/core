@@ -2112,6 +2112,56 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     );
   });
 
+  it.each([320, 390, 720, 1280])(
+    "keeps mode selection without empty model or effort controls at %i px",
+    async (width) => {
+      stubWindowWidth(width);
+      const calls = stubApi({ [FIRST]: created });
+      const options = deviceOptions("e2", true, {
+        models: [],
+        efforts: [],
+        modes: ["plan", "build"].map((mode) => ({
+          ...opt(mode, mode === "plan" ? "Plan only" : "Build"),
+          launch: { agent: "kimi", mode },
+          policy: {
+            tier: mode === "plan" ? "read-only" : "edits",
+            requiresOwnerReview: false,
+            canSwitch: true,
+            restarts: false,
+          },
+        })),
+        defaults: { mode: "plan" },
+      });
+      await renderRouteWithCache(
+        "/?agent=target%3Alocal-agents%3Akimi",
+        withTargets([
+          {
+            ...targetItem("kimi", "Kimi", [options]),
+            extension: "local-agents",
+            label: "Kimi",
+            displayName: { en: "Kimi", zh: "Kimi" },
+          },
+        ]),
+      );
+      await screen.findByText(en.chat.targetDeviceOnly);
+      expect(picker(en.chat.pickModel)).toBeNull();
+      expect(picker(en.chat.pickEffort)).toBeNull();
+      expect(document.querySelector('[data-part="composer-options"]')).toBeNull();
+      const user = userEvent.setup();
+      await user.click(picker(en.chat.pickMode) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name: "Build" }));
+      sendComposer("go");
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      const body = bodyOf(calls.find((c) => c.method === "POST"));
+      expect(body).toMatchObject({
+        target: { extension: "local-agents", targetKey: "kimi" },
+        mode: "build",
+      });
+      expect(body).not.toHaveProperty("model");
+      expect(body).not.toHaveProperty("effort");
+    },
+  );
+
   it.each([390, 720, 1280])("sends a target effort without models at %i px", async (width) => {
     stubWindowWidth(width);
     const calls = stubApi({ [FIRST]: created });
