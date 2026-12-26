@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.19
+
+### Patch Changes
+
+- cbec426: Support optional search, permission and failure feedback in EmptyState while retaining the default theme illustration.
+
 ## 0.1.0-rc.18
 
 ### Patch Changes
