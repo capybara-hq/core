@@ -869,14 +869,59 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
 
       // A retry after this turn completed must not interrupt the next turn.
       await append(3, "external_turn", { state: "ended", treeId: "tree", turnId: messageId });
+      const next = randomUUID();
       await append(4, "external_user_message", {
-        messageId: randomUUID(),
+        messageId: next,
         deliverySeq: 2,
         text: "next",
       });
       machine.ops.length = 0;
+      await stop(3);
       await stop();
       expect(machine.ops).toEqual([]);
+
+      // A closed unsent claim is reclaimable. Only accepted and closed is terminal
+      // when the daily display budget prevented the end event from being logged.
+      const decision = randomUUID();
+      await db
+        .insertInto("device_host_decisions")
+        .values({
+          id: decision,
+          org_id: orgId,
+          account_id: owner.accountId,
+          device_id: deviceId,
+          conversation_id: conversationId,
+          tree_id: "tree",
+          turn_id: next,
+          kind: "message",
+          scope: "{}",
+          decision: JSON.stringify({ outcome: "unsent" }),
+          closed_at: new Date(),
+        })
+        .execute();
+      const held = hold(machine, (body) => body.op === "service.status");
+      const inFlight = stop(4);
+      try {
+        await Promise.race([held.arrived, inFlight]);
+        await db
+          .updateTable("device_host_decisions")
+          .set({ decision: JSON.stringify({ outcome: "accepted" }) })
+          .where("org_id", "=", orgId)
+          .where("id", "=", decision)
+          .execute();
+      } finally {
+        held.release();
+      }
+      await inFlight;
+      expect(machine.ops).toEqual(["service.status"]);
+      machine.ops.length = 0;
+      await stop(4);
+      expect(machine.ops).toEqual([]);
+      await append(5, "external_user_message", {
+        messageId: randomUUID(),
+        deliverySeq: 3,
+        text: "last",
+      });
 
       await db
         .updateTable("device_instances")
@@ -885,7 +930,7 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
         .where("device_id", "=", deviceId)
         .execute();
       machine.ops.length = 0;
-      await stop(4);
+      await stop(5);
       expect(machine.ops).toEqual([]);
     });
   });

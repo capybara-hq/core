@@ -696,7 +696,7 @@ export class HostServiceAccess {
             req.body,
             invocation,
           );
-          if (!(await guarded(running))) return;
+          if (!(await guarded(running)) || (await invocation.stopFinished?.())) return;
           return guarded(stop);
         },
         a.signal,

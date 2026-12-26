@@ -1421,17 +1421,28 @@ export class ExternalConversationsService {
     const atClick = events
       .select(sql<string>`payload->>'messageId'`.as("message_id"))
       .where("type", "=", "external_user_message")
-      .where("seq", "<=", d.seq)
+      .where("seq", "<=", String(d.seq))
       .orderBy("seq", "desc")
       .limit(1);
     const terminal = await events
       .select("seq")
-      .where("seq", ">", d.seq)
       .where("type", "=", "external_turn")
       .where(sql<string>`payload->>'treeId'`, "is not", null)
       .where(sql<string>`payload->>'turnId'`, "=", atClick)
       .executeTakeFirst();
-    return !!terminal;
+    if (terminal) return true;
+    // Delivery can reach the daily display limit. Only an accepted, closed message
+    // establishes completion here. An unsent claim may still be reclaimed.
+    return !!(await this.db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("kind", "=", "message")
+      .where("turn_id", "=", atClick)
+      .where(sql<string>`decision->>'outcome'`, "=", "accepted")
+      .where("closed_at", "is not", null)
+      .executeTakeFirst());
   }
 
   private async deliverOne(
@@ -1586,6 +1597,7 @@ export class ExternalConversationsService {
           call: d.call,
           messageId: message?.messageId,
           decisionId: d.decisionId,
+          ...(localStop && { stopFinished: () => this.stoppedTurnFinished(d) }),
           ...(localMessage &&
             d.call === "start" &&
             startedApproved && {
