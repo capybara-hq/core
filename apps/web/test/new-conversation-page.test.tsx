@@ -1873,6 +1873,78 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       });
     },
   );
+  const managed = (mode: object, ready: boolean | null = true, restarting = false) => ({
+    ...targetItem("codex", "Codex CLI", [
+      deviceOptions("e2", ready, { restarting, modes: [mode], defaults: { mode: "full-access" } }),
+    ]),
+    extension: "local-agents",
+  });
+  const elevated = {
+    ...opt("full-access", "Elevated"),
+    launch: { agent: "codex", mode: "full-access" },
+    policy: { tier: "full", requiresOwnerReview: true, canSwitch: true, restarts: true },
+  };
+  const localPath = "/?agent=target%3Alocal-agents%3Acodex";
+
+  it.each([
+    ["absent", undefined, false],
+    ["wrong agent", { agent: "other", mode: "full-access" }, true],
+    ["wrong mode", { agent: "codex", mode: "other" }, false],
+  ] as const)(
+    "blocks a managed launch before review or send for %s binding",
+    async (_case, launch, requiresOwnerReview) => {
+      const calls = stubApi({ [FIRST]: created });
+      const target = managed({
+        ...elevated,
+        launch,
+        policy: { ...elevated.policy, requiresOwnerReview },
+      });
+      await renderRouteWithCache(localPath, withTargets([target]));
+      await screen.findByText(en.chat.targetDeviceOnly);
+      sendComposer("go");
+      await screen.findByText(en.chat.noLaunch);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      await vi.waitFor(() => expect(draftText()).toBe("go"));
+    },
+  );
+
+  it.each([
+    ["label", managed({ ...elevated, ...opt("full-access", "Renamed") })],
+    ["readiness", managed(elevated, null)],
+    ["restart", managed(elevated, true, true)],
+  ] as const)("invalidates an open review after a change in %s", async (_case, replacement) => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    await screen.findByRole("dialog");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [replacement] });
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("rejects confirmation when the cache changes before React renders the new launch", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+      name: en.owner.confirm,
+    });
+    await act(async () => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, {
+        targets: [managed({ ...elevated, launch: { agent: "other", mode: "full-access" } })],
+      });
+      confirm.click();
+    });
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+  });
+
   it("sends a non-full managed launch without a review or confirmation payload", async () => {
     const calls = stubApi({ [FIRST]: created });
     const mode = "default";

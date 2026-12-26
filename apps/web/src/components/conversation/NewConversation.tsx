@@ -20,7 +20,11 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue, setupReady } from "../../lib/agents";
-import { targetAvatar, targetRowId } from "../../lib/conversation-targets";
+import {
+  type TargetDeviceOptions,
+  targetAvatar,
+  targetRowId,
+} from "../../lib/conversation-targets";
 import {
   type FirstMessageRequest,
   type LocalLaunch,
@@ -385,16 +389,44 @@ export function useNewConversationPage(
     label: string;
     answer: (yes: boolean) => void;
   }>();
-  const option = targetDevice?.modes.find((m) => m.id === targetChoice.picks.mode);
-  // A refreshed device list can replace a target while its owner review is still open.
-  const reviewKey = JSON.stringify([
-    scopeKey,
-    device.project,
-    device.projectPath,
-    targetChoice.picks,
-    option?.launch,
-    option?.policy,
-  ]);
+  const selectedMode = (d: TargetDeviceOptions | undefined) =>
+    d?.modes.find((m) => m.id === targetChoice.picks.mode);
+  const option = selectedMode(targetDevice);
+  // Resolve the label and launch together. An unchanged mode id need not mean unchanged consent.
+  const reviewKeyFor = (d: TargetDeviceOptions | undefined) => {
+    const mode = selectedMode(d);
+    return JSON.stringify([
+      scopeKey,
+      device.project,
+      device.projectPath,
+      targetChoice.picks,
+      d?.ready,
+      d?.restarting,
+      mode?.label[locale],
+      mode?.launch,
+      mode?.policy,
+    ]);
+  };
+  const reviewKey = reviewKeyFor(targetDevice);
+  // Query notifications may reach React after the user clicks confirm. Read the cache again
+  // before accepting the launch. The kernel still authorizes the enrollment and mode.
+  const launchIsCurrent = () => {
+    const current = qc
+      .getQueryData<NonNullable<typeof targetsRead.data>>(targetsQ.queryKey)
+      ?.targets.find(
+        (t) => t.extension === pickedTarget?.extension && t.target.key === pickedTarget?.target.key,
+      )
+      ?.target.devices.find((d) => d.deviceId === device.deviceId);
+    const { model, effort } = targetChoice.picks;
+    return (
+      current !== undefined &&
+      current.ready !== false &&
+      !current.restarting &&
+      reviewKeyFor(current) === reviewKey &&
+      (model === undefined || current.models.some((m) => m.id === model)) &&
+      (effort === undefined || current.efforts.includes(effort))
+    );
+  };
   useEffect(() => {
     if (review && review.key !== reviewKey) {
       review.answer(false);
@@ -415,6 +447,19 @@ export function useNewConversationPage(
         setError(t("targetNoFiles"));
         return { ok: false, error: new Error("a local agent takes text only") };
       }
+      const launch = option?.launch;
+      const mismatched =
+        pickedTarget.extension === "local-agents" &&
+        (!launch || launch.agent !== pickedTarget.target.key || launch.mode !== option?.id);
+      if (
+        mismatched ||
+        !launchIsCurrent() ||
+        (option?.policy?.requiresOwnerReview &&
+          (!launch || (device.project && !device.projectPath)))
+      ) {
+        setError(t(targetDevice?.restarting ? "restarting" : "noLaunch"));
+        return { ok: false, error: new Error("No matching local mode") };
+      }
       request = {
         target: { extension: pickedTarget.extension, targetKey: pickedTarget.target.key },
         message: { text: m.text },
@@ -422,12 +467,7 @@ export function useNewConversationPage(
         ...(device.project !== undefined ? { project: device.project } : {}),
         ...targetChoice.picks,
       };
-      if (option?.policy?.requiresOwnerReview) {
-        const launch = option.launch;
-        if (targetDevice?.restarting || !launch || (device.project && !device.projectPath)) {
-          setError(t(targetDevice?.restarting ? "restarting" : "noLaunch"));
-          return { ok: false, error: new Error("No matching local mode") };
-        }
+      if (option?.policy?.requiresOwnerReview && launch) {
         const confirmedLaunch = {
           deviceId: device.deviceId,
           agent: launch.agent,
@@ -445,6 +485,10 @@ export function useNewConversationPage(
         );
         inFlight.current = false;
         if (!accepted || !alive.current) return { ok: false, error: new Error("Cancelled") };
+        if (!launchIsCurrent()) {
+          setError(t("noLaunch"));
+          return { ok: false, error: new Error("Local launch changed while awaiting review") };
+        }
         request.confirmedLaunch = confirmedLaunch;
       }
     } else {
