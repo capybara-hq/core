@@ -1,4 +1,13 @@
-import { createContext, Fragment, type ReactNode, useContext, useMemo, useRef } from "react";
+import {
+  createContext,
+  Fragment,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button, IconButton, Input, LinkButton } from "../controls/index";
 import type { MetricProps } from "../display/index";
 import {
@@ -59,7 +68,7 @@ export type PageHeaderProps = {
   titleHidden?: boolean;
   /** Row 2, before the title and description: the object's avatar (an `Avatar` at 40). */
   avatar?: ReactNode;
-  /** One line under the title (`prose-small`, `muted`), with an ellipsis. */
+  /** One line under the title, two on compact. A clipped summary opens in place. */
   description?: string;
   count?: React.ReactNode;
   status?: React.ReactNode;
@@ -243,6 +252,83 @@ export function headPath(
   return extra > 0 && path.length > extra ? path.slice(0, path.length - extra) : path;
 }
 
+/** Measure the actual text column, which can change without a window resize (rail or actions).
+ * Measure across both columns so the chevron cannot keep an otherwise fitting summary clipped. */
+function HeaderDescription({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () => {
+      if (clipped) el.setAttribute("data-measuring", "");
+      const overflow = el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight;
+      if (clipped) el.removeAttribute("data-measuring");
+      setClipped(overflow);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, clipped]);
+  const summary = (
+    <span
+      ref={ref}
+      className="cb-pageheader-description"
+      data-part="page-header-description"
+      title={text}
+    >
+      {text}
+    </span>
+  );
+  return clipped ? (
+    <button
+      type="button"
+      className="cb-pageheader-disclosure"
+      aria-expanded={open}
+      onClick={(event) => {
+        event.currentTarget.scrollTop = 0;
+        setOpen(!open);
+      }}
+      onKeyDown={(event) => {
+        if (!open || event.altKey || event.ctrlKey || event.metaKey) return;
+        const view = event.currentTarget;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          view.scrollTop = 0;
+          setOpen(false);
+          return;
+        }
+        // Keep the toggle focused so a reader at the last line can still collapse it.
+        const end = view.scrollHeight - view.clientHeight;
+        if (end <= 0) return;
+        const page = view.clientHeight * 0.9;
+        const positions: Record<string, number> = {
+          Home: 0,
+          End: end,
+          PageUp: view.scrollTop - page,
+          PageDown: view.scrollTop + page,
+          ArrowUp: view.scrollTop - 40,
+          ArrowDown: view.scrollTop + 40,
+        };
+        const top = positions[event.key];
+        if (top === undefined) return;
+        event.preventDefault();
+        event.stopPropagation();
+        view.scrollTop = top;
+      }}
+    >
+      {summary}
+      <Icon name={open ? "chevron-up" : "chevron-down"} size={14} />
+    </button>
+  ) : (
+    summary
+  );
+}
+
 /**
  * The page header (spec §4.2): row 1 the path, row 2 the title (+ count / status) and the
  * description, actions on the right. No line, no ground. Compact (below 600; responsive system
@@ -418,17 +504,8 @@ export function PageHeader(p: PageHeaderProps) {
   const loading = p.loading;
   const actionSlots = actions.length === 0 ? (loading?.actions ?? 0) : 0;
   const tabSlots = tabItems.length === 0 ? (loading?.tabs ?? 0) : 0;
-  // On compact the placeholders are what the loaded actions line will show (design spec §4.2), so
-  // the head keeps its height: in a shell the secondaries go to its "…" and one slot stands for
-  // the primary (none for a FAB, which is out of flow); outside a shell the ⋯ and the primary.
-  const compactSlots =
-    primaryForm === "fab"
-      ? hasShell || actionSlots < 2
-        ? 0
-        : 1
-      : hasShell
-        ? Math.min(actionSlots, 1)
-        : Math.min(actionSlots, 2);
+  // Web keeps the primary in the header. Only desktop floats it outside the row.
+  const compactSlots = Math.min(actionSlots, hasShell ? 1 : 2);
   const slotBoxes = (n: number) =>
     n === 0
       ? null
@@ -556,13 +633,7 @@ export function PageHeader(p: PageHeaderProps) {
                 {shown(p.status) ? <span className="cb-pageheader-count">{p.status}</span> : null}
               </div>
               {p.description ? (
-                <p
-                  className="cb-pageheader-description"
-                  data-part="page-header-description"
-                  title={p.description}
-                >
-                  {p.description}
-                </p>
+                <HeaderDescription key={p.description} text={p.description} />
               ) : null}
             </div>
             {/* The title row's drag area in a desktop shell (spec §5): the room before the

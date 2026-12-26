@@ -10,16 +10,46 @@
 <body>
 <main class="r-page">
 <h1>List page template</h1>
-<p>Sidebar + content (list width 1080): header, stat cards, toolbar, table, pagination. Loading (spec §5.1): the header keeps its rows with a dash for each tab count, and the objects list draws rows in its own container, a 36 px mark and two text lines each. Nothing animates.</p>
+<p>Standard 1120 px content column with a shared filter, table and pagination frame. Objects, cards and retained sections keep tabs in the heading and search above the collection. Loading retains each layout and replaces tab counts with dashes.</p>
 <div class="r-blocks">
 <section data-ref-block="template-list-page" style="width:1280px;height:820px">
   <template data-fixture="list-page"></template>
 </section>
+<section data-ref-block="template-list-default-objects" style="width:1280px;height:640px">
+  <template data-fixture="list-content" data-opts='{"variant":"objects","loading":false}'></template>
+</section>
 <section data-ref-block="template-list-loading-objects" style="width:1280px;height:640px">
-  <template data-fixture="list-loading-objects"></template>
+  <template data-fixture="list-content" data-opts='{"variant":"objects","loading":true}'></template>
+</section>
+<section data-ref-block="template-list-keep" style="width:1280px;height:640px">
+  <template data-fixture="list-content" data-opts='{"variant":"keep","loading":false}'></template>
+</section>
+<section data-ref-block="template-list-loading-keep" style="width:1280px;height:640px">
+  <template data-fixture="list-content" data-opts='{"variant":"keep","loading":true}'></template>
+</section>
+<section data-ref-block="template-list-cards" style="width:1280px;height:640px">
+  <template data-fixture="list-content" data-opts='{"variant":"cards","loading":false}'></template>
+</section>
+<section data-ref-block="template-list-loading-cards" style="width:1280px;height:640px">
+  <template data-fixture="list-content" data-opts='{"variant":"cards","loading":true}'></template>
 </section>
 </div>
 </main>
-<script src="fill.js"></script>
+<script type="module">
+  // Reuse the complete preset artwork and card anatomy without maintaining two sets of SVGs.
+  // The renderer waits for fill.js to signal readiness after the templates have been filled.
+  const response = await fetch("card-grid.html");
+  if (!response.ok) throw new Error(`Card reference unavailable (${response.status})`);
+  const cards = new DOMParser().parseFromString(await response.text(), "text/html");
+  for (const state of ["default", "loading"]) {
+    const grid = cards.querySelector(`[data-ref-block="card-grid-${state}"] > .r-card-grid`);
+    if (!grid?.childElementCount) throw new Error(`Missing card-grid-${state} reference`);
+    const source = document.createElement("template");
+    source.id = `cards-${state}`;
+    source.content.append(grid);
+    document.body.append(source);
+  }
+  await import("./fill.js");
+</script>
 </body>
 </html>

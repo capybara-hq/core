@@ -10,10 +10,10 @@
 <body>
 <main class="r-page">
 <h1>Page header</h1>
-<p>Row 1: the path (only a page three levels deep or more; a first-level page has none, the sidebar names the place). Row 2: title and a one-line description, actions on the right (at most one solid primary). Below 600 (the narrow block, 390; the compact head, spec §4.2) there is no path row: the large title carries its count in muted mono, the description wraps, the actions go under them (the secondary folded into the head's more menu beside the primary, 44 high), the search takes its own full-width line (filled, no border) above the tabs, which are a segmented control for two or three tabs.</p>
+<p>Row 1: the path (only a page three levels deep or more; a first-level page has none, the sidebar names the place). Row 2: title, with an optional 40 px avatar and actions aligned to the title on the right (at most one solid primary). Row 3 holds an optional one-line description. Below 600 (the narrow block, 390; the compact head, spec §4.2) there is no path row: the large title carries its count in muted mono, the description wraps, the actions go under them (the secondary folded into the head's more menu beside the primary, 44 high), the search takes its own full-width line (filled, no border) above the tabs, which are a segmented control for two or three tabs.</p>
 <div class="r-blocks">
 <section data-ref-block="page-header-title" style="width:var(--cb-layout-content)" data-pad>
-  <template data-fixture="page-header" data-opts='{"title": "智能体"}'></template>
+  <template data-fixture="page-header" data-opts='{"fixtureTitle": true}'></template>
 </section>
 <section data-ref-block="page-header-path" style="width:var(--cb-layout-content)" data-pad>
   <template data-fixture="page-header" data-opts='{"path": true, "title": "编辑智能体"}'></template>
@@ -27,14 +27,17 @@
 <section data-ref-block="page-header-no-title" style="width:var(--cb-layout-content)" data-pad>
   <template data-fixture="page-header" data-opts='{"title": "Laptop", "titleHidden": true, "actions": true}'></template>
 </section>
+<section data-ref-block="page-header-avatar" style="width:var(--cb-layout-content)" data-pad>
+  <template data-fixture="page-header" data-opts='{"title": "研究助手", "description": true, "avatar": true}'></template>
+</section>
 <section data-ref-block="page-header-loading" style="width:var(--cb-layout-content)" data-pad>
   <template data-fixture="page-header" data-opts='{"loading": true}'></template>
 </section>
-<section data-ref-block="page-header-narrow-loading" style="width:390px" data-pad>
+<section data-ref-block="page-header-narrow-loading" style="width:390px" data-mobile-sizes data-pad>
   <template data-fixture="page-header" data-opts='{"loading": true, "narrow": true}'></template>
 </section>
-<section data-ref-block="page-header-narrow" style="width:390px" data-pad>
-  <template data-fixture="page-header" data-opts='{"title": "智能体", "actions": true, "narrow": true, "tabs": true}'></template>
+<section data-ref-block="page-header-narrow" style="width:390px" data-mobile-sizes data-pad>
+  <template data-fixture="page-header" data-opts='{"fixtureTitle": true, "actions": true, "narrow": true, "tabs": true}'></template>
 </section>
 </div>
 </main>

@@ -416,10 +416,8 @@
   width: 240px;
   max-width: 100%;
 }
-/* Compact (below 600; design spec §4.2 "Compact head"): the search takes its own full-width line
-   above the tabs, and the tabs take theirs: 2-3 tabs a segmented control (Tabs
-   `look="segmented-compact"`, display.css), 4+ a sideways-scrolling row of touch.hit tabs. The
-   query is ClassForms' compact one (the complement of min-width 600). */
+/* Compact search sits above the scrolling tabs. The header owns one continuous
+   bottom border, including the space beyond the last tab. */
 @media not all and (min-width: 600px) {
   /* The placeholders follow the loaded parts' phone sizes (44 px tabs), so nothing moves. */
   .cb-pageheader-tabs .cb-pageheader-tab-slots {
@@ -443,10 +441,6 @@
   .cb-pageheader-search .cb-input {
     border-color: transparent;
     background: var(--cb-selected);
-  }
-  /* A segmented control carries its own frame: no underline row under it. */
-  .cb-pageheader-tabs:has(> .cb-tabs[data-look="segmented-compact"]) {
-    border-bottom: 0;
   }
 }
 
@@ -605,7 +599,22 @@ a.cb-pageheader-path-seg:hover {
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+.cb-pageheader-disclosure {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--cb-space-1);
+  align-items: start;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-kerning: inherit;
+  text-align: start;
+  cursor: pointer;
+}
 .cb-pageheader-description {
+  display: block;
   margin: var(--cb-layout-head-description) 0 0;
   overflow: hidden;
   color: var(--cb-muted);
@@ -614,6 +623,29 @@ a.cb-pageheader-path-seg:hover {
   line-height: var(--cb-type-prose-small-line);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cb-pageheader-disclosure > .cb-pageheader-description[data-measuring] {
+  grid-area: 1 / 1 / 2 / -1;
+}
+.cb-pageheader-disclosure > .cb-icon {
+  grid-area: 1 / 2;
+  position: sticky;
+  top: var(--cb-layout-head-description);
+  margin-top: var(--cb-layout-head-description);
+  color: var(--cb-muted);
+}
+/* Above the compact class the head stays fixed. Leave room for actions and a scrolling body
+   even when a description spans many screens. */
+.cb-pageheader-disclosure[aria-expanded="true"] {
+  max-height: 20dvh;
+  overflow-y: auto;
+}
+.cb-pageheader-disclosure[aria-expanded="true"] > .cb-pageheader-description {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .cb-pageheader-actions {
   display: flex;
@@ -625,6 +657,20 @@ a.cb-pageheader-path-seg:hover {
 /* Led by the avatar the row centres everything on the avatar instead (above). */
 .cb-pageheader-row[data-avatar="true"] > .cb-pageheader-actions {
   min-height: 0;
+}
+/* Centre the avatar and actions on the title and first summary line even when the rest opens.
+   Compact actions have their own row below the summary. */
+@media (min-width: 600px) {
+  .cb-pageheader-row[data-avatar="true"]:has(.cb-pageheader-disclosure)
+    > :is(.cb-pageheader-avatar, .cb-pageheader-actions) {
+    align-self: flex-start;
+    align-items: center;
+    min-height: calc(
+      var(--cb-type-h1-line) +
+      var(--cb-layout-head-description) +
+      var(--cb-type-prose-small-line)
+    );
+  }
 }
 /* Compact (below 600; design spec §4.2 "Compact head"): the title and the description take the
    full width (the description wraps) and the actions go under them, start-aligned. The secondary
@@ -646,7 +692,9 @@ a.cb-pageheader-path-seg:hover {
     flex: 1 1 0;
   }
   .cb-pageheader-description {
-    overflow: visible;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow-wrap: anywhere;
     white-space: normal;
   }
@@ -664,6 +712,18 @@ a.cb-pageheader-path-seg:hover {
     -webkit-line-clamp: 2;
     overflow-wrap: anywhere;
     white-space: normal;
+  }
+  :root:is([data-shell="desktop"], [data-native-nav])
+    .cb-pageheader-actions[data-form="fab"]
+    > .cb-class-form[data-class-form="compact"]
+    > .cb-skeleton-box:last-child {
+    display: none;
+  }
+  :root:is([data-shell="desktop"], [data-native-nav])
+    .cb-pageheader-actions[data-form="fab"]:has(
+      > .cb-class-form[data-class-form="compact"] > .cb-skeleton-box:only-child
+    ) {
+    display: contents;
   }
   /* The block primary fills the line (the room the head's ⋯ leaves when there is no shell). */
   .cb-pageheader-primary[data-form="block"] > .cb-btn,
@@ -1096,4 +1156,87 @@ a.cb-stat-card:focus-visible {
   :is(.cb-shell-main, [data-scroll="one"]):not(:has(.cb-conv-page))
   :not(textarea) {
   scroll-padding-bottom: var(--cb-keyboard-inset, 0px);
+}
+
+/* Narrow web pages keep navigation in the column. Desktop controls and native strips
+   retain their own insets. The page itself remains the only scrolling surface. */
+.cb-web-path {
+  display: none;
+}
+@media not all and (min-width: 600px) {
+  :root:not([data-shell="desktop"]) .cb-shell:not([data-native-nav])[data-surface="pushed"] {
+    --cb-float-row: 0px;
+    --cb-float-size: var(--cb-touch-hit);
+    & .cb-shell-float {
+      position: static;
+      flex: none;
+      padding: var(--cb-inset-top) calc(var(--cb-space-2) + var(--cb-inset-right)) 0
+        var(--cb-space-2);
+      background: var(--cb-sidebar);
+      color: var(--cb-muted);
+      pointer-events: auto;
+    }
+    & .cb-floatbar {
+      gap: 0;
+    }
+    & .cb-floatbar-gap,
+    & .cb-floating-title,
+    & .cb-shell-column::before {
+      display: none;
+    }
+    & .cb-web-path {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: var(--cb-space-1);
+      font-size: var(--cb-type-small-size);
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    & .cb-web-path > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    & .cb-web-path a {
+      display: inline-block;
+      line-height: var(--cb-touch-hit);
+      text-decoration: none;
+      color: inherit;
+    }
+    & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn) {
+      width: var(--cb-touch-hit);
+      height: var(--cb-touch-hit);
+      flex: none;
+      border: 0;
+      border-radius: var(--cb-radius-sm);
+      box-shadow: none;
+      background: transparent;
+      color: inherit;
+    }
+    & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn):active {
+      background: var(--cb-hover);
+    }
+    & .cb-shell-main[data-nav] {
+      animation: none;
+    }
+  }
+  :root:not([data-shell="desktop"]):not([data-native-nav]) .cb-template[data-fab="true"] {
+    & .cb-pageheader-row {
+      align-items: center;
+    }
+    & .cb-pageheader-actions[data-form="fab"] {
+      flex: none;
+      max-width: 55%;
+    }
+    & .cb-pageheader-primary[data-form="fab"] {
+      min-width: 0;
+      max-width: 100%;
+    }
+    & .cb-pageheader-primary-label {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+  }
 }

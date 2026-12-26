@@ -123,6 +123,26 @@ describe("DataTable density and parts", () => {
     expect(table.querySelector('[data-part="row"] [data-part="cell"]')?.textContent).toBe("Alpha");
     expect(table.querySelectorAll('tbody [data-part="menu-cell"]')).toHaveLength(3);
   });
+  it("keeps the toolbar, rows and footer together and restores focus when cancelling bulk actions", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        toolbar={<Button>Filter</Button>}
+        pagination={{ page: 1, pageSize: 2, total: 3, onPage: vi.fn() }}
+      />,
+    );
+    const box = document.querySelector('[data-part="table-box"]') as HTMLElement;
+    const toolbar = within(box).getByRole("button", { name: "Filter" });
+    const row = within(box).getByRole("row", { name: /Alpha/ });
+    expect(within(box).getByRole("navigation")).toBeTruthy();
+    await user.click(within(row).getByRole("checkbox"));
+    expect(within(box).queryByRole("button", { name: "Filter" })).toBeNull();
+    await user.click(within(box).getByRole("button", { name: /取消选择/ }));
+    expect(document.activeElement).toBe(row);
+    expect(within(box).getByRole("button", { name: "Filter" })).toBe(toolbar);
+    expect(within(row).getByRole("checkbox").getAttribute("aria-checked")).toBe("false");
+  });
+
   it("toolbarEnd sits after the toolbar, in its own right-aligned part (sort, view switch)", () => {
     plain({ toolbar: <Button>筛选</Button>, toolbarEnd: <span>按最近调用排序</span> });
     const end = document.querySelector('[data-part="table-toolbar-end"]') as HTMLElement;
@@ -198,7 +218,7 @@ describe("DataTable density and parts", () => {
 });
 
 describe("DataTable selection", () => {
-  it("勾选后批量栏替换工具栏，Esc 清空", async () => {
+  it("selection replaces the toolbar and Escape clears the selection", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(
@@ -216,7 +236,7 @@ describe("DataTable selection", () => {
     );
     expect(screen.getByText("已选 1 项")).toBeTruthy();
     expect(screen.getByText("批量删除")).toBeTruthy();
-    expect(screen.queryByText("工具栏")).toBeNull();
+    expect(screen.getByText("工具栏").closest("[inert]")).toBeTruthy();
     await user.keyboard("{Escape}");
     expect(onChange).toHaveBeenCalledWith(new Set());
   });
@@ -730,16 +750,15 @@ describe("DataTable semantics and the narrow controls (spec §6.6)", () => {
     expect(screen.getByText("已选 3 项")).toBeTruthy();
     // sort: the sortable columns, each way
     const select = within(bar).getByRole("combobox", { name: "排序" }) as HTMLButtonElement;
-    // a narrow window: the select opens a picker sheet with radio rows (interaction spec §2.5)
     await user.click(select);
-    const sheet = await screen.findByRole("dialog", { name: "排序" });
+    const list = await screen.findByRole("listbox", { name: "排序" });
     expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
+      within(list)
+        .getAllByRole("option")
+        .map((r) => r.getAttribute("data-value")),
     ).toEqual(["name:asc", "name:desc"]);
     expect(select.value).toBe("name:asc");
-    await user.click(within(sheet).getByRole("radio", { name: "名称 降序" }));
+    await user.click(within(list).getByRole("option", { name: "名称 降序" }));
     expect(onChange).toHaveBeenCalledWith("name", "desc");
   });
 

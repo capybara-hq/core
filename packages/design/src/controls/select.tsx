@@ -1,15 +1,9 @@
 import { type JSX, type KeyboardEvent, useId, useLayoutEffect, useRef, useState } from "react";
-import {
-  ConvMenu,
-  type ConvMenuEntry,
-  type ConvMenuItem,
-  MENU_FILTER_THRESHOLD,
-} from "../conversation/menu";
+import { ConvMenu, type ConvMenuEntry, type ConvMenuItem } from "../conversation/menu";
 import { Avatar } from "../display/avatar";
 import { Icon } from "../icons/icon";
 import { useHaptics } from "../native";
-import { BottomSheet, SheetOptionList } from "../overlays/bottom-sheet";
-import { SheetGroup } from "../overlays/sheet-parts";
+import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";
 import { type Density, useDensity } from "./density";
@@ -29,7 +23,7 @@ export type SelectOption = {
  * A titled group of options (spec §6.2 "Option groups"): the list draws the title, small and
  * muted, over its options; the title is not an option (never picked, skipped by the arrows and
  * the typeahead), the filter matches it as well as the labels (a matching title keeps the whole
- * group), and the compact sheet draws one group per title. A whole-group choice ("All plugin actions")
+ * group). A whole-group choice ("All plugin actions")
  * is an ordinary first option of the group, given by the caller.
  */
 export type SelectOptionGroup = { group: string; options: SelectOption[] };
@@ -147,37 +141,9 @@ export function Select({
   }, [ariaLabel, ariaLabelledBy]);
 
   const t = useDesignT();
-  // The compact class (and only after hydration: `null` before it draws the desktop form) opens
-  // a picker sheet instead of the anchored list (interaction spec §2.5).
   const compact = useClassForm() === "compact";
-  const [sheetOpen, setSheetOpen] = useState(false);
-  const [query, setQuery] = useState("");
-  if (sheetOpen && (disabled || !compact)) setSheetOpen(false);
-  const closeSheet = () => {
-    setSheetOpen(false);
-    setQuery("");
-    triggerRef.current?.focus();
-  };
-  // The sheet's title: the field's label (by id, else its text), else the trigger's aria-label.
-  const sheetTitle = () => {
-    const by = ariaLabelledBy ? document.getElementById(ariaLabelledBy)?.textContent : undefined;
-    return (
-      by ??
-      ariaLabel ??
-      triggerRef.current?.labels?.[0]?.textContent ??
-      placeholder ??
-      chosen?.label ??
-      t("select.title")
-    );
-  };
-  const openSheet = () => {
-    if (disabled) return;
-    // focus first (a menu trigger takes none on press): the sheet returns it here on close
-    triggerRef.current?.focus();
-    setTitle(sheetTitle());
-    setSheetOpen(true);
-  };
-  const [title, setTitle] = useState("");
+  useOverlayHistory(compact && open, () => setOpen(false));
+  const fallbackLabel = placeholder || chosen?.label || t("select.title");
 
   const haptics = useHaptics();
   const pick = (v: string) => {
@@ -196,7 +162,7 @@ export function Select({
       id={triggerId}
       role="combobox"
       aria-haspopup="listbox"
-      aria-expanded={referenceOpen === true || (!disabled && (compact ? sheetOpen : open))}
+      aria-expanded={referenceOpen === true || (!disabled && open)}
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
       aria-describedby={describedBy}
@@ -212,15 +178,13 @@ export function Select({
       // a click on the Field's label reaches the button as a click without a pointer (detail 0):
       // it focuses the field, as a native select's label does (Radix opens on pointerdown)
       onClick={(e) => {
-        if (compact) return openSheet();
         if (e.detail === 0 && !open) triggerRef.current?.focus();
       }}
       onKeyDown={(e: KeyboardEvent<HTMLButtonElement>) => {
         // ↓, Enter and Space open it (Radix); ↑ too, as a native select
         if (e.key === "ArrowUp" && !open) {
           e.preventDefault();
-          if (compact) openSheet();
-          else setOpen(true);
+          setOpen(true);
         }
       }}
     >
@@ -277,34 +241,8 @@ export function Select({
     isGroup(e) ? { kind: "group", label: e.group, items: e.options.map(item) } : item(e),
   );
 
-  // The sheet's groups: built only when the compact picker sheet is actually open.
-  const sheetGroups: { title?: string; options: SelectOption[] }[] = [];
-  if (compact && sheetOpen && !disabled) {
-    const needle = query.trim().toLowerCase();
-    const hit = (o: SelectOption) => !needle || o.label.toLowerCase().includes(needle);
-    for (const e of entries) {
-      if (isGroup(e)) {
-        const kept =
-          needle && e.group.toLowerCase().includes(needle) ? e.options : e.options.filter(hit);
-        if (kept.length > 0) sheetGroups.push({ title: e.group, options: kept });
-      } else if (hit(e)) {
-        const prev = sheetGroups[sheetGroups.length - 1];
-        if (prev && prev.title === undefined) prev.options.push(e);
-        else sheetGroups.push({ options: [e] });
-      }
-    }
-  }
-  const sheetOption = (o: SelectOption) => ({
-    id: o.value,
-    label: o.label,
-    checked: o === chosen,
-    ...(o.disabled ? { disabled: true } : {}),
-  });
-
   return (
     <div className="cb-select-root">
-      {/* always the same tree (the class is `null` until hydration): the trigger never remounts;
-          on compact the menu stays closed and its open request opens the sheet */}
       <ConvMenu
         trigger={trigger}
         entries={menuEntries}
@@ -314,57 +252,11 @@ export function Select({
         anchored
         listbox
         {...(listName.labelledBy ? { labelledBy: listName.labelledBy } : {})}
-        {...(listName.label ? { label: listName.label } : {})}
-        open={!compact && !disabled && open}
-        onOpenChange={(o) => {
-          if (compact) {
-            if (o) openSheet();
-            return;
-          }
-          setOpen(o && !disabled);
-        }}
+        {...(!listName.labelledBy ? { label: listName.label || fallbackLabel } : {})}
+        open={!disabled && open}
+        onOpenChange={(next) => setOpen(next && !disabled)}
         {...(referenceOpen ? { inline: true } : {})}
       />
-      {compact ? (
-        <BottomSheet
-          open={sheetOpen && !disabled}
-          onOpenChange={(o) => (o ? setSheetOpen(true) : closeSheet())}
-          title={title}
-          part="select-sheet"
-        >
-          {searchable || options.length > MENU_FILTER_THRESHOLD ? (
-            <input
-              type="search"
-              className="cb-cmenu-filter cb-select-sheet-search"
-              data-part="select-sheet-search"
-              value={query}
-              placeholder={t("menu.filter")}
-              aria-label={t("menu.filter")}
-              autoComplete="off"
-              spellCheck={false}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          ) : null}
-          {sheetGroups.length === 0 ? (
-            <div className="cb-cmenu-empty" data-part="select-sheet-empty">
-              {t("menu.noMatch")}
-            </div>
-          ) : (
-            sheetGroups.map((g, i) => (
-              <SheetGroup key={g.title ?? `plain-${i}`} {...(g.title ? { heading: g.title } : {})}>
-                <SheetOptionList
-                  label={g.title ?? title}
-                  options={g.options.map(sheetOption)}
-                  onPick={(v) => {
-                    pick(v);
-                    closeSheet();
-                  }}
-                />
-              </SheetGroup>
-            ))
-          )}
-        </BottomSheet>
-      ) : null}
       {name !== undefined || required || form !== undefined ? (
         // the form's copy: submits the value, validates `required`; its options carry no text
         <select

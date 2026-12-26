@@ -32,6 +32,20 @@ describe("findMixedSections", () => {
     ]);
   });
 
+  it("ignores a different section kind in a mounted inactive tab", () => {
+    const root = draw(
+      <>
+        <div role="tabpanel" hidden>
+          <ContentSection title="Facts">Details</ContentSection>
+        </div>
+        <div role="tabpanel">
+          <FormSection id="active" title="Active" />
+        </div>
+      </>,
+    );
+    expect(findMixedSections(root)).toEqual([]);
+  });
+
   it("FormSections alone, or ContentSections alone, are one kind", () => {
     const forms = draw(
       <Stack gap={24}>

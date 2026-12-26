@@ -233,7 +233,8 @@ describe("DataTable grouped rows", () => {
 
   it("the grouped rows are one rounded box", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../src/styles/table.css"), "utf8");
-    const rule = /\.cb-table-compact \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const rule =
+      /\.cb-table\[data-framed="true"\] > \.cb-table-box \{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(rule).toContain("border-radius: var(--cb-radius-md);");
   });
 
@@ -328,6 +329,27 @@ describe("DataTable grouped rows", () => {
       fireEvent.click(more);
     });
     expect(screen.getByText("Remove")).not.toBeNull();
+  });
+
+  it("opens the focused row's actions with Shift+F10 at 320 without opening its detail", async () => {
+    const onOpen = vi.fn();
+    const run = vi.fn();
+    renderAtClass(
+      320,
+      <DataTable
+        {...base}
+        columns={declared}
+        rowMenu={(r) => [{ label: "Remove", onSelect: () => run(r.id) }]}
+        onOpen={onOpen}
+      />,
+    );
+    const row = screen.getByRole("row", { name: /Ada/ });
+    row.focus();
+    const user = userEvent.setup();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await user.click(screen.getByText("Remove"));
+    expect(run).toHaveBeenCalledWith("a");
+    expect(onOpen).not.toHaveBeenCalled();
   });
 
   it("a row that opens keeps the chevron and no ⋯ button; its menu cell stays, empty", () => {
@@ -451,11 +473,11 @@ describe("DataTable compactOnly columns", () => {
     const bar = container.querySelector<HTMLElement>('[data-part="table-narrow-bar"]');
     expect(bar).not.toBeNull();
     await userEvent.click(within(bar as HTMLElement).getByRole("combobox"));
-    const sheet = await screen.findByRole("dialog");
+    const list = await screen.findByRole("listbox");
     expect(
-      within(sheet)
-        .getAllByRole("radio")
-        .map((r) => (r as HTMLInputElement).value),
+      within(list)
+        .getAllByRole("option")
+        .map((r) => r.getAttribute("data-value")),
     ).toEqual(["name:asc", "name:desc"]);
   });
 

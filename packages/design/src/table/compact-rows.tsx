@@ -140,6 +140,11 @@ export function CompactRow<T>({
   };
   const onKey = (e: KeyboardEvent<HTMLElement>) => {
     if (e.target !== e.currentTarget || !open) return;
+    if (hasMenu && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+      e.preventDefault();
+      onMenu();
+      return;
+    }
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       open();

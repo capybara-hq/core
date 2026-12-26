@@ -3,7 +3,7 @@
 // `shell=` state token and `chrome@1.setAppearance`; and the inset tokens of base.css.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -84,6 +84,7 @@ beforeEach(clearRoot);
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   Reflect.deleteProperty(window, "capybaraShell");
   clearRoot();
 });
@@ -288,6 +289,65 @@ describe("the AppShell in a shell (after hydration)", () => {
     const view = renderShell();
     expect(capState(view.container).split(" ").at(-1)).toBe("shell=desktop");
   });
+
+  it.each(["macos", "windows"])(
+    "refreshes %s band search when controls change after a resize",
+    async (platform) => {
+      const media = matchMediaFor(841);
+      vi.stubGlobal("matchMedia", media.matchMedia);
+      const controls =
+        platform === "macos"
+          ? { x: 0, y: 0, width: 82, height: 40 }
+          : { x: 702, y: 0, width: 138, height: 40 };
+      const host = fakeShell({
+        platform,
+        controls: null,
+        insets: { top: 0, right: 0, bottom: 0, left: 0 },
+      });
+      install(host.shell);
+      runScript();
+      const { container } = render(
+        <DesignProvider locale="en">
+          <AppShell sidebar={sidebar} commands={[]} />
+        </DesignProvider>,
+      );
+      const search = container.querySelector<HTMLButtonElement>(".cb-band-search");
+      if (!search) throw new Error("Missing desktop band search");
+      // Simulate CSS laying out the field only while a controls band is present.
+      vi.spyOn(search, "getBoundingClientRect").mockImplementation(() =>
+        host.shell.controls ? new DOMRect(300, 6, 180, 28) : new DOMRect(),
+      );
+      const nextFrame = async () => {
+        await act(async () => {
+          await Promise.resolve();
+          await new Promise(requestAnimationFrame);
+        });
+      };
+      act(() => media.resize(840));
+      await nextFrame();
+      expect(container.querySelector('[data-part="top-row-drawer-toggle"]')).not.toBeNull();
+      expect(search.dataset.fits).toBe("false");
+
+      // The shell reports the new rectangle independently of the viewport resize.
+      act(() => host.change({ controls }));
+      await nextFrame();
+      expect(search.dataset.fits).toBe("true");
+      const gaps = container.querySelectorAll(".cb-drag-fill, .cb-shell-band");
+      expect(gaps.length).toBeGreaterThan(1);
+      for (const gap of gaps) {
+        expect(gap.childNodes).toHaveLength(0);
+        expect(gap.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+      act(() => host.change({ controls: null }));
+      await nextFrame();
+      expect(search.dataset.fits).toBe("false");
+      act(() => host.change({ controls }));
+      await nextFrame();
+      expect(search.dataset.fits).toBe("true");
+      fireEvent.click(search);
+      expect(document.querySelector(".cb-palette")).not.toBeNull();
+    },
+  );
 
   it("follows change: controls set to null remove the controls properties", () => {
     const f = fakeShell();
@@ -598,6 +658,13 @@ describe("desktop drag regions (desktop client spec §7.3)", () => {
   it("the band is a real element that drags; no pseudo-element carries a drag region", () => {
     expect(desktopRule("cb-shell-band", /(^|[^-])app-region: drag/)).toBe(true);
     expect(rules.filter((r) => r.selector.includes("::") && /app-region/.test(r.body))).toEqual([]);
+  });
+
+  it("keeps desktop band controls clickable above the drag fillers", () => {
+    for (const cls of ["cb-band-search", "cb-shell-rail-toggle"]) {
+      expect(desktopRule(cls, /-webkit-app-region: no-drag/), cls).toBe(true);
+      expect(desktopRule(cls, /(^|[^-])app-region: no-drag/), cls).toBe(true);
+    }
   });
 
   it("every portaled overlay root is no-drag, so it stays clickable over the band", () => {

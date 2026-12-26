@@ -67,7 +67,7 @@ describe("ObjectCard project card", () => {
   });
 });
 
-describe("the phone row's trailing parts (below 600)", () => {
+describe("project cards at compact widths", () => {
   const rules = parseCss(css("card-grid.css"));
   const at = (selector: string) =>
     Object.assign(
@@ -80,22 +80,17 @@ describe("the phone row's trailing parts (below 600)", () => {
         .map((r) => r.decls),
     );
 
-  it("the warn chips span both lines after the text column, on one line", () => {
-    const c = at(".cb-object-card-chips");
-    expect(c["grid-row"]).toBe("1 / span 2");
-    expect(c["flex-wrap"]).toBe("nowrap");
-    expect(c["max-width"]).toBe("none");
-    expect(at('.cb-object-card-chips:not(:has(> .cb-object-chip[data-tone="warn"]))').display).toBe(
-      "none",
-    );
+  it("preserves chips, progress and members", () => {
+    for (const part of ["chips", "progress", "members"]) {
+      const selector = `.cb-object-card-${part}`;
+      expect(rules.some((r) => r.selector === selector && r.at === null)).toBe(true);
+      expect(at(selector).display).not.toBe("none");
+    }
   });
-
-  it("the state keeps its whole word (no percentage cap in its auto column)", () => {
-    expect(at(".cb-object-card-state")["max-width"]).toBe("none");
-  });
-
-  it("the progress line and the members stay on the wide card", () => {
-    expect(at(".cb-object-card-progress").display).toBe("none");
-    expect(at(".cb-object-card-members").display).toBe("none");
+  it("bounds long state labels to leave room for the name", () => {
+    expect(
+      rules.find((r) => r.selector === ".cb-object-card-state" && r.at === null)?.decls,
+    ).toMatchObject({ "max-width": "50%", "text-overflow": "ellipsis" });
+    expect(at(".cb-object-card-state")["max-width"]).toBeUndefined();
   });
 });
