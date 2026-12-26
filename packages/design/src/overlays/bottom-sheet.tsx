@@ -352,6 +352,7 @@ export function BottomSheet({
 }
 
 export type SheetOption = {
+  leading?: ReactNode;
   id: string;
   label: string;
   /** A count after the label (a filter's matches). */
@@ -406,6 +407,7 @@ export function SheetOptionList({
           <span className="cb-sheet-option-check">
             {o.checked ? <Icon name="check" size={14} /> : null}
           </span>
+          {o.leading}
           <span className="cb-sheet-option-label">{o.label}</span>
           {o.tag ? (
             <span className="cb-cmenu-tag" data-part="option-tag">

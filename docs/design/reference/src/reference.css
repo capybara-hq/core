@@ -3111,20 +3111,20 @@ div.r-textarea textarea {
   flex-direction: column;
   padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-raised);
-  box-shadow: var(--cb-shadow-float);
+  border-radius: 12px;
+  background: var(--cb-field);
+  box-shadow: var(--cb-shadow-dialog-near);
 }
 .r-composer[data-state~="focus"] {
   border-color: var(--cb-accent);
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
-    var(--cb-shadow-float);
+    var(--cb-shadow-dialog-near);
 }
 .r-composer > .r-composer-input,
 .r-composer > .r-composer-line {
-  margin-inline: var(--cb-space-2);
-  margin-top: var(--cb-space-1);
+  margin-inline: var(--cb-space-1);
+  margin-top: 0;
   width: auto;
 }
 .r-composer > .r-astrip ~ .r-composer-input {
@@ -9487,20 +9487,22 @@ span.r-scal-daynum {
 .r-cframe {
   display: flex;
   flex-direction: column;
+  padding: 0 3px 3px;
+  border-radius: 15px;
+  background: var(--cb-panel);
+  box-shadow: 0 0 0 1px var(--cb-line), var(--cb-shadow-dialog-near);
 }
 .r-cframe > .r-composer-place {
-  margin: 0 0 calc(-1 * var(--cb-radius-md));
-  padding: var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md));
-  border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
-  background: var(--cb-hover);
+  padding: 4px 6px;
 }
 .r-cframe > .r-composer-place > .r-picker {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   height: var(--cb-control-dense);
-  padding: 0 var(--cb-space-3);
-  border-radius: var(--cb-radius-pill);
+  padding: 0 6px;
+  font-family: var(--cb-font-code);
+  border-radius: var(--cb-radius-control-default);
 }
 .r-cframe > .r-composer-place > .r-picker[data-locked] {
   border: 1px solid transparent;
@@ -9509,81 +9511,77 @@ span.r-scal-daynum {
   color: var(--cb-ink);
 }
 .r-cframe > .r-composer-place > .r-picker + .r-picker {
-  flex-shrink: 100;
+  flex-shrink: 3;
 }
-/* Compact (touch form): the row above the pill (the place chip, the mode icon button, the settings
-   chip), then the pill with ＋, the text and send. No frame box. */
-.r-cpose {
-  display: flex;
-  flex-direction: column;
+.r-composer > .r-astrip {
+  gap: 6px;
+  margin: 0 4px 6px;
 }
-.r-cpose-row {
-  display: flex;
-  align-items: center;
-  gap: var(--cb-space-1);
-  min-width: 0;
-  margin-bottom: var(--cb-space-2);
+.r-composer .r-achip {
+  min-height: 28px;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--cb-radius-control-default);
 }
-.r-cpose-row > .r-composer-place {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0 auto 0 0;
+.r-cframe[data-touch] > .r-composer-place {
+  padding-block: 2px;
+}
+.r-cframe[data-touch] > .r-composer-place > .r-picker {
+  height: 32px;
+  min-height: 32px;
+  font-size: 13px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-input {
+  font-size: 16px;
+  line-height: 24px;
+  min-height: 26px;
+  margin-bottom: 10px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar {
+  gap: 3px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar > :is(.r-icon-btn, .r-context-meter) {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--cb-radius-control-prominent);
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar > .r-icon-btn > svg {
+  width: 18px;
+  height: 18px;
 }
 .r-place-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--cb-space-1);
   min-width: 0;
-  max-width: 100%;
-  min-height: var(--cb-touch-hit);
-  padding: 0 var(--cb-space-3);
-  border: 1px solid var(--cb-float-line);
-  border-radius: var(--cb-radius-pill);
-  background: var(--cb-float-ground);
+  height: 34px;
+  padding: 0 var(--cb-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--cb-radius-control-default);
+  background: transparent;
   color: var(--cb-muted);
   font: inherit;
   white-space: nowrap;
 }
-.r-place-chip > svg {
-  flex: none;
+.r-options-chip > .r-place-value:nth-of-type(5),
+.r-options-chip > .r-place-sep:nth-of-type(4) {
+  display: none;
 }
-.r-options-chip {
-  flex: none;
-  max-width: 14em;
-}
-/* the effort in the chip never gives way; the model's name does */
+.r-place-chip > svg,
 .r-options-chip > .r-place-value[data-short] {
   flex: none;
 }
-/* the touch form without the top strip: the chip row holds only the mode and the chip, at its end */
-.r-cpose-row[data-end] {
-  justify-content: flex-end;
-}
-/* the context meter inside the pill, before send, centred on its line like send */
-.r-cpill[data-meter] {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-}
-.r-cpill > .r-context-meter {
-  margin-bottom: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2 - 1px);
-}
-/* under the pill: the quick actions, then the agents chip, on one row */
 .r-cpose-under {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  margin-top: var(--cb-space-2);
+  margin-top: var(--cb-space-1);
 }
 .r-place-value {
-  flex: none;
-  max-width: 8em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.r-place-value[data-project],
-.r-options-chip > .r-place-value {
-  flex: 0 1 auto;
-  max-width: none;
 }
 .r-place-chip .r-place-sep {
   flex: none;
@@ -9593,33 +9591,6 @@ span.r-scal-daynum {
   flex: none;
   width: var(--cb-touch-hit);
   height: var(--cb-touch-hit);
-}
-.r-cpill {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: end;
-  column-gap: var(--cb-space-1);
-  min-height: var(--cb-touch-composer);
-  border: 1px solid var(--cb-float-line);
-  border-radius: calc(var(--cb-touch-composer) / 2);
-  background: var(--cb-float-ground);
-  box-shadow: var(--cb-shadow-float-touch);
-}
-.r-cpill > .r-touch-icon {
-  margin: 0 0 calc((var(--cb-touch-composer) - var(--cb-touch-hit)) / 2 - 1px) calc(var(--cb-space-2) - 1px);
-}
-.r-cpill > .r-composer-input {
-  align-self: center;
-  margin: 0;
-  padding-block: calc(var(--cb-space-3) - 1px);
-}
-.r-cpill > .r-pill-send {
-  width: var(--cb-touch-float);
-  height: var(--cb-touch-float);
-  /* Keep the button concentric with the pill end (§6.16.2). */
-  --r-send-inset: calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px);
-  margin: 0 var(--r-send-inset) var(--r-send-inset) 0;
-  border-radius: var(--cb-radius-pill);
 }
 /* The place sheet (§6.59): a heading over each group, the options 40 high on the group's ground. */
 .r-place-group + .r-place-group {

@@ -1,14 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openInteractive } from "./reference-page";
 
-/**
- * The composer frame's even inset and the place tray (spec §6.16.2, maintainer review
- * 2026-11-28), measured in the browser on the `/dev/ui/reference/composer` blocks: every corner
- * object sits space.2 (8) from both edges of the field it touches, the text starts 16 in, the
- * tray shows 32 above the field, which overlaps it by radius.md (8), its pickers' text 16 in like
- * the field's, and on a phone send is 6 from
- * the pill's end and bottom edges (concentric with its round end).
- */
+// Measure the real frame and the shared leading edge of place icons, uploads and draft.
 const block = (page: Page, id: string) => page.locator(`[data-ref-block="composer-${id}"]`);
 
 async function box(l: Locator) {
@@ -23,7 +16,7 @@ async function inner(field: Locator) {
   return { left: b.left + 1, top: b.top + 1, right: b.right - 1, bottom: b.bottom - 1 };
 }
 
-test("1280: the corner controls sit 8 from the field's edges and the text starts 16 in", async ({
+test("1280: the corner controls sit 8 from the field's edges and the text starts 12 in", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -37,54 +30,52 @@ test("1280: the corner controls sit 8 from the field's edges and the text starts
   expect(field.bottom - attach.bottom).toBeCloseTo(8, 0);
   expect(field.right - send.right).toBeCloseTo(8, 0);
   expect(field.bottom - send.bottom).toBeCloseTo(8, 0);
-  expect(editor.left - field.left).toBeCloseTo(16, 0);
-  // the field's padding (8) and the text's own space.1 above it
-  expect(editor.top - field.top).toBeCloseTo(12, 0);
+  expect(editor.left - field.left).toBeCloseTo(12, 0);
+
+  expect(editor.top - field.top).toBeCloseTo(8, 0);
 });
 
-test("1280: the tray shows 32 above the field, overlapped by 8, its pickers' text 16 in", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await openInteractive(page, "/dev/ui/reference/composer");
-  const b = block(page, "place");
-  const tray = await box(b.locator('[data-part="composer-place"]'));
-  const field = await box(b.locator('[data-part="composer-field"]'));
-  const editor = await box(b.locator('[data-part="composer-editor"]'));
-  const deviceButton = b.locator('[data-part="composer-place-full"]').getByRole("button").first();
-  const device = await box(deviceButton);
-  const text = await box(deviceButton.locator('[data-part="picker-value"]'));
-  // a sibling as wide as the field, above it; the field covers its lower 8, 32 show (maintainer
-  // decision 2026-11-29)
-  expect(tray.left).toBeCloseTo(field.left, 0);
-  expect(tray.right).toBeCloseTo(field.right, 0);
-  expect(tray.bottom - field.top).toBeCloseTo(8, 0);
-  expect(field.top - tray.top).toBeCloseTo(32, 0);
-  // the device picker's pill: control.dense (24), 4 from the tray's start and top and from the
-  // field's top edge
-  expect(device.bottom - device.top).toBeCloseTo(24, 0);
-  expect(device.left - tray.left).toBeCloseTo(4, 0);
-  expect(device.top - tray.top).toBeCloseTo(4, 0);
-  expect(field.top - device.bottom).toBeCloseTo(4, 0);
-  // its text starts 16 in (insets count from the field's inner border edge, 1 in from the frame's
-  // outer edge; the picker's own 1px border matches it), where the field's text starts
-  expect(text.left - (tray.left + 1)).toBeCloseTo(16, 0);
-  expect(text.left).toBeCloseTo(editor.left, 0);
-  // the hover pill is the selected ground over the whole 24 high box
-  await deviceButton.hover();
-  await expect(deviceButton).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-});
+for (const width of [320, 390, 1280]) {
+  test(`${width}: the place tray wraps the field and aligns its first icon to the draft`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openInteractive(page, "/dev/ui/reference/composer");
+    const b = block(page, width < 600 ? "compact-place" : "place");
+    if (width === 320)
+      await b.locator(".cb-composer").evaluate((el) => {
+        el.style.maxWidth = "288px";
+      });
+    const frame = await box(b.locator('[data-part="composer"]'));
+    const tray = await box(b.locator('[data-part="composer-place"]'));
+    const field = await box(b.locator('[data-part="composer-field"]'));
+    const editor = await box(b.locator('[data-part="composer-editor"]'));
+    const deviceButton = b.locator('[data-part="composer-place-full"]').getByRole("button").first();
+    const device = await box(deviceButton);
+    const icon = await box(deviceButton.locator(".cb-icon").first());
+    expect(field.left - frame.left).toBeCloseTo(3, 0);
+    expect(frame.right - field.right).toBeCloseTo(3, 0);
+    expect(frame.bottom - field.bottom).toBeCloseTo(3, 0);
+    expect(field.top - tray.top).toBeCloseTo(width < 600 ? 36 : 32, 0);
+    expect(device.bottom - device.top).toBeCloseTo(width < 600 ? 32 : 24, 0);
+    expect(device.left - frame.left).toBeCloseTo(9, 0);
+    expect(device.top - tray.top).toBeCloseTo(field.top - device.bottom, 0);
+    expect(icon.left).toBeCloseTo(editor.left, 0);
+    expect(icon.left - frame.left).toBeCloseTo(16, 0);
+    if (width === 1280) {
+      await deviceButton.hover();
+      await expect(deviceButton).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+}
 
-test("1280: a locked tray keeps the text 16 in", async ({ page }) => {
+test("1280: a locked device keeps its icon aligned with the draft", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openInteractive(page, "/dev/ui/reference/composer");
   const b = block(page, "place-locked");
-  const tray = await box(b.locator('[data-part="composer-place"]'));
-  const field = await box(b.locator('[data-part="composer-field"]'));
   const editor = await box(b.locator('[data-part="composer-editor"]'));
-  const text = await box(b.locator('[data-part="composer-place-full"] .cb-picker-value').first());
-  expect(field.top - tray.top).toBeCloseTo(32, 0);
-  expect(text.left).toBeCloseTo(editor.left, 0);
+  const icon = await box(b.locator('[data-part="composer-place-full"] .cb-icon').first());
+  expect(icon.left).toBeCloseTo(editor.left, 0);
 });
 
 test("1280: the attachment strip takes the field's top start corner", async ({ page }) => {
@@ -93,24 +84,40 @@ test("1280: the attachment strip takes the field's top start corner", async ({ p
   const b = block(page, "attachments");
   const field = await inner(b.locator('[data-part="composer-field"]'));
   const strip = await box(b.locator(".cb-attachment-strip"));
-  expect(strip.left - field.left).toBeCloseTo(8, 0);
+  expect(strip.left - field.left).toBeCloseTo(12, 0);
   expect(strip.top - field.top).toBeCloseTo(8, 0);
 });
 
-test("390: send is 6 from the pill's end and bottom edges", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await openInteractive(page, "/dev/ui/reference/composer");
-  const b = block(page, "compact-place");
-  const pill = await box(b.locator('[data-part="composer-box"]'));
-  const send = await box(b.locator('[data-part="send"]'));
-  expect(pill.right - send.right).toBeCloseTo(6, 0);
-  expect(pill.bottom - send.bottom).toBeCloseTo(6, 0);
-  // no tray: the strip has no ground of its own on the chip row
-  const ground = await b
-    .locator('[data-part="composer-place"]')
-    .evaluate((el) => getComputedStyle(el).backgroundColor);
-  expect(ground).toBe("rgba(0, 0, 0, 0)");
-});
+for (const width of [320, 390]) {
+  test(`${width}: model, mode and send share the lower edge without overlap`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openInteractive(page, "/dev/ui/reference/composer");
+    const b = block(page, "compact");
+    if (width === 320)
+      await b.locator(".cb-composer").evaluate((el) => {
+        el.style.maxWidth = "288px";
+      });
+    const field = await inner(b.locator('[data-part="composer-field"]'));
+    const editor = await box(b.locator('[data-part="composer-editor"]'));
+    const send = await box(b.locator('[data-part="send"]'));
+    const controls = b.locator(
+      ".cb-composer-attach,.cb-composer-options,.cb-composer-usage,.cb-context-meter,.cb-mode-button",
+    );
+    const boxes = await Promise.all((await controls.all()).map(box));
+    expect(boxes).toHaveLength(4);
+    expect(field.right - send.right).toBeCloseTo(8, 0);
+    const extras = await box(b.locator(".cb-composer-extras"));
+    expect(field.bottom - extras.bottom).toBeCloseTo(8, 0);
+    expect(extras.top - send.bottom).toBeCloseTo(4, 0);
+    let x = field.left;
+    for (const current of [...boxes, send]) {
+      expect(current.left).toBeGreaterThanOrEqual(x);
+      expect(current.top).toBeGreaterThanOrEqual(editor.bottom);
+      expect(current.top + current.bottom).toBeCloseTo(send.top + send.bottom, 0);
+      x = current.right;
+    }
+  });
+}
 
 for (const width of [390, 720, 1280]) {
   test(`effort belongs to the model at ${width}`, async ({ page }) => {
@@ -145,3 +152,22 @@ for (const width of [390, 720, 1280]) {
     await expect(menu.locator('[data-part="menu-segments"]')).toHaveCount(0);
   });
 }
+
+test("320: the running hint clears the stop action and does not overflow the field", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await openInteractive(page, "/dev/ui/reference/composer");
+  const b = block(page, "running");
+  const composer = b.locator(".cb-composer");
+  await composer.evaluate((el) => {
+    el.style.maxWidth = "288px";
+  });
+  const field = await inner(b.locator('[data-part="composer-field"]'));
+  const hint = await box(b.locator(".cb-composer-editor-placeholder"));
+  const stop = await box(b.locator('[data-part="stop"]'));
+  expect(field.right - stop.right).toBeCloseTo(8, 0);
+  expect(field.bottom - stop.bottom).toBeCloseTo(8, 0);
+  expect(stop.top - hint.bottom).toBeGreaterThanOrEqual(8);
+  expect(await composer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});

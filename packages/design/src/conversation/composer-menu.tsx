@@ -3,6 +3,7 @@ import {
   type JSX,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
   useEffect,
   useId,
   useLayoutEffect,
@@ -20,12 +21,13 @@ import { useDesignLink, useDesignT } from "../provider";
 import { isTouchPointer } from "../shell/pointer";
 import { useSizeClass } from "../shell/size-class";
 import { TypeBadge, typeBadge } from "./files";
+import { menuPlacement } from "./menu";
 import { Spinner } from "./prose";
 
 // The composer's menus (spec §6.16.30): + (everything a person can add or use), `/` (skills and
 // commands) and `@` (files and resources) share one shell anchored above the composer frame, a
-// bottom sheet on compact. It has no search box of its own: the query is the composer text after
-// the trigger, and the composer textarea stays focused as the combobox that drives the list.
+// bottom sheet on compact. Typed triggers use the draft as their query. A panel reached from
+// the add menu owns a separate search field so queries never leak into the draft.
 
 /** Which menu: +, `/` or `@`. */
 export type ComposerMenuKind = "plus" | "slash" | "at";
@@ -94,7 +96,15 @@ export type ComposerMenuProps = {
    * (spec §6.59) with the search field. The caller supplies the level's `groups`.
    */
   level?: { title: string; onBack(): void };
-  /** The compact sheet's search field (the keyboard covers the composer there). */
+  /** A picker entered from the add menu. Its own choices are the outer groups.
+   * The original add actions stay beside it where space permits. */
+  panel?: {
+    title: string;
+    activeId: string;
+    groups: ComposerMenuGroup[];
+    onBack(): void;
+  };
+  /** Update the sheet or add panel query without submitting the draft. */
   onQueryChange?(query: string): void;
   /** The sheet's search field label (default "Search"). */
   searchLabel?: string;
@@ -233,7 +243,8 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
   const listboxId = useId();
   const [chosen, setChosen] = useState<{ key: string; kind: string; query: string } | null>(null);
   // a level starts its own active row, as a new menu kind does
-  const levelKey = (q: ComposerMenuProps) => `${q.kind}|${q.level?.title ?? ""}`;
+  const levelKey = (q: ComposerMenuProps) =>
+    `${q.kind}|${q.level?.title ?? q.panel?.activeId ?? ""}`;
   const open = p !== null;
   const ranked = p ? rankComposerMenu(p.groups, p.query, p.filter !== false) : [];
   const flat = ranked.flatMap((g) => g.items.map((item) => ({ item, key: `${g.id}/${item.id}` })));
@@ -312,10 +323,11 @@ export function useComposerMenu(p: ComposerMenuProps | null): ComposerMenuContro
     }
     // the second level: ← and Backspace on an empty query go back (Backspace then never reaches
     // the composer, so it does not delete the "@")
-    if (p.level && noModifier(e) && p.query === "") {
+    const page = p.level ?? p.panel;
+    if (page && noModifier(e) && p.query === "") {
       if (e.key === "ArrowLeft" || (e.key === "Backspace" && caretFacts().collapsed)) {
         e.preventDefault();
-        p.level.onBack();
+        page.onBack();
         return true;
       }
     }
@@ -649,6 +661,39 @@ function Footer({
   );
 }
 
+function SearchField({
+  p,
+  controller,
+  field,
+}: {
+  p: ComposerMenuProps;
+  controller: ComposerMenuController;
+  field: RefObject<HTMLInputElement | null>;
+}) {
+  const t = useDesignT();
+  const label = p.searchLabel ?? t("composerMenu.search");
+  const activeDom = controller.shown.flatMap((g) => g.items).find((r) => r.active)?.domId;
+  return (
+    <input
+      ref={field}
+      type="search"
+      className="cb-cmm-search"
+      data-part="composer-menu-search"
+      aria-label={label}
+      placeholder={label}
+      value={p.query}
+      aria-controls={controller.listboxId}
+      {...(activeDom ? { "aria-activedescendant": activeDom } : {})}
+      autoComplete="off"
+      spellCheck={false}
+      onChange={(e) => p.onQueryChange?.(e.target.value)}
+      onKeyDown={(e) => {
+        controller.onFieldKeyDown(e);
+      }}
+    />
+  );
+}
+
 /** The compact sheet's body: the search field over the rows. */
 function SheetBody({
   p,
@@ -662,7 +707,6 @@ function SheetBody({
   /** Set by the sheet that owns this body: the search field had the focus when the body unmounted. */
   keepFocus?: { current: boolean };
 }): JSX.Element {
-  const t = useDesignT();
   const field = useRef<HTMLInputElement>(null);
   // The sheet keys its pane by page, so a drill (or back) remounts this body: hand the focus on
   // to the new search field when the old one held it.
@@ -676,27 +720,9 @@ function SheetBody({
       if (keepFocus && document.activeElement === input) keepFocus.current = true;
     };
   }, [keepFocus]);
-  const label = p.searchLabel ?? t("composerMenu.search");
-  const activeDom = controller.shown.flatMap((g) => g.items).find((r) => r.active)?.domId;
   return (
     <div className="cb-cmm" data-part="composer-menu" data-kind={p.kind} data-form="sheet">
-      <input
-        ref={field}
-        type="search"
-        className="cb-cmm-search"
-        data-part="composer-menu-search"
-        aria-label={label}
-        placeholder={label}
-        value={p.query}
-        aria-controls={controller.listboxId}
-        {...(activeDom ? { "aria-activedescendant": activeDom } : {})}
-        autoComplete="off"
-        spellCheck={false}
-        onChange={(e) => p.onQueryChange?.(e.target.value)}
-        onKeyDown={(e) => {
-          controller.onFieldKeyDown(e);
-        }}
-      />
+      <SearchField p={p} controller={controller} field={field} />
       <List p={p} controller={controller} title={title} sheet />
     </div>
   );
@@ -714,6 +740,7 @@ function ComposerMenuSheet({
 }): JSX.Element {
   const t = useDesignT();
   const keepFocus = useRef(false);
+  const page = p.level ?? p.panel;
   useOverlayHistory(true, p.onClose);
   return (
     <RD.Root
@@ -724,9 +751,9 @@ function ComposerMenuSheet({
     >
       <BottomSheetContent
         // a level is the sheet's own drill-in (§6.59): its title, a back control, Esc goes back
-        title={p.level?.title ?? title}
-        {...(p.level ? { page: p.level.title } : {})}
-        back={p.level ? { label: t("composerMenu.back"), onBack: p.level.onBack } : undefined}
+        title={page?.title ?? title}
+        {...(page ? { page: page.title } : {})}
+        back={page ? { label: t("composerMenu.back"), onBack: page.onBack } : undefined}
         part="composer-menu-sheet"
         onDismiss={p.onClose}
         // on touch a choice never focuses the composer (its focus pops the keyboard)
@@ -761,7 +788,7 @@ export function ComposerMenu({
 }): JSX.Element {
   const t = useDesignT();
   const compact = useSizeClass() === "compact";
-  const title = t(`composerMenu.title.${p.kind}`);
+  const title = p.level?.title ?? p.panel?.title ?? t(`composerMenu.title.${p.kind}`);
   if (referenceSheet) {
     return (
       <BottomSheetFrame
@@ -777,7 +804,124 @@ export function ComposerMenu({
   }
   if (compact && !referenceAnchored)
     return <ComposerMenuSheet p={p} controller={controller} title={title} />;
-  return <AnchoredMenu p={p} controller={controller} title={title} />;
+  return (
+    <AnchoredMenu fixed={referenceAnchored === true} p={p} controller={controller} title={title} />
+  );
+}
+
+/** Keep the source actions independently scrollable while switching picker content. */
+function AddActions({ panel }: { panel: NonNullable<ComposerMenuProps["panel"]> }) {
+  const t = useDesignT();
+  return (
+    <fieldset className="cb-cmm-actions" aria-label={t("composerMenu.title.plus")}>
+      {panel.groups.map((g) => (
+        <div key={g.id}>
+          {g.label ? <div className="cb-cmm-group-label">{g.label}</div> : null}
+          {g.items.map((item) => (
+            <button
+              type="button"
+              key={item.id}
+              className="cb-cmm-action"
+              aria-pressed={panel.activeId === item.id}
+              disabled={item.disabled}
+              title={item.description}
+              onClick={item.onSelect}
+            >
+              <Lead item={item} />
+              <span className="cb-cmm-label">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      ))}
+    </fieldset>
+  );
+}
+
+/** Recompute available space when the draft grows or a docked keyboard changes the viewport. */
+function useMenuBounds(ref: RefObject<HTMLDivElement | null>, fixed: boolean) {
+  useLayoutEffect(() => {
+    const node = ref.current;
+    const frame = node?.closest<HTMLElement>('[data-part="composer"]');
+    if (!node || !frame || fixed) return;
+    const viewport = window.visualViewport;
+    const update = () => {
+      const bounds = frame.getBoundingClientRect();
+      const top = viewport?.offsetTop ?? 0;
+      const { side, maxHeight } = menuPlacement({
+        triggerTop: bounds.top - top,
+        triggerBottom: bounds.bottom - top,
+        viewportHeight: viewport?.height ?? window.innerHeight,
+        // Reserve the full cap, so a new query cannot move the picker to the opposite side.
+        contentHeight: Number.POSITIVE_INFINITY,
+        prefer: "top",
+        gap: 8,
+      });
+      node.dataset.side = side;
+      node.style.setProperty("--cb-cmm-room", `${maxHeight}px`);
+    };
+    update();
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
+    observer?.observe(frame);
+    window.addEventListener("scroll", update, true);
+    window.addEventListener("resize", update);
+    viewport?.addEventListener("resize", update);
+    viewport?.addEventListener("scroll", update);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("scroll", update, true);
+      window.removeEventListener("resize", update);
+      viewport?.removeEventListener("resize", update);
+      viewport?.removeEventListener("scroll", update);
+    };
+  }, [ref, fixed]);
+}
+
+function PickerPanel({
+  p,
+  controller,
+  title,
+  panel,
+}: {
+  p: ComposerMenuProps;
+  controller: ComposerMenuController;
+  title: string;
+  panel: NonNullable<ComposerMenuProps["panel"]>;
+}) {
+  const field = useRef<HTMLInputElement>(null);
+  const level = p.level ?? panel;
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    const input = field.current;
+    input?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && document.activeElement === input)
+        previous.focus({ preventScroll: true });
+    };
+  }, []);
+  return (
+    <div
+      className="cb-cmm-panel"
+      role="dialog"
+      aria-label={title}
+      data-part="composer-picker-panel"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          e.stopPropagation();
+          level.onBack();
+        }
+      }}
+    >
+      <AddActions panel={panel} />
+      <div className="cb-cmm-picker">
+        <LevelHead level={level} />
+        <SearchField p={p} controller={controller} field={field} />
+        <div className="cb-cmm-scroll">
+          <List p={p} controller={controller} title={title} />
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -786,15 +930,18 @@ export function ComposerMenu({
  * another control). The focus leaving the window (another tab, another app) keeps it open.
  */
 function AnchoredMenu({
+  fixed,
   p,
   controller,
   title,
 }: {
+  fixed: boolean;
   p: ComposerMenuProps;
   controller: ComposerMenuController;
   title: string;
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null);
+  useMenuBounds(ref, fixed);
   const close = useRef(p.onClose);
   close.current = p.onClose;
   useEffect(() => {
@@ -817,11 +964,17 @@ function AnchoredMenu({
   }, []);
   return (
     <div ref={ref} className="cb-cmm" data-part="composer-menu" data-kind={p.kind}>
-      {p.level ? <LevelHead level={p.level} /> : null}
-      <div className="cb-cmm-scroll">
-        <List p={p} controller={controller} title={title} />
-      </div>
-      <Footer p={p} controller={controller} />
+      {p.panel ? (
+        <PickerPanel p={p} controller={controller} title={title} panel={p.panel} />
+      ) : (
+        <>
+          {p.level ? <LevelHead level={p.level} /> : null}
+          <div className="cb-cmm-scroll">
+            <List p={p} controller={controller} title={title} />
+          </div>
+          <Footer p={p} controller={controller} />
+        </>
+      )}
     </div>
   );
 }

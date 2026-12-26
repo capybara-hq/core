@@ -25,6 +25,7 @@ import { useDesignT } from "../provider";
 import { useMobileSizes } from "../shell/touch";
 import type { PickerItem, PickerProps, PickerUnavailableItem } from "./composer";
 import type { ModeMenuProps } from "./mode-menu";
+import { ModelMark, selectedModel } from "./model-mark";
 import {
   arrangePickerGroups,
   filterPickerGroups,
@@ -61,7 +62,10 @@ export type ComposerSelectionResult =
   | { status: "cancelled" }
   | { status: "failed"; message: string };
 
-type Choice = Pick<PickerItem, "id" | "label" | "icon" | "tag" | "pinned" | "detail"> & {
+type Choice = Pick<
+  PickerItem,
+  "providerIcon" | "id" | "label" | "icon" | "tag" | "pinned" | "detail"
+> & {
   hint?: string;
   disabledReason?: string;
   /** Provider heading for a model. Keep adjacent options under the same heading. */
@@ -457,9 +461,12 @@ export function ComposerOptions({
           title={full.join(" · ")}
         >
           {model ? (
-            <span className="cb-options-value" data-part="options-model">
-              {shortModelLabel(model.value)}
-            </span>
+            <>
+              <ModelMark item={selectedModel(model.groups)} />
+              <span className="cb-options-value" data-part="options-model">
+                {shortModelLabel(model.value)}
+              </span>
+            </>
           ) : null}
           {effort ? (
             <>
@@ -806,7 +813,7 @@ function ModelPage({
   // The list is one column across its groups: ↑/↓ move the focus (a radio's own arrows would
   // pick, and stop at its group), Enter picks as Space does.
   const onKeyDownCapture = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const target = e.target;
     if (target === searchRef.current) {
       if (e.key === "ArrowDown") {
@@ -871,6 +878,7 @@ function ModelPage({
             <SheetOptionList
               label={g.label ?? picker.label}
               options={g.items.map((it) => ({
+                leading: <ModelMark item={it} />,
                 id: it.id,
                 label: it.label,
                 ...(it.tag ? { tag: it.tag } : {}),

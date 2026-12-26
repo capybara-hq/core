@@ -2317,11 +2317,20 @@ button.cb-file-card:focus-visible {
   flex-direction: column;
   min-width: 0;
 }
+/* The place tray supports the field on three sides. The 3px reveal is also the
+   focus ring's footprint, so the layout never moves on focus. */
+.cb-composer:not([data-frame="bare"])[data-place="true"] {
+  padding: 0 3px 3px;
+  border-radius: calc(var(--cb-space-3) + 3px);
+  background: var(--cb-panel);
+  box-shadow:
+    0 0 0 1px var(--cb-line),
+    var(--cb-shadow-dialog-near);
+}
 /* The field, a grid: the token warning, the attachments and the text across the three columns,
    then ＋ · the control row · send on one line (the text box, `.cb-composer-box`, draws no box of
    its own here: its text, ＋ and send take the field's cells). One inset, space.2, on all four
-   sides: the corner controls sit space.2 from both edges they touch. Positioned, so it paints over
-   the tray's edge it overlaps. */
+   sides: the corner controls sit space.2 from both edges they touch. */
 .cb-composer-field {
   position: relative;
   display: grid;
@@ -2331,9 +2340,9 @@ button.cb-file-card:focus-visible {
   min-width: 0;
   padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-raised);
-  box-shadow: var(--cb-shadow-float);
+  border-radius: var(--cb-space-3);
+  background: var(--cb-field);
+  box-shadow: var(--cb-shadow-dialog-near);
   transition:
     border-color var(--cb-motion-hover),
     box-shadow var(--cb-motion-hover);
@@ -2344,7 +2353,7 @@ button.cb-file-card:focus-visible {
   border-color: var(--cb-accent);
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
-    var(--cb-shadow-float);
+    var(--cb-shadow-dialog-near);
 }
 /* Without the box (`ComposerFrame bare`): a plugin's frame around the composer draws it. */
 .cb-composer[data-frame="bare"] > .cb-composer-field,
@@ -2380,7 +2389,7 @@ button.cb-file-card:focus-visible {
    the field, never a box in it, space.2 in from the field's padding like the text; its two buttons
    go under the sentence when the row is short. */
 .cb-composer-field > .cb-callout {
-  margin: 0 var(--cb-space-2) var(--cb-space-2);
+  margin: 0 var(--cb-space-1) var(--cb-space-2);
 }
 @media not all and (min-width: 600px) {
   .cb-composer-field > .cb-callout:has(> .cb-callout-actions) {

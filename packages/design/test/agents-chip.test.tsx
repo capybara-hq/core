@@ -191,7 +191,7 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
       />,
     );
     const bar = document.querySelector('[data-part="composer-bar"]') as HTMLElement;
-    // the quick actions and the chip share one wrapper (one row under the pill in the touch form)
+    // the quick actions and the chip share one wrapper (an auxiliary row inside the field on touch)
     const extras = bar.querySelector('[data-part="composer-extras"]') as HTMLElement;
     expect(Array.from(extras.children).map((el) => el.getAttribute("data-part"))).toEqual([
       "quick-actions",
@@ -201,7 +201,9 @@ describe("AgentsChip (§6.16.29, acceptance item AC3)", () => {
       (el) => el.getAttribute("data-part") ?? el.className,
     );
     expect(parts.indexOf("composer-pickers")).toBe(parts.indexOf("composer-extras") + 1);
-    expect(parts[parts.indexOf("composer-pickers") + 1]).toBe("cb-grow");
+    expect(
+      parts.slice(parts.indexOf("composer-pickers") + 1, parts.indexOf("cb-grow") + 1),
+    ).toEqual(["composer-options", "cb-grow"]);
     expect(
       within(bar).getByRole("button", { name: "智能体图，2 个智能体，0 个运行中" }),
     ).toBeTruthy();

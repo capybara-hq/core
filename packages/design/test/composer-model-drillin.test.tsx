@@ -57,7 +57,12 @@ function fewModels(onPick: (id: string) => void = vi.fn()): PickerProps {
       {
         label: "DeepSeek",
         items: [
-          { id: "ds/pro", label: "DeepSeek-V4-Pro", checked: true },
+          {
+            id: "ds/pro",
+            providerIcon: { light: "/deepseek.svg", dark: "/deepseek-dark.svg" },
+            label: "DeepSeek-V4-Pro",
+            checked: true,
+          },
           { id: "ds/flash", label: "DeepSeek-V4.1-Flash" },
         ],
       },
@@ -359,4 +364,18 @@ describe("the wide model menu (§6.16.3)", () => {
     await user.click(trigger);
     expect(await screen.findByRole("textbox", { name: "搜索模型" })).toBeTruthy();
   });
+});
+
+it("shares the selected provider mark with the model list and falls back on load failure", async () => {
+  const user = userEvent.setup();
+  const { container } = wrap(<Harness few />);
+  const triggers = container.querySelectorAll('button img[src="/deepseek-dark.svg"]');
+  expect(triggers).toHaveLength(2);
+  await user.click(screen.getByRole("button", { name: /^切换模型/ }));
+  const menu = screen.getByRole("menu");
+  const mark = menu.querySelector('img[src="/deepseek-dark.svg"]');
+  expect(mark).toBeTruthy();
+  if (mark) fireEvent.error(mark);
+  expect(menu.querySelector("img")).toBeNull();
+  expect(menu.querySelector('[data-icon="cpu"]')).toBeTruthy();
 });

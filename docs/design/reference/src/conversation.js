@@ -686,13 +686,14 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   // ── Composer and picker menus ──────────────────────────────────────────
 
   function picker(label, o = {}) {
+    const leading = o.icon ? icon(o.icon, o.iconSize ?? 14) : "";
     if (o.locked)
-      return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
+      return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${leading}${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
     // the model picker's effort word (§6.16.2 "Effort"): after the model's name in faint
     const detail = o.detail ? `<span class="r-picker-detail" data-part="picker-detail">${esc(o.detail)}</span>` : "";
     const name = o.name ? ` aria-label="${esc(`${o.name}: ${label}${o.detail ? ` ${o.detail}` : ""}`)}"` : "";
     // An open picker is the anchor its menu hangs from (the menu is aligned with its trigger).
-    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${leading}${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
   }
 
   /**
@@ -701,7 +702,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    */
   function modelPicker(model, o = {}) {
     const effort = o.effort === false ? undefined : C.effortLabels[C.selected.effort];
-    return picker(o.value ?? modelLabel(model.provider, model.model), { open: o.open, detail: effort, name: K.model });
+    return picker(o.value ?? modelLabel(model.provider, model.model), { open: o.open, detail: effort, name: K.model, icon: "cpu", iconSize: 16 });
   }
 
   /** The mode button (§6.16.3a): the profile's icon and label (icon only at medium), a chevron. */
@@ -723,8 +724,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   /**
    * The composer's top strip (§6.16.2 "Top strip"): `place` "open" (the new conversation: device
    * and project pickers) or "locked" (a conversation: static text); `form` "medium" draws the mode
-   * as its icon and chevron, "compact" the touch form (the place chip, the mode icon button and the
-   * settings chip on the row above the pill).
+   * as its icon and chevron, "compact" uses the same tray with touch-sized controls.
    */
   function placeComposer(o) {
     const E = F.DEVICE_FIXTURE;
@@ -740,36 +740,25 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const textarea = `<textarea class="r-composer-input" id="msg" rows="1" placeholder="${esc(placeholder)}"></textarea>`;
     const send = `<button class="r-icon-btn r-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const modeTitle = `${P.label}: ${P.description}`;
-    if (o.form === "compact") {
-      // the touch form: the row above the pill, then the pill (+, the text, send)
-      const chip = locked
-        ? `<span class="r-place-chip" data-part="composer-place-chip" data-locked title="${esc(`${device} / ${project}: ${K.deviceLocked}; ${K.projectLocked}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span></span>`
-        : `<button class="r-place-chip" data-part="composer-place-chip" aria-label="${esc(`${K.place}: ${device} / ${project}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span>${icon("chevron-down", 12)}</button>`;
-      const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
-      const options = optionsChip([model, effort]);
-      const pillSend = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
-      return `<div class="r-cpose"><div class="r-cpose-row"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${chip}</div>${mode}${options}</div><div class="r-cpill" data-part="composer-box"><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${pillSend}</div></div>`;
-    }
-    const strip = locked
-      ? `${picker(device, { locked: `${device}: ${K.deviceLocked}`, value: true })}${picker(project, { locked: `${project}: ${K.projectLocked}`, value: true })}`
-      : `${picker(device)}${picker(project)}`;
-    // from 600 with a fine pointer the strip is the tray above the field, which overlaps it; the
-    // control row is every composer's (+ · the model with its effort · space · mode · send)
-    return `<div class="r-cframe"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${modelPicker(C.selected)}<span class="r-grow"></span>${modeButton({ form: o.form })}${send}</div></div></div>`;
+    const compact = o.form === "compact";
+    const strip = picker(device, { icon: "cpu", value: true, locked: locked && `${device}: ${K.deviceLocked}` }) +
+      picker(project, { icon: "folder", value: true, locked: locked && `${project}: ${K.projectLocked}` });
+    const mode = compact
+      ? `<button class="r-icon-btn" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 18)}</button>`
+      : modeButton({ form: o.form });
+    return `<div class="r-cframe" data-part="composer"${compact ? " data-touch" : ""}><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${compact ? optionsChip([model, effort]) : modelPicker(C.selected)}<span class="r-grow"></span>${mode}${send}</div></div></div>`;
   }
 
-  /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" on the chip row. */
+  /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" in the toolbar. */
   function optionsChip(parts) {
     const values = parts
       .map((v, i) => `${i > 0 ? '<span class="r-place-sep" aria-hidden="true">·</span>' : ""}<span class="r-place-value"${i === 1 ? " data-short" : ""}>${esc(v)}</span>`)
       .join("");
-    return `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${parts.join(" · ")}`)}">${values}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${parts.join(" · ")}`)}">${icon("cpu", 16)}${values}${icon("chevron-down", 12)}</button>`;
   }
 
   /**
-   * The touch form without the top strip (§6.16.2, state `compact`): the chip row (the mode's
-   * icon button and the settings chip with the device at its end), the pill (+, the text, the
-   * context meter, send), then the quick actions and the agents chip on one row under it.
+   * Touch without the place strip. Extra actions get their own row below the toolbar.
    */
   function compactComposer(tasks = 0, basic = false) {
     const E = F.DEVICE_FIXTURE;
@@ -782,10 +771,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(`${P.label}: ${P.description}`)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
     const textarea = `<textarea class="r-composer-input" id="msg" rows="1" placeholder="${esc(K.placeholder)}"></textarea>`;
     const meter = `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" aria-label="上下文已用 43%" title="上下文已用 43%"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="43 57" transform="rotate(-90 12 12)"/></svg></span>`;
-    const send = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
+    const send = `<button class="r-icon-btn r-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const quick = `<button class="r-icon-btn r-touch-icon" data-part="quick-actions" aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`;
     const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, tasks, narrow: true });
-    return `<div class="r-cpose"><div class="r-cpose-row" data-end>${basic ? "" : mode}${optionsChip(basic ? [model, effort] : [model, effort, device])}</div><div class="r-cpill" data-part="composer-box"${basic ? "" : " data-meter"}><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${basic ? "" : meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
+    return `<div class="r-composer" data-touch data-part="composer-box"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${optionsChip(basic ? [model, effort] : [model, effort, device])}<span class="r-grow"></span>${basic ? "" : meter + mode}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
   }
 
   /**

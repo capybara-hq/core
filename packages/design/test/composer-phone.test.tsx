@@ -540,3 +540,34 @@ describe("the new conversation on a phone (§5.4)", () => {
     expect(chips[2]?.getAttribute("aria-pressed")).toBe("true");
   });
 });
+
+it.each(["zh", "en"] as const)(
+  "retains long %s options and restores keyboard focus before stopping",
+  async (locale) => {
+    const user = userEvent.setup();
+    const name =
+      locale === "en"
+        ? "provider/reasoning-model-with-a-long-display-name"
+        : "云端服务/用于复杂推理和长文本写作的模型";
+    const effort = locale === "en" ? "Extra high" : "超高";
+    const stop = vi.fn();
+    wrap(
+      box({
+        pickers: { model: modelPicker(vi.fn(), name), effort: effortPicker(vi.fn(), effort) },
+        send: { mode: "stop", onClick: stop },
+      }),
+      locale,
+    );
+    const trigger = document.querySelector('[data-part="composer-options"]') as HTMLElement;
+    expect(trigger.getAttribute("aria-label")).toContain(`${name} · ${effort}`);
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog").textContent).toContain(name);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    await user.tab();
+    expect(document.activeElement?.getAttribute("data-part")).toBe("stop");
+    await user.keyboard("{Enter}");
+    expect(stop).toHaveBeenCalledOnce();
+  },
+);

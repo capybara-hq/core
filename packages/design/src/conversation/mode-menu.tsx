@@ -146,7 +146,7 @@ export function ModeMenu(
           data-locked={p.locked !== undefined ? "true" : undefined}
           disabled={p.disabled}
         >
-          {current ? <Icon name={current.icon} size={14} /> : null}
+          <Icon name={current?.icon ?? "shield-check"} size={14} />
           <span className="cb-picker-value" data-part="picker-value">
             {value}
           </span>

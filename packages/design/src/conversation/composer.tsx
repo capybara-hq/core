@@ -35,6 +35,7 @@ import { type ComposerPlace, ComposerPlaceStrip } from "./composer-place";
 import { ComposerUsageButton, ContextMeter } from "./context-meter";
 import { ConvMenu, type ConvMenuEntry } from "./menu";
 import { ModeMenu, type ModeMenuProps, nextMode } from "./mode-menu";
+import { ModelMark, selectedModel } from "./model-mark";
 import { arrangePickerGroups, LONG_PICKER_THRESHOLD } from "./picker-groups";
 import {
   findTokenLikeSpans,
@@ -71,7 +72,7 @@ export function ComposerFrame({
   form?: "medium";
   /**
    * Drawn before the field, outside its box: the open composer menu and the place strip, which
-   * from 600 up with a fine pointer is the tray the field overlaps.
+   * shares a supporting tray with the field at every width.
    */
   top?: ReactNode;
   children?: ReactNode;
@@ -101,6 +102,8 @@ export function ComposerFrame({
 // ── Pickers and the control row (§6.16.2, §6.16.3) ──────────────────────────
 
 export type PickerItem = {
+  /** Trusted provider or plugin mark supplied by the host for model choices. */
+  providerIcon?: { light: string; dark?: string };
   id: string;
   label: string;
   /** A tag after the label ("agent 默认"). */
@@ -263,6 +266,11 @@ export function Picker({
       {detail}
     </span>
   ) : null;
+  const leading = searchable ? (
+    <ModelMark item={selectedModel(groups)} />
+  ) : icon ? (
+    <Icon name={icon} size={14} />
+  ) : null;
   if (locked?.warning) {
     return (
       <Button
@@ -275,6 +283,7 @@ export function Picker({
         title={locked.hint}
         onClick={locked.warning.onInspect}
       >
+        {leading}
         <span className="cb-picker-value" data-locked="true">
           {value}
         </span>
@@ -293,6 +302,7 @@ export function Picker({
         data-locked="true"
         title={titled ? `${full}: ${locked.hint}` : locked.hint}
       >
+        {leading}
         <span className="cb-picker-value">{value}</span>
         {detailNode}
       </span>
@@ -312,7 +322,7 @@ export function Picker({
         ...(it.tag ? { tag: it.tag } : {}),
         ...(it.badge ? { badge: it.badge } : {}),
         ...(it.badgeTone ? { badgeTone: it.badgeTone } : {}),
-        ...(it.icon ? { icon: it.icon } : {}),
+        ...(searchable ? { icon: <ModelMark item={it} /> } : it.icon ? { icon: it.icon } : {}),
         ...(it.description ? { description: it.description } : {}),
         checked: it.checked === true,
         ...(it.disabled ? { disabled: true } : {}),
@@ -410,7 +420,7 @@ export function Picker({
           disabled={disabled}
           data-short={isShortPickerValue(full) ? "true" : undefined}
         >
-          {icon ? <Icon name={icon} size={12} /> : null}
+          {leading}
           {/* a long label (the model's) gives way with an ellipsis on a phone (AC3 fix round 1) */}
           <span className="cb-picker-value" data-part="picker-value">
             {value}
@@ -499,11 +509,8 @@ export type ComposerBoxProps = {
   };
   /**
    * The top strip (§6.16.2 "Top strip"): where the conversation runs, the device then its project
-   * (absent when the device offers none): from 600 up with a fine pointer a tray above the field,
-   * outside its box, which the field overlaps by `radius.md`; a `locked` picker is static text (a
-   * conversation's). With it the control row draws no device picker (`pickers.device` is
-   * ignored); the row's order is otherwise the same. Below 600 the strip is one chip opening a
-   * sheet, on the row above the pill.
+   * (absent when the device offers none). Both share a tray above the field. A locked
+   * value keeps its place. When the tray is present, the control row omits its device.
    */
   place?: ComposerPlace;
   /** Replaces model, effort, permission and mode together. Agent and device remain host pickers. */
@@ -515,8 +522,8 @@ export type ComposerBoxProps = {
   /**
    * The mode menu (§6.16.3a): one button at the end of the row, after the context meter and
    * before send, holds the permission profiles, so the row draws no `pickers.permission`. Shift+Tab
-   * in the text moves to the next choosable mode. In the touch form it is an icon button on the
-   * row above the pill (its menu a bottom sheet).
+   * in the text moves to the next choosable mode. On touch it is an icon button
+   * in the same position, opening a sheet.
    */
   mode?: ModeMenuProps;
   /**
@@ -530,8 +537,8 @@ export type ComposerBoxProps = {
    */
   agents?: ReactNode;
   /**
-   * The context meter: a ring after the row's flexible space, before the mode button (in the
-   * touch form inside the pill before send), `pct` of the context window used (0-100), `over`
+   * The context meter: a ring after the row's flexible space, before the mode button,
+   * `pct` of the context window used (0-100), `over`
    * once past the compaction threshold. Absent: no ring.
    */
   context?: { pct: number; over: boolean };
@@ -590,9 +597,8 @@ const plainTab = (e: KeyboardEvent) =>
  * grows to 8 lines then scrolls) and one control row, the same with or without `place`: + ·
  * agent · device (without `place`) · quick actions · agents chip · model (with the effort) ·
  * flexible space · context meter · mode · send / stop. In the touch form (`MOBILE_SIZE_QUERY`)
- * the pickers fold into the settings chip (`ComposerOptions`, "<model> · <effort>"), which stands
- * with the mode's icon button on the row above the pill; the quick actions and the agents chip
- * share the row under it.
+ * the model and effort share an options trigger in the same row. Quick actions and
+ * the agents chip move to a secondary row inside the field.
  */
 export function ComposerBox({
   segments,
@@ -832,8 +838,6 @@ export function ComposerBox({
       place={place !== undefined}
       {...(referenceForm ? { form: referenceForm } : {})}
       top={
-        // the open menu, then the place strip (the tray above the field from 600 up with a fine
-        // pointer; the chip row above the pill in the touch form)
         <>
           {menu?.node ?? null}
           {place ? <ComposerPlaceStrip {...place} /> : null}
@@ -847,9 +851,6 @@ export function ComposerBox({
         </BoxScope>
       ) : null}
       {attachments}
-      {/* The text box (part composer.box): the text with + and send. In the mobile form it is the
-          floating pill, the control row above and below it; 600 and up it draws no box of its own
-          (the frame is the box) and the three join the control row's line. */}
       <div className="cb-composer-box" data-part="composer-box" data-cap-part="composer.box">
         {input}
         {suggested ? (
@@ -878,6 +879,58 @@ export function ComposerBox({
             onAttach();
           }}
         />
+        <div key={selection?.scopeKey} className="cb-composer-bar" data-part="composer-bar">
+          {pickers.agent ? <Picker {...pickers.agent} /> : null}
+          {pickers.device && !place ? (
+            <span className="cb-composer-pickers" data-part="composer-device">
+              <Picker {...pickers.device} />
+            </span>
+          ) : null}
+          {quickActions || agents ? (
+            <span className="cb-composer-extras" data-part="composer-extras">
+              {quickActions ?? null}
+              {agents ?? null}
+            </span>
+          ) : null}
+          {model || effort ? (
+            <span className="cb-composer-pickers" data-part="composer-pickers">
+              {model ? (
+                <Picker {...model} searchable {...(effort && !separateEffort ? { effort } : {})} />
+              ) : null}
+              {effort && separateEffort ? <Picker {...effort} /> : null}
+            </span>
+          ) : null}
+          {options}
+          <span className="cb-grow" />
+          {usage ? (
+            <ComposerUsageButton key={selection?.scopeKey} usage={usage} />
+          ) : hostContext ? (
+            <ContextMeter {...hostContext} />
+          ) : null}
+          {mode ? (
+            <span className="cb-composer-mode" data-part="composer-mode">
+              <ModeMenu {...mode} named />
+            </span>
+          ) : permission ? (
+            <span className="cb-composer-pickers" data-part="composer-permission">
+              <Picker {...permission} align="end" />
+            </span>
+          ) : null}
+          {suggested && (touch || referenceTouch) ? (
+            <Button
+              variant="ghost"
+              density="dense"
+              part="composer-suggestion-use"
+              className="cb-composer-suggestion-use"
+              aria-label={t("composer.suggestion.useNamed").replace("{text}", () => suggested.text)}
+              // fills the draft without focusing it: a tap never pops the keyboard
+              onClick={() => takeSuggestion(suggested.text)}
+            >
+              <Icon name="corner-down-left" size={14} />
+              {t("composer.suggestion.use")}
+            </Button>
+          ) : null}
+        </div>
         {send.mode === "stop" ? (
           <IconButton
             className="cb-stop"
@@ -907,63 +960,6 @@ export function ComposerBox({
             }}
           />
         )}
-      </div>
-      {/* The control row, one order whatever the top strip: the left group, the flexible space,
-          then the meter and the mode before send (+ and send stand in the field's corners). In the
-          touch form the bar draws nothing: its pickers hide, the mode and the settings chip go to
-          the row above the pill, the meter into the pill and the quick actions with the agents
-          chip under it (CSS). */}
-      <div key={selection?.scopeKey} className="cb-composer-bar" data-part="composer-bar">
-        {pickers.agent ? <Picker {...pickers.agent} /> : null}
-        {pickers.device && !place ? (
-          <span className="cb-composer-pickers" data-part="composer-device">
-            <Picker {...pickers.device} />
-          </span>
-        ) : null}
-        {quickActions || agents ? (
-          <span className="cb-composer-extras" data-part="composer-extras">
-            {quickActions ?? null}
-            {agents ?? null}
-          </span>
-        ) : null}
-        {model || effort ? (
-          <span className="cb-composer-pickers" data-part="composer-pickers">
-            {model ? (
-              <Picker {...model} searchable {...(effort && !separateEffort ? { effort } : {})} />
-            ) : null}
-            {effort && separateEffort ? <Picker {...effort} /> : null}
-          </span>
-        ) : null}
-        <span className="cb-grow" />
-        {usage ? (
-          <ComposerUsageButton key={selection?.scopeKey} usage={usage} />
-        ) : hostContext ? (
-          <ContextMeter {...hostContext} />
-        ) : null}
-        {mode ? (
-          <span className="cb-composer-mode" data-part="composer-mode">
-            <ModeMenu {...mode} named />
-          </span>
-        ) : permission ? (
-          <span className="cb-composer-pickers" data-part="composer-permission">
-            <Picker {...permission} align="end" />
-          </span>
-        ) : null}
-        {options}
-        {suggested && (touch || referenceTouch) ? (
-          <Button
-            variant="ghost"
-            density="dense"
-            part="composer-suggestion-use"
-            className="cb-composer-suggestion-use"
-            aria-label={t("composer.suggestion.useNamed").replace("{text}", () => suggested.text)}
-            // fills the draft without focusing it: a tap never pops the keyboard
-            onClick={() => takeSuggestion(suggested.text)}
-          >
-            <Icon name="corner-down-left" size={14} />
-            {t("composer.suggestion.use")}
-          </Button>
-        ) : null}
       </div>
     </ComposerFrame>
   );
