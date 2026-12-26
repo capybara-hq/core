@@ -513,6 +513,34 @@ A new page **must** pick one of the following templates; a new template requires
 | T14 | Shared file | No Shell: a top bar (the file's type, name, who shared it and the expiry, Download) over the file rendered across the full width and the remaining height (§5.12) | — | — | full width | A shared file's link (`/s/<code>`; file sharing design §6) |
 | T15 | Library | The list (320, grouped by time) and the selected file's preview as two cards side by side (§5.13; a side Sheet when they do not fit, a pushed screen on compact) | — | — | content | The Files page (`/files`; file library design §6) |
 
+### Full pages for plugins
+
+Register a component in `org.page` with `frame: "page"`. Mount one template from
+`@capybara-hq/plugin-client` through loading, success and failure. The host adds the org and
+page crumbs. Supply only the deeper path and let the template draw the heading. A contribution
+to `agent.detail.section` or `org.settings.section` lives inside the host page and supplies
+only its content.
+
+| Task | Forwarded components and behavior |
+|---|---|
+| Section navigation and audit records | Use `SettingsPage` with `nav` and `activeNav`. Give a `DataTable` a label and a `compact: "title"` column. Use `CellTitle` for the record and `PersonName` for the actor. |
+| Object details and permissions | Give `DetailPage` a short `header.title`, optional `header.description`, `Badge` in `header.status` and the permitted next step in `header.actions`. Put scope in `facts` with `KeyValue`, components in `ItemList` and extended help in `Disclosure`. Keep impact visible and use `DangerConfirm` for typed confirmation. |
+| Project index and items | Use `ListPage` with `variant="cards"` and `ObjectCard` children for the index. For records, use `variant="records"` and `DataTable` with the current query's rows and `pagination`. The host's `paging` prop is outside the forwarded subset. |
+| Diagram controls | Keep the trigger in the diagram's own control area. Use `<Popover trigger={<Button>{legendLabel}</Button>}>` with the legend as children. Use `open` and `onOpenChange` when controls share state. The host portals the panel so opening it does not take space from the diagram. |
+
+For a project list, read the project, filter and page from `usePageParams()`. Validate the page
+as a positive integer before calling `usePluginQuery`. With `const navigate = useNavigate()`,
+pass `onPage: p => navigate({ params: { page: String(p) } })` in `pagination`. Open a row with
+`navigate({ params: { item: id } })` so Back returns to the same list. Commit filter changes
+and reset the page together with `navigate({ params: { filter, page: null, item: null } })`.
+Use `replace: true` to correct an invalid page after the total changes.
+
+The client lists component props in `src/design.ts`, mount points in `src/slots.generated.ts`
+and style targets such as `page-header`, `button` and `menu` in `src/ui-parts.generated.ts`.
+Style targets grant no new mount points. Test row actions and disclosure with
+`renderWithFakeHost`. Its template stubs omit the header and its table omits pagination.
+Exercise those and popover focus in the Web host.
+
 ### 5.5 Setup (T13)
 
 `SetupPage({ sidebar, title?, children })` is the layout the app frame draws while the current org cannot run yet (web-SSR spec `docs/superpowers/specs/2026-11-01-web-ssr-design.md` §4). It has the Shell's geometry and is built on `AppShell` (§4): the Sidebar on the left, the content area (the top bar on compact, the page) on the right, with the same rail on medium and the bottom navigation on compact (its steps a pushed list, with the setup home as the tab root). The sidebar is the setup context (§6.13): `sidebar` carries the org (the switcher, as in the workspace), `home` (the setup home's link), `steps`, `activeNav` (a step id or `home`), the account, the theme and `adminHref` (super admins). There is no command palette: ⌘K opens nothing and the compact top bar has no search button. The page brings its own template and page head in the content width: the setup home (`/`, the workspace's home; the old `/chat` redirects there, and a route that is no setup route goes there) is an `OverviewPage` with the path `<org name> / 开始之前`, the h1 开始之前, the progress 已完成 n / 2 as the page head's `count` beside the h1, the checklist card (no head band of its own) and 可以稍后再做 (an `h2` over an `ObjectList` of the optional steps, each an `ObjectRow` with the step's icon, its label as the linked name and one sentence saying what it is for); a step page is its own template exactly as in the shell. There is no back link (the sidebar is the way back) and no top bar.
