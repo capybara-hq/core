@@ -832,6 +832,38 @@ const SUSPENDED_WORK: ReadonlySet<unknown> = new Set([
   "service.stopHost",
 ]);
 
+// The host service outlives local sandbox suspension. At both capture and gateway
+// recheck, accept only its status and the exact canonical stop built by withTargetStop.
+// No routed request, admission, alternate encoding or other daemon operation qualifies.
+function localTurnStop(work: unknown): boolean {
+  const frame = work as {
+    op?: unknown;
+    name?: unknown;
+    body?: unknown;
+    admission?: unknown;
+    route?: unknown;
+  };
+  if (frame.name !== "local-agents.agents") return false;
+  if (frame.op === "service.status") return true;
+  if (
+    frame.op !== "service.request" ||
+    frame.admission !== undefined ||
+    frame.route !== undefined ||
+    typeof frame.body !== "string" ||
+    frame.body.length > 128
+  )
+    return false;
+  try {
+    const { conversationId } = JSON.parse(Buffer.from(frame.body, "base64").toString("utf8"));
+    return (
+      z.uuid().safeParse(conversationId).success &&
+      frame.body === Buffer.from(JSON.stringify({ op: "stop", conversationId })).toString("base64")
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** The instance states each isolated work request may target. */
 function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
   if (typeof op === "string" || !("work" in op)) return ["running"];
@@ -839,7 +871,9 @@ function workStatuses(op: Operation): ("creating" | "running" | "suspended")[] {
   if (!op.work) return ["creating", "running", "suspended"];
   const name = (op.work as { op?: unknown }).op;
   if (name === "create") return ["creating"];
-  return name !== undefined && SUSPENDED_WORK.has(name) ? ["running", "suspended"] : ["running"];
+  return (name !== undefined && SUSPENDED_WORK.has(name)) || localTurnStop(op.work)
+    ? ["running", "suspended"]
+    : ["running"];
 }
 type Transport = Omit<z.infer<typeof publication>, "isolatedV1" | "draining">;
 

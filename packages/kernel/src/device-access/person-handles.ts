@@ -33,6 +33,8 @@ export interface HostInvocation {
   call: "start" | "send" | "answer" | "stop" | "deleted";
   messageId?: string | undefined;
   decisionId?: string | undefined;
+  /** Recheck the clicked turn after the device status round trip. */
+  stopFinished?: () => Promise<boolean>;
   onSkippedStart?: (evidence: SkippedHostStart) => void;
 }
 export interface PersonHandleScope {
