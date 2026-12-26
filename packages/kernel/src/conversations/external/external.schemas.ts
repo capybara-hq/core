@@ -41,6 +41,9 @@ export const ExternalAnswerBody = z
 
 const LocalizedNameSchema = z.object({ zh: z.string().max(200), en: z.string().max(200) });
 const TargetOptionSchema = z.object({ id: TargetOptionId, label: LocalizedNameSchema });
+const TargetModelSchema = TargetOptionSchema.extend({
+  efforts: z.array(TargetOptionId).max(50).optional(),
+});
 const TargetModeSchema = TargetOptionSchema.extend({
   launch: z
     .unknown()
@@ -72,7 +75,7 @@ export const ConversationTargetInfoSchema = z.object({
       z.object({
         deviceId: z.string().min(1).max(100),
         ready: z.boolean().nullable(),
-        models: z.array(TargetOptionSchema).max(200),
+        models: z.array(TargetModelSchema).max(200),
         efforts: z.array(z.string().max(200)).max(50),
         modes: z.array(TargetModeSchema).max(50),
         defaults: z.object({

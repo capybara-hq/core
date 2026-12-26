@@ -75,3 +75,26 @@ it("accepts only named plugin icons on conversation targets", () => {
   ])
     expect(parsedIcon(value), JSON.stringify(value)).toBeUndefined();
 });
+
+it("preserves bounded model effort lists including explicit opt-out", () => {
+  const label = { en: "Tool", zh: "工具" };
+  const parse = (efforts: unknown) =>
+    ConversationTargetInfoSchema.safeParse({
+      key: "tool",
+      label,
+      devices: [
+        {
+          deviceId: "mac",
+          ready: true,
+          models: [{ id: "model", label, efforts }],
+          efforts: ["high"],
+          modes: [],
+          defaults: {},
+        },
+      ],
+    });
+  for (const efforts of [[], ["raw-id"], Array(50).fill("x".repeat(200))])
+    expect(parse(efforts).data?.devices[0]?.models[0]).toHaveProperty("efforts", efforts);
+  for (const invalid of [null, "high", [""], [42], ["x".repeat(201)], Array(51).fill("low")])
+    expect(parse(invalid).success).toBe(false);
+});
