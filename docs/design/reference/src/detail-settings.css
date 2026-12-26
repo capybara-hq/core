@@ -89,7 +89,16 @@
 }
 .r-policy-choice[aria-checked="true"] .r-radio {
   border-color: var(--cb-accent);
-  background: radial-gradient(var(--cb-accent) 0 3px, transparent 3.5px);
+  display: grid;
+  place-items: center;
+  background: var(--cb-field);
+}
+.r-policy-choice[aria-checked="true"] .r-radio::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cb-accent);
 }
 .r-policy-status {
   display: flex;

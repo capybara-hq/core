@@ -1476,10 +1476,13 @@ div.r-textarea textarea {
 }
 .r-records .r-table :is(th, td):first-child {
   /* At the 1280 px fixture width, reserve room for the scrollbar and row menu. */
-  width: 321px;
+  width: 320.875px;
 }
 .r-records .r-table th:nth-child(n + 2):nth-child(-n + 4) {
-  width: 116px;
+  width: 116.125px;
+}
+.r-records .r-table th:nth-child(5) {
+  width: 117.25px;
 }
 .r-toolbar {
   display: flex;
@@ -1681,6 +1684,7 @@ div.r-textarea textarea {
 [data-ref-block^="template-form-"] [data-lines="4"] {
   --lines: 4;
 }
+[data-ref-block="item-list-fields"] .r-form-card,
 :is([data-ref-block^="template-list-"], [data-ref-block^="template-form-"]) :is(.r-form-card, .r-stat) {
   box-shadow: inset 0 0 0 1px var(--cb-line-card);
 }
@@ -6057,7 +6061,11 @@ div.r-textarea textarea {
   font-weight: 500;
 }
 .r-item-code,
-.r-item-meta,
+.r-item-meta {
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
 .r-item-status {
   color: var(--cb-muted);
   font-size: var(--cb-type-micro-size);

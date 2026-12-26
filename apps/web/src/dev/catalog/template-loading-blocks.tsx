@@ -22,6 +22,7 @@ import {
   ObjectRow,
   OverviewPage,
   RadioGroup,
+  ReferenceScreen,
   Select,
   SettingsPage,
   SpanWaterfall,
@@ -271,35 +272,39 @@ function settingsBlocks(): ReactNode {
   return (
     <>
       <RefBlock id="template-settings-default" width={W} height={H}>
-        <SettingsPage
-          header={SETTINGS_HEADER}
-          nav={SETTINGS_NAV}
-          activeNav="org"
-          actionRow={SETTINGS_ROW}
-        >
-          <FormSection id="org" title="组织信息" description="名称显示在顶栏与邀请邮件中。">
-            <Field label="组织名称">
-              <Input defaultValue="示例组织" />
-            </Field>
-            <Field label="时区">
-              <Input defaultValue="UTC+8 北京" />
-            </Field>
-          </FormSection>
-          <FormSection id="security" title="安全" description="登录与会话的规则。">
-            <Field label="会话时长">
-              <Input defaultValue="12 小时" />
-            </Field>
-          </FormSection>
-        </SettingsPage>
+        <ReferenceScreen>
+          <SettingsPage
+            header={SETTINGS_HEADER}
+            nav={SETTINGS_NAV}
+            activeNav="org"
+            actionRow={SETTINGS_ROW}
+          >
+            <FormSection id="org" title="组织信息" description="名称显示在顶栏与邀请邮件中。">
+              <Field label="组织名称">
+                <Input defaultValue="示例组织" />
+              </Field>
+              <Field label="时区">
+                <Input defaultValue="UTC+8 北京" />
+              </Field>
+            </FormSection>
+            <FormSection id="security" title="安全" description="登录与会话的规则。">
+              <Field label="会话时长">
+                <Input defaultValue="12 小时" />
+              </Field>
+            </FormSection>
+          </SettingsPage>
+        </ReferenceScreen>
       </RefBlock>
       <RefBlock id="template-settings-loading" width={W} height={H}>
-        <SettingsPage
-          header={{ ...SETTINGS_HEADER, title: "" }}
-          nav={SETTINGS_NAV}
-          activeNav="org"
-          actionRow={SETTINGS_ROW}
-          loading={{ sections: [{ fields: 2 }, { fields: 1 }] }}
-        />
+        <ReferenceScreen>
+          <SettingsPage
+            header={{ ...SETTINGS_HEADER, title: "" }}
+            nav={SETTINGS_NAV}
+            activeNav="org"
+            actionRow={SETTINGS_ROW}
+            loading={{ sections: [{ fields: 2 }, { fields: 1 }] }}
+          />
+        </ReferenceScreen>
       </RefBlock>
       {/* Control groups that are no Field: card radios with a hint, a KeyValue, a switch row. */}
       <RefBlock id="template-settings-radio-cards" width={W} height={H}>
