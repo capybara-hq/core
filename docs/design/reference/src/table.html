@@ -27,9 +27,6 @@
 <section data-ref-block="table-empty" style="width:var(--cb-layout-content)">
   <template data-fixture="table" data-opts='{"state": "empty"}'></template>
 </section>
-<section data-ref-block="table-narrow" data-mobile-sizes style="width:390px">
-  <template data-fixture="table" data-opts='{"narrow": true, "rows": 3}'></template>
-</section>
 <section data-ref-block="table-paged" style="width:var(--cb-layout-content)">
   <template data-fixture="table-paged"></template>
 </section>
@@ -38,6 +35,11 @@
 </section>
 <section data-ref-block="table-paged-loading" style="width:var(--cb-layout-content)">
   <template data-fixture="table-paged" data-opts='{"variant": "loading"}'></template>
+</section>
+<!-- Keep the variable-height compact records after the wide examples so fractional
+     line boxes cannot change the raster origin of every following table. -->
+<section data-ref-block="table-narrow" data-mobile-sizes style="width:390px">
+  <template data-fixture="table" data-opts='{"narrow": true, "rows": 3}'></template>
 </section>
 </div>
 </main>

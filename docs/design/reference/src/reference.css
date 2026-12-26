@@ -313,6 +313,9 @@ textarea {
   color: var(--cb-disabled);
   font-weight: 400;
 }
+.r-btn[data-variant="default"][data-state~="loading"]:disabled {
+  color: var(--cb-ink);
+}
 .r-btn[data-state~="loading"] {
   position: relative;
   cursor: progress;
@@ -3518,6 +3521,9 @@ div.r-textarea textarea {
 
 /* ── Title bar ── */
 
+.r-titlebar > .r-icon-btn {
+  flex: none;
+}
 .r-titlebar-stage {
   height: 100%;
 }
@@ -4568,10 +4574,6 @@ div.r-textarea textarea {
   height: var(--cb-touch-hit);
   border-color: transparent;
   background: var(--cb-selected);
-}
-.r-ph[data-narrow] .r-ph-tabs:has(.r-ph-tablist) {
-  border-bottom: 0;
-  box-shadow: inset 0 -1px 0 var(--cb-line-soft);
 }
 .r-ph[data-narrow] .r-ph-tablist > span {
   height: var(--cb-touch-hit);

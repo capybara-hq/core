@@ -416,10 +416,8 @@
   width: 240px;
   max-width: 100%;
 }
-/* Compact (below 600; design spec §4.2 "Compact head"): the search takes its own full-width line
-   above the tabs, and the tabs take theirs: 2-3 tabs a segmented control (Tabs
-   `look="segmented-compact"`, display.css), 4+ a sideways-scrolling row of touch.hit tabs. The
-   query is ClassForms' compact one (the complement of min-width 600). */
+/* Compact search sits above the scrolling tabs. The header owns one continuous
+   bottom border, including the space beyond the last tab. */
 @media not all and (min-width: 600px) {
   /* The placeholders follow the loaded parts' phone sizes (44 px tabs), so nothing moves. */
   .cb-pageheader-tabs .cb-pageheader-tab-slots {
@@ -443,10 +441,6 @@
   .cb-pageheader-search .cb-input {
     border-color: transparent;
     background: var(--cb-selected);
-  }
-  /* A segmented control carries its own frame: no underline row under it. */
-  .cb-pageheader-tabs:has(> .cb-tabs[data-look="segmented-compact"]) {
-    border-bottom: 0;
   }
 }
 

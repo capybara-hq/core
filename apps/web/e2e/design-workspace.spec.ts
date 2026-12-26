@@ -345,3 +345,11 @@ test("a compact project card keeps the short title, attention and status readabl
     expect.soft(await head.evaluate((el) => el.clientWidth >= el.scrollWidth)).toBe(true);
   }
 });
+
+test("compact page header retains one baseline under its scrolling tabs", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 804 });
+  await page.goto("/dev/ui/reference/page-header");
+  const row = page.locator('[data-ref-block="page-header-narrow"] .cb-pageheader-tabs');
+  await expect(row).toHaveCSS("border-bottom-width", "1px");
+  await expect(row.getByRole("tablist")).toHaveCSS("border-bottom-width", "0px");
+});
