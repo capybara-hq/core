@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.229
+
+### Patch Changes
+
+- fef0c77: Deliver Stop to a running local agent without starting or resuming the device. Keep the request scoped to the conversation owner and the existing host service.
+
 ## 0.1.0-rc.228
 
 ### Patch Changes
