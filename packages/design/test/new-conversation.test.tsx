@@ -474,12 +474,15 @@ describe("QuickActions (spec §6.16.27)", () => {
     wrap(box(<QuickActions items={ITEMS} onPick={onPick} />));
     // closed: no line of links over the composer
     expect(screen.queryAllByRole("menuitem")).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "常用任务" }));
+    const trigger = screen.getByRole("button", { name: "常用任务" });
+    await user.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("menu", { name: "常用任务" })).toBeTruthy();
     const items = screen.getAllByRole("menuitem");
     expect(items.map((i) => i.textContent)).toEqual(ITEMS.map((i) => i.title));
     await user.click(items[5] as HTMLElement);
     expect(onPick).toHaveBeenLastCalledWith("q6");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("menu")).toBeNull();
   });
 

@@ -983,6 +983,10 @@ span.cb-title-btn {
 .cb-composer-options.cb-btn .cb-icon {
   flex: none;
 }
+.cb-composer-bar [data-part="quick-actions"][aria-expanded="true"] {
+  color: var(--cb-ink);
+  background: var(--cb-hover);
+}
 /* The prompt suggestion's touch button (§6.16.2, state `suggestion`): before send, keeps its size. */
 .cb-composer-bar > .cb-composer-suggestion-use.cb-btn {
   flex: none;
