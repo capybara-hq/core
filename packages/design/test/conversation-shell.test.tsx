@@ -374,7 +374,7 @@ function titleBarWidthFor(n: number): number {
   return w;
 }
 
-const pickers = (over: Partial<ComposerBoxProps["pickers"]> = {}): ComposerBoxProps["pickers"] => ({
+const pickers = (over: Partial<ComposerBoxProps["pickers"]> = {}) => ({
   agent: {
     label: "切换 agent",
     value: "研究助手",

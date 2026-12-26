@@ -25,7 +25,12 @@ import {
   type ComposerTrigger,
 } from "./composer-editor/index";
 import type { ComposerMenuCaret, ComposerMenuCombobox } from "./composer-menu";
-import { ComposerOptions } from "./composer-options";
+import {
+  ComposerOptions,
+  type ComposerSelection,
+  type ComposerUsage,
+  useComposerSelection,
+} from "./composer-options";
 import { type ComposerPlace, ComposerPlaceStrip } from "./composer-place";
 import { ContextMeter } from "./context-meter";
 import { ConvMenu, type ConvMenuEntry } from "./menu";
@@ -380,6 +385,7 @@ export function Picker({
       align={align}
       open={open}
       onOpenChange={(o) => {
+        if (o && disabled) return;
         setOpen(o);
         if (o) onOpen?.();
       }}
@@ -488,7 +494,7 @@ export type ComposerBoxProps = {
     agent?: PickerProps;
     device?: PickerProps;
     permission?: PickerProps;
-    model: PickerProps;
+    model?: PickerProps;
     effort?: PickerProps;
   };
   /**
@@ -500,6 +506,10 @@ export type ComposerBoxProps = {
    * sheet, on the row above the pill.
    */
   place?: ComposerPlace;
+  /** Replaces model, effort, permission and mode together. Agent and device remain host pickers. */
+  selection?: ComposerSelection;
+  /** A supplied usage group replaces the percentage-only context input. */
+  usage?: ComposerUsage;
   /** The reference set and catalog only: draw the medium form (600 to 840) in a wide window. */
   referenceForm?: "medium";
   /**
@@ -601,10 +611,12 @@ export function ComposerBox({
   attachOpen,
   menu,
   pickers,
-  mode,
+  selection,
+  usage,
+  mode: hostMode,
   quickActions,
   agents,
-  context,
+  context: hostContext,
   send,
   autoFocus,
   suggestion,
@@ -614,6 +626,15 @@ export function ComposerBox({
   frame = true,
 }: ComposerBoxProps): JSX.Element {
   const t = useDesignT();
+  const controlled = useComposerSelection(selection);
+  const model = selection ? controlled.model : pickers.model;
+  const effort = selection ? controlled.effort : pickers.effort;
+  const mode = selection ? controlled.mode : hostMode;
+  // A locked model still leaves an independently selectable effort reachable.
+  const separateEffort = !model || (selection && (model.locked || effort?.locked));
+  const permission = selection || mode ? undefined : pickers.permission;
+  const device = place ? undefined : pickers.device;
+  const context = usage ? usage.context : hostContext;
   // The prompt suggestion shows only over an empty, idle draft (a skill token is not empty).
   const suggested = suggestion && segments.length === 0 && !hint ? suggestion : undefined;
   // A touch device has no Tab key: the suggestion gets a button. Read after mounting, never in
@@ -795,14 +816,15 @@ export function ComposerBox({
     ) : null;
   // The settings chip (the touch form): "<model> · <effort>", the device only without the top
   // strip, the permission only without the mode button.
-  const options = (
-    <ComposerOptions
-      {...(pickers.device && !place ? { device: pickers.device } : {})}
-      {...(pickers.permission && !mode ? { permission: pickers.permission } : {})}
-      model={pickers.model}
-      {...(pickers.effort ? { effort: pickers.effort } : {})}
-    />
-  );
+  const options =
+    model || effort || device || permission ? (
+      <ComposerOptions
+        {...(device ? { device } : {})}
+        {...(permission ? { permission } : {})}
+        {...(model ? { model } : {})}
+        {...(effort ? { effort } : {})}
+      />
+    ) : null;
   return (
     <ComposerFrame
       busy={send.busy === true}
@@ -819,6 +841,11 @@ export function ComposerBox({
       }
     >
       {tokenWarning ?? refusal}
+      {controlled.error ? (
+        <BoxScope kind="composer">
+          <Callout tone="fail">{controlled.error}</Callout>
+        </BoxScope>
+      ) : null}
       {attachments}
       {/* The text box (part composer.box): the text with + and send. In the mobile form it is the
           floating pill, the control row above and below it; 600 and up it draws no box of its own
@@ -886,7 +913,7 @@ export function ComposerBox({
           touch form the bar draws nothing: its pickers hide, the mode and the settings chip go to
           the row above the pill, the meter into the pill and the quick actions with the agents
           chip under it (CSS). */}
-      <div className="cb-composer-bar" data-part="composer-bar">
+      <div key={selection?.scopeKey} className="cb-composer-bar" data-part="composer-bar">
         {pickers.agent ? <Picker {...pickers.agent} /> : null}
         {pickers.device && !place ? (
           <span className="cb-composer-pickers" data-part="composer-device">
@@ -899,22 +926,35 @@ export function ComposerBox({
             {agents ?? null}
           </span>
         ) : null}
-        <span className="cb-composer-pickers" data-part="composer-pickers">
-          <Picker
-            {...pickers.model}
-            searchable
-            {...(pickers.effort ? { effort: pickers.effort } : {})}
-          />
-        </span>
+        {model || effort ? (
+          <span className="cb-composer-pickers" data-part="composer-pickers">
+            {model ? (
+              <Picker {...model} searchable {...(effort && !separateEffort ? { effort } : {})} />
+            ) : null}
+            {effort && separateEffort ? <Picker {...effort} /> : null}
+          </span>
+        ) : null}
         <span className="cb-grow" />
-        {context ? <ContextMeter pct={context.pct} over={context.over} /> : null}
+        {context && "pct" in context && Number.isFinite(context.pct) ? (
+          <ContextMeter pct={context.pct} over={context.over} />
+        ) : context &&
+          "used" in context &&
+          Number.isFinite(context.used) &&
+          context.used >= 0 &&
+          Number.isFinite(context.total) &&
+          context.total > 0 ? (
+          <ContextMeter
+            pct={(context.used / context.total) * 100}
+            over={context.over === true || context.used > context.total}
+          />
+        ) : null}
         {mode ? (
           <span className="cb-composer-mode" data-part="composer-mode">
             <ModeMenu {...mode} named />
           </span>
-        ) : pickers.permission ? (
+        ) : permission ? (
           <span className="cb-composer-pickers" data-part="composer-permission">
-            <Picker {...pickers.permission} align="end" />
+            <Picker {...permission} align="end" />
           </span>
         ) : null}
         {options}

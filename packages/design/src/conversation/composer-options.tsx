@@ -6,6 +6,8 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -20,7 +22,8 @@ import { SheetGroup, SheetRow } from "../overlays/sheet-parts";
 import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { useMobileSizes } from "../shell/touch";
-import type { PickerProps, PickerUnavailableItem } from "./composer";
+import type { PickerItem, PickerProps, PickerUnavailableItem } from "./composer";
+import type { ModeMenuProps } from "./mode-menu";
 import {
   arrangePickerGroups,
   filterPickerGroups,
@@ -51,10 +54,221 @@ export function shortDeviceLabel(label: string): string {
   return s || label;
 }
 
+/** The host applies changes. A successful request alone never changes the displayed value. */
+export type ComposerSelectionResult =
+  | { status: "applied" }
+  | { status: "cancelled" }
+  | { status: "failed"; message: string };
+
+type Choice = Pick<PickerItem, "id" | "label" | "icon" | "tag" | "pinned" | "detail"> & {
+  hint?: string;
+  disabledReason?: string;
+  /** Provider heading for a model. Keep adjacent options under the same heading. */
+  group?: string;
+};
+
+export type ComposerSelector<Option extends Choice = Choice> = {
+  label: string;
+  selectedId: string | null;
+  /** A recorded value absent from refreshed choices, or the host's unselected placeholder. */
+  selectedLabel?: string;
+  options: readonly Option[];
+  /** Host-owned menu affordances. Unavailable rows can be requested but never selected. */
+  menu?: Pick<PickerProps, "note" | "notice" | "action" | "onOpen">;
+  unavailable?: readonly (PickerUnavailableItem & { group?: string })[];
+  disabledReason?: string;
+  onSelect(id: string): Promise<ComposerSelectionResult>;
+};
+
+type ModePolicy = {
+  tier: "read-only" | "ask" | "edits" | "auto" | "full";
+  requiresOwnerReview: boolean;
+  canSwitch: boolean;
+  restarts: boolean;
+};
+
+type ModeChoice = Choice &
+  ({ policy: ModePolicy; tierLabel: string } | { policy?: never; tierLabel?: never });
+
+type ModeSelector = ComposerSelector<ModeChoice> &
+  Pick<ModeMenuProps, "hint" | "manage"> &
+  ({ kind: "cloud" | "launch" } | { kind: "session"; unavailableReason: string });
+
+/** One controlled target. Bind scope to org, target, device and draft or conversation. */
+export type ComposerSelection = {
+  scopeKey: string;
+  model?: ComposerSelector;
+  effort?: ComposerSelector;
+  /** The host owns restart confirmation, owner review and revision checks. */
+  mode?: ModeSelector;
+};
+
+/** Context and account limits are independent. A zero remaining ratio means depleted. */
+export type ComposerUsage = {
+  context?: { pct: number; over: boolean } | { used: number; total: number; over?: boolean };
+  onCompact?(): Promise<void>;
+  accountWindows?: readonly {
+    id: string;
+    label: string;
+    remainingRatio: number;
+    /** An ISO instant with an explicit time zone. */
+    resetsAt?: string;
+  }[];
+};
+
+function switchReason(selector: ModeSelector, option: ModeChoice) {
+  if (option.disabledReason !== undefined || selector.kind !== "session")
+    return option.disabledReason;
+  const p = option.policy;
+  if (
+    p?.canSwitch !== true ||
+    typeof p.restarts !== "boolean" ||
+    typeof p.requiresOwnerReview !== "boolean" ||
+    !["read-only", "ask", "edits", "auto", "full"].includes(p.tier) ||
+    !option.tierLabel
+  )
+    return selector.unavailableReason;
+  return undefined;
+}
+
+function selectedLabel(selector: ComposerSelector) {
+  return (
+    selector.options.find((o) => o.id === selector.selectedId)?.label ??
+    selector.selectedLabel ??
+    selector.label
+  );
+}
+
+/** Project each render from the host. Only the pending request and the recovery line are local. */
+export function useComposerSelection(selection?: ComposerSelection) {
+  const t = useDesignT();
+  const scopeKey = selection?.scopeKey;
+  // A return to the same device creates a fresh scope. Native menu callbacks may outlive a render.
+  const scope = useMemo(() => ({ scopeKey }), [scopeKey]);
+  const active = useRef<{ scope: typeof scope; pending: boolean } | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  useLayoutEffect(() => {
+    active.current = { scope, pending: false };
+    setPending(false);
+    setError(undefined);
+    return () => {
+      active.current = null;
+    };
+  }, [scope]);
+
+  async function pick(selector: ComposerSelector, id: string) {
+    const request = active.current;
+    if (
+      request?.scope !== scope ||
+      request.pending ||
+      selector.disabledReason !== undefined ||
+      selector.selectedId === id
+    )
+      return;
+    request.pending = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      const result = await selector.onSelect(id);
+      if (active.current === request && result.status === "failed") {
+        setError(result.message || t("overlay.actionFailed"));
+      }
+    } catch {
+      if (active.current === request) setError(t("overlay.actionFailed"));
+    } finally {
+      if (active.current === request) {
+        request.pending = false;
+        setPending(false);
+      }
+    }
+  }
+
+  function picker(selector: ComposerSelector): PickerProps {
+    const groups: PickerProps["groups"] = [];
+    for (const { group, hint, disabledReason, ...option } of selector.options) {
+      let last = groups.at(-1);
+      if (!last || last.label !== group) {
+        last = { ...(group !== undefined ? { label: group } : {}), items: [] };
+        groups.push(last);
+      }
+      last.items.push({
+        ...option,
+        checked: selector.selectedId === option.id,
+        ...(hint ? { description: hint } : {}),
+        ...(disabledReason !== undefined ? { disabled: true, tag: disabledReason } : {}),
+      });
+    }
+    for (const { group, ...row } of selector.unavailable ?? []) {
+      const target = groups.find((g) => g.label === group);
+      if (target) {
+        target.unavailable ??= [];
+        target.unavailable.push(row);
+      } else {
+        groups.push({
+          ...(group !== undefined ? { label: group } : {}),
+          items: [],
+          unavailable: [row],
+        });
+      }
+    }
+    return {
+      ...selector.menu,
+      label: selector.label,
+      value: selectedLabel(selector),
+      groups,
+      disabled: pending,
+      ...(selector.disabledReason !== undefined
+        ? { locked: { hint: selector.disabledReason } }
+        : {}),
+      onPick(id) {
+        const choice = selector.options.find((o) => o.id === id);
+        if (choice && choice.disabledReason === undefined) void pick(selector, id);
+      },
+    };
+  }
+
+  function modes(selector: ModeSelector): ModeMenuProps {
+    return {
+      ...selector.menu,
+      ...(selector.hint ? { hint: selector.hint } : {}),
+      ...(selector.manage ? { manage: selector.manage } : {}),
+      label: selector.label,
+      status: selectedLabel(selector),
+      disabled: pending,
+      ...(selector.disabledReason !== undefined ? { locked: selector.disabledReason } : {}),
+      modes: selector.options.map((option) => {
+        const reason = switchReason(selector, option);
+        return {
+          id: option.id,
+          label: option.label,
+          checked: option.id === selector.selectedId,
+          icon: option.icon ?? "shield-check",
+          description: [option.tierLabel, option.hint].filter(Boolean).join(" · "),
+          disabled: pending || reason !== undefined,
+          ...(reason !== undefined || option.tag ? { tag: reason ?? option.tag } : {}),
+          ...(option.detail ? { detail: option.detail } : {}),
+        };
+      }),
+      onPickMode(id) {
+        const choice = selector.options.find((o) => o.id === id);
+        if (choice && switchReason(selector, choice) === undefined) void pick(selector, id);
+      },
+    };
+  }
+
+  return {
+    model: selection?.model && picker(selection.model),
+    effort: selection?.effort && picker(selection.effort),
+    mode: selection?.mode && modes(selection.mode),
+    error,
+  };
+}
+
 export type ComposerOptionsProps = {
   device?: PickerProps;
   permission?: PickerProps;
-  model: PickerProps;
+  model?: PickerProps;
   effort?: PickerProps;
   /**
    * The reference set and the catalog only: the model page drawn open in place over `page`, as
@@ -118,7 +332,7 @@ export function ComposerOptions({
   // the mobile form of the sheet (a Segmented for the effort, the note) follows the mobile sizes
   const touch = useMobileSizes() === true;
   const full = [
-    model.value,
+    model?.value,
     effort?.value,
     device?.value,
     permission?.value,
@@ -130,7 +344,7 @@ export function ComposerOptions({
     ...(permission
       ? [{ key: "permission", title: t("composer.options.permission"), picker: permission }]
       : []),
-    ...(effort && !model.groups.length && !model.locked && !model.action
+    ...(!model || (effort && !model.groups.length && !model.locked && !model.action)
       ? []
       : [{ key: "model", title: t("composer.options.model"), picker: model }]),
     ...(effort ? [{ key: "effort", title: t("composer.options.effort"), picker: effort }] : []),
@@ -146,7 +360,7 @@ export function ComposerOptions({
     setOpen(false);
     action?.onSelect();
   };
-  if (referenceSheet) {
+  if (model && referenceSheet) {
     return (
       <BottomSheetFrame
         title={t("composer.options.model")}
@@ -218,14 +432,18 @@ export function ComposerOptions({
           aria-label={`${name}: ${full.join(" · ")}`}
           title={full.join(" · ")}
         >
-          <span className="cb-options-value" data-part="options-model">
-            {shortModelLabel(model.value)}
-          </span>
+          {model ? (
+            <span className="cb-options-value" data-part="options-model">
+              {shortModelLabel(model.value)}
+            </span>
+          ) : null}
           {effort ? (
             <>
-              <span className="cb-options-sep" aria-hidden="true">
-                ·
-              </span>
+              {model ? (
+                <span className="cb-options-sep" aria-hidden="true">
+                  ·
+                </span>
+              ) : null}
               <span className="cb-options-value" data-part="options-effort" data-short="true">
                 {effort.value}
               </span>
@@ -233,9 +451,11 @@ export function ComposerOptions({
           ) : null}
           {device ? (
             <>
-              <span className="cb-options-sep" aria-hidden="true">
-                ·
-              </span>
+              {model || effort ? (
+                <span className="cb-options-sep" aria-hidden="true">
+                  ·
+                </span>
+              ) : null}
               <span className="cb-options-value" data-part="options-device">
                 {shortDeviceLabel(device.value)}
               </span>
@@ -260,7 +480,7 @@ export function ComposerOptions({
             : undefined
         }
       >
-        {page === "model" ? (
+        {page === "model" && model ? (
           <ModelPage
             picker={model}
             pageRef={modelPage}
@@ -331,7 +551,10 @@ function OptionsGroup({
             </Button>
           ) : null}
         </p>
-      ) : segmented && picker.groups.length === 1 ? (
+      ) : segmented &&
+        picker.groups.length === 1 &&
+        !picker.disabled &&
+        !picker.groups[0]?.items.some((it) => it.disabled) ? (
         <SegmentedItems title={title} picker={picker} />
       ) : (
         <div className="cb-options-list" role="radiogroup" aria-labelledby={titleId}>
@@ -339,10 +562,10 @@ function OptionsGroup({
             // biome-ignore lint/suspicious/noArrayIndexKey: the picker's groups have no ids; their order is fixed
             <div key={gi} className="cb-options-sub">
               {g.label ? <div className="cb-options-label">{g.label}</div> : null}
-              {g.items.map((it) => {
+              {g.items.map((it, index) => {
                 const disabled = picker.disabled === true || it.disabled === true;
                 // a described item: named by its label and tag, its sentence the description
-                const itemId = `${id}-${it.id}`;
+                const itemId = `${id}-${gi}-${index}`;
                 const described = it.description !== undefined;
                 const head = (
                   <>
