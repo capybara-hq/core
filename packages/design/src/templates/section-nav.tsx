@@ -29,10 +29,12 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
     // The column can turn into a row without a route change. Ignore height-only
     // updates so exploring other sections by hand does not snap back.
     let width = -1;
+    let contentWidth = -1;
     const reveal = () => {
-      if (width === nav.clientWidth) return;
+      if (width === nav.clientWidth && contentWidth === nav.scrollWidth) return;
       width = nav.clientWidth;
-      if (nav.scrollWidth <= width) return;
+      contentWidth = nav.scrollWidth;
+      if (contentWidth <= width) return;
       const box = nav.getBoundingClientRect();
       const item = current.getBoundingClientRect();
       // the edges fade over space.6 (the scroll hint, spec §6.4): an item under a fade is out of view
@@ -45,6 +47,8 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(reveal);
     observer.observe(nav);
+    // Font loading and the touch-size transition can resize the links after the row settles.
+    for (const link of nav.querySelectorAll(".cb-settings-nav-item")) observer.observe(link);
     return () => observer.disconnect();
   }, [activeNav]);
   // Beside the content the column is sticky in the body's scroller and scrolls on its own past
