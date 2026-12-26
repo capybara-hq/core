@@ -1,0 +1,105 @@
+/* The paper owns the gutter. All three bands share one centred content width (§4.3–4.4). */
+.r-paper-band {
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  padding-inline: var(--cb-space-6);
+}
+.r-paper-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding-bottom: var(--cb-space-6);
+}
+.r-paper-band > .r-tpl-head {
+  padding-inline: 0;
+}
+.r-paper-band > .r-tpl-main,
+.r-paper-band > .r-actionrow {
+  max-width: var(--cb-layout-content);
+  margin-inline: auto;
+  padding: 0;
+}
+.r-paper-footer {
+  background: var(--cb-panel-2);
+  border-top: 1px solid var(--cb-line-soft);
+}
+.r-paper-footer .r-actionrow {
+  height: calc(var(--cb-layout-action-row) - 1px);
+  border-top: 0;
+}
+.r-paper-band .r-ph-tabs {
+  align-items: end;
+  height: calc(var(--cb-control-default) + 2 * var(--cb-space-1) + 1px);
+}
+.r-paper-band .r-ph-tablist > span {
+  height: var(--cb-control-default);
+}
+.r-paper-band .r-form-card {
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
+}
+.r-paper-band .r-lcard-head {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-2);
+  font-weight: 500;
+}
+.r-paper-fill {
+  flex: 1;
+  min-width: 0;
+}
+.r-paper-stack {
+  display: grid;
+  gap: var(--cb-space-4);
+}
+.r-paper-actions {
+  display: flex;
+  gap: var(--cb-space-2);
+}
+.r-paper-lines {
+  display: grid;
+  gap: var(--cb-space-1);
+}
+.r-paper-pairs {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content 1fr;
+  gap: var(--cb-space-1) var(--cb-space-3);
+}
+.r-paper-pairs .r-lkv-row {
+  display: contents;
+}
+.r-paper-pairs .r-lkv-row:nth-child(even) dt {
+  margin-left: calc(var(--cb-space-7) - var(--cb-space-3));
+}
+.r-policy-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--cb-space-2);
+  padding: var(--cb-space-2) var(--cb-space-3);
+  border: 1px solid var(--cb-line);
+  border-radius: var(--cb-radius-md);
+}
+.r-policy-choice[aria-checked="true"] {
+  background: var(--cb-selected);
+  border-color: var(--cb-line-strong);
+}
+.r-policy-choice .r-radio {
+  margin-top: 3px;
+  background: var(--cb-field);
+  width: 14px;
+  height: 14px;
+}
+.r-policy-choice[aria-checked="true"] .r-radio {
+  border-color: var(--cb-accent);
+  background: radial-gradient(var(--cb-accent) 0 3px, transparent 3.5px);
+}
+.r-policy-status {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-3);
+}
+.r-paper-band .r-table {
+  border: 1px solid var(--cb-line-card);
+  border-radius: var(--cb-radius-md);
+}
+.r-paper-band .r-table tr:not(.r-row-skel) td {
+  height: var(--cb-row-default);
+}
