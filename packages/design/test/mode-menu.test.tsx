@@ -174,6 +174,15 @@ describe("ModeMenu", () => {
 
 describe("nextMode", () => {
   const modes = MODES.map((m) => ({ ...m }));
+  it("can reach the last available choice without a current mode", () => {
+    const choices = modes.map((m, i) => ({
+      ...m,
+      checked: false,
+      disabled: i !== modes.length - 1,
+    }));
+    expect(nextMode({ modes: choices })).toBe(choices.at(-1)?.id);
+    expect(nextMode({ modes: choices.slice(-1) })).toBe(choices.at(-1)?.id);
+  });
   it("moves to the next choosable mode, wrapping and skipping disabled ones", () => {
     expect(nextMode({ modes: modes.map((m) => ({ ...m, checked: m.id === "approve" })) })).toBe(
       "full",

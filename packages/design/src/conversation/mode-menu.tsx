@@ -165,7 +165,7 @@ export function ModeMenu(
 export function nextMode(p: Pick<ModeMenuProps, "modes" | "locked">): string | undefined {
   if (p.locked !== undefined) return undefined;
   const at = p.modes.findIndex((m) => m.checked);
-  for (let i = 1; i < p.modes.length; i++) {
+  for (let i = 1; i <= p.modes.length; i++) {
     const m = p.modes[(at + i + p.modes.length) % p.modes.length];
     if (m !== undefined && m.disabled !== true && !m.checked) return m.id;
   }

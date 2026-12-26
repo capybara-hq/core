@@ -1137,11 +1137,16 @@ describe("the conversation page (ConversationPage)", () => {
       await screen.findByText("hi");
       sendComposer("original");
       typeComposer("second");
+      expect(
+        (await screen.findByText(en.chat.deliveryUnknown)).closest('[role="alert"]'),
+      ).toBeTruthy();
       const user = userEvent.setup();
       await user.click(await screen.findByRole("button", { name: "Retry" }));
       const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
       expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
-      expect(screen.getByText("Message not sent")).toBeTruthy();
+      expect(screen.getByText("Message not sent").closest('[role="alert"]')?.textContent).toContain(
+        en.errors.validation_failed,
+      );
       expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeTruthy();
       await user.click(remove);
       expect(screen.queryByText(en.errors.validation_failed)).toBeNull();

@@ -117,10 +117,14 @@ export function PendingBubbles({ items }: { items: readonly PendingSend[] }) {
           />
           {p.retry && (
             <Stack direction="row" align="center" gap={8} wrap>
-              <Text variant="small" tone="warn">
-                {p.rejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
-              </Text>
-              {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
+              <div role="alert">
+                <Stack direction="row" gap={8} wrap>
+                  <Text variant="small" tone="warn">
+                    {p.rejected ? t("chat.deliveryRejected") : t("chat.deliveryUnknown")}
+                  </Text>
+                  {p.rejected && <Text variant="small">{p.rejected.reason}</Text>}
+                </Stack>
+              </div>
               <Button variant="ghost" density="dense" onClick={p.retry}>
                 {t("common.retry")}
               </Button>
