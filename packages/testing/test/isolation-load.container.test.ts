@@ -1013,6 +1013,15 @@ describe.skipIf(isolationSkip !== null)(
             await expect(replica.invoke()).rejects.toThrow();
             await expect(replica.invoke(otherOrg)).resolves.toBe(other);
 
+            // The hint can close lanes before the epoch poll observes the switch. Prove withdrawal
+            // first, then settle that epoch before the replacement's final grant read.
+            // biome-ignore lint/complexity/useLiteralKeys: drive the host's private epoch poll.
+            expect(await replica.host["grantEpoch"].refreshAfterCommit()).toBeDefined();
+            await waitFor(
+              async () => previous?.confirmedForCutover() === true,
+              5_000,
+              "old grant confirmation after org withdrawal",
+            );
             release();
             await replacement;
             expect(replica.registry.current(plugin)).not.toBe(previous);
