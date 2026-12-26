@@ -504,6 +504,24 @@ describe("ConversationPage new-conversation slots", () => {
     onCloseRight: () => {},
   };
 
+  it("shows decorative lake art only before the first send on the built-in theme", () => {
+    reducedMotion();
+    const start = { greeting: <Greeting text="Hello" /> };
+    const { container, rerender } = render(
+      <DesignProvider locale="en"><ConversationPage {...base} newConversation={start} /></DesignProvider>
+    );
+    const art = () => container.querySelectorAll('[data-part="lake"], [data-part="lake-mascot"]');
+    expect(art()).toHaveLength(2);
+    for (const item of art()) expect(item.getAttribute("aria-hidden")).toBe("true");
+    rerender(<DesignProvider locale="en"><ConversationPage {...base} thread="Hello" /></DesignProvider>);
+    expect(art()).toHaveLength(0);
+    rerender(<DesignProvider locale="en"><ConversationPage {...base} newConversation={{ ...start, scene: false }} /></DesignProvider>);
+    expect(art()).toHaveLength(0);
+    rerender(<DesignProvider locale="en" brand={brandOf("/custom.svg")}><ConversationPage {...base} newConversation={start} /></DesignProvider>);
+    expect(art()).toHaveLength(0);
+    expect(container.querySelector('[data-part="greeting-mark"]')?.getAttribute("src")).toBe("/custom.svg");
+  });
+
   it("draws the greeting and the agents row above the composer (the quick actions are in it)", () => {
     const { container } = wrap(
       <ConversationPage
