@@ -19,13 +19,15 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 - **Focused cases**. The ten viewport widths include 791 and 792. Container widths and
   actual devices require separate runs. The plugin checks used a bootstrap catalog,
   separate browser contexts and real organization memberships. The administrator
-  detail was denied to both org roles without a platform API request. The English
+  detail was denied to both org roles without a platform API request. The scoped
+  rerun at core `3fa447eac` covered 400 captures including the components tab. The English
   trigger sources link clipped after resizing in the first sweep. After tracking label
   size changes, the current link stayed in view in both languages.
 - **Official plugins**. The host loaded local packs through the isolated catalog.
   Project queries and memory views used test data via Playwright. The issue list restored
   row 83 at y=474.5 on desktop and y=411 on compact after Back. The selected graph
-  used three memories and reduced motion. Opening its controls preserved canvas pixels.
+  used three memories and reduced motion. Opening its controls preserved canvas pixels. At plugins `afed8739`, opening a
+  search hit moved focus to the detail panel and closing returned it to search.
   These runs do not verify live service data, release packages or operating system input.
 - **Open work**. Pending entries, unsupported fixture variants, real phone keyboard,
   assistive technology, Windows and deployment permissions remain separate gates.
@@ -63,7 +65,7 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 | `/admin/orgs` | ListPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Geometry checked | `sweep/_admin_orgs-zh-light-1440.png` |
 | `/admin/p/[plugin]/[id]` | DetailPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. DetailPage | `missing/observed.json` |
 | `/admin` | OverviewPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Geometry checked | `sweep/_admin-zh-light-1440.png` |
-| `/admin/plugins/[itemId]` | DetailPage | Member, org admin, super admin | OpenAI, inspect denial and platform requests | zh/en 320/390/768/791/792/840/841/1024/1440/1920 | Both | Geometry checked before theme scope follow-up | `plugins-{zh,en}/observed.json` |
+| `/admin/plugins/[itemId]` | DetailPage | Member, org admin, super admin | OpenAI, inspect denial and platform requests | zh/en 320/390/768/791/792/840/841/1024/1440/1920 | Both | Geometry checked after theme scope follow-up | `scope-{zh,en}/observed.json` |
 | `/admin/plugins/extensions/[name]` | DetailPage+SettingsPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. StatusPage | `missing/observed.json` |
 | `/admin/plugins/extensions/[name]/permissions` | WizardPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. StatusPage | `missing/observed.json` |
 | `/admin/plugins/extensions` | ListPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Geometry checked | `sweep/_admin_plugins_extensions-zh-light-1440.png` |
@@ -116,7 +118,7 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 | `/p/[plugin]/[id]` | DetailPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. DetailPage | `missing/observed.json` |
 | `/` | ConversationPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Conversation shell, no page heading expected | `sweep/_-zh-light-1440.png` |
 | `/plugins/[itemId]/enable` | WizardPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. StatusPage | `missing/observed.json` |
-| `/plugins/[itemId]` | DetailPage | Member, org admin, super admin | OpenAI, read requests per role | zh/en 320/390/768/791/792/840/841/1024/1440/1920 | Both | Geometry checked before theme scope follow-up | `plugins-{zh,en}/observed.json` |
+| `/plugins/[itemId]` | DetailPage | Member, org admin, super admin | OpenAI, read requests per role | zh/en 320/390/768/791/792/840/841/1024/1440/1920 | Both | Geometry checked after theme scope follow-up | `scope-{zh,en}/observed.json` |
 | `/plugins/extensions/[name]` | DetailPage+SettingsPage | super | Missing identifier or absent parameters, direct navigation | zh 1440/390, en 320 | zh light, en dark | Fallback only, success state pending. StatusPage | `missing/observed.json` |
 | `/plugins/extensions` | ListPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Geometry checked | `sweep/_plugins_extensions-zh-light-1440.png` |
 | `/plugins` | ListPage | Super admin | Direct visit, resize, heading and overflow | zh 1440/390, en 1024/320 | zh light, en dark | Geometry checked | `sweep/_plugins-zh-light-1440.png` |
@@ -163,7 +165,7 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 | `local-agents · org.page ?view=settings` | DetailPage | — | settings | — | — | Pending | — |
 | `local-agents · org.page ?view=detail` | FormPage | — | deviceId, kind, unavailable fallback | — | — | Pending | — |
 | `local-agents · org.page ?view=add` | ListPage | — | add flow | — | — | Pending | — |
-| `memory · org.page overview` | host DetailPage | Test admin, member fixture | legend and actions, selected node, zoom, touch | zh 320/390/840/1440 | Light | Identical selected canvas before and after toggling controls | `../08-D-plugins/selected2.log` |
+| `memory · org.page overview` | host DetailPage | Test admin, member fixture | legend and actions, selected node, zoom, touch | zh 320/390/840/1440 | Light | Identical selected canvas before and after toggling controls | `../08-D-plugins/focus.log` |
 | `theme-cyberpunk · conversation.properties.section RunHud` | slot | — | slot | — | — | Pending | — |
 | `theme-cyberpunk · shell.overlay Scanlines` | slot | — | slot | — | — | Pending | — |
 | `theme-cyberpunk · shell.overlay Boot` | slot | — | slot | — | — | Pending | — |
