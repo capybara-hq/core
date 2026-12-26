@@ -187,6 +187,22 @@ describe("AppShell", () => {
     expect(screen.getByText("前往概览")).toBeTruthy();
   });
 
+  it("keeps browser search in the sidebar across the medium and expanded boundary", async () => {
+    const media = matchMediaFor(841);
+    window.matchMedia = media.matchMedia;
+    const { container } = zh(shell());
+    for (const width of [841, 840, 600, 841]) {
+      act(() => media.resize(width));
+      expect(container.querySelector(".cb-shell-rail-toggle, .cb-band-search")).toBeNull();
+      expect(container.querySelector('[data-part="search"]')).not.toBeNull();
+      expect(container.querySelector(".cb-shell")?.getAttribute("data-cap-state")).toContain(
+        width === 841 ? "size=expanded" : "size=medium",
+      );
+    }
+    await userEvent.click(screen.getByRole("button", { name: /搜索/ }));
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
   it("the sidebar's search button opens the command palette", async () => {
     zh(shell(<div />));
     const sidebarEl = document.querySelector('[data-part="sidebar"]') as HTMLElement;

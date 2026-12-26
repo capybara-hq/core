@@ -476,9 +476,18 @@ describe("the drawer from the menu button", () => {
     expect(visits).toEqual(["/inbox", "/chat/c1"]);
   });
 
-  it("search closes the drawer and opens the command palette", async () => {
-    window.matchMedia = matchMediaFor(390).matchMedia;
-    render(shell({ drawer: drawerData() }));
+  it("moves browser search to the drawer on compact and opens the palette", async () => {
+    const media = matchMediaFor(840);
+    window.matchMedia = media.matchMedia;
+    const { container } = render(shell({ drawer: drawerData() }));
+    for (const width of [599, 600, 390, 320]) {
+      act(() => media.resize(width));
+      expect(
+        container.querySelector(".cb-shell-rail-toggle, .cb-band-search, [data-native-nav]"),
+      ).toBeNull();
+      expect(container.querySelector('[data-part="sidebar"]') === null).toBe(width < 600);
+      if (width < 600) expect(menuButton()).not.toBeNull();
+    }
     await userEvent.click(menuButton() as HTMLElement);
     await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: "搜索" }));
     await waitFor(() => expect(drawerEl()).toBeNull());
