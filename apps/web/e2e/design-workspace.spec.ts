@@ -115,7 +115,7 @@ for (const colorScheme of ["light", "dark"] as const) {
           expect(
             await pager.evaluate(
               (p) =>
-                (p.closest(".cb-table-box")?.getBoundingClientRect().bottom ?? Number.NaN) -
+                (p.closest(".cb-list-records")?.getBoundingClientRect().bottom ?? Number.NaN) -
                 p.getBoundingClientRect().bottom,
             ),
           ).toBe(1);
