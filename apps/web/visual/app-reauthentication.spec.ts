@@ -33,8 +33,9 @@ for (const [locale, messages] of [
       const dialog = page.getByRole("dialog", { name: messages.reauthentication.title });
       const password = dialog.getByLabel(messages.reauthentication.password);
       await expect(password).toBeVisible();
-      // The compact Dialog uses a bottom sheet and leaves the software keyboard closed.
+      // The compact dialog keeps focus off the password field until the user asks to type.
       if (width >= 600) await expect(password).toBeFocused();
+      else await expect(password).not.toBeFocused();
       await expect(
         dialog.getByRole("button", { name: messages.reauthentication.verify }),
       ).toBeDisabled();
