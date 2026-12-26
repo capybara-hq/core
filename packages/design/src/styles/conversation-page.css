@@ -2736,7 +2736,6 @@ button.cb-property-row {
     max-width: 100%;
     min-height: 34px;
     height: 34px;
-    padding: 0 var(--cb-space-1);
   }
   .cb-composer-bar > .cb-context-meter {
     width: 34px;
