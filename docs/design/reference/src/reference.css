@@ -3991,6 +3991,9 @@ div.r-textarea textarea {
   border-radius: var(--cb-radius-md);
   background: var(--cb-panel);
 }
+.r-psec:not([data-inset="box"]) {
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
+}
 .r-psec-head {
   display: flex;
   justify-content: space-between;

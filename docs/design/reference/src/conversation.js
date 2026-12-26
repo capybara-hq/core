@@ -1400,7 +1400,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function panelHeader(o) {
     const back = o.back ? iconBtn("chevron-left", K.back) : "";
     const badge = o.type ? typeBadge(o.type) : "";
-    const meta = o.meta ? `<span class="r-faint r-small r-nowrap">${o.meta}</span>` : "";
+    const meta = o.meta ? `<span class="r-faint r-small r-nowrap r-inline">${o.meta}</span>` : "";
     const title = o.switcher === false
       ? `<span class="r-panel-title r-ellipsis">${esc(o.title)}</span>`
       : `<button class="r-panel-title r-btn" data-variant="ghost"${o.switching ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}><span class="r-ellipsis">${esc(o.title)}</span>${icon("chevron-down", 14)}</button>`;
@@ -1502,7 +1502,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         break;
       case "subagent": {
         const s = S.running[0];
-        inner = `${panelHeader({ back: true, switcher: false, title: s.description, meta: `<span class="r-inline">${spin()}${esc(s.duration)}</span>`, actions: [btn(K.stop, "default")] })}${subPanelBody()}`;
+        inner = `${panelHeader({ back: true, switcher: false, title: s.description, meta: `${spin()}${esc(s.duration)}`, actions: [btn(K.stop, "default")] })}${subPanelBody()}`;
         break;
       }
       case "switcher":
@@ -1607,7 +1607,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return `<div class="r-ucol"><div class="r-bubble">有需要规整的吗？</div></div>${prose("<p>文件较多，我先让子智能体列出完整目录树，同时对照流程实际读写的文件。</p>")}<div class="r-chatcol">${subGroup({ state: "running" })}</div>${prose("<p>目录树还在生成，我先整理当前版本流程引用的文件和文件夹 ID……</p>")}`;
     if (kind === "file")
       return `<div class="r-ucol"><div class="r-bubble">把差异整理成表格</div></div>${toolGroup(T.done.slice(0, 3))}${prose("<p>整理好了，一共 14 行差异，按收款人汇总在第二个工作表：</p>")}${fileCard(FI.outputs[0])}`;
-    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Bash</b> <span class="r-faint">正在核对总账 · ${esc(C.stats.elapsed)}</span></span></div>`;
+    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Bash</b> <span class="r-faint">正在核对总账</span></span><span class="r-faint r-nowrap"> · ${esc(C.stats.elapsed)}</span></div>`;
   }
 
   function template(o) {
