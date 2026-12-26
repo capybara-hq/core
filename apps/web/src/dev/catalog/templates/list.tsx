@@ -5,8 +5,10 @@ import {
   DataTable,
   Icon,
   Input,
+  KeyValue,
   ListPage,
   Select,
+  Sheet,
   Sparkline,
   Stack,
   StatusMark,
@@ -39,6 +41,7 @@ const COLUMNS: Column<AgentRow>[] = [
   },
   {
     key: "model",
+    secondary: true,
     header: "模型",
     width: 136,
     cell: (a) => (
@@ -49,6 +52,7 @@ const COLUMNS: Column<AgentRow>[] = [
   },
   {
     key: "runs",
+    secondary: true,
     header: "24H 运行",
     width: 116,
     cell: (a) => (
@@ -65,7 +69,7 @@ const COLUMNS: Column<AgentRow>[] = [
     align: "right",
     cell: (a) => <Text tone={rateTone(a.rate)}>{a.rate}</Text>,
   },
-  { key: "owner", header: "所有者", width: 56, cell: (a) => a.owner },
+  { key: "owner", secondary: true, header: "所有者", width: 56, cell: (a) => a.owner },
   {
     key: "updated",
     header: "更新",
@@ -133,7 +137,7 @@ const LIST_AGENTS = Array.from({ length: Math.ceil(128 / AGENTS.length) }, (_, b
   .flat()
   .slice(0, 128);
 
-function ListBody() {
+function ListBody({ onOpen }: { onOpen: (agent: AgentRow) => void }) {
   const [search, setSearch] = useState("");
   const query = search.trim().toLowerCase();
   const [source, setSource] = useState("all");
@@ -227,7 +231,14 @@ function ListBody() {
         rowLabel={(a) => a.name}
         selection={{ selected, onChange: setSelected }}
         bulkActions={() => <Button density="dense">停用</Button>}
-        rowMenu={() => AGENT_MENU}
+        onOpen={onOpen}
+        rowMenu={(agent) =>
+          AGENT_MENU.map((item) =>
+            item !== "separator" && item.shortcut === "↵" && item.onSelect
+              ? { ...item, onSelect: () => onOpen(agent) }
+              : item,
+          )
+        }
         sort={{
           ...sort,
           onChange: (key, dir) => {
@@ -267,11 +278,29 @@ function ListBody() {
   );
 }
 
-/** T2 列表：智能体（e-list）。 */
+/** T2 agent list with the complete record available at every width. */
 export function ListTemplate() {
+  const [detail, setDetail] = useState<AgentRow | null>(null);
   return (
     <FixtureShell nav="agents">
-      <ListBody />
+      <ListBody onOpen={setDetail} />
+      {detail ? (
+        <Sheet
+          open
+          title={detail.name}
+          meta={detail.ver}
+          onOpenChange={(open) => {
+            if (!open) setDetail(null);
+          }}
+        >
+          <KeyValue
+            rows={COLUMNS.filter((column) => column.key !== "name").map((column) => ({
+              k: column.header,
+              v: column.cell(detail),
+            }))}
+          />
+        </Sheet>
+      ) : null}
     </FixtureShell>
   );
 }
