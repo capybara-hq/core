@@ -687,7 +687,7 @@ describe("controlled composer selections", () => {
         model: { ...model(onSelect), disabledReason: "Fixed at launch" },
       }),
     );
-    expect(screen.getByTitle("Fixed at launch").textContent).toBe("Current");
+    expect(screen.getByTitle("Current: Fixed at launch").textContent).toBe("Current");
     const open = () =>
       userEvent.click(screen.getByRole("button", { name: "Permissions: Recorded" }));
     await open();

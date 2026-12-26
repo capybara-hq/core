@@ -251,8 +251,7 @@ export function Picker({
    */
   density?: Density;
   /**
-   * The top strip's pickers (§6.16.2): a locked one's tooltip leads with its whole value, which a
-   * long project name cuts with an ellipsis.
+   * Include a locked value in its tooltip when the tray or toolbar may truncate it.
    */
   titled?: boolean;
 }): JSX.Element {
@@ -294,6 +293,14 @@ export function Picker({
       </Button>
     );
   }
+  const summary = (
+    <span className="cb-model-summary">
+      <span className="cb-picker-value" data-part="picker-value">
+        {value}
+      </span>
+      {detailNode}
+    </span>
+  );
   if (locked) {
     return (
       <span
@@ -303,8 +310,7 @@ export function Picker({
         title={titled ? `${full}: ${locked.hint}` : locked.hint}
       >
         {leading}
-        <span className="cb-picker-value">{value}</span>
-        {detailNode}
+        {summary}
       </span>
     );
   }
@@ -421,12 +427,7 @@ export function Picker({
           data-short={isShortPickerValue(full) ? "true" : undefined}
         >
           {leading}
-          <span className="cb-model-summary">
-            <span className="cb-picker-value" data-part="picker-value">
-              {value}
-            </span>
-            {detailNode}
-          </span>
+          {summary}
           <Icon name="chevron-down" size={12} />
         </Button>
       }
@@ -896,9 +897,14 @@ export function ComposerBox({
           {model || effort ? (
             <span className="cb-composer-pickers" data-part="composer-pickers">
               {model ? (
-                <Picker {...model} searchable {...(effort && !separateEffort ? { effort } : {})} />
+                <Picker
+                  {...model}
+                  titled
+                  searchable
+                  {...(effort && !separateEffort ? { effort } : {})}
+                />
               ) : null}
-              {effort && separateEffort ? <Picker {...effort} /> : null}
+              {effort && separateEffort ? <Picker {...effort} titled /> : null}
             </span>
           ) : null}
           {options}

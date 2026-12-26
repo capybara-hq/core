@@ -902,8 +902,12 @@ span.cb-title-btn {
 .cb-composer-extras > .cb-icon-btn {
   flex: none;
 }
-.cb-composer-bar .cb-picker.cb-btn {
+/* Locked values are spans. They share the same shrink budget as buttons. */
+.cb-composer-bar .cb-picker {
   min-width: 0;
+}
+.cb-composer-bar span.cb-picker[data-locked="true"] {
+  gap: var(--cb-space-1);
 }
 .cb-picker-value {
   overflow: hidden;

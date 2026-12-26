@@ -172,7 +172,57 @@ test("320: the running hint clears the stop action and does not overflow the fie
   expect(await composer.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });
 
-// Exercise the real controls together without altering the reviewed catalog examples.
+// Render the controlled component against the live catalog styles, without changing
+// the reviewed examples or relying on a particular target being available.
+const selected = "Review and approve each individual update before any changes";
+async function targetFrame(page: Page, width: number, model = false, effort = false) {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { ComposerBox } = await import("../../../packages/design/src/conversation/composer");
+  const { DesignProvider } = await import("../../../packages/design/src/provider");
+  const choice = (label: string, value: string, locked: boolean) => ({
+    label,
+    selectedId: "target",
+    options: [{ id: "target", label: value }],
+    ...(locked ? { disabledReason: "Managed by device" } : {}),
+    onSelect: async () => ({ status: "applied" as const }),
+  });
+  const host = block(page, "place");
+  const html = renderToStaticMarkup(
+    createElement(DesignProvider, {
+      locale: "en",
+      children: createElement(ComposerBox, {
+        segments: [],
+        onSubmit() {},
+        onChange() {},
+        placeholder: "Draft",
+        onAttach() {},
+        pickers: {},
+        place: {
+          device: { label: "Device", value: "Dev sandbox", groups: [], onPick() {} },
+          project: { label: "Project", value: "capybara-core", groups: [], onPick() {} },
+        },
+        selection: {
+          scopeKey: "target",
+          model: choice("Model", "DeepSeek-V4.1-Flash", model),
+          effort: choice("Effort", "Maximum extended thinking", effort),
+          mode: { kind: "cloud", ...choice("Mode", selected, false) },
+        },
+        usage: { context: { pct: 40, over: false } },
+        send: { mode: "stop", onClick() {} },
+      }),
+    }),
+  );
+  await host.evaluate(
+    (el, { markup, size }) => {
+      el.innerHTML = markup;
+      el.querySelector<HTMLElement>(".cb-composer")?.style.setProperty("width", `${size}px`);
+    },
+    { markup: html, size: width },
+  );
+  return host.locator(".cb-composer");
+}
+
 for (const theme of ["light", "dark"] as const) {
   for (const width of [320, 390, 1280]) {
     test(`${theme} ${width}: long target labels leave usage and stop reachable`, async ({
@@ -184,30 +234,7 @@ for (const theme of ["light", "dark"] as const) {
         .addCookies([{ name: "cb-theme", value: theme, url: baseURL ?? page.url() }]);
       await page.setViewportSize({ width, height: 844 });
       await openInteractive(page, "/dev/ui/reference/composer");
-      const frame = block(page, "place").locator(".cb-composer");
-      await frame.evaluate((el, w) => {
-        const required = (root: ParentNode, selector: string) => {
-          const node = root.querySelector(selector);
-          if (!node) throw new Error(`Missing catalog control: ${selector}`);
-          return node;
-        };
-        el.style.width = `${Math.min(w - 16, 550)}px`;
-        const meter = required(
-          document,
-          '[data-ref-block="composer-context-meter"] .cb-composer-usage',
-        );
-        const stop = required(document, '[data-ref-block="composer-running"] .cb-stop');
-        required(el, ".cb-composer-mode").before(meter.cloneNode(true));
-        required(el, ".cb-send").replaceWith(stop.cloneNode(true));
-        for (const item of el.querySelectorAll(
-          '[data-part="options-model"],.cb-composer-pickers .cb-picker-value',
-        ))
-          item.textContent = "DeepSeek-V4.1-Flash";
-        for (const item of el.querySelectorAll('[data-part="options-effort"],.cb-picker-detail'))
-          item.textContent = "Maximum extended thinking";
-        required(el, ".cb-mode-button .cb-picker-value").textContent =
-          "Review and approve each individual update before any changes";
-      }, width);
+      const frame = await targetFrame(page, Math.min(width - 16, 550));
       await frame.scrollIntoViewIfNeeded();
       const model = frame.locator(
         width < 600 ? '[data-part="options-model"]' : ".cb-composer-pickers .cb-picker-value",
@@ -243,3 +270,34 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+test("550: controlled model and effort locks cannot displace the selected mode or stop", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openInteractive(page, "/dev/ui/reference/composer");
+  for (const [model, effort] of [
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ] as const) {
+    const frame = await targetFrame(page, 550, model, effort);
+    expect(await frame.evaluate((el) => el.clientWidth)).toBe(550);
+    await expect(
+      frame.locator('.cb-composer-pickers span.cb-picker[data-locked="true"]'),
+    ).toHaveCount(Number(model) + Number(effort));
+    await expect(frame.locator(".cb-mode-button")).toHaveAccessibleName(`Mode: ${selected}`);
+    for (const item of await frame
+      .locator('.cb-composer-pickers span.cb-picker[data-locked="true"]')
+      .all()) {
+      await expect(item).toHaveAttribute("title", `${await item.innerText()}: Managed by device`);
+    }
+    const meter = await box(frame.locator(".cb-composer-usage"));
+    const mode = await box(frame.locator(".cb-mode-button"));
+    const stop = await box(frame.locator(".cb-stop"));
+    expect(meter.right).toBeLessThanOrEqual(mode.left);
+    expect(mode.right).toBeLessThanOrEqual(stop.left);
+    expect(await frame.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  }
+});
