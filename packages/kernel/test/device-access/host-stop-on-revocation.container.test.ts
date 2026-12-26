@@ -20,8 +20,10 @@ import {
 } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { conversationTopic } from "../../src/conversations/event-log.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -835,8 +837,40 @@ it("stops an unsent predecessor install on approval and launches the first start
   }
 });
 
+async function watchDroppedTurn(conversationId: string) {
+  const sub = redis.duplicate();
+  onTestFinished(() => sub.disconnect());
+  const frames: { kind: string; what?: string; toSeq?: number }[] = [];
+  sub.on("message", (_topic, body) => frames.push(JSON.parse(body)));
+  await sub.subscribe(busChannel("kernel", conversationTopic(conversationId)));
+  return async (state: "ended" | "idle") => {
+    const final = await db
+      .selectFrom("conversations")
+      .select(["external_state", "last_seq"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    expect(final.external_state).toBe(state);
+    await waitFor(
+      async () => {
+        const event = frames.findIndex(
+          (f) => f.kind === "events" && f.toSeq === Number(final.last_seq),
+        );
+        return (
+          event >= 0 &&
+          frames.slice(event + 1).some((f) => f.kind === "changed" && f.what === "external_state")
+        );
+      },
+      5000,
+      "external state notification after the dropped turn event",
+    );
+  };
+}
+
 it.each(["deny", "expire"])("closes the first start without dispatch on %s", async (outcome) => {
-  const { second, decisions, pending, received, delivered, redeliver } = await localStart();
+  const { second, decisions, pending, received, delivered, redeliver, conversationId } =
+    await localStart();
+  const checkState = await watchDroppedTurn(conversationId);
   if (outcome === "deny") {
     const denied = await second({
       method: "POST",
@@ -868,6 +902,7 @@ it.each(["deny", "expire"])("closes the first start without dispatch on %s", asy
     .executeTakeFirstOrThrow();
   expect(row.closed_at).toBeInstanceOf(Date);
   expect(received).toHaveLength(0);
+  await checkState("ended");
 });
 
 it("allows one settled tree_gone relaunch and closes the second refusal", async () => {
@@ -885,6 +920,7 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   });
   expect(approved.statusCode, approved.body).toBe(201);
   await waitFor(() => delivered(1), 30000, "initial launch");
+  const checkState = await watchDroppedTurn(conversationId);
   const sent = await second({
     method: "POST",
     url: `${url}/${conversationId}/messages`,
@@ -899,6 +935,7 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
     30000,
     "second rejection closed",
   );
+  await checkState("idle");
   await redeliver(2);
   expect(received.map((a) => a.action.kind)).toEqual(["launch", "turn", "launch"]);
   expect(received[2]?.treeId).not.toBe(received[1]?.treeId);

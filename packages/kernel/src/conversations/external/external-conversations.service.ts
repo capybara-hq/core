@@ -1540,8 +1540,7 @@ export class ExternalConversationsService {
               .executeTakeFirst()
           : undefined;
       if (!valid || previous === "denied" || previous === "exhausted" || previous === "uncertain") {
-        const toSeq = await this.dropIn(d, seq);
-        if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+        await this.dropAndNotify(d, seq);
         return;
       }
     }
@@ -1738,8 +1737,7 @@ export class ExternalConversationsService {
           receipt === "exhausted" ||
           (err instanceof DeviceAccessError && err.code === "host_service_restarting")
         ) {
-          const toSeq = await this.dropIn(d, seq);
-          if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+          await this.dropAndNotify(d, seq);
           return;
         }
       }
@@ -1751,9 +1749,7 @@ export class ExternalConversationsService {
         err: errMsg(err),
       });
       if (d.call === "deleted") return;
-      const toSeq = await this.dropIn(d, seq);
-      if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
-      await this.eventLog.publishChanged(d.conversationId, "external_state");
+      await this.dropAndNotify(d, seq);
       return;
     }
     if (ext.extension === "local-agents" && d.call === "answer" && d.decisionId)
@@ -1764,8 +1760,7 @@ export class ExternalConversationsService {
       if (receipt === "approved" && !startedApproved) return;
       if (receipt === "pending" || receipt === "retry") return;
       if (receipt !== "accepted" && receipt !== "already_handled") {
-        const toSeq = await this.dropIn(d, seq);
-        if (toSeq !== null) await this.eventLog.notify(d.conversationId, toSeq);
+        await this.dropAndNotify(d, seq);
         return;
       }
     }
@@ -1873,6 +1868,14 @@ export class ExternalConversationsService {
         ),
       );
     return true;
+  }
+
+  private async dropAndNotify(d: ExternalCallJobData, seq: number) {
+    const toSeq = await this.dropIn(d, seq);
+    if (toSeq === null) return;
+    // Clients read the conversation state separately from the failed turn event.
+    await this.eventLog.notify(d.conversationId, toSeq);
+    await this.eventLog.publishChanged(d.conversationId, "external_state");
   }
 
   /**
