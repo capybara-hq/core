@@ -1950,6 +1950,12 @@ input.r-input[data-step="dense"] {
   border-radius: var(--cb-radius-md);
   font-size: var(--cb-type-h1-size);
 }
+[data-mobile-sizes] .r-avatar[data-shape="square"] {
+  border-radius: min(var(--cb-radius-sm), 25%);
+}
+[data-mobile-sizes] .r-avatar[data-shape="square"][data-size="64"] {
+  border-radius: min(var(--cb-radius-md), 25%);
+}
 /* A person's avatar (spec §6.30): a circle, the initial muted on selected. */
 .r-avatar[data-shape="circle"] {
   border-radius: 50%;
