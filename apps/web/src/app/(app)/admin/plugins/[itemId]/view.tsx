@@ -17,7 +17,7 @@ import {
   useToast,
   versionLabel,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { useComponentScopeText } from "../../../../../components/AdminComponents";
@@ -64,7 +64,7 @@ import {
   shareGated,
 } from "../../../../../lib/catalog";
 import { useClientPaging } from "../../../../../lib/client-paging";
-import { COMPONENT_ROUTES, type PlatformComponent } from "../../../../../lib/components";
+import { COMPONENT_ROUTES, PLATFORM_COMPONENT_KINDS } from "../../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { lockWhileRunning } from "../../../../../lib/header-actions";
 import { pagedUrlOf } from "../../../../../lib/paged-url";
@@ -616,22 +616,18 @@ function PluginDetail({
   );
 }
 
-/**
- * The platform's skills, connector templates and agent templates (sections: empty while they load
- * or failed).
- */
-function usePluginComponents(): PlatformComponent[] {
-  const sq = adminComponentsQuery("skill");
-  const cq = adminComponentsQuery("connector_template");
-  const aq = adminComponentsQuery("agent_template");
-  const skills = useQuery({ ...sq, retryOnMount: retryOnMountOf(sq.queryKey) }).data;
-  const connectors = useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) }).data;
-  const agents = useQuery({ ...aq, retryOnMount: retryOnMountOf(aq.queryKey) }).data;
-  return [
-    ...(skills?.components ?? []),
-    ...(connectors?.components ?? []),
-    ...(agents?.components ?? []),
-  ];
+/** Resolve scope only from successful platform component reads. */
+function usePluginComponents() {
+  const reads = useQueries({
+    queries: PLATFORM_COMPONENT_KINDS.map((kind) => {
+      const query = adminComponentsQuery(kind);
+      return { ...query, retryOnMount: retryOnMountOf(query.queryKey) };
+    }),
+  });
+  return {
+    components: reads.flatMap((read) => (read.isSuccess ? read.data.components : [])),
+    loading: new Set(PLATFORM_COMPONENT_KINDS.filter((_, index) => reads[index]?.isPending)),
+  };
 }
 
 /**
@@ -655,16 +651,15 @@ function ComponentsTab({
   const tx = useTranslations("admin.extensions.status");
   const tcs = useTranslations("adminComponents");
   const locale = useLocale();
-  const components = usePluginComponents();
+  const { components, loading } = usePluginComponents();
   const scopeText = useComponentScopeText();
   const model = fromManifest(detail, components, locale, {
     catalog,
     slots: {
-      // The extension and a component following the plugin: "follow the plugin"; else its own scope
-      scope: (_kind, c) =>
-        c === undefined ? (
+      scope: (kind, c) =>
+        loading.has(kind) ? null : c === undefined ? (
           <Text variant="small" tone="muted">
-            {tcs("follow")}
+            {tcs("scopeUnavailable")}
           </Text>
         ) : (
           <Stack direction="row" gap={8} align="center" wrap>

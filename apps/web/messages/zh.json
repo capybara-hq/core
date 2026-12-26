@@ -8380,6 +8380,7 @@
       "platform": "平台"
     },
     "follow": "跟随插件",
+    "scopeUnavailable": "暂时无法查看范围和状态",
     "scopeFollow": "{scope} · 跟随插件",
     "scopeOwn": "{scope} · 单独设置",
     "orgsUsing": "{n} 个组织在用",

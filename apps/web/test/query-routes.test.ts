@@ -192,12 +192,18 @@ describe("the route table", () => {
       };
       const me = { ...ME, account: { ...ME.account, isSuperAdmin: false } };
       expect(match.entry.queries?.({ ...ctx, me })).toEqual([]);
+      const member = {
+        ...me,
+        memberships: me.memberships.map((m) => ({ ...m, role: "member" as const })),
+      };
+      expect(match.entry.queries?.({ ...ctx, me: member })).toEqual([]);
       return (match.entry.queries?.({ ...ctx, me: ME }) ?? []).map((x) => x.queryKey);
     };
     // an old ?tab=extension link reads no extension configuration: the extension page does
     expect(keysOf("/admin/plugins/item-1?tab=extension")).not.toContainEqual(
       deployment.extensionConfig("demo"),
     );
+    expect(keysOf("/admin/plugins/item-1")).toContainEqual(deployment.components("theme"));
     expect(keysOf("/admin/plugins/item-1")).not.toContainEqual(permissionInventoryQuery().queryKey);
     expect(keysOf("/admin/plugins/item-1?tab=permissions")).toContainEqual(
       permissionInventoryQuery().queryKey,

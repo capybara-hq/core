@@ -8392,6 +8392,7 @@
       "platform": "Platform"
     },
     "follow": "Follows its plugin",
+    "scopeUnavailable": "Scope and status unavailable",
     "scopeFollow": "{scope} · follows its plugin",
     "scopeOwn": "{scope} · own scope",
     "orgsUsing": "{n, plural, one {# org using it} other {# orgs using it}}",

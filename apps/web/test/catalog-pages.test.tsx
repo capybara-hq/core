@@ -55,6 +55,7 @@ const ADMIN_DEFAULTS: Routes = {
   // The admin plugin detail's components table reads the platform components (its scope column)
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
+  "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
   "GET /api/v1/admin/orgs/directory": () => json(200, { orgs: [] }),
   // The deployment's extensions: each plugin's extension state and the Deployment extensions

@@ -220,6 +220,19 @@ export function ExtensionRowLink({
   );
 }
 
+/** Keep the full title line available for the name, including on compact pages. */
+function rowMeta({ description, scope }: { description?: string; scope?: ReactNode }) {
+  if (!description) return scope;
+  return (
+    <>
+      {scope}
+      <Text variant="small" tone="muted" pre>
+        {description}
+      </Text>
+    </>
+  );
+}
+
 /** Skills: name, file count, description; SKILL.md opens inline. */
 export function SkillRows({ rows }: { rows: SkillRow[] }) {
   const t = useTranslations("catalog.admin.review");
@@ -240,13 +253,7 @@ export function SkillRows({ rows }: { rows: SkillRow[] }) {
             </>
           }
           {...rowEnd(s.mark, s.trailing)}
-          meta={
-            s.description !== "" ? (
-              <Text variant="small" tone="muted">
-                {s.description}
-              </Text>
-            ) : undefined
-          }
+          meta={rowMeta(s)}
         >
           {s.body !== undefined && (
             <DisclosureLinks
@@ -310,7 +317,9 @@ export function TemplateRows({ rows }: { rows: TemplateRow[] }) {
             }
             {...rowEnd(c.mark, c.trailing)}
             meta={
-              details ? (
+              c.scope !== undefined ? (
+                rowMeta(c)
+              ) : details ? (
                 <DisclosureLinks
                   items={[
                     {
@@ -395,13 +404,7 @@ export function AgentRows({ rows }: { rows: AgentRow[] }) {
               </>
             }
             {...rowEnd(a.mark, a.trailing)}
-            meta={
-              a.description !== "" ? (
-                <Text variant="small" tone="muted">
-                  {a.description}
-                </Text>
-              ) : undefined
-            }
+            meta={rowMeta(a)}
           >
             <Stack gap={8}>
               {(a.needs.length > 0 || tools !== null) && (
@@ -452,7 +455,7 @@ export function AgentRows({ rows }: { rows: AgentRow[] }) {
   );
 }
 
-/** Themes: their names. */
+/** Theme names link to platform details when the component is available. */
 export function ThemeRows({ rows }: { rows: ThemeRow[] }) {
   const tc = useTranslations("catalog.components");
   return (
@@ -463,6 +466,7 @@ export function ThemeRows({ rows }: { rows: ThemeRow[] }) {
           title={th.name}
           {...(th.href !== undefined && { href: th.href })}
           {...rowEnd(th.mark, th.trailing)}
+          meta={rowMeta(th)}
         />
       ))}
     </ItemList>

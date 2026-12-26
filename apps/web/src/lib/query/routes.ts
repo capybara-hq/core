@@ -23,6 +23,7 @@ import type { ChannelConnection } from "../channels";
 import {
   maybeOwnTemplate,
   type OrgComponent,
+  PLATFORM_COMPONENT_KINDS,
   type PlatformComponent,
   usableRows,
 } from "../components";
@@ -879,9 +880,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
             q(marketplacesQuery()),
             q(catalogItemsQuery()),
             q(adminOrgsQuery()),
-            q(adminComponentsQuery("skill")),
-            q(adminComponentsQuery("connector_template")),
-            q(adminComponentsQuery("agent_template")),
+            ...PLATFORM_COMPONENT_KINDS.map((kind) => q(adminComponentsQuery(kind))),
             q(adminExtensionsQuery()),
             ...(search.get("tab") === "permissions" ? [q(permissionInventoryQuery())] : []),
           ]

@@ -121,6 +121,7 @@ const base: Routes = {
   "GET /api/v1/admin/components?kind=skill": () => json(200, { components: SKILLS }),
   "GET /api/v1/admin/components?kind=connector_template": () =>
     json(200, { components: TEMPLATES }),
+  "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
   "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: AGENTS }),
   "GET /api/v1/admin/components/skill/s1/versions": () =>
     json(200, {
@@ -884,7 +885,72 @@ describe("admin plugin detail: components and the platform update", () => {
     ...over,
   });
 
-  it("each row's trailing text is its scope, follow the plugin or the component's own, linking the component", async () => {
+  const themePath = "/api/v1/admin/components?kind=theme";
+  const themeRoutes = (status: number, components: unknown[]) =>
+    routes({
+      [`GET /api/v1/admin/catalog/items/${ITEM}`]: () =>
+        json(200, {
+          item,
+          versions: [
+            {
+              ...version("1.2.0"),
+              manifest: { ...manifest("1.2.0"), themes: [{ path: "./themes/neon.json" }] },
+            },
+          ],
+          hasIcon: false,
+        }),
+      [`GET ${themePath}`]: () =>
+        json(status, status === 200 ? { components } : { error: { code: "internal" } }),
+    });
+
+  it("prefetches theme metadata and keeps scope below long component names", async () => {
+    const name = "Neon ".repeat(30).trim();
+    const theme = comp({
+      kind: "theme",
+      name: "neon",
+      id: "th1",
+      theme: { name: { en: name }, swatches: {} },
+      description: "High contrast",
+      disabled: true,
+    });
+    const all = {
+      ...base,
+      ...themeRoutes(200, [{ ...theme, itemId: "another", id: "other" }, theme]),
+    };
+    const browser = stubApi(all);
+    const { calls } = await renderRouteWithCache(`/admin/plugins/${ITEM}`, all);
+    const themes = await screen.findByRole("list", { name: en.catalog.components.themes });
+    expect(within(themes).getByRole("link", { name }).getAttribute("href")).toBe(
+      "/admin/themes/th1",
+    );
+    expect(within(themes).getByText("High contrast")).toBeTruthy();
+    expect(within(themes).getByText(C.state.disabled)).toBeTruthy();
+    for (const label of [
+      en.catalog.components.skills,
+      en.catalog.components.templates,
+      en.catalog.components.agentTemplates,
+      en.catalog.components.themes,
+    ]) {
+      const scope = within(screen.getByRole("list", { name: label })).getByRole("link", {
+        name: C.follow,
+      });
+      expect(scope.closest('[data-part="item-list-meta"]')).not.toBeNull();
+    }
+    expect(calls.filter((c) => c.url === themePath)).toHaveLength(1);
+    expect(browser.filter((c) => c.url === themePath)).toEqual([]);
+  });
+
+  it.each([200, 503])("does not infer scope for absent theme metadata (%s)", async (status) => {
+    const browser = await open(`/admin/plugins/${ITEM}`, themeRoutes(status, []));
+    const themes = await screen.findByRole("list", { name: en.catalog.components.themes });
+    expect(within(themes).getByText("neon")).toBeTruthy();
+    expect(within(themes).getByText(C.scopeUnavailable)).toBeTruthy();
+    expect(within(themes).queryByText(C.follow)).toBeNull();
+    expect(within(themes).queryByRole("link")).toBeNull();
+    expect(browser.filter((c) => c.url === themePath)).toEqual([]);
+  });
+
+  it("each row links to its component and shows inherited or independent scope", async () => {
     await open(`/admin/plugins/${ITEM}`, routes());
     const R = en.catalog.components;
     const skills = await screen.findByRole("list", { name: R.skills });
