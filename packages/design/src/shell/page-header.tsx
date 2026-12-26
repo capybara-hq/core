@@ -261,6 +261,11 @@ function HeaderDescription({ text }: { text: string }) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el || open) return;
+    // The collapsed preview flattens paragraph breaks even when it fits.
+    if (/[\r\n]/.test(text.trim())) {
+      setClipped(true);
+      return;
+    }
     const measure = () => {
       if (clipped) el.setAttribute("data-measuring", "");
       const overflow = el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight;
@@ -272,7 +277,7 @@ function HeaderDescription({ text }: { text: string }) {
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [open, clipped]);
+  }, [open, clipped, text]);
   const summary = (
     <span
       ref={ref}

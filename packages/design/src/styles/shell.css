@@ -645,7 +645,7 @@ a.cb-pageheader-path-seg:hover {
   -webkit-line-clamp: unset;
   overflow: visible;
   overflow-wrap: anywhere;
-  white-space: normal;
+  white-space: pre-wrap;
 }
 .cb-pageheader-actions {
   display: flex;

@@ -170,6 +170,29 @@ describe("FormSection columns by count", () => {
     },
   );
 
+  it("reveals authored paragraph breaks even when the flattened summary fits", async () => {
+    const user = userEvent.setup();
+    const description = "First.\n\nSecond.";
+    const { getByRole } = render(
+      <DesignProvider locale="en">
+        <DetailPage header={{ ...header, description }} />
+      </DesignProvider>,
+    );
+    const toggle = getByRole("button", { name: "First. Second." });
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.textContent).toBe(description);
+    const rule = parseCss(css("shell.css")).find(
+      (r) =>
+        r.selector ===
+        '.cb-pageheader-disclosure[aria-expanded="true"] > .cb-pageheader-description',
+    );
+    expect(rule?.decls["white-space"]).toBe("pre-wrap");
+    await user.keyboard("{Escape}");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("keeps a long summary scrollable from its toggle and returns to the first line on collapse", async () => {
     const user = userEvent.setup();
     const description = "说明".repeat(2048);
