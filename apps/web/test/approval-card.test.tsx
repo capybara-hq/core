@@ -131,6 +131,38 @@ describe("ApprovalCard: a command review ask (auto mode §5.4)", () => {
     expect(await screen.findByText(/已允许（本会话同类）/)).toBeTruthy();
   });
 
+  it("a lost acknowledgement reads the session grant without submitting it twice", async () => {
+    let decided = false;
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/approvals/ap1": () =>
+        json(200, {
+          approval: APPROVAL_COMMAND(
+            decided
+              ? {
+                  status: "approved",
+                  scope: "session",
+                  decidedBy: "a1",
+                  decidedAt: EXPIRES,
+                }
+              : {},
+          ),
+        }),
+      "POST /api/v1/orgs/o1/approvals/ap1/decision": () => {
+        decided = true;
+        throw new TypeError("Connection reset");
+      },
+      "GET /api/v1/orgs/o1/inbox": () => json(200, { items: [] }),
+      "GET /api/v1/orgs/o1/inbox/count": () => json(200, { count: 0 }),
+    });
+    renderPage(<ApprovalCard orgId="o1" item={item()} />, { locale: "zh" });
+    await userEvent.setup().click(await screen.findByRole("button", { name: "本会话允许同类" }));
+    expect(await screen.findByText(/已允许（本会话同类）/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "允许一次" })).toBeNull();
+    const writes = calls.filter((c) => c.method === "POST");
+    expect(writes).toHaveLength(1);
+    expect(bodyOf(writes[0])).toEqual({ decision: "approve", scope: "session" });
+  });
+
   it("a classifier ask (scopes once) never shows 本会话允许同类", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/approvals/ap1": () =>

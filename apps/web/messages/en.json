@@ -68,6 +68,8 @@
     "grant": "Grant access",
     "grantHint": "Save this task, then review device access before enabling unattended runs.",
     "none": "None",
+    "unconfirmedMode": "{mode} (unconfirmed)",
+    "modeUnavailable": "Unavailable in this conversation",
     "switchMode": "Switch mode",
     "launch": "Start a local agent session",
     "confirm": "Confirm",
@@ -1921,6 +1923,9 @@
     }
   },
   "chat": {
+    "deliveryRejected": "Message not sent",
+    "dismissRejected": "Dismiss failed message",
+    "deliveryUnknown": "Delivery unconfirmed",
     "process": {
       "thinking": "Thinking",
       "waiting": "Waiting for you",
@@ -2142,8 +2147,17 @@
     "deviceDeleted": "Device deleted",
     "pickEffort": "Effort",
     "pickMode": "Mode",
+    "modeTier": {
+      "read-only": "Read only",
+      "ask": "Ask",
+      "edits": "Can edit",
+      "auto": "Automatic",
+      "full": "Full access"
+    },
+    "switchTarget": "Switch to {name}",
     "targetNotReady": "Not set up on this device",
     "targetDeviceOnly": "The only device this local agent is on",
+    "targetNoReferences": "Local agents accept text only. Remove inline references and skills or choose a cloud agent.",
     "targetNoFiles": "A local agent takes text only. Remove the attached files and send again.",
     "nextMessage": "Applies from the next message",
     "agentDefault": "agent default",

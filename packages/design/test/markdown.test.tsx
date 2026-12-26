@@ -16,6 +16,19 @@ const table = (rows: number) =>
   ].join("\n");
 
 describe("Markdown (design spec §6.16.4)", () => {
+  it.each([
+    [1, 9, 1],
+    [1, 10, 2],
+    [99, 2, 3],
+    [1000, 1, 4],
+  ])("reserves marker digits from start %i over %i items", (start, count, digits) => {
+    const text = Array.from({ length: count }, (_, i) => `${start + i}. item`).join("\n");
+    const { container } = wrap(<Markdown text={text} />);
+    const list = container.querySelector("ol");
+    expect(list?.start).toBe(start);
+    expect(list?.style.getPropertyValue("--cb-list-digits")).toBe(String(digits));
+  });
+
   it("renders raw HTML as text, never as elements", () => {
     const { container } = wrap(<Markdown text={"<script>alert(1)</script>\n\nhi <b>x</b>"} />);
     expect(container.querySelector("script")).toBeNull();

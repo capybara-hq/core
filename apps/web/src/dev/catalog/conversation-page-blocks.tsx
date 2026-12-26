@@ -818,7 +818,18 @@ function composerBlocks(): ReactNode {
       ))}
       {([43, 86] as const).map((pct) => (
         <Block key={pct} id={pct >= 80 ? "composer-context-meter-over" : "composer-context-meter"}>
-          <ComposerBox {...composerProps("idle")} context={{ pct, over: pct >= 80 }} />
+          <ComposerBox
+            {...composerProps("idle")}
+            usage={{
+              context: { pct, over: pct >= 80 },
+              ...(pct === 43
+                ? {
+                    accountWindows: [{ id: "session", label: "5 h", remainingRatio: 0.62 }],
+                    onCompact: async () => {},
+                  }
+                : {}),
+            }}
+          />
         </Block>
       ))}
       {/* the prompt suggestion as the placeholder, with the touch button drawn (spec §6.16.2) */}
@@ -1614,7 +1625,7 @@ function sheetCsv(): string {
   return csvText().split("\n").slice(0, P.csvRows.length).join("\n");
 }
 
-function FilePanel({ switching }: { switching?: boolean }) {
+function FilePanel({ switching, onClose = noop }: { switching?: boolean; onClose?: () => void }) {
   const f = FI.outputs[0] as FixtureFile;
   const [sheet, setSheet] = useState(FI.sheets[0] ?? "");
   return (
@@ -1628,7 +1639,7 @@ function FilePanel({ switching }: { switching?: boolean }) {
         <IconButton label={K.download} icon={<Icon name="download" size={16} />} onClick={noop} />
       }
       onFullscreen={noop}
-      onClose={noop}
+      onClose={onClose}
       body="flush"
     >
       <PanelTabs
@@ -1731,7 +1742,7 @@ type TemplateState =
   | "properties-sheet"
   | "loading";
 
-function thread(kind: "main" | "file" | "subagent"): ReactNode {
+function thread(kind: "main" | "file" | "subagent", onOpen: () => void): ReactNode {
   if (kind === "subagent")
     return (
       <>
@@ -1743,7 +1754,7 @@ function thread(kind: "main" | "file" | "subagent"): ReactNode {
     );
   const card = FI.outputs[0] as FixtureFile;
   const fileCard = (
-    <FileCard name={card.name} contentType="" size={bytes(card.size)} onOpen={noop} />
+    <FileCard name={card.name} contentType="" size={bytes(card.size)} onOpen={onOpen} />
   );
   if (kind === "file")
     return (
@@ -1781,10 +1792,12 @@ function TemplateBlock({
   state,
   live,
   shut,
+  greetingCase,
   flow,
 }: {
   flow?: Pick<ConversationPageProps, "thread" | "latestPrompt">;
   state: TemplateState;
+  greetingCase?: "new-long" | "new-single";
   live?: boolean;
   /** The right area shut at first (the live demo's `?state=thread`). */
   shut?: boolean;
@@ -1825,6 +1838,15 @@ function TemplateBlock({
     }
   }, [live, right, panel]);
   const isNew = state === "new";
+  const singleName = "AgentName".repeat(7);
+  const agents = greetingCase
+    ? NEW_CONVERSATION_AGENTS.slice(0, greetingCase === "new-single" ? 1 : 6).map(
+        (agent, index) => ({
+          ...agent,
+          name: greetingCase === "new-single" ? singleName : `Research Assistant ${index}`,
+        }),
+      )
+    : NEW_CONVERSATION_AGENTS;
   const { onOpenCommands: _, ...sidebar } = sidebarProps(
     isNew ? { active: "new" } : { activeConversation: "cnv_r1", activeTitle: C.title },
     () => "/dev/ui/reference/template-conversation",
@@ -1856,7 +1878,7 @@ function TemplateBlock({
     panel === "subagent" ? (
       <SubagentPanel />
     ) : panel === "files" ? (
-      <FilePanel />
+      <FilePanel onClose={() => setRight("none")} />
     ) : (
       <RightPanel
         title={panel === "todo" ? "待办" : "任务看板"}
@@ -1868,7 +1890,7 @@ function TemplateBlock({
     );
   return (
     <AppShell
-      chatSurface={!!flow}
+      chatSurface={live === true}
       sidebar={sidebar}
       commands={COMMANDS}
       {...(state === "sheet" || state === "properties-sheet"
@@ -1882,10 +1904,20 @@ function TemplateBlock({
               // The new conversation page (agent profile design §4): the greeting and the agents
               // row over the composer, which holds the selected agent's quick actions.
               newConversation: {
-                greeting: <Greeting text={NEW_CONVERSATION_FIXTURE.greeting} still />,
+                greeting: (
+                  <Greeting
+                    text={
+                      greetingCase
+                        ? "Welcome back, Alexander Wilson"
+                        : NEW_CONVERSATION_FIXTURE.greeting
+                    }
+                    {...(greetingCase === "new-single" ? { sub: `Start with ${singleName}` } : {})}
+                    still
+                  />
+                ),
                 agents: (
                   <AgentRow
-                    agents={NEW_CONVERSATION_AGENTS}
+                    agents={agents}
                     selected={NEW_CONVERSATION_FIXTURE.selected}
                     recent={NEW_CONVERSATION_FIXTURE.recent}
                     onSelect={noop}
@@ -1906,6 +1938,10 @@ function TemplateBlock({
                     : state === "properties"
                       ? "main"
                       : "file",
+                  () => {
+                    setPanel("files");
+                    setRight("panel");
+                  },
                 )
         }
         composer={({ sendDisabled }) => {
@@ -1987,10 +2023,13 @@ const ConversationFlow = lazy(async () => ({
 export function ConversationTemplateDemo() {
   // `?state=new`: the new conversation page; `?state=thread`: the thread with the right area shut
   // (the compact composer checks). Read after hydration, so the server render stays the file panel.
-  const [state, setState] = useState<"file-panel" | "new" | "thread" | "flow">("file-panel");
+  const [state, setState] = useState<
+    "file-panel" | "new" | "new-long" | "new-single" | "thread" | "flow"
+  >("file-panel");
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get("state");
-    if (q !== "new" && q !== "thread" && q !== "flow") return;
+    if (q !== "new" && q !== "new-long" && q !== "new-single" && q !== "thread" && q !== "flow")
+      return;
     replaceAddress(window.location.pathname + window.location.search);
     setState(q);
   }, []);
@@ -2010,6 +2049,8 @@ export function ConversationTemplateDemo() {
       </Suspense>
     );
   }
+  if (state === "new-long" || state === "new-single")
+    return <TemplateBlock state="new" live greetingCase={state} />;
   return state === "thread" ? (
     <TemplateBlock key={state} state="file-panel" live shut />
   ) : (
@@ -2207,8 +2248,8 @@ function processBlockBlocks(): ReactNode {
           rail
           elapsedMs={12_000}
           current="读取 report.md"
-          hiddenBefore={3}
-          onShowEarlier={noop}
+          foldedSteps={3}
+          onToggleSteps={noop}
         />
       </Block>
       <Block id="process-block-live-commands">
@@ -2217,8 +2258,8 @@ function processBlockBlocks(): ReactNode {
           open
           elapsedMs={18_000}
           current="检查依赖 等 2 个命令"
-          hiddenBefore={2}
-          onShowEarlier={noop}
+          foldedSteps={2}
+          onToggleSteps={noop}
         >
           <LiveCommandsRail />
         </ProcessBlockFrame>
@@ -2246,7 +2287,7 @@ function processBlockBlocks(): ReactNode {
         <ProcessBlockFrame />
       </Block>
       <Block id="process-block-open">
-        <ProcessBlockFrame open rail waitingStep hiddenBefore={3} onShowEarlier={noop} />
+        <ProcessBlockFrame open rail waitingStep foldedSteps={3} onToggleSteps={noop} />
       </Block>
       <Block id="process-block-sections">
         <ProcessBlockFrame open rows={SECTION_ROWS} />

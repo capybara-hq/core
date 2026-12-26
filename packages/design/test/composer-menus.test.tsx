@@ -1483,3 +1483,64 @@ describe("ComposerMenu drill-in", () => {
     expect(messages.en["composerMenu.oneSkill"]).toBe("One skill per message");
   });
 });
+
+describe("panels opened from the add menu", () => {
+  function fixture() {
+    const onBack = vi.fn();
+    const onUpload = vi.fn();
+    const onQueryChange = vi.fn();
+    const onSelect = vi.fn();
+    function Panel() {
+      const props: ComposerMenuProps = {
+        kind: "slash",
+        query: "",
+        empty: "没有匹配",
+        onClose: vi.fn(),
+        onQueryChange,
+        groups: [{ id: "tools", items: [{ id: "plan", label: "创建计划", onSelect }] }],
+        panel: {
+          title: "选择技能",
+          activeId: "skills",
+          onBack,
+          groups: [
+            {
+              id: "actions",
+              items: [
+                { id: "upload", label: "上传文件", onSelect: onUpload },
+                { id: "skills", label: "技能", onSelect: vi.fn() },
+              ],
+            },
+          ],
+        },
+      };
+      const controller = useComposerMenu(props);
+      return <ComposerMenu {...props} controller={controller} />;
+    }
+    wrap(<Panel />);
+    return { onBack, onUpload, onQueryChange, onSelect };
+  }
+  it("keeps add actions beside a focused searchable panel without consuming IME confirmation", () => {
+    const { onBack, onUpload, onQueryChange, onSelect } = fixture();
+    expect(screen.getByRole("button", { name: "技能" }).getAttribute("aria-pressed")).toBe("true");
+    const search = screen.getByRole("searchbox");
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "计" } });
+    expect(onQueryChange).toHaveBeenCalledWith("计");
+    fireEvent.keyDown(search, { key: "Enter", keyCode: 229 });
+    expect(onSelect).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledOnce();
+    fireEvent.keyDown(search, { key: "Escape" });
+    expect(onBack).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "上传文件" }));
+    expect(onUpload).toHaveBeenCalledOnce();
+  });
+  it("uses one page on compact with a path back to the add menu", () => {
+    window.matchMedia = matchMediaFor(390).matchMedia;
+    const { onBack } = fixture();
+    const sheet = screen.getByRole("dialog", { name: "选择技能" });
+    expect(within(sheet).queryByRole("button", { name: "上传文件" })).toBeNull();
+    fireEvent.click(within(sheet).getByRole("button", { name: messages.zh["composerMenu.back"] }));
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+});

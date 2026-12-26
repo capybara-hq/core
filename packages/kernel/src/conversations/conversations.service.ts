@@ -173,9 +173,14 @@ export interface ConversationView {
 
 /** An external conversation's target and state ({@link ConversationView.external}). */
 export interface ExternalConversationView {
+  /** Recorded launch choices on an owned detail read. Missing values have no inferred default. */
+  model?: string;
+  effort?: string;
   icon: NamedIcon | null;
   modeRevision?: number;
   mode?: string;
+  /** A revoked choice on an owned detail read. It confers no authority. */
+  unconfirmedMode?: string;
   extension: string;
   targetKey: string;
   label: string;
@@ -1622,6 +1627,11 @@ export class ConversationsService {
   ): Promise<ConversationView> {
     const row = await this.readable(orgId, conversationId, viewerAccountId);
     const view = await toTargetView(this.targetIcons, row);
+    const choices = row.external?.options;
+    if (view.external && choices) {
+      if (choices.model !== undefined) view.external.model = choices.model;
+      if (choices.effort !== undefined) view.external.effort = choices.effort;
+    }
     if (view.external?.extension === "local-agents") {
       const latest = await this.db
         .selectFrom("device_person_modes")
@@ -1631,8 +1641,10 @@ export class ConversationsService {
         .orderBy("revision", "desc")
         .executeTakeFirst();
       view.external.modeRevision = latest?.revision ?? 0;
-      const mode = latest?.revoked_at === null ? latest.mode : row.external?.options?.mode;
-      if (mode) view.external.mode = mode;
+      // The launch option can outlive its grant. A revoked decision must stay
+      // selectable for explicit confirmation after the previous tree stops.
+      if (latest?.revoked_at === null) view.external.mode = latest.mode;
+      else if (latest) view.external.unconfirmedMode = latest.mode;
     }
     return view;
   }

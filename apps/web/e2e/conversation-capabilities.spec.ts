@@ -432,3 +432,115 @@ test("View all of an archived output; a model switch is logged and used", async 
   const runs = events.filter((e) => e.type === "run_started");
   expect(runs.at(-1)?.payload).toMatchObject({ model: { model: "fake-2" } });
 });
+
+test("the shared picker gates a local mode change on owner review and restart (local projection fixture)", async ({
+  page,
+}) => {
+  await signIn(page);
+  const orgId = await currentOrg(page);
+  const agentId = await createAgent(page, orgId, "Cap session mode");
+  await newChat(page, agentId);
+  const picker = page.locator('[data-part="composer"] [data-part="mode-button"]');
+  await expect(picker).toHaveCount(1);
+  await picker.click();
+  await expect(page.getByRole("menuitemradio").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeFocused();
+
+  // Core's browser stack has no local agent. Keep the real first send and stream,
+  // but project a local session and intercept its switch without touching a device.
+  const deviceId = "12345678-1234-1234-1234-123456789012";
+  const prefix = `**/api/v1/orgs/${orgId}`;
+  const modes = ["read-only", "full-access"].map((id, index) => ({
+    id,
+    label: { en: id, zh: index ? "允许写入" : "只读会话" },
+    launch: { agent: "codex", mode: id },
+    policy: {
+      tier: index ? "full" : "read-only",
+      canSwitch: index === 1,
+      requiresOwnerReview: index === 1,
+      restarts: true,
+    },
+  }));
+  const target = {
+    key: "codex",
+    label: { zh: "Codex", en: "Codex" },
+    icon: null,
+    devices: [
+      { deviceId, ready: true, models: [], efforts: [], modes, defaults: { mode: "full-access" } },
+    ],
+  };
+  await page.route(`${prefix}/conversation-targets`, (route) =>
+    route.fulfill({ json: { targets: [{ extension: "local-agents", target }] } }),
+  );
+  const attempts: unknown[] = [];
+  await page.route(`${prefix}/conversations/*/local-mode`, async (route) => {
+    attempts.push(route.request().postDataJSON());
+    await route.fulfill({ status: 409, json: { error: { code: "conflict", message: "pending" } } });
+  });
+  await page.route(`${prefix}/conversations/*`, async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (body.conversation?.id) {
+      if (body.event?.type === "user_message") {
+        const { seq } = body.event;
+        body.event = {
+          ...body.event,
+          type: "external_user_message",
+          payload: {
+            text: route.request().postDataJSON().message.text,
+            messageId: "mode-fixture",
+            deliverySeq: 1,
+            interrupt: false,
+          },
+        };
+        body.events = body.events.map((event: { seq: number }) =>
+          event.seq === seq ? body.event : event,
+        );
+      }
+      body.conversation = {
+        ...body.conversation,
+        kind: "external",
+        deviceId,
+        agentId: null,
+        project: null,
+        external: {
+          extension: "local-agents",
+          targetKey: "codex",
+          label: "Codex",
+          icon: null,
+          state: "idle",
+          mode: "read-only",
+          modeRevision: 3,
+        },
+      };
+    }
+    await route.fulfill({ response, json: body });
+  });
+  await send(page, "echo:mode");
+  await expect(picker).toHaveAccessibleName("模式: 只读会话");
+  await expect(page.getByRole("button", { name: zh.owner.switchMode })).toHaveCount(0);
+  await picker.click();
+  await expect(page.getByText(zh.chat.modeTier.full, { exact: true })).toBeVisible();
+  await page.getByText("允许写入", { exact: true }).click();
+  const review = page.getByRole("dialog");
+  await expect(review).toContainText(zh.owner.restartSession);
+  await expect(review).toContainText(zh.owner.yolo);
+  await page.keyboard.press("Escape");
+  await expect(review).toHaveCount(0);
+  expect(attempts).toEqual([]);
+  await picker.click();
+  await page.getByText("允许写入", { exact: true }).click();
+  await review.getByRole("button", { name: zh.owner.confirm }).click();
+  await expect(page.getByText(zh.owner.waiting)).toBeVisible();
+  expect(attempts).toEqual([
+    {
+      deviceId,
+      agent: "codex",
+      mode: "full-access",
+      root: `~/.capybara/workspace/${deviceId}`,
+      expectedRevision: 3,
+    },
+  ]);
+  await expect(picker).toHaveAccessibleName("模式: 只读会话");
+});

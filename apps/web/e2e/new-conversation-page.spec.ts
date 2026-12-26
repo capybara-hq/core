@@ -46,6 +46,10 @@ test("the new conversation page greets, a quick action fills the composer, and t
     .toBe(true);
   await expect(page.getByText(zh.chat.greeting.sub)).toBeVisible();
 
+  const lake = page.locator('[data-part="lake"]');
+  const mascot = page.locator('[data-part="lake-mascot"]');
+  await expect(lake).toBeVisible();
+  await expect(mascot).toBeVisible();
   const input = composer(page);
   await expect(input).toHaveAttribute(
     "aria-placeholder",
@@ -60,6 +64,8 @@ test("the new conversation page greets, a quick action fills the composer, and t
 
   await input.press("Enter");
   await expect(users(page).filter({ hasText: "hello from a quick action" }).first()).toBeVisible();
+  await expect(lake).toHaveCount(0);
+  await expect(mascot).toHaveCount(0);
   await expect(page).toHaveURL(/\/chat\/[^/?#]+(#.*)?$/);
   await expect(replies(page).last()).toHaveText(/hello from a quick action/, { timeout: 30_000 });
 });
@@ -79,4 +85,114 @@ test("the old /chat redirects permanently to /, the new conversation, keeping it
   await expect(page).toHaveURL(new RegExp(`^https?://[^/]+/\\?agent=${agentId}$`));
   await expect(page.locator('[data-template="ConversationPage"]')).toBeVisible();
   await expect(composer(page)).toBeVisible();
+});
+
+test.describe("compact new conversation", () => {
+  test.use({ hasTouch: true, reducedMotion: "reduce" });
+
+  test("catalog: a single unbroken agent name wraps within the greeting", async ({ page }) => {
+    await page.goto("/dev/ui/templates/conversation?state=new-single");
+    const sub = page.locator(".cb-greeting-sub");
+    await expect(sub).toContainText("AgentName".repeat(7));
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 746 });
+      await expect.poll(() => sub.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+    }
+  });
+
+  test("catalog: long agent rows keep the moon clear of the greeting", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 746 });
+    await page.goto("/dev/ui/templates/conversation?state=new-long");
+    const greeting = page.locator(".cb-greeting");
+    await expect(greeting).toContainText("Alexander Wilson");
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 746 });
+      const chips = await page
+        .locator(".cb-agent-row .cb-agent-chip")
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+      const names = page.locator(".cb-agent-row .cb-agent-chip-name");
+      await expect(names.first()).toContainText("Research Assistant");
+      expect(
+        await names.evaluateAll((nodes) =>
+          nodes.every(
+            (node) =>
+              node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight,
+          ),
+        ),
+      ).toBe(true);
+      expect(chips.length).toBeGreaterThan(2);
+      for (const [index, chip] of chips.entries()) {
+        expect(chip.left).toBe(chips[index % 2].left);
+        expect(chip.top).toBe(chips[index - (index % 2)].top);
+        expect(chip.width).toBeCloseTo(chips[0].width, 0);
+        expect(chip.height).toBeGreaterThanOrEqual(44);
+        expect(chip.right).toBeLessThanOrEqual(width);
+      }
+      expect(chips[1].left).toBeGreaterThan(chips[0].right);
+    }
+    const moon = page.locator(".cb-lake-moon");
+    await expect(moon).toBeAttached();
+    await expect
+      .poll(() =>
+        moon.evaluate(
+          (e) =>
+            e.getBoundingClientRect().bottom <=
+            (document.querySelector(".cb-greeting")?.getBoundingClientRect().top ?? 0),
+        ),
+      )
+      .toBe(true);
+    await page.locator(".cb-composer-input").focus();
+    await page.setViewportSize({ width: 390, height: 340 });
+    await expect(moon).toBeHidden();
+    await page.setViewportSize({ width: 390, height: 990 });
+    await expect(moon).toBeVisible();
+  });
+
+  test("catalog: lake stays behind the tray and a short viewport keeps send reachable", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/dev/ui/templates/conversation?state=new");
+    const lake = page.locator('[data-part="lake"]');
+    const mascot = page.locator('[data-part="lake-mascot"]');
+    const send = page.locator('[data-part="new-composer"] [data-part="send"]');
+    await expect(lake).toBeVisible();
+    await expect(lake).toHaveCSS("pointer-events", "none");
+    await expect(lake).toHaveCSS("animation-name", "none");
+    await expect(mascot).toHaveCSS("pointer-events", "none");
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await expect(send).toBeInViewport({ ratio: 1 });
+      const placement = await mascot.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const tray = el.parentElement
+          ?.querySelector('[data-part="composer"]')
+          ?.getBoundingClientRect();
+        const row = document.querySelector(".cb-agent-row")?.getBoundingClientRect();
+        if (!tray || !row) throw new Error("Missing new conversation group");
+        return (
+          r.left > tray.left &&
+          r.right <= tray.right &&
+          Math.abs(r.bottom - tray.top) <= 2 &&
+          r.top >= row.top
+        );
+      });
+      expect(placement).toBe(true);
+      // An on-screen keyboard can leave less height than the centered group needs.
+      const input = page.locator(".cb-composer-input");
+      await input.focus();
+      await page.setViewportSize({ width, height: 340 });
+      await expect(input).toBeFocused();
+      await expect(send).toBeInViewport({ ratio: 1 });
+      const scroll = page.locator(".cb-conv-scroll");
+      await expect.poll(() => scroll.evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0);
+      await input.blur();
+      await scroll.evaluate((e) => {
+        e.scrollTop = 0;
+      });
+      await expect(page.locator('[data-part="greeting"]')).toBeInViewport({ ratio: 1 });
+    }
+  });
 });

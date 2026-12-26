@@ -90,7 +90,7 @@ import {
   type ComposerMessage,
   newClientMessageId,
 } from "./ComposerBar";
-import { LocalMode } from "./LocalMode";
+import { useLocalMode } from "./LocalMode";
 import { latestPromptOf } from "./latest-prompt";
 import { LeftoverBubbles, PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { useConversationPermission } from "./PermissionPicker";
@@ -100,7 +100,13 @@ import { PlanningBlock, Thread, type ThreadProps } from "./Thread";
 import { useBackgroundLive } from "./useBackgroundLive";
 import { type SendResult, useConversation } from "./useConversation";
 import { useRootPermissionSubscription } from "./useRootPermissionSubscription";
-import { lockedDevicePicker, lockedProjectPicker, useSelection } from "./useSelection";
+import {
+  cloudSelection,
+  lockedDevicePicker,
+  lockedProjectPicker,
+  useRecordedSelection,
+  useSelection,
+} from "./useSelection";
 
 /**
  * "Turn N · <elapsed> elapsed" in the properties panel's Context section (layered shell spec §6):
@@ -231,13 +237,28 @@ export function useConversationPage(
   const providers = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) }).data
     ?.providers;
   const ask = useEnableAsk(orgId);
-  const selection = useSelection(providers, agent, conv.conversation?.selection, { ask });
+  const scopeKey = JSON.stringify([
+    orgId,
+    "conversation",
+    conversationId,
+    external ? [external.extension, external.targetKey] : conv.conversation?.agentId,
+    conv.conversation?.deviceId,
+  ]);
+  const selection = useSelection(providers, agent, conv.conversation?.selection, { ask, scopeKey });
   const deviceQ = conversationDeviceQuery(orgId, conversationId);
   const device = useQuery({
     ...deviceQ,
     retryOnMount: retryOnMountOf(deviceQ.queryKey),
   });
   const deviceName = useDeviceName();
+  const local = useLocalMode(
+    orgId,
+    conversationId,
+    conv.conversation,
+    session.me.account.id,
+    device.data ? deviceName(device.data) : undefined,
+  );
+  const recorded = useRecordedSelection(local.scopeKey, external, local.device);
   const [projectOpen, setProjectOpen] = useState(true);
   const projectNotice = useRef<HTMLDivElement>(null);
   const projectScrollFrame = useRef<number | null>(null);
@@ -383,6 +404,7 @@ export function useConversationPage(
   // the window's runs after those started above it (history paging spec §5)
   const windowStats = useMemo(() => runStats(conv.events), [conv.events]);
   const pending = usePendingSends(conv.events);
+  const sendingCount = pending.shown.filter((p) => !p.retry).length;
   const [renaming, setRenaming] = useState(false);
   const [renameBusy, setRenameBusy] = useState(false);
   const qc = useQueryClient();
@@ -405,11 +427,11 @@ export function useConversationPage(
     !isExternal &&
     workingLineVisible(conv.events, conv.state.drafts, {
       waiting: conv.waiting,
-      pending: pending.shown.length,
+      pending: sendingCount,
       sentHere,
       now: awaitAt,
     });
-  const planningAfterPending = planning && windowStats.runId === null && pending.shown.length > 0;
+  const planningAfterPending = planning && windowStats.runId === null && sendingCount > 0;
   const planningInThread = planning && !planningAfterPending;
   // the going run's clock times its latest block's head from the run's start (spec §1.3)
   const threadEntries = useMemo(
@@ -439,8 +461,8 @@ export function useConversationPage(
   const externalWorking = isExternal && externalState === "running";
   const externalWaiting = isExternal && externalState === "waiting";
   const busy = isExternal
-    ? externalWorking || pending.shown.length > 0
-    : conv.running || pending.shown.length > 0 || awaiting;
+    ? externalWorking || sendingCount > 0
+    : conv.running || sendingCount > 0 || awaiting;
   const active = isExternal ? busy || externalWaiting : busy || conv.waiting;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const viewerId = session.me.account.id;
@@ -456,24 +478,57 @@ export function useConversationPage(
     [windowStats, conv.turnsBefore],
   );
 
-  // The message shows at once as a pending bubble, until the log has it (spec §2.1).
-  const send = async (m: ComposerMessage): Promise<SendResult> => {
-    const pick = selection.pending;
-    sentHere.set(m.clientMessageId, Date.now());
+  // Keep an ambiguous submission separate from any text typed after it. The retry
+  // holds the same id, files, inline references and selection as the original.
+  const sending = useRef(new Set<string>());
+  const send = async (
+    m: ComposerMessage,
+    pick = selection.pending,
+    again = false,
+  ): Promise<SendResult> => {
+    const id = m.clientMessageId;
+    if (sending.current.has(id)) return { ok: false, error: undefined, unconfirmed: true };
+    sending.current.add(id);
+    sentHere.set(id, Date.now());
     pending.add(m);
-    const r = await conv.send({ ...m, ...pick });
-    // on success the log already holds it; on failure the text goes back to the composer (and a
-    // message the kernel wrote but could not deliver waits for no run here)
-    if (!r.ok) sentHere.delete(m.clientMessageId);
-    pending.drop(m.clientMessageId);
-    if (r.ok) selection.sent(pick);
-    return r;
+    try {
+      const r = await conv.send({ ...m, ...pick });
+      if (!r.ok) sentHere.delete(id);
+      if (!r.ok && (r.unconfirmed || again)) {
+        pending.add(
+          m,
+          () => void send(m, pick, true),
+          r.unconfirmed
+            ? undefined
+            : { reason: errorMessage(r.error), dismiss: () => pending.drop(id) },
+        );
+      } else {
+        pending.drop(id);
+      }
+      if (r.ok) selection.sent(pick);
+      return r;
+    } finally {
+      sending.current.delete(id);
+    }
   };
 
+  // Only the latest failed run can be retried. A second failure of the same
+  // message has a different run key even though retryOf stays the same.
+  const retryState = useRef<{
+    key: string;
+    id: string;
+    busy: boolean;
+    pick: typeof selection.pending;
+  } | null>(null);
   const retry = (d: FailedRun) => {
-    if (d.retry === null) return;
-    const pick = selection.pending;
-    const clientMessageId = newClientMessageId();
+    if (d.retry === null || d.retried) return;
+    const key = JSON.stringify([orgId, conversationId, d.key]);
+    if (retryState.current?.key !== key)
+      retryState.current = { key, id: newClientMessageId(), busy: false, pick: selection.pending };
+    const attempt = retryState.current;
+    if (attempt.busy) return;
+    attempt.busy = true;
+    const { id: clientMessageId, pick } = attempt;
     sentHere.set(clientMessageId, Date.now());
     void conv
       .send({
@@ -487,7 +542,11 @@ export function useConversationPage(
       })
       .then((r) => {
         if (r.ok) selection.sent(pick);
-        else sentHere.delete(clientMessageId);
+        else {
+          sentHere.delete(clientMessageId);
+          attempt.busy = false;
+          if (!r.unconfirmed && retryState.current === attempt) retryState.current = null;
+        }
       });
   };
 
@@ -517,21 +576,34 @@ export function useConversationPage(
     fn: () => compactConversation(orgId, conversationId),
     invalidates: () => [],
   });
-  // Throws on failure so the composer keeps its draft; the title menu reports it itself.
-  const compact = async () => {
-    await compactMutation.mutateAsync();
-  };
   // Where compaction is possible: an eval conversation never renders this page (the kernel answers
   // 404; the trajectory viewer shows it), and a sub-agent's is refused (conversation.read_only).
   const canCompact =
-    conv.conversation !== undefined && !conv.conversation.parentConversationId && !isExternal;
+    isRoot &&
+    conv.conversation?.kind === "chat" &&
+    conv.conversation.accountId === session.me.account.id;
+  const compactBusy = active || conv.compaction !== null || compactMutation.isPending;
+  // One synchronous guard across the title menu, usage panel and slash command.
+  const compactInFlight = useRef(false);
+  const compact = async () => {
+    if (!canCompact || compactBusy || compactInFlight.current) {
+      toast.error(t("compactBusy"));
+      return;
+    }
+    compactInFlight.current = true;
+    try {
+      await compactMutation.mutateAsync();
+    } finally {
+      compactInFlight.current = false;
+    }
+  };
   const compactItem: TitleBarMenuItem[] = canCompact
     ? [
         {
           id: "compact",
           label: t("compact"),
           icon: "chevrons-up-down",
-          disabled: active,
+          disabled: compactBusy,
           onSelect: () => {
             void compact().catch((e: unknown) => toast.error(errorMessage(e)));
           },
@@ -701,25 +773,6 @@ export function useConversationPage(
     composer: ({ sendDisabled }) => (
       <Stack gap={8}>
         {conv.error !== undefined && <FormError message={conv.error} />}
-        {external?.modeRevision !== undefined &&
-          conv.conversation?.accountId === session.me.account.id &&
-          conv.conversation.deviceId && (
-            <LocalMode
-              key={JSON.stringify([conversationId, external.modeRevision, external.mode])}
-              currentMode={external.mode}
-              modeRevision={external.modeRevision}
-              orgId={orgId}
-              id={conversationId}
-              deviceId={conv.conversation.deviceId}
-              name={device.data ? deviceName(device.data) : conv.conversation.deviceId}
-              root={
-                conv.conversation.project?.path ??
-                `~/.capybara/workspace/${conv.conversation.deviceId}`
-              }
-              extension={external.extension}
-              agent={external.targetKey}
-            />
-          )}
         {permission.notice}
         <ComposerBar
           orgId={orgId}
@@ -760,37 +813,29 @@ export function useConversationPage(
                 },
               }
             : {})}
-          pickers={
-            external !== null
-              ? {
-                  // a local agent keeps its own model and effort: shown, not chosen
-                  model: {
-                    label: t("pickModel"),
-                    value: external.label,
-                    locked: { hint: t("external.modelLocked") },
-                    groups: [],
-                    onPick: () => {},
-                  },
-                }
-              : {
-                  ...(permissionPicker ? { permission: permissionPicker } : {}),
-                  model: selection.modelPicker,
-                  ...(selection.effortPicker ? { effort: selection.effortPicker } : {}),
-                }
+          selection={
+            isExternal
+              ? local.mode
+                ? { ...recorded, mode: local.mode }
+                : recorded
+              : cloudSelection(scopeKey, selection, permissionPicker, t("permission.modeSwitch"))
           }
           placeholder={t("placeholder")}
           // the context window used; `fail` from the default compaction threshold (members cannot
           // read the org's own setting)
           {...(contextPct !== null
             ? {
-                context: {
-                  pct: contextPct,
-                  over: contextPct >= COMPACTION_DEFAULTS.threshold * 100,
+                usage: {
+                  context: {
+                    pct: contextPct,
+                    over: contextPct >= COMPACTION_DEFAULTS.threshold * 100,
+                  },
+                  ...(canCompact && !compactBusy ? { onCompact: compact } : {}),
                 },
               }
             : {})}
           control={composer}
-          {...(canCompact ? { onCompact: compact } : {})}
+          {...(canCompact ? { onCompact: compact, compactBusy } : {})}
           // a prompt suggestion: a root conversation's composer only, hidden while a send is
           // pending or a run is going (the reader's rule, prompt suggestions spec §4)
           {...(isRoot && !active && conv.suggestion !== null
@@ -857,6 +902,7 @@ export function useConversationPage(
       ) : null}
       {slot.agentMap}
       {permission.dialog}
+      {local.dialog}
     </>
   );
   return { page, dialogs };

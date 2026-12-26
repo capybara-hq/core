@@ -57,7 +57,7 @@ import { permissionsQuery } from "./permissions";
 export const conversationQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).conversation(id).row(),
-    fn: () => getConversation(orgId, id).then((r) => r.conversation),
+    fn: ({ signal }) => getConversation(orgId, id, signal).then((r) => r.conversation),
     freshness: "live",
   });
 
@@ -671,8 +671,9 @@ export function appendEvents(
   id: string,
   events: readonly ConversationEvent[],
   people?: Record<string, PersonRef>,
+  onAdded?: (event: ConversationEvent) => void,
 ): { added: number } {
-  let added = 0;
+  let fresh: ConversationEvent[] = [];
   if (people !== undefined) addPeople(qc, orgId, id, people);
   qc.setQueryData<EventWindow>(keys.org(orgId).conversation(id).events(), (win) => {
     if (win === undefined || events.length === 0) return win;
@@ -681,24 +682,22 @@ export function appendEvents(
     const incoming = [...events].sort((a, b) => a.seq - b.seq);
     // The stream's usual case: everything is newer than the log's end.
     if ((incoming[0] as ConversationEvent).seq > last) {
-      const fresh = incoming.filter((e, i) => i === 0 || e.seq !== incoming[i - 1]?.seq);
-      added = fresh.length;
+      fresh = incoming.filter((e, i) => i === 0 || e.seq !== incoming[i - 1]?.seq);
       return { ...win, events: [...cur, ...fresh] };
     }
     // An event older than the window's start is above it: the window stays contiguous.
     const first = cur[0]?.seq ?? 0;
     const seen = new Set(cur.map((e) => e.seq));
-    const fresh: ConversationEvent[] = [];
     for (const e of incoming) {
       if (seen.has(e.seq) || e.seq < first) continue;
       seen.add(e.seq);
       fresh.push(e);
     }
-    added = fresh.length;
-    if (added === 0) return win;
+    if (fresh.length === 0) return win;
     return { ...win, events: [...cur, ...fresh].sort((a, b) => a.seq - b.seq) };
   });
-  return { added };
+  if (onAdded) fresh.forEach(onAdded);
+  return { added: fresh.length };
 }
 
 /**
@@ -710,11 +709,12 @@ export async function catchUpEvents(
   qc: QueryClient,
   orgId: string,
   id: string,
+  onAdded?: (event: ConversationEvent) => void,
 ): Promise<{ added: number }> {
   const cached = qc.getQueryData<EventWindow>(keys.org(orgId).conversation(id).events());
   if (cached === undefined) return { added: 0 };
   const { events, people } = await listAllEvents(orgId, id, cached.events.at(-1)?.seq ?? 0);
-  return appendEvents(qc, orgId, id, events, people);
+  return appendEvents(qc, orgId, id, events, people, onAdded);
 }
 
 /**
@@ -794,6 +794,10 @@ export function seedNewConversation(
   if (event.type === "user_message" && event.payload.clientMessageId !== undefined)
     sentHereOf(qc, orgId, conversation.id).set(event.payload.clientMessageId, sentAt);
   qc.setQueryData<Conversation>(c.row(), conversation);
+  // An external create returns a summary, even with a title. The owner detail carries
+  // the recorded model, effort and mode revision. Never wait for an SSE title hint.
+  if (conversation.kind === "external")
+    void qc.prefetchQuery({ ...conversationQuery(orgId, conversation.id), staleTime: 0 });
   const log = [...answer.events].sort((a, b) => a.seq - b.seq);
   qc.setQueryData<EventWindow>(c.events(), (cur) => cur ?? { events: [], turnsBefore: 0 });
   appendEvents(qc, orgId, conversation.id, log);
@@ -869,7 +873,8 @@ export const CONVERSATION_SIDE_KEYS = (orgId: string, id: string): (readonly unk
 /**
  * Renames a conversation with its cached row taking the title first: the stream's `changed: title`
  * for this rename then finds the row unchanged and reads the sidebar's groups no second time. The
- * answer replaces the row; a failure restores the row as it was. A row not cached is left alone.
+ * answer refreshes the row. A failure rolls back only its optimistic title, preserving concurrent
+ * updates such as a revoked local mode. A row not cached is left alone.
  */
 export async function renameWithRow(
   qc: QueryClient,
@@ -884,10 +889,30 @@ export async function renameWithRow(
   if (before !== undefined) qc.setQueryData<Conversation>(rowKey, { ...before, title });
   try {
     const { conversation } = await renameConversation(orgId, conversationId, title);
-    if (before !== undefined) qc.setQueryData<Conversation>(rowKey, conversation);
+    if (before !== undefined && conversation.kind === "external") {
+      // The rename response omits owner fields. Keep the live detail while refreshing,
+      // including any mode change delivered while the PATCH was in flight.
+      await qc.cancelQueries({ queryKey: rowKey, exact: true });
+      qc.setQueryData<Conversation>(
+        rowKey,
+        (current) =>
+          current && {
+            ...current,
+            title: conversation.title,
+            titleSource: conversation.titleSource,
+          },
+      );
+      await qc.prefetchQuery({ ...conversationQuery(orgId, conversationId), staleTime: 0 });
+    } else if (before !== undefined) qc.setQueryData<Conversation>(rowKey, conversation);
     return conversation;
   } catch (e) {
-    if (before !== undefined) qc.setQueryData<Conversation>(rowKey, before);
+    if (before !== undefined) {
+      qc.setQueryData<Conversation>(rowKey, (current) =>
+        current?.title === title && current.titleSource === before.titleSource
+          ? { ...current, title: before.title }
+          : undefined,
+      );
+    }
     throw e;
   }
 }

@@ -10,15 +10,14 @@ import { Picker, type PickerProps } from "./composer";
 import { shortDeviceLabel } from "./composer-options";
 
 // The composer's top strip (spec §6.16.2 "Top strip", composer menus spec §6, §7): where the
-// conversation runs, the device then its project. From 600 up two pickers side by side (with a fine
-// pointer in the tray above the field); below 600 one chip "<device> / <project>" opening a bottom
-// sheet with a device group, then that device's projects. CSS shows one of the two forms.
+// conversation runs, the device then its project. The tray retains two pickers side by side on phones.
+// A very narrow embed combines them in one chip opening a sheet with the device and project groups.
 
 /** The top strip's pickers: the device, then the project (absent when the device offers none). */
 export type ComposerPlace = { device: PickerProps; project?: PickerProps };
 
 /**
- * The top strip (§6.16.2): both forms in the DOM, the CSS of the size class showing one. The two
+ * The top strip (§6.16.2): both forms in the DOM, the available width showing one. The two
  * pickers stand side by side with no separator; a `locked` one is static text (a conversation's
  * device and project); the compact chip is static text when nothing in it can change.
  */
@@ -33,8 +32,8 @@ export function ComposerPlaceStrip({ device, project }: ComposerPlace): JSX.Elem
       aria-label={t("composer.place")}
     >
       <span className="cb-composer-place-full" data-part="composer-place-full">
-        <Picker {...device} titled density="dense" />
-        {project ? <Picker {...project} titled density="dense" /> : null}
+        <Picker icon="cpu" {...device} titled density="dense" />
+        {project ? <Picker icon="folder" {...project} titled density="dense" /> : null}
       </span>
       <ComposerPlaceChip device={device} {...(project ? { project } : {})} />
     </div>
@@ -217,7 +216,7 @@ function PlaceSheetBody({
  */
 function moveWithoutPicking(e: KeyboardEvent<HTMLElement>, onPick: (id: string) => void): void {
   const target = e.target;
-  if (e.nativeEvent.isComposing) return;
+  if (e.nativeEvent.isComposing || e.keyCode === 229) return;
   if (!(target instanceof HTMLInputElement) || target.type !== "radio") return;
   const radios = [
     ...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="radio"]:not(:disabled)'),

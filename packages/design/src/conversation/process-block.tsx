@@ -41,12 +41,12 @@ export type ProcessBlockProps = {
   kinds: { key: string; icon: ProcessIcon; label: string }[];
   open: boolean;
   onToggle(): void;
-  /** Number of earlier steps, including when revealed. */
-  hiddenBefore?: number;
-  earlierOpen?: boolean;
+  /** Number of steps outside the initial window, including when revealed. */
+  foldedSteps?: number;
+  allStepsOpen?: boolean;
   /** A row key, null for the fold button, undefined when focus leaves the rail. */
   onRailFocusChange?(key: string | null | undefined): void;
-  onShowEarlier?(): void;
+  onToggleSteps?(): void;
   /** The pinned state card, under the head. */
   pinned?: ReactNode;
   /** Background tasks still running after the run ended. */
@@ -90,10 +90,10 @@ export function ProcessBlock({
   kinds,
   open,
   onToggle,
-  hiddenBefore,
-  earlierOpen = false,
+  foldedSteps,
+  allStepsOpen = false,
   onRailFocusChange,
-  onShowEarlier,
+  onToggleSteps,
   pinned,
   backgroundRunning,
   rows,
@@ -109,6 +109,14 @@ export function ProcessBlock({
   const plans = planning === true && state === "running";
   const step = plans ? undefined : current;
   const heard = plans ? undefined : announce;
+
+  const foldLabel = live
+    ? allStepsOpen
+      ? "process.hideMore"
+      : "process.more"
+    : allStepsOpen
+      ? "process.hideEarlier"
+      : "process.earlier";
 
   const time =
     elapsedMs === null
@@ -268,22 +276,22 @@ export function ProcessBlock({
             if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(undefined);
           }}
         >
-          {open && hiddenBefore !== undefined && hiddenBefore > 0 ? (
+          {open && foldedSteps !== undefined && foldedSteps > 0 ? (
             <button
               type="button"
               className="cb-process-fold"
               data-part="process-fold"
-              aria-expanded={earlierOpen}
-              onClick={onShowEarlier}
+              aria-expanded={allStepsOpen}
+              onClick={onToggleSteps}
             >
               <span className="cb-rail-gutter" aria-hidden="true">
-                <Icon name={earlierOpen ? "chevron-down" : "chevron-up"} size={12} />
+                <Icon name={allStepsOpen !== live ? "chevron-down" : "chevron-up"} size={12} />
               </span>
               <span>
-                {hiddenBefore === 1
-                  ? t(earlierOpen ? "process.hideEarlier1" : "process.earlier1")
-                  : fillCopy(t(earlierOpen ? "process.hideEarlier" : "process.earlier"), {
-                      n: hiddenBefore,
+                {foldedSteps === 1
+                  ? t(`${foldLabel}1`)
+                  : fillCopy(t(foldLabel), {
+                      n: foldedSteps,
                     })}
               </span>
             </button>

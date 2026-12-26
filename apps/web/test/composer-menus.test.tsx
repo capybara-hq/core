@@ -312,17 +312,23 @@ describe("the + menu", () => {
     noMenu();
   });
 
-  it("Skills types / into the empty draft and opens the / menu", async () => {
+  it("opens Skills in a searchable panel without editing the draft", async () => {
     api();
     await renderChatRoute();
     await screen.findByText("hi");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Attach files" }));
     await user.click(await screen.findByRole("option", { name: en.chat.composerMenu.skills }));
-    expect(draftText()).toBe("/");
-    const el = await menu();
-    expect(el.getAttribute("data-kind")).toBe("slash");
-    await within(el).findByText("fix-issue");
+    expect(draftText()).toBe("");
+    const panel = await screen.findByRole("dialog", { name: en.chat.composerMenu.skills });
+    await within(panel).findByText("fix-issue");
+    const field = within(panel).getByRole("searchbox");
+    expect(document.activeElement).toBe(field);
+    await user.type(field, "finish");
+    expect(draftText()).toBe("");
+    await user.keyboard("{Enter}");
+    expect(token("Skill: /finish")).not.toBeNull();
+    noMenu();
   });
 
   it("a connector row inserts its token at the caret", async () => {
@@ -339,7 +345,45 @@ describe("the + menu", () => {
     expect(resourceReads(calls)).toEqual([]);
   });
 
-  it("a connector row's → types @ and opens that connector's resources", async () => {
+  it("clears the previous connector before accepting a resource click or Enter", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    api({
+      [`GET ${MENTIONABLE_URL}`]: () =>
+        json(200, {
+          connectors: [
+            MENTIONABLE.connectors[0],
+            mentionable({ id: "k2", name: "CRM", slug: "crm" }),
+          ],
+        }),
+      [`GET ${RESOURCES}`]: async (c) => {
+        const id = new URL(c.url, "http://x").searchParams.get("connectorId");
+        if (id === "k2") await held;
+        return json(200, { resources: ALL_RESOURCES.filter((r) => r.connectorId === id) });
+      },
+    });
+    await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Attach files" }));
+    await drill(await menu(), "Docs");
+    await screen.findByText("Handbook");
+    const el = await menu();
+    await user.click(within(el).getByRole("button", { name: "CRM" }));
+    try {
+      expect(within(el).queryByText("Handbook")).toBeNull();
+      fireEvent.keyDown(within(el).getByRole("searchbox"), { key: "Enter" });
+      expect(composerTokens()).toHaveLength(0);
+    } finally {
+      release();
+    }
+    await user.click(await within(el).findByText("Accounts"));
+    expect(draftText()).toContain("Accounts");
+  });
+
+  it("a connector drill opens a searchable resource panel and keeps the caret", async () => {
     const calls = api();
     await renderChatRoute();
     await screen.findByText("hi");
@@ -347,12 +391,15 @@ describe("the + menu", () => {
     pasteComposer("read");
     await user.click(screen.getByRole("button", { name: "Attach files" }));
     await drill(await menu(), "Docs");
-    await vi.waitFor(() => expect(draftText()).toBe("read @"));
+    expect(draftText()).toBe("read");
     const el = await menu();
     expect(el.getAttribute("data-kind")).toBe("at");
     await within(el).findByText("Handbook");
     expect(levelTitle()).toContain(en.chat.composerMenu.resourcesHead.replace("{name}", "Docs"));
     expect(within(el).queryByText("Accounts")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect((await menu()).getAttribute("data-kind")).toBe("plus");
+    expect(draftText()).toBe("read");
     expect(resourceReads(calls)).toEqual([`${RESOURCES}?connectorId=k1`]);
   });
 });
@@ -739,20 +786,23 @@ describe("the @ menu's library files", () => {
     expect(uploadsOrDiscards(calls)).toEqual([]);
   });
 
-  it("+ → File library opens @ with the files alone", async () => {
+  it("+ → File library lists files alone and can switch to Skills", async () => {
     const calls = api({ [`GET ${LIBRARY}`]: librarySearch(LIBRARY_FILES) });
     await renderChatRoute();
     await screen.findByText("hi");
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Attach files" }));
     await user.click(await screen.findByRole("option", { name: en.chat.composerMenu.library }));
-    await vi.waitFor(() => expect(draftText()).toBe("@"));
+    expect(draftText()).toBe("");
     const el = await menu();
     expect(el.getAttribute("data-kind")).toBe("at");
     await within(el).findByText("report.pdf");
     expect(headingsOf(el)).toEqual([en.chat.composerMenu.recentFiles]);
-    expect(within(el).queryByText("Docs")).toBeNull();
+    expect(within(el).queryByRole("option", { name: /Docs/ })).toBeNull();
     expect(resourceReads(calls)).toEqual([]);
+    await user.click(within(el).getByRole("button", { name: en.chat.composerMenu.skills }));
+    await within(el).findByText("finish");
+    expect(draftText()).toBe("");
   });
 
   it("a library file token sent leaves the library's listing as it was (only uploads add to it)", async () => {

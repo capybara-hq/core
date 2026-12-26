@@ -801,7 +801,13 @@ type EventBody =
   // by the kernel (the person's messages and answers) or appended by the target
   | {
       type: "external_user_message";
-      payload: { messageId: string; text: string; interrupt: boolean; deliverySeq: number };
+      payload: {
+        messageId: string;
+        clientMessageId?: string;
+        text: string;
+        interrupt: boolean;
+        deliverySeq: number;
+      };
     }
   | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
@@ -995,6 +1001,9 @@ export type ExternalConversationState = "running" | "waiting" | "idle" | "ended"
 
 /** An external conversation's target and state (kernel `ConversationView.external`). */
 export interface ExternalConversationView {
+  /** Recorded launch choices on an owned detail read. Missing values have no inferred default. */
+  model?: string;
+  effort?: string;
   extension: string;
   targetKey: string;
   /** The target's name for people (its newest label). */
@@ -1003,6 +1012,8 @@ export interface ExternalConversationView {
   state: ExternalConversationState;
   /** Latest person-mode revision for local agents, including revoked decisions. */
   modeRevision?: number;
+  /** Last revoked choice. It is never a grant and requires a new owner decision. */
+  unconfirmedMode?: string;
   mode?: string;
 }
 
@@ -1502,8 +1513,8 @@ export const listConversations = (
     })}`,
   );
 
-export const getConversation = (orgId: string, id: string) =>
-  apiFetch<{ conversation: Conversation }>(one(orgId, id));
+export const getConversation = (orgId: string, id: string, signal?: AbortSignal) =>
+  apiFetch<{ conversation: Conversation }>(one(orgId, id), signal ? { signal } : {});
 
 export const listEvents = (orgId: string, id: string, after: number, limit = EVENTS_PAGE) =>
   apiFetch<{ events: ConversationEvent[]; people: Record<string, PersonRef> }>(

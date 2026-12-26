@@ -360,13 +360,33 @@ describe("menu keys and the draft's identity", () => {
     expect(composerTokens()).toHaveLength(1);
   });
 
-  it("a resend keeps the clientMessageId; another set of references gets a new one", async () => {
+  it("a 503 keeps both references in the pending submission and retries exactly that message", async () => {
+    const calls = chatApi({
+      [`POST ${BASE}/messages`]: () =>
+        json(503, { error: { code: "unavailable", message: "try later" } }),
+    });
+    await renderChatRoute();
+    await screen.findByText("hi");
+    const user = userEvent.setup();
+    await pick(user, /Quarterly plan/);
+    await pick(user, /Release notes/);
+    sendComposer("compare");
+    await user.click(await screen.findByRole("button", { name: en.common.retry }));
+    await vi.waitFor(() => expect(posts(calls, `${BASE}/messages`)).toHaveLength(2));
+    const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+    expect((writes[0] as { tokens: unknown[] }).tokens).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(composerTokens()).toHaveLength(0);
+    expect(await screen.findByText(en.chat.deliveryUnknown)).toBeTruthy();
+  });
+
+  it("a rejected draft retains its clientMessageId until its references change", async () => {
     let n = 0;
     const calls = chatApi({
       [`POST ${BASE}/messages`]: () => {
         n += 1;
         return n < 3
-          ? json(503, { error: { code: "unavailable", message: "try later" } })
+          ? json(429, { error: { code: "rate_limited", message: "try later" } })
           : json(202, { event: userMsg(9, "x") });
       },
     });

@@ -488,7 +488,6 @@ describe("ReplaceableSlot", () => {
         frame: { slot: "conversation.composer.frame", render: Wrap as ComponentType<never> },
       }),
     );
-    const noop = () => {};
     renderSlot(
       [winner("frame", "conversation.composer.frame")],
       setOf([{ id: "frame", slot: "conversation.composer.frame" }]),
@@ -496,7 +495,7 @@ describe("ReplaceableSlot", () => {
         orgId="o1"
         running={false}
         onSend={async () => ({ ok: true }) as never}
-        pickers={{ model: { label: "Model", value: "m", groups: [], onPick: noop } }}
+        selection={{ scopeKey: "draft" }}
         placeholder="Message"
       />,
     );
@@ -512,7 +511,6 @@ describe("ReplaceableSlot", () => {
   });
 
   it("without a winner the composer keeps its own frame", async () => {
-    const noop = () => {};
     renderSlot(
       [],
       setOf([]),
@@ -520,7 +518,7 @@ describe("ReplaceableSlot", () => {
         orgId="o1"
         running={false}
         onSend={async () => ({ ok: true }) as never}
-        pickers={{ model: { label: "Model", value: "m", groups: [], onPick: noop } }}
+        selection={{ scopeKey: "draft" }}
         placeholder="Message"
       />,
     );

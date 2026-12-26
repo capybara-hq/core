@@ -71,6 +71,10 @@ export {
 export {
   ComposerOptions,
   type ComposerOptionsProps,
+  type ComposerSelection,
+  type ComposerSelectionResult,
+  type ComposerSelector,
+  type ComposerUsage,
   shortDeviceLabel,
   shortModelLabel,
 } from "./composer-options";

@@ -52,7 +52,7 @@ async function chatWithAgent(page: Page, agentName: string, connectorName: strin
   return composer(page);
 }
 
-test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批准 → 回复含工具结果", async ({
+test("MCP destructive tool keeps approval focus on resize and returns the approved result", async ({
   page,
 }) => {
   const mcpUrl = process.env.CAPYBARA_E2E_MCP_URL;
@@ -93,6 +93,25 @@ test("MCP 连接器 → agent 引用 → destructive 工具触发审批 → 批�
     page.locator('[data-part="conv-main"] [role="status"][data-part="run-announce"]'),
   ).toContainText(zh.chat.status.waiting);
   await expectToolStatus(page, "mcp__fixture__delete_item", "pending");
+
+  // The same denial moves from the last desktop action to the first touch action.
+  const original = page.viewportSize();
+  await page.setViewportSize({ width: 680, height: 360 });
+  await approval.getByRole("button", { name: designZh("hitl.denyEllipsis") }).focus();
+  await page.setViewportSize({ width: 320, height: 394 });
+  const deny = approval.getByRole("button", { name: designZh("hitl.deny"), exact: true });
+  await expect(deny).toBeFocused();
+  await expect
+    .poll(() =>
+      deny.evaluate((button) => {
+        const r = button.getBoundingClientRect();
+        return button.contains(
+          document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+        );
+      }),
+    )
+    .toBe(true);
+  if (original) await page.setViewportSize(original);
 
   // 4. 批准（仅本次）→ 一行「你 批准了 …」；工具执行完成；回复包含工具结果
   await approval.getByRole("button", { name: designZh("hitl.approve"), exact: true }).click();

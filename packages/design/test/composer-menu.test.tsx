@@ -6,6 +6,8 @@ import { type ReactElement, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ComposerBox,
+  ComposerMenu,
+  type ComposerMenuProps,
   type ConvMenuEntry,
   DesignProvider,
   filterMenuEntries,
@@ -14,6 +16,7 @@ import {
   Picker,
   type PickerProps,
   QuickActions,
+  useComposerMenu,
 } from "../src/index";
 import { SIZES } from "../src/tokens";
 import { css, parseCss } from "./css-rules";
@@ -763,4 +766,41 @@ describe("the composer's settings chip (touch, §6.16.2)", () => {
     render(box);
     expect((await open()).querySelector('[data-part="segmented"]')).not.toBeNull();
   });
+});
+
+it("the add picker tracks the visual viewport and never exceeds the design cap", () => {
+  const viewport = Object.assign(new EventTarget(), { height: 780, offsetTop: 20 });
+  vi.stubGlobal("visualViewport", viewport);
+  function PickerFrame() {
+    const props: ComposerMenuProps = {
+      kind: "plus",
+      groups: [],
+      query: "",
+      empty: "No matches",
+      onClose: vi.fn(),
+    };
+    const controller = useComposerMenu(props);
+    return (
+      <div data-part="composer">
+        <ComposerMenu {...props} controller={controller} />
+      </div>
+    );
+  }
+  const { container } = render(
+    <DesignProvider locale="en">
+      <PickerFrame />
+    </DesignProvider>,
+  );
+  const frame = container.querySelector('[data-part="composer"]') as HTMLElement;
+  const menu = within(frame)
+    .getByRole("listbox")
+    .closest('[data-part="composer-menu"]') as HTMLElement;
+  vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 250, 720, 100));
+  viewport.dispatchEvent(new Event("resize"));
+  expect(menu.dataset.side).toBe("bottom");
+  expect(menu.style.getPropertyValue("--cb-cmm-room")).toBe(`${CAP}px`);
+  viewport.height = 400;
+  viewport.dispatchEvent(new Event("resize"));
+  expect(menu.dataset.side).toBe("top");
+  expect(menu.style.getPropertyValue("--cb-cmm-room")).toBe("214px");
 });

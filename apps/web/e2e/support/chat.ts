@@ -98,13 +98,15 @@ export async function openProcessBlocks(page: Page): Promise<void> {
  * Opens a new conversation with the agent from the Agents list (its card's primary 开始会话, a
  * link): the page is `/?agent=<id>` and nothing is created before the first send.
  */
-export async function startChat(page: Page, agentName: string): Promise<void> {
+export async function startChat(page: Page, agentName: string, agentId?: string): Promise<void> {
   if (!/\/agents$/.test(page.url())) await page.goto("/agents");
-  await page
+  const links = page
     .getByRole("listitem")
     .filter({ hasText: agentName })
-    .getByRole("link", { name: zh.agents.chat, exact: true })
-    .click();
+    .getByRole("link", { name: zh.agents.chat, exact: true });
+  // Display names are not unique across the specs sharing this organization.
+  const start = agentId ? links.and(page.locator(`a[href="/?agent=${agentId}"]`)) : links;
+  await start.click();
   await expect(page).toHaveURL(NEW_CHAT_URL);
   await expect(page.locator('[data-template="ConversationPage"]')).toBeVisible();
   // the agent is picked: the composer's placeholder names it

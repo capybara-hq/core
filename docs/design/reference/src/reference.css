@@ -1684,7 +1684,7 @@ div.r-textarea textarea {
 :is([data-ref-block^="template-list-"], [data-ref-block^="template-form-"]) :is(.r-form-card, .r-stat) {
   box-shadow: inset 0 0 0 1px var(--cb-line-card);
 }
-:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"]) .r-sidebar {
+:is([data-ref-block="template-list-page"], [data-ref-block^="template-form-"], [data-ref-block^="template-conversation-"]) .r-sidebar {
   & .r-sb-org > .cb-icon,
   & .r-theme {
     display: none;
@@ -3111,20 +3111,20 @@ div.r-textarea textarea {
   flex-direction: column;
   padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-raised);
-  box-shadow: var(--cb-shadow-float);
+  border-radius: 12px;
+  background: var(--cb-field);
+  box-shadow: var(--cb-shadow-dialog-near);
 }
 .r-composer[data-state~="focus"] {
   border-color: var(--cb-accent);
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
-    var(--cb-shadow-float);
+    var(--cb-shadow-dialog-near);
 }
 .r-composer > .r-composer-input,
 .r-composer > .r-composer-line {
-  margin-inline: var(--cb-space-2);
-  margin-top: var(--cb-space-1);
+  margin-inline: var(--cb-space-1);
+  margin-top: 0;
   width: auto;
 }
 .r-composer > .r-astrip ~ .r-composer-input {
@@ -3341,6 +3341,9 @@ div.r-textarea textarea {
   height: var(--cb-control-dense);
   color: var(--cb-muted);
 }
+.r-composer:not([data-touch]) .r-context-meter {
+  margin-inline: 2px;
+}
 .r-context-meter[data-tone="fail"] {
   color: var(--cb-fail);
 }
@@ -3387,6 +3390,7 @@ div.r-textarea textarea {
   box-shadow: var(--cb-shadow-1);
 }
 .r-menu.r-select-list,
+.r-menu.r-switch-menu,
 .r-menu.r-title-menu,
 .r-menu.r-more-menu {
   background: var(--cb-raised);
@@ -3988,6 +3992,9 @@ div.r-textarea textarea {
   border-radius: var(--cb-radius-md);
   background: var(--cb-panel);
 }
+.r-psec:not([data-inset="box"]) {
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
+}
 .r-psec-head {
   display: flex;
   justify-content: space-between;
@@ -4095,7 +4102,7 @@ div.r-textarea textarea {
 .r-panel-title.r-btn {
   gap: var(--cb-space-1);
 }
-.r-panel-title .cb-icon {
+.r-panel-title:not([aria-expanded="true"]) .cb-icon {
   color: var(--cb-muted);
 }
 .r-panel-body {
@@ -4280,7 +4287,7 @@ div.r-textarea textarea {
   overflow: clip;
 }
 .r-conv-main {
-  min-width: var(--cb-layout-chat-min);
+  min-width: calc(var(--cb-layout-chat-min) - 2 * var(--cb-space-2));
 }
 .r-conv-cols {
   flex: 1;
@@ -8924,6 +8931,28 @@ span.r-scal-daynum {
 .r-cmm-stage {
   padding-top: 420px;
 }
+.r-cmm-stage[data-medium] {
+  padding-top: 320px;
+}
+.r-cmm-level {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--cb-space-1);
+  padding: 0 var(--cb-space-1);
+  border-bottom: 1px solid var(--cb-line-soft);
+  color: var(--cb-ink);
+}
+.r-cmm-back {
+  display: grid;
+  place-items: center;
+  width: var(--cb-row-default);
+  height: var(--cb-row-default);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cb-muted);
+}
 .r-cmm-stage[data-short] {
   padding-top: 160px;
 }
@@ -8945,7 +8974,7 @@ span.r-scal-daynum {
   padding: var(--cb-space-1);
   border: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   color: var(--cb-ink);
   box-shadow: var(--cb-shadow-1);
 }
@@ -9050,6 +9079,9 @@ span.r-scal-daynum {
 }
 .r-cmm-badge {
   flex: none;
+  font-size: var(--cb-type-small-size);
+  line-height: 14px;
+  border: 1px solid transparent;
   color: var(--cb-warn);
 }
 /* the drill → on a row with a second level (a connector's resources) */
@@ -9222,6 +9254,9 @@ span.r-scal-daynum {
   background: var(--cb-hover);
   color: var(--cb-ink);
   font: inherit;
+}
+.r-cmm-sheet .r-cmm-search {
+  font-size: 16px;
 }
 .r-cmm-search::placeholder {
   color: var(--cb-faint);
@@ -9487,20 +9522,34 @@ span.r-scal-daynum {
 .r-cframe {
   display: flex;
   flex-direction: column;
+  padding: 0 3px 3px;
+  border-radius: 15px;
+  background: var(--cb-panel);
+  box-shadow: 0 0 0 1px var(--cb-line), var(--cb-shadow-dialog-near);
+}
+.r-cframe[data-bare],
+.r-cframe[data-bare] > .r-composer {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.r-cframe[data-bare] > .r-composer-place {
+  margin-bottom: var(--cb-space-1);
+  padding: 0;
 }
 .r-cframe > .r-composer-place {
-  margin: 0 0 calc(-1 * var(--cb-radius-md));
-  padding: var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md));
-  border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
-  background: var(--cb-hover);
+  padding: 4px 6px;
 }
 .r-cframe > .r-composer-place > .r-picker {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   height: var(--cb-control-dense);
-  padding: 0 var(--cb-space-3);
-  border-radius: var(--cb-radius-pill);
+  padding: 0 6px;
+  font-family: var(--cb-font-code);
+  border-radius: var(--cb-radius-control-default);
 }
 .r-cframe > .r-composer-place > .r-picker[data-locked] {
   border: 1px solid transparent;
@@ -9509,81 +9558,87 @@ span.r-scal-daynum {
   color: var(--cb-ink);
 }
 .r-cframe > .r-composer-place > .r-picker + .r-picker {
-  flex-shrink: 100;
+  flex-shrink: 3;
 }
-/* Compact (touch form): the row above the pill (the place chip, the mode icon button, the settings
-   chip), then the pill with ＋, the text and send. No frame box. */
-.r-cpose {
-  display: flex;
-  flex-direction: column;
+.r-composer > .r-astrip {
+  gap: 6px;
+  margin: 0 4px 6px;
 }
-.r-cpose-row {
-  display: flex;
-  align-items: center;
-  gap: var(--cb-space-1);
-  min-width: 0;
-  margin-bottom: var(--cb-space-2);
+.r-composer .r-achip {
+  min-height: 28px;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--cb-radius-control-default);
 }
-.r-cpose-row > .r-composer-place {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0 auto 0 0;
+.r-cframe[data-touch] > .r-composer-place {
+  padding-block: 2px;
+}
+.r-cframe[data-touch] > .r-composer-place > .r-picker {
+  height: 32px;
+  min-height: 32px;
+  font-size: 13px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-input {
+  font-size: 16px;
+  line-height: 24px;
+  min-height: 26px;
+  margin-bottom: 10px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar {
+  gap: 10px;
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar > :is(.r-icon-btn, .r-context-meter) {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--cb-radius-control-prominent);
+}
+:is(.r-cframe,.r-composer)[data-touch] .r-composer-bar > .r-icon-btn > svg {
+  width: 18px;
+  height: 18px;
 }
 .r-place-chip {
   display: inline-flex;
   align-items: center;
   gap: var(--cb-space-1);
   min-width: 0;
-  max-width: 100%;
-  min-height: var(--cb-touch-hit);
-  padding: 0 var(--cb-space-3);
-  border: 1px solid var(--cb-float-line);
-  border-radius: var(--cb-radius-pill);
-  background: var(--cb-float-ground);
+  height: 34px;
+  padding: 0 var(--cb-space-1);
+  border: 1px solid transparent;
+  border-radius: var(--cb-radius-control-default);
+  background: transparent;
   color: var(--cb-muted);
   font: inherit;
   white-space: nowrap;
 }
-.r-place-chip > svg {
-  flex: none;
-}
 .r-options-chip {
-  flex: none;
-  max-width: 14em;
+  padding-inline: var(--cb-space-2);
 }
-/* the effort in the chip never gives way; the model's name does */
+.r-cframe[data-touch] .r-composer-place .cb-icon {
+  width: 15px;
+  height: 15px;
+}
+.r-cframe[data-bare] > .r-composer-place > .r-picker {
+  padding-inline: var(--cb-space-2);
+}
+.r-options-chip > .r-place-value:nth-of-type(5),
+.r-options-chip > .r-place-sep:nth-of-type(4) {
+  display: none;
+}
+.r-place-chip > svg,
 .r-options-chip > .r-place-value[data-short] {
   flex: none;
 }
-/* the touch form without the top strip: the chip row holds only the mode and the chip, at its end */
-.r-cpose-row[data-end] {
-  justify-content: flex-end;
-}
-/* the context meter inside the pill, before send, centred on its line like send */
-.r-cpill[data-meter] {
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
-}
-.r-cpill > .r-context-meter {
-  margin-bottom: calc((var(--cb-touch-composer) - var(--cb-control-dense)) / 2 - 1px);
-}
-/* under the pill: the quick actions, then the agents chip, on one row */
 .r-cpose-under {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  margin-top: var(--cb-space-2);
+  margin-top: 6px;
 }
 .r-place-value {
-  flex: none;
-  max-width: 8em;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.r-place-value[data-project],
-.r-options-chip > .r-place-value {
-  flex: 0 1 auto;
-  max-width: none;
 }
 .r-place-chip .r-place-sep {
   flex: none;
@@ -9593,33 +9648,6 @@ span.r-scal-daynum {
   flex: none;
   width: var(--cb-touch-hit);
   height: var(--cb-touch-hit);
-}
-.r-cpill {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: end;
-  column-gap: var(--cb-space-1);
-  min-height: var(--cb-touch-composer);
-  border: 1px solid var(--cb-float-line);
-  border-radius: calc(var(--cb-touch-composer) / 2);
-  background: var(--cb-float-ground);
-  box-shadow: var(--cb-shadow-float-touch);
-}
-.r-cpill > .r-touch-icon {
-  margin: 0 0 calc((var(--cb-touch-composer) - var(--cb-touch-hit)) / 2 - 1px) calc(var(--cb-space-2) - 1px);
-}
-.r-cpill > .r-composer-input {
-  align-self: center;
-  margin: 0;
-  padding-block: calc(var(--cb-space-3) - 1px);
-}
-.r-cpill > .r-pill-send {
-  width: var(--cb-touch-float);
-  height: var(--cb-touch-float);
-  /* Keep the button concentric with the pill end (§6.16.2). */
-  --r-send-inset: calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px);
-  margin: 0 var(--r-send-inset) var(--r-send-inset) 0;
-  border-radius: var(--cb-radius-pill);
 }
 /* The place sheet (§6.59): a heading over each group, the options 40 high on the group's ground. */
 .r-place-group + .r-place-group {
@@ -9855,4 +9883,95 @@ span.r-scal-daynum {
 .r-fullscreen-dialog .r-btn[data-variant="danger-solid"] {
   background: var(--cb-fail);
   color: var(--cb-on-accent);
+}
+
+/* Conversation templates. The split reserves the two paper margins inside chat-min.
+   At the sheet breakpoint the catalog scopes its inline overlay to the workspace. */
+.r-conv-app[data-sheet] > .r-sheet-scrim {
+  left: var(--cb-layout-sidebar-rail);
+}
+.r-conv-app[data-sheet] > .r-sidebar[data-mode="rail"] .r-sb-foot {
+  min-height: calc(var(--cb-row-default) + var(--cb-space-3));
+  padding: var(--cb-space-2) 0 var(--cb-space-1);
+}
+.r-conv-app:has(> .r-rpanel:not(.r-sheet)) .r-conv-composer .r-picker-detail {
+  display: none;
+}
+
+/* New conversation at the 1280 × 820 reference viewport. */
+.r-lake {
+  position: relative;
+  container-type: size;
+}
+.r-lake::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: min(16.7cqw, 31cqh);
+  background: url("/design/styles/lake/afterglow.png") 96% 97.5% / 123% auto no-repeat;
+  mask-image: linear-gradient(transparent, black 25%);
+}
+.r-lake .r-conv-scroll {
+  position: relative;
+  flex-direction: column;
+  padding-bottom: calc(var(--cb-space-8) + var(--cb-space-3));
+}
+.r-sky, .r-lake .r-conv-scroll::after {
+  flex: 1 0 0;
+  width: 100%;
+}
+.r-lake .r-conv-scroll::after {
+  content: "";
+}
+.r-sky {
+  position: relative;
+  overflow: hidden;
+}
+.r-lake-editor {
+  position: relative;
+}
+.r-lake-editor::before {
+  content: "";
+  position: absolute;
+  bottom: calc(100% - 2px);
+  right: var(--cb-space-4);
+  width: 46px;
+  height: 36px;
+  background: url("/design/styles/lake/orange.svg") center / contain no-repeat;
+}
+.r-lake .r-agent-chip[aria-pressed="true"] {
+  border-color: var(--cb-line-strong);
+  box-shadow: inset 0 0 0 1px var(--cb-line-strong);
+}
+[data-theme="dark"] .r-lake {
+  background: linear-gradient(var(--cb-bg) 60%, color-mix(in srgb, var(--cb-bg), var(--cb-accent) 5%));
+}
+[data-theme="dark"] .r-lake::before {
+  background-image: url("/design/styles/lake/amber.png");
+  mask-image: linear-gradient(transparent, black 28%);
+}
+[data-theme="dark"] .r-moon {
+  position: absolute;
+  left: 79%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 284px;
+  height: 168px;
+  background: url("/design/styles/lake/amber.png") -1053px -52px / 1420px auto no-repeat;
+  mask-image: radial-gradient(ellipse, black 30%, transparent 70%);
+}
+[data-theme="dark"] .r-stars {
+  position: absolute;
+  inset: 0 4% 8%;
+}
+[data-theme="dark"] .r-stars i {
+  position: absolute;
+  width: 1.4px;
+  height: 1.4px;
+  background: color-mix(in srgb, var(--cb-ink), var(--cb-accent) 36%);
+  box-shadow: 0 0 3px color-mix(in srgb, var(--cb-accent) 40%, transparent);
+}
+.r-stars i:nth-child(7n) {
+  width: 2px;
+  height: 2px;
 }

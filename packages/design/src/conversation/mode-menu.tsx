@@ -116,7 +116,7 @@ export function ModeMenu(
   },
 ): JSX.Element {
   const [open, setOpen] = useState(false);
-  const current = p.modes.find((m) => m.checked) ?? p.modes[0];
+  const current = p.modes.find((m) => m.checked);
   const value = p.status ?? current?.label;
   const name = [p.label, value].filter((x) => x !== undefined).join(": ");
   return (
@@ -139,14 +139,14 @@ export function ModeMenu(
           aria-label={name}
           // locked: the reason on hover, as a locked picker's
           title={
-            p.named && current
-              ? `${value}: ${p.locked ?? current.description}`
+            p.named && value
+              ? [value, p.locked ?? current?.description].filter(Boolean).join(": ")
               : (p.locked ?? current?.description)
           }
           data-locked={p.locked !== undefined ? "true" : undefined}
           disabled={p.disabled}
         >
-          {current ? <Icon name={current.icon} size={14} /> : null}
+          <Icon name={current?.icon ?? "shield-check"} size={14} />
           <span className="cb-picker-value" data-part="picker-value">
             {value}
           </span>
@@ -165,7 +165,7 @@ export function ModeMenu(
 export function nextMode(p: Pick<ModeMenuProps, "modes" | "locked">): string | undefined {
   if (p.locked !== undefined) return undefined;
   const at = p.modes.findIndex((m) => m.checked);
-  for (let i = 1; i < p.modes.length; i++) {
+  for (let i = 1; i <= p.modes.length; i++) {
     const m = p.modes[(at + i + p.modes.length) % p.modes.length];
     if (m !== undefined && m.disabled !== true && !m.checked) return m.id;
   }

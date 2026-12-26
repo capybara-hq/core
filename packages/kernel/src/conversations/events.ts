@@ -2412,6 +2412,8 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
   ev(
     "external_user_message",
     z.object({
+      // Optional for older events and clients. The target still receives its own turn id.
+      clientMessageId: z.string().min(1).max(200).optional(),
       messageId: externalId,
       text: externalText,
       interrupt: z.boolean(),

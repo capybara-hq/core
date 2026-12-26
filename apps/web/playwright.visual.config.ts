@@ -1,5 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 
+// Visual workers render design fixtures from the same package export as the Web app.
+// Preserve the original Node options for the catalog build and server.
+const nodeOptions = process.env.NODE_OPTIONS ?? "";
+if (!nodeOptions.includes("--conditions=@capybara-hq/source")) {
+  process.env.NODE_OPTIONS = `${nodeOptions} --conditions=@capybara-hq/source`.trim();
+}
+
 /** The catalog server's port: 3100, or CAPYBARA_VISUAL_PORT when another worktree holds it. */
 const PORT = process.env.CAPYBARA_VISUAL_PORT ?? "3100";
 
@@ -34,7 +41,7 @@ export default defineConfig({
   webServer: {
     command: `node scripts/gen-client-host.mjs && next build && next start -p ${PORT}`,
     url: `http://localhost:${PORT}/dev/ui`,
-    env: { CAPYBARA_DEV_UI: "1" },
+    env: { CAPYBARA_DEV_UI: "1", NODE_OPTIONS: nodeOptions },
     reuseExistingServer: !process.env.CI,
     timeout: 300_000,
   },

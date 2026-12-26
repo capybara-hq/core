@@ -11,16 +11,22 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
-import { LocalMode } from "../src/components/conversation/LocalMode";
 import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
 import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { conversationTargetsQuery } from "../src/lib/query/targets";
 import { onboardingConversationPath } from "../src/lib/routes";
 import { bodyOf, json, stubApi } from "./support/api";
-import { draftText, sendComposer, typeComposer } from "./support/composer";
+import {
+  appendTokens,
+  draftSegments,
+  draftText,
+  sendComposer,
+  typeComposer,
+} from "./support/composer";
 import {
   CONV,
   DEVICES,
@@ -46,7 +52,6 @@ import {
   renderRouteWithCache,
   testQueryClient,
 } from "./support/query";
-import { renderPage } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { stubWindowWidth } from "./support/width";
 
@@ -783,8 +788,15 @@ describe("the device picker (environments design §4.1)", () => {
       createdAt: "2026-11-01T08:00:00Z",
       previewable: null,
     };
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const calls = stubApi({
-      [`POST ${ORG}/conversations/first-message`]: createdAt,
+      [`POST ${ORG}/conversations/first-message`]: async () => {
+        await held;
+        return createdAt();
+      },
       [`GET ${LIBRARY}`]: () => json(200, { files: [libraryFile], next: null }),
       [`GET ${ORG}/connectors`]: () => json(200, { connectors: [] }),
       [`GET ${ORG}/connectors/resources`]: () => json(200, { resources: [], unavailable: [] }),
@@ -798,7 +810,18 @@ describe("the device picker (environments design §4.1)", () => {
     expect(libraryReads()).toHaveLength(1);
     // a library file picked by @ is a file token in the sentence, not an upload
     expect(screen.getByRole("img", { name: "File: report.pdf" })).toBeTruthy();
+    expect(document.querySelector('[data-part="lake"]')).not.toBeNull();
     sendComposer("go");
+    await vi.waitFor(() => {
+      const bubble = document.querySelector<HTMLElement>('[data-pending] [data-part="bubble"]');
+      expect(bubble).not.toBeNull();
+      expect(
+        within(bubble as HTMLElement).getByRole("img", { name: "File: report.pdf" }),
+      ).toBeTruthy();
+      expect(bubble?.textContent).toContain("go");
+      expect(document.querySelector('[data-part="lake"], [data-part="lake-mascot"]')).toBeNull();
+    });
+    await act(async () => release());
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     const message = (bodyOf(calls.find((c) => c.method === "POST")) as { message: unknown })
       .message;
@@ -1655,6 +1678,109 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box");
   });
 
+  it("keeps references intact when a local launch cannot accept them", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    await renderRouteWithCache(
+      "/",
+      withTargets([targetItem("codex", "Codex CLI", [deviceOptions("e2", true)])]),
+    );
+    const user = userEvent.setup();
+    typeComposer("read ");
+    appendTokens([{ kind: "file", id: "lf1", label: "report.pdf" }]);
+    const before = draftSegments();
+    await user.click(await within(row() as HTMLElement).findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    sendComposer();
+    expect(await screen.findByText(en.chat.targetNoReferences)).toBeTruthy();
+    await vi.waitFor(() => expect(draftSegments()).toEqual(before));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("never falls back to a cloud agent when a local target disappears mid-draft", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const row = targetItem("codex", "Codex CLI", [
+      deviceOptions("e1", true, {
+        efforts: ["deep.strict"],
+        defaults: { model: "m2", effort: "deep.strict" },
+      }),
+    ]);
+    const { client } = await renderRouteWithCache("/?agent=target%3Aagent-codex%3Acodex", {
+      ...withTargets([{ ...row, target: { ...row.target, icon: { light: "/codex.svg" } } }]),
+      [`GET ${ORG}/agents`]: () => json(200, { agents: AGENTS.agents.slice(0, 1) }),
+    });
+    expect(document.querySelectorAll('[data-part="agent-row"]')).toHaveLength(1);
+    const model = await screen.findByRole("button", {
+      name: /Switch model: Model Two.*deep.strict/,
+    });
+    expect(model.querySelector("img")?.getAttribute("src")).toBe("/codex.svg");
+    typeComposer("local draft");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    expect(picker(en.chat.pickModel)).toBeNull();
+    expect(picker(en.chat.permission.label)).toBeNull();
+    sendComposer();
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(draftText()).toBe("local draft");
+    await userEvent.setup().click(screen.getByRole("button", { name: /Alpha/ }));
+    expect(picker(en.chat.pickModel)).toBeTruthy();
+    expect(draftText()).toBe("local draft");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it("invalidates a pending launch review when another device offers the same mode", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const policy = { tier: "full", requiresOwnerReview: true, canSwitch: false, restarts: false };
+    const first = deviceOptions("e1", true, {
+      modes: [{ ...opt("plan", "Elevated"), policy, launch: { agent: "codex", mode: "plan" } }],
+    });
+    const second = deviceOptions("e2", true, {
+      models: [],
+      efforts: [],
+      modes: [
+        {
+          ...opt("plan", "Inspect"),
+          policy: { ...policy, tier: "read-only", requiresOwnerReview: false },
+        },
+      ],
+      defaults: { model: "m1", effort: "low", mode: "missing" },
+    });
+    const target = (devices: unknown[]) => targetItem("codex", "Codex CLI", devices);
+    const { client } = await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([target([first, second])]),
+    );
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /^Mode: Elevated/ }));
+    expect((await screen.findByRole("menuitemradio", { name: "Elevated" })).textContent).toContain(
+      "Full access",
+    );
+    await user.keyboard("{Escape}");
+    sendComposer("go");
+    expect((await screen.findByRole("dialog")).textContent).toContain("Elevated");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [target([second])] });
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+    expect(picker(en.chat.pickModel)).toBeNull();
+    expect(picker(en.chat.pickEffort)).toBeNull();
+    expect(picker(en.chat.pickMode)?.textContent).toContain(en.chat.effortDefault);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await user.click(picker(en.chat.pickMode) as HTMLElement);
+    const item = await screen.findByRole("menuitemradio", { name: "Inspect" });
+    expect(item.textContent).toContain("Read only");
+    await user.click(item);
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ deviceId: "e2", mode: "plan", message: { text: "go" } });
+    expect(body).not.toHaveProperty("confirmedLaunch");
+    expect(body).not.toHaveProperty("model");
+    expect(body).not.toHaveProperty("effort");
+  });
+
   it("pickers show the target's models, efforts and modes", async () => {
     await renderRouteWithCache(
       "/",
@@ -1681,88 +1807,248 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(picker(en.chat.permission.label)).toBeNull();
   });
 
+  const managed = (mode: object, ready: boolean | null = true, restarting = false) => ({
+    ...targetItem("codex", "Codex CLI", [
+      deviceOptions("e2", ready, { restarting, modes: [mode], defaults: { mode: "full-access" } }),
+    ]),
+    extension: "local-agents",
+  });
+  const elevated = {
+    ...opt("full-access", "Elevated"),
+    launch: { agent: "codex", mode: "full-access" },
+    policy: { tier: "full", requiresOwnerReview: true, canSwitch: true, restarts: true },
+  };
+  const localPath = "/?agent=target%3Alocal-agents%3Acodex";
+
   it.each([
-    [true, 0],
-    [false, 0],
-    [false, 7],
-    [false, undefined],
-    [false, -1],
-    [false, 1.5],
+    ["absent", undefined, false],
+    ["wrong agent", { agent: "other", mode: "full-access" }, true],
+    ["wrong mode", { agent: "codex", mode: "other" }, false],
   ] as const)(
-    "requires a valid reviewed local mode revision (restarting %s, revision %s)",
-    async (restarting, modeRevision) => {
-      const mode = "read-only";
-      const options = deviceOptions("e2", true, {
-        restarting,
-        modes: [
-          {
-            ...opt(mode, "Read only"),
-            policy: {
-              tier: "read-only",
-              requiresOwnerReview: false,
-              restarts: true,
-              canSwitch: true,
-            },
-            launch: { agent: "codex", mode },
-          },
-        ],
-        defaults: { mode },
+    "blocks a managed launch before review or send for %s binding",
+    async (_case, launch, requiresOwnerReview) => {
+      const calls = stubApi({ [FIRST]: created });
+      const target = managed({
+        ...elevated,
+        launch,
+        policy: { ...elevated.policy, requiresOwnerReview },
       });
-      const calls = stubApi({
-        ...withTargets([{ ...targetItem("codex", "Codex CLI", [options]), extension: "source" }]),
-        [`GET ${ORG}/conversations/c1`]: () =>
-          json(200, {
-            conversation: { id: "c1", external: { modeRevision: 9, mode: "read-only" } },
-          }),
-        [`POST ${ORG}/conversations/c1/local-mode`]: () => json(409, { message: "pending" }),
-      });
-      renderPage(
-        <LocalMode
-          modeRevision={modeRevision}
-          orgId="o1"
-          id="c1"
-          deviceId="e2"
-          name="Computer"
-          extension="source"
-          agent="codex"
-          root="/project"
-        />,
-        { locale: "en" },
-      );
-      if (restarting) {
-        expect(await screen.findByText(en.owner.restarting)).toBeTruthy();
-        expect(screen.queryByRole("button", { name: en.owner.switchMode })).toBeNull();
-        return;
-      }
-      const user = userEvent.setup();
-      const switchMode = await screen.findByRole("button", { name: en.owner.switchMode });
-      if (modeRevision === undefined || modeRevision < 0 || !Number.isInteger(modeRevision)) {
-        expect(switchMode.hasAttribute("disabled")).toBe(true);
-        return;
-      }
-      await user.click(switchMode);
-      const dialog = await screen.findByRole("dialog");
-      expect(dialog.textContent).toContain("/project");
-      expect(calls.some((c) => c.method === "POST")).toBe(false);
-      await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
-      expect(await screen.findByText(en.owner.waiting)).toBeTruthy();
-      await vi.waitFor(() =>
-        expect(calls.some((c) => c.method === "GET" && c.url === `${ORG}/conversations/c1`)).toBe(
-          true,
-        ),
-      );
+      await renderRouteWithCache(localPath, withTargets([target]));
+      await screen.findByText(en.chat.targetDeviceOnly);
+      sendComposer("go");
+      await screen.findByText(en.chat.noLaunch);
       expect(screen.queryByRole("dialog")).toBeNull();
-      const writes = calls.filter((c) => c.method === "POST");
-      expect(writes).toHaveLength(1);
-      expect(bodyOf(writes[0])).toEqual({
-        deviceId: "e2",
-        agent: "codex",
-        mode,
-        root: "/project",
-        expectedRevision: modeRevision,
-      });
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      await vi.waitFor(() => expect(draftText()).toBe("go"));
     },
   );
+
+  it.each([
+    ["label", managed({ ...elevated, ...opt("full-access", "Renamed") })],
+    ["readiness", managed(elevated, null)],
+    ["restart", managed(elevated, true, true)],
+  ] as const)("invalidates an open review after a change in %s", async (_case, replacement) => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    await screen.findByRole("dialog");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [replacement] });
+    });
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it.each([
+    { offered: [], expected: undefined },
+    { offered: ["deep.strict"], expected: "deep.strict" },
+    { offered: undefined, expected: "low" },
+  ])("uses the selected model's effort list: $offered", async ({ offered, expected }) => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [{ ...opt("m1", "Model One"), ...(offered ? { efforts: offered } : {}) }],
+      defaults: { model: "m1", mode: "plan", effort: offered?.[0] ?? "low" },
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    await user.click(picker(en.chat.pickModel) as HTMLElement);
+    expect(
+      (await screen.findAllByRole("menuitemradio")).map((item) => item.textContent?.trim()),
+    ).toEqual(["Model One", ...(offered ?? ["Low", "High"])]);
+    await user.keyboard("{Escape}");
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    if (expected === undefined) expect(body).not.toHaveProperty("effort");
+    else expect(body).toMatchObject({ model: "m1", effort: expected });
+  });
+
+  it("clears unsupported effort without reviving it when switching back", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [opt("m1", "Model One"), { ...opt("m2", "Model Two"), efforts: ["deep.strict"] }],
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    for (const name of ["High", "Model Two", "Model One"]) {
+      await user.click(picker(en.chat.pickModel) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name }));
+      await user.keyboard("{Escape}");
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m1",
+      effort: "low",
+    });
+  });
+
+  it.each([
+    { model: "missing", expected: "high" },
+    { model: "m1", expected: undefined },
+  ])(
+    "uses device efforts only without a valid default model ($model)",
+    async ({ model, expected }) => {
+      const calls = stubApi({ [FIRST]: created });
+      const options = deviceOptions("e2", true, {
+        models: [{ ...opt("m1", "Model One"), efforts: ["low"] }],
+        defaults: { model, effort: "high", mode: "plan" },
+      });
+      await renderRouteWithCache(
+        "/?agent=target%3Aagent-codex%3Acodex",
+        withTargets([targetItem("codex", "Codex CLI", [options])]),
+      );
+      await screen.findByText(en.chat.targetDeviceOnly);
+      sendComposer("go");
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      const body = bodyOf(calls.find((c) => c.method === "POST"));
+      if (expected === undefined) {
+        expect(body).toHaveProperty("model", "m1");
+        expect(body).not.toHaveProperty("effort");
+      } else {
+        expect(body).not.toHaveProperty("model");
+        expect(body).toHaveProperty("effort", expected);
+      }
+    },
+  );
+
+  it("uses an explicitly selected model's opaque effort even without a device list", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      efforts: [],
+      models: [opt("m1", "Model One"), { ...opt("m2", "Model Two"), efforts: ["deep.strict"] }],
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    for (const name of ["Model Two", "deep.strict"]) {
+      await user.click(picker(en.chat.pickModel) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name }));
+      await user.keyboard("{Escape}");
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m2",
+      effort: "deep.strict",
+    });
+  });
+
+  it("does not restore a withdrawn effort after two refreshes of the same device", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const target = (efforts: string[]) =>
+      targetItem("codex", "Codex CLI", [
+        deviceOptions("e2", true, {
+          models: [{ ...opt("m1", "Model One"), efforts }],
+        }),
+      ]);
+    const { client } = await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([target(["low", "high"])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    const model = () => picker(en.chat.pickModel) as HTMLElement;
+    await user.click(model());
+    await user.click(await screen.findByRole("menuitemradio", { name: "High" }));
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(model().textContent).toContain("High"));
+    for (const efforts of [[], ["low", "high"]]) {
+      act(() => {
+        client.setQueryData(conversationTargetsQuery("o1").queryKey, {
+          targets: [target(efforts)],
+        });
+      });
+      await vi.waitFor(() =>
+        expect(model().textContent).toContain(efforts.length ? "Low" : "Model One"),
+      );
+      await vi.waitFor(() => expect(model().textContent).not.toContain("High"));
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m1",
+      effort: "low",
+    });
+  });
+
+  it("rechecks model-specific effort before accepting an owner review", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const target = (efforts: string[]) => ({
+      ...targetItem("codex", "Codex CLI", [
+        deviceOptions("e2", true, {
+          models: [{ ...opt("m1", "Model One"), efforts }],
+          modes: [elevated],
+          defaults: { model: "m1", effort: "high", mode: "full-access" },
+        }),
+      ]),
+      extension: "local-agents",
+    });
+    const { client } = await renderRouteWithCache(localPath, withTargets([target(["high"])]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+      name: en.owner.confirm,
+    });
+    await act(async () => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [target([])] });
+      confirm.click();
+    });
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+  });
+
+  it("rejects confirmation when the cache changes before React renders the new launch", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+      name: en.owner.confirm,
+    });
+    await act(async () => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, {
+        targets: [managed({ ...elevated, launch: { agent: "other", mode: "full-access" } })],
+      });
+      confirm.click();
+    });
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+  });
+
   it("sends a non-full managed launch without a review or confirmation payload", async () => {
     const calls = stubApi({ [FIRST]: created });
     const mode = "default";
@@ -1826,6 +2112,56 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     );
   });
 
+  it.each([320, 390, 720, 1280])(
+    "keeps mode selection without empty model or effort controls at %i px",
+    async (width) => {
+      stubWindowWidth(width);
+      const calls = stubApi({ [FIRST]: created });
+      const options = deviceOptions("e2", true, {
+        models: [],
+        efforts: [],
+        modes: ["plan", "build"].map((mode) => ({
+          ...opt(mode, mode === "plan" ? "Plan only" : "Build"),
+          launch: { agent: "kimi", mode },
+          policy: {
+            tier: mode === "plan" ? "read-only" : "edits",
+            requiresOwnerReview: false,
+            canSwitch: true,
+            restarts: false,
+          },
+        })),
+        defaults: { mode: "plan" },
+      });
+      await renderRouteWithCache(
+        "/?agent=target%3Alocal-agents%3Akimi",
+        withTargets([
+          {
+            ...targetItem("kimi", "Kimi", [options]),
+            extension: "local-agents",
+            label: "Kimi",
+            displayName: { en: "Kimi", zh: "Kimi" },
+          },
+        ]),
+      );
+      await screen.findByText(en.chat.targetDeviceOnly);
+      expect(picker(en.chat.pickModel)).toBeNull();
+      expect(picker(en.chat.pickEffort)).toBeNull();
+      expect(document.querySelector('[data-part="composer-options"]')).toBeNull();
+      const user = userEvent.setup();
+      await user.click(picker(en.chat.pickMode) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name: "Build" }));
+      sendComposer("go");
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      const body = bodyOf(calls.find((c) => c.method === "POST"));
+      expect(body).toMatchObject({
+        target: { extension: "local-agents", targetKey: "kimi" },
+        mode: "build",
+      });
+      expect(body).not.toHaveProperty("model");
+      expect(body).not.toHaveProperty("effort");
+    },
+  );
+
   it.each([390, 720, 1280])("sends a target effort without models at %i px", async (width) => {
     stubWindowWidth(width);
     const calls = stubApi({ [FIRST]: created });
@@ -1846,7 +2182,8 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       await user.click(sheet.getByText("High"));
       await user.keyboard("{Escape}");
     } else {
-      const trigger = picker(en.chat.pickModel) as HTMLButtonElement;
+      expect(picker(en.chat.pickModel)).toBeNull();
+      const trigger = picker(en.chat.pickEffort) as HTMLButtonElement;
       expect(trigger.disabled).toBe(false);
       await user.click(trigger);
       const menu = within(await screen.findByRole("menu"));

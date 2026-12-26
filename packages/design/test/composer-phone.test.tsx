@@ -474,7 +474,7 @@ describe("the new conversation on a phone (§5.4)", () => {
     { id: "c", name: "Stella", avatar: null },
   ];
 
-  it("greeting, agents row, the listed quick actions, then the composer in its pinned wrapper", () => {
+  it("greeting, agents row, the listed quick actions, then the composer in the same scroll", () => {
     const { container } = wrap(
       <ConversationPage
         {...base}
@@ -495,26 +495,16 @@ describe("the new conversation on a phone (§5.4)", () => {
     ).toEqual(["greeting", "agent-row", "new-quick-actions", "new-composer"]);
     const composer = body.querySelector('[data-part="new-composer"]') as HTMLElement;
     expect(composer.querySelector('[data-part="composer"]')).not.toBeNull();
-    // the CSS those attributes drive: the list below 640 only, the zap button gone there, the
-    // composer pinned at the bottom, the agents in one scrolling line
     expect(css).toMatch(/\.cb-conv-new-quick \{\s*display: none;/);
     expect(phoneCss).toMatch(/\.cb-conv-new-quick \{\s*display: block;/);
     expect(phoneCss).toMatch(
       /\.cb-conv-new\[data-quick="true"\] \.cb-composer-bar \[data-part="quick-actions"\] \{\s*display: none;/,
     );
-    expect(phoneCss).toMatch(/\.cb-conv-new-composer \{\s*position: sticky;\s*bottom: 0;/);
-    // docked as the conversation's composer is: space.3 over the home indicator's inset (space.3
-    // alone while the keyboard covers it), the scroll adding no bottom padding of its own
-    expect(phoneCss).toMatch(
-      /\.cb-conv-new-composer \{[^}]*padding-bottom: calc\(var\(--cb-space-3\) \+ var\(--cb-inset-bottom\)\);/,
+    expect(css).toMatch(
+      /\.cb-conv-scroll\[data-center="true"\] \{[^}]*justify-content: safe center;/,
     );
-    expect(phoneCss).toMatch(
-      /\.cb-shell\[data-keyboard="open"\] \.cb-conv-new-composer \{\s*padding-bottom: var\(--cb-space-3\);/,
-    );
-    expect(phoneCss).toMatch(/\.cb-conv-scroll\[data-center="true"\] \{[^}]*padding-bottom: 0;/);
-    expect(phoneCss).toMatch(
-      /\.cb-conv-new \.cb-agent-row \{\s*flex-wrap: nowrap;\s*overflow-x: auto;/,
-    );
+    expect(phoneCss).not.toMatch(/\.cb-conv-new-composer \{[^}]*position: sticky;/);
+    expect(phoneCss).toMatch(/\.cb-conv-new \.cb-agent-row \{\s*flex-wrap: wrap;/);
     expect(findNestedBoxes(container).map(describeNestedBox)).toEqual([]);
   });
 
@@ -540,3 +530,34 @@ describe("the new conversation on a phone (§5.4)", () => {
     expect(chips[2]?.getAttribute("aria-pressed")).toBe("true");
   });
 });
+
+it.each(["zh", "en"] as const)(
+  "retains long %s options and restores keyboard focus before stopping",
+  async (locale) => {
+    const user = userEvent.setup();
+    const name =
+      locale === "en"
+        ? "provider/reasoning-model-with-a-long-display-name"
+        : "云端服务/用于复杂推理和长文本写作的模型";
+    const effort = locale === "en" ? "Extra high" : "超高";
+    const stop = vi.fn();
+    wrap(
+      box({
+        pickers: { model: modelPicker(vi.fn(), name), effort: effortPicker(vi.fn(), effort) },
+        send: { mode: "stop", onClick: stop },
+      }),
+      locale,
+    );
+    const trigger = document.querySelector('[data-part="composer-options"]') as HTMLElement;
+    expect(trigger.getAttribute("aria-label")).toContain(`${name} · ${effort}`);
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("dialog").textContent).toContain(name);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(trigger);
+    await user.tab();
+    expect(document.activeElement?.getAttribute("data-part")).toBe("stop");
+    await user.keyboard("{Enter}");
+    expect(stop).toHaveBeenCalledOnce();
+  },
+);

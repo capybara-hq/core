@@ -459,7 +459,7 @@ describe("targets and the first message", () => {
     expect(out.event).toMatchObject({
       seq: 1,
       type: "external_user_message",
-      payload: { text: "  hello there  ", interrupt: false, deliverySeq: 1 },
+      payload: { text: "  hello there  ", interrupt: false, deliverySeq: 1, clientMessageId },
     });
     await waitFor(async () => (await echoes(id)).length === 1, 30_000, "the echo");
     expect(await echoes(id)).toEqual(["echo:   hello there  "]);
@@ -521,6 +521,18 @@ describe("targets and the first message", () => {
     ]);
     const fits = await firstMessage("fits", { model: "m1", effort: "high", mode: "plan" });
     expect(fits.statusCode, fits.body).toBe(201);
+    const detail = (created: typeof fits) => {
+      const id = (created.json() as { conversation: ConversationOut }).conversation.id;
+      return `/api/v1/orgs/${orgId}/conversations/${id}`;
+    };
+    const url = detail(fits);
+    const read = await owner({ method: "GET", url });
+    expect(read.statusCode, read.body).toBe(200);
+    const external = read.json().conversation.external;
+    expect(external).toMatchObject({ model: "m1", effort: "high" });
+    expect(external).not.toHaveProperty("options");
+    expect(external).not.toHaveProperty("launch");
+    expect((await other({ method: "GET", url })).statusCode).toBe(404);
     // m2 is offered only on the other device; the default device is the one bound
     const otherDevice = await firstMessage("elsewhere", { model: "m2" });
     expect(otherDevice.statusCode).toBe(400);
@@ -536,6 +548,9 @@ describe("targets and the first message", () => {
     // chosen with its device, m2 fits
     const chosen = await firstMessage("there", { model: "m2", deviceId: second });
     expect(chosen.statusCode, chosen.body).toBe(201);
+    const onSecond = await owner({ method: "GET", url: detail(chosen) });
+    expect(onSecond.json().conversation.external).toMatchObject({ model: "m2" });
+    expect(onSecond.json().conversation.external).not.toHaveProperty("effort");
   });
 
   it("checks effort against the explicit or default model before starting", async () => {
@@ -713,8 +728,12 @@ describe("later calls", () => {
     const id = await startConversation("first");
     hold = true;
     for (const text of ["a", "b", "c"]) {
-      const r = await send(id, { text, clientMessageId: randomUUID() });
+      const clientMessageId = randomUUID();
+      const r = await send(id, { text, clientMessageId });
       expect(r.statusCode, r.body).toBe(202);
+      expect(r.json().event.payload.clientMessageId).toBe(clientMessageId);
+      const repeated = await send(id, { text, clientMessageId });
+      expect(repeated.json().event).toEqual(r.json().event);
     }
     const sends = (await eventsOf(id)).filter((e) => e.type === "external_user_message");
     expect(sends.map((e) => (e.payload as { deliverySeq: number }).deliverySeq)).toEqual([
@@ -725,6 +744,7 @@ describe("later calls", () => {
     await waitFor(async () => callsOf(id, "send").length >= 3, 30_000, "three sends");
     await waitFor(async () => (await echoes(id)).length === 4, 30_000, "four echoes");
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["a", "b", "c"]);
+    for (const call of callsOf(id, "send")) expect(call.args).not.toHaveProperty("clientMessageId");
     await waitFor(async () => (await deliveredSeq(id)) === "4", 30_000, "the cursor at 4");
 
     // only text: other message fields are refused, and interrupt is for external conversations

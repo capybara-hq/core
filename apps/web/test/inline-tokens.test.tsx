@@ -360,13 +360,13 @@ describe("composer tokens", () => {
     },
   );
 
-  it("restore after a failed send", async () => {
+  it("restore after an explicit send refusal", async () => {
     let n = 0;
     const calls = chatApi({
       [`POST ${BASE}/messages`]: () => {
         n += 1;
         return n === 1
-          ? json(503, { error: { code: "unavailable", message: "try later" } })
+          ? json(429, { error: { code: "rate_limited", message: "try later" } })
           : accepted();
       },
     });

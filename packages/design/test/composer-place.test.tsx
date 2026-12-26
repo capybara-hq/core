@@ -253,12 +253,11 @@ describe("the medium and compact forms", () => {
     expect(frame.getAttribute("data-form")).toBe("medium");
   });
 
-  it("shows one chip below 600 instead of the two pickers", () => {
-    const compact = [...css.matchAll(/@media not all and \(min-width: 600px\) \{([\s\S]*?)\n\}/g)]
-      .map((m) => m[1])
-      .join("\n");
-    expect(compact).toMatch(/\.cb-composer-place-full \{\s*display: none;/);
-    expect(compact).toMatch(/\.cb-composer-place-chip,\s*\.cb-composer-place-chip\.cb-btn \{/);
+  it("collapses place into one chip only for unusually narrow embedded frames", () => {
+    const hidden = parseCss(css).filter(
+      (r) => r.selector === ".cb-composer-place-full" && r.decls.display === "none",
+    );
+    expect(hidden.map((r) => r.at)).toEqual(["composer (max-width: 250px)"]);
   });
 
   it("opens the place sheet from the chip: the device group, then the project group", async () => {
@@ -345,7 +344,7 @@ describe("review fixes", () => {
   it("keeps the agent picker off the strip's row in the touch form", () => {
     expect(css).toMatch(/\.cb-composer-bar > \.cb-picker\.cb-btn \{\s*grid-row: 7;/);
     expect(css).toMatch(
-      /\.cb-composer-bar > \.cb-composer-options\.cb-btn \{[^}]*max-width: 14em;/,
+      /\.cb-composer-bar > \.cb-composer-options\.cb-btn \{[^}]*max-width: 100%;/,
     );
   });
 
@@ -537,19 +536,15 @@ describe("the place tray and the even inset", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
-  it("keeps one DOM at 390: the touch form takes the tray's ground away (CSS)", () => {
+  it("keeps both pickers visible above the same field at 390", () => {
     vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
     wrap(<ComposerBox {...props()} />);
     expect(strip().nextElementSibling).toBe(field());
-    // the touch form: the field draws nothing and the strip is the chip row above the pill
-    expect(decl(".cb-composer-field", MOBILE_SIZE_QUERY).display).toBe("contents");
-    expect(decl(".cb-composer > .cb-composer-place", MOBILE_SIZE_QUERY)).toMatchObject({
-      "grid-row": "3",
-      padding: "0",
-      "border-radius": "0",
-      background: "transparent",
-      margin: "0 var(--cb-space-1) var(--cb-space-2) 0",
-    });
+    expect(full().querySelectorAll("button")).toHaveLength(2);
+    expect(decl(".cb-composer-field", MOBILE_SIZE_QUERY).display).toBeUndefined();
+    expect(decl(".cb-composer > .cb-composer-place", MOBILE_SIZE_QUERY)["padding-block"]).toBe(
+      "2px",
+    );
   });
 
   it("draws locked pickers in the tray as plain text with no hover and no separator", () => {
@@ -598,9 +593,9 @@ describe("the place tray and the even inset", () => {
     expect(decl(".cb-composer-field")).toMatchObject({
       padding: "var(--cb-space-2)",
       border: "1px solid var(--cb-line)",
-      "border-radius": "var(--cb-radius-md)",
-      background: "var(--cb-raised)",
-      "box-shadow": "var(--cb-shadow-float)",
+      "border-radius": "var(--cb-space-3)",
+      background: "var(--cb-field)",
+      "box-shadow": "var(--cb-shadow-dialog-near)",
       position: "relative",
     });
     // the frame itself draws nothing: no border, ground, shadow or padding
@@ -627,38 +622,24 @@ describe("the place tray and the even inset", () => {
     ).toBe(false);
   });
 
-  it("insets the text and the token warning space.2, the text space.1 under the top", () => {
-    expect(decl(".cb-composer-box > .cb-composer-editor").margin).toBe(
-      "var(--cb-space-1) var(--cb-space-2) 0",
-    );
-    expect(
-      decl(".cb-composer-field > .cb-attachment-strip ~ .cb-composer-box > .cb-composer-editor")[
-        "margin-top"
-      ],
-    ).toBe("0");
-    expect(decl(".cb-composer-field > .cb-callout").margin).toBe(
-      "0 var(--cb-space-2) var(--cb-space-2)",
-    );
-    // the touch form keeps its own insets: the pill's text and the full-width warning line
-    expect(decl(".cb-composer-box > .cb-composer-editor", MOBILE_SIZE_QUERY).margin).toBe("0");
-    expect(decl(".cb-composer-field > .cb-callout", MOBILE_SIZE_QUERY).margin).toBe(
-      "0 0 var(--cb-space-2)",
-    );
+  it("aligns the draft, uploads and the token warning at one inset", () => {
+    for (const selector of [
+      ".cb-composer-box > .cb-composer-editor",
+      ".cb-composer-field > .cb-attachment-strip",
+      ".cb-composer-field > .cb-callout",
+    ]) {
+      expect(decl(selector).margin?.startsWith("0 var(--cb-space-1)")).toBe(true);
+    }
+    expect(decl(".cb-composer-field .cb-strip-chip").padding).toBe("2px var(--cb-space-2)");
   });
 
-  it("draws the tray on the hover ground, radius md on top, overlapped by radius md", () => {
-    expect(decl(".cb-composer > .cb-composer-place")).toMatchObject({
-      background: "var(--cb-hover)",
-      "border-radius": "var(--cb-radius-md) var(--cb-radius-md) 0 0",
-      padding: "var(--cb-space-1) var(--cb-space-1) calc(var(--cb-space-1) + var(--cb-radius-md))",
-      margin: "0 0 calc(-1 * var(--cb-radius-md))",
+  it("wraps the field in the tray and keeps hover feedback within the picker", () => {
+    expect(decl('.cb-composer:not([data-frame="bare"])[data-place="true"]')).toMatchObject({
+      background: "var(--cb-panel)",
+      padding: "0 3px 3px",
     });
-    const tray = decl(".cb-composer > .cb-composer-place");
-    expect(tray.border).toBeUndefined();
-    expect(tray["box-shadow"]).toBeUndefined();
-    // its pickers: a pill of the selected ground on hover or while open, nothing at rest
     expect(decl(".cb-composer-place-full > .cb-picker.cb-btn")["border-radius"]).toBe(
-      "var(--cb-radius-pill)",
+      "var(--cb-radius-control-default)",
     );
     expect(
       decl(
@@ -672,10 +653,10 @@ describe("the place tray and the even inset", () => {
     ).toBe("var(--cb-selected)");
     // the separator is gone; the project still gives way first
     expect(rules.some((r) => r.selector.includes("composer-place-sep"))).toBe(false);
-    expect(decl(".cb-composer-place-full > .cb-picker + .cb-picker")["flex-shrink"]).toBe("100");
+    expect(decl(".cb-composer-place-full > .cb-picker + .cb-picker")["flex-shrink"]).toBe("3");
   });
 
-  it("draws the tray's pickers dense, padded space.3 inline (text 16 in), touch unchanged", () => {
+  it("draws the tray's pickers dense, with the leading mark aligned to the draft", () => {
     wrap(<ComposerBox {...props()} />);
     for (const b of within(full()).getAllByRole("button")) {
       expect(b.getAttribute("data-density")).toBe("dense");
@@ -684,8 +665,7 @@ describe("the place tray and the even inset", () => {
       '.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker.cb-btn',
       '.cb-composer:not([data-frame="bare"]) > .cb-composer-place .cb-picker[data-locked="true"]',
     ]) {
-      expect(decl(tray).padding).toBe("0 var(--cb-space-3)");
-      expect(decl(tray, MOBILE_SIZE_QUERY).padding).toBe("0 var(--cb-space-2)");
+      expect(decl(tray).padding).toBe("0 6px");
     }
     // a locked one keeps the same box: control.dense high
     expect(decl('.cb-composer-place-full > .cb-picker[data-locked="true"]')).toMatchObject({
@@ -703,12 +683,12 @@ describe("the place tray and the even inset", () => {
     expect(decl(".cb-composer").position).toBe("relative");
   });
 
-  it("sets send concentric with the pill's round end on touch (its end margin = its bottom one)", () => {
-    const send = decl(".cb-composer-box > .cb-send.cb-btn", MOBILE_SIZE_QUERY);
-    expect(send["margin-inline-end"]).toBe(send["margin-block-end"]);
-    expect(send["margin-inline-end"]).toBe(
-      "calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px)",
-    );
+  it("reserves the last touch column for either send or stop", () => {
+    for (const control of ["send", "stop"]) {
+      expect(
+        decl(`.cb-composer-box > .cb-${control}.cb-btn`, MOBILE_SIZE_QUERY)["grid-column"],
+      ).toBe("5");
+    }
   });
 
   it("draws no tray without the box (frame={false}): no ground, radius or overlap", () => {
@@ -718,13 +698,8 @@ describe("the place tray and the even inset", () => {
     expect(decl('.cb-composer[data-frame="bare"] > .cb-composer-place')).toMatchObject({
       margin: "0 0 var(--cb-space-1)",
       padding: "0",
-      "border-radius": "0",
-      background: "transparent",
     });
-    // the touch form keeps the chip row's own gap for a bare frame too
-    expect(
-      decl('.cb-composer[data-frame="bare"] > .cb-composer-place', MOBILE_SIZE_QUERY).margin,
-    ).toBe("0 var(--cb-space-1) var(--cb-space-2) 0");
+    expect(decl('.cb-composer[data-frame="bare"] > .cb-composer-place').background).toBeUndefined();
   });
 
   it("keeps a locked value with a warning muted, with no hover pill", () => {
@@ -777,4 +752,34 @@ describe("the place tray and the even inset", () => {
     expect(field().getAttribute("data-cap-part")).toBe("composer");
     expect(frame().getAttribute("data-cap-part")).toBeNull();
   });
+});
+
+it("keeps the complete target choices accessible when toolbar labels collapse", () => {
+  const effort = "Maximum extended thinking";
+  const review = "Review and approve each individual update before any changes";
+  const model = "DeepSeek-V4.1-Flash";
+  const value = props();
+  wrap(
+    <ComposerBox
+      {...value}
+      pickers={{
+        model: { label: "Model", value: model, groups: [], onPick: vi.fn() },
+        effort: { label: "Effort", value: effort, groups: [], onPick: vi.fn() },
+      }}
+      mode={{
+        ...mode,
+        label: "Mode",
+        modes: mode.modes.map((item) => (item.checked ? { ...item, label: review } : item)),
+      }}
+      usage={{ context: { pct: 40, over: false } }}
+      send={{ mode: "stop", onClick: vi.fn() }}
+    />,
+    "en",
+  );
+  expect(screen.getByRole("button", { name: `Model: ${model} ${effort}` })).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: `Conversation options: ${model} · ${effort}` }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: `Mode: ${review}` })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
 });

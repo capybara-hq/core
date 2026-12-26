@@ -466,6 +466,17 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
     expect(onTrigger.mock.calls.every(([t]) => t === null)).toBe(true);
   });
 
+  it("IME confirmation never submits the draft", async () => {
+    const onSubmit = vi.fn();
+    const { box, editor } = mount({ over: { onSubmit } });
+    type(editor, "草稿");
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+      fireEvent.keyDown(box, { key: "Enter", keyCode: 229 });
+    });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
   it("Enter submits, Shift+Enter does not", async () => {
     const onSubmit = vi.fn();
     const { box, editor } = mount({ over: { onSubmit } });

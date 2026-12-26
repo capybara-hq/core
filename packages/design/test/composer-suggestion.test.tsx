@@ -363,9 +363,9 @@ describe("ComposerBox suggestion: the touch button", () => {
     expect(button.getAttribute("data-density")).toBe("dense");
     expect(button.textContent).toBe("Use suggestion");
     expect(button.querySelector("svg")).not.toBeNull();
-    // the chip row's end in the mobile form (above the pill), before send's line above 600
+    // The auxiliary row belongs to the same field and retains the draft on activation.
     expect(button.closest('[data-part="composer-bar"]')).not.toBeNull();
-    expect(button.closest('[data-part="composer-box"]')).toBeNull();
+    expect(button.closest('[data-part="composer-box"]')).not.toBeNull();
     await user.click(button);
     expect(draftText()).toBe(TEXT);
     expect(onDismiss).toHaveBeenCalledTimes(1);

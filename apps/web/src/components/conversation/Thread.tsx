@@ -1454,7 +1454,7 @@ type ToolChoices = NonNullable<
 type BlockUi = {
   /** Their open toggle, kept while the block's state is the one it was made in. */
   open?: { value: boolean; state: ProcessEntry["state"] };
-  /** "N earlier steps" was opened: the whole rail is drawn, not only its last steps. */
+  /** Show all steps instead of the live prefix or the completed block's recent steps. */
   all?: boolean;
   /** Their toggles of the rail's sections, by section key (a done item's starts closed). */
   sections?: Readonly<Record<string, boolean>>;
@@ -1592,8 +1592,8 @@ function usePinnedSummary(
 }
 
 /**
- * A run's process as one block (spec §1.3): open while running or waiting (only its last four
- * steps, the earlier ones behind the fold row), closed once finished, open on its last steps when
+ * A run's process as one block (spec §1.3): open while running or waiting (its first four
+ * steps and a count of remaining steps), closed once finished, open on its last steps when
  * stopped or failed; a person's toggle holds until the block's state changes. The pinned cards sit
  * under the head while the run goes; finished, the first one's title and badge join the summary.
  */
@@ -1689,10 +1689,11 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   const announced = useThrottled(current, ANNOUNCE_MS);
   const pinnedSummary = usePinnedSummary(c.orgId, c.conversationId, b.pinned[0]);
 
-  // Keep the reader's row mounted if a new step pushes it past the cutoff. RailList
-  // protects focus during windowing, but can only do so for rows we still pass it.
-  const earlier = Math.max(0, items.length - LIVE_STEPS);
-  const from = ui?.all ? 0 : earlier;
+  // Keep a stable live prefix while the head reports current work. Completed blocks
+  // open on recent steps, so a failure or stop remains easy to find.
+  const foldedSteps = Math.max(0, items.length - LIVE_STEPS);
+  const from = ui?.all || live ? 0 : foldedSteps;
+  const until = ui?.all || !live ? items.length : LIVE_STEPS;
   const held = focused == null ? -1 : items.findIndex((item) => item.key === focused);
   const sections = useMemo(() => sectionRail(items, b.taskLists), [items, b.taskLists]);
 
@@ -1765,13 +1766,12 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   };
 
   // the rail's rows: each section's header (when it ran under a task list item) and, while the
-  // section is open, its recent or revealed steps plus any row still holding focus
+  // section is open, its visible steps plus any row still holding focus
   const rows: RailRow[] = [];
   for (const sec of sections) {
     const end = sec.start + sec.items.length;
     const hasFocus = held >= sec.start && held < end;
-    const keepStep = hasFocus && held < from;
-    if (end <= from && !keepStep && sec.key !== focused) continue;
+    if ((end <= from || sec.start >= until) && !hasFocus && sec.key !== focused) continue;
     const task = sec.task;
     const secOpen = task === null || (ui?.sections?.[sec.key] ?? (hasFocus || !task.done));
     if (task !== null) {
@@ -1795,10 +1795,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       });
     }
     if (!secOpen) continue;
-    const visible = sec.items.slice(Math.max(0, from - sec.start));
-    const retained = keepStep ? items[held] : undefined;
-    if (retained) visible.unshift(retained);
-    for (const it of visible) {
+    for (const [index, it] of sec.items.entries()) {
+      // History prepends and run completion must not evict a focused row.
+      const position = sec.start + index;
+      if ((position < from || position >= until) && position !== held) continue;
       rows.push({
         key: it.key,
         render: () => <RailStep icon={stepIcon(it)}>{stepBody(it)}</RailStep>,
@@ -1833,10 +1833,10 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       kinds={kinds.slice(0, MAX_PROCESS_CHIPS)}
       open={open}
       onToggle={toggle}
-      hiddenBefore={earlier}
-      earlierOpen={ui?.all === true}
+      foldedSteps={foldedSteps}
+      allStepsOpen={ui?.all === true}
       onRailFocusChange={setFocused}
-      onShowEarlier={() => c.setBlockUi(b.key, (u) => ({ ...u, all: !u.all }))}
+      onToggleSteps={() => c.setBlockUi(b.key, (u) => ({ ...u, all: !u.all }))}
       {...(pinned !== undefined ? { pinned } : {})}
       backgroundRunning={b.backgroundRunning}
       rows={rows}

@@ -215,7 +215,30 @@ export function useFollowBottom<T extends HTMLElement>(
     mutations.observe(el, { childList: true, subtree: true, characterData: true });
     // The viewport getting shorter (window resize, a taller composer) and the content growing
     // without a DOM change (an image or an extension block laying out) keep the bottom too.
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(onGrow);
+    const resize =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver((entries) => {
+            onGrow();
+            // A pending action may move to another row while retaining focus. Only reposition
+            // on viewport changes, never on a streamed update or the reader's own scrolling.
+            const action = el.ownerDocument.activeElement;
+            if (
+              !action?.closest(".cb-hcard-actions") ||
+              !el.contains(action) ||
+              !entries.some((entry) => entry.target === el)
+            )
+              return;
+            const viewport = el.getBoundingClientRect();
+            const bounds = action.getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const top = viewport.top + (Number.parseFloat(style.scrollPaddingTop) || 0);
+            const bottom = viewport.bottom - (Number.parseFloat(style.scrollPaddingBottom) || 0);
+            if (bounds.top < top || bounds.bottom > bottom) {
+              el.scrollTop += (bounds.top + bounds.bottom - top - bottom) / 2;
+              remember();
+            }
+          });
     resize?.observe(el);
     if (el.firstElementChild) resize?.observe(el.firstElementChild);
     const lighten = lightenItems(el.firstElementChild, (row) => {

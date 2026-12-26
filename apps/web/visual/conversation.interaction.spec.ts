@@ -481,12 +481,60 @@ for (const width of [390, 768, 1280]) {
         expect(flowRequests.get(page)).toEqual([]);
       });
 
+      test("bounds long code and tables, keeps reply actions still and exposes the saved summary", async ({
+        page,
+      }) => {
+        if (compact) await page.setViewportSize({ width: 320, height: 844 });
+        await page.keyboard.press("Control+Alt+p");
+        const log = page.getByRole("log");
+        const reply = log.locator('[data-part="reply"]');
+        await expect(reply).toHaveCount(1);
+        await expect(reply.locator(".cb-md-chip")).toHaveCount(0);
+        await expect(reply.locator(".cb-md-code")).toHaveText("reports/not-an-output.md");
+        for (const selector of [".cb-code-pre", ".cb-md-table-wrap"]) {
+          const scroller = reply.locator(selector);
+          expect(
+            await scroller.evaluate((el) => {
+              el.scrollLeft = 50;
+              return el.scrollLeft;
+            }),
+          ).toBeGreaterThan(0);
+        }
+        const actions = reply.locator('[data-part="reply-actions"]');
+        const before = await reply.evaluate((el) => el.clientHeight);
+        if (!compact) await actions.locator("button").focus();
+        await expect(actions).toHaveCSS("opacity", "1");
+        await expect(actions.locator("time")).toBeVisible();
+        expect(await reply.evaluate((el) => el.clientHeight)).toBe(before);
+        const divider = log.locator('[data-part="run-divider"][data-kind="compacted"]');
+        await expect(divider.locator('[data-part="divider-rule"]')).toHaveCount(2);
+        const trigger = divider.getByRole("button");
+        expect(
+          await trigger.evaluate((el) => {
+            const button = el.getBoundingClientRect();
+            const outer = el.closest('[data-part="run-divider"]')?.getBoundingClientRect();
+            return outer && button.left >= outer.left && button.right <= outer.right;
+          }),
+        ).toBe(true);
+        if (compact) await trigger.tap();
+        else await trigger.press("Enter");
+        await expect(log.locator('[data-part="divider-summary"]')).toContainText("summary-");
+        for (const el of [log, reply, divider, log.locator('[data-part="divider-summary"]')]) {
+          expect(
+            await el.evaluate((node) => node.scrollWidth - node.clientWidth),
+          ).toBeLessThanOrEqual(1);
+        }
+      });
+
       test("keeps a focused step until blur and reverses history in place", async ({ page }) => {
         const log = page.getByRole("log");
         const steps = log.locator('[data-part="rail-step"]');
         const fold = log.locator('[data-part="process-fold"]');
         await expect(steps).toHaveCount(4);
         await expect(fold).toContainText("2");
+        await expect(steps.first()).toHaveCSS("padding-bottom", "4px");
+        await expect(steps.first()).toContainText("check");
+        await expect(steps.last()).toContainText("options");
         await expect(steps.first().locator('[data-part="tool-line"]').first()).toHaveAttribute(
           "aria-expanded",
           "false",
@@ -498,14 +546,17 @@ for (const width of [390, 768, 1280]) {
         await fold.press("Space");
         await expect(steps).toHaveCount(4);
         await expect(fold).toBeFocused();
-        const group = steps.first().locator('[data-part="tool-line"]').first();
+        const group = steps.nth(2).locator('[data-part="tool-line"]').first();
         await group.focus();
         await page.keyboard.press("Control+Alt+g");
-        await expect(log).toContainText("growth-result");
+        await expect(fold).toContainText("3");
+        await expect(log).not.toContainText("growth-result");
         await expect(group).toBeFocused();
         await page.keyboard.press("Shift+Tab");
         await expect(steps).toHaveCount(4);
-        await expect(fold).toContainText("3");
+        await fold.press("Enter");
+        await expect(log).toContainText("growth-result");
+        await fold.press("Space");
         await page.keyboard.press("Control+Alt+v");
         await expect(fold).toContainText("117");
         await fold.press("Enter");
@@ -518,7 +569,10 @@ for (const width of [390, 768, 1280]) {
       test("expands command, omitted lines and wrapped output independently", async ({ page }) => {
         const log = page.getByRole("log");
         const steps = log.locator('[data-part="rail-step"]');
-        const extra = steps.nth(1);
+        const fold = log.locator('[data-part="process-fold"]');
+        await fold.press("Enter");
+        await expect(steps).toHaveCount(6);
+        const extra = steps.nth(3);
         await expect(extra).not.toContainText(/private-flag|extra-result/);
         await expect(extra.getByRole("button").first()).not.toHaveAccessibleName(/private-flag/);
         const extraLine = extra.locator('[data-part="tool-line"]');
@@ -526,7 +580,7 @@ for (const width of [390, 768, 1280]) {
         await extraLine.click();
         await expect(extra).toContainText("extra-result");
         await extraLine.click();
-        const detail = steps.nth(2);
+        const detail = steps.nth(4);
         const divider = detail.locator('[data-io="in"] + [data-io="out"]');
         await expect(divider).toHaveCSS("border-top-style", "solid");
         await expect(divider).toHaveCSS("border-top-width", "1px");
@@ -534,13 +588,11 @@ for (const width of [390, 768, 1280]) {
         const output = detail.locator('[data-part="tool-output"]');
         await expect(command).toContainText(/cmd-1.*cmd-2.*cmd-3/s);
         await expect(command).not.toContainText("cmd-4");
-        await expect(output).toContainText(
-          /out-1.*out-2.*out-3.*out-6.*out-7.*out-8.*out-9.*out-10/s,
-        );
-        await expect(output).not.toContainText(/out-[45]/);
+        await expect(output).toContainText(/out-1.*out-2.*out-3.*out-8.*out-9.*out-10/s);
+        await expect(output).not.toContainText(/out-[4567]/);
         const gap = output.getByRole("button");
         await expect(gap).toHaveAccessibleName(
-          locale === "en" ? "Show 2 hidden output lines" : "展开 2 行输出",
+          locale === "en" ? "Show 4 hidden lines" : "展开 4 行输出",
         );
         if (compact) await gap.tap();
         else await gap.click();
@@ -579,6 +631,7 @@ for (const width of [390, 768, 1280]) {
         );
         await detail.locator('[data-part="tool-line"]').first().press("Enter");
         await expect(output).toHaveCount(0);
+        await fold.press("Space");
         await page.keyboard.press("Control+Alt+f");
         const head = log.locator('[data-part="process-head"] button').first();
         await expect(log.locator('[data-part="process-block"]')).toHaveAttribute(
@@ -590,7 +643,7 @@ for (const width of [390, 768, 1280]) {
         ).toBeVisible();
         if ((await head.getAttribute("aria-expanded")) === "false") await head.click();
         await expect(steps).toHaveCount(4);
-        await expect(detail.locator('[data-part="tool-line"]').first()).toHaveAttribute(
+        await expect(steps.nth(2).locator('[data-part="tool-line"]').first()).toHaveAttribute(
           "aria-expanded",
           "false",
         );
@@ -702,7 +755,9 @@ for (const width of [390, 768, 1280]) {
           const fold = page.locator('[data-part="process-fold"]');
           const latest = page.locator('[data-part="latest"] button');
           await expect(pin).toBeVisible();
-          await fold.focus();
+          // Reveal the two long outputs so the rail can scroll past the pinned prompt.
+          await fold.press("Enter");
+          await expect(fold).toHaveAttribute("aria-expanded", "true");
           await fold.evaluate((el) => {
             const view = el.closest(".cb-conv-scroll");
             const strip = document.querySelector(".cb-conv-prompt");
@@ -757,3 +812,70 @@ for (const width of [390, 768, 1280]) {
     });
   }
 }
+
+for (const state of ["new", "thread"]) {
+  test(`desktop skip link clears the window controls and focuses ${state} content`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      (window as unknown as { capybaraShell: unknown }).capybaraShell = {
+        version: 1,
+        kind: "desktop",
+        platform: "macos",
+        on: () => () => {},
+        insets: { top: 0, right: 0, bottom: 0, left: 0 },
+        controls: { x: 0, y: 0, width: 92, height: 48 },
+        capabilities: {},
+      };
+    });
+    await openInteractive(page, `/dev/ui/templates/conversation?state=${state}`);
+    await expect(page.locator("html")).toHaveAttribute("data-shell", "desktop");
+    const skip = page.locator(".cb-skip-link");
+    for (const width of [841, 600, 480]) {
+      await page.setViewportSize({ width, height: 760 });
+      await skip.focus();
+      await expect(skip).toBeFocused();
+      await expect(skip).toBeInViewport({ ratio: 1 });
+      const box = await skip.boundingBox();
+      expect(box && (box.y >= 48 || box.x >= 92)).toBe(true);
+    }
+    await skip.press("Enter");
+    await expect(page.locator(".cb-shell-main")).toBeFocused();
+  });
+}
+
+test("reduced motion keeps the thread aligned on the first resized frame", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await openInteractive(page, "/dev/ui/templates/conversation?state=thread");
+  const offsets = await page.locator(".cb-conv-center").evaluate(async (center) => {
+    const thread = center.querySelector('[data-part="thread"]');
+    const composer = center.querySelector('[data-part="composer"]');
+    if (!thread || !composer) throw new Error("Missing conversation columns");
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const results = [];
+    for (const width of [1016, 791, 792, 590, 900]) {
+      await frame();
+      center.style.flex = `0 0 ${width}px`;
+      // Flush layout so a transition from the previous width is visible on the next frame.
+      void center.clientWidth;
+      await frame();
+      const actual = center.clientWidth;
+      const text = thread.getBoundingClientRect();
+      const input = composer.getBoundingClientRect();
+      results.push({
+        width,
+        actual,
+        left: text.left - input.left,
+        right: text.right - input.right,
+      });
+    }
+    return results;
+  });
+  for (const { width, actual, left, right } of offsets) {
+    expect(actual).toBe(width);
+    expect(Math.max(Math.abs(left), Math.abs(right)), `center width ${width}`).toBeLessThanOrEqual(
+      1,
+    );
+  }
+});

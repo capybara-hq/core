@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createRef, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,9 @@ import {
   type ComposerBoxProps,
   type ComposerEditorHandle,
   type ComposerSegment,
+  type ComposerSelection,
+  type ComposerSelectionResult,
+  type ComposerSelector,
   type ComposerTokenData,
   DesignProvider,
 } from "../src/index";
@@ -392,5 +395,312 @@ describe("composer context meter", () => {
   it("no meter without context", () => {
     wrap(<ComposerBox {...props()} />);
     expect(document.querySelector('[data-part="composer-context-meter"]')).toBeNull();
+  });
+});
+
+describe("controlled composer selections", () => {
+  const opaque = "local/provider β:42";
+  const model = (onSelect: ComposerSelector["onSelect"]): ComposerSelector => ({
+    label: "Switch model",
+    selectedId: "old",
+    options: [
+      { id: "old", label: "Current" },
+      { id: opaque, label: "Available" },
+      { id: "blocked", label: "Blocked", disabledReason: "Device offline" },
+    ],
+    onSelect,
+  });
+  const box = (selection: ComposerSelection) => (
+    <DesignProvider locale="en">
+      <ComposerBox {...props({ pickers: {}, selection })} />
+    </DesignProvider>
+  );
+  const trigger = () => screen.getByRole("button", { name: "Switch model: Current" });
+  const choose = async () => {
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Available" }));
+  };
+
+  it("omits absent selectors and accepts an effort without a model", async () => {
+    const { rerender } = render(box({ scopeKey: "first" }));
+    expect(document.querySelector('[data-part="composer-options"]')).toBeNull();
+    expect(document.querySelector('[data-part="composer-pickers"]')).toBeNull();
+    const onSelect = vi.fn(async () => ({ status: "cancelled" as const }));
+    rerender(box({ scopeKey: "first", effort: { ...model(onSelect), label: "Effort" } }));
+    await userEvent.click(screen.getByRole("button", { name: "Effort: Current" }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Available" }));
+    expect(onSelect).toHaveBeenCalledWith(opaque);
+    expect(screen.getByRole("button", { name: "Effort: Current" })).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("forwards opaque IDs once and waits for authoritative props after application", async () => {
+    let resolve!: (result: ComposerSelectionResult) => void;
+    const onSelect = vi.fn(
+      () =>
+        new Promise<ComposerSelectionResult>((done) => {
+          resolve = done;
+        }),
+    );
+    const selection = { scopeKey: "draft", model: model(onSelect) };
+    const { rerender } = render(box(selection));
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /Blocked.*Device offline/ }));
+    expect(onSelect).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("menuitemradio", { name: "Available" }));
+    expect(onSelect).toHaveBeenCalledWith(opaque);
+    expect(trigger().hasAttribute("disabled")).toBe(true);
+    await userEvent.click(trigger());
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    await act(async () => resolve({ status: "applied" }));
+    expect(trigger().hasAttribute("disabled")).toBe(false);
+    rerender(box({ ...selection, model: { ...selection.model, selectedId: opaque } }));
+    expect(screen.getByRole("button", { name: "Switch model: Available" })).toBeTruthy();
+  });
+
+  it("closes stale menus and drops late failures even when switching back to the same device", async () => {
+    let fail!: (reason: Error) => void;
+    const a = {
+      scopeKey: "a",
+      model: model(
+        () =>
+          new Promise((_, reject) => {
+            fail = reject;
+          }),
+      ),
+    };
+    const b = { scopeKey: "b", model: model(vi.fn()) };
+    const { rerender } = render(box(a));
+    const editor = composerText();
+    await choose();
+    rerender(box(b));
+    await userEvent.click(trigger());
+    expect(screen.getByRole("menu")).toBeTruthy();
+    rerender(box(a));
+    expect(screen.queryByRole("menu")).toBeNull();
+    await act(async () => fail(new Error("late")));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(trigger().hasAttribute("disabled")).toBe(false);
+    expect(composerText()).toBe(editor);
+  });
+
+  it("shows localized recovery on rejection or failure without leaking exceptions", async () => {
+    const onSelect = vi
+      .fn<ComposerSelector["onSelect"]>()
+      .mockRejectedValueOnce(new Error("internal details"))
+      .mockResolvedValueOnce({ status: "failed", message: "Reload device options." })
+      .mockResolvedValueOnce({ status: "cancelled" });
+    render(box({ scopeKey: "draft", model: model(onSelect) }));
+    await choose();
+    expect(screen.getByRole("status").textContent).toBe("Action failed. Please try again.");
+    await choose();
+    expect(screen.getByRole("status").textContent).toBe("Reload device options.");
+    await choose();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(trigger()).toBeTruthy();
+  });
+
+  it("keeps the current scope pending if an old request completes first", async () => {
+    let stale!: (result: ComposerSelectionResult) => void;
+    let current!: (result: ComposerSelectionResult) => void;
+    const a = model(
+      () =>
+        new Promise((resolve) => {
+          stale = resolve;
+        }),
+    );
+    const b = model(
+      () =>
+        new Promise((resolve) => {
+          current = resolve;
+        }),
+    );
+    const { rerender } = render(box({ scopeKey: "a", model: a }));
+    await choose();
+    rerender(box({ scopeKey: "b", model: b }));
+    await choose();
+    await act(async () => stale({ status: "failed", message: "Old failure" }));
+    expect(trigger().hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("status")).toBeNull();
+    await act(async () => current({ status: "cancelled" }));
+    expect(trigger().hasAttribute("disabled")).toBe(false);
+  });
+
+  it("preserves unavailable cloud models as host actions outside the choices", async () => {
+    const onSelect = vi.fn();
+    const request = vi.fn();
+    const refresh = vi.fn();
+    render(
+      box({
+        scopeKey: "cloud",
+        model: {
+          ...model(onSelect),
+          menu: { onOpen: refresh, note: "Applies next turn" },
+          unavailable: [
+            {
+              group: "Provider",
+              id: "other",
+              label: "Other",
+              status: "Off",
+              action: { label: "Request", onSelect: request },
+            },
+          ],
+        },
+      }),
+    );
+    await userEvent.click(trigger());
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(screen.getByText("Applies next turn")).toBeTruthy();
+    expect(screen.getByText("Provider")).toBeTruthy();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Request · Other" }));
+    expect(request).toHaveBeenCalledOnce();
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("accepts usage independently of choices and preserves the context threshold", () => {
+    wrap(
+      <ComposerBox
+        {...props({ pickers: {}, usage: { context: { used: 8, total: 10, over: true } } })}
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Context 80% used" });
+    const meter = within(trigger).getByRole("meter", { hidden: true });
+    expect(meter.getAttribute("aria-valuenow")).toBe("80");
+    expect(meter.getAttribute("data-tone")).toBe("fail");
+  });
+
+  it("closes the quota view when changing conversation targets", async () => {
+    const view = (scopeKey: string) => (
+      <DesignProvider locale="en">
+        <ComposerBox
+          {...props({
+            pickers: {},
+            selection: { scopeKey },
+            usage: { accountWindows: [{ id: "day", label: "Daily", remainingRatio: 0.4 }] },
+          })}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view("device-1"));
+    await userEvent.click(screen.getByRole("button", { name: "Daily 40% remaining" }));
+    expect(screen.getByRole("dialog", { name: "Usage details" })).toBeTruthy();
+    rerender(view("device-2"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const openOptions = async () => {
+    await userEvent.click(screen.getByRole("button", { name: /^Conversation options/ }));
+    return screen.getByRole("dialog", { name: "Conversation options" });
+  };
+
+  it.each(["model", "effort"] as const)(
+    "announces a failed %s inside the open sheet and clears it on retry and scope change",
+    async (field) => {
+      const onSelect = vi
+        .fn<ComposerSelector["onSelect"]>()
+        .mockResolvedValueOnce({ status: "failed", message: "Reload choices." })
+        .mockResolvedValueOnce({ status: "cancelled" })
+        .mockRejectedValueOnce(new Error("network"));
+      const choices = { [field]: model(onSelect) };
+      const { rerender } = render(box({ scopeKey: "a", ...choices }));
+      const sheet = await openOptions();
+      const pick = async () => {
+        if (field === "model")
+          await userEvent.click(within(sheet).getByRole("button", { name: /^Model/ }));
+        await userEvent.click(within(sheet).getByRole("radio", { name: "Available" }));
+      };
+      await pick();
+      expect(within(sheet).getByRole("alert").textContent).toBe("Reload choices.");
+      await pick();
+      expect(within(sheet).queryByRole("alert")).toBeNull();
+      await pick();
+      expect(within(sheet).getByRole("alert").textContent).toBe("Action failed. Please try again.");
+      rerender(box({ scopeKey: "b", ...choices }));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(within(await openOptions()).queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each(["locked", "removed"])(
+    "returns from the model page when a same-scope refresh leaves it %s",
+    async (change) => {
+      const onSelect = vi.fn();
+      const original = model(onSelect);
+      const base = {
+        scopeKey: "same",
+        effort: { ...model(vi.fn()), options: [{ id: "old", label: "Normal" }] },
+      };
+      const { rerender } = render(box({ ...base, model: original }));
+      const sheet = await openOptions();
+      await userEvent.click(within(sheet).getByRole("button", { name: /^Model/ }));
+      const old = within(sheet).getByRole("radio", { name: "Available" });
+      rerender(
+        box(
+          change === "locked"
+            ? { ...base, model: { ...original, disabledReason: "Recorded at launch" } }
+            : base,
+        ),
+      );
+      expect(screen.getByRole("dialog", { name: "Conversation options" })).toBe(sheet);
+      expect(
+        within(sheet).queryByRole("button", { name: "Back to conversation options" }),
+      ).toBeNull();
+      expect(within(sheet).queryByRole("radio", { name: "Available" })).toBeNull();
+      expect(sheet.contains(document.activeElement)).toBe(true);
+      if (change === "locked")
+        expect(document.activeElement?.textContent).toContain("Recorded at launch");
+      else
+        expect(document.activeElement).toBe(within(sheet).getByRole("radio", { name: "Normal" }));
+      fireEvent.click(old);
+      expect(onSelect).not.toHaveBeenCalled();
+      rerender(box({ ...base, model: original }));
+      expect(within(sheet).getByRole("button", { name: /^Model/ })).toBeTruthy();
+    },
+  );
+
+  it("keeps locked values, requires a complete switchable policy only for existing local sessions", async () => {
+    const onSelect = vi.fn(async () => ({ status: "cancelled" as const }));
+    const mode = {
+      label: "Permissions",
+      selectedId: "old",
+      options: [
+        { id: "old", label: "Recorded" },
+        {
+          id: opaque,
+          label: "New mode",
+          tierLabel: "Can edit",
+          policy: {
+            tier: "edits" as const,
+            requiresOwnerReview: true,
+            canSwitch: false,
+            restarts: true,
+          },
+        },
+        { id: "unknown", label: "Unknown" },
+      ],
+      onSelect,
+    };
+    const { rerender } = render(
+      box({
+        scopeKey: "running",
+        mode: { ...mode, kind: "session", unavailableReason: "Cannot switch" },
+        model: { ...model(onSelect), disabledReason: "Fixed at launch" },
+      }),
+    );
+    expect(screen.getByTitle("Current: Fixed at launch").textContent).toBe("Current");
+    const open = () =>
+      userEvent.click(screen.getByRole("button", { name: "Permissions: Recorded" }));
+    await open();
+    expect(screen.getByText("Can edit")).toBeTruthy();
+    for (const name of [/New mode/, /Unknown/]) {
+      const row = screen.getByRole("menuitemradio", { name });
+      expect(row.getAttribute("aria-disabled")).toBe("true");
+      await userEvent.click(row);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+    rerender(box({ scopeKey: "draft", mode: { ...mode, kind: "launch" } }));
+    await open();
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /New mode/ }));
+    expect(onSelect).toHaveBeenCalledWith(opaque);
   });
 });

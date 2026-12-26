@@ -1019,3 +1019,16 @@ describe("a result's images on the row (§6.16.9)", () => {
     expect(rule(css, ".cb-tool-thumb")).toContain("height: var(--cb-layout-thumb)");
   });
 });
+
+it("keeps the group summary stable when opening and closing parallel output", async () => {
+  const rows = [row({ detail: { output: "first" } }), row({ detail: { output: "second" } })];
+  const { container } = wrap(<ToolGroup rows={rows} />, "en");
+  const head = screen.getByRole("button");
+  const summary = head.textContent;
+  const user = userEvent.setup();
+  for (const expanded of ["true", "false"]) {
+    await user.click(head);
+    expect(head.getAttribute("aria-expanded")).toBe(expanded);
+    expect(container.querySelector('[data-part="tool-line"]')?.textContent).toBe(summary);
+  }
+});

@@ -53,39 +53,33 @@ function touch(selector: string): Record<string, string> {
 }
 
 describe("touch rules (stylesheets)", () => {
-  it("the composer pill is composer high; its radius is half that, so a grown box is no oval", () => {
-    // the text box itself (part composer.box), never a pseudo-element a theme's ::before replaces
-    const pill = touch(".cb-composer-box");
-    expect(pill.display).toBe("grid");
-    expect(pill["min-height"]).toBe("var(--cb-touch-composer)");
-    expect(pill["border-radius"]).toBe("calc(var(--cb-touch-composer) / 2)");
+  it("keeps the focus ring on the field with the same draft and toolbar on touch", () => {
+    expect(touch(".cb-composer-field")["grid-template-columns"]).toBe(
+      "auto minmax(0, 1fr) auto auto auto",
+    );
+    expect(touch(".cb-composer-input")["font-size"]).toBe("16px");
+    expect(touch(".cb-composer-input")["max-height"]).toBe("min(20dvh, 140px)");
     expect(rules.filter((r) => r.selector.includes(".cb-composer::before"))).toEqual([]);
-    // its focus is the text's own, on the pill alone (the chip row outside stays neutral)
-    expect(touch(".cb-composer-box:has(.cb-composer-input:focus)")["border-color"]).toBe(
-      "var(--cb-accent)",
-    );
+    expect(
+      rules.filter((r) => r.at === MOBILE_SIZE_QUERY && r.selector === ".cb-composer-box"),
+    ).toEqual([]);
   });
 
-  it("＋ and send sit at the bottom of a grown composer, centred on its last line (T27 review)", () => {
-    // inside the pill's 1px border: 1px less than on a borderless pill
-    const attach = touch(".cb-composer-box > .cb-composer-attach");
-    const send = touch(".cb-composer-box > .cb-send.cb-btn");
-    expect(attach["align-self"]).toBe("end");
-    expect(attach["margin-block-end"]).toBe(
-      "calc((var(--cb-touch-composer) - var(--cb-touch-hit)) / 2 - 1px)",
-    );
-    expect(send["align-self"]).toBe("end");
-    expect(send["margin-block-end"]).toBe(
-      "calc((var(--cb-touch-composer) - var(--cb-touch-float)) / 2 - 1px)",
-    );
+  it("keeps attach, mode, send and stop on one touch size", () => {
+    for (const button of [
+      ".cb-composer-box > .cb-composer-attach.cb-btn",
+      ".cb-composer-mode .cb-mode-button.cb-btn",
+      ".cb-composer-box > .cb-send.cb-btn",
+      ".cb-composer-box > .cb-stop.cb-btn",
+    ]) {
+      expect(touch(button)).toMatchObject({ width: "34px", height: "34px", "min-height": "34px" });
+    }
   });
 
-  it("send is a float-sized round accent button", () => {
-    const send = touch(".cb-composer-box > .cb-send.cb-btn");
-    expect(send.width).toBe("var(--cb-touch-float)");
-    expect(send.height).toBe("var(--cb-touch-float)");
-    expect(send["border-radius"]).toBe("var(--cb-radius-pill)");
-    expect(send.background).toBe("var(--cb-accent)");
+  it("reserves independent cells for model, usage and mode", () => {
+    expect(touch(".cb-composer-bar > .cb-composer-options.cb-btn")["grid-column"]).toBe("2");
+    expect(touch(".cb-composer-bar > .cb-context-meter")["grid-column"]).toBe("3");
+    expect(touch(".cb-composer-mode .cb-mode-button.cb-btn")["grid-column"]).toBe("4");
   });
 
   it("the approval buttons are primary high", () => {
@@ -172,21 +166,23 @@ const wrap = (ui: React.ReactElement, native?: NativeHandlers) =>
     </DesignProvider>,
   );
 
-describe("the composer pill", () => {
+describe("the shared composer box", () => {
   it("holds attach, the input and send; stop while running; no voice button", () => {
     touchDevice();
     wrap(box());
-    const pill = document.querySelector('[data-cap-part~="composer.box"]') as HTMLElement;
-    expect(within(pill).getByRole("button", { name: "添加附件" })).toBeTruthy();
-    expect(pill.querySelector(".cb-send")).not.toBeNull();
-    expect(pill.querySelectorAll('[contenteditable][data-part="composer-input"]')).toHaveLength(1);
-    const labels = [...pill.querySelectorAll("button")].map(
+    const content = document.querySelector('[data-cap-part~="composer.box"]') as HTMLElement;
+    expect(within(content).getByRole("button", { name: "添加附件" })).toBeTruthy();
+    expect(content.querySelector(".cb-send")).not.toBeNull();
+    expect(content.querySelectorAll('[contenteditable][data-part="composer-input"]')).toHaveLength(
+      1,
+    );
+    const labels = [...content.querySelectorAll("button")].map(
       (b) => b.getAttribute("aria-label") ?? "",
     );
     expect(labels.filter((l) => /voice|dictat|speech|语音|麦克风|听写/i.test(l))).toEqual([]);
-    // the pill's own buttons: attach, then send; the control row sits outside it
-    expect(labels).toEqual(["添加附件", "发送"]);
-    expect(pill.querySelector('[data-part="composer-bar"]')).toBeNull();
+    expect(labels[0]).toBe("添加附件");
+    expect(labels.at(-1)).toBe("发送");
+    expect(content.querySelector('[data-part="composer-bar"]')).not.toBeNull();
     cleanup();
     wrap(box({ send: { mode: "stop", onClick: noop } }));
     expect(document.querySelector(".cb-stop")).not.toBeNull();
@@ -208,8 +204,8 @@ describe("outside touch the composer and thread keep their base rules", () => {
     expect(base(".cb-composer-field")).toMatchObject({
       display: "grid",
       border: "1px solid var(--cb-line)",
-      "border-radius": "var(--cb-radius-md)",
-      "box-shadow": "var(--cb-shadow-float)",
+      "border-radius": "var(--cb-space-3)",
+      "box-shadow": "var(--cb-shadow-dialog-near)",
     });
     expect(base(".cb-composer-bar")).toMatchObject({ display: "flex" });
     // the text box draws nothing of its own outside the mobile form
@@ -240,7 +236,7 @@ describe("outside touch the composer and thread keep their base rules", () => {
       [".cb-composer-box > .cb-send, .cb-composer-box > .cb-stop", "5", "3"],
     ]);
   });
-  it("the DOM order is the text, ＋, send, then the control row (one order for both forms)", () => {
+  it("the DOM order is the text, ＋, the control row, then send (one order for both forms)", () => {
     wrap(box());
     const frame = document.querySelector('[data-part="composer"]') as HTMLElement;
     expect(
@@ -250,10 +246,10 @@ describe("outside touch the composer and thread keep their base rules", () => {
     ).toEqual([
       "TEXT",
       "添加附件",
-      "发送",
       "设备: 个人设备",
       "模型: DeepSeek 中",
       "会话选项: DeepSeek · 中 · 个人设备",
+      "发送",
     ]);
   });
 });

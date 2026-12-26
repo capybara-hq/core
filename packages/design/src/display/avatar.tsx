@@ -94,6 +94,15 @@ const noScheme = () => () => {};
 const darkScheme = () => parseTheme(document.documentElement.dataset.theme) === "dark";
 const lightSource = () => false;
 
+/** Resolve a themed image against the effective design theme, including user overrides. */
+export function useDarkImage(darkSrc?: string) {
+  return useSyncExternalStore(
+    darkSrc ? subscribeScheme : noScheme,
+    darkSrc ? darkScheme : lightSource,
+    lightSource,
+  );
+}
+
 /**
  * Avatar (spec §6.30): an agent's preset animal on its ground, its uploaded image, or the initial
  * square (an image that fails to load falls back to the initial). Decorative: the name is always
@@ -116,11 +125,7 @@ export function Avatar({
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const darkSrc = value?.kind === "image" ? value.darkSrc : undefined;
-  const dark = useSyncExternalStore(
-    darkSrc ? subscribeScheme : noScheme,
-    darkSrc ? darkScheme : lightSource,
-    lightSource,
-  );
+  const dark = useDarkImage(darkSrc);
   const common = {
     className: "cb-avatar",
     "data-part": "avatar",

@@ -325,6 +325,30 @@ describe("useConversation and the cache", () => {
     expect(invalidated()).toEqual(side);
   });
 
+  it("a lost send response applies a missed approval update exactly once across SSE replay", async () => {
+    const update = ev(4, "approval_updated", { approvalId: "ap1", callId: "k1" });
+    stubApi({
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Disconnected");
+      },
+      [`GET ${BASE}/events`]: () =>
+        json(200, {
+          events: [userMsg(3, "sent", { clientMessageId: "id1" }), update],
+        }),
+    });
+    const qc = cached();
+    const approval = keys.org("o1").approval("ap1");
+    qc.setQueryData(approval, { id: "ap1" });
+    mount(qc);
+    await act(async () => {
+      expect(await latest?.send({ text: "sent", clientMessageId: "id1" })).toEqual({ ok: true });
+    });
+    expect(qc.getQueryState(approval)?.isInvalidated).toBe(true);
+    qc.setQueryData(approval, { id: "ap1" });
+    act(() => FakeEventSource.instances[0]?.emit("event", update));
+    expect(qc.getQueryState(approval)?.isInvalidated).toBe(false);
+  });
+
   it("approval_updated makes the approval's read stale (its card reads it again)", async () => {
     stubApi({ [`GET ${BASE}`]: () => new Response(JSON.stringify(CONV("c1"))) });
     const qc = cached();
@@ -803,5 +827,82 @@ describe("owner permission read boundaries through the actual route", () => {
     expect(client.getQueryData(["org", "o1", "conversation", "c1", "permissions"])).toEqual(
       permission,
     );
+  });
+});
+
+describe("external conversation detail after summary writes", () => {
+  const path = "/api/v1/orgs/o1/conversations/c1";
+  const rowKey = keys.org("o1").conversation("c1").row();
+  const external = {
+    extension: "local-agents",
+    targetKey: "codex",
+    label: "Codex",
+    icon: null,
+    state: "idle",
+  };
+  const summary = CONV("c1", { kind: "external", title: "Already named", agentId: null, external });
+  const detail = {
+    conversation: {
+      ...summary.conversation,
+      external: {
+        ...external,
+        model: "locked",
+        effort: "high",
+        modeRevision: 8,
+        unconfirmedMode: "review",
+      },
+    },
+  };
+  it("reads first-send owner detail with a title and no stream", async () => {
+    const qc = testQueryClient();
+    stubApi({ [`GET ${path}`]: () => json(200, detail) });
+    const event = ev(
+      1,
+      "external_user_message",
+      { messageId: "u", text: "hi", interrupt: false, deliverySeq: 1 },
+      null,
+    );
+    seedNewConversation(qc, "o1", summary.conversation as never, { event, events: [event] });
+    await vi.waitFor(() => expect(qc.getQueryData(rowKey)).toEqual(detail.conversation));
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
+  });
+  it.each(["Proposed", "Newer"])(
+    "a failed rename preserves a concurrent revocation and any newer title (%s)",
+    async (title) => {
+      const qc = testQueryClient();
+      qc.setQueryData(rowKey, {
+        ...summary.conversation,
+        title: "Old",
+        external: { ...external, modeRevision: 7, mode: "review" },
+      });
+      stubApi({
+        [`PATCH ${path}`]: () => {
+          expect(qc.getQueryData(rowKey)).toMatchObject({ title: "Proposed" });
+          qc.setQueryData(rowKey, { ...detail.conversation, title });
+          return json(500, { error: { code: "internal", message: "Rename failed" } });
+        },
+      });
+      await expect(renameWithRow(qc, "o1", "c1", "Proposed")).rejects.toMatchObject({
+        status: 500,
+      });
+      expect(qc.getQueryData(rowKey)).toEqual({
+        ...detail.conversation,
+        title: title === "Proposed" ? "Old" : title,
+      });
+    },
+  );
+  it("reads fresh owner detail after a rename without relying on a stream hint", async () => {
+    const qc = testQueryClient();
+    qc.setQueryData(rowKey, {
+      ...detail.conversation,
+      title: "Old",
+      external: { ...detail.conversation.external, modeRevision: 7 },
+    });
+    stubApi({
+      [`PATCH ${path}`]: () => json(200, summary),
+      [`GET ${path}`]: () => json(200, detail),
+    });
+    await renameWithRow(qc, "o1", "c1", "Already named");
+    await vi.waitFor(() => expect(qc.getQueryData(rowKey)).toEqual(detail.conversation));
   });
 });

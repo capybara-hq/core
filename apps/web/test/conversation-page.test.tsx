@@ -291,6 +291,44 @@ describe("the conversation page (ConversationPage)", () => {
       ev(4, "run_finished", { reason: "end_turn", consumedUpToSeq: 1 }),
     ];
 
+    it("offers compaction on activation with no account window for a cloud reading", async () => {
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }),
+        [`POST ${BASE}/compact`]: () => json(202, { runId: "compact1" }),
+      });
+      await renderChat();
+      const user = userEvent.setup();
+      const trigger = await screen.findByRole("button", { name: "Context 43% used" });
+      await user.hover(trigger);
+      expect(posts(calls, `${BASE}/compact`)).toHaveLength(0);
+      await user.click(trigger);
+      const panel = await screen.findByRole("dialog");
+      expect(within(panel).getAllByRole("meter")).toHaveLength(1);
+      await user.click(within(panel).getByRole("button", { name: "Compact now" }));
+      await vi.waitFor(() => expect(posts(calls, `${BASE}/compact`)).toHaveLength(1));
+    });
+
+    it("never offers another account's compaction action", async () => {
+      api({
+        [`GET ${BASE}`]: () => json(200, CONV("c1", { accountId: "other" })),
+        [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }),
+      });
+      await renderChat();
+      fireEvent.click(await screen.findByRole("button", { name: "Context 43% used" }));
+      expect(
+        within(await screen.findByRole("dialog")).queryByRole("button", { name: "Compact now" }),
+      ).toBeNull();
+    });
+
+    it("shows usage without a compaction action during a run", async () => {
+      api({ [`GET ${BASE}/events`]: () => json(200, { events: finished(400).slice(0, -1) }) });
+      await renderChat();
+      fireEvent.click(await screen.findByRole("button", { name: "Context 43% used" }));
+      expect(
+        within(await screen.findByRole("dialog")).queryByRole("button", { name: "Compact now" }),
+      ).toBeNull();
+    });
+
     it("the composer shows the context meter at 43%", async () => {
       api({ [`GET ${BASE}/events`]: () => json(200, { events: finished(400) }) });
       const { container } = await renderChat("en");
@@ -1000,7 +1038,7 @@ describe("the conversation page (ConversationPage)", () => {
       expect(screen.getByRole("button", { name: en.chat.stop })).toBeTruthy();
     });
 
-    it("a message the kernel wrote but could not deliver shows no line after the error", async () => {
+    it("a late receipt after a gateway 503 leaves no retry or stuck planning line", async () => {
       let cmid = "";
       api({
         [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
@@ -1012,11 +1050,14 @@ describe("the conversation page (ConversationPage)", () => {
       const { container } = await renderChat();
       await screen.findByText("hi");
       sendComposer("next");
-      // the stream delivers the written message, the POST fails
+      await screen.findByText(en.chat.deliveryUnknown);
+      expect(cmid).not.toBe("");
       act(() =>
         FakeEventSource.instances[0]?.emit("event", userMsg(2, "next", { clientMessageId: cmid })),
       );
-      await vi.waitFor(() => expect(draftText()).toBe("next"));
+      await waitFor(() => expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull());
+      expect(draftText()).toBe("");
+      expect(bubbles("next")).toHaveLength(1);
       expect(container.querySelector('[data-part="rail-planning"]')).toBeNull();
       expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
     });
@@ -1028,7 +1069,9 @@ describe("the conversation page (ConversationPage)", () => {
       sendComposer("next");
       expect(bubbles("next")).toHaveLength(1);
       await vi.waitFor(() => expect(d.cmid()).not.toBe(""));
-      await act(async () => d.answer(json(500, { error: { code: "internal", message: "boom" } })));
+      await act(async () =>
+        d.answer(json(400, { error: { code: "validation_failed", message: "Invalid message" } })),
+      );
       await vi.waitFor(() => expect(draftText()).toBe("next"));
       expect(bubbles("next")).toHaveLength(0);
     });
@@ -1046,13 +1089,137 @@ describe("the conversation page (ConversationPage)", () => {
     expect(posts(calls, `${BASE}/messages`)).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "a lost reply reconciles only the same clientMessageId (match=%s)",
+    async (matches) => {
+      let accepted: string | undefined;
+      const calls = api({
+        [`GET ${BASE}/events`]: (c) =>
+          json(200, {
+            events: c.url.includes("after=1")
+              ? [userMsg(2, "repeat", { clientMessageId: matches ? accepted : "another-id" })]
+              : [userMsg(1, "hi")],
+          }),
+        [`POST ${BASE}/messages`]: (c) => {
+          accepted = (bodyOf(c) as { clientMessageId: string }).clientMessageId;
+          throw new TypeError("Connection reset");
+        },
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      typeComposer("repeat");
+      await userEvent.setup().click(screen.getByRole("button", { name: en.chat.send }));
+      await waitFor(() => expect(calls.some((c) => c.url.includes("/events?after=1"))).toBe(true));
+      await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+      expect(draftText()).toBe("");
+      expect(document.querySelectorAll("[data-pending]")).toHaveLength(matches ? 0 : 1);
+      if (!matches) expect(await screen.findByText(en.chat.deliveryUnknown)).toBeTruthy();
+      expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    [502, "upstream_unavailable"],
+    [503, "upstream_unavailable"],
+    [500, "internal"],
+  ] as const)(
+    "preserves a pending message after HTTP %i until retry is explicitly refused",
+    async (status, code) => {
+      let attempt = 0;
+      const calls = api({
+        [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+        [`POST ${BASE}/messages`]: () =>
+          ++attempt === 1
+            ? json(status, { error: { code, message: "Unavailable" } })
+            : json(400, { error: { code: "validation_failed", message: "Invalid" } }),
+      });
+      await renderChat();
+      await screen.findByText("hi");
+      sendComposer("original");
+      typeComposer("second");
+      expect(
+        (await screen.findByText(en.chat.deliveryUnknown)).closest('[role="alert"]'),
+      ).toBeTruthy();
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Retry" }));
+      const remove = await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(screen.queryByText(en.chat.deliveryUnknown)).toBeNull();
+      expect(screen.getByText("Message not sent").closest('[role="alert"]')?.textContent).toContain(
+        en.errors.validation_failed,
+      );
+      expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeTruthy();
+      await user.click(remove);
+      expect(screen.queryByText(en.errors.validation_failed)).toBeNull();
+      expect(document.querySelector("[data-pending]")).toBeNull();
+      expect(draftText()).toBe("second");
+      const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toEqual(writes[0]);
+    },
+  );
+
+  it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
+    let received = false;
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: (c) => {
+        if (!received) {
+          received = true;
+          throw new TypeError("Connection reset");
+        }
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        return json(202, { event: userMsg(2, "original", { clientMessageId }) });
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("original");
+    typeComposer("next draft");
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+    const writes = posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+    expect(writes).toHaveLength(2);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(draftText()).toBe("next draft");
+  });
+
+  it("a late receipt clears the unconfirmed bubble without contaminating the next draft", async () => {
+    const calls = api({
+      [`GET ${BASE}/events`]: (c) => {
+        if (c.url.includes("after=1")) throw new TypeError("Still offline");
+        return json(200, { events: [userMsg(1, "hi")] });
+      },
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Connection reset");
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    typeComposer("late");
+    const user = userEvent.setup();
+    const submit = () => user.click(screen.getByRole("button", { name: en.chat.send }));
+    await submit();
+    expect(draftText()).toBe("");
+    await screen.findByRole("button", { name: "Retry" });
+    typeComposer("independent");
+    const { clientMessageId } = bodyOf(posts(calls, `${BASE}/messages`)[0]) as {
+      clientMessageId: string;
+    };
+    act(() => FakeEventSource.instances[0]?.emit("event", userMsg(2, "late", { clientMessageId })));
+    await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+    expect(draftText()).toBe("independent");
+  });
+
   it("a failed send keeps the clientMessageId for the retry; a changed draft gets a new one", async () => {
     let fail = 1;
     let seq = 2;
     const calls = api({
       [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
       [`POST ${BASE}/messages`]: (c) => {
-        if (fail-- > 0) return json(500, { error: { code: "internal", message: "boom" } });
+        if (fail-- > 0)
+          return json(400, { error: { code: "validation_failed", message: "Invalid message" } });
         return json(202, { event: userMsg(++seq, (bodyOf(c) as { text: string }).text) });
       },
     });
@@ -1359,6 +1526,43 @@ describe("the conversation page (ConversationPage)", () => {
     expect(screen.getByRole("button", { name: /Fresh title/ })).toBeTruthy();
     // the sidebar heard of each new title
     expect(refreshes()).toBe(2);
+  });
+
+  it("a failed run keeps one retry identity during disconnect and repeated clicks", async () => {
+    let reject!: (error: Error) => void;
+    const events = [
+      userMsg(1, "hello"),
+      runStarted(2),
+      ev(3, "run_failed", { error: { code: "model.timeout", message: "x" } }),
+    ];
+    const calls = api({
+      [`GET ${BASE}/events`]: () => json(200, { events }),
+      [`POST ${BASE}/messages`]: () =>
+        new Promise<Response>((_, fail) => {
+          reject = fail;
+        }),
+    });
+    await renderChat();
+    const first = await screen.findByRole("button", { name: "Retry" });
+    act(() => {
+      first.click();
+      first.click();
+    });
+    const writes = () => posts(calls, `${BASE}/messages`).map((c) => bodyOf(c));
+    await waitFor(() => expect(writes()).toHaveLength(1));
+    await act(async () => reject(new TypeError("Connection reset")));
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(writes()).toHaveLength(2));
+    expect(writes()[1]).toEqual(writes()[0]);
+    const { clientMessageId } = writes()[0] as { clientMessageId: string };
+    act(() =>
+      FakeEventSource.instances[0]?.emit(
+        "event",
+        userMsg(4, "hello", { clientMessageId, retryOf: 1 }),
+      ),
+    );
+    await act(async () => reject(new TypeError("Connection reset")));
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("Retry on the failed run row re-sends the last message with retryOf", async () => {
@@ -2393,6 +2597,37 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     });
   type ConversationEventLike = ReturnType<typeof ev>;
 
+  it("reconciles an external send using its client receipt, never the target turn id", async () => {
+    let receipt = "";
+    const calls = apiExternal("idle", [], {
+      [`GET ${BASE}/events`]: (c) =>
+        json(200, {
+          events: c.url.includes("after=1")
+            ? [
+                x(2, "external_user_message", {
+                  messageId: "independent-turn",
+                  text: "second",
+                  interrupt: false,
+                  deliverySeq: 2,
+                  clientMessageId: receipt,
+                }),
+              ]
+            : log.slice(0, 1),
+        }),
+      [`POST ${BASE}/messages`]: (c) => {
+        receipt = (bodyOf(c) as { clientMessageId: string }).clientMessageId;
+        throw new TypeError("Lost response");
+      },
+    });
+    await renderChat();
+    await screen.findByText("fix the bug");
+    sendComposer("second");
+    await waitFor(() => expect(document.querySelectorAll('[data-entry="user"]')).toHaveLength(2));
+    expect(screen.getAllByText("second")).toHaveLength(1);
+    expect(document.querySelector("[data-pending]")).toBeNull();
+    expect(posts(calls, `${BASE}/messages`)).toHaveLength(1);
+  });
+
   it("draws the thread as a Capybara agent's: bubble, one process block, prose, the request", async () => {
     apiExternal();
     const { container } = await renderChat("en");
@@ -2775,6 +3010,106 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(container.querySelector("[data-streaming]")).toBeNull();
   });
 
+  it.each(["ended", "idle"] as const)(
+    "refreshes the authoritative %s state when a failed turn arrives without a change frame",
+    async (next) => {
+      let state: "running" | "idle" | "ended" = "running";
+      const calls = apiExternal("running", [log[0] as never], {
+        [`GET ${BASE}`]: () => json(200, external(state)),
+      });
+      await renderChat("en");
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() => es.emit("event", log[1]));
+      await screen.findByText("Run tests");
+      await vi.waitFor(() => expect(calls.some((c) => c.url === BASE)).toBe(true));
+      state = next;
+      const turn = x(3, "external_turn", { state: "failed", code: "process_exited" });
+      act(() => es.emit("event", turn));
+      const label = next === "ended" ? en.chat.external.ended : en.chat.status.idle;
+      await vi.waitFor(() =>
+        expect(screen.getByText(/^Claude Code ·/).textContent).toContain(label),
+      );
+      expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+      const count = calls.filter((c) => c.url === BASE).length;
+      await act(async () => es.emit("event", turn));
+      expect(calls.filter((c) => c.url === BASE)).toHaveLength(count);
+    },
+  );
+
+  it("keeps the latest row when a rejected mode follows a failed start", async () => {
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let response = Promise.resolve(json(200, external("running")));
+    const calls = apiExternal("running", [log[0] as never], {
+      [`GET ${BASE}`]: () => response,
+    });
+    await renderChat("en");
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    const count = calls.filter((c) => c.url === BASE).length;
+    const refreshes = sidebarRefreshes();
+    response = stale;
+    act(() => es.emit("event", x(2, "external_turn", { state: "failed", code: "start_failed" })));
+    await vi.waitFor(() =>
+      expect(calls.filter((c) => c.url === BASE).length).toBeGreaterThan(count),
+    );
+    response = Promise.resolve(json(200, external("ended")));
+    act(() => es.emit("event", x(3, "external_turn", { state: "failed", code: "mode_rejected" })));
+    const header = () => screen.getByText(/^Claude Code ·/).textContent;
+    await vi.waitFor(() => expect(header()).toContain(en.chat.external.ended));
+    await act(async () => release(json(200, external("running"))));
+    expect(header()).toContain(en.chat.external.ended);
+    expect(refreshes()).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: en.chat.stop })).toBeNull();
+  });
+
+  it("rechecks a slow first row when the log already contains a failed start", async () => {
+    let release!: (response: Response) => void;
+    const initial = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    apiExternal(
+      "running",
+      [log[0] as never, x(2, "external_turn", { state: "failed", code: "start_failed" })],
+      {
+        [`GET ${BASE}`]: () => (++reads === 1 ? initial : json(200, external("ended"))),
+      },
+    );
+    await renderRouteEmptyCache(
+      "/chat/c1",
+      { ...snapshotDefaults("c1"), ...lastStubRoutes() },
+      { locale: "en" },
+    );
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    act(() => FakeEventSource.instances[0]?.emit("open"));
+    await act(async () => release(json(200, external("running"))));
+    await vi.waitFor(() =>
+      expect(screen.getByText(/^Claude Code ·/).textContent).toContain(en.chat.external.ended),
+    );
+  });
+
+  it("recovers a missed state notification on reopening a named external conversation", async () => {
+    let state: "running" | "ended" = "running";
+    const calls = apiExternal("running", [log[0] as never], {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: { ...external(state).conversation, title: "Local work" },
+        }),
+    });
+    await renderChat("en");
+    await screen.findByRole("button", { name: en.chat.stop });
+    const count = calls.filter((c) => c.url === BASE).length;
+    await act(async () => FakeEventSource.instances[0]?.emit("open"));
+    expect(calls.filter((c) => c.url === BASE)).toHaveLength(count + 1);
+    state = "ended";
+    act(() => FakeEventSource.instances[0]?.emit("open"));
+    await vi.waitFor(() =>
+      expect(screen.getByText(/^Claude Code ·/).textContent).toContain(en.chat.external.ended),
+    );
+  });
+
   it("a state change frame reads the row again", async () => {
     let state: "running" | "idle" = "running";
     apiExternal("running", [log[0] as never], {
@@ -2800,16 +3135,44 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await vi.waitFor(() => expect(posts(calls, `${BASE}/abort`)).toHaveLength(1));
   });
 
-  it("the composer takes text only: + is disabled, the model is shown locked, not chosen", async () => {
+  it("shows the recorded local model and effort as locked values", async () => {
+    const row = external("idle");
+    api({
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...row.conversation,
+            external: {
+              extension: "local-agents",
+              targetKey: "claude-code",
+              label: "Claude Code",
+              icon: null,
+              state: "idle",
+              model: "native-7",
+              effort: "high",
+            },
+          },
+        }),
+      [`GET ${BASE}/events`]: () => json(200, { events: [log[0]] }),
+    });
+    const { container } = await renderChat();
+    await screen.findByText("fix the bug");
+    const bar = container.querySelector('[data-part="composer"]') as HTMLElement;
+    expect([...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent)).toEqual(
+      expect.arrayContaining(["native-7", "High"]),
+    );
+  });
+
+  it("the composer takes text only and omits an unrecorded local model", async () => {
     apiExternal("idle", [log[0] as never]);
     const { container } = await renderChat("en");
     await screen.findByText("fix the bug");
     const bar = container.querySelector('[data-part="composer"]') as HTMLElement;
     expect(bar.querySelector(".cb-composer-attach")?.hasAttribute("disabled")).toBe(true);
     expect(within(bar).queryByRole("button", { name: /Switch model/ })).toBeNull();
-    expect([...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent)).toContain(
-      "Claude Code",
-    );
+    expect(
+      [...bar.querySelectorAll('[data-locked="true"]')].map((e) => e.textContent),
+    ).not.toContain("Claude Code");
   });
 
   it.each([

@@ -392,3 +392,56 @@ describe("ToolRow question (§6.16.9)", () => {
     expect(css).toMatch(/\.cb-tool-answer-none \{\s*color: var\(--cb-faint\);/);
   });
 });
+
+describe("complete tool output", () => {
+  const lines = (n: number) =>
+    `${Array.from({ length: n }, (_, i) => `row-${i + 1}.`).join("\r\n")}\r\n`;
+  it.each([7, 8, 100])("folds the middle of %i lines only above seven", (count) => {
+    const output = lines(count);
+    const { container } = wrap(
+      <ToolRow row={write({ kind: "read", status: "done", detail: { output } })} open />,
+      "en",
+    );
+    const out = container.querySelector('[data-part="tool-output"]');
+    if (count === 7) {
+      expect(out?.textContent).toBe(output);
+      expect(screen.queryByRole("button", { name: /hidden lines/ })).toBeNull();
+      return;
+    }
+    const gap = screen.getByRole("button", { name: `Show ${count - 6} hidden lines` });
+    expect(gap.previousSibling?.textContent).toBe("row-1.\nrow-2.\nrow-3.");
+    expect(gap.nextSibling?.textContent).toBe(
+      `row-${count - 2}.\nrow-${count - 1}.\nrow-${count}.`,
+    );
+    gap.focus();
+    fireEvent.click(gap);
+    expect(document.activeElement).toBe(gap);
+    expect(out?.textContent).toContain(output);
+    expect(gap.textContent).toBe("Collapse output");
+    fireEvent.click(gap);
+    expect(out?.textContent).not.toContain("row-4.");
+  });
+
+  it("never claims a hidden count for a growing or archived prefix", () => {
+    const view = (status: ToolRowData["status"], partial: boolean, n: number) => (
+      <DesignProvider locale="en">
+        <ToolRow
+          row={write({ kind: "command", status, detail: { output: lines(n), partial } })}
+          open
+        />
+      </DesignProvider>
+    );
+    const { container, rerender } = render(view("streaming", false, 8));
+    const out = container.querySelector('[data-part="tool-output"]');
+    for (const [status, partial, n] of [
+      ["streaming", false, 9],
+      ["running", false, 11],
+      ["done", true, 12],
+    ] as const) {
+      rerender(view(status, partial, n));
+      expect(out?.textContent).toBe(lines(n));
+      expect(screen.queryByRole("button", { name: /hidden lines/ })).toBeNull();
+    }
+    expect(container.textContent).not.toContain("row-13.");
+  });
+});

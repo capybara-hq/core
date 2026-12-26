@@ -160,8 +160,8 @@ test("a failed run shows its notice; Retry repeats the message without a second 
 }) => {
   await signIn(page);
   const orgId = await currentOrg(page);
-  await createAgent(page, orgId, "Cap retry");
-  await startChat(page, "Cap retry");
+  const agentId = await createAgent(page, orgId, "Cap retry");
+  await startChat(page, "Cap retry", agentId);
   await send(page, "fail:invalid_request");
   const failed = page.locator('[data-run-status="failed"]');
   await expect(failed).toHaveCount(1);

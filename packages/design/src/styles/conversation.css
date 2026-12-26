@@ -176,9 +176,12 @@ button.cb-tool-line:focus-visible {
 .cb-md > * + .cb-md-h {
   margin-top: var(--cb-space-5);
 }
-.cb-md ul,
-.cb-md ol {
+.cb-md ul {
   padding-left: var(--cb-space-5);
+}
+.cb-md ol {
+  /* Keep native decimal markers inside the reply, including non-default start values. */
+  padding-left: calc(var(--cb-space-5) + (var(--cb-list-digits, 1) - 1) * 1ch);
 }
 .cb-md li > p,
 .cb-md li > ul,
@@ -784,12 +787,12 @@ span.cb-bubble-conv {
 .cb-run-divider-text {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: center;
+  overflow-wrap: anywhere;
 }
 /* The link follows the "·" by space.1 (the reference's inline-flex gap), not a 6px space. */
 .cb-run-divider-text > .cb-link-btn {
+  max-width: 100%;
   margin-left: var(--cb-space-1);
 }
 /* A link alone on the line (the thread's "load earlier" edge, §5.4) has no "·" before it. */
@@ -802,6 +805,7 @@ span.cb-bubble-conv {
   background: var(--cb-line);
 }
 .cb-divider-summary {
+  overflow-wrap: anywhere;
   margin-top: var(--cb-space-3);
   padding: var(--cb-space-3);
   border-radius: var(--cb-radius-md);
@@ -1161,8 +1165,23 @@ button.cb-tool-toggle:focus-visible {
   word-break: break-all;
 }
 .cb-tool-fold.cb-link-btn {
-  display: block;
-  font-family: var(--cb-font);
+  display: flex;
+  justify-content: center;
+  gap: var(--cb-space-2);
+  width: 100%;
+  min-height: var(--cb-row-dense);
+  word-break: normal;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-decoration: none;
+  font-family: var(--cb-font-prose);
+}
+.cb-tool-fold::before,
+.cb-tool-fold::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--cb-line);
 }
 .cb-tool-command {
   white-space: pre-wrap;
@@ -1213,8 +1232,9 @@ button.cb-tool-toggle:focus-visible {
 }
 .cb-tool-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--cb-space-3);
+  gap: var(--cb-space-1) var(--cb-space-3);
   color: var(--cb-faint);
   font-size: var(--cb-type-micro-size);
   line-height: var(--cb-type-micro-line);
@@ -2300,11 +2320,20 @@ button.cb-file-card:focus-visible {
   flex-direction: column;
   min-width: 0;
 }
+/* The place tray supports the field on three sides. The 3px reveal is also the
+   focus ring's footprint, so the layout never moves on focus. */
+.cb-composer:not([data-frame="bare"])[data-place="true"] {
+  padding: 0 3px 3px;
+  border-radius: calc(var(--cb-space-3) + 3px);
+  background: var(--cb-panel);
+  box-shadow:
+    0 0 0 1px var(--cb-line),
+    var(--cb-shadow-dialog-near);
+}
 /* The field, a grid: the token warning, the attachments and the text across the three columns,
    then ＋ · the control row · send on one line (the text box, `.cb-composer-box`, draws no box of
    its own here: its text, ＋ and send take the field's cells). One inset, space.2, on all four
-   sides: the corner controls sit space.2 from both edges they touch. Positioned, so it paints over
-   the tray's edge it overlaps. */
+   sides: the corner controls sit space.2 from both edges they touch. */
 .cb-composer-field {
   position: relative;
   display: grid;
@@ -2314,9 +2343,9 @@ button.cb-file-card:focus-visible {
   min-width: 0;
   padding: var(--cb-space-2);
   border: 1px solid var(--cb-line);
-  border-radius: var(--cb-radius-md);
-  background: var(--cb-raised);
-  box-shadow: var(--cb-shadow-float);
+  border-radius: var(--cb-space-3);
+  background: var(--cb-field);
+  box-shadow: var(--cb-shadow-dialog-near);
   transition:
     border-color var(--cb-motion-hover),
     box-shadow var(--cb-motion-hover);
@@ -2327,7 +2356,7 @@ button.cb-file-card:focus-visible {
   border-color: var(--cb-accent);
   box-shadow:
     0 0 0 3px var(--cb-focus-ring),
-    var(--cb-shadow-float);
+    var(--cb-shadow-dialog-near);
 }
 /* Without the box (`ComposerFrame bare`): a plugin's frame around the composer draws it. */
 .cb-composer[data-frame="bare"] > .cb-composer-field,
@@ -2363,7 +2392,7 @@ button.cb-file-card:focus-visible {
    the field, never a box in it, space.2 in from the field's padding like the text; its two buttons
    go under the sentence when the row is short. */
 .cb-composer-field > .cb-callout {
-  margin: 0 var(--cb-space-2) var(--cb-space-2);
+  margin: 0 var(--cb-space-1) var(--cb-space-2);
 }
 @media not all and (min-width: 600px) {
   .cb-composer-field > .cb-callout:has(> .cb-callout-actions) {
@@ -2727,9 +2756,9 @@ button.cb-file-card:focus-visible {
 .cb-rail-step:last-of-type::after {
   display: none;
 }
-/* Steps sit space.2 apart; the padding (not a gap) keeps the rule continuous. */
+/* Padding keeps the rule continuous between dense steps. */
 .cb-rail-step:not(:last-of-type) {
-  padding-bottom: var(--cb-space-2);
+  padding-bottom: var(--cb-space-1);
 }
 .cb-rail-gutter {
   position: relative;
@@ -2790,6 +2819,20 @@ button.cb-file-card:focus-visible {
 .cb-rail-body .cb-tool-group > .cb-tool-line,
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
   width: 100%;
+}
+/* Extend the hit area without shifting the label away from the reading axis. */
+.cb-process-head > button.cb-tool-line,
+.cb-rail-body .cb-tool-group > button.cb-tool-line {
+  width: fit-content;
+  margin-inline-start: calc(-1 * var(--cb-space-2));
+  padding-inline: var(--cb-space-2);
+  border-radius: var(--cb-radius-sm);
+}
+@media (hover: hover) {
+  .cb-process-head > button.cb-tool-line:hover,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line:hover {
+    background: var(--cb-hover);
+  }
 }
 /* Keep wrapped text clear of the expand control as the reader scrolls. */
 .cb-rail-body .cb-tool-io [data-viewport]:has(+ .cb-viewport-toggle) {
@@ -2856,7 +2899,7 @@ button.cb-file-card:focus-visible {
   display: none;
 }
 .cb-rail-step[data-edge] {
-  padding-bottom: var(--cb-space-2);
+  padding-bottom: var(--cb-space-1);
 }
 .cb-rail-step[data-edge="last"],
 .cb-rail-step[data-edge="only"] {
@@ -3006,6 +3049,28 @@ button.cb-file-card:focus-visible {
 
 /* Mobile sizes (MOBILE_SIZE_QUERY): the head is a touch row, still one line (the label yields). */
 @media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-run-divider {
+    column-gap: var(--cb-space-1);
+  }
+  .cb-process-chip {
+    width: var(--cb-space-6);
+    height: var(--cb-space-6);
+  }
+  .cb-process-chip .cb-icon,
+  .cb-process-chip .cb-process-img {
+    width: 14px;
+    height: 14px;
+  }
+  .cb-rail-gutter > .cb-icon,
+  .cb-rail-gutter > .cb-process-img,
+  .cb-reply-actions .cb-icon {
+    width: var(--cb-space-4);
+    height: var(--cb-space-4);
+  }
+  .cb-process-head > button.cb-tool-line,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line {
+    width: 100%;
+  }
   .cb-process-head .cb-tool-line {
     width: 100%;
     min-height: var(--cb-touch-hit);
@@ -3096,8 +3161,34 @@ button.cb-file-card:focus-visible {
 .cb-reply-actions[data-shown="true"] {
   opacity: 1;
 }
-.cb-reply-actions > .cb-grow {
-  flex: 1;
+/* Adjacent successful runs share a footer with the reply. Keep the detail body full width
+   and reserve the end of the summary for the copy target, five clock digits and their gaps. */
+@media (min-width: 600px) and (hover: hover) and (pointer: fine) {
+  .cb-stack[data-gap="12"] {
+    & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
+      align-self: flex-end;
+      flex-direction: row-reverse;
+      height: var(--cb-row-dense);
+      margin-left: 0;
+    }
+    & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
+      margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
+      /* Pass the unused end of the summary through to the reply controls. */
+      pointer-events: none;
+      & > .cb-run-row > * {
+        pointer-events: auto;
+      }
+      & > .cb-run-row > .cb-tool-line {
+        max-width: calc(100% - 6rem);
+      }
+    }
+    &
+      > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
+      > .cb-reply
+      > .cb-reply-actions {
+      opacity: 1;
+    }
+  }
 }
 .cb-reply-time {
   color: var(--cb-faint);

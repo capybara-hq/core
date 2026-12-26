@@ -22,7 +22,7 @@ export type ReplyActionsProps = {
 /**
  * The row under a reply: a dense ghost icon button "Copy" (after it writes the Markdown source the
  * icon is a check and the name "Copied" for two seconds; a refused clipboard shows the alert icon
- * and the manual-copy hint instead), a flexible space and the time, `HH:mm` in the viewer's zone
+ * and the manual-copy hint instead), then the time, `HH:mm` in the viewer's zone
  * with the full date and time as its tooltip.
  */
 export function ReplyActions({
@@ -74,7 +74,6 @@ export function ReplyActions({
         }
         onClick={() => void copy()}
       />
-      <span className="cb-grow" />
       <time
         className="cb-reply-time"
         data-part="reply-time"

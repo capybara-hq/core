@@ -5,7 +5,13 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
-import { draftText, sendComposer, typeComposer } from "./support/composer";
+import {
+  draftText,
+  pasteComposer,
+  pressComposer,
+  sendComposer,
+  typeComposer,
+} from "./support/composer";
 import {
   AGENTS,
   CONV,
@@ -213,6 +219,40 @@ describe("binding a new conversation to a project (the top strip)", () => {
       deviceId: "e1",
       project: "core",
     });
+  });
+
+  it("drops an unresolved slash command when the project changes and keeps the model", async () => {
+    resetNavigation("/");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const endpoint = `${ORG}/agents/ag1/invocable-skills?deviceId=e1&project=core`;
+    const routes = {
+      ...newRoutes(),
+      [`GET ${endpoint}`]: async () => {
+        await held;
+        return json(200, { skills: [] });
+      },
+      [`POST ${ORG}/conversations/first-message`]: createdAt,
+    };
+    const calls = stubApi(routes);
+    const { client } = await renderRouteWithCache("/", routes);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Switch model:/ }));
+    await user.click(await screen.findByRole("menuitemradio", { name: /Fake 2/ }));
+    await user.click(projectPicker() as HTMLElement);
+    await user.click(await screen.findByRole("menuitemradio", { name: "core" }));
+    pasteComposer("/fix-issue 42");
+    pressComposer("Enter");
+    await vi.waitFor(() => expect(calls.some((c) => c.url === endpoint)).toBe(true));
+    await user.click(projectPicker() as HTMLElement);
+    await user.click(await screen.findByRole("menuitemradio", { name: "plugins" }));
+    release();
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(draftText()).toBe("/fix-issue 42");
+    expect(screen.getByRole("button", { name: /Switch model: Fake 2/ })).toBeTruthy();
   });
 
   it("the / menu lists the picked project's skills (as last read) and sends one as project:<name>", async () => {

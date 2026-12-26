@@ -1,5 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ComposerUsageButton } from "../src/conversation/context-meter";
 import { ContextMeter, DesignProvider, UsageMeter } from "../src/index";
 
 afterEach(cleanup);
@@ -65,4 +66,151 @@ it("accepts custom boundaries without coloring consumed usage", () => {
   );
   expect(screen.getByRole("meter", { name: "Remaining" }).getAttribute("data-tone")).toBe("fail");
   expect(screen.getByRole("meter", { name: "Used" }).hasAttribute("data-tone")).toBe(false);
+});
+
+describe("ComposerUsageButton", () => {
+  it("omits missing or invalid measurements and never invents context", () => {
+    wrap(
+      <ComposerUsageButton
+        usage={{
+          context: { used: -1, total: 0 },
+          accountWindows: [
+            { id: "bad", label: "Daily", remainingRatio: 1.2 },
+            { id: "bad2", label: "Daily", remainingRatio: Number.NaN },
+          ],
+        }}
+      />,
+    );
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("separates a depleted quota from a later reset and omits unknown reset dates", async () => {
+    wrap(
+      <ComposerUsageButton
+        usage={{
+          accountWindows: [
+            { id: "daily", label: "每天", remainingRatio: 0, resetsAt: "2027-01-01T00:00:00" },
+            { id: "weekly", label: "每周", remainingRatio: 0.55, resetsAt: "2027-01-01T00:00:00Z" },
+          ],
+        }}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger.getAttribute("aria-label")).toContain("剩余 0%");
+    fireEvent.click(trigger);
+    const panel = await screen.findByRole("dialog");
+    expect(panel.textContent).toContain("剩余 55%");
+    expect(panel.querySelectorAll("time")).toHaveLength(1);
+    expect(panel.querySelector("time")?.dateTime).toBe("2027-01-01T00:00:00Z");
+    expect(panel.textContent).not.toContain("上下文");
+    expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
+  });
+
+  it("keeps the cloud threshold and quota independent without offering unavailable compaction", async () => {
+    wrap(
+      <ComposerUsageButton
+        usage={{
+          context: { pct: 86, over: true },
+          accountWindows: [{ id: "x", label: "每小时", remainingRatio: 0.2 }],
+        }}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    expect(trigger.querySelector('[data-tone="fail"]')).not.toBeNull();
+    fireEvent.click(trigger);
+    const panel = await screen.findByRole("dialog");
+    expect(panel.textContent).toContain("上下文已用 86%");
+    expect(panel.textContent).toContain("剩余 20%");
+    expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("previews without acting and allows only one pending manual compression", async () => {
+    let finish!: () => void;
+    const onCompact = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    wrap(<ComposerUsageButton usage={{ context: { used: 120, total: 100 }, onCompact }} />);
+    const trigger = screen.getByRole("button");
+    expect(trigger.getAttribute("aria-label")).toContain("120%");
+    fireEvent.focus(trigger);
+    expect(onCompact).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(trigger);
+    const button = await screen.findByRole("button", { name: "立即压缩" });
+    expect(screen.getByRole("dialog").textContent).toContain("120 / 100");
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onCompact).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("keeps an unsuccessful compression actionable without exposing host error details", async () => {
+    const onCompact = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("private"))
+      .mockResolvedValueOnce(undefined);
+    wrap(<ComposerUsageButton usage={{ context: { pct: 0, over: false }, onCompact }} />);
+    fireEvent.click(screen.getByRole("button"));
+    fireEvent.click(await screen.findByRole("button", { name: "立即压缩" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("操作失败，请重试");
+    fireEvent.click(screen.getByRole("button", { name: "立即压缩" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(onCompact).toHaveBeenCalledTimes(2);
+  });
+
+  it("previews on keyboard focus without treating a small balance as depleted", async () => {
+    render(
+      <DesignProvider locale="en">
+        <ComposerUsageButton
+          usage={{ accountWindows: [{ id: "day", label: "Daily", remainingRatio: 0.001 }] }}
+        />
+      </DesignProvider>,
+    );
+    const button = screen.getByRole("button");
+    fireEvent.focus(button);
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Daily <1% remaining");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(button);
+    const meter = await screen.findByRole("meter");
+    expect(meter.getAttribute("aria-valuenow")).toBe("0.1");
+    expect(meter.getAttribute("aria-valuetext")).toBe("<1% remaining");
+  });
+
+  it("drops impossible or malformed resets while preserving the balances", async () => {
+    wrap(
+      <ComposerUsageButton
+        usage={{
+          accountWindows: ["2027-02-30T12:00:00Z", "1Z", "2028-02-29T08:30:00+08:00"].map(
+            (resetsAt, i) => ({ id: String(i), label: String(i), remainingRatio: 1, resetsAt }),
+          ),
+        }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelectorAll("time")).toHaveLength(1);
+    expect(dialog.querySelector("time")?.dateTime).toBe("2028-02-29T08:30:00+08:00");
+    expect(screen.getAllByRole("meter")).toHaveLength(3);
+  });
+
+  it("does not reopen when usage disappears and returns within one scope", async () => {
+    const view = (show: boolean) => (
+      <DesignProvider locale="en">
+        <ComposerUsageButton usage={show ? { context: { used: 11, total: 10 } } : {}} />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByRole("button"));
+    const meter = await screen.findByRole("meter");
+    expect(meter.getAttribute("aria-valuetext")).toBe("Context 110% used");
+    rerender(view(false));
+    rerender(view(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });

@@ -216,7 +216,8 @@ export function ToolGroup({
         {expandable && isOpen ? (
           <ToolBox ref={restoreFocus}>
             <ToolDetail
-              preview={eligible ? (commandPreview ?? {}) : undefined}
+              preview={commandPreview}
+              previewCommand={eligible}
               row={single}
               id={id}
               animate={animate}

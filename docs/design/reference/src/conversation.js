@@ -341,7 +341,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function proseBlock(o) {
     if (o.state === "reply-actions") {
       const R = F.PROSE_FIXTURE.reply;
-      return `<div class="r-reply">${prose(`<p>${esc(R.markdown)}</p>`)}<div class="r-reply-actions" data-part="reply-actions">${iconBtn("copy", "复制", { step: "dense", size: 14 })}<span class="r-grow"></span><time class="r-reply-time" data-part="reply-time">${esc(R.time)}</time></div></div>`;
+      return `<div class="r-reply">${prose(`<p>${esc(R.markdown)}</p>`)}<div class="r-reply-actions" data-part="reply-actions">${iconBtn("copy", "复制", { step: "dense", size: 14 })}<time class="r-reply-time" data-part="reply-time">${esc(R.time)}</time></div></div>`;
     }
     if (o.state === "streaming")
       return prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}<span class="r-cursor" aria-hidden="true"></span></p>`);
@@ -686,13 +686,14 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   // ── Composer and picker menus ──────────────────────────────────────────
 
   function picker(label, o = {}) {
+    const leading = o.icon ? icon(o.icon, o.iconSize ?? 14) : "";
     if (o.locked)
-      return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
+      return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${leading}${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
     // the model picker's effort word (§6.16.2 "Effort"): after the model's name in faint
     const detail = o.detail ? `<span class="r-picker-detail" data-part="picker-detail">${esc(o.detail)}</span>` : "";
     const name = o.name ? ` aria-label="${esc(`${o.name}: ${label}${o.detail ? ` ${o.detail}` : ""}`)}"` : "";
     // An open picker is the anchor its menu hangs from (the menu is aligned with its trigger).
-    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${leading}${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
   }
 
   /**
@@ -701,7 +702,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    */
   function modelPicker(model, o = {}) {
     const effort = o.effort === false ? undefined : C.effortLabels[C.selected.effort];
-    return picker(o.value ?? modelLabel(model.provider, model.model), { open: o.open, detail: effort, name: K.model });
+    return picker(o.value ?? modelLabel(model.provider, model.model), { open: o.open, detail: effort, name: K.model, icon: "cpu", iconSize: 16 });
   }
 
   /** The mode button (§6.16.3a): the profile's icon and label (icon only at medium), a chevron. */
@@ -723,8 +724,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   /**
    * The composer's top strip (§6.16.2 "Top strip"): `place` "open" (the new conversation: device
    * and project pickers) or "locked" (a conversation: static text); `form` "medium" draws the mode
-   * as its icon and chevron, "compact" the touch form (the place chip, the mode icon button and the
-   * settings chip on the row above the pill).
+   * as its icon and chevron, "compact" uses the same tray with touch-sized controls.
    */
   function placeComposer(o) {
     const E = F.DEVICE_FIXTURE;
@@ -740,36 +740,25 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const textarea = `<textarea class="r-composer-input" id="msg" rows="1" placeholder="${esc(placeholder)}"></textarea>`;
     const send = `<button class="r-icon-btn r-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const modeTitle = `${P.label}: ${P.description}`;
-    if (o.form === "compact") {
-      // the touch form: the row above the pill, then the pill (+, the text, send)
-      const chip = locked
-        ? `<span class="r-place-chip" data-part="composer-place-chip" data-locked title="${esc(`${device} / ${project}: ${K.deviceLocked}; ${K.projectLocked}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span></span>`
-        : `<button class="r-place-chip" data-part="composer-place-chip" aria-label="${esc(`${K.place}: ${device} / ${project}`)}"><span class="r-place-value">${esc(device)}</span><span class="r-place-sep" aria-hidden="true">/</span><span class="r-place-value" data-project>${esc(project)}</span>${icon("chevron-down", 12)}</button>`;
-      const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
-      const options = optionsChip([model, effort]);
-      const pillSend = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
-      return `<div class="r-cpose"><div class="r-cpose-row"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${chip}</div>${mode}${options}</div><div class="r-cpill" data-part="composer-box"><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${pillSend}</div></div>`;
-    }
-    const strip = locked
-      ? `${picker(device, { locked: `${device}: ${K.deviceLocked}`, value: true })}${picker(project, { locked: `${project}: ${K.projectLocked}`, value: true })}`
-      : `${picker(device)}${picker(project)}`;
-    // from 600 with a fine pointer the strip is the tray above the field, which overlaps it; the
-    // control row is every composer's (+ · the model with its effort · space · mode · send)
-    return `<div class="r-cframe"><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${modelPicker(C.selected)}<span class="r-grow"></span>${modeButton({ form: o.form })}${send}</div></div></div>`;
+    const compact = o.form === "compact";
+    const strip = picker(device, { icon: "cpu", value: true, locked: locked && `${device}: ${K.deviceLocked}` }) +
+      picker(project, { icon: "folder", value: true, locked: locked && `${project}: ${K.projectLocked}` });
+    const mode = compact
+      ? `<button class="r-icon-btn" data-part="mode-button" title="${esc(modeTitle)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 18)}</button>`
+      : modeButton({ form: o.form });
+    return `<div class="r-cframe" data-part="composer"${o.bare ? " data-bare" : ""}${compact ? " data-touch" : ""}><div class="r-composer-place" data-part="composer-place" role="group" aria-label="${esc(K.place)}">${strip}</div><div class="r-composer"${o.focus ? ' data-state="focus"' : ""}><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${compact ? optionsChip([model, effort]) : modelPicker(C.selected)}<span class="r-grow"></span>${mode}${send}</div></div></div>`;
   }
 
-  /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" on the chip row. */
+  /** The settings chip (§6.16.2 touch form): "<model> · <effort>[ · <device>]" in the toolbar. */
   function optionsChip(parts) {
     const values = parts
       .map((v, i) => `${i > 0 ? '<span class="r-place-sep" aria-hidden="true">·</span>' : ""}<span class="r-place-value"${i === 1 ? " data-short" : ""}>${esc(v)}</span>`)
       .join("");
-    return `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${parts.join(" · ")}`)}">${values}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-place-chip r-options-chip" data-part="composer-options" aria-label="${esc(`会话选项: ${parts.join(" · ")}`)}">${icon("cpu", 16)}${values}${icon("chevron-down", 12)}</button>`;
   }
 
   /**
-   * The touch form without the top strip (§6.16.2, state `compact`): the chip row (the mode's
-   * icon button and the settings chip with the device at its end), the pill (+, the text, the
-   * context meter, send), then the quick actions and the agents chip on one row under it.
+   * Touch without the place strip. Extra actions get their own row below the toolbar.
    */
   function compactComposer(tasks = 0, basic = false) {
     const E = F.DEVICE_FIXTURE;
@@ -782,10 +771,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const mode = `<button class="r-icon-btn r-touch-icon" data-part="mode-button" title="${esc(`${P.label}: ${P.description}`)}" aria-label="${esc(`${M.label}: ${P.label}`)}">${icon(P.icon, 14)}</button>`;
     const textarea = `<textarea class="r-composer-input" id="msg" rows="1" placeholder="${esc(K.placeholder)}"></textarea>`;
     const meter = `<span class="r-context-meter" role="meter" data-part="composer-context-meter" aria-valuemin="0" aria-valuemax="100" aria-valuenow="43" aria-label="上下文已用 43%" title="上下文已用 43%"><svg viewBox="0 0 24 24" aria-hidden="true"><circle class="r-ring-track" cx="12" cy="12" r="7"/><circle class="r-ring-arc" cx="12" cy="12" r="7" pathLength="100" stroke-dasharray="43 57" transform="rotate(-90 12 12)"/></svg></span>`;
-    const send = `<button class="r-icon-btn r-send r-pill-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
+    const send = `<button class="r-icon-btn r-send" aria-label="${esc(K.send)}" disabled>${icon("arrow-up", 16)}</button>`;
     const quick = `<button class="r-icon-btn r-touch-icon" data-part="quick-actions" aria-label="${esc(QUICK_LABEL)}">${icon("zap", 16)}</button>`;
     const chip = agentsChip({ count: A.count, running: A.running, waiting: A.waiting, tasks, narrow: true });
-    return `<div class="r-cpose"><div class="r-cpose-row" data-end>${basic ? "" : mode}${optionsChip(basic ? [model, effort] : [model, effort, device])}</div><div class="r-cpill" data-part="composer-box"${basic ? "" : " data-meter"}><button class="r-icon-btn r-touch-icon r-muted" aria-label="${esc(K.attach)}">${icon("plus", 16)}</button><label class="r-sr" for="msg">消息</label>${textarea}${basic ? "" : meter}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
+    return `<div class="r-composer" data-touch data-part="composer-box"><label class="r-sr" for="msg">消息</label>${textarea}<div class="r-composer-bar">${iconBtn("plus", K.attach)}${optionsChip(basic ? [model, effort] : [model, effort, device])}<span class="r-grow"></span>${basic ? "" : meter + mode}${send}</div><div class="r-cpose-under">${quick}${chip}</div></div>`;
   }
 
   /**
@@ -813,7 +802,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function modelSheet() {
     const PU = F.PICKER_UNAVAILABLE_FIXTURE;
     const opt = (m, checked) =>
-      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span><span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
+      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span>${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
     const off = (r) =>
       `<li class="r-options-unavailable-row" data-part="options-unavailable-row"><span class="r-options-body"><span class="r-ellipsis">${esc(r.label)}</span><span class="r-options-desc" data-part="options-desc">${esc(r.status)}</span></span>${r.action ? `<button class="r-btn" data-variant="default" data-step="dense" aria-label="${esc(`${r.action} · ${r.label}`)}">${esc(r.action)}</button>` : ""}</li>`;
     const groups = C.models
@@ -967,7 +956,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
             .map((m) => {
               const sel = g.provider === C.selected.provider && m.id === C.selected.model;
               const tag = gi === 0 && m === g.models[0] ? '<span class="r-tag">智能体默认</span>' : "";
-              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
+              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${icon("cpu", 16)}${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
             })
             .join("");
           return `<div class="r-menu-label">${esc(g.label)}</div>${items}${offRows(g)}`;
@@ -1000,7 +989,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const all = L.groups.flatMap((g) => g.models.map((m) => ({ ...m, group: g.label })));
       const at = all.findIndex((m) => m.id === L.selected);
       const item = (m, selected) =>
-        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}"><span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
+        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}">${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
       const rows = `<div class="r-menu-label">当前与默认</div>${item(all[at], true)}<div class="r-menu-label">${esc(L.groups[0].label)}</div>${L.groups[0].models.map(m => item(m, false)).join("")}`;
       body = `<input class="r-menu-filter" placeholder="搜索模型" aria-label="搜索模型"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;
@@ -1077,26 +1066,33 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
    */
   function composerMenu(o) {
     const M = F.COMPOSER_MENU_FIXTURE;
-    if (o.state === "compact") return composerMenuSheet();
-    const kind = { plus: "plus", slash: "slash" }[o.state] ?? "at";
+    if (o.state.startsWith("compact")) return composerMenuSheet(o.state === "compact-resources");
+    const kind = { plus: "plus", slash: "slash", "slash-one-skill": "slash" }[o.state] ?? "at";
     // conversations: the @ menu's Conversations group after the files (at-conversation spec §3)
-    const groups = { plus: M.plus, slash: M.slash, at: M.at, conversations: [M.at[0], M.conversations] }[o.state] ?? [];
-    const value = { plus: "", slash: "/", at: `对比一下 @${M.atQuery}`, conversations: `对比一下 @${M.atQuery}`, empty: `@${M.emptyQuery}`, loading: `@${M.atQuery}` }[o.state];
+    const groups = { plus: M.plus, slash: M.slash, at: M.at, "at-connectors": M.atConnectors, "at-resources": M.resources.groups, "slash-one-skill": M.slashOneSkill, conversations: [M.at[0], M.conversations] }[o.state] ?? [];
+    const value = { plus: "", slash: "/", "slash-one-skill": "/", "at-connectors": "@", "at-resources": "@", at: `对比一下 @${M.atQuery}`, conversations: `对比一下 @${M.atQuery}`, empty: `@${M.emptyQuery}`, loading: `@${M.atQuery}` }[o.state];
     const key = (k, label) => `<span class="r-cmm-key">${esc(k)}</span> ${esc(label)}`;
     const sw = (k, label, on) => `<button class="r-cmm-switch" data-part="composer-menu-switch" aria-pressed="${on}">${key(k, label)}</button>`;
     const dot = '<span aria-hidden="true">·</span>';
-    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
-    const menu = `<div class="r-cmm" data-part="composer-menu" data-kind="${kind}"><div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
+    const level = o.state === "at-resources"
+      ? `<div class="r-cmm-level" data-part="composer-menu-level"><button class="r-cmm-back" data-part="composer-menu-back" aria-label="返回">${icon("chevron-left", 16)}</button><span>${esc(M.resources.title)}</span></div>`
+      : "";
+    const drill = !level && groups.some(g => g.items.some(it => it.drill))
+      ? `<span data-part="composer-menu-drill-hint">→ 资源</span>${dot}` : "";
+    const foot = `<div class="r-cmm-foot" data-part="composer-menu-foot">${sw("@", "连接器、文件与会话", kind === "at")}${dot}${sw("/", "技能与命令", kind === "slash")}${dot}<span>${key("↑↓", "选择")}</span>${dot}${drill}<span>${key("↵", "使用")}</span>${dot}<span>${key("esc", "关闭")}</span><span class="r-grow"></span>${kind === "plus" ? "" : '<span class="r-cmm-type" data-part="composer-menu-type">输入以搜索</span>'}</div>`;
+    const menu = `<div class="r-cmm" data-part="composer-menu" data-kind="${kind}">${level}<div class="r-cmm-scroll">${cmmList(groups, { loading: o.state === "loading", empty: M.empty.at })}</div>${foot}</div>`;
     const bar = composer({ state: "idle", value, plusOpen: kind === "plus" });
-    return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
+    return `<div class="r-cmm-stage"${groups.length === 0 ? " data-short" : level || o.state === "slash-one-skill" ? " data-medium" : ""}><div class="r-cmm-anchor">${menu}${bar}</div></div>`;
   }
 
   /** Compact: the `/` menu as a bottom sheet at rest (§6.59 anatomy), a search field on top. */
-  function composerMenuSheet() {
+  function composerMenuSheet(resources) {
     const M = F.COMPOSER_MENU_FIXTURE;
-    const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head"><h2 class="r-cmm-sheet-title">技能与命令</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
-    const body = `<div class="r-cmm-sheet-body"><input class="r-cmm-search" data-part="composer-menu-search" type="search" placeholder="搜索" aria-label="搜索"><div data-part="composer-menu">${cmmList(M.slash, { sheet: true, empty: M.empty.slash })}</div></div>`;
-    return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="技能与命令" data-part="composer-menu-sheet">${head}${body}</div></div>`;
+    const title = resources ? esc(M.resources.title) : "技能与命令";
+    const back = resources ? `<button class="r-cmm-sheet-back" aria-label="返回">${icon("chevron-left", 16)}</button>` : "";
+    const head = `<div class="r-sh-handle-zone" data-part="handle-zone"><span class="r-sh-handle" data-part="sheet-handle" aria-label="拖动以关闭"></span></div><div class="r-cmm-sheet-head" data-part="sheet-head">${back}<h2 class="r-cmm-sheet-title">${title}</h2><button class="r-cmm-sheet-close" data-part="sheet-close" aria-label="关闭">${icon("x", 14)}</button></div>`;
+    const body = `<div class="r-cmm-sheet-body"><input class="r-cmm-search" data-part="composer-menu-search" type="search" placeholder="搜索" aria-label="搜索"><div data-part="composer-menu">${cmmList(resources ? M.resources.groups : M.slash, { sheet: true, empty: M.empty.slash })}</div></div>`;
+    return `<div class="r-sh-stage" data-part="sheet-stage" style="--r-drag:0"><div class="r-sh-scrim" data-part="scrim"></div><div class="r-sh r-cmm-sheet" role="dialog" aria-modal="true" aria-label="${title}" data-part="composer-menu-sheet">${head}${body}</div></div>`;
   }
 
   // ── Project file picker (§6.16.31: project files, one folder at a time, a multi-select) ─
@@ -1404,7 +1400,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function panelHeader(o) {
     const back = o.back ? iconBtn("chevron-left", K.back) : "";
     const badge = o.type ? typeBadge(o.type) : "";
-    const meta = o.meta ? `<span class="r-faint r-small r-nowrap">${o.meta}</span>` : "";
+    const meta = o.meta ? `<span class="r-faint r-small r-nowrap r-inline">${o.meta}</span>` : "";
     const title = o.switcher === false
       ? `<span class="r-panel-title r-ellipsis">${esc(o.title)}</span>`
       : `<button class="r-panel-title r-btn" data-variant="ghost"${o.switching ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}><span class="r-ellipsis">${esc(o.title)}</span>${icon("chevron-down", 14)}</button>`;
@@ -1440,7 +1436,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
 
   function subPanelBody() {
     const SP = S.panel;
-    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel">已使用 Acme 文档: 搜索文件 <span class="r-em">${esc(SP.current)}</span></span></div></div>`;
+    return `<div class="r-panel-body r-subpanel"><div class="r-task"><div class="r-task-label">提示词 · 上级智能体派出</div>${esc(SP.task)}</div><div class="r-tline"><span class="r-tlabel">${esc(SP.meta)}</span></div>${toolGroup(T.expanded.slice(0, 3), { forceGroup: true })}${prose(`<p>${esc(SP.prose)}</p>`)}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Acme 文档 [search_files]</b> <span class="r-faint">${esc(SP.current)}</span></span></div></div>`;
   }
 
   function filePanelBody(kind) {
@@ -1506,7 +1502,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         break;
       case "subagent": {
         const s = S.running[0];
-        inner = `${panelHeader({ back: true, switcher: false, title: s.description, meta: `<span class="r-inline">${spin()}${esc(s.duration)}</span>`, actions: [btn(K.stop, "default")] })}${subPanelBody()}`;
+        inner = `${panelHeader({ back: true, switcher: false, title: s.description, meta: `${spin()}${esc(s.duration)}`, actions: [btn(K.stop, "default")] })}${subPanelBody()}`;
         break;
       }
       case "switcher":
@@ -1586,7 +1582,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         return sec(
           "后台任务",
           "",
-          `${B.running.map((r) => `<div class="r-bgrow">${spin()}<span class="r-ellipsis r-grow">${esc(r.name)}</span><span class="r-muted">${esc(r.duration)}</span>${iconBtn("square", K.stop, { step: "dense", size: 12 })}</div>`).join("")}<a class="r-pmore" href="#">已完成 ${B.completed} 项${icon("chevron-right", 12)}</a>`,
+          `${B.running.map((r) => `<div class="r-bgrow">${spin()}<span class="r-ellipsis r-grow">${esc(r.name)}</span><span class="r-muted">${esc(r.duration.replace(/^(\d+):(\d+)$/, "$1 分 $2 秒"))}</span>${iconBtn("square", K.stop, { step: "dense", size: 12 })}</div>`).join("")}<a class="r-pmore" href="#">已完成 ${B.completed} 项${icon("chevron-right", 12)}</a>`,
           "",
           true,
         );
@@ -1611,7 +1607,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return `<div class="r-ucol"><div class="r-bubble">有需要规整的吗？</div></div>${prose("<p>文件较多，我先让子智能体列出完整目录树，同时对照流程实际读写的文件。</p>")}<div class="r-chatcol">${subGroup({ state: "running" })}</div>${prose("<p>目录树还在生成，我先整理当前版本流程引用的文件和文件夹 ID……</p>")}`;
     if (kind === "file")
       return `<div class="r-ucol"><div class="r-bubble">把差异整理成表格</div></div>${toolGroup(T.done.slice(0, 3))}${prose("<p>整理好了，一共 14 行差异，按收款人汇总在第二个工作表：</p>")}${fileCard(FI.outputs[0])}`;
-    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel">正在核对总账<span class="r-faint"> · ${esc(C.stats.elapsed)}</span></span></div>`;
+    return `<div class="r-ucol"><div class="r-bubble">${esc(C.user.text)}</div></div>${toolGroup(T.doneFailed.slice(0, 3))}${prose(`<p>${esc(F.PROSE_FIXTURE.streaming)}。明细整理成了表格：</p>`)}${fileCard(FI.outputs[0])}<div class="r-tline">${spin(16)}<span class="r-tlabel"><b>Bash</b> <span class="r-faint">正在核对总账</span></span><span class="r-faint r-nowrap"> · ${esc(C.stats.elapsed)}</span></div>`;
   }
 
   function template(o) {
@@ -1620,8 +1616,13 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     if (o.state === "new") {
       // The new conversation page (agent profile design §4): greeting, agents row, quick actions
       // and the composer without its agent picker (NEW_CONVERSATION, below).
-      const body = `<div class="r-conv-new" data-start>${NEW_CONVERSATION.greeting}${NEW_CONVERSATION.row}${composer({ state: "new", noAgent: true, quick: true })}</div>`;
-      return `<div class="r-app">${sidebar({ mode: "full", active: "new", activeConversation: null })}<main class="r-main"><header class="r-titlebar"><span class="r-title" data-untitled>${esc(F.NEW_CONVERSATION_LABEL)}</span></header><div class="r-conv-scroll" data-center>${body}</div></main></div>`;
+      // The sky and the shore use separate crops of the approved new-chat artwork.
+      const stars = Array.from({ length: 56 }, (_, i) =>
+        `<i style="left:${(i * 137.142 + 8) % 99}%;top:${(i * i * 3.81 + 17 * i + 12) % 91}%;opacity:${0.24 + ((i * 47) % 64) / 100}"></i>`,
+      ).join("");
+      const sky = `<div class="r-sky" aria-hidden="true"><div class="r-moon"></div><div class="r-stars">${stars}</div></div>`;
+      const body = `<div class="r-conv-new" data-start>${NEW_CONVERSATION.greeting}${NEW_CONVERSATION.row}<div class="r-lake-editor">${composer({ state: "new", noAgent: true, quick: true })}</div></div>`;
+      return `<div class="r-app">${sidebar({ mode: "full", active: "new", activeConversation: null })}<main class="r-main"><header class="r-titlebar"><span class="r-title" data-untitled>${esc(F.NEW_CONVERSATION_LABEL)}</span></header><div class="r-conv-center r-lake"><div class="r-conv-scroll" data-center>${sky}${body}</div></div></main></div>`;
     }
     if (o.state === "loading") {
       // Every part on its way (spec §5.4): a title bar, three thread turns, the composer inert, and
@@ -1646,7 +1647,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     // The properties panel in the narrow sheet (spec §6.16.17): the sheet is the box, its sections
     // are heading and hairline groups (no ground, radius or hairline of their own).
     if (o.state === "properties-sheet")
-      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
+      panel = `<div class="r-scrim r-sheet-scrim"></div><aside class="r-sheet r-props-sheet" role="dialog" aria-modal="true" aria-label="属性"><header class="r-panel-head"><span class="r-panel-title r-grow">属性面板</span>${iconBtn("x", "关闭")}</header><aside class="r-props" data-part="properties" aria-label="${esc(K.properties)}">${["context", "extension", "files", "background"].map((st) => propSection({ state: st }).replace('class="r-psec"', 'class="r-psec" data-part="property-section" data-inset="box"')).join("")}</aside></aside>`;
     return `<div class="r-app r-conv-app"${sheet ? " data-sheet" : ""}>${side}${main}${panel}</div>`;
   }
 
@@ -1657,7 +1658,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     "conv-template": template,
     "title-bar": (o) => `<div class="r-titlebar-stage">${titleBar(o)}</div>`,
     composer: (o) => (o.sheet ? placeSheet() : o.modelSheet ? modelSheet() : col(composer(o))),
-    "composer-menu": (o) => (o.state === "compact" ? composerMenu(o) : col(composerMenu(o))),
+    "composer-menu": (o) => (o.state.startsWith("compact") ? composerMenu(o) : col(composerMenu(o))),
     "project-file-picker": projectFilePicker,
     "picker-menu": (o) => col(pickerMenu({ menu: o.state })),
     "mode-menu": (o) => col(modeMenu(o)),

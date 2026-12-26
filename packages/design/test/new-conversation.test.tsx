@@ -457,7 +457,6 @@ describe("QuickActions (spec §6.16.27)", () => {
     // the line icon of the set, not a character
     expect(button.querySelector("svg.cb-icon")).not.toBeNull();
     expect(button.textContent).toBe("");
-    const parts = [...bar.children].map((e) => e.getAttribute("data-part") ?? e.className);
     expect(button.parentElement?.getAttribute("data-part")).toBe("composer-extras");
     const pickers = bar.querySelector('[data-part="composer-pickers"]') as HTMLElement;
     expect(button.compareDocumentPosition(pickers) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -475,12 +474,15 @@ describe("QuickActions (spec §6.16.27)", () => {
     wrap(box(<QuickActions items={ITEMS} onPick={onPick} />));
     // closed: no line of links over the composer
     expect(screen.queryAllByRole("menuitem")).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "常用任务" }));
+    const trigger = screen.getByRole("button", { name: "常用任务" });
+    await user.click(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("menu", { name: "常用任务" })).toBeTruthy();
     const items = screen.getAllByRole("menuitem");
     expect(items.map((i) => i.textContent)).toEqual(ITEMS.map((i) => i.title));
     await user.click(items[5] as HTMLElement);
     expect(onPick).toHaveBeenLastCalledWith("q6");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByRole("menu")).toBeNull();
   });
 
@@ -503,6 +505,40 @@ describe("ConversationPage new-conversation slots", () => {
     right: "none" as const,
     onCloseRight: () => {},
   };
+
+  it("shows decorative lake art only before the first send on the built-in theme", () => {
+    reducedMotion();
+    const start = { greeting: <Greeting text="Hello" /> };
+    const { container, rerender } = render(
+      <DesignProvider locale="en">
+        <ConversationPage {...base} newConversation={start} />
+      </DesignProvider>,
+    );
+    const art = () => container.querySelectorAll('[data-part="lake"], [data-part="lake-mascot"]');
+    expect(art()).toHaveLength(2);
+    for (const item of art()) expect(item.getAttribute("aria-hidden")).toBe("true");
+    rerender(
+      <DesignProvider locale="en">
+        <ConversationPage {...base} thread="Hello" />
+      </DesignProvider>,
+    );
+    expect(art()).toHaveLength(0);
+    rerender(
+      <DesignProvider locale="en">
+        <ConversationPage {...base} newConversation={{ ...start, scene: false }} />
+      </DesignProvider>,
+    );
+    expect(art()).toHaveLength(0);
+    rerender(
+      <DesignProvider locale="en" brand={brandOf("/custom.svg")}>
+        <ConversationPage {...base} newConversation={start} />
+      </DesignProvider>,
+    );
+    expect(art()).toHaveLength(0);
+    expect(container.querySelector('[data-part="greeting-mark"]')?.getAttribute("src")).toBe(
+      "/custom.svg",
+    );
+  });
 
   it("draws the greeting and the agents row above the composer (the quick actions are in it)", () => {
     const { container } = wrap(
