@@ -218,3 +218,59 @@ test("pinned headers do not cover the page loading indicator", async ({ page }) 
   });
   expect(visible).toEqual([true, true, true]);
 });
+
+test("a resizing WebView keeps the focused field above sticky actions", async ({ page }) => {
+  await openTemplate(page, "form", 402);
+  const field = page.locator(".cb-body-frame textarea").first();
+  await field.focus();
+  await page.setViewportSize({ width: 402, height: 477 });
+  await expect(field).toBeFocused();
+  await expect
+    .poll(() =>
+      field.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const row = document.querySelector(".cb-actionrow")?.getBoundingClientRect();
+        return row !== undefined && box.top >= 0 && box.bottom < row.top;
+      }),
+    )
+    .toBe(true);
+});
+
+test("list search stays visible when the keyboard shrinks the layout viewport", async ({
+  page,
+}) => {
+  await openTemplate(page, "list", 402);
+  const search = page.locator(".cb-table-toolbar input").first();
+  await search.focus();
+  await page.setViewportSize({ width: 402, height: 477 });
+  await expect(search).toBeFocused();
+  await expect(search).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() =>
+      search.evaluate((el) => {
+        const fab = document.querySelector('[data-head-primary="true"] > .cb-btn');
+        return fab && el.getBoundingClientRect().bottom < fab.getBoundingClientRect().top;
+      }),
+    )
+    .toBe(true);
+});
+
+test("a tall editor keeps its first line below the compact title", async ({ page }) => {
+  await openTemplate(page, "form", 402);
+  const editor = page.locator(".cb-body-frame textarea").last();
+  await editor.evaluate((el: HTMLTextAreaElement) => {
+    el.rows = 16;
+    el.setSelectionRange(0, 0);
+    el.focus();
+  });
+  await page.setViewportSize({ width: 402, height: 477 });
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+  await expect
+    .poll(() => editor.evaluate((el) => el.getBoundingClientRect().top))
+    .toBeGreaterThan(40);
+});

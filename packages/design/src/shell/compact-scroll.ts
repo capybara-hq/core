@@ -104,6 +104,39 @@ export function useCompactScroll(
       floatRow = floatRowOf(el);
       onScroll();
     };
+    // A WebView can shrink the layout viewport with no keyboard inset. Reveal the field
+    // inside this scroller, accounting for the sticky actions and the floating title.
+    const actionRow = () => el.querySelector<HTMLElement>(":scope > .cb-actionrow");
+    const reveal = () => {
+      const field = document.activeElement;
+      if (!(field instanceof HTMLElement) || !el.contains(field) || !field.matches(EDITABLE))
+        return;
+      const actions = actionRow();
+      if (actions?.contains(field)) return;
+      const box = el.getBoundingClientRect();
+      const rect = field.getBoundingClientRect();
+      let bottom = actions?.getBoundingClientRect().top ?? box.bottom;
+      if (el.dataset.fab === "true") {
+        const button = el.querySelector('[data-head-primary="true"] > .cb-btn');
+        const fab = button?.getBoundingClientRect();
+        if (button && fab?.height && fab.left < rect.right && fab.right > rect.left) {
+          // During a WKWebView resize a fixed button can still report its old viewport
+          // position. Its height and resolved bottom inset already match the new layout.
+          const inset = parseFloat(getComputedStyle(button).bottom) || 0;
+          bottom = Math.min(bottom, box.bottom - inset - fab.height);
+        }
+      }
+      const gap = parseFloat(getComputedStyle(el).fontSize) / 2 || 0;
+      const overlap = rect.bottom + gap - Math.min(box.bottom, bottom);
+      // Never push the first line of a tall editor behind the floating title.
+      const room = rect.top - box.top - floatRow - gap;
+      if (overlap > 0 && room > 0) el.scrollTop += Math.ceil(Math.min(overlap, room));
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    observer?.observe(el);
+    const actions = actionRow();
+    if (actions) observer?.observe(actions, { box: "border-box" });
+    el.addEventListener("focusin", reveal);
     const viewport = window.visualViewport;
     // The first read: a restored position, never a direction (the bar starts shown).
     read(null);
@@ -113,6 +146,8 @@ export function useCompactScroll(
     window.addEventListener("resize", onResize, { passive: true });
     viewport?.addEventListener("resize", onResize, { passive: true });
     return () => {
+      observer?.disconnect();
+      el.removeEventListener("focusin", reveal);
       el.removeEventListener("scroll", onScroll);
       for (const g of GESTURES) el.removeEventListener(g, onGesture);
       window.removeEventListener("keydown", onKey);
