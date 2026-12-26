@@ -30,10 +30,12 @@ function redundantStartFailure(events: readonly ConversationEvent[]) {
   let specific = false;
   for (const e of events) {
     if (e.seq <= first.seq) continue;
-    if (e.type === "external_user_message") break;
     if (e.type !== "external_turn" || e.payload.state !== "failed") continue;
     const { code, turnId, treeId, diagnostic } = e.payload;
-    if (code === "start_failed" && !turnId && !treeId && !diagnostic) fallback = e;
+    if (code === "start_failed" && !turnId && !treeId && !diagnostic) {
+      if (fallback && fallback.seq !== e.seq) return;
+      fallback = e;
+    }
     if (
       turnId === first.payload.messageId &&
       treeId &&
@@ -151,7 +153,7 @@ export function buildExternalTimeline(
         // the turn is over: an activity still running never ended
         for (const t of activities.values())
           if (t.row.status === "running") t.row.status = "cancelled";
-        if (e === redundant) break;
+        if (e.seq === redundant?.seq) break;
         out.push({
           kind: "run",
           key: `ext-turn:${e.seq}`,

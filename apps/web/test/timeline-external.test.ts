@@ -251,6 +251,14 @@ describe("local launch failure details", () => {
     ]);
     expect(events).toHaveLength(4);
   });
+  it("correlates a failed first delivery even with a second message queued", () => {
+    const events = [start, user(2, "second", "queued"), fallback(3), detail(4)];
+    expect(buildExternalTimeline(events, "copilot")).toMatchObject([
+      { kind: "user" },
+      { kind: "user" },
+      { kind: "run", failureCode: "mode_rejected" },
+    ]);
+  });
   it("keeps unconfirmed, unrelated and nonlocal failures", () => {
     const rows = (events: ConversationEvent[], agent?: string) =>
       buildExternalTimeline(events, agent).filter((e) => e.kind === "run");
