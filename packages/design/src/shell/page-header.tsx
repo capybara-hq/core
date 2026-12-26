@@ -1,4 +1,13 @@
-import { createContext, Fragment, type ReactNode, useContext, useMemo, useRef } from "react";
+import {
+  createContext,
+  Fragment,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Button, IconButton, Input, LinkButton } from "../controls/index";
 import type { MetricProps } from "../display/index";
 import {
@@ -59,7 +68,7 @@ export type PageHeaderProps = {
   titleHidden?: boolean;
   /** Row 2, before the title and description: the object's avatar (an `Avatar` at 40). */
   avatar?: ReactNode;
-  /** One line under the title (`prose-small`, `muted`), with an ellipsis. */
+  /** One line under the title, two on compact. A clipped summary opens in place. */
   description?: string;
   count?: React.ReactNode;
   status?: React.ReactNode;
@@ -241,6 +250,48 @@ export function headPath(
   if (first === undefined || open === undefined) return path;
   const extra = routeDepth(open) - routeDepth(first);
   return extra > 0 && path.length > extra ? path.slice(0, path.length - extra) : path;
+}
+
+/** Measure the actual text column, which can change without a window resize (rail or actions).
+ * The disclosure keeps the same width and type as the text so it never causes its own clipping. */
+function HeaderDescription({ text }: { text: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [open, setOpen] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: wrapping the text replaces its node
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || open) return;
+    const measure = () =>
+      setClipped(el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [open, clipped]);
+  const summary = (
+    <span
+      ref={ref}
+      className="cb-pageheader-description"
+      data-part="page-header-description"
+      title={text}
+    >
+      {text}
+    </span>
+  );
+  return clipped ? (
+    <button
+      type="button"
+      className="cb-pageheader-disclosure"
+      aria-expanded={open}
+      onClick={() => setOpen(!open)}
+    >
+      {summary}
+    </button>
+  ) : (
+    summary
+  );
 }
 
 /**
@@ -556,13 +607,7 @@ export function PageHeader(p: PageHeaderProps) {
                 {shown(p.status) ? <span className="cb-pageheader-count">{p.status}</span> : null}
               </div>
               {p.description ? (
-                <p
-                  className="cb-pageheader-description"
-                  data-part="page-header-description"
-                  title={p.description}
-                >
-                  {p.description}
-                </p>
+                <HeaderDescription key={p.description} text={p.description} />
               ) : null}
             </div>
             {/* The title row's drag area in a desktop shell (spec §5): the room before the

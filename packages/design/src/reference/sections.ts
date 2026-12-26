@@ -25,9 +25,10 @@ function overlayOf(el: Element, root: Element): Element | null {
 
 /** Every ContentSection that shares its page (or overlay) with a FormSection, in document order. */
 export function findMixedSections(root: Element): MixedSection[] {
-  const forms = Array.from(root.querySelectorAll(FORM));
+  const forms = Array.from(root.querySelectorAll(FORM)).filter((f) => !f.closest("[hidden]"));
   const out: MixedSection[] = [];
   for (const el of Array.from(root.querySelectorAll(CONTENT))) {
+    if (el.closest("[hidden]")) continue;
     const where = overlayOf(el, root);
     if (forms.some((f) => overlayOf(f, root) === where)) out.push({ element: el });
   }

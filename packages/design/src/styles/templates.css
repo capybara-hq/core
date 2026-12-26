@@ -121,42 +121,43 @@
  * by spacing (the frame's space.6). Columns by count (spec §5.3): a template holding three or
  * more sibling sections (never a SettingsPage, whose sub-nav is the title column) puts each head
  * in a 240 column beside its card, while the label column fits (the body leaves content-min for
- * the fields, §4.3 "side columns fit", and always below 841); one or two sections stay stacked.
+ * the fields, §4.3 "side columns fit", and stacks below 841); one or two sections stay stacked.
  */
 .cb-form-section {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--cb-space-3);
 }
+.cb-form-section[hidden] {
+  display: none;
+}
+/* Only the parent with three visible sections can give its own children columns. A mounted
+   inactive panel cannot affect its neighbour, even when both sit in the same body. */
 @container cb-body (min-width: 792px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"]) {
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: 240px minmax(0, 1fr);
     gap: var(--cb-space-7);
   }
   /* After columned sections the danger zone sits in their field column, not under their titles. */
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"])
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"])
     ~ .cb-danger-zone {
     margin-left: calc(240px + var(--cb-space-7));
   }
 }
 @media (max-width: 840px) {
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"]) {
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"]) {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--cb-space-3);
   }
-  .cb-template:not([data-template="SettingsPage"]):has(
-      .cb-form-section ~ .cb-form-section ~ .cb-form-section
-    )
-    .cb-form-section:not([data-layout="stacked"])
+  .cb-template:not([data-template="SettingsPage"])
+    :has(> :nth-child(3 of .cb-form-section:not([hidden])))
+    > .cb-form-section:not([data-layout="stacked"])
     ~ .cb-danger-zone {
     margin-left: 0;
   }
@@ -166,6 +167,7 @@
   flex-direction: column;
   gap: var(--cb-space-1);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 /* The title with its marks (a muted state word) on one line; the marks wrap under a long title. */
 .cb-form-section-title {
@@ -245,9 +247,6 @@
 }
 .cb-settings-content > .cb-settings-description + * {
   margin-top: calc(var(--cb-space-3) - var(--cb-space-6));
-}
-.cb-settings-content > .cb-form-section + .cb-form-section {
-  margin-top: 0;
 }
 /* A filtered section's field filters (SettingsPage `filters`): the row from 600, the Filter button
    below, space.3 above the table they filter; the button sits on the column's edge. */
@@ -1119,14 +1118,15 @@ a.cb-item-list-title:hover {
   }
 }
 
-/* Sections inside a page's own wrapper (not the form frame's direct children) keep space.6 apart;
-   a Stack already spaces its children by its gap, so the margin would double it (#1725). */
-.cb-form-section + .cb-form-section {
-  margin-top: var(--cb-space-6);
+/* Flex frames own the sibling gap, including a detail frame or Stack with a smaller default.
+   A plain block wrapper (including the name band's content) needs the spacing on the child. */
+:is(.cb-body-frame[data-width="content"], .cb-stack:not([data-direction="row"])):has(
+  > .cb-form-section ~ .cb-form-section
+) {
+  row-gap: var(--cb-space-6);
 }
-.cb-body-frame[data-gap="loose"] > .cb-form-section + .cb-form-section,
-.cb-stack > .cb-form-section + .cb-form-section {
-  margin-top: 0;
+:not(.cb-body-frame, .cb-stack, .cb-settings-content) > .cb-form-section + .cb-form-section {
+  margin-top: var(--cb-space-6);
 }
 
 /* ObjectList / ObjectRow (spec §6.17) */

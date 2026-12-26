@@ -605,7 +605,19 @@ a.cb-pageheader-path-seg:hover {
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+.cb-pageheader-disclosure {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-kerning: inherit;
+  text-align: start;
+  cursor: pointer;
+}
 .cb-pageheader-description {
+  display: block;
   margin: var(--cb-layout-head-description) 0 0;
   overflow: hidden;
   color: var(--cb-muted);
@@ -614,6 +626,17 @@ a.cb-pageheader-path-seg:hover {
   line-height: var(--cb-type-prose-small-line);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cb-pageheader-disclosure > .cb-pageheader-description {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.cb-pageheader-disclosure[aria-expanded="true"] > .cb-pageheader-description {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 .cb-pageheader-actions {
   display: flex;
@@ -646,7 +669,9 @@ a.cb-pageheader-path-seg:hover {
     flex: 1 1 0;
   }
   .cb-pageheader-description {
-    overflow: visible;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow-wrap: anywhere;
     white-space: normal;
   }
