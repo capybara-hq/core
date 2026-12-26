@@ -57,14 +57,27 @@
 /* Dialog */
 .cb-dialog {
   position: fixed;
-  top: 50%;
-  left: 50%;
+  --cb-dialog-bottom: max(var(--cb-inset-bottom), var(--cb-keyboard-inset, 0px));
+  --cb-dialog-margin: 32px;
+  --cb-dialog-room: calc(
+    100% -
+    var(--cb-inset-left) -
+    var(--cb-inset-right) -
+    var(--cb-dialog-margin)
+  );
+  top: calc((100dvh + var(--cb-inset-top) - var(--cb-dialog-bottom)) / 2);
+  left: calc((100% + var(--cb-inset-left) - var(--cb-inset-right)) / 2);
   z-index: var(--cb-z-dialog);
   translate: -50% -50%;
   display: flex;
   flex-direction: column;
-  width: min(480px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
+  width: min(480px, var(--cb-dialog-room));
+  max-height: calc(
+    100dvh -
+    var(--cb-dialog-margin) -
+    var(--cb-inset-top) -
+    var(--cb-dialog-bottom)
+  );
   background: var(--cb-raised);
   color: var(--cb-ink);
   border: 1px solid var(--cb-dialog-edge);
@@ -73,13 +86,13 @@
   animation: cb-fade-in var(--cb-motion) ease-out;
 }
 .cb-dialog[data-size="640"] {
-  width: min(640px, calc(100vw - 32px));
+  width: min(640px, var(--cb-dialog-room));
 }
 .cb-dialog[data-size="760"] {
-  width: min(760px, calc(100vw - 32px));
+  width: min(760px, var(--cb-dialog-room));
 }
 .cb-dialog[data-size="1060"] {
-  width: min(1060px, calc(100vw - 32px));
+  width: min(1060px, var(--cb-dialog-room));
 }
 .cb-dialog-head,
 .cb-sheet-head {
@@ -160,8 +173,8 @@
 /* A short viewport scrolls the body independently of the title and actions. */
 @media not all and (min-width: 600px) {
   .cb-dialog:not([data-compact-form="fullscreen"]) {
-    width: min(100% - var(--cb-space-6), 480px);
-    max-height: calc(100dvh - var(--cb-space-6) - var(--cb-inset-top) - var(--cb-inset-bottom));
+    --cb-dialog-margin: var(--cb-space-6);
+    width: min(var(--cb-dialog-room), 480px);
   }
   .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-head,
   .cb-dialog:not([data-compact-form="fullscreen"]) > .cb-dialog-foot {

@@ -676,6 +676,40 @@ const typesIntoFilter = (e: KeyboardEvent): boolean =>
   (e.key.length === 1 || e.key === "Backspace") &&
   !(e.key === " " && e.target instanceof Element && e.target.matches(ITEM_SELECTOR));
 
+function useMenuPadding(inline: boolean) {
+  const [padding, setPadding] = useState<
+    number | Record<"top" | "right" | "bottom" | "left", number>
+  >(MENU_COLLISION_PADDING);
+  useLayoutEffect(() => {
+    if (inline) return;
+    // Custom properties can contain max(env(...), ...). Measure their resolved lengths only
+    // while the menu is open, including when the shell moves its strip without resizing.
+    const probe = document.createElement("div");
+    probe.className = "cb-cmenu-insets";
+    document.body.append(probe);
+    const measure = () => {
+      const style = getComputedStyle(probe);
+      const edge = (value: string) => MENU_COLLISION_PADDING + (Number.parseFloat(value) || 0);
+      setPadding({
+        top: edge(style.paddingTop),
+        right: edge(style.paddingRight),
+        bottom: edge(style.paddingBottom),
+        left: edge(style.paddingLeft),
+      });
+    };
+    measure();
+    const observer = new MutationObserver(measure);
+    observer.observe(document.documentElement, { attributeFilter: ["style"] });
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+      probe.remove();
+    };
+  }, [inline]);
+  return padding;
+}
+
 /** The content of an anchored menu: placement, the height cap, the filter and the scrolling list. */
 function AnchoredContent({
   shared,
@@ -715,6 +749,7 @@ function AnchoredContent({
   const listRef = useRef<HTMLDivElement>(null);
   const listId = useId();
   const countId = useId();
+  const collisionPadding = useMenuPadding(inline);
   const [query, setQuery] = useState("");
   // The side it opens on (menuPlacement, once); the height is CSS's, from Radix's live room on
   // that side, so it stays right after a resize, a zoom or a phone keyboard.
@@ -846,7 +881,7 @@ function AnchoredContent({
       {...(inline ? { "data-inline": "true" } : {})}
       side={side}
       avoidCollisions={!inline}
-      collisionPadding={MENU_COLLISION_PADDING}
+      collisionPadding={collisionPadding}
       onKeyDownCapture={onContentKeyCapture}
       {...(listbox ? { role: "listbox" } : {})}
       {...shared}
