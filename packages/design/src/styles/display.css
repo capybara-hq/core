@@ -136,6 +136,7 @@
   height: var(--cb-control-prominent);
 }
 .cb-seg {
+  position: relative;
   /* One line: a label that does not fit is cut with an ellipsis, never wrapped (fill mode). */
   overflow: hidden;
   min-width: 0;
@@ -159,6 +160,20 @@
 .cb-seg[data-state="selected"] {
   background: var(--cb-selected);
   color: var(--cb-ink);
+}
+.cb-seg[data-state="selected"]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--cb-muted);
+  border-radius: inherit;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .cb-seg[data-state="selected"]::after {
+    border-color: Highlight;
+    border-width: 2px;
+  }
 }
 .cb-segmented[data-fill="true"] {
   display: flex;
@@ -204,6 +219,10 @@
     content: "";
     position: absolute;
     z-index: -1;
+    inset: 3px;
+    border-radius: calc(var(--cb-radius-sm) - 3px);
+  }
+  .cb-seg[data-state="selected"]::after {
     inset: 3px;
     border-radius: calc(var(--cb-radius-sm) - 3px);
   }

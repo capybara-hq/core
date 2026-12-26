@@ -222,6 +222,9 @@
   padding: 0;
 }
 .cb-menu {
+  --cb-menu-limit: min(100dvw - 16px, var(--radix-dropdown-menu-content-available-width, 100dvw));
+  min-width: min(160px, var(--cb-menu-limit));
+  max-width: var(--cb-menu-limit);
   max-height: var(--radix-dropdown-menu-content-available-height, 100dvh);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -229,7 +232,7 @@
 }
 /* Below its trigger a menu is at least as wide as the trigger (spec §6.7). */
 .cb-menu[data-match-trigger="true"] {
-  min-width: max(160px, var(--radix-dropdown-menu-trigger-width));
+  min-width: min(var(--cb-menu-limit), max(160px, var(--radix-dropdown-menu-trigger-width)));
 }
 /* 悬停时也保持（与按钮变体的 :hover 规则同优先级，本文件在后） */
 [data-cb-trigger][data-active="true"],
@@ -252,6 +255,11 @@
   align-items: center;
   gap: var(--cb-space-2);
   min-width: 0;
+}
+.cb-menu-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .cb-menu-check {
   display: inline-flex;

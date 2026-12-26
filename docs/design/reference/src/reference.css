@@ -287,10 +287,16 @@ textarea {
 }
 .r-btn:disabled,
 .r-icon-btn:disabled {
-  border-color: var(--cb-line-soft);
+  border-color: var(--cb-line);
   background: transparent;
   color: var(--cb-faint);
   cursor: default;
+}
+.r-btn:disabled {
+  color: var(--cb-disabled);
+}
+.r-btn[data-variant="ghost"]:disabled {
+  border-color: transparent;
 }
 /* spec §6.1: a disabled ghost or icon button never gains a border the enabled one lacks */
 .r-icon-btn:disabled:not([data-variant="default"]) {
@@ -331,7 +337,7 @@ textarea {
   padding: 0 var(--cb-space-2);
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: transparent;
+  background: var(--cb-field);
   color: var(--cb-ink);
   outline: none;
   transition:
@@ -351,7 +357,7 @@ textarea {
 .r-input:disabled {
   border-color: var(--cb-line);
   background: var(--cb-hover);
-  color: var(--cb-faint);
+  color: var(--cb-disabled);
 }
 .r-textarea {
   height: auto;
@@ -452,6 +458,7 @@ textarea {
 /* ── Segmented, switch, filter chip ──────────────────────────────────────── */
 
 .r-seg {
+  background: var(--cb-field);
   display: inline-flex;
   height: var(--cb-control-default);
   padding: 2px;
@@ -468,6 +475,7 @@ textarea {
   cursor: pointer;
 }
 .r-seg > button[aria-checked="true"] {
+  box-shadow: inset 0 0 0 1px var(--cb-muted);
   background: var(--cb-selected);
   color: var(--cb-ink);
 }

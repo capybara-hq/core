@@ -340,7 +340,9 @@ function MenuLabel({
         </span>
       ) : null}
       {item.icon ? <Icon name={item.icon} size={16} /> : null}
-      {item.label}
+      <span className="cb-menu-text" title={item.label}>
+        {item.label}
+      </span>
     </span>
   );
 }

@@ -191,3 +191,11 @@ describe("dark theme legibility", () => {
     expect(style("conversation.css")).not.toMatch(/\n\.cb-kv-key \{/);
   });
 });
+
+it("marks the selected segment independently of the hover fill without changing layout", () => {
+  const css = style("display.css");
+  const marker = rule(css, '.cb-seg[data-state="selected"]::after');
+  expect(marker).toContain("position: absolute");
+  expect(marker).toContain("border: 1px solid var(--cb-muted)");
+  expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
+});
