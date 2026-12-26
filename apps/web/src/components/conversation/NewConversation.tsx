@@ -23,6 +23,7 @@ import { avatarValue, setupReady } from "../../lib/agents";
 import {
   type TargetDeviceOptions,
   targetAvatar,
+  targetEfforts,
   targetRowId,
 } from "../../lib/conversation-targets";
 import {
@@ -426,7 +427,7 @@ export function useNewConversationPage(
       !current.restarting &&
       reviewKeyFor(current) === reviewKey &&
       (model === undefined || current.models.some((m) => m.id === model)) &&
-      (effort === undefined || current.efforts.includes(effort))
+      (effort === undefined || targetEfforts(current, model).includes(effort))
     );
   };
   useEffect(() => {

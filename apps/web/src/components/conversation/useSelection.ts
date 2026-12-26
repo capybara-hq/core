@@ -18,7 +18,11 @@ import {
   type ProviderModels,
 } from "../../lib/agents";
 import { modelSubject } from "../../lib/catalog";
-import type { TargetDeviceOptions, TargetIcon } from "../../lib/conversation-targets";
+import {
+  type TargetDeviceOptions,
+  type TargetIcon,
+  targetEfforts,
+} from "../../lib/conversation-targets";
 import type { ExternalConversationView, ModelRef, Selection } from "../../lib/conversations";
 import {
   chosenDeviceId,
@@ -653,11 +657,16 @@ export function useTargetChoice(
         ...(icon ? { providerIcon: icon } : {}),
       })),
     );
-  if (device?.efforts.length)
+  const efforts = device ? targetEfforts(device, picks.model) : [];
+  // Clear the stored choice as well as the visible one, including after a target refresh.
+  if (picked.effort !== undefined && !efforts.includes(picked.effort)) {
+    update(({ effort: _, ...rest }) => rest);
+  }
+  if (efforts.length)
     selection.effort = selector(
       "effort",
       t("pickEffort"),
-      device.efforts.map((id) => ({ id, label: effortLabel(id) })),
+      efforts.map((id) => ({ id, label: effortLabel(id) })),
     );
   if (device?.modes.length)
     selection.mode = {

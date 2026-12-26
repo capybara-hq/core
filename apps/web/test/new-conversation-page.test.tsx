@@ -1861,6 +1861,138 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
+  it.each([
+    { offered: [], expected: undefined },
+    { offered: ["deep.strict"], expected: "deep.strict" },
+    { offered: undefined, expected: "low" },
+  ])("uses the selected model's effort list: $offered", async ({ offered, expected }) => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [{ ...opt("m1", "Model One"), ...(offered ? { efforts: offered } : {}) }],
+      defaults: { model: "m1", mode: "plan", effort: offered?.[0] ?? "low" },
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    await user.click(picker(en.chat.pickModel) as HTMLElement);
+    expect(
+      (await screen.findAllByRole("menuitemradio")).map((item) => item.textContent?.trim()),
+    ).toEqual(["Model One", ...(offered ?? ["Low", "High"])]);
+    await user.keyboard("{Escape}");
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    if (expected === undefined) expect(body).not.toHaveProperty("effort");
+    else expect(body).toMatchObject({ model: "m1", effort: expected });
+  });
+
+  it("clears unsupported effort without reviving it when switching back", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      models: [opt("m1", "Model One"), { ...opt("m2", "Model Two"), efforts: ["deep.strict"] }],
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    for (const name of ["High", "Model Two", "Model One"]) {
+      await user.click(picker(en.chat.pickModel) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name }));
+      await user.keyboard("{Escape}");
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m1",
+      effort: "low",
+    });
+  });
+
+  it.each([
+    { model: "missing", expected: "high" },
+    { model: "m1", expected: undefined },
+  ])(
+    "uses device efforts only without a valid default model ($model)",
+    async ({ model, expected }) => {
+      const calls = stubApi({ [FIRST]: created });
+      const options = deviceOptions("e2", true, {
+        models: [{ ...opt("m1", "Model One"), efforts: ["low"] }],
+        defaults: { model, effort: "high", mode: "plan" },
+      });
+      await renderRouteWithCache(
+        "/?agent=target%3Aagent-codex%3Acodex",
+        withTargets([targetItem("codex", "Codex CLI", [options])]),
+      );
+      await screen.findByText(en.chat.targetDeviceOnly);
+      sendComposer("go");
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      const body = bodyOf(calls.find((c) => c.method === "POST"));
+      if (expected === undefined) {
+        expect(body).toHaveProperty("model", "m1");
+        expect(body).not.toHaveProperty("effort");
+      } else {
+        expect(body).not.toHaveProperty("model");
+        expect(body).toHaveProperty("effort", expected);
+      }
+    },
+  );
+
+  it("uses an explicitly selected model's opaque effort even without a device list", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const options = deviceOptions("e2", true, {
+      efforts: [],
+      models: [opt("m1", "Model One"), { ...opt("m2", "Model Two"), efforts: ["deep.strict"] }],
+    });
+    await renderRouteWithCache(
+      "/?agent=target%3Aagent-codex%3Acodex",
+      withTargets([targetItem("codex", "Codex CLI", [options])]),
+    );
+    await screen.findByText(en.chat.targetDeviceOnly);
+    const user = userEvent.setup();
+    for (const name of ["Model Two", "deep.strict"]) {
+      await user.click(picker(en.chat.pickModel) as HTMLElement);
+      await user.click(await screen.findByRole("menuitemradio", { name }));
+      await user.keyboard("{Escape}");
+    }
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      model: "m2",
+      effort: "deep.strict",
+    });
+  });
+
+  it("rechecks model-specific effort before accepting an owner review", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const target = (efforts: string[]) => ({
+      ...targetItem("codex", "Codex CLI", [
+        deviceOptions("e2", true, {
+          models: [{ ...opt("m1", "Model One"), efforts }],
+          modes: [elevated],
+          defaults: { model: "m1", effort: "high", mode: "full-access" },
+        }),
+      ]),
+      extension: "local-agents",
+    });
+    const { client } = await renderRouteWithCache(localPath, withTargets([target(["high"])]));
+    await screen.findByText(en.chat.targetDeviceOnly);
+    sendComposer("go");
+    const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+      name: en.owner.confirm,
+    });
+    await act(async () => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, { targets: [target([])] });
+      confirm.click();
+    });
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await vi.waitFor(() => expect(draftText()).toBe("go"));
+  });
+
   it("rejects confirmation when the cache changes before React renders the new launch", async () => {
     const calls = stubApi({ [FIRST]: created });
     const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));

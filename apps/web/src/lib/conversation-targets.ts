@@ -19,7 +19,7 @@ export interface TargetDeviceOptions {
   deviceId: string;
   /** Whether the target is ready on this device; null when the provider cannot tell. */
   ready: boolean | null;
-  models: TargetOption[];
+  models: (TargetOption & { efforts?: string[] })[];
   efforts: string[];
   restarting?: boolean;
   modes: (TargetOption & {
@@ -32,6 +32,12 @@ export interface TargetDeviceOptions {
     };
   })[];
   defaults: { model?: string; effort?: string; mode?: string };
+}
+
+/** A missing per-model list inherits the device choices. An empty one explicitly opts out. */
+export function targetEfforts(device: TargetDeviceOptions, model: string | undefined): string[] {
+  const id = model ?? device.defaults.model;
+  return device.models.find((option) => option.id === id)?.efforts ?? device.efforts;
 }
 
 /** Catalog display files resolved by the kernel for this target. */
