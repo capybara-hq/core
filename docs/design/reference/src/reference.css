@@ -1728,6 +1728,7 @@ div.r-textarea textarea {
   height: var(--cb-control-default);
 }
 [data-ref-block^="template-list-"] .r-search {
+  border-radius: var(--cb-radius-control-default);
   background: var(--cb-field);
 }
 .r-list-content[aria-busy="false"] .r-lrow-mark {
