@@ -346,6 +346,9 @@ const isolatedPin = z.strictObject({
 export type IsolatedPin = z.infer<typeof isolatedPin>;
 /** The default isolated request cap (one unary request). */
 export const ISOLATED_UNARY_DEADLINE_MS = 60_000;
+/** Host readiness and the default answer margin already consume a full unary window.
+ * Allow up to 30 s more for admission and staging, only for the final host launch. */
+export const HOST_LAUNCH_DEADLINE_MS = ISOLATED_UNARY_DEADLINE_MS + HOST_SERVICE_START_MACHINE_MS;
 /** The longest isolated exec: the isolated RPC's hard maximum for a leased call. */
 export const ISOLATED_EXEC_DEADLINE_MS = 24 * 60 * 60 * 1000;
 const isolatedItem = z.strictObject({
@@ -356,12 +359,16 @@ const isolatedItem = z.strictObject({
   pin: isolatedPin,
   request: z
     .strictObject({ deadlineMs: positive.max(ISOLATED_EXEC_DEADLINE_MS), body: z.unknown() })
-    // Only host-built execs and service requests may outlast a unary request.
+    // Only host-built execs, host starts and service requests may outlast a unary request.
     .refine(
       (r) =>
         r.deadlineMs <= ISOLATED_UNARY_DEADLINE_MS ||
         (isRecord(r.body) &&
           (r.body.op === "exec" ||
+            (r.body.op === "service.ensure" &&
+              r.body.host === true &&
+              r.body.ifRunning === undefined &&
+              r.deadlineMs <= HOST_LAUNCH_DEADLINE_MS) ||
             (r.body.op === "service.request" &&
               typeof r.body.timeoutMs === "number" &&
               r.deadlineMs <= r.body.timeoutMs + SERVICE_REQUEST_OVERHEAD_MS))),

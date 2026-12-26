@@ -6,6 +6,7 @@ import {
   isDeviceRequestNotSent,
   SandboxScopeDeniedError,
 } from "@capybara-hq/plugin-sdk";
+import { HOST_LAUNCH_DEADLINE_MS } from "../dial-in/envelope.js";
 import { type ExpectedWork, expectedWork, ONCE_SPENT_MESSAGE } from "../dial-in/once-approval.js";
 import {
   type DialInRelay,
@@ -280,6 +281,11 @@ export function isolatedDeviceFacade(
         refused();
       service = { op: "service.request", timeoutMs };
     }
+    const spec = method === "ensureService" ? (named.spec as Record<string, unknown>) : undefined;
+    const launch =
+      spec?.host === true && named.ifRunning === undefined && typeof spec.name === "string"
+        ? { op: "service.ensure" as const, name: spec.name }
+        : undefined;
     const captureMs = stream
       ? Math.min(
           ISOLATED_STREAM_CAPTURE_MS,
@@ -292,9 +298,11 @@ export function isolatedDeviceFacade(
         ? execCaptureMs(named, installation.relay.answerMarginMs())
         : service
           ? serviceCaptureMs(service.timeoutMs, installation.relay.answerMarginMs())
-          : method === "ensureService"
-            ? MAX_CAPTURE_MS
-            : DEFAULT_CAPTURE_MS;
+          : launch
+            ? HOST_LAUNCH_DEADLINE_MS
+            : method === "ensureService"
+              ? MAX_CAPTURE_MS
+              : DEFAULT_CAPTURE_MS;
     const c: Captured = stream
       ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
       : await installation.relay.capture(
@@ -302,7 +310,7 @@ export function isolatedDeviceFacade(
           captureFor(method, named),
           captureMs,
           undefined,
-          service ?? work,
+          service ?? launch ?? work,
         );
     const g = c.gateway;
     if ((narrow && narrow.orgId !== g.orgId) || (readOrg !== undefined && readOrg !== g.orgId)) {

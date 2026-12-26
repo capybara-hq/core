@@ -2141,6 +2141,19 @@ it("binds a long service capture to its host timeout and refuses insufficient bu
       accountId: x.m.who.accountId,
       conversationId: randomUUID(),
     } as const;
+    const launch = { op: "service.ensure", name: "demo.echo" } as const;
+    const forLaunch = (ms: number) =>
+      scoped(() => x.caller.capture(x.deviceId, "work", ms, undefined, launch));
+    await expect(forLaunch(90_001)).rejects.toThrow();
+    const beforeLaunch = requests(x.socket).length;
+    for (const spec of [seamSpec(launch.name), { ...seamSpec("demo.other"), host: true }]) {
+      const rules = seamRules;
+      const placement =
+        "host" in spec && spec.host ? { placementId: randomUUID(), generation: 1 } : undefined;
+      const call = { method: "ensureService", args: { h, spec, rules, placement } } as never;
+      await expect(child.work(await forLaunch(90_000), call, owner, 90_000)).rejects.toThrow();
+    }
+    expect(requests(x.socket)).toHaveLength(beforeLaunch);
     // A service lease cannot be borrowed by another op, used without a binding, or changed.
     const service = { op: "service.request", timeoutMs: 90_000 } as const;
     const captureService = (ms: number, timeoutMs: number = service.timeoutMs) =>
@@ -3933,7 +3946,7 @@ async function suspendSeam(s: Awaited<ReturnType<typeof seam>>, pending = false)
 
 /** An owner-approved start of `name`: the authority its job is given, and its one use. */
 async function approvedStart(s: Awaited<ReturnType<typeof seam>>, name: string) {
-  const spec = seamSpec(name);
+  const spec = { ...seamSpec(name), host: true as const };
   const plan = hostPlan(
     {
       extension: "local-agents",
@@ -3995,7 +4008,12 @@ async function approvedStart(s: Awaited<ReturnType<typeof seam>>, name: string) 
           { ifRunning: true, rules: seamRules },
           sig,
         );
-        return p.ensureService?.(h, seamSpec(plan.service), { rules: seamRules }, sig);
+        return p.ensureService?.(
+          h,
+          { ...seamSpec(plan.service), host: true },
+          { rules: seamRules, placement: { placementId: randomUUID(), generation: 1 } },
+          sig,
+        );
       },
       AbortSignal.timeout(20_000),
     );
@@ -4012,7 +4030,11 @@ it("wakes a suspended device for the start its owner approved", async () => {
     "service.ensure": seamStatus(start.plan.service),
   });
   expect(started.outcome).toMatchObject({ ok: true });
-  expect(started.bodies.map((x) => x.op)).toEqual(["resume", "service.ensure", "service.ensure"]);
+  expect(started.bodies).toMatchObject([
+    { op: "resume" },
+    { op: "service.ensure", ifRunning: true },
+    { op: "service.ensure", host: true, placement: { generation: 1 } },
+  ]);
 });
 
 it("recovers a suspended device whose earlier resume left its outcome open", async () => {
@@ -4036,62 +4058,73 @@ it("recovers a suspended device whose earlier resume left its outcome open", asy
   ]);
 });
 
-it("uploads bounded chunks on one owner connection before the single launch", async () => {
-  const s = await seam();
-  const conversationId = randomUUID();
-  await sql`INSERT INTO capybara.conversations (id, org_id, account_id, device_id, kind, external)
+it.each([false, true])(
+  "uploads bounded chunks on one owner connection before the single launch (host %s)",
+  async (host) => {
+    const s = await seam();
+    const conversationId = randomUUID();
+    await sql`INSERT INTO capybara.conversations (id, org_id, account_id, device_id, kind, external)
     VALUES (${conversationId}, ${orgId}, ${s.owner}, ${s.x.deviceId}, 'external',
       ${JSON.stringify({ extension: "local-agents", targetKey: "codex" })}::jsonb)`.execute(raw);
-  const of = (call: "send" | "stop", plugin = "local-agents") =>
-    scoped(() =>
-      conversationTargetAuthority(s.kdb, {
-        orgId,
-        deviceId: s.x.deviceId,
-        conversationId,
-        plugin,
-        call,
-      }),
+    const of = (call: "send" | "stop", plugin = "local-agents") =>
+      scoped(() =>
+        conversationTargetAuthority(s.kdb, {
+          orgId,
+          deviceId: s.x.deviceId,
+          conversationId,
+          plugin,
+          call,
+        }),
+      );
+    const send = await of("send");
+    if (!send) throw Error("Expected the conversation's owner");
+    const name = deviceServiceId("local-agents", "agents");
+    const files = { "main.js": new Uint8Array(70000).fill(79), empty: new Uint8Array() };
+    const filesDigest = deviceServiceFilesDigest(files);
+    let next = 0;
+    const started = await s.drive(
+      () =>
+        s.as(send)((p, sig) =>
+          p.ensureService?.(
+            s.h,
+            { ...seamSpec(name, files), ...(host && { host: true as const }) },
+            {
+              rules: seamRules,
+              ...(host && { placement: { placementId: randomUUID(), generation: 1 } }),
+            },
+            sig,
+          ),
+        ),
+      {
+        "service.upload": (body: { id: string; offset: number; data: string }) => {
+          expect(body.offset).toBe(next);
+          next += Buffer.from(body.data, "base64").length;
+          return { id: body.id, next };
+        },
+        "service.ensure": { ...seamStatus(name), filesDigest },
+      },
     );
-  const send = await of("send");
-  if (!send) throw Error("Expected the conversation's owner");
-  const name = deviceServiceId("local-agents", "agents");
-  const files = { "main.js": new Uint8Array(70000).fill(79), empty: new Uint8Array() };
-  const filesDigest = deviceServiceFilesDigest(files);
-  let next = 0;
-  const started = await s.drive(
-    () =>
-      s.as(send)((p, sig) =>
-        p.ensureService?.(s.h, seamSpec(name, files), { rules: seamRules }, sig),
-      ),
-    {
-      "service.upload": (body: { id: string; offset: number; data: string }) => {
-        expect(body.offset).toBe(next);
-        next += Buffer.from(body.data, "base64").length;
-        return { id: body.id, next };
-      },
-      "service.ensure": { ...seamStatus(name), filesDigest },
-    },
-  );
-  expect(started.outcome.ok).toBe(true);
-  expect(next).toBe(70000);
-  const id = started.bodies[0]?.id;
-  expect(started.bodies).toEqual([
-    expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
-    expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
-    expect.objectContaining({
-      op: "service.ensure",
-      filesDigest,
-      upload: {
-        id,
-        files: [
-          ["empty", 0],
-          ["main.js", 70000],
-        ],
-      },
-    }),
-  ]);
-  expect(started.bodies[2]?.spec).not.toHaveProperty("files");
-});
+    expect(started.outcome.ok).toBe(true);
+    expect(next).toBe(70000);
+    const id = started.bodies[0]?.id;
+    expect(started.bodies).toEqual([
+      expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
+      expect.objectContaining({ op: "service.upload", id, filesDigest, name, total: 70000 }),
+      expect.objectContaining({
+        op: "service.ensure",
+        filesDigest,
+        upload: {
+          id,
+          files: [
+            ["empty", 0],
+            ["main.js", 70000],
+          ],
+        },
+      }),
+    ]);
+    expect(started.bodies[2]?.spec).not.toHaveProperty("files");
+  },
+);
 
 it("reaches a conversation target's own services by its call kind, as the owner", async () => {
   const s = await seam();

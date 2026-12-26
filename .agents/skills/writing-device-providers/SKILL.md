@@ -367,8 +367,10 @@ A failed supervisor never authorizes a switch to in-process execution.
   `serviceRequest.leased` method privately. The relay binds its op and timeout before enqueue,
   and the transport refuses if the remaining time cannot fit the work and the answer. A long
   machine budget avoids a pre-send refusal but does not extend the caller or the child's 60 s
-  unary broker callback. Responses taking longer than 60 s remain unsupported. Service starts
-  stay unary (15 s sandbox or 30 s host readiness). All use ordinary queue slots.
+  unary broker callback. Responses taking longer than 60 s remain unsupported. Host launches use up to
+  90 s via `ensureService.leased`, bound to the named host service. This leaves admission time
+  alongside 30 s readiness and the answer margin. Probes, upload chunks and sandbox service
+  starts stay unary. All use ordinary queue slots.
 - **Cancellation and owed stops.** An exec's cancel takes the reserved `device-provider.cancel`
   lane and never awaits the child. The exec intent owes the tagged kill. The revoke job binds
   the point as the worker to a shared lease held for that one call, which ignores the command
