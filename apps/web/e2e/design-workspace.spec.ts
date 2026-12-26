@@ -353,3 +353,78 @@ test("compact page header retains one baseline under its scrolling tabs", async 
   await expect(row).toHaveCSS("border-bottom-width", "1px");
   await expect(row.getByRole("tablist")).toHaveCSS("border-bottom-width", "0px");
 });
+
+for (const hasTouch of [false, true]) {
+  test.describe(hasTouch ? "touch" : "mouse", () => {
+    test.use({ hasTouch, reducedMotion: "reduce" });
+
+    test("web conversation title clears the transcript and keeps its menu reachable", async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 780 });
+      const header = page.locator('[data-part="title-bar"]');
+      const title = header.locator('[data-part="title"]');
+      const more = header.locator('[data-part="title-overflow"] button');
+      for (const state of ["flow", "new", "thread"]) {
+        await page.goto(`/dev/ui/templates/conversation?state=${state}`);
+        if (state === "flow")
+          await expect(page.locator('.cb-shell[data-surface="chat"]')).toBeVisible();
+        if (state === "new") await expect(header).toHaveAttribute("data-new", "true");
+        await expect(page.locator('[data-part="pushed"]')).toHaveCount(0);
+        await expect(header).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        for (const width of [320, 390, 599, 600]) {
+          await page.setViewportSize({ width, height: 780 });
+          await expect(title).toBeVisible();
+          await expect(title).toHaveCSS("box-shadow", "none");
+          const metrics = await page.locator(".cb-conv-main").evaluate((main) => {
+            const bar = main.querySelector(".cb-title-bar")?.getBoundingClientRect();
+            const scroll = main.querySelector(".cb-conv-scroll")?.getBoundingClientRect();
+            if (!bar || !scroll) throw new Error("Missing conversation layout");
+            return [scroll.top - bar.bottom, main.scrollWidth - main.clientWidth];
+          });
+          expect(metrics[0]).toBeGreaterThanOrEqual(0);
+          expect(metrics[1]).toBe(0);
+          if (state === "new" || width >= 600) {
+            await expect(more).toBeHidden();
+            continue;
+          }
+          await expect(more).toBeInViewport({ ratio: 1 });
+          await expect(more).toHaveCSS("box-shadow", "none");
+          if (state !== "flow") continue;
+          if (width === 320) {
+            await page.evaluate(() => {
+              document.documentElement.style.setProperty("--cb-shell-inset-top", "21px");
+            });
+            await expect(header).toHaveCSS("margin-top", "21px");
+            await title.locator(".cb-title-text").evaluate((node) => {
+              node.textContent = "UnbrokenTitle".repeat(32);
+            });
+            const titleBounds = await title.boundingBox();
+            const moreBounds = await more.boundingBox();
+            if (!titleBounds || !moreBounds) throw new Error("Missing title or overflow action");
+            expect(titleBounds.y).toBe(21);
+            expect(moreBounds.y).toBe(titleBounds.y);
+            expect(moreBounds.height).toBeGreaterThanOrEqual(44);
+            expect(titleBounds.x + titleBounds.width).toBeLessThanOrEqual(moreBounds.x);
+            if (hasTouch) await title.tap();
+            else await title.press("Enter");
+            await expect(title).toHaveAttribute("aria-expanded", "true");
+            await page.keyboard.press("Escape");
+            await expect(title).toHaveAttribute("aria-expanded", "false");
+            if (!hasTouch) await expect(title).toBeFocused();
+          }
+          if (hasTouch) await more.tap();
+          else await more.press("Enter");
+          const properties = page.getByText("属性面板", { exact: true }).filter({ visible: true });
+          await expect(properties).toBeVisible();
+          await properties.click();
+          await expect(page.locator('[data-part="pushed"]')).toBeVisible();
+          await page.getByRole("button", { name: "返回" }).click();
+          await expect(page.locator('[data-part="pushed"]')).toHaveCount(0);
+          await expect(more).toBeVisible();
+        }
+      }
+    });
+  });
+}

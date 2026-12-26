@@ -311,7 +311,7 @@ span.cb-title-btn {
   position: absolute;
   inset: 0;
 }
-/* Inside the chat-first compact shell (§6.16.1, spec §4.6): the title bar joins the floating row
+/* Compact shell defaults (§6.16.1), before the web adjustment below: the title joins the row
    after the shell's menu button: the title is the centre pill (no path) and every icon folds into
    the trailing overflow; the new conversation's bar is not drawn (the home's centre and trailing
    slots stay empty, plan Decision 27). The thread and the new conversation clear the row. */
@@ -378,6 +378,98 @@ span.cb-title-btn {
   }
   .cb-shell .cb-conv-new {
     padding-top: var(--cb-float-row);
+  }
+}
+
+/* Compact web keeps the title in flow, so neither the first message nor the pinned prompt can
+   pass under it. The shell's drawer button occupies the leading slot only on chat routes. */
+@media not all and (min-width: 600px) {
+  :root:not([data-shell="desktop"], [data-native-nav])
+    .cb-shell:not([data-native-nav]):has(.cb-conv-page) {
+    --cb-float-row: 0px;
+    --cb-float-size: var(--cb-touch-hit);
+
+    & .cb-title-bar {
+      position: relative;
+      inset: auto;
+      z-index: auto;
+      display: flex;
+      padding-inline: var(--cb-space-2) calc(var(--cb-space-2) + var(--cb-inset-right));
+      pointer-events: auto;
+    }
+    &[data-surface="chat"] {
+      & .cb-shell-float {
+        top: var(--cb-inset-top);
+        left: var(--cb-space-2);
+      }
+      /* The desktop drag spacer must not intercept taps on the web title or its menu. */
+      & .cb-floatbar-gap {
+        pointer-events: none;
+      }
+      & .cb-float-badge {
+        top: var(--cb-space-1);
+      }
+      & .cb-float-btn {
+        width: var(--cb-touch-hit);
+        height: var(--cb-touch-hit);
+        border: 0;
+        border-radius: var(--cb-radius-sm);
+        background: transparent;
+        box-shadow: none;
+      }
+      & .cb-float-btn:active {
+        background: var(--cb-hover);
+      }
+      & .cb-title-bar {
+        margin-top: var(--cb-inset-top);
+      }
+      &:has(.cb-floatbar[data-lead="menu"]) .cb-title-bar {
+        padding-left: calc(var(--cb-space-2) + var(--cb-touch-hit));
+      }
+      & .cb-conv-pushed[data-shell="true"] {
+        padding-top: calc(var(--cb-inset-top) + var(--cb-touch-hit));
+      }
+    }
+    & .cb-conv-scroll:not([data-center="true"]) {
+      padding-top: var(--cb-space-4);
+    }
+    & .cb-title-bar:not([data-new]) {
+      box-shadow: inset 0 -1px var(--cb-line-soft);
+    }
+    & .cb-title-bar > .cb-title-btn,
+    & .cb-title-overflow > .cb-icon-btn {
+      border: 0;
+      border-radius: var(--cb-radius-sm);
+      background: transparent;
+      box-shadow: none;
+    }
+    & .cb-title-bar > .cb-title-btn {
+      flex: 0 1 auto;
+      margin-right: auto;
+      padding-inline: var(--cb-space-2);
+    }
+    /* Keep touch targets full height while insetting their feedback from the divider. */
+    & .cb-title-bar button {
+      position: relative;
+      isolation: isolate;
+    }
+    & .cb-title-bar button::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      inset: var(--cb-space-1) 0;
+      border-radius: var(--cb-radius-control-default);
+      pointer-events: none;
+    }
+    & .cb-title-bar button:is([aria-expanded="true"], :active)::before {
+      background: var(--cb-hover);
+    }
+    @media (hover: hover) and (pointer: fine) {
+      & .cb-title-bar button:hover::before,
+      & .cb-float-btn:hover {
+        background: var(--cb-hover);
+      }
+    }
   }
 }
 
