@@ -103,6 +103,9 @@
 
 /* Keep the reading distinct even when the system maps both strokes to one color. */
 @media (forced-colors: active) {
+  .cb-usage-body [data-tone="fail"] > .cb-meter > span {
+    background: CanvasText;
+  }
   .cb-context-meter-track {
     stroke: ButtonText;
     stroke-width: 1;
