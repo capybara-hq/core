@@ -311,7 +311,7 @@ describe("the AppShell in a shell (after hydration)", () => {
     install(f.shell);
     root().dataset.theme = "dark";
     renderShell();
-    expect(setAppearance).toHaveBeenCalledWith({ scheme: "dark", background: "#0A0A0A" });
+    expect(setAppearance).toHaveBeenCalledWith({ scheme: "dark", background: "#161615" });
     setAppearance.mockClear();
     await act(async () => {
       root().dataset.theme = "light";
@@ -423,7 +423,7 @@ describe("the AppShell in a shell (after hydration)", () => {
     expect(setAppearance).toHaveBeenCalledTimes(1);
     expect(setAppearance).toHaveBeenCalledWith({
       scheme: "dark",
-      background: "#0A0A0A",
+      background: "#161615",
       singleScheme: true,
     });
     setAppearance.mockClear();
@@ -431,7 +431,7 @@ describe("the AppShell in a shell (after hydration)", () => {
     expect(setAppearance).not.toHaveBeenCalled();
     view.rerender(shellTree(false));
     expect(setAppearance).toHaveBeenCalledTimes(1);
-    expect(setAppearance).toHaveBeenCalledWith({ scheme: "dark", background: "#0A0A0A" });
+    expect(setAppearance).toHaveBeenCalledWith({ scheme: "dark", background: "#161615" });
   });
 
   it("draws the window drag band as a real element, hidden from assistive tech", () => {

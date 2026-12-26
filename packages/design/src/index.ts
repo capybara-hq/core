@@ -15,7 +15,12 @@ export {
   type ListDetailListItem,
   type ListDetailProps,
 } from "./layout/list-detail";
-export { type ForcedPseudo, ReferenceBlock, ReferenceScreen } from "./layout/reference-block";
+export {
+  CatalogExamples,
+  type ForcedPseudo,
+  ReferenceBlock,
+  ReferenceScreen,
+} from "./layout/reference-block";
 export { ReferenceBoard } from "./layout/reference-board";
 export {
   isPlainMenu,

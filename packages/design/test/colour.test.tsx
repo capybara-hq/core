@@ -133,7 +133,7 @@ describe("the login dither is greyscale", () => {
 describe("dark theme legibility", () => {
   it("disabled, card hairline and scrollbar thumb are tokens", () => {
     expect(tokens.color.disabled).toBeDefined();
-    expect(tokens.color["line-card"]?.dark).toBe("rgba(255,255,255,0.08)");
+    expect(tokens.color["line-card"]?.dark).toBe("rgba(255,255,255,0.0627)");
     expect(tokens.color["scroll-thumb"]?.dark).toBe("rgba(255,255,255,0.15)");
     expect(tokens.color["scroll-thumb"]?.light).toBeDefined();
   });
@@ -190,4 +190,12 @@ describe("dark theme legibility", () => {
     );
     expect(style("conversation.css")).not.toMatch(/\n\.cb-kv-key \{/);
   });
+});
+
+it("marks the selected segment independently of the hover fill without changing layout", () => {
+  const css = style("display.css");
+  const marker = rule(css, '.cb-seg[data-state="selected"]::after');
+  expect(marker).toContain("position: absolute");
+  expect(marker).toContain("border: 1px solid var(--cb-muted)");
+  expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });

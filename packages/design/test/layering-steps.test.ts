@@ -2,12 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
-/**
- * The built-in palette's layering (layered shell spec §1, rule 3): the paper has the most contrast
- * with the text, the ground steps toward the middle, cards on the paper step one level toward the
- * middle too, and what floats is one step lighter than the cards. Built-in values only: themes are
- * held to the readability pairs, not to these steps.
- */
+// Built-in surfaces follow spec §2.1. Plugin themes retain their own surface order.
 const tokens = JSON.parse(
   readFileSync(resolve(import.meta.dirname, "../../../docs/design/tokens.json"), "utf8"),
 ) as { color: Record<string, { dark: string; light: string }> };
@@ -36,12 +31,13 @@ describe.each(["light", "dark"] as const)("built-in layering, %s", (scheme) => {
   const ink = L("ink");
   const toward = Math.sign(ink - L("bg")); // the direction of the middle, seen from the paper
 
-  it("the card steps from the paper toward the ground, and stands apart from both", () => {
+  it("the shell is darker than both workspace surfaces, with distinct card contrast", () => {
     const bg = L("bg");
     const panel = L("panel");
     const ground = L("sidebar");
     expect((panel - bg) * toward).toBeGreaterThanOrEqual(1.25);
-    expect((ground - panel) * toward).toBeGreaterThanOrEqual(2);
+    expect(panel - ground).toBeGreaterThanOrEqual(2);
+    expect(bg - ground).toBeGreaterThanOrEqual(2);
   });
 
   it("panel-2 lies between the paper and the card", () => {

@@ -248,7 +248,7 @@ textarea {
 }
 .r-btn[data-variant="secondary"] {
   border-color: var(--cb-accent);
-  color: var(--cb-accent);
+  color: var(--cb-ink);
 }
 .r-btn[data-variant="default"],
 .r-icon-btn[data-variant="default"] {
@@ -272,7 +272,7 @@ textarea {
 }
 .r-btn[data-variant="secondary"][data-state~="hover"] {
   background: var(--cb-accent-tint);
-  color: var(--cb-accent);
+  color: var(--cb-ink);
 }
 .r-btn[data-variant="danger"][data-state~="hover"] {
   color: var(--cb-fail);
@@ -287,10 +287,16 @@ textarea {
 }
 .r-btn:disabled,
 .r-icon-btn:disabled {
-  border-color: var(--cb-line-soft);
+  border-color: var(--cb-line);
   background: transparent;
   color: var(--cb-faint);
   cursor: default;
+}
+.r-btn:disabled {
+  color: var(--cb-disabled);
+}
+.r-btn[data-variant="ghost"]:disabled {
+  border-color: transparent;
 }
 /* spec §6.1: a disabled ghost or icon button never gains a border the enabled one lacks */
 .r-icon-btn:disabled:not([data-variant="default"]) {
@@ -304,7 +310,14 @@ textarea {
   font-weight: 400;
 }
 .r-btn[data-state~="loading"] {
+  position: relative;
   cursor: progress;
+}
+.r-btn[data-state~="loading"] > span {
+  opacity: 0;
+}
+.r-btn[data-state~="loading"] > svg {
+  position: absolute;
 }
 
 /* ── Inputs ──────────────────────────────────────────────────────────────── */
@@ -324,12 +337,19 @@ textarea {
   padding: 0 var(--cb-space-2);
   border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-sm);
-  background: transparent;
+  background: var(--cb-field);
   color: var(--cb-ink);
   outline: none;
   transition:
     border-color var(--cb-motion-hover),
     box-shadow var(--cb-motion-hover);
+}
+/* Match the single-line field's content height inside the 1 px border. */
+input.r-input {
+  line-height: calc(var(--cb-control-default) - 2px);
+}
+input.r-input[data-step="dense"] {
+  line-height: calc(var(--cb-control-dense) - 2px);
 }
 .r-input::placeholder {
   color: var(--cb-faint);
@@ -344,7 +364,7 @@ textarea {
 .r-input:disabled {
   border-color: var(--cb-line);
   background: var(--cb-hover);
-  color: var(--cb-faint);
+  color: var(--cb-disabled);
 }
 .r-textarea {
   height: auto;
@@ -445,6 +465,7 @@ textarea {
 /* ── Segmented, switch, filter chip ──────────────────────────────────────── */
 
 .r-seg {
+  background: var(--cb-field);
   display: inline-flex;
   height: var(--cb-control-default);
   padding: 2px;
@@ -461,6 +482,7 @@ textarea {
   cursor: pointer;
 }
 .r-seg > button[aria-checked="true"] {
+  box-shadow: inset 0 0 0 1px var(--cb-muted);
   background: var(--cb-selected);
   color: var(--cb-ink);
 }
@@ -1806,12 +1828,14 @@ textarea {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.r-agent-panel {
+.r-agent-panel:only-child {
   margin-top: var(--cb-space-1);
+}
+.r-agent-panel {
   padding: var(--cb-space-2);
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   box-shadow: var(--cb-shadow-1);
 }
 .r-agent-panel-body,
@@ -1925,6 +1949,12 @@ textarea {
   height: 64px;
   border-radius: var(--cb-radius-md);
   font-size: var(--cb-type-h1-size);
+}
+[data-mobile-sizes] .r-avatar[data-shape="square"] {
+  border-radius: min(var(--cb-radius-sm), 25%);
+}
+[data-mobile-sizes] .r-avatar[data-shape="square"][data-size="64"] {
+  border-radius: min(var(--cb-radius-md), 25%);
 }
 /* A person's avatar (spec §6.30): a circle, the initial muted on selected. */
 .r-avatar[data-shape="circle"] {
@@ -5277,7 +5307,7 @@ textarea {
   flex-direction: column;
   width: calc(var(--cb-layout-chat) + 2 * var(--cb-space-4) + 2px);
   background: var(--cb-raised);
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-2);
 }
@@ -8023,7 +8053,7 @@ span.r-scal-daynum {
   flex-direction: column;
   border-top: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-md) var(--cb-radius-md) 0 0;
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   box-shadow: var(--cb-shadow-1);
   transform: translateY(calc(var(--r-drag) * 100%));
 }
@@ -8574,9 +8604,9 @@ span.r-scal-daynum {
   max-height: var(--cb-layout-menu-max-height);
   margin-top: var(--cb-space-1);
   overflow: hidden;
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   box-shadow: var(--cb-shadow-1);
 }
 .r-pp-panel {
@@ -9086,9 +9116,9 @@ span.r-scal-daynum {
   display: flex;
   flex-direction: column;
   width: 640px;
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   color: var(--cb-ink);
-  border: 1px solid var(--cb-line-strong);
+  border: 1px solid var(--cb-line);
   border-radius: var(--cb-radius-md);
   box-shadow: var(--cb-shadow-2);
 }
@@ -9158,6 +9188,9 @@ span.r-scal-daynum {
 }
 .r-pfp-search {
   width: auto;
+}
+.r-pfp-search input {
+  height: calc(var(--cb-control-default) - 2px);
 }
 .r-pfp-search[data-disabled] {
   border-color: var(--cb-line);

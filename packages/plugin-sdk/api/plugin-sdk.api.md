@@ -7197,19 +7197,19 @@ export const THEME_SEPARATION: readonly (readonly [ground: string, surface: stri
 export const THEME_TOKENS: {
     readonly color: {
         readonly bg: {
-            readonly dark: "#0A0A0A";
+            readonly dark: "#161615";
             readonly light: "#FDFDFC";
         };
         readonly panel: {
-            readonly dark: "#111110";
+            readonly dark: "#1E1E1C";
             readonly light: "#F9F8F5";
         };
         readonly "panel-2": {
-            readonly dark: "#0E0E0D";
+            readonly dark: "#1B1B19";
             readonly light: "#FBFAF8";
         };
         readonly sidebar: {
-            readonly dark: "#171716";
+            readonly dark: "#10100F";
             readonly light: "#EDECE7";
         };
         readonly "sidebar-active": {
@@ -7217,35 +7217,35 @@ export const THEME_TOKENS: {
             readonly light: "rgba(26,26,24,0.09)";
         };
         readonly raised: {
-            readonly dark: "#141413";
+            readonly dark: "#252523";
             readonly light: "#FFFFFF";
         };
         readonly field: {
-            readonly dark: "rgba(0,0,0,0)";
+            readonly dark: "#252523";
             readonly light: "#FFFFFF";
         };
         readonly selected: {
-            readonly dark: "#21211F";
+            readonly dark: "rgba(255,255,255,0.0784)";
             readonly light: "rgba(26,26,24,0.07)";
         };
         readonly hover: {
-            readonly dark: "rgba(255,255,255,0.04)";
+            readonly dark: "rgba(255,255,255,0.0549)";
             readonly light: "rgba(26,26,24,0.045)";
         };
         readonly "line-soft": {
-            readonly dark: "#1C1C1A";
+            readonly dark: "rgba(255,255,255,0.0627)";
             readonly light: "#E8E7E2";
         };
         readonly line: {
-            readonly dark: "#2A2A28";
+            readonly dark: "rgba(255,255,255,0.102)";
             readonly light: "#D9D8D2";
         };
         readonly "line-strong": {
-            readonly dark: "#3A3A37";
+            readonly dark: "rgba(255,255,255,0.2196)";
             readonly light: "#B5B5AE";
         };
         readonly "line-card": {
-            readonly dark: "rgba(255,255,255,0.08)";
+            readonly dark: "rgba(255,255,255,0.0627)";
             readonly light: "rgba(26,26,24,0.07)";
         };
         readonly "scroll-thumb": {
@@ -7253,31 +7253,31 @@ export const THEME_TOKENS: {
             readonly light: "rgba(26,26,24,0.20)";
         };
         readonly ink: {
-            readonly dark: "#E6E6E3";
+            readonly dark: "#F5F5F2";
             readonly light: "#1A1A18";
         };
         readonly muted: {
-            readonly dark: "#8E8E89";
+            readonly dark: "#BEBEBA";
             readonly light: "#5E5E5A";
         };
         readonly faint: {
-            readonly dark: "#5A5A56";
+            readonly dark: "#A6A6A1";
             readonly light: "#9A9A94";
         };
         readonly disabled: {
-            readonly dark: "#6E6E69";
+            readonly dark: "#898984";
             readonly light: "#82827C";
         };
         readonly accent: {
-            readonly dark: "#FF6A13";
+            readonly dark: "#F38545";
             readonly light: "#CC4609";
         };
         readonly "accent-hover": {
-            readonly dark: "#FF8240";
+            readonly dark: "#FF965D";
             readonly light: "#B83F08";
         };
         readonly "accent-press": {
-            readonly dark: "#E85A08";
+            readonly dark: "#DF7337";
             readonly light: "#A33707";
         };
         readonly "on-accent": {
@@ -7289,7 +7289,7 @@ export const THEME_TOKENS: {
             readonly light: "color-mix(in srgb, var(--cb-accent) 12%, transparent)";
         };
         readonly "focus-ring": {
-            readonly dark: "rgba(255,106,19,.25)";
+            readonly dark: "rgba(243,133,69,.25)";
             readonly light: "rgba(204,70,9,.18)";
         };
         readonly ok: {
@@ -7297,7 +7297,7 @@ export const THEME_TOKENS: {
             readonly light: "#16803F";
         };
         readonly fail: {
-            readonly dark: "#FF5C52";
+            readonly dark: "#FF786D";
             readonly light: "#C42E28";
         };
         readonly warn: {

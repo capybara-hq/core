@@ -257,3 +257,19 @@ it("forwards card actions and copyable values", () => {
   fireEvent.click(screen.getByRole("button", { name: "Details" }));
   expect(open).toHaveBeenCalledOnce();
 });
+
+it("forwards the empty state reason and recovery action to plugin tests", () => {
+  const retry = vi.fn();
+  host(
+    <api.EmptyState
+      reason="error"
+      text="Unavailable"
+      action={{ label: "Retry", variant: "default", onSelect: retry }}
+    />,
+  );
+  expect(
+    screen.getByText("Unavailable").closest("[data-reason]")?.getAttribute("data-reason"),
+  ).toBe("error");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(retry).toHaveBeenCalledTimes(1);
+});
