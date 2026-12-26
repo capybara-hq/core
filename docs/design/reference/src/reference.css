@@ -1409,7 +1409,14 @@ div.r-textarea textarea {
 [data-ref-block^="table-"] .r-table table {
   table-layout: auto;
 }
-[data-ref-block^="table-"] .r-table :is(th, td):first-child {
+[data-ref-block^="table-"] .r-table th {
+  white-space: nowrap;
+}
+[data-ref-block^="table-"] .r-table td:not(:last-child) {
+  max-width: 0;
+  width: auto;
+}
+[data-ref-block^="table-"] .r-table th:first-child {
   width: 381px;
 }
 [data-ref-block^="table-"] .r-table th:not(:first-child, :last-child) {
