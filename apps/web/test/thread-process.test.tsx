@@ -1297,9 +1297,76 @@ it("copies the complete original text while the middle is folded", async () => {
   expect(theBlock().textContent).toContain("secret-middle");
 });
 
-it("keeps a manual command and output expansion when a 121-step rail remounts", async () => {
+it.each(["command", "output", "untouched"])(
+  "retains only an explicit %s expansion when the fifth step arrives",
+  async (target) => {
+    const events = [userMsg(1, "go"), runStarted(2)];
+    const text = "1\n2\n3\nretained\n5\n6\n7\n8\n9";
+    for (let i = 0; i < 4; i++) {
+      events.push(
+        step(3 + 2 * i, i, [bash(`t${i}`, i === 0 ? text : "echo")]),
+        result(4 + 2 * i, `t${i}`, { content: i === 0 ? text : "ok" }),
+      );
+    }
+    api(events);
+    await renderChatRoute();
+    const user = userEvent.setup();
+    const control = await screen.findByRole("button", {
+      name: target === "command" ? "Show full command" : "Show 3 hidden lines",
+    });
+    if (target !== "untouched") await user.click(control);
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() => es.emit("event", step(11, 4, [bash("t4", "echo 4")])));
+    await screen.findByRole("button", { name: "1 more step" });
+    if (target === "untouched") {
+      expect(control.isConnected).toBe(false);
+    } else {
+      expect(document.activeElement === control).toBe(true);
+      expect(theBlock().textContent).toContain("retained");
+    }
+  },
+);
+
+it.each([true, false])(
+  "keeps expanded Read output across group toggles (parallel %s)",
+  async (parallel) => {
+    const read = { type: "tool_call", id: "a", name: "Read", input: { path: "notes" } };
+    api(
+      [
+        userMsg(1, "go"),
+        runStarted(2),
+        step(3, 0, parallel ? [read, bash("b", "echo")] : [read]),
+        result(4, "a", { toolKey: "Read", content: "1\n2\n3\nretained\n5\n6\n7\n8\n9" }),
+        ...(parallel ? [result(5, "b")] : []),
+      ],
+      {},
+      [BASH_INFO, { ...BASH_INFO, key: "Read", kind: "read", keyArgs: ["path"] }],
+    );
+    await renderChatRoute();
+    const user = userEvent.setup();
+    const block = await vi.waitFor(theBlock);
+    const group = within(railSteps(block)[0] as HTMLElement).getByRole("button");
+    await user.click(group);
+    if (parallel) await user.click(within(block).getByRole("button", { name: /Read.*notes/ }));
+    await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
+    expect(block.textContent).toContain("retained");
+    await user.click(group);
+    expect(block.textContent).not.toContain("retained");
+    await user.click(group);
+    expect(block.textContent).toContain("retained");
+  },
+);
+
+it("keeps manual Bash and Read expansions when a 121-step rail remounts", async () => {
   const events: ConversationEvent[] = [userMsg(1, "go"), runStarted(2)];
   for (let i = 0; i < 121; i++) {
+    if (i === 1) {
+      events.push(
+        step(5, 1, [{ type: "tool_call", id: "read", name: "Read", input: { path: "notes" } }]),
+        result(6, "read", { toolKey: "Read", content: "1\n2\n3\nrestored-read\n5\n6\n7\n8\n9" }),
+      );
+      continue;
+    }
     events.push(
       step(3 + i * 2, i, [bash(`cmd-${i}`, `command-${i}`)]),
       result(4 + i * 2, `cmd-${i}`, {
@@ -1308,7 +1375,7 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
     );
   }
   events.push(finished(245));
-  api(events);
+  api(events, {}, [BASH_INFO, { ...BASH_INFO, key: "Read", kind: "read", keyArgs: ["path"] }]);
   await renderChatRoute();
   const user = userEvent.setup();
   const block = await vi.waitFor(theBlock);
@@ -1321,6 +1388,8 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   expect(first.getAttribute("aria-expanded")).toBe("false");
   await user.click(first);
   await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
+  await user.click(within(block).getByRole("button", { name: /Read.*notes/ }));
+  await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
   act(() => fold.focus());
   const list = block.querySelector('[data-part="rail-list"]') as HTMLElement;
   const rect = vi
@@ -1329,6 +1398,7 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   fireEvent.scroll(window);
   await vi.waitFor(() => expect(first.isConnected).toBe(false));
   expect(block.textContent).not.toContain("restored-middle");
+  expect(block.textContent).not.toContain("restored-read");
   const last = within(block).getByRole("button", { name: /Bash.*command-120$/ });
   expect(last.getAttribute("aria-expanded")).toBe("true");
   await user.click(last);
@@ -1336,6 +1406,7 @@ it("keeps a manual command and output expansion when a 121-step rail remounts", 
   rect.mockRestore();
   fireEvent.scroll(window);
   await vi.waitFor(() => expect(block.textContent).toContain("restored-middle"));
+  expect(block.textContent).toContain("restored-read");
   await user.click(fold);
   expect(railSteps(block)).toHaveLength(4);
   expect(

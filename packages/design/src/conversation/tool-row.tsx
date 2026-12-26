@@ -559,6 +559,7 @@ function folded(text: string, tail: 0 | 3) {
 export function ToolDetail({
   ref,
   preview,
+  previewCommand = preview !== undefined,
   row,
   id,
   onViewAll,
@@ -569,7 +570,9 @@ export function ToolDetail({
 }: {
   ref?: Ref<HTMLDivElement> | undefined;
   row: ToolRowData;
+  /** Keep disclosure choices even for calls that never qualify for a command preview. */
   preview?: CommandPreview | undefined;
+  previewCommand?: boolean;
   id?: string;
   onViewAll?(): void;
   onCopy?(): void;
@@ -623,7 +626,7 @@ export function ToolDetail({
   }
   const out = row.status === "failed" ? (d.errorText ?? d.output) : d.output;
   const large = partialOutput(d);
-  const command = preview && !streaming && d.command ? folded(d.command, 0) : undefined;
+  const command = previewCommand && !streaming && d.command ? folded(d.command, 0) : undefined;
   const result = !large && !isLive(row) && out ? folded(out, 3) : undefined;
   const foot: ReactNode[] = [];
   // a command's exit code, zero too: the row names only a non-zero one (§6.16.9)
@@ -681,9 +684,11 @@ export function ToolDetail({
               className="cb-tool-command"
               part="tool-command"
               choice={preview?.choices?.command}
-              onChoice={(value) => preview?.onChange?.({ command: value })}
+              onChoice={(value) => preview?.onChange?.({ open: true, command: value })}
               labels={
-                preview ? { expand: t("tool.showCommand"), collapse: t("tool.hideCommand") } : {}
+                previewCommand
+                  ? { expand: t("tool.showCommand"), collapse: t("tool.hideCommand") }
+                  : {}
               }
               preview={
                 command
@@ -735,9 +740,9 @@ export function ToolDetail({
               className="cb-tool-output"
               part="tool-output"
               choice={preview?.choices?.output}
-              onChoice={(value) => preview?.onChange?.({ output: value })}
+              onChoice={(value) => preview?.onChange?.({ open: true, output: value })}
               labels={
-                preview || result
+                previewCommand || result
                   ? { expand: t("tool.showOutput"), collapse: t("tool.hideOutput") }
                   : {}
               }
@@ -866,7 +871,6 @@ export function ToolRow({
   const rawInput = row.detail?.input?.length && !row.detail.command && !row.detail.diff;
   const manual = commandPreview && (commandPreview.manual || rawInput);
   const choices = commandPreview?.choices;
-  const hasViewportChoice = choices?.command !== undefined || choices?.output !== undefined;
   const own = useRowOpen(row, {
     initial: defaultOpen,
     choice: choices?.open,
@@ -940,7 +944,8 @@ export function ToolRow({
     expandable && isOpen ? (
       <ToolDetail
         ref={commandPreview ? restoreFocus : undefined}
-        preview={hasViewportChoice && !manual && plainCommand(row) ? commandPreview : undefined}
+        preview={commandPreview}
+        previewCommand={choices?.command !== undefined && !manual && plainCommand(row)}
         row={row}
         id={id}
         animate={animate}
