@@ -333,3 +333,55 @@ it("does not reread when a previously hidden row first appears after its deadlin
   await tick(5000);
   expect(refresh).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["offline", "online"],
+  ["pagehide", "pageshow"],
+])("accepts fresh data after missing %s recovery while detached", async (leave, returnEvent) => {
+  const clock = new ObservationClock();
+  const initial = mount(clock, []);
+  act(() => {
+    window.dispatchEvent(new Event(leave));
+  });
+  initial.unmount();
+  await Promise.resolve();
+  window.dispatchEvent(Object.assign(new Event(returnEvent), { persisted: true }));
+  const a = row();
+  const { result, rerender } = mount(clock, []);
+  await clock.read(async () => groups(a));
+  rerender([a]);
+  expect(result.current(a)).toEqual({ state: "running" });
+});
+
+it("retires visible and pending samples across a detached offline and online cycle", async () => {
+  const clock = new ObservationClock();
+  const a = row();
+  const b = row(1000, "b");
+  const c = row(1000, "c");
+  await clock.read(async () => groups(a));
+  const initial = mount(clock, [a]);
+  expect(initial.result.current(a)).toBeDefined();
+  let finish!: () => void;
+  const pending = clock.read(
+    async () => {
+      await new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      return groups(b);
+    },
+    undefined,
+    true,
+  );
+  initial.unmount();
+  await Promise.resolve();
+  window.dispatchEvent(new Event("offline"));
+  window.dispatchEvent(new Event("online"));
+  await clock.read(async () => groups(c), undefined, true);
+  const { result, rerender, refresh } = mount(clock, [a, b, c]);
+  finish();
+  await pending;
+  rerender([a, b, c]);
+  expect([a, b, c].map(result.current)).toEqual([undefined, undefined, undefined]);
+  await tick(2000);
+  expect(refresh).not.toHaveBeenCalled();
+});

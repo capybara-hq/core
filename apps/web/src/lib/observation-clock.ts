@@ -74,6 +74,7 @@ export class ObservationClock {
   private due = false;
   private inFlight = false;
   private lastRead: Time | undefined;
+  private detached = false;
   private offline = false;
   private suspended = false;
 
@@ -121,7 +122,7 @@ export class ObservationClock {
   }
 
   private active() {
-    return !this.offline && !this.suspended && foreground();
+    return !this.detached && !this.offline && !this.suspended && foreground();
   }
 
   invalidate = () => {
@@ -232,6 +233,12 @@ export class ObservationClock {
   };
 
   connect = () => {
+    // Suspense may have hidden this view across a network change or page resume.
+    // foreground() checks current visibility, including a still-hidden document.
+    this.detached = false;
+    this.offline = !navigator.onLine;
+    this.suspended = false;
+    if (!this.active()) this.invalidate();
     const pageEvents = ["offline", "online", "pagehide", "pageshow"];
     const tabEvents = ["freeze", "resume", "visibilitychange"];
     for (const type of pageEvents) window.addEventListener(type, this.transition, true);
@@ -240,6 +247,12 @@ export class ObservationClock {
       for (const type of pageEvents) window.removeEventListener(type, this.transition, true);
       for (const type of tabEvents) document.removeEventListener(type, this.transition, true);
       this.cancelTimer();
+      this.detached = true;
+      // Block reads immediately. Retire the epoch after synchronous StrictMode
+      // effect replay has had a chance to reconnect without losing its first read.
+      queueMicrotask(() => {
+        if (this.detached) this.invalidate();
+      });
       this.refresh = undefined;
       this.rows = [];
     };
