@@ -68,6 +68,7 @@ export * from "./host-rules.js";
 export * from "./http-access.js";
 export * from "./identity.js";
 export * from "./inbox.js";
+export * from "./local-observation.js";
 export * from "./marketplace.js";
 export * from "./model.js";
 export * from "./model-params.js";
