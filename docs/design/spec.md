@@ -1549,7 +1549,7 @@ States: `default`, `item-hover`, `item-focus`, `conversation-active`, `group-col
 | step-mark[data-state=todo] | setup | color | color.muted |
 | step-group-label | setup | height | row.dense |
 | step-group-label | setup | font-size | type.micro |
-| step-group-label | setup | color | color.faint |
+| step-group-label | setup | color | color.muted |
 | step-item[aria-disabled=true] | setup-waiting | height | 48 |
 | step-item[aria-disabled=true] | setup-waiting | color | color.muted |
 | step-mark[data-state=waiting] | setup-waiting | color | color.muted |
