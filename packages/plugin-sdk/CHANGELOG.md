@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.159
+
+### Patch Changes
+
+- 13d7092: Let conversation targets label a pending request as a question or an approval for display. Omit the purpose when unknown. The label does not change who may answer or which answers are allowed.
+
 ## 0.1.0-rc.158
 
 ### Patch Changes
