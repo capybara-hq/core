@@ -684,6 +684,7 @@ function Row({
             <LinkPendingMark />
           </Link>
           <Menu
+            density="dense"
             items={items}
             onCloseAutoFocus={(e) => {
               if (keepFocus.current) {
