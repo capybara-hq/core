@@ -94,12 +94,13 @@ test("MCP destructive tool keeps approval focus on resize and returns the approv
   ).toContainText(zh.chat.status.waiting);
   await expectToolStatus(page, "mcp__fixture__delete_item", "pending");
 
-  // The same denial moves from the last desktop action to the first touch action.
+  // Narrowing a mouse window must preserve the denial action and its keyboard focus.
   const original = page.viewportSize();
   await page.setViewportSize({ width: 680, height: 360 });
-  await approval.getByRole("button", { name: designZh("hitl.denyEllipsis") }).focus();
+  const deny = approval.getByRole("button", { name: designZh("hitl.denyEllipsis"), exact: true });
+  await deny.focus();
+  await expect(deny).toBeFocused();
   await page.setViewportSize({ width: 320, height: 394 });
-  const deny = approval.getByRole("button", { name: designZh("hitl.deny"), exact: true });
   await expect(deny).toBeFocused();
   await expect
     .poll(() =>

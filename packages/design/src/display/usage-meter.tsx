@@ -1,11 +1,17 @@
+import { type ReactNode, useRef, useState } from "react";
+import { IconButton } from "../controls/button";
+import { Tooltip } from "./tooltip";
+
 /** A labeled percentage. Unknown readings are absent, while a measured zero is meaningful. */
 export function UsageMeter({
   label,
   pct,
   remaining,
   valueText,
+  ringDetails,
 }: {
   label: string;
+  ringDetails?: ReactNode;
   /** Accessible reading when the bounded bar cannot express the exact value. */
   valueText?: string;
   pct: number;
@@ -16,6 +22,8 @@ export function UsageMeter({
   const value = Math.max(0, Math.min(100, pct > 0 && pct < 1 ? pct : Math.round(pct)));
   const { warning = 20, danger = 5 } = typeof remaining === "object" ? remaining : {};
   const tone = !remaining ? undefined : pct <= danger ? "fail" : pct <= warning ? "warn" : "ok";
+  if (ringDetails != null)
+    return <QuotaRing value={value} label={label} tone={tone} details={ringDetails} />;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a native meter cannot use the shared track and fill.
     <div
@@ -31,5 +39,68 @@ export function UsageMeter({
     >
       <span style={{ width: `${value}%` }} />
     </div>
+  );
+}
+
+function QuotaRing({
+  value,
+  label,
+  tone,
+  details,
+}: {
+  value: number;
+  label: string;
+  tone: "warn" | "ok" | "fail" | undefined;
+  details: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const panel = useRef<HTMLDivElement>(null);
+  return (
+    <Tooltip
+      content={
+        <div className="cb-quota-details" ref={panel}>
+          {details}
+        </div>
+      }
+      open={open}
+      onOpenChange={setOpen}
+    >
+      <IconButton
+        title=""
+        onKeyDown={(event) => {
+          if (!open || !panel.current) return;
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault();
+          panel.current.scrollTop += event.key === "ArrowDown" ? 40 : -40;
+        }}
+        label={label}
+        onClick={(event) => {
+          event.preventDefault();
+          setOpen(true);
+        }}
+        icon={
+          <svg
+            className="cb-quota-ring"
+            aria-hidden="true"
+            data-tone={tone}
+            viewBox="0 0 24 24"
+            width="24"
+            height="24"
+            fill="none"
+            strokeWidth="2.5"
+          >
+            <circle cx="12" cy="12" r="9" />
+            <circle
+              cx="12"
+              cy="12"
+              r="9"
+              pathLength={100}
+              strokeDasharray={`${value} ${100 - value}`}
+              transform="rotate(-90 12 12)"
+            />
+          </svg>
+        }
+      />
+    </Tooltip>
   );
 }

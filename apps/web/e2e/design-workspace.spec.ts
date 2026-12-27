@@ -93,44 +93,53 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(summary).toHaveAttribute("aria-expanded", "false");
       await expect(summary).toBeFocused();
     });
-    for (const width of [320, 1440]) {
-      test(`selection preserves the first row at ${width}px`, async ({ page }) => {
-        await openTemplate(page, "list", width);
-        const table = page.locator(".cb-table").first();
-        const row = table.locator(".cb-table-row").first();
-        await expect(row).toBeVisible();
-        const top = () =>
-          row.evaluate(
-            (e) =>
-              e.getBoundingClientRect().top -
-              (e.closest(".cb-table-box")?.getBoundingClientRect().top ?? Number.NaN),
-          );
-        const initial = await top();
-        const slot = table.locator(".cb-table-actions");
-        const height = width === 320 ? "52px" : "36px";
-        await expect(slot).toHaveCSS("height", height);
-        await table.getByRole("checkbox").first().click();
-        await expect(table.locator(".cb-table-bulk")).toBeVisible();
-        await expect(table.locator(".cb-table-toolbar")).toHaveCSS("opacity", "0");
-        await expect(slot).toHaveCSS("height", height);
-        expect(await top()).toBe(initial);
-        await page.keyboard.press("Escape");
-        await expect(table.locator(".cb-table-bulk")).toHaveCount(0);
-        expect(await top()).toBe(initial);
-        expect(await table.evaluate((t) => t.scrollWidth - t.clientWidth)).toBe(0);
-        if (width === 1440) {
-          expect(
-            await row.evaluate((e) => Number.parseFloat(getComputedStyle(e).transitionDuration)),
-          ).toBeLessThan(0.001);
-          const pager = table.locator(".cb-pagination");
-          await expect(pager).toHaveCSS("padding", "9px 12px");
-          expect(
-            await pager.evaluate(
-              (p) =>
-                (p.closest(".cb-list-records")?.getBoundingClientRect().bottom ?? Number.NaN) -
-                p.getBoundingClientRect().bottom,
-            ),
-          ).toBe(1);
+    for (const hasTouch of [false, true]) {
+      test.describe(hasTouch ? "touch" : "mouse", () => {
+        test.use({ hasTouch });
+        for (const width of hasTouch ? [320] : [320, 1440]) {
+          test(`selection preserves the first row at ${width}px`, async ({ page }) => {
+            await openTemplate(page, "list", width);
+            const table = page.locator(".cb-table").first();
+            const row = table.locator(".cb-table-row").first();
+            await expect(row).toBeVisible();
+            const top = () =>
+              row.evaluate(
+                (e) =>
+                  e.getBoundingClientRect().top -
+                  (e.closest(".cb-table-box")?.getBoundingClientRect().top ?? Number.NaN),
+              );
+            const initial = await top();
+            const slot = table.locator(".cb-table-actions");
+            const height = hasTouch ? "52px" : "36px";
+            await expect(slot).toHaveCSS("height", height);
+            const selectAll = table.getByRole("checkbox").first();
+            if (hasTouch) await selectAll.tap();
+            else await selectAll.click();
+            await expect(table.locator(".cb-table-bulk")).toBeVisible();
+            await expect(table.locator(".cb-table-toolbar")).toHaveCSS("opacity", "0");
+            await expect(slot).toHaveCSS("height", height);
+            expect(await top()).toBe(initial);
+            await page.keyboard.press("Escape");
+            await expect(table.locator(".cb-table-bulk")).toHaveCount(0);
+            expect(await top()).toBe(initial);
+            expect(await table.evaluate((t) => t.scrollWidth - t.clientWidth)).toBe(0);
+            if (width === 1440) {
+              expect(
+                await row.evaluate((e) =>
+                  Number.parseFloat(getComputedStyle(e).transitionDuration),
+                ),
+              ).toBeLessThan(0.001);
+              const pager = table.locator(".cb-pagination");
+              await expect(pager).toHaveCSS("padding", "9px 12px");
+              expect(
+                await pager.evaluate(
+                  (p) =>
+                    (p.closest(".cb-list-records")?.getBoundingClientRect().bottom ?? Number.NaN) -
+                    p.getBoundingClientRect().bottom,
+                ),
+              ).toBe(1);
+            }
+          });
         }
       });
     }

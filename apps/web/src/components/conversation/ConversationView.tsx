@@ -466,6 +466,7 @@ export function useConversationPage(
   const active = isExternal ? busy || externalWaiting : busy || conv.waiting;
   // what a message does while the run waits for a person: skips the viewer's question, or waits
   const viewerId = session.me.account.id;
+  const ownerDevice = conv.conversation?.accountId === viewerId ? conv.conversation.deviceId : null;
   const waitHint = useMemo(
     () => (conv.waiting && !isExternal ? composerWait(conv.events, viewerId) : null),
     [conv.waiting, conv.events, viewerId, isExternal],
@@ -758,6 +759,7 @@ export function useConversationPage(
           people={conv.people}
           runLinks={{
             agentOwnerId: agent?.ownerAccountId,
+            deviceId: isExternal ? ownerDevice : null,
             // a sub-agent conversation's trajectory is gated on the parent's agent: no link
             trajectory: !conv.conversation?.parentConversationId && !isExternal,
           }}
@@ -789,15 +791,8 @@ export function useConversationPage(
               : conversationId
           }
           // the project's files can be referenced by its owner (the listing is the owner's)
-          {...(conv.conversation?.project &&
-          conv.conversation.deviceId &&
-          conv.conversation.accountId === session.me.account.id
-            ? {
-                project: {
-                  deviceId: conv.conversation.deviceId,
-                  name: conv.conversation.project.name,
-                },
-              }
+          {...(conv.conversation?.project && ownerDevice
+            ? { project: { deviceId: ownerDevice, name: conv.conversation.project.name } }
             : {})}
           running={active}
           textOnly={isExternal}

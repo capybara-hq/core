@@ -1,10 +1,23 @@
 import type { AgentProfile, Effort } from "./agents";
 import { apiFetch } from "./api";
 import type { TargetIcon } from "./conversation-targets";
+import type {
+  ExternalNoticeCode,
+  ExternalRequestCloseReason,
+  ExternalRequestOption,
+  ExternalTurnFailureCode,
+} from "./external-event-types";
 import type { OrgRole } from "./members";
 import type { BudgetFailure } from "./model-budgets";
 import type { PersonRef } from "./people";
 import type { PermissionProfile, PermissionSelection } from "./permissions";
+
+export type {
+  ExternalNoticeCode,
+  ExternalRequestCloseReason,
+  ExternalRequestOption,
+  ExternalTurnFailureCode,
+} from "./external-event-types";
 
 /**
  * 内核会话 API 的类型（浏览器端视角：只声明界面用到的字段；时间为 JSON 字符串）。
@@ -848,52 +861,6 @@ type EventBody =
         error?: string;
       };
     };
-
-export type ExternalNoticeCode =
-  | "mode_change_required"
-  | "version_unverified"
-  | "version_unknown"
-  | "version_newer"
-  | "no_usable_options"
-  | "approval_in_full_access"
-  | "mode_changed"
-  | "settings_not_applied"
-  | "output_limit"
-  | "binary_changed";
-export type ExternalTurnFailureCode =
-  | "mode_rejected"
-  | "invalid_config"
-  | "not_logged_in"
-  | "subscription_required"
-  | "network"
-  | "quota"
-  | "rate_limit"
-  | "policy"
-  | "resume_failed"
-  | "invalid_cwd"
-  | "other"
-  | "not_installed"
-  | "outdated"
-  | "identity_mismatch"
-  | "process_exited"
-  | "stopped"
-  | "target_unavailable"
-  | "start_failed";
-
-export interface ExternalRequestOption {
-  id: string;
-  label: { zh: string; en: string };
-  answer?: { decision: "allow" | "allow-session" | "deny" | "cancel" | "choice" };
-}
-
-/** Why a local agent closed its request without an answer (`external_request_closed`). */
-export type ExternalRequestCloseReason =
-  | "cancelled"
-  | "expired"
-  | "superseded"
-  | "restarted"
-  | "stopped"
-  | "turn_ended";
 
 /** The `skill` of a person''s invocation message (kernel `user_message.skill`, phase D). */
 export interface SkillInvocationRecord {

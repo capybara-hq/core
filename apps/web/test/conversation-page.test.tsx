@@ -2975,6 +2975,28 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await screen.findByText("fix the bug");
     expect(container.textContent).toContain(expected);
   });
+  it.each([
+    ["host_consent_missing", "a1", true],
+    ["host_consent_missing", "other", false],
+    ["policy", "a1", false],
+  ] as const)(
+    "routes %s to device review only for its owner %s",
+    async (code, accountId, linked) => {
+      const data = external("ended");
+      apiExternal("ended", [log[0] as never, x(2, "external_turn", { state: "failed", code })], {
+        [`GET ${BASE}`]: () =>
+          json(200, { ...data, conversation: { ...data.conversation, accountId } }),
+      });
+      const { container } = await renderChat("en");
+      await screen.findByText("fix the bug");
+      expect(container.textContent).toContain(
+        code === "policy" ? "your administrator" : "host service",
+      );
+      const link = screen.queryByRole("link", { name: "View device" });
+      if (linked) expect(link?.getAttribute("href")).toContain("/devices/d1");
+      else expect(link).toBeNull();
+    },
+  );
   it.each(["quota", "rate_limit"])("links %s to remaining quota", async (code) => {
     apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
     await renderChat("en");
