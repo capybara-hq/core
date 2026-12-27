@@ -25,9 +25,9 @@ import { deploymentSettingsQuery } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { pluginQueryQuery } from "../../lib/query/ui";
+import { pluginQueryQuery, refreshUiViews } from "../../lib/query/ui";
 import {
-  openUiStream,
+  openUiViewStream,
   postUiAction,
   type UiContributionItem,
   type UiLocale,
@@ -400,21 +400,20 @@ export function ComponentHost({
   // Component queries: once one runs, the org UI stream's `event: ui` frames with `queries` for
   // this contribution read its queries again, and so do the stream's first open (a change between
   // the first read and the subscription; only queries answered before the subscription started)
-  // and every reconnect (which may have missed some). A
-  // stream that ended (session revoked, the browser gave up) says live refresh stopped, as an org
-  // view does.
+  // and every reconnect (which may have missed some).
   const [listening, setListening] = useState(false);
   const [liveLost, setLiveLost] = useState(false);
   const queried = useCallback(() => setListening(true), []);
   // ssr-exempt: live updates after first paint (the UI stream)
   useEffect(() => {
     if (!listening) return;
-    setLiveLost(false);
     const queryKey =
       orgId === null
         ? keys.deployment().pluginQueries(plugin, id)
         : keys.org(orgId).pluginQueries(plugin, id);
-    const all = () => void qc.invalidateQueries({ queryKey });
+    // Joining an unfinished first read can leave its pre-disconnect result in the cache.
+    // Coalesce invalidations behind it so one fresh read follows.
+    const all = () => refreshUiViews(qc, queryKey);
     // the first open reads only what was read before the subscription started: a query answered
     // after that (a page load's first read) is not fetched a second time, nor is one still in
     // flight cancelled and sent again
@@ -424,13 +423,12 @@ export function ComponentHost({
         { queryKey, predicate: (q) => q.state.dataUpdatedAt < started },
         { cancelRefetch: false },
       );
-    return openUiStream(orgId, {
+    return openUiViewStream(orgId, setLiveLost, {
       onUi: (r) => {
         if (r.queries === true && r.plugin === plugin && r.contribution === id) all();
       },
       onOpen: stale,
       onReconnect: all,
-      onError: () => setLiveLost(true),
     });
   }, [listening, orgId, plugin, id, qc]);
   const tPage = useTranslations("pluginPage");

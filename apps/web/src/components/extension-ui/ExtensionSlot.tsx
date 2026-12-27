@@ -22,7 +22,7 @@ import { contributionsQuery } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { adminUiContributionsQuery, refreshUiViews } from "../../lib/query/ui";
 import {
-  openUiStream,
+  openUiViewStream,
   type UiContributionItem,
   type UiOpen,
   type UiSlotId,
@@ -757,21 +757,17 @@ function useOrgView(orgId: string | null, c: UiContributionItem) {
   const { plugin, id } = c;
   const targets = useMemo(() => [{ plugin, id }], [plugin, id]);
   const qc = useQueryClient();
-  // the org stream ended (session revoked, the browser gave up reconnecting): the content stays,
-  // with a line saying live refresh stopped
   const [liveLost, setLiveLost] = useState(false);
   // ssr-exempt: live updates after first paint (the UI stream)
   useEffect(() => {
-    setLiveLost(false);
     // `orgId` null: the platform stream and the deployment scope's views
     const viewsOf = (p?: string, i?: string) =>
       orgId === null ? keys.deployment().uiViews(p, i) : keys.org(orgId).uiViews("org", p, i);
-    return openUiStream(orgId, {
+    return openUiViewStream(orgId, setLiveLost, {
       onUi: (r) => {
         if (r.plugin === plugin && r.contribution === id) refreshUiViews(qc, viewsOf(plugin, id));
       },
       onReconnect: () => refreshUiViews(qc, viewsOf()),
-      onError: () => setLiveLost(true),
     });
   }, [orgId, plugin, id, qc]);
   const key = uiKey(plugin, id);

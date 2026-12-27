@@ -190,7 +190,7 @@ function renderBoard(
 }
 
 const realLoad = ClientHost.load;
-let itemsAnswer: () => Response;
+let itemsAnswer: () => Response | Promise<Response>;
 beforeEach(() => {
   resetNavigation(`/p/${PLUGIN}/board`);
   sessionStorage.clear();
@@ -463,6 +463,17 @@ describe("page params and navigation", () => {
 });
 
 describe("component queries", () => {
+  const Cached = () => {
+    const q = pc.usePluginQuery("items", undefined, { staleMs: 60_000 }) as {
+      data: Items | undefined;
+    };
+    return (
+      <ListPage header={{ title: "Cached" }}>
+        <p data-testid="cached">{q.data?.items.map((i) => i.title).join(",") ?? ""}</p>
+      </ListPage>
+    );
+  };
+
   it("query error and timeout show the error state with retry, other components unaffected", async () => {
     let boomFails = true;
     const routes = {
@@ -575,18 +586,74 @@ describe("component queries", () => {
     expect(screen.getByTestId("q-items").textContent).toContain("Alpha3");
   });
 
+  it("defers a queued recovery refresh until the component mounts again", async () => {
+    const page = renderBoard(Cached as ComponentType<never>);
+    await waitFor(() => expect(screen.getByTestId("cached").textContent).toBe("Alpha"));
+    let complete!: (answer: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      complete = resolve;
+    });
+    itemsAnswer = () => pending;
+    const streams = () => FakeEventSource.instances.filter((e) => e.url === `${ORG}/ui/stream`);
+    act(() => streams()[0]?.giveUp());
+    act(() => window.dispatchEvent(new Event("online")));
+    act(() => streams()[1]?.emit("open"));
+    expect(queries("items")).toHaveLength(2);
+    act(() => streams()[1]?.emit("ui", { plugin: PLUGIN, contribution: "board", queries: true }));
+    page.rerender(<div />);
+    complete(json(200, { data: { items: [{ id: "a", title: "Old" }] } }));
+    await flush();
+    expect(queries("items")).toHaveLength(2);
+    itemsAnswer = () => json(200, { data: { items: [{ id: "a", title: "Current" }] } });
+    page.address({});
+    await waitFor(() => expect(screen.getByTestId("cached").textContent).toBe("Current"));
+    expect(queries("items")).toHaveLength(3);
+  });
+
+  it.each([0, 3])(
+    "reads again after a first query spanning recovery and %i intervening frames",
+    async (frames) => {
+      let complete!: (answer: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        complete = resolve;
+      });
+      itemsAnswer = () => pending;
+      renderBoard(Board as ComponentType<never>);
+      await waitFor(() => expect(queries("items")).toHaveLength(1));
+      const streams = () => FakeEventSource.instances.filter((e) => e.url === `${ORG}/ui/stream`);
+      act(() => streams()[0]?.giveUp());
+      act(() => window.dispatchEvent(new Event("online")));
+      expect(streams()).toHaveLength(2);
+      act(() => {
+        streams()[1]?.emit("open");
+        for (let i = 0; i < frames; i++)
+          streams()[1]?.emit("ui", { plugin: PLUGIN, contribution: "board", queries: true });
+      });
+      expect(queries("items")).toHaveLength(1);
+      itemsAnswer = () => json(200, { data: { items: [{ id: "a", title: "Current" }] } });
+      complete(json(200, { data: { items: [{ id: "a", title: "Old" }] } }));
+      await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Current"));
+      expect(queries("items")).toHaveLength(2);
+    },
+  );
+
+  it("refreshes a query when transport failed before first open", async () => {
+    renderBoard(Board as ComponentType<never>);
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Alpha"));
+    const streams = () => FakeEventSource.instances.filter((e) => e.url === `${ORG}/ui/stream`);
+    act(() => streams()[0]?.giveUp());
+    expect(screen.getByText(en.pluginPage.liveLost)).toBeTruthy();
+    itemsAnswer = () => json(200, { data: { items: [{ id: "a", title: "Recovered" }] } });
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(streams()).toHaveLength(2);
+    act(() => streams()[1]?.emit("open"));
+    expect(screen.queryByText(en.pluginPage.liveLost)).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Recovered"));
+    expect(queries("items")).toHaveLength(2);
+  });
+
   it("the first open reads again a query answered before the subscription started", async () => {
     // a query that stays fresh for a minute: the cached answer is not read again on mount
-    const Cached = () => {
-      const q = pc.usePluginQuery("items", undefined, { staleMs: 60_000 }) as {
-        data: Items | undefined;
-      };
-      return (
-        <ListPage header={{ title: "Cached" }}>
-          <p data-testid="cached">{q.data?.items.map((i) => i.title).join(",") ?? ""}</p>
-        </ListPage>
-      );
-    };
     // learn the query's key from a first render
     const first = renderBoard(Cached as ComponentType<never>);
     await flush();

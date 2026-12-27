@@ -170,8 +170,12 @@ async function readUntilCurrent(
 ): Promise<void> {
   state.inflight.add(q.queryHash);
   const read = () =>
+    // A queued read may outlive the last observer. Leave it stale for the next mount.
     qc
-      .refetchQueries({ queryKey: q.queryKey, exact: true }, { cancelRefetch: false })
+      .refetchQueries(
+        { queryKey: q.queryKey, exact: true, type: "active" },
+        { cancelRefetch: false },
+      )
       .catch(() => {});
   try {
     // A read in flight now is not a refresh's (those are awaited below): the first read or another

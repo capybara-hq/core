@@ -329,16 +329,14 @@ export function ClientHost({
 
   // The kernel announces a kill on the UI stream (the org's, or the platform's in the admin
   // console): a frame naming a document build stops it at once. The stream's open and every
-  // reconnect re-read the client set; a stream that ends (an access error, the browser giving up)
-  // re-reads it and subscribes again when the page returns to view. A guest holds no org stream
-  // (member and above): the set reads alone stop a guest's page.
-  const [streamRound, setStreamRound] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: streamRound subscribes again after the stream ended
+  // reconnect re-read the client set, as does transport loss. A server error ends the stream,
+  // but still warrants a set check now and on return. Guests rely on set reads alone.
   useEffect(() => {
     if (!loaded || (scope === "org" && orgId === null)) return;
     const recheck = () => void invalidateClientSets(qc);
     let stopWaiting: (() => void) | undefined;
     const close = openUiStream(scope === "admin" ? null : orgId, {
+      onInterrupted: recheck,
       onOpen: recheck,
       onReconnect: recheck,
       onClientKill: (k: ClientKill) =>
@@ -349,7 +347,7 @@ export function ClientHost({
           if (!isVisibleReturn(e)) return;
           stopWaiting?.();
           stopWaiting = undefined;
-          setStreamRound((r) => r + 1);
+          recheck();
         });
       },
     });
@@ -357,7 +355,7 @@ export function ClientHost({
       stopWaiting?.();
       close();
     };
-  }, [loaded, scope, orgId, docItems, qc, stop, streamRound]);
+  }, [loaded, scope, orgId, docItems, qc, stop]);
 
   // A page restored from the back-forward cache missed every frame while frozen: re-read the set.
   useEffect(() => {
