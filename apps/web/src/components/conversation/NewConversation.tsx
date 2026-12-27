@@ -177,11 +177,8 @@ export function useNewConversationPage(
   const requested = picked ?? preferredAgent;
   const local = requested?.startsWith("target:") === true;
   const pin = useState(preferredDevice);
-  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(
-    orgId,
-    local ? requested : null,
-    pin[0],
-  );
+  const targetId = local ? requested : null;
+  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(orgId, targetId, pin[0]);
   const targets = targetsRead.data?.targets ?? [];
   const pickedTarget = targets.find((x) => targetRowId(x) === requested);
   const agent = local
@@ -778,7 +775,8 @@ export function useNewConversationPage(
           }}
           onSend={send}
           control={composer}
-          {...(device.draftProject && { project: device.draftProject })}
+          project={device.draftProject}
+          projectBlocked={device.blocked === true}
           {...(device.picker && (!local || pickedTarget)
             ? {
                 place: {

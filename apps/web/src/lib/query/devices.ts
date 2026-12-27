@@ -55,11 +55,12 @@ export const deviceProjectFilesQuery = (
   orgId: string,
   id: string,
   name: string,
+  root: string | undefined,
   path: string,
   q: string,
 ) =>
   defineQuery({
-    key: keys.org(orgId).deviceProjectFiles(id, name, path, q),
+    key: keys.org(orgId).deviceProjectFiles(id, name, root ?? null, path, q),
     fn: () => listDeviceProjectFiles(orgId, id, name, { path, q }),
     freshness: "live",
   });

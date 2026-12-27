@@ -615,7 +615,8 @@ export function ComposerBar({
   compactBusy,
   control,
   suggestion,
-  project,
+  project: binding,
+  projectBlocked,
   textOnly,
 }: {
   orgId: string;
@@ -676,12 +677,10 @@ export function ComposerBar({
    */
   suggestion?: Pick<PromptSuggestion, "runId" | "text"> | undefined;
   /**
-   * The device project the message goes to (composer menus §5): the conversation's binding, or
-   * the new conversation's pick, and only for the device's owner (the listing is the owner's).
-   * Its files can be referenced from the + menu (Project files); a change of it drops their
-   * tokens.
+   * Keep the owner's draft binding while blocked. Only a different binding drops its tokens.
    */
   project?: { deviceId: string; name: string; path?: string } | undefined;
+  projectBlocked?: boolean;
   /**
    * The conversation takes text only (a local agent's, external conversations): the + button is
    * disabled, pasted and dropped files are not taken, and `/` and `@` stay plain text.
@@ -709,6 +708,7 @@ export function ComposerBar({
   /** The device cannot list its project files: the + row shows why, disabled. */
   const [listUnsupported, setListUnsupported] = useState<string | null>(null);
   const qc = useQueryClient();
+  const project = projectBlocked ? undefined : binding;
   /** The agent's invocable skills (read again when the menu opens once they are stale). */
   const skillsQ = invocableSkillsQuery(orgId, agentId ?? "", conversationId, project);
   // Read when the menu opens or a typed `/name` is sent (`loadSkills`), or prefetched with the page.
@@ -744,8 +744,8 @@ export function ComposerBar({
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
-  const projectKey = project && JSON.stringify([project.deviceId, project.name, project.path]);
-  const menuKey = JSON.stringify([selection.scopeKey, projectKey]);
+  const projectKey = JSON.stringify([binding?.deviceId, binding?.name, binding?.path]);
+  const menuKey = JSON.stringify([selection.scopeKey, project && projectKey]);
   const [menuScope, setMenuScope] = useState({ key: menuKey });
   const liveScope = useRef(menuScope);
   useLayoutEffect(() => {
@@ -753,6 +753,7 @@ export function ComposerBar({
   }, [menuScope]);
   if (menuScope.key !== menuKey) {
     setMenuScope({ key: menuKey });
+    setPickingFiles(false);
     setMenu(null);
     setArgsFor(null);
   }
@@ -777,7 +778,6 @@ export function ComposerBar({
     setSegments(next);
   }, []);
 
-  // Another project (the new conversation's picker) has other files: their tokens go.
   const projectAt = useRef(projectKey);
   useEffect(() => {
     if (projectAt.current === projectKey) return;
@@ -786,7 +786,6 @@ export function ComposerBar({
     if (cur.some((s) => isToken(s) && s.kind === "projectFile")) {
       putSegments(withoutTokens(cur, (x) => x.kind === "projectFile"));
     }
-    setPickingFiles(false);
     setListUnsupported(null);
   }, [projectKey, putSegments]);
 
@@ -1963,6 +1962,8 @@ export function ComposerBar({
       />
       {project !== undefined ? (
         <ProjectFilesPicker
+          key={projectKey}
+          root={project.path}
           orgId={orgId}
           deviceId={project.deviceId}
           project={project.name}
