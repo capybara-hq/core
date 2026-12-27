@@ -184,6 +184,36 @@ const zh = JSON.parse(
 ) as typeof import("../messages/zh.json");
 const AP = zh.appearance;
 
+test("a scheme switch paints borders and surfaces together", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/agents");
+  await hydrated(page);
+  const picker = page
+    .locator('[data-part="sidebar"]')
+    .getByRole("radiogroup", { name: zh.common.theme });
+  for (const [label, theme] of [
+    [zh.common.themeLight, "light"],
+    [zh.common.themeDark, "dark"],
+  ] as const) {
+    const choice = picker.getByRole("radio", { name: label });
+    await expect(choice).toBeVisible();
+    // Read the very first styles in the same task. Retrying would miss a short flash.
+    const snapshot = await choice.evaluate((el) => {
+      if (!(el instanceof HTMLInputElement)) throw new Error("Expected a theme radio input");
+      el.click();
+      const borders = document
+        .getAnimations()
+        .filter(
+          (animation) =>
+            animation instanceof CSSTransition &&
+            animation.transitionProperty.startsWith("border-"),
+        );
+      return { theme: document.documentElement.dataset.theme, borders: borders.length };
+    });
+    expect(snapshot).toEqual({ theme, borders: 0 });
+  }
+});
+
 async function setOrgSetting(
   page: Page,
   theme: { id: string | null; personal: "allowed" | "locked" },

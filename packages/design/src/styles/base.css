@@ -109,6 +109,15 @@ body {
     scroll-behavior: auto !important;
   }
 }
+
+/* Keep the old borders from fading over the new surface during a scheme change. */
+:where(:root[data-cb-switching-scheme]),
+:where(:root[data-cb-switching-scheme]) *,
+:where(:root[data-cb-switching-scheme]) *::before,
+:where(:root[data-cb-switching-scheme]) *::after {
+  transition: none !important;
+}
+
 /* biome-ignore-end lint/complexity/noImportantStyles: 必须压过组件内的动效声明 */
 
 /* Mobile sizes (spec §2.5, §4.3; MOBILE_SIZE_QUERY: a compact window or a touch device): text you

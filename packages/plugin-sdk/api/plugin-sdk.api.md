@@ -7202,7 +7202,7 @@ export const THEME_SEPARATION: readonly (readonly [ground: string, surface: stri
 export const THEME_TOKENS: {
     readonly color: {
         readonly "segment-active": {
-            readonly dark: "#424650";
+            readonly dark: "#474744";
             readonly light: "#FFFFFF";
         };
         readonly "dialog-edge": {
