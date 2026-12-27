@@ -697,6 +697,7 @@ describe("head actions and the scrolled title in the compact top row (responsive
   });
 
   it("desktop-only head actions stay out of the touch overflow", async () => {
+    nativeDrawerWindow();
     touchWindow(390);
     function Page() {
       useRegisterShellPage({
@@ -714,6 +715,7 @@ describe("head actions and the scrolled title in the compact top row (responsive
   });
 
   it("a submenu whose items are all desktop-only leaves no bare label on touch", async () => {
+    nativeDrawerWindow();
     touchWindow(390);
     function Page() {
       useRegisterShellPage({

@@ -66,7 +66,37 @@ test.describe("Management with a fine pointer", () => {
 test.describe("Touch management boundaries", () => {
   test.use({ hasTouch: true, reducedMotion: "reduce" });
 
-  test("readable lists stay available and restricted routes offer a way back", async ({ page }) => {
+  test("touch browsers keep management routes and the console entry", async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    await hydrated(page);
+    await page.locator('[data-part="float-btn"]:visible').first().tap();
+    await page.locator('[data-part="admin-entry"]:visible').tap();
+    await expect(page).toHaveURL(/\/admin$/);
+    for (const [path, width, height, template] of [
+      ["/admin", 956, 584, "OverviewPage"],
+      ["/evals", 320, 740, "ListPage"],
+      ["/settings/audit", 1440, 900, "SettingsPage"],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await surface(page, path, template);
+      await expect(page.locator('[data-part="desktop-only-gate"]')).toHaveCount(0);
+    }
+  });
+
+  test("native touch keeps readable lists and hands off restricted routes", async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "capybaraShell", {
+        value: {
+          version: 1,
+          kind: "mobile",
+          platform: "ios",
+          capabilities: {},
+          on: () => () => {},
+        },
+      });
+    });
     await signIn(page);
     await page.setViewportSize({ width: 390, height: 844 });
     await surface(page, "/account/identities", "SettingsPage");

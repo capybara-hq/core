@@ -84,7 +84,7 @@ describe("mobile size rules", () => {
     expect(at(".cb-object-row")).toContain(MOBILE_SIZE_QUERY);
     expect(at(".cb-bsheet")).toContain(MOBILE_SIZE_QUERY);
     expect(at(".cb-navrow")).toContain(MOBILE_SIZE_QUERY);
-    expect(at("[data-desktop-only]")).toEqual([TOUCH_QUERY]);
+    expect(at('html[data-shell="mobile"] [data-desktop-only]')).toEqual([TOUCH_QUERY]);
   });
 
   it("text fields are at least 16 px under the mobile sizes", () => {

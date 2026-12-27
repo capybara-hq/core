@@ -307,13 +307,17 @@ const Unavailable = ({ t }: { t: T }) => <Text tone="muted">{t("unavailable")}</
 
 /** Parts joined by ` · ` (or `sep`), as one key-value value. */
 function joined(parts: ReactNode[], sep = " · "): ReactNode {
-  return parts.map((p, i) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are in a fixed order
-    <Fragment key={i}>
-      {i > 0 ? sep : null}
-      {p}
-    </Fragment>
-  ));
+  return (
+    <Text pre>
+      {parts.map((p, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are in a fixed order
+        <Fragment key={i}>
+          {i > 0 ? sep : null}
+          {p}
+        </Fragment>
+      ))}
+    </Text>
+  );
 }
 
 /** `label n`, or `label 暂时无法读取` (muted) when the number could not be read. */
@@ -332,14 +336,14 @@ function KernelGroup({ health, t }: { health: AdminHealth; t: T }) {
     roles === null ? (
       <Unavailable t={t} />
     ) : (
-      joined(
-        ROLES.map((r) => (
-          <Fragment key={r}>
+      <Stack direction="row" wrap gap={8} align="baseline">
+        {ROLES.map((r) => (
+          <Text key={r}>
             {t(`roles.${r}`)}{" "}
             {roles[r] === 0 ? <Text tone="fail">{count(0)}</Text> : count(roles[r])}
-          </Fragment>
-        )),
-      )
+          </Text>
+        ))}
+      </Stack>
     );
   // The product version: the web app's (released in step with @capybara-hq/capybara), as the
   // account menu shows it
@@ -448,7 +452,7 @@ function ConnectionsGroup({ health, t }: { health: AdminHealth; t: T }) {
       ? [
           {
             k: t("connections.byProvider"),
-            v: sandboxes.byProvider.map((p) => `${p.provider} ${count(p.running)}`).join(" · "),
+            v: joined(sandboxes.byProvider.map((p) => `${p.provider} ${count(p.running)}`)),
           },
         ]
       : []),

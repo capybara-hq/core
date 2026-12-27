@@ -32,7 +32,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubPointer, stubWindowWidth } from "./support/width";
+import { stubMobileTouch, stubPointer, stubWindowWidth } from "./support/width";
 
 // the request config fills {product} with the platform name; unset here: the built-in one
 const en = withProductName(enCatalog, null);
@@ -517,9 +517,9 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/plugins/extensions/crm"));
   });
 
-  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
-  it("on touch an org admin reads the cards without upload, Fix or the admin sections", async () => {
-    stubPointer(true);
+  // Native mobile shell (design §6.72): readable, no admin configuration
+  it("in the mobile shell an org admin reads the cards without upload, Fix or the admin sections", async () => {
+    stubMobileTouch();
     const ON = { version: "1.0.0", upgradeAvailable: null };
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
@@ -535,20 +535,23 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     expect(screen.queryByText(en.filePreviewers.title)).toBeNull();
   });
 
-  it("with a fine pointer an org admin has the upload and Fix", async () => {
-    stubPointer(false);
-    const ON = { version: "1.0.0", upgradeAvailable: null };
-    stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
-        }),
-    });
-    await renderPlugins();
-    const list = await screen.findByRole("list", { name: en.plugins.title });
-    expect(within(list).getByRole("link", { name: en.plugins.action.fix })).toBeTruthy();
-    expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
-  });
+  it.each([true, false])(
+    "on Web (touch %s) an org admin has the upload and Fix",
+    async (coarse) => {
+      stubPointer(coarse);
+      const ON = { version: "1.0.0", upgradeAvailable: null };
+      stubApi({
+        [`GET ${ORG}/catalog`]: () =>
+          json(200, {
+            items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+          }),
+      });
+      await renderPlugins();
+      const list = await screen.findByRole("list", { name: en.plugins.title });
+      expect(within(list).getByRole("link", { name: en.plugins.action.fix })).toBeTruthy();
+      expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
+    },
+  );
 
   it("a member reads the cards without upload, the market tab, actions or the admin sections", async () => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });

@@ -81,3 +81,15 @@ export function stubInView() {
     },
   );
 }
+
+/** The legacy mobile shell still hands management off. A touch browser does not. */
+export function stubMobileTouch(width = 1024) {
+  vi.stubGlobal("capybaraShell", {
+    version: 1,
+    kind: "mobile",
+    platform: "ios",
+    capabilities: {},
+    on: () => () => {},
+  });
+  stubPointer(true, width);
+}

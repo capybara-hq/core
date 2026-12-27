@@ -244,6 +244,9 @@ describe("DataTable below 600: stacked rows", () => {
     expect(
       decls(narrow, ".cb-table .cb-table-el tbody .cb-table-row > td[data-label]::before"),
     ).toContain("content: attr(data-label);");
+    expect(
+      decls(narrow, ".cb-table .cb-table-el tbody .cb-table-row > td[data-label]::before"),
+    ).toContain("white-space: normal;");
   });
 
   it("keeps the row menu and the checkbox in the card's first line", () => {

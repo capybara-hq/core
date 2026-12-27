@@ -17,12 +17,13 @@ import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { ClassForms, useClassForm } from "../shell/class-forms";
-import { menuWithoutDesktopOnly } from "../shell/desktop-only";
-import { useTouch } from "../shell/touch";
+import { DesktopOnly, menuWithoutDesktopOnly } from "../shell/desktop-only";
+import { useManagementHandoff } from "../shell/touch";
 import { Avatar, type AvatarValue } from "./avatar";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { MarkImage } from "./object-mark";
 import { type PersonLike, PersonName } from "./person-name";
+import { promotedAction } from "./promoted-action";
 import { rowActionsLabel } from "./row-actions-label";
 import { SkeletonBox, SkeletonText, useSkeletonAnnounces } from "./skeleton";
 
@@ -70,10 +71,10 @@ export type ObjectRowProps = {
     href?: string;
     onSelect?(): void;
     loading?: boolean;
-    /** An admin's configuration action: absent on a touch device (§6.72). */
+    /** An admin's configuration action: absent in the native touch shell (§6.72). */
     desktopOnly?: boolean;
   };
-  /** Items marked `desktopOnly` are absent on a touch device (§6.72). */
+  /** Items marked `desktopOnly` are absent in the native touch shell (§6.72). */
   menu?: MenuItem[];
   /**
    * An action of the row is running (spec §6.17): every button of the row is disabled until it
@@ -84,7 +85,13 @@ export type ObjectRowProps = {
 };
 
 /** A button or link at the row's right: the row action, or a menu's lone item. */
-type RowButton = { label: string; href?: string; onSelect?(): void; loading?: boolean };
+type RowButton = {
+  desktopOnly?: boolean;
+  label: string;
+  href?: string;
+  onSelect?(): void;
+  loading?: boolean;
+};
 
 /** What the list's one action sheet shows for the chosen row. */
 type SheetContent = { title: string; items: MenuItem[] };
@@ -230,10 +237,10 @@ export function ObjectRow({
 }: ObjectRowProps) {
   const Link = useDesignLink();
   const t = useDesignT();
-  // A touch device gets no desktop-only action or menu item (§6.72)
-  const touch = useTouch();
-  const action = givenAction?.desktopOnly === true && touch === true ? undefined : givenAction;
-  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, touch);
+  // The native touch shell gets no desktop-only action or menu item (§6.72)
+  const handoff = useManagementHandoff();
+  const action = givenAction?.desktopOnly === true && handoff === true ? undefined : givenAction;
+  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, handoff);
   // No menu of one (spec §6.7): a lone safe item is drawn as a second row action; a lone
   // destructive one stays in the menu; none, no menu.
   const actions = menuActions(menu ?? []);
@@ -242,12 +249,7 @@ export function ObjectRow({
   const waiting = busy === true || actionLoading;
   // The spinner goes where the running action is: the row action, else the menu (or its lone item)
   const menuLoading = busy === true && !actionLoading;
-  const single: RowButton | undefined = lone && {
-    label: lone.label,
-    ...(menuLoading ? { loading: true } : {}),
-    ...(lone.href !== undefined ? { href: lone.href } : {}),
-    ...(lone.onSelect ? { onSelect: lone.onSelect } : {}),
-  };
+  const single = lone && promotedAction(lone, menuLoading);
   const slots: (RowButton | undefined)[] = [action, single];
   const hasMeta = meta !== undefined && meta.length > 0;
 
@@ -310,23 +312,26 @@ export function ObjectRow({
     else setOwnSheetOpen(true);
   };
   const press = useLongPress(openSheet, { enabled: pressable });
-  const button = (a: RowButton, i: number) =>
-    a.href !== undefined ? (
-      <LinkButton key={i} href={a.href} variant="default" density="dense">
-        {a.label}
-      </LinkButton>
-    ) : (
-      <Button
-        key={i}
-        variant="default"
-        density="dense"
-        loading={a.loading === true}
-        disabled={waiting}
-        {...(a.onSelect ? { onClick: a.onSelect } : {})}
-      >
-        {a.label}
-      </Button>
-    );
+  const button = (a: RowButton, i: number) => {
+    const control =
+      a.href !== undefined ? (
+        <LinkButton key={i} href={a.href} variant="default" density="dense">
+          {a.label}
+        </LinkButton>
+      ) : (
+        <Button
+          key={i}
+          variant="default"
+          density="dense"
+          loading={a.loading === true}
+          disabled={waiting}
+          {...(a.onSelect ? { onClick: a.onSelect } : {})}
+        >
+          {a.label}
+        </Button>
+      );
+    return a.desktopOnly ? <DesktopOnly key={i}>{control}</DesktopOnly> : control;
+  };
   return (
     <>
       <li

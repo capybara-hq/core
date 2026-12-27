@@ -872,7 +872,7 @@
     "nestedTernaries": 1
   },
   "packages/design/src/display/card-grid.tsx": {
-    "lines": 881,
+    "lines": 878,
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
@@ -956,7 +956,7 @@
   },
   "packages/design/src/shell/app-shell.tsx": {
     "complexFunctions": 2,
-    "nestedTernaries": 8
+    "nestedTernaries": 7
   },
   "packages/design/src/shell/body.tsx": {
     "complexFunctions": 1,

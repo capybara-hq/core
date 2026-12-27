@@ -11,7 +11,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubPointer, stubWindowWidth } from "./support/width";
+import { stubMobileTouch, stubPointer, stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -270,8 +270,8 @@ describe("技能库列表（ListPage）", () => {
     expect(within(list).getByText("skill-c")).toBeTruthy();
   });
 
-  it("on touch an org admin has no upload; with a fine pointer they do (design §6.72)", async () => {
-    stubPointer(true);
+  it("in the mobile shell an org admin has no upload; with a fine pointer they do (design §6.72)", async () => {
+    stubMobileTouch();
     stubApi({ [`GET ${BASE}`]: () => json(200, { skills: [skill("s1", "pdf-tools")] }) });
     await renderSkills();
     await screen.findByText("pdf-tools");
