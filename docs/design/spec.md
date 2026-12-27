@@ -1802,7 +1802,7 @@ States: `idle`, `new`, `running`, `attachments`, `focus`, `no-effort`, `skill`, 
 | composer-options | compact | border-top-left-radius | radius.control-default |
 | composer-options | compact | color | color.muted |
 | composer-context-meter | compact | width | 34 |
-| picker | compact-place | height | 32 |
+| picker | compact-place | height | 24 |
 | picker | compact-place | color | color.ink |
 | picker | compact-place | padding-left | 6 |
 | send | compact-place | margin-right | 0 |
