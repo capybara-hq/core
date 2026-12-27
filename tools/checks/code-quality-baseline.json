@@ -1647,11 +1647,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/extensions/host.ts": {
-    "lines": 7500,
-    "complexFunctions": 9,
-    "nestedTernaries": 8
-  },
   "packages/kernel/src/extensions/instance.ts": {
     "nestedTernaries": 1
   },
