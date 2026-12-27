@@ -24,11 +24,33 @@ service on every read can prompt the owner while opening unrelated conversations
   an invalid preference or transfer it to a different device or provider.
 - Preserve an explicitly chosen location. If a tool is unavailable there, never silently move the
   draft to another device or agent. Leave the draft intact and explain the next action.
-- On a cold device show one setup path for that device. Consent and any necessary sign-in remain
-  owner actions. On return, refresh the choices. Never require a second per-tool add.
+- Keep setup, service guidance and explicit single-device startup on the plugin page. File
+  approval stays on device details. The home Composer keeps its existing agent and location
+  controls. No setup shortcut or approval prompt there. Refresh the choices on return.
+  Never require a second per-tool add.
 - The visual owner confirms the shared interaction with the maintainer at all size classes before
   layout work. Reuse the shared Composer. The management surface should offer settings and a
   reversible visibility control without an add checklist.
+
+## Stable management reads
+
+A running device can report new usage while its tool list is unchanged. In rc.23 a passive
+refresh asked the kernel to ensure a running service again. The intermediate waiting state
+hid every chat action. Sorting by remaining quota also moved tools after the response.
+
+- Keep one device heading. Give each tool a stable place independent of usage, readiness
+  and refresh timing. Keep the previous observation and its time visible during background
+  work. A previous observation never authorizes launch. Recheck before starting.
+- Use only a running service for quota updates. A slow quota source
+  must not block the tool list or imply a service restart. Show a concrete action only when
+  needed. Distinguish device offline, service unavailable, tool sign-in and stale usage.
+- Preserve the ten-minute current and thirty-minute historical limits for eligible usage.
+  Keep unsupported readings out of the list and explain the reason in details. Never use
+  an old number after reset, loss of authority, a reported error or device disconnect.
+- Within the plugin, load a dedicated setup view for exactly one owner device. Its status
+  query reads existing observations without requesting a start, claiming work or mounting
+  fleet queries. Revalidate the device at explicit startup. Reject an invalid id without
+  falling back to all devices. A waiting start alone does not prove a pending file decision.
 
 ## Discovery, preferences and authority
 
@@ -41,20 +63,25 @@ cannot be distinguished from a never-created row. Do not claim historical deleti
 Replace removal from the picker with a persistent hide. A reset of defaults must preserve visibility.
 Only explicit settings actions write preferences. Keep the existing table and owner keys.
 
-A passive picker read must not request new machine consent. Restrict new automatic probes to a
-confirmed running service on the owner's online device, with host services enabled and no rotation,
-pending start, denial or block. Use the existing guarded detection path without a start-on-miss
-fallback for passive discovery. Respect shared refresh claims and the existing freshness interval.
-Preserve explicit owner retry for failed startup. No directory scan, account sign-in, automatic
-approval, session creation or quota probe for every detected tool merely because the picker opened.
-Management may request quota via its existing scoped refresh mechanism for visible eligible tools.
+The service already reports inventory on startup. Remember those tools and their last
+reported options. Opening the picker, reading management, refreshing quota and polling an
+existing conversation must not rescan the inventory at a time threshold. Display time is
+independent of device authorization. Show a missing first report as unknown. Keep a manual
+rescan for new installations and account changes. No automatic startup, approval, sign-in
+or new conversation on read. An explicit rescan uses the owner's selected, online and
+running service with host services enabled and no rotation, pending start, denial or block.
+
+Management may refresh usage silently on eligible running services using the existing
+ten-minute cadence and shared claims. This cannot trigger an inventory scan or make a
+known tool disappear. A tool whose previous report allowed opening a draft can still
+open a draft. Verifying actual use is a separate operation.
 
 Use the same eligibility and option resolution for listing, first start and settings validation.
 Separate installation, login and reachability. Keep the existing unknown-login policy and sign-in
 guidance. Never label unknown as verified. A negative detection, explicit sign-out, obsolete
 version or revoked ownership cannot become launchable through a preference. A cold cache alone
 does not prove readiness. A stale detection may seed display during revalidation but must not
-authorize a new start on its own. Permit a bounded fresh read for the chosen device and fail
+authorize a new start on its own. Verify only the selected tool on its bound device at launch and fail
 closed with a retry path when it cannot be confirmed. Preserve unverified-version warnings.
 
 Revalidate the owner, target, device, options and machine policy at the existing authority boundaries.
