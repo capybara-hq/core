@@ -27,7 +27,7 @@ import { DragFill } from "./drag-fill";
 import { OnboardingChecklistPopover, type OnboardingChecklistProps } from "./onboarding-checklist";
 import { type PreferenceBarProps, ThemeToggle } from "./preference-bar";
 import { Conversations, type SidebarConversations, useRoving } from "./sidebar-conversations";
-import { keepSidebarEdit } from "./sidebar-escape";
+import { keepSidebarEdit, morePlacement } from "./sidebar-overlay";
 import { type SizeClass, useSizeClass } from "./size-class";
 import { useHydrated } from "./use-media-query";
 
@@ -901,7 +901,6 @@ function AdminEntry({ href, rail }: { href: string; rail: boolean }) {
   );
 }
 
-/** The nav items; More opens a flyout beside the sidebar or the rail. */
 function SidebarNav({
   p,
   rail,
@@ -915,7 +914,7 @@ function SidebarNav({
   const t = useDesignT();
   const Link = useDesignLink();
   const ctx = p.context;
-  const compact = useSizeClass() === "compact";
+  const placement = morePlacement(useSizeClass());
   const work = ctx.kind === "work";
   const groups = ctx.kind === "admin" ? ctx.groups.filter((g) => g.items.length > 0) : [];
   const primary = work
@@ -1089,8 +1088,7 @@ function SidebarNav({
         <Menu
           key="more"
           items={moreItems}
-          side={compact ? "bottom" : "right"}
-          sideOffset={compact ? SIZES.space[1] : SIZES.space[3]}
+          {...placement}
           label={moreLabel}
           open={moreOpen}
           onOpenChange={setMoreOpen}

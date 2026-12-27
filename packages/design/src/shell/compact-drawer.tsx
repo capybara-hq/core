@@ -5,7 +5,7 @@ import { useDesignT } from "../provider";
 import { NavDrawer, type NavDrawerProps } from "./nav-drawer";
 import { OnboardingChecklistEntry, OnboardingChecklistSheet } from "./onboarding-checklist";
 import { SidebarPanel, type SidebarProps } from "./sidebar";
-import { keepSidebarEdit } from "./sidebar-escape";
+import { keepSidebarEdit } from "./sidebar-overlay";
 
 export function CompactDrawer({
   native,
