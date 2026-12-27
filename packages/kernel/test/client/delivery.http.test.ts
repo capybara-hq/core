@@ -512,6 +512,11 @@ describe("client delivery", () => {
     vi.spyOn(store, "write").mockImplementation(async (st) => {
       if (st.plugin !== "cx-off") await write(st);
     });
+    // A lagging replica still includes this install in its prune set after uninstall.
+    const prune = store.prune.bind(store);
+    vi.spyOn(store, "prune").mockImplementation((keep, staleSeconds) =>
+      prune([...keep, "cx-off"], staleSeconds),
+    );
     const install = await env.db
       .selectFrom("extension_installs")
       .selectAll()
