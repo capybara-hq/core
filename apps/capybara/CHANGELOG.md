@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.270
+
+### Patch Changes
+
+- c2a8645: Sort organization extensions by page language so the browser preserves the server's card order during hydration.
+- 6204019: Retain the latest local agent launch and its confirmed end across replicas and cleanup of stopped work.
+- Updated dependencies [6204019]
+  - @capybara-hq/kernel@0.1.0-rc.236
+
 ## 0.1.0-rc.269
 
 ### Patch Changes
