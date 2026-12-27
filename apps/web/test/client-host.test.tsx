@@ -998,6 +998,32 @@ describe("the browser kill switch", () => {
     expect(reload).toHaveBeenCalledOnce();
   });
 
+  it("checks for missed kills even while the loss check is still pending", async () => {
+    const es = await rootServing(setOf(item()));
+    let complete!: (answer: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      complete = resolve;
+    });
+    let first = true;
+    calls = stubApi({
+      "GET /api/v1/orgs/o1/ui/client": () => {
+        if (!first) return json(200, { ...setOf(), killed: [BUILD] });
+        first = false;
+        return pending;
+      },
+    });
+    act(() => es.giveUp());
+    expect(setReads()).toBe(1);
+    act(() => window.dispatchEvent(new Event("online")));
+    act(() => FakeEventSource.instances.at(-1)?.emit("open"));
+    await flush();
+    expect(setReads()).toBe(2);
+    expect(reload).toHaveBeenCalledOnce();
+    complete(json(200, setOf(item())));
+    await flush();
+    expect(registryText()).toBe("fake-client:disabled[]");
+  });
+
   it("rechecks a terminal server error without restarting the stream on return", async () => {
     const es = await rootServing(setOf(item()));
     const reads = setReads();

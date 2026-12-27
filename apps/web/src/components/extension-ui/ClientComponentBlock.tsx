@@ -25,7 +25,7 @@ import { deploymentSettingsQuery } from "../../lib/query/admin";
 import { retryOnMountOf } from "../../lib/query/client";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { pluginQueryQuery } from "../../lib/query/ui";
+import { pluginQueryQuery, refreshUiViews } from "../../lib/query/ui";
 import {
   openUiStream,
   postUiAction,
@@ -414,7 +414,9 @@ export function ComponentHost({
       orgId === null
         ? keys.deployment().pluginQueries(plugin, id)
         : keys.org(orgId).pluginQueries(plugin, id);
-    const all = () => void qc.invalidateQueries({ queryKey });
+    // Joining an unfinished first read can leave its pre-disconnect result in the cache.
+    // Coalesce invalidations behind it so one fresh read follows.
+    const all = () => refreshUiViews(qc, queryKey);
     // the first open reads only what was read before the subscription started: a query answered
     // after that (a page load's first read) is not fetched a second time, nor is one still in
     // flight cancelled and sent again

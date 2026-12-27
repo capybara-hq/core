@@ -190,7 +190,7 @@ function renderBoard(
 }
 
 const realLoad = ClientHost.load;
-let itemsAnswer: () => Response;
+let itemsAnswer: () => Response | Promise<Response>;
 beforeEach(() => {
   resetNavigation(`/p/${PLUGIN}/board`);
   sessionStorage.clear();
@@ -574,6 +574,33 @@ describe("component queries", () => {
     expect(screen.getByText(en.pluginPage.liveLost)).toBeTruthy();
     expect(screen.getByTestId("q-items").textContent).toContain("Alpha3");
   });
+
+  it.each([0, 3])(
+    "reads again after a first query spanning recovery and %i intervening frames",
+    async (frames) => {
+      let complete!: (answer: Response) => void;
+      const pending = new Promise<Response>((resolve) => {
+        complete = resolve;
+      });
+      itemsAnswer = () => pending;
+      renderBoard(Board as ComponentType<never>);
+      await waitFor(() => expect(queries("items")).toHaveLength(1));
+      const streams = () => FakeEventSource.instances.filter((e) => e.url === `${ORG}/ui/stream`);
+      act(() => streams()[0]?.giveUp());
+      act(() => window.dispatchEvent(new Event("online")));
+      expect(streams()).toHaveLength(2);
+      act(() => {
+        streams()[1]?.emit("open");
+        for (let i = 0; i < frames; i++)
+          streams()[1]?.emit("ui", { plugin: PLUGIN, contribution: "board", queries: true });
+      });
+      expect(queries("items")).toHaveLength(1);
+      itemsAnswer = () => json(200, { data: { items: [{ id: "a", title: "Current" }] } });
+      complete(json(200, { data: { items: [{ id: "a", title: "Old" }] } }));
+      await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Current"));
+      expect(queries("items")).toHaveLength(2);
+    },
+  );
 
   it("refreshes a query when transport failed before first open", async () => {
     renderBoard(Board as ComponentType<never>);
