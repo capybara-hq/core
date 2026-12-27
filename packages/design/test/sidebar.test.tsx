@@ -782,6 +782,7 @@ describe("Sidebar conversations", () => {
     const actions = screen.getAllByRole("button", { name: "会话操作：研究助手 会话 1" });
     expect(actions).toHaveLength(1);
     await user.click(actions[0] as HTMLElement);
+    expect((await screen.findByRole("menu")).dataset.density).toBe("dense");
     await user.click(await screen.findByRole("menuitem", { name: "重命名" }));
     const input = await screen.findByRole("textbox", { name: "会话标题" });
     expect((input as HTMLInputElement).value).toBe("研究助手 会话 1");

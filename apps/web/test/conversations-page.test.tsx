@@ -174,6 +174,13 @@ describe("/conversations", () => {
 
   it("resolves the mobile recent row even outside the loaded groups", async () => {
     stubWindowWidth(390);
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      capabilities: {},
+      on: () => () => {},
+    });
     const recent = {
       ...conv("ct", "", "Draft", TODAY),
       agentId: null,

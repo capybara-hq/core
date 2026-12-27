@@ -148,50 +148,50 @@ for (const touch of [true, false]) {
     for (const route of TEMPLATE_ROUTES) {
       test(route, async ({ page }) => {
         await open(page, route, "dark");
-        const small = await findSmallTargets(page);
-        expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
+        const small = await findSmallTargets(page, undefined, touch ? 44 : 24);
+        expect(small.out, "controls below the pointer target size").toEqual([]);
       });
     }
 
-    // the member pages: the same 44 x 44 rule on the real views
+    // the member pages: the same pointer target rule on the real views
     for (const p of MEMBER_PAGES) {
       test(`member ${p}`, async ({ page }) => {
         await open(page, memberRoute(p), "dark");
-        const small = await findSmallTargets(page);
-        expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
+        const small = await findSmallTargets(page, undefined, touch ? 44 : 24);
+        expect(small.out, "controls below the pointer target size").toEqual([]);
+      });
+    }
+    for (const p of ADMIN_PAGES) {
+      test(`org ${p}`, async ({ page }) => {
+        await open(page, orgRoute(p), "dark");
+        const small = await findSmallTargets(page, undefined, touch ? 44 : 24);
+        expect(small.out, "controls below the pointer target size").toEqual([]);
       });
     }
 
-    // the org admin pages: the same 44 x 44 rule at 390 with a fine pointer (maintainer decision)
-    if (!touch) {
-      for (const p of ADMIN_PAGES) {
-        test(`org ${p}`, async ({ page }) => {
-          await open(page, orgRoute(p), "dark");
-          const small = await findSmallTargets(page);
-          expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
-        });
-      }
-
-      // the super admin pages: the 44 x 44 rule and no horizontal page scroll at 390
-      for (const p of SUPER_ADMIN_PAGES) {
-        test(`platform ${p}`, async ({ page }) => {
-          await open(page, platformRoute(p), "dark");
-          // A page with an open Sheet: the sheet covers the page at 390, so its own controls are
-          // probed once its slide-in has ended; the page under it is its own route.
-          const sheet = p.endsWith("-sheet");
-          if (sheet) {
-            await page.waitForFunction(() =>
-              document.getAnimations().every((a) => a.playState !== "running"),
-            );
-          }
-          const small = await findSmallTargets(page, sheet ? ".cb-sheet" : undefined);
-          expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
-          const overflow = await page.evaluate(
-            () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    // the super admin pages: the pointer target rule and no horizontal page scroll at 390
+    for (const p of SUPER_ADMIN_PAGES) {
+      test(`platform ${p}`, async ({ page }) => {
+        await open(page, platformRoute(p), "dark");
+        // A page with an open Sheet: the sheet covers the page at 390, so its own controls are
+        // probed once its slide-in has ended; the page under it is its own route.
+        const sheet = p.endsWith("-sheet");
+        if (sheet) {
+          await page.waitForFunction(() =>
+            document.getAnimations().every((a) => a.playState !== "running"),
           );
-          expect(overflow, "horizontal page scroll in px").toBeLessThanOrEqual(0);
-        });
-      }
+        }
+        const small = await findSmallTargets(
+          page,
+          sheet ? ".cb-sheet" : undefined,
+          touch ? 44 : 24,
+        );
+        expect(small.out, "controls below the pointer target size").toEqual([]);
+        const overflow = await page.evaluate(
+          () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        );
+        expect(overflow, "horizontal page scroll in px").toBeLessThanOrEqual(0);
+      });
     }
   });
 }

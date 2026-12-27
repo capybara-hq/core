@@ -20,11 +20,12 @@ import type { MenuItem } from "../overlays/menus";
 import { useDesignLink, useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
 import { BandSearch } from "./band-search";
+import { CompactDrawer } from "./compact-drawer";
 import { DragFill } from "./drag-fill";
 import { backTarget, FloatingBar, type FloatingLead, routeCommitted } from "./floating-bar";
 import { INSET_SETTLE_MS, KEYBOARD_INSET_SETTLED_EVENT } from "./keyboard-settled";
 import { useNativeStrip } from "./native-strip";
-import { type DrawerNavData, NavDrawer } from "./nav-drawer";
+import type { DrawerNavData } from "./nav-drawer";
 import type { OnboardingChecklistProps } from "./onboarding-checklist";
 import { keyboardInset } from "./pointer";
 import { SetupSteps } from "./setup-steps";
@@ -160,6 +161,12 @@ export function AppShell({
   // The medium rail's drawer (the full sidebar over the content): its toggle sits in the rail, or
   // in the desktop's top band (below); it never changes the collapsed choice.
   const [sidebarDrawerOpen, setSidebarDrawerOpen] = useState(false);
+  const nativeDrawer = nativeNav !== undefined || shellKind === "mobile";
+  const drawerRoute = useRef(pathname);
+  useEffect(() => {
+    if (sizeClass !== "compact" || drawerRoute.current !== pathname) setDrawerOpen(false);
+    drawerRoute.current = pathname;
+  }, [pathname, sizeClass]);
   const [ownCollapsed, setOwnCollapsed] = useState(false);
   const collapsed = collapsedProp ?? ownCollapsed;
   const setCollapsed = (next: boolean) => {
@@ -674,7 +681,9 @@ export function AppShell({
         ) : null}
       </div>
       {drawer ? (
-        <NavDrawer
+        <CompactDrawer
+          native={nativeDrawer}
+          sidebar={sidebar}
           open={drawerOpen}
           onOpenChange={setDrawerOpen}
           pathname={pathname}

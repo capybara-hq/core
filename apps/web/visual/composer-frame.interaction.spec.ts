@@ -56,8 +56,8 @@ for (const width of [320, 390, 1280]) {
     expect(field.left - frame.left).toBeCloseTo(3, 0);
     expect(frame.right - field.right).toBeCloseTo(3, 0);
     expect(frame.bottom - field.bottom).toBeCloseTo(3, 0);
-    expect(field.top - tray.top).toBeCloseTo(width < 600 ? 36 : 32, 0);
-    expect(device.bottom - device.top).toBeCloseTo(width < 600 ? 32 : 24, 0);
+    expect(field.top - tray.top).toBeCloseTo(32, 0);
+    expect(device.bottom - device.top).toBeCloseTo(24, 0);
     expect(device.left - frame.left).toBeCloseTo(9, 0);
     expect(device.top - tray.top).toBeCloseTo(field.top - device.bottom, 0);
     expect(icon.left).toBeCloseTo(editor.left, 0);

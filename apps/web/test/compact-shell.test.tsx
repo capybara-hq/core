@@ -149,7 +149,38 @@ describe("the floating row in the frame", () => {
   });
 });
 
-describe("the drawer from the menu button", () => {
+function mobileShell() {
+  vi.stubGlobal("capybaraShell", {
+    version: 1,
+    kind: "mobile",
+    platform: "ios",
+    capabilities: {},
+    on: () => () => {},
+  });
+}
+
+describe("responsive Web navigation", () => {
+  it.each([true, false])(
+    "shares the workspace sidebar on narrow Web (touch %s)",
+    async (coarse) => {
+      phone(coarse);
+      renderFrame(shellOf(ME, pending));
+      await userEvent.click(menuButton() as HTMLElement);
+      const panel = drawerEl() as HTMLElement;
+      expect(panel.querySelector('[data-part="sidebar"][data-mode="full"]')).not.toBeNull();
+      expect(panel.querySelector('[data-part="drawer-account"]')).toBeNull();
+      expect(
+        panel.querySelector('[data-part="admin-entry"]')?.hasAttribute("data-desktop-only"),
+      ).toBe(true);
+      expect(panel.querySelector('[data-part="new-conversation"]')?.getAttribute("href")).toBe("/");
+      await userEvent.click(within(panel).getByRole("button", { name: "隐藏侧栏" }));
+      await waitFor(() => expect(drawerEl()).toBeNull());
+    },
+  );
+});
+
+describe("the native drawer from the menu button", () => {
+  beforeEach(mobileShell);
   it("holds the sections with the count, the more level, 全部会话, the account row and 新会话", async () => {
     renderFrame(shellOf(ME, pending));
     await userEvent.click(menuButton() as HTMLElement);
@@ -328,6 +359,7 @@ describe("back closes the overlays first (Decision 25)", () => {
   });
 
   it("the account sheet over the drawer: back closes the sheet, then the drawer", async () => {
+    mobileShell();
     renderFrame(shellOf(ME, pending));
     await userEvent.click(menuButton() as HTMLElement);
     await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: /Grant/ }));
@@ -393,12 +425,14 @@ describe("management pages on touch (Task 29)", () => {
   });
 
   it("the drawer has no data-desktop-only entry", async () => {
+    mobileShell();
     renderFrame(shellOf(ME, pending));
     await userEvent.click(menuButton() as HTMLElement);
     expect((drawerEl() as HTMLElement).querySelector("[data-desktop-only]")).toBeNull();
   });
 
   it("shows a non-interactive desktop admin hint in the compact drawer for super admins (zh and en) and nothing for non-super-admins", async () => {
+    mobileShell();
     // Super admin in zh: hint appears above the account row and is non-interactive
     renderFrame(shellOf(ME, pending), <p>page body</p>, { locale: "zh" });
     await userEvent.click(menuButton() as HTMLElement);

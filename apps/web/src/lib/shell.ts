@@ -1,6 +1,10 @@
 "use client";
 
-import type { NativeHandlers, NativeNavHandle } from "@capybara-hq/design";
+import {
+  type NativeHandlers,
+  type NativeNavHandle,
+  readShellEnvironment,
+} from "@capybara-hq/design";
 import * as React from "react";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
@@ -140,6 +144,15 @@ export function useShellCapability<T extends object>(key: string): T | undefined
   assertKey(key);
   const snapshot = useCallback(() => cached<T>(key), [key]);
   return useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+}
+
+/** The embedded mobile drawer alone reads the time-sorted recent list. */
+export function useMobileShell(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => readShellEnvironment(window)?.kind === "mobile",
+    () => false,
+  );
 }
 
 type Dispatcher = Record<string, unknown> | null | undefined;

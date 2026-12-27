@@ -144,7 +144,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
  * A size-table value: a literal number (px), a size path without the `size.` prefix
  * (`row.default`, `pad.default.x`, `type.body`, `type.body.line`), `color.<token>` for `theme`, or
  * a percentage literal (`50%`, a circle's radius; measured as its number). With `mobile` (a state
- * measured in a phone window, where `MOBILE_SIZE_QUERY` holds) a size path takes its `touch.size`
+ * measured on a touch device, where `MOBILE_SIZE_QUERY` holds) a size path takes its `touch.size`
  * override when tokens.json has one (spec §2.5 "Mobile sizes").
  */
 export function resolveToken(

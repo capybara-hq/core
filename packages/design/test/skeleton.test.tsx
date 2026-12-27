@@ -134,17 +134,13 @@ describe("PageHeader loading", () => {
 
   it("the placeholders follow the loaded parts' phone sizes below 640", () => {
     const shell = css("shell.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    // Every rule of the phone block, read as a plain rule list (the openers dropped).
-    const phone = shell.slice(shell.indexOf(".cb-pageheader-tabs .cb-pageheader-tab-slots"));
-    // the mobile size tab (display.css, under MOBILE_SIZE_QUERY) is touch.hit high
+    const phone = shell.slice(shell.indexOf("@media not all and (min-width: 600px)"));
     const display = css("display.css").replace(/\/\*[\s\S]*?\*\//g, "");
-    const opener = display.indexOf("@media (max-width: 599px), (pointer: coarse)");
-    const mobile = display.slice(display.indexOf("{", opener) + 1);
-    const loadedTab = declared(mobile, ".cb-tab", "height");
-    expect(loadedTab).toBe("var(--cb-touch-hit)");
-    expect(declared(phone, ".cb-pageheader-tabs .cb-pageheader-tab-slots", "height")).toBe(
-      loadedTab,
-    );
+    expect(declared(shell, ".cb-pageheader-tab-slots", "height")).toBe("var(--cb-control-default)");
+    expect(declared(display, ".cb-tab", "height")).toBe("var(--cb-control-default)");
+    expect(
+      declared(phone, ".cb-pageheader-tabs .cb-pageheader-tab-slots", "height"),
+    ).toBeUndefined();
     // The head's actions keep the control height (44 under the mobile sizes), so their
     // placeholders keep the default control block too: no phone override.
     expect(declared(phone, ".cb-pageheader-actions .cb-skeleton-box", "height")).toBeUndefined();
