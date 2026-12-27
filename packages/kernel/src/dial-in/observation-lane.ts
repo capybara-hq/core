@@ -1,0 +1,206 @@
+import {
+  decodeLocalObservationMachineFrame,
+  encodeLocalObservationKernelFrame,
+  LOCAL_OBSERVATION_TAG,
+  type LocalObservationKernelFrame,
+  type LocalObservationMachineFrame,
+  localObservationMaxRows,
+} from "@capybara-hq/plugin-sdk";
+
+const FRAMES = 8;
+const BYTES = 64 * 1024;
+const ROWS = 512;
+const CONTROL_INTERVAL_MS = 20_000;
+type Window = Pick<LocalObservationKernelFrame, "generation" | "incarnation" | "challenge">;
+type Launch = Pick<Window, "generation" | "incarnation">;
+
+/** Pass this bound to selectObservationBindings. Only its cursor advances the window.
+ * Eight SDK frames at most 8 KiB each fit both the outgoing and return budgets. */
+export function observationSelectionLimit(maxFrameBytes: number) {
+  if (!Number.isSafeInteger(maxFrameBytes) || maxFrameBytes <= 0) return 0;
+  return Math.min(ROWS, FRAMES * localObservationMaxRows(maxFrameBytes));
+}
+
+/** Encode the entire selected page before sending any fragment. */
+export function observationFragments(
+  maxFrameBytes: number,
+  window: Window,
+  treeIds: readonly string[],
+): Uint8Array[] {
+  if (
+    !treeIds.length ||
+    treeIds.length > observationSelectionLimit(maxFrameBytes) ||
+    new Set(treeIds).size !== treeIds.length
+  )
+    return [];
+  const size = localObservationMaxRows(maxFrameBytes);
+  const total = Math.ceil(treeIds.length / size);
+  try {
+    return Array.from({ length: total }, (_, index) =>
+      encodeLocalObservationKernelFrame(
+        {
+          type: "challenge",
+          generation: window.generation,
+          incarnation: window.incarnation,
+          challenge: window.challenge,
+          index,
+          total,
+          treeIds: treeIds.slice(index * size, (index + 1) * size),
+        },
+        maxFrameBytes,
+      ),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function same(a: Launch, b: Launch) {
+  return a.generation === b.generation && a.incarnation === b.incarnation;
+}
+
+type Job = { frame: LocalObservationMachineFrame; cancelled: boolean };
+type Validate = (frame: LocalObservationMachineFrame, current: () => boolean) => Promise<void>;
+
+/** One per authenticated socket after bilateral negotiation. This disposable queue
+ * never establishes authority. Recheck current() after PG awaits, then atomically
+ * check the shared generation, challenge and sequence at publication. Never await
+ * this lane on the device's ordinary message, cancellation or shutdown paths. */
+export class ObservationLane {
+  private closed = false;
+  private queue: Job[] = [];
+  private active?: Job;
+  private scheduled?: NodeJS.Immediate;
+  private controls: number[] = [];
+  // Preserve the latest server-issued identity between windows. A pending
+  // callback from an earlier launch must not become current again.
+  private latest?: Window;
+  private retired = false;
+  private window?: Window;
+  private frames = 0;
+  private bytes = 0;
+  private rows = 0;
+
+  constructor(
+    private readonly maxFrameBytes: number,
+    private readonly validate: Validate,
+    // Retire the shared observation generation without closing the device socket.
+    private readonly onControlOverflow: () => void | Promise<void>,
+  ) {}
+
+  private eligible(f: Launch) {
+    return !this.latest || f.generation > this.latest.generation || same(f, this.latest);
+  }
+
+  /** Called only by the gateway on fresh issuance, before sending the challenge.
+   * The shared per-device budget for early issuance is enforced by the issuer. */
+  rotate(window: Window | undefined) {
+    if (this.closed) return;
+    if (window) {
+      if (!this.eligible(window) || this.latest?.challenge === window.challenge) return;
+      if (this.retired && this.latest && same(this.latest, window)) return;
+      this.retired = false;
+      this.latest = this.window = { ...window };
+    } else delete this.window;
+    this.frames = this.bytes = this.rows = 0;
+    this.queue = this.queue.filter(({ frame }) => frame.type !== "report");
+    if (this.active?.frame.type === "report") this.active.cancelled = true;
+  }
+
+  close() {
+    this.closed = true;
+    this.queue = [];
+    if (this.scheduled) clearImmediate(this.scheduled);
+  }
+
+  /** Charge all tag-2 traffic before decoding. The v1 common header reserves
+   * byte 2 for kind. Only fixed-size controls use the separate control budget.
+   * A malformed report pays for both header claims and bytes actually present. */
+  private charge(raw: Uint8Array) {
+    if ((raw[2] === 1 && raw.byteLength === 71) || (raw[2] === 2 && raw.byteLength === 23))
+      return this.control();
+    if (!this.window || this.frames >= FRAMES) return false;
+    this.frames++;
+    this.bytes += raw.byteLength;
+    this.rows += Math.max(raw[43] ?? 0, Math.ceil((raw.byteLength - 44) / 17));
+    return this.bytes <= BYTES && this.rows <= ROWS;
+  }
+
+  private control() {
+    const now = performance.now();
+    this.controls = this.controls.filter((t) => now - t < CONTROL_INTERVAL_MS);
+    // Also bound the backlog if validation outlives the interval. Losing a
+    // retire could preserve stale evidence, so abandon only observation traffic.
+    const waiting = this.queue.filter((j) => j.frame.type !== "report").length;
+    const active = this.active && this.active.frame.type !== "report" ? 1 : 0;
+    if (this.controls.length >= FRAMES || waiting + active >= FRAMES) {
+      void this.disable();
+      return false;
+    }
+    this.controls.push(now);
+    return true;
+  }
+
+  private async disable() {
+    this.close();
+    try {
+      await this.onControlOverflow();
+    } catch {
+      // No retries on an uncertain shutdown. Receipts retain their original TTL.
+    }
+  }
+
+  /** Synchronous admission only. A successful offer does not confirm receipt. */
+  offer(raw: Uint8Array): boolean {
+    if (this.closed || raw[0] !== LOCAL_OBSERVATION_TAG || !this.charge(raw)) return false;
+    let frame: LocalObservationMachineFrame;
+    try {
+      frame = decodeLocalObservationMachineFrame(raw, this.maxFrameBytes);
+    } catch {
+      return false;
+    }
+    if (
+      frame.type === "report" &&
+      (!this.window || !same(frame, this.window) || frame.challenge !== this.window.challenge)
+    )
+      return false;
+    if (frame.type === "retire") {
+      if (this.latest && same(frame, this.latest)) {
+        this.retired = true;
+        this.rotate(undefined);
+      }
+      if (this.active?.frame.type === "register" && same(frame, this.active.frame))
+        this.active.cancelled = true;
+      this.queue = this.queue.filter((j) => j.frame.type !== "register" || !same(frame, j.frame));
+    }
+    this.queue.push({ frame, cancelled: false });
+    this.schedule();
+    return true;
+  }
+
+  private schedule() {
+    if (this.closed || this.active || this.scheduled || !this.queue.length) return;
+    this.scheduled = setImmediate(() => {
+      delete this.scheduled;
+      void this.next();
+    });
+  }
+
+  private async next() {
+    const job = this.queue.shift();
+    if (!job || this.closed) return;
+    this.active = job;
+    const current = () => {
+      if (this.closed || this.active !== job || job.cancelled) return false;
+      return this.eligible(job.frame);
+    };
+    try {
+      if (current()) await this.validate(job.frame, current);
+    } catch {
+      // Never retry uncertain receipts or propagate errors into normal traffic.
+    } finally {
+      delete this.active;
+      this.schedule();
+    }
+  }
+}
