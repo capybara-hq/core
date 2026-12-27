@@ -105,6 +105,21 @@ slots and a probe. It resends after 5 s. It cannot establish current liveness.
   this key disables observations until a new authenticated connection. A service
   replacement retires its incarnation under the same generation before a successor
   registers. Test a delayed close with the device lease still held.
+- A local Redis 7.4.11 ordering experiment reproduced two failure modes. Closing
+  before a delayed create leaves nothing to delete and the late create can then
+  publish a live generation under the retained lease. A device-wide closed marker
+  instead blocks an immediate successor. Use a separate key per lease, with a
+  private key suffix derived inside the kernel. During authenticated readiness
+  reserve a short-lived pending value exactly once under the current lease. Pending
+  has no serving rights. After its acknowledgement, check that this socket still
+  holds the lease and is ready before submitting activation. Never retry reservation
+  after acknowledgement. Activation must atomically match both the lease and the
+  exact pending value, replacing it with the live generation only if still present.
+  Cleanup removes either matching phase. Closing before reservation completes can
+  leave only an inert pending value until expiry. Closing after it completes fences
+  a delayed activation. Heartbeat can renew only an existing live generation.
+  Test key loss, command retries and reconnect during each transition using the
+  actual gateway. The isolated Redis exercise covers ordering, not socket delivery.
 - Use the authoritative latest admitted tree and its exact grants from PostgreSQL.
   Require the same running binding ID and revision without retirement or pending
   stop at validation and projection. Recheck accepted delivery, current enrollment,
