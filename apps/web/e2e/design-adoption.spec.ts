@@ -96,3 +96,64 @@ test.describe("Touch management boundaries", () => {
     }
   });
 });
+
+test("a single opt-in detail visualization fills the remaining space without widening the column", async ({
+  page,
+}) => {
+  await page.goto("/dev/ui/templates/detail");
+  const frame = page
+    .locator('.cb-template[data-template="DetailPage"] .cb-body-frame[data-width="content"]')
+    .first();
+  await expect(frame).toBeVisible();
+  await hydrated(page);
+  await page.evaluate(() => document.fonts.ready);
+  // Stand in for a component slot. Core's browser suite does not install official plugins.
+  await frame.evaluate((node) => {
+    const graph = document.createElement("div");
+    graph.style.minHeight = "520px";
+    node.replaceChildren(graph);
+  });
+  for (const width of [1440, 390, 840, 320]) {
+    await page.setViewportSize({ width, height: 960 });
+    const normalWidth = await frame.evaluate((node) => {
+      const graph = node.firstElementChild;
+      graph?.removeAttribute("data-cb-fill-body");
+      const width = node.getBoundingClientRect().width;
+      graph?.setAttribute("data-cb-fill-body", "true");
+      return width;
+    });
+    await expect
+      .poll(() =>
+        frame.evaluate((node, normalWidth) => {
+          const root = node.closest(".cb-template");
+          const content = node.parentElement;
+          const graph = node.firstElementChild;
+          if (!root || !content || !graph) return false;
+          const gap = root.getBoundingClientRect().bottom - graph.getBoundingClientRect().bottom;
+          return (
+            Math.abs(gap - Number.parseFloat(getComputedStyle(content).paddingBottom)) < 1 &&
+            graph.getBoundingClientRect().width === normalWidth &&
+            node.scrollWidth <= node.clientWidth
+          );
+        }, normalWidth),
+      )
+      .toBe(true);
+    await page.setViewportSize({ width, height: 440 });
+    await expect
+      .poll(() =>
+        frame.evaluate((node, compact) => {
+          const scroller = compact ? node.closest(".cb-template") : node.parentElement;
+          return (
+            node.firstElementChild?.clientHeight === 520 &&
+            scroller !== null &&
+            scroller.scrollHeight > scroller.clientHeight &&
+            getComputedStyle(scroller).overflowY === "auto"
+          );
+        }, width < 600),
+      )
+      .toBe(true);
+  }
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await frame.evaluate((node) => node.append(document.createElement("div")));
+  await expect.poll(() => frame.evaluate((node) => node.firstElementChild?.clientHeight)).toBe(520);
+});
