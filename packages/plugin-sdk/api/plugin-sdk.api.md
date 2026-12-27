@@ -1560,6 +1560,12 @@ export function decodeDialInStreamData(message: Uint8Array): {
 };
 
 // @public
+export function decodeLocalObservationKernelFrame(message: Uint8Array, maxBytes: number): LocalObservationKernelFrame;
+
+// @public
+export function decodeLocalObservationMachineFrame(message: Uint8Array, maxBytes: number): LocalObservationMachineFrame;
+
+// @public
 export function decodeServiceNetworkAck(body: Uint8Array, expected: ServiceNetworkAck): ServiceNetworkAck | null;
 
 // @public
@@ -2552,6 +2558,12 @@ export function encodeConversationDeleted(conversationId: string): Uint8Array;
 
 // @public
 export function encodeDialInStreamData(streamId: string, data: Uint8Array): Uint8Array;
+
+// @public
+export function encodeLocalObservationKernelFrame(frame: LocalObservationKernelFrame, maxBytes: number): Uint8Array;
+
+// @public
+export function encodeLocalObservationMachineFrame(frame: LocalObservationMachineFrame, maxBytes: number): Uint8Array;
 
 // @public
 export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array;
@@ -4189,6 +4201,12 @@ export function lintPermissionPurposes(input: PermissionKeyInput, inline?: Reado
 export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
 
 // @public
+export const LOCAL_OBSERVATION_TAG = 2;
+
+// @public
+export const LOCAL_OBSERVATION_VERSION = 1;
+
+// @public
 export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
 
 // @public
@@ -4248,6 +4266,41 @@ export type LocalizedText = {
     zh: string;
     en: string;
 } | string;
+
+// @public
+export type LocalObservationKernelFrame = {
+    generation: number;
+    incarnation: string;
+} & {
+    type: "challenge";
+    challenge: string;
+    index: number;
+    total: number;
+    treeIds: readonly string[];
+};
+
+// @public
+export type LocalObservationMachineFrame = {
+    generation: number;
+    incarnation: string;
+} & ({
+    type: "register";
+    placementId: string;
+    digest: string;
+} | {
+    type: "retire";
+} | {
+    type: "report";
+    challenge: string;
+    seq: number;
+    rows: readonly {
+        treeId: string;
+        state: "running" | "idle" | "withdrawn";
+    }[];
+});
+
+// @public
+export function localObservationMaxRows(maxBytes: number): number;
 
 // @public
 export interface Logger {
