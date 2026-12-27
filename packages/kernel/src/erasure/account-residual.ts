@@ -43,6 +43,7 @@ const direct: readonly [OrgTable, string][] = [
   ["device_enrollment_debts", "account_id"],
   ["device_machines", "account_id"],
   ["device_host_decisions", "account_id"],
+  ["device_local_launches", "account_id"],
   ["device_service_placements", "account_id"],
   ["device_owner_consents", "account_id"],
   ["device_person_modes", "account_id"],

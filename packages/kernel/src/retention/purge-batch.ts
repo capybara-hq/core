@@ -461,12 +461,22 @@ export async function purgeConversationBatch(
   if (branch.depth === MAX_TREE_DEPTH) return "blocked";
   const leaf = await db
     .selectFrom("conversations")
-    .select(["id", "kind"])
+    .select(["id", "kind", "account_id"])
     .where("org_id", "=", orgId)
     .where("id", "=", branch.id)
     .forUpdate()
     .executeTakeFirst();
   if (!leaf) return "more";
+  // Recheck after locking the leaf. Its FK would otherwise cascade to
+  // another owner's evidence written since the account worker's tree check.
+  const foreignLaunch = await db
+    .selectFrom("device_local_launches")
+    .select("conversation_id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", leaf.id)
+    .where("account_id", "!=", leaf.account_id)
+    .executeTakeFirst();
+  if (foreignLaunch) return "blocked";
   await withdrawAuthority(db, outbox, { orgId, rootConversationId: leaf.id }, "purged");
   const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
   if (outcome !== "clear") return outcome;
