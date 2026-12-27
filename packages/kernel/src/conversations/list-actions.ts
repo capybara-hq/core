@@ -13,7 +13,7 @@ import { nativeActionsSql } from "./native-actions.js";
 import type { ConversationListRow } from "./service/types.js";
 
 type Page = { groups: ConversationGroup[] } | { conversations: ConversationListRow[] };
-type Hint = { group_key: string; id: string | null; action: PendingAction };
+type Hint = { group_key: string; display_id: string | null; action: PendingAction };
 
 function assign(
   target: { pendingActions?: PendingAction[] },
@@ -49,7 +49,14 @@ export async function attachPendingActions(
   if (!conversations.length) return;
 
   const ids = conversations.map((c) => c.id);
-  const visible = visibleConversations(db, scope, opts).select(["id", locationKey.as("group_key")]);
+  const displayId = sql<string | null>`
+    CASE WHEN conversations.id = ANY(${ids}::text[]) THEN conversations.id END
+  `;
+  const visible = visibleConversations(db, scope, opts).select([
+    "id",
+    locationKey.as("group_key"),
+    displayId.as("display_id"),
+  ]);
   const candidates = groups.length
     ? visible.where(
         locationKey,
@@ -62,27 +69,21 @@ export async function attachPendingActions(
     orgId,
     accountId,
     serving,
-    sql`SELECT id FROM ${candidates} AS matches`,
+    sql`SELECT id, group_key, display_id FROM ${candidates} AS matches`,
   );
 
-  // Recheck the same filtered scope after the external read. Bound the result to at
-  // most three categories per displayed row or location, including a collapsed one.
+  // Aggregate before returning to the kernel, including for groups containing many
+  // unloaded rows. Only the current page needs individual conversation IDs.
   const { rows } = await sql<Hint>`
-    WITH matches AS ${candidates}, actions AS (
-      SELECT conversation_id, action FROM (${nativeActionsSql(orgId, accountId)}) AS native
-      UNION ALL
-      SELECT conversation_id, action
-      FROM jsonb_to_recordset(${JSON.stringify(external)}::jsonb) AS ext(conversation_id text, action text)
-    )
-    SELECT DISTINCT matches.group_key,
-      CASE WHEN matches.id = ANY(${ids}::text[]) THEN matches.id END AS id, actions.action
-    FROM matches JOIN actions ON actions.conversation_id = matches.id
+    SELECT DISTINCT matches.group_key, matches.display_id, actions.action
+    FROM ${candidates} AS matches
+    JOIN (${nativeActionsSql(orgId, accountId)}) AS actions ON actions.conversation_id = matches.id
   `.execute(db.db);
   const byId = new Map<string, Set<PendingAction>>();
   const byGroup = new Map<string, Set<PendingAction>>();
-  for (const row of rows) {
+  for (const row of rows.concat(external)) {
     add(byGroup, row.group_key, row.action);
-    if (row.id !== null) add(byId, row.id, row.action);
+    if (row.display_id !== null) add(byId, row.display_id, row.action);
   }
   for (const group of groups) assign(group, byGroup.get(group.key));
   for (const conversation of conversations) assign(conversation, byId.get(conversation.id));

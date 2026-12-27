@@ -3,7 +3,11 @@ import { type RawBuilder, sql } from "kysely";
 import { currentTreeAuthority, LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 
-type Action = { conversation_id: string; action: "approval" | "question" | "unknown" };
+type Action = {
+  group_key: string;
+  display_id: string | null;
+  action: "approval" | "question" | "unknown";
+};
 type Candidate = Action & {
   epoch: string | null;
   consent: unknown;
@@ -27,7 +31,7 @@ const unresolved = sql`(
 // A generic target owns its request lifetime. Return only the category, never the
 // prompt, options or arguments. A missing purpose stays generic even for old approvals.
 const generic = sql`
-  SELECT DISTINCT c.id AS conversation_id,
+  SELECT DISTINCT c.group_key, c.display_id,
     CASE e.payload->>'purpose'
       WHEN 'approval' THEN 'approval'
       WHEN 'question' THEN 'question'
@@ -68,7 +72,7 @@ const enrolled = sql`
 // Check the same pending decision, dispatched turn and tree as decideAnswer/currentTurn.
 // A disconnected device may still accept a held answer. No wake or probe is needed.
 const local = sql`
-  SELECT DISTINCT c.id AS conversation_id,
+  SELECT DISTINCT c.group_key, c.display_id,
     CASE
       WHEN e.payload->>'purpose'='approval' THEN 'approval'
       WHEN e.payload->>'purpose'='question' AND NOT EXISTS (
@@ -115,8 +119,10 @@ function currentCeiling(row: Candidate): boolean {
 }
 
 /**
- * Read-only sidebar hint. The single-column candidate query narrows work to the
- * caller's page, never substitutes for viewer checks or the locked reply path.
+ * Candidates carry id, group_key and a nullable display_id. DISTINCT folds unloaded
+ * rows into their location before they leave PostgreSQL. Keep each local consent
+ * separate until the SDK check. The page never substitutes for viewer checks or
+ * the locked reply path.
  */
 export async function externalActions(
   db: KernelDb,
@@ -131,15 +137,15 @@ export async function externalActions(
   if (serving.some((name) => name !== "local-agents")) queries.push(generic);
   const { rows } = await sql<Candidate>`
     WITH owned AS (
-      SELECT id, org_id, account_id, device_id, external->>'extension' AS extension
-      FROM capybara.conversations
-      WHERE org_id=${orgId} AND account_id=${accountId} AND kind='external'
-        AND id IN (${candidates})
-        AND deleted_at IS NULL AND archived_at IS NULL AND external_delivered_seq>=0
-        AND external->>'extension'=ANY(${[...serving]}::text[])
+      SELECT c.id, c.org_id, c.account_id, c.device_id, c.external->>'extension' AS extension,
+        page.group_key, page.display_id
+      FROM capybara.conversations c JOIN (${candidates}) page ON page.id=c.id
+      WHERE c.org_id=${orgId} AND c.account_id=${accountId} AND c.kind='external'
+        AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.external_delivered_seq>=0
+        AND c.external->>'extension'=ANY(${[...serving]}::text[])
     )
     ${sql.join(queries, sql` UNION ALL `)}`.execute(db.db);
   return rows
     .filter(currentCeiling)
-    .map(({ conversation_id, action }) => ({ conversation_id, action }));
+    .map(({ group_key, display_id, action }) => ({ group_key, display_id, action }));
 }

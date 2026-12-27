@@ -93,14 +93,15 @@ const options = (decision: "choice" | "allow"): TargetOption[] => [
   { id: "one", label: { zh: "是", en: "Yes" }, answer: { decision } },
 ];
 
-const candidate = (id: string) => sql`SELECT ${id}::text AS id`;
-const all = sql`SELECT id FROM capybara.conversations`;
+const candidate = (id: string) =>
+  sql`SELECT ${id}::text AS id, 'group'::text AS group_key, ${id}::text AS display_id`;
+const all = sql`SELECT id, 'group'::text AS group_key, id AS display_id FROM capybara.conversations`;
 
 it("projects only distinct unanswered categories for this owner, organization and serving target", async () => {
   await withOrgScope(orgId, async () => {
     const { id, append } = await conversation("sample");
     const read = () => externalActions(db, orgId, accountId, ["sample"], candidate(id));
-    const pending = (action: string) => ({ conversation_id: id, action });
+    const pending = (action: string) => ({ group_key: "group", display_id: id, action });
     const ask = (requestId: string, purpose?: string) =>
       append("external_request", requestId, {
         title: "Approve?",
@@ -121,7 +122,7 @@ it("projects only distinct unanswered categories for this owner, organization an
     });
     expect(await read()).toEqual([pending("question")]);
     expect(await externalActions(db, orgId, accountId, ["sample"], candidate(outside.id))).toEqual([
-      { conversation_id: outside.id, action: "approval" },
+      { group_key: "group", display_id: outside.id, action: "approval" },
     ]);
     expect(
       await externalActions(db, orgId, accountId, ["sample"], candidate(randomUUID())),
@@ -301,7 +302,7 @@ const local = (account = accountId) => externalActions(db, orgId, account, ["loc
 it("checks each live local decision without requiring a connected socket or consuming the request", async () => {
   await withOrgScope(orgId, async () => {
     const { id, who, ask, append, treeId, turnId } = await host();
-    const pending = (action: string) => ({ conversation_id: id, action });
+    const pending = (action: string) => ({ group_key: "group", display_id: id, action });
     await ask("closed", "approval", "allow");
     await append("external_request_closed", "closed", { reason: "cancelled" });
     expect(await local()).toEqual([]);
@@ -352,7 +353,7 @@ it("rejects expired, unbound and revoked decisions despite an unresolved event",
   await withOrgScope(orgId, async () => {
     const { id, ask, machineId, messageId, modeId, placement_id, who } = await host();
     await ask("old", undefined, "allow");
-    const pending = [{ conversation_id: id, action: "unknown" }];
+    const pending = [{ group_key: "group", display_id: id, action: "unknown" }];
     expect(await local()).toEqual(pending);
     await db
       .updateTable("device_host_decisions")
@@ -375,11 +376,21 @@ it("rejects expired, unbound and revoked decisions despite an unresolved event",
     await placement().set({ status: "stopped" }).execute();
     expect(await local()).toEqual([]);
     await placement().set({ status: "ready" }).execute();
+    const hidden = () =>
+      externalActions(
+        db,
+        orgId,
+        accountId,
+        ["local-agents"],
+        sql`SELECT ${id}::text AS id, 'group'::text AS group_key, NULL::text AS display_id`,
+      );
+    expect(await hidden()).toEqual([{ group_key: "group", display_id: null, action: "unknown" }]);
     const machine = () => db.updateTable("device_machines").where("id", "=", machineId);
     await machine()
       .set({ consent: JSON.stringify({ ...hostCeiling, hostServices: "yes" }) })
       .execute();
     expect(await local()).toEqual([]);
+    expect(await hidden()).toEqual([]);
     await machine()
       .set({ consent: JSON.stringify(hostCeiling) })
       .execute();

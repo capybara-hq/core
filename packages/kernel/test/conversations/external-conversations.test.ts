@@ -29,6 +29,7 @@ import {
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import * as actionReader from "../../src/conversations/external/external-actions.js";
 import {
   EXTERNAL_CALLS_QUEUE,
   TARGET_POINT,
@@ -825,6 +826,56 @@ describe("later calls", () => {
     for (const rows of [await eventsOf(id), events]) {
       const stored = rows.filter((e) => e.type === "external_request").map((e) => e.payload);
       expect(stored).toStrictEqual(requests.map((e) => e.payload));
+    }
+  });
+
+  it("collapses a thousand unloaded requests at the same location before returning to the kernel", async () => {
+    const tag = randomUUID();
+    const latest = randomUUID();
+    const target = JSON.stringify({ extension: EXT, targetKey: "echo", label: "Echo" });
+    await sql`WITH seeded AS (
+      INSERT INTO capybara.conversations
+        (id, org_id, account_id, kind, source, title, external, updated_at)
+      SELECT CASE WHEN n=0 THEN ${latest} ELSE gen_random_uuid()::text END,
+        ${orgId}, ${ownerId}, 'external', 'web', ${tag}, ${target}::jsonb, now() - n * interval '1 second'
+      FROM generate_series(0, 1000) AS n RETURNING id, org_id
+    )
+    INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, idem_key, payload)
+      SELECT id, org_id, 1, 'external_request', 'external-request:q',
+        jsonb_build_object('requestId', 'q', 'purpose',
+          CASE WHEN id=${latest} THEN 'question' ELSE 'approval' END)
+      FROM seeded`.execute(db);
+    const read = vi.spyOn(actionReader, "externalActions");
+    try {
+      const result = await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations/groups?q=${tag}&perGroup=1`,
+      });
+      expect(result.statusCode, result.body).toBe(200);
+      const { groups } = result.json() as { groups: { key: string }[] };
+      expect(groups).toMatchObject([
+        {
+          total: 1001,
+          pendingActions: ["approval", "question"],
+          conversations: [{ id: latest, pendingActions: ["question"] }],
+        },
+      ]);
+      expect(read).toHaveBeenCalledTimes(1);
+      const rows = await read.mock.results[0]?.value;
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(
+        expect.arrayContaining([
+          { group_key: groups[0]?.key, display_id: null, action: "approval" },
+          { group_key: groups[0]?.key, display_id: latest, action: "question" },
+        ]),
+      );
+    } finally {
+      read.mockRestore();
+      await db
+        .updateTable("conversations")
+        .set({ deleted_at: new Date() })
+        .where("title", "=", tag)
+        .execute();
     }
   });
 
