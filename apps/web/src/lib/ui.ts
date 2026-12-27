@@ -729,3 +729,22 @@ export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): 
     }
   };
 }
+
+/** Keep a mounted view's warning visible until its stream recovers or the scope changes. */
+export function openUiViewStream(
+  orgId: string | null,
+  setLiveLost: (lost: boolean) => void,
+  handlers: Pick<UiStreamHandlers, "onOpen" | "onUi"> & { onReconnect(): void },
+): () => void {
+  setLiveLost(false);
+  const lost = () => setLiveLost(true);
+  return openUiStream(orgId, {
+    ...handlers,
+    onInterrupted: lost,
+    onError: lost,
+    onReconnect: () => {
+      setLiveLost(false);
+      handlers.onReconnect();
+    },
+  });
+}

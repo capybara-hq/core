@@ -27,7 +27,7 @@ import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
 import { pluginQueryQuery, refreshUiViews } from "../../lib/query/ui";
 import {
-  openUiStream,
+  openUiViewStream,
   postUiAction,
   type UiContributionItem,
   type UiLocale,
@@ -400,16 +400,13 @@ export function ComponentHost({
   // Component queries: once one runs, the org UI stream's `event: ui` frames with `queries` for
   // this contribution read its queries again, and so do the stream's first open (a change between
   // the first read and the subscription; only queries answered before the subscription started)
-  // and every reconnect (which may have missed some). A
-  // stream that ended (session revoked, the browser gave up) says live refresh stopped, as an org
-  // view does.
+  // and every reconnect (which may have missed some).
   const [listening, setListening] = useState(false);
   const [liveLost, setLiveLost] = useState(false);
   const queried = useCallback(() => setListening(true), []);
   // ssr-exempt: live updates after first paint (the UI stream)
   useEffect(() => {
     if (!listening) return;
-    setLiveLost(false);
     const queryKey =
       orgId === null
         ? keys.deployment().pluginQueries(plugin, id)
@@ -426,17 +423,12 @@ export function ComponentHost({
         { queryKey, predicate: (q) => q.state.dataUpdatedAt < started },
         { cancelRefetch: false },
       );
-    return openUiStream(orgId, {
+    return openUiViewStream(orgId, setLiveLost, {
       onUi: (r) => {
         if (r.queries === true && r.plugin === plugin && r.contribution === id) all();
       },
       onOpen: stale,
-      onInterrupted: () => setLiveLost(true),
-      onReconnect: () => {
-        setLiveLost(false);
-        all();
-      },
-      onError: () => setLiveLost(true),
+      onReconnect: all,
     });
   }, [listening, orgId, plugin, id, qc]);
   const tPage = useTranslations("pluginPage");
