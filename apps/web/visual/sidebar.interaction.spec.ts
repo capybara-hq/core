@@ -376,6 +376,23 @@ test.describe("touch conversation groups", () => {
     }
   });
 
+  test("renaming the last touch row keeps the field and focus inside the row", async ({ page }) => {
+    await open(page);
+    const row = block(page, "sidebar-default").locator('[data-part="conversation-row"]').last();
+    await row.locator('[data-part="row-menu"]').tap();
+    await page.getByRole("menuitem", { name: "重命名", exact: true }).tap();
+    const field = row.locator(".cb-sidebar-rename .cb-input");
+    await expect(field.locator("input")).toBeFocused();
+    const box = await row.boundingBox();
+    const input = await field.boundingBox();
+    if (!box || !input) throw new Error("Missing rename field");
+    expect(box.height).toBe(36);
+    expect(input.y).toBeGreaterThanOrEqual(box.y + 2);
+    expect(input.y + input.height).toBeLessThanOrEqual(box.y + box.height - 2);
+    await page.keyboard.press("Escape");
+    await expect(row.locator('[data-part="conversation"]')).toBeFocused();
+  });
+
   for (const height of [320, 420, 600]) {
     test(`keeps navigation and the final conversation reachable at ${height}px`, async ({
       page,
