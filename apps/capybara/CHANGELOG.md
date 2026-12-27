@@ -1,5 +1,15 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.267
+
+### Patch Changes
+
+- c26aa19: Refresh local agent choices when returning to a new chat. Keep the draft on its chosen device and directory if either becomes unavailable, and require an explicit new choice before sending elsewhere.
+- bc919fb: Allow plugins to show a compact quota ring with details available on hover, keyboard focus and tap.
+- 5dc239c: Distinguish missing host service approval from policy denials in external conversations. Link the owner to the bound device for review.
+- Updated dependencies [5dc239c]
+  - @capybara-hq/kernel@0.1.0-rc.234
+
 ## 0.1.0-rc.266
 
 ### Patch Changes

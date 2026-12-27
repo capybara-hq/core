@@ -1223,6 +1223,7 @@ export interface UsageMeterProps {
         warning?: number;
         danger?: number;
     };
+    ringDetails?: ReactNode;
 }
 
 // @public

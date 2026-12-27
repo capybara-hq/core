@@ -3227,7 +3227,7 @@ export const EXTERNAL_NOTICE_CODES: readonly ["mode_change_required", "version_u
 export const EXTERNAL_OPTION_ID_RE: RegExp;
 
 // @public
-export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "subscription_required", "network", "quota", "rate_limit", "policy", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "stopped", "target_unavailable", "start_failed"];
+export const EXTERNAL_TURN_FAILURE_CODES: readonly ["mode_rejected", "invalid_config", "not_logged_in", "subscription_required", "network", "quota", "rate_limit", "policy", "host_consent_missing", "resume_failed", "invalid_cwd", "other", "not_installed", "outdated", "identity_mismatch", "process_exited", "stopped", "target_unavailable", "start_failed"];
 
 // @public
 export type ExternalConversationState = "running" | "waiting" | "idle" | "ended";
@@ -6426,7 +6426,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.157";
+export const SDK_VERSION = "0.1.0-rc.158";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

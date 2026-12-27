@@ -31,6 +31,27 @@ describe("ContextMeter", () => {
 });
 
 describe("UsageMeter", () => {
+  it.each([0, 83, 100])(
+    "opens quota details for a %s percent ring and closes on Escape",
+    async (pct) => {
+      wrap(
+        <UsageMeter
+          label={`Week left ${pct}%`}
+          pct={pct}
+          remaining
+          ringDetails="Week and five hours"
+        />,
+      );
+      const button = screen.getByRole("button", { name: `Week left ${pct}%` });
+      expect(button.querySelector("circle[pathLength]")?.getAttribute("stroke-dasharray")).toBe(
+        `${pct} ${100 - pct}`,
+      );
+      fireEvent.click(button);
+      expect((await screen.findByRole("tooltip")).textContent).toContain("Week and five hours");
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+    },
+  );
   it.each([
     [0, 0],
     [57.4, 57],

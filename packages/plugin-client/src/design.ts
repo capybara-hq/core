@@ -1,5 +1,8 @@
 import { type ComponentType, createElement, type ReactNode } from "react";
 import type { UiView } from "./types.js";
+import type { UsageMeterProps } from "./usage-meter.js";
+
+export type { UsageMeterProps } from "./usage-meter.js";
 
 /** Every design name this package forwards to the host (one source for the package and its tests). */
 export const DESIGN_NAMES = [
@@ -145,12 +148,6 @@ export interface RadioGroupProps {
   onChange: (value: string) => void;
   disabled?: boolean;
   options: { value: string; label: ReactNode; description?: string; disabled?: boolean }[];
-}
-export interface UsageMeterProps {
-  /** Opt in for remaining quota. Inclusive cutoffs default to 20 and 5 percent. */
-  remaining?: boolean | { warning?: number; danger?: number };
-  label: string;
-  pct: number;
 }
 export interface SwitchProps {
   checked: boolean;
