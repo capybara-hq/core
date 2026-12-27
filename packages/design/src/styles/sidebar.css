@@ -48,8 +48,29 @@
 /* Search and the inbox: icon buttons at the brand row's right end (web order §2.1). */
 .cb-sidebar-top-tools {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
+}
+.cb-sidebar-top .cb-logo {
+  min-width: 0;
+}
+.cb-sidebar-top .cb-logo-mark {
+  min-width: 0;
+  max-width: 100%;
+  object-fit: contain;
+}
+.cb-sidebar-top .cb-logo-word {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Three 44px actions leave room for the mark alone in the full sidebar and its drawer. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-sidebar-top:has(> .cb-sidebar-top-tools > :nth-child(3))
+    .cb-logo-word:not([data-native-nav] *) {
+    display: none;
+  }
 }
 .cb-sidebar-inbox {
   position: relative;
