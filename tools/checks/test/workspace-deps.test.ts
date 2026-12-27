@@ -7,8 +7,10 @@ import { root } from "../src/cli/report.js";
 import {
   checkWorkspaceDeps,
   EDGES_DOC,
+  PATH_EXCEPTIONS,
   type PackageEdges,
   renderEdges,
+  WORKSPACE_EDGES,
   type WorkspaceDepsOptions,
 } from "../src/workspace-deps.js";
 
@@ -176,7 +178,23 @@ describe("checkWorkspaceDeps", () => {
     ).toEqual([]);
   });
 
-  it("the repository follows its own table", () => {
-    expect(checkWorkspaceDeps(root)).toEqual([]);
+  it("checks real manifests, documented edges and path exceptions against the default table", () => {
+    // pnpm check scans every source. Exercise the same defaults here with a bounded source set.
+    const files = new Set([
+      "pnpm-workspace.yaml",
+      EDGES_DOC,
+      ...Object.keys(WORKSPACE_EDGES).map((dir) => `${dir}/package.json`),
+      ...PATH_EXCEPTIONS.flatMap(({ files }) => files),
+    ]);
+    const cwd = workspace(
+      Object.fromEntries([...files].map((file) => [file, readFileSync(join(root, file), "utf8")])),
+    );
+    expect(checkWorkspaceDeps(cwd)).toEqual([]);
+    const illegal = join(cwd, "apps/web/src/illegal.ts");
+    mkdirSync(dirname(illegal), { recursive: true });
+    writeFileSync(illegal, 'import "@capybara-hq/kernel";');
+    expect(checkWorkspaceDeps(cwd)).toMatchObject([
+      { file: illegal, line: 1, rule: "workspace-deps-edge" },
+    ]);
   });
 });
