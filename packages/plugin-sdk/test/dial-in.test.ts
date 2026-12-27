@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseDeviceFrame } from "../src/device-protocol.js";
 import {
   DeviceOfflineError,
   DeviceRequestNotSentError,
@@ -10,6 +11,7 @@ import {
   isDeviceRequestNotSent,
   isDialInAnswerTimeoutError,
   isSandboxScopeDeniedError,
+  offersLocalObservationV1,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
   SandboxScopeDeniedError,
@@ -27,6 +29,88 @@ const hello = (over: Record<string, unknown> = {}) => ({
 
 const parse = (frame: unknown, maxBytes = 1 << 20) =>
   parseDialInMachineFrame(JSON.stringify(frame), maxBytes);
+
+describe("local observation negotiation", () => {
+  const consent = { epoch: "e1", revision: 4, outsideSandbox: false, hostServices: true };
+  const features = ["hostServices", "localObservationV1"];
+  const body = {
+    roots: { workspace: "/w", skills: "/s", tmp: "/t" },
+    sessionIsolation: false,
+    consent,
+    features,
+  };
+  const offers = (value: unknown) =>
+    offersLocalObservationV1("device-local", parse(hello({ body: value })));
+
+  it("uses only the current local hello and leaves the provider's feature vocabulary unchanged", () => {
+    const frame = parse(hello({ body }));
+    expect(offersLocalObservationV1("device-local", frame)).toBe(true);
+    expect(offersLocalObservationV1("another-provider", frame)).toBe(false);
+    expect(
+      offersLocalObservationV1("device-local", parse(hello({ protocol: "other/10", body }))),
+    ).toBe(false);
+    expect(offersLocalObservationV1("device-local", parse({ type: "event", body }))).toBe(false);
+    if (frame.type !== "hello") throw new Error("expected hello");
+    expect(frame.body).toEqual(body);
+    const stored = parseDeviceFrame(frame.body, "hello");
+    expect(stored.features).toEqual(["hostServices"]);
+    expect(offers(stored)).toBe(false);
+    expect(offers({ ...body, features: ["projects", "futureFeature", ...features] })).toBe(true);
+  });
+
+  it("declines missing or malformed offers and invalid host consent without breaking hello parsing", () => {
+    for (const value of [
+      null,
+      [],
+      "localObservationV1",
+      {},
+      { ...body, sessionIsolation: 1 },
+      { ...body, roots: {} },
+      { ...body, localObservationV1: true },
+      ...[
+        undefined,
+        null,
+        "hostServices,localObservationV1",
+        [],
+        ["hostServices"],
+        ["localObservationV1"],
+        ["hostServices", "localObservationV10"],
+        [...features, false],
+      ].map((features) => ({ ...body, features })),
+      ...[
+        undefined,
+        null,
+        {},
+        { ...consent, extra: true },
+        { ...consent, revision: -1 },
+        { ...consent, outsideSandbox: undefined },
+        { ...consent, hostServices: false },
+        { ...consent, hostServices: "true" },
+      ].map((consent) => ({ ...body, consent })),
+    ])
+      expect(offers(value), JSON.stringify(value)).toBe(false);
+  });
+
+  it("keeps the old strict hello transport and negotiates ready independently of stream data", () => {
+    const ready = { type: "ready", connectionId: "c", maxFrameBytes: 4096 };
+    const read = (frame: unknown) => parseDialInKernelFrame(JSON.stringify(frame), 4096);
+    for (const binary of [{}, { binaryStreamData: true }]) {
+      const transport = { maxFrameBytes: 4096, ...binary };
+      const frame = parse(hello({ body, transport }));
+      expect(offersLocalObservationV1("device-local", frame)).toBe(true);
+      expect(() =>
+        parse(hello({ body, transport: { ...transport, localObservationV1: true } })),
+      ).toThrow(DialInProtocolError);
+      const legacy = { ...ready, ...binary };
+      expect(read(legacy)).toEqual(legacy);
+      const accepted = { ...legacy, localObservationV1: true };
+      expect(read(accepted)).toEqual(accepted);
+      for (const value of [false, 1, "true", {}, null])
+        expect(() => read({ ...legacy, localObservationV1: value })).toThrow(DialInProtocolError);
+      expect(() => read({ ...accepted, localObservationV2: true })).toThrow(DialInProtocolError);
+    }
+  });
+});
 
 describe("parseDialInMachineFrame", () => {
   it("parses a hello envelope and keeps the body opaque", () => {
