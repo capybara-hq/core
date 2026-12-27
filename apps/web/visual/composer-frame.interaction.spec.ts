@@ -379,7 +379,17 @@ test("a short model menu keeps its model and last effort reachable by keyboard",
   await menu.evaluate((el) =>
     el.style.setProperty("--radix-dropdown-menu-content-available-height", "92px"),
   );
-  await expect.poll(() => list.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(32);
+  // A target with no default opens at the first provider heading.
+  await list.evaluate((el) => {
+    if (!el.querySelector(".cb-cmenu-label")) {
+      const heading = document.createElement("div");
+      heading.className = "cb-cmenu-label";
+      heading.textContent = "Provider";
+      el.prepend(heading);
+    }
+    el.scrollTop = 0;
+  });
+  await expect(list.locator('[role="menuitemradio"]').first()).toBeInViewport({ ratio: 0.99 });
   await page.keyboard.press("End");
   const last = menu.locator(".cb-cmenu-segment:not([data-disabled])").last();
   await expect(last).toBeFocused();

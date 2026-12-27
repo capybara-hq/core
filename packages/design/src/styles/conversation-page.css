@@ -757,6 +757,9 @@ span.cb-title-btn {
 .cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) > .cb-cmenu-list:not(:empty) {
   min-height: var(--cb-row-default);
 }
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) > .cb-cmenu-list:has(.cb-cmenu-label) {
+  min-height: calc(var(--cb-row-default) + var(--cb-type-micro-line) + var(--cb-space-3));
+}
 .cb-cmenu-segments {
   display: flex;
   flex: none;
