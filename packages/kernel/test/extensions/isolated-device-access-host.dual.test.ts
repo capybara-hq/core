@@ -1041,7 +1041,6 @@ describe("isolated host services on two replicas (5.1e PR 5)", () => {
     expect(await probe()).toEqual(answered);
     const before = device.ops.length;
     const denied = { status: 502, text: "ui.action_failed" };
-    // biome-ignore lint/complexity/useLiteralKeys: observe the caller's actual grant cache.
     const epochs = appA().get(ExtensionHost)["grantEpoch"];
     await raw.connection().execute(async (conn) => {
       await sql`BEGIN`.execute(conn);

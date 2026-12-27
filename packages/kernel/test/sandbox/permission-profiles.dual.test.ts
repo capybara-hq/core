@@ -652,7 +652,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     const change = (method: "POST" | "DELETE") =>
       ownerB({
         method,
-        url: device + "/machine-consents",
+        url: `${device}/machine-consents`,
         payload: {
           ...enrollment,
           kind: "outsideSandbox",
@@ -721,7 +721,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
           const { scope, ...flat } = f.grant;
           return ownerB({
             method: "POST",
-            url: f.device + "/delegations",
+            url: `${f.device}/delegations`,
             payload: {
               ...flat,
               kinds: scope.kinds,
@@ -809,7 +809,7 @@ describe("a dial-in device's project outside its fixed workspace", () => {
     const send = (req: Req, revision = 0) =>
       req({
         method: "POST",
-        url: f.base + "/conversations/first-message",
+        url: `${f.base}/conversations/first-message`,
         payload: {
           agentId,
           deviceId: f.deviceId,

@@ -22,7 +22,7 @@ const ROOT = "/sys/fs/cgroup";
 const CGROUP2 = 0x63677270;
 
 function directory(pid: number) {
-  const line = readFileSync("/proc/" + pid + "/cgroup", "utf8")
+  const line = readFileSync(`/proc/${pid}/cgroup`, "utf8")
     .split("\n")
     .find((s) => s.startsWith("0::/"));
   if (!line || line.split("/").includes("..")) throw Error("No unified cgroup");
@@ -35,7 +35,7 @@ function identity(path: string) {
     st.uid !== BigInt(process.getuid?.() ?? -1) ||
     realpathSync(path) !== path ||
     statfsSync(path).type !== CGROUP2 ||
-    !(path === ROOT || path.startsWith(ROOT + "/"))
+    !(path === ROOT || path.startsWith(`${ROOT}/`))
   )
     throw Error("Unowned cgroup");
   return { inode: String(st.ino), device: String(st.dev) };
@@ -43,7 +43,7 @@ function identity(path: string) {
 function verify(group: HostGroup, token: string) {
   if (
     !/^[0-9a-f]{32}$/.test(token) ||
-    basename(group.path) !== "capybara-" + token ||
+    basename(group.path) !== `capybara-${token}` ||
     (group.kind !== "scope" && group.kind !== "subtree")
   )
     throw Error("Wrong host cgroup");
@@ -113,7 +113,7 @@ export function linuxGroups(): GroupDriver {
           if (!process.env.XDG_RUNTIME_DIR && !process.env.DBUS_SESSION_BUS_ADDRESS)
             throw Error("No user manager");
           anchor = anchors.open(token);
-          const unit = "capybara-" + token + ".scope";
+          const unit = `capybara-${token}.scope`;
           execFileSync(
             "/usr/bin/busctl",
             [
@@ -144,7 +144,7 @@ export function linuxGroups(): GroupDriver {
             throw Error("Scope unavailable");
         } else parent = directory(process.pid);
         identity(parent);
-        const target = join(parent, "capybara-" + token);
+        const target = join(parent, `capybara-${token}`);
         mkdirSync(target);
         path = target;
         const id = identity(target);

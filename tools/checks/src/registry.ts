@@ -281,6 +281,15 @@ export const CHECKS: readonly CheckEntry[] = [
     inAll: true,
   },
   {
+    name: "code-quality",
+    cli: "code-quality",
+    ciMode: "full",
+    reason: CHEAP,
+    description:
+      "New production source files stay within file-line, cognitive-complexity and nested-ternary limits; legacy debt only shrinks.",
+    inAll: true,
+  },
+  {
     name: "conflict-markers",
     cli: "conflict-markers",
     ciMode: "full",

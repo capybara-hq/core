@@ -404,8 +404,11 @@ for (const width of [320, 360, 720, 1280]) {
       const row = rows.nth(i);
       await expect(row).toBeFocused();
       const sizes = await row.evaluate((el) => {
-        const part = (name: string) =>
-          el.querySelector<HTMLElement>(`[data-part="agent-node-${name}"]`)!;
+        const part = (name: string) => {
+          const found = el.querySelector<HTMLElement>(`[data-part="agent-node-${name}"]`);
+          if (!found) throw new Error(`missing agent-node-${name}`);
+          return found;
+        };
         return {
           name: part("name").clientWidth,
           action: part("action").clientWidth,

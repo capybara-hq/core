@@ -31,7 +31,7 @@ export function renderConfigDocs(schema: core.$ZodType): string {
     return `| ${[
       code(f.path),
       secret
-        ? [code(envName(f.path)), code(envName(f.path) + "_FILE")].join(" or ")
+        ? [code(envName(f.path)), code(`${envName(f.path)}_FILE`)].join(" or ")
         : code(envName(f.path)),
       code(d.type),
       defaultCell(secret, d),

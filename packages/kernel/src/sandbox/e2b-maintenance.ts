@@ -128,7 +128,7 @@ export class E2bMaintenance {
             origin: apiOrigin,
             method: "GET",
             headers: { "X-API-Key": apiKey },
-            path: "/sandboxes/" + key.instanceId,
+            path: `/sandboxes/${key.instanceId}`,
             query: {},
           }),
         signal,
@@ -172,7 +172,7 @@ export class E2bMaintenance {
     const vm = await this.client(key, signal, check, true);
     const { state } = await vm.inspect();
     return {
-      revision: "e2b-v2-" + AGENT_DIGEST,
+      revision: `e2b-v2-${AGENT_DIGEST}`,
       description: {
         en: `E2B sandbox is ${state}. Files persist while paused. Network changes cannot undo earlier transfers.`,
       },

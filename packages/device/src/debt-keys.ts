@@ -200,12 +200,12 @@ export class DebtKeys {
     return withStateLock(this.stateDir, () => {
       if (!this.active()) return;
       const scope = deployment(this.cred);
-      const dir = join(this.stateDir, "debt-" + scope);
+      const dir = join(this.stateDir, `debt-${scope}`);
       mkdirDurable(dir);
       const safe = () => safeDirectory(dir);
       safe();
       const id = hash([scope, this.cred.credential]);
-      const file = join(dir, id + ".json");
+      const file = join(dir, `${id}.json`);
       const available = retain(this.stateDir, file, scope);
       // A missing file for an already initialized credential is key loss.
       // Keep only a public fingerprint outside the key directory.

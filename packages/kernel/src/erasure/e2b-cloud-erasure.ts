@@ -100,7 +100,7 @@ export class E2bCloudErasure extends CloudErasureHost {
       let nextToken: string | undefined;
       for (let page = 0; page < 10; page++) {
         const reply = await send("GET", "/v2/sandboxes", {
-          metadata: name + "=" + own,
+          metadata: `${name}=${own}`,
           state: "running,paused",
           limit: "100",
           ...(nextToken && { nextToken }),
@@ -117,7 +117,7 @@ export class E2bCloudErasure extends CloudErasureHost {
       return refuse();
     };
     const inspect = async (resource: string, requireClosed = false) => {
-      const reply = await send("GET", "/sandboxes/" + sandboxId.parse(resource));
+      const reply = await send("GET", `/sandboxes/${sandboxId.parse(resource)}`);
       if (reply.status === 404 && isE2bError(reply)) return;
       if (reply.status !== 200) refuse();
       const vm = identity
@@ -219,22 +219,22 @@ export class E2bCloudErasure extends CloudErasureHost {
     const route = await this.route(pin, access);
     const before = await route.inspect(pin.engine_resource_id);
     if (before?.state !== "running") refuse();
-    const path = "/sandboxes/" + pin.engine_resource_id;
+    const path = `/sandboxes/${pin.engine_resource_id}`;
     if (
-      (await route.send("PUT", path + "/network", {}, { allow_internet_access: false })).status !==
+      (await route.send("PUT", `${path}/network`, {}, { allow_internet_access: false })).status !==
       204
     )
       refuse();
     const after = await route.inspect(pin.engine_resource_id, true);
-    if (!after || !after.digest.equals(before.digest)) refuse();
-    if ((await route.send("POST", path + "/pause", {}, { memory: false })).status !== 204) refuse();
+    if (!after?.digest.equals(before.digest)) refuse();
+    if ((await route.send("POST", `${path}/pause`, {}, { memory: false })).status !== 204) refuse();
   }
   protected override async remove({ target }: Stopped, access: Access) {
     const evidence = await this.evidence(target);
     if (!evidence.clear) refuse();
     const route = await this.route(target, access);
     if ((await route.inspect(target.engine_resource_id))?.state !== "paused") refuse();
-    if ((await route.send("DELETE", "/sandboxes/" + target.engine_resource_id)).status !== 204)
+    if ((await route.send("DELETE", `/sandboxes/${target.engine_resource_id}`)).status !== 204)
       refuse();
   }
 }

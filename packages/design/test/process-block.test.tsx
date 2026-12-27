@@ -208,9 +208,7 @@ describe("ProcessBlock rail", () => {
     const { container } = wrap(
       <ProcessBlock {...base({ open: true, foldedSteps: 2 })}>
         <RailStep icon={{ name: "lightbulb" }}>a</RailStep>
-        <>
-          <Wrapper />
-        </>
+        <Wrapper />
       </ProcessBlock>,
     );
     const rail = container.querySelector('[data-part="process-rail"]') as HTMLElement;

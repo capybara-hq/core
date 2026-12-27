@@ -46,7 +46,7 @@ export class CloudCredentials implements DeviceCredentialStore {
         .where("route_version", "=", routeVersion)
         .forUpdate()
         .executeTakeFirst();
-      if (!route || route.credential_origin !== "platform") refuse();
+      if (route?.credential_origin !== "platform") refuse();
       // A retired key stays refused after release deleted its version, and after other keys.
       const tombstones = await this.kdb
         .selectFrom("device_cleanup_retired_fingerprints")
@@ -121,7 +121,7 @@ export class CloudCredentials implements DeviceCredentialStore {
       .where("org_id", "=", orgId)
       .where("allocation_id", "=", allocationId)
       .executeTakeFirst();
-    if (!row || row.credential_origin !== "platform" || !row.platform_credential_ref) return;
+    if (row?.credential_origin !== "platform" || !row.platform_credential_ref) return;
     const version = row.platform_credential_ref;
     // org-filter: deployment-wide the route of one retained version named by the org's own pin.
     const route = await asPlatform("describe a device credential pin", () =>

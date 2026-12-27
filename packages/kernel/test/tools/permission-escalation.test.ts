@@ -309,8 +309,9 @@ it("Request approval asks the person with the command, cwd and justification; th
     escalation: { justification: JUSTIFICATION },
     workingRoot: f.workspace,
   });
+  if (!ask) throw new Error("expected command approval");
   await withOrgScope(f.orgId, () =>
-    k.app.get(ApprovalsService).decide(f.orgId, ask!.id, sessionPrincipal(f.accountId), {
+    k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
       decision: "approve",
       scope: "once",
     }),
@@ -345,14 +346,16 @@ it("Request approval asks the person with the command, cwd and justification; th
 it("an approved escalation is bound to its call: a changed input never matches the grant", async () => {
   const f = await escalated("request-approval");
   await f.step();
-  const ask = (await commandForCall(f.orgId, f))!;
+  const ask = await commandForCall(f.orgId, f);
+  if (!ask) throw new Error("expected command approval");
   await withOrgScope(f.orgId, () =>
     k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
       decision: "approve",
       scope: "once",
     }),
   );
-  const candidate = ask.command!.permissionCandidate!;
+  const candidate = ask.command?.permissionCandidate;
+  if (!candidate) throw new Error("expected permissionCandidate");
   const changed = { ...candidate.binding, callInputHash: "0".repeat(64) };
   const lookup = (binding: typeof changed) =>
     orgKernelTransaction(k, f.orgId, async () => {
@@ -724,7 +727,8 @@ it("a background escalation discloses that it keeps running outside the sandbox,
 it("a second escalated call with the same command but another callId asks again", async () => {
   const f = await escalated("request-approval");
   await f.step();
-  const first = (await commandForCall(f.orgId, f))!;
+  const first = await commandForCall(f.orgId, f);
+  if (!first) throw new Error("expected first command approval");
   await withOrgScope(f.orgId, () =>
     k.app.get(ApprovalsService).decide(f.orgId, first.id, sessionPrincipal(f.accountId), {
       decision: "approve",
@@ -769,7 +773,8 @@ it.each(["approve-for-me", "request-approval"] as const)(
     if (profile === "approve-for-me") reviewAllows();
     else {
       await f.step();
-      const ask = (await commandForCall(f.orgId, f))!;
+      const ask = await commandForCall(f.orgId, f);
+      if (!ask) throw new Error("expected command approval");
       await withOrgScope(f.orgId, () =>
         k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
           decision: "approve",

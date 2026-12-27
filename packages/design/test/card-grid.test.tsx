@@ -580,10 +580,9 @@ describe("CardGrid keyboard (roving focus by row)", () => {
   it("arrows skip skeleton cards; fragments in the children are opened", async () => {
     withNav(
       <CardGrid label="智能体">
-        <>
-          <ObjectCard key="a" {...card({ title: "研究助手", href: "/a" })} />
-          <ObjectCard key="b" {...card({ title: "周报助手", href: "/b" })} />
-        </>
+        <ObjectCard key="a" {...card({ title: "研究助手", href: "/a" })} />
+        <ObjectCard key="b" {...card({ title: "周报助手", href: "/b" })} />
+
         <ObjectCard key="s" loading />
       </CardGrid>,
     );

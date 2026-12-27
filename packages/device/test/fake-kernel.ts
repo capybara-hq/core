@@ -14,6 +14,7 @@ export class FakeKernel {
   readonly sockets: WebSocket[] = [];
   readonly headers: IncomingMessage["headers"][] = [];
   /** Every frame received, tagged with the connection index. */
+  // biome-ignore lint/suspicious/noExplicitAny: untyped wire JSON frames inspected dynamically in tests
   readonly frames: Array<{ conn: number; frame: any }> = [];
   /** When set, the next upgrade is answered with this HTTP status. */
   rejectWith: number | undefined;
@@ -65,6 +66,7 @@ export class FakeKernel {
   }
 
   /** The answer to request `id` once it arrived: its body with the envelope's id. */
+  // biome-ignore lint/suspicious/noExplicitAny: untyped wire JSON frames inspected dynamically in tests
   answer(id: string): Promise<any> {
     return this.waitFor(`answer ${id}`, () => {
       const res = this.of("res").find((r) => r.id === id);
@@ -72,6 +74,7 @@ export class FakeKernel {
     });
   }
 
+  // biome-ignore lint/suspicious/noExplicitAny: untyped wire JSON frames inspected dynamically in tests
   of(type: string, conn?: number): any[] {
     return this.frames
       .filter((f) => f.frame.type === type && (conn === undefined || f.conn === conn))

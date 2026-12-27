@@ -120,7 +120,7 @@ function hiddenAt(el: Element | null, width: number): boolean {
 
 // ---- fixtures ----------------------------------------------------------------------------------
 
-const status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
+const _status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
 const MORE_LABEL = "技能、连接器、设备…";
 
 function drawerData(): DrawerNavData {

@@ -134,7 +134,6 @@ it.each([
   async (scenario) => {
     const host = app.get(ExtensionHost);
     await host.converge();
-    // biome-ignore lint/complexity/useLiteralKeys: observe the commit before returning the grant read.
     const epochs = host["grantEpoch"];
     // Observe setup commits first so an old cached epoch cannot supply the crossing.
     expect(await epochs.refreshAfterCommit()).toBeDefined();
@@ -208,14 +207,12 @@ it.each([
   const grant = vi.spyOn(authorization, "readIsolatedGrant");
   revoke.mockClear();
   // Clear the old instance's idle entry so the delayed read belongs to the candidate.
-  // biome-ignore lint/complexity/useLiteralKeys: isolate the candidate's grant cache entry.
   host["isolatedGrants"].revoke({ plugin: name });
   onProbe = async () => {
     if (scenario === "unknown initial epoch") {
       // The cache schedules the check with a fresh epoch. Lose it before the host
       // callback runs and keep it unknown so equality alone cannot approve the read.
       recheck = host.revalidateIsolatedInvocations();
-      // biome-ignore lint/complexity/useLiteralKeys: simulate epoch expiry at callback entry.
       const fresh = vi.spyOn(host["grantEpoch"], "fresh").mockReturnValue(undefined);
       try {
         await recheck;
@@ -263,13 +260,11 @@ it.each([
     // Same name and revision, different instance. A name or digest comparison would accept it.
     if (scenario === "different generation") vi.spyOn(registry, "current").mockReturnValue(before);
     if (scenario === "changed epoch" || scenario === "expired epoch") {
-      // biome-ignore lint/complexity/useLiteralKeys: change the replica's observation while the read is pending.
       vi.spyOn(host["grantEpoch"], "fresh").mockReturnValue(
         scenario === "changed epoch" ? "next" : undefined,
       );
     }
     // The instance is still current when shutdown starts. Finish the read in that window.
-    // biome-ignore lint/complexity/useLiteralKeys: isolate the stop flag from lane disposal.
     if (scenario === "stopping during recheck") host["stopping"] = true;
     release.open();
     await recheck;
@@ -281,7 +276,6 @@ it.each([
     }
   } finally {
     release.open();
-    // biome-ignore lint/complexity/useLiteralKeys: restore the shared test host.
     if (scenario === "stopping during recheck") host["stopping"] = false;
     unsubscribe();
     onProbe = undefined;
@@ -302,7 +296,6 @@ it.each(admissionFailures)(
   async (scenario) => {
     const host = app.get(ExtensionHost);
     await host.converge();
-    // biome-ignore lint/complexity/useLiteralKeys: control when the replica observes a commit or expiry.
     const epochs = host["grantEpoch"];
     // Observe setup commits first so an old cached epoch cannot supply the crossing.
     if (scenario === "two consecutive epoch crossings")
@@ -345,7 +338,6 @@ it.each(admissionFailures)(
           decisions.push(ok);
           if (scenario === "revoked after read") await withdraw();
           if (scenario === "expired") vi.spyOn(epochs, "fresh").mockReturnValue(undefined);
-          // biome-ignore lint/complexity/useLiteralKeys: stop before returning the positive decision.
           if (scenario === "stopping") host["stopping"] = true;
           return ok;
         })
@@ -363,7 +355,6 @@ it.each(admissionFailures)(
       else if (scenario === "revoked after read") expect(decisions).toEqual([true, false]);
       else expect(decisions).toEqual([scenario !== "denied"]);
     } finally {
-      // biome-ignore lint/complexity/useLiteralKeys: restore the shared host after the stop case.
       if (scenario === "stopping") host["stopping"] = false;
       onProbe = undefined;
       beforeAdmission = undefined;

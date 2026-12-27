@@ -15,7 +15,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { PUSH_CATEGORIES, type PushRegistrationView } from "../../../../lib/push";
 import { usePageQuery } from "../../../../lib/query/page-query";

@@ -271,7 +271,7 @@ export class E2bEndpoint {
     const net = source[forCleanup]?.(pin, policy);
     const client = net ? new E2bEndpoint({ config: () => this.sources.config(), net }) : this;
     const same = (candidate: Uint8Array) => Buffer.from(pin).equals(candidate);
-    const target = id && SANDBOX.test(id) ? "/sandboxes/" + id : undefined;
+    const target = id && SANDBOX.test(id) ? `/sandboxes/${id}` : undefined;
     const view: Pick<E2bEndpoint, "requestFor" | "runAgent" | "resolve"> = {
       resolve: (digest) => client.resolve(digest),
       requestFor: async (digest, build, signal) => {
@@ -289,11 +289,11 @@ export class E2bEndpoint {
               target &&
               ((method === "DELETE" && path === target && body === undefined) ||
                 (method === "PUT" &&
-                  path === target + "/network" &&
+                  path === `${target}/network` &&
                   z.strictObject({ allow_internet_access: z.literal(false) }).safeParse(body)
                     .success) ||
                 (method === "POST" &&
-                  path === target + "/pause" &&
+                  path === `${target}/pause` &&
                   z.strictObject({ memory: z.literal(false) }).safeParse(body).success));
             if (origin !== config.apiOrigin || (!read && !change))
               throw new E2bEndpointError("wire");
@@ -341,7 +341,7 @@ export class E2bEndpoint {
           throw new E2bEndpointError("wire");
         const net = this.sources.net[forEnvd]?.(apiOrigin, origin) ?? this.sources.net;
         call.signal.throwIfAborted();
-        const response = await net.fetch(origin + "/process.Process/" + method, {
+        const response = await net.fetch(`${origin}/process.Process/${method}`, {
           method: "POST",
           signal: call.signal,
           redirect: "manual",

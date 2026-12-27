@@ -148,7 +148,7 @@ export function platformPurposes(plugin: string, permissions: Permissions, revie
   if (!route || !permissions.net?.privateEndpoints?.some((e) => e.alias === route.alias)) return [];
   return (review.modelBindings ?? []).map((b) => ({
     key: modelConsentKey(route, b),
-    ...route.purpose((b.endpoint ? b.endpoint + " @ " : "") + b.origin + b.prefix),
+    ...route.purpose((b.endpoint ? `${b.endpoint} @ ` : "") + b.origin + b.prefix),
   }));
 }
 

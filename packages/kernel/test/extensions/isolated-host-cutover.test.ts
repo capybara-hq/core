@@ -173,7 +173,6 @@ it("withdraws an installed revision as soon as its replacement SHA differs", asy
     return candidate;
   });
 
-  // biome-ignore lint/complexity/useLiteralKeys: exercise the private guard before an install reload publishes.
   const result = await host["prepareReload"](plugin, replacement, true);
 
   expect(result.instance).toBe(candidate);
@@ -713,7 +712,7 @@ function unloadedWithPublicFile() {
   rawConfigOf.mockResolvedValue(value);
   Object.assign(host, {
     config: {
-      extensionFiles: [plugin + ".endpoint"],
+      extensionFiles: [`${plugin}.endpoint`],
       get: () => ({ extensionConfig: { [plugin]: value } }),
     },
     declaredInfo: new Map([[plugin, spec]]),
@@ -762,10 +761,8 @@ it.each([null, "a".repeat(64)])(
     rawConfigOf.mockRejectedValue(new Error("Admission must precede config reads"));
     const spec = { manifest, isolated, source: "config" as const, sha256 };
     // Simulate a forged declaration flag even if the harness has already stripped it.
-    // biome-ignore lint/complexity/useLiteralKeys: exercise the private reload gate with incomplete archive facts.
     await expect(host["isolatedGrantFor"](spec)).rejects.toThrow(/requires a revision sha512/);
     await expect(
-      // biome-ignore lint/complexity/useLiteralKeys: exercise activation before configuration or setup.
       host["activate"]({ ...spec, decision: { action: "load" }, fatal: true } as never),
     ).rejects.toThrow(/requires a revision sha512/);
     expect(rawConfigOf).not.toHaveBeenCalled();

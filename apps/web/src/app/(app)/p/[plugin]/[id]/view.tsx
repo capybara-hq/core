@@ -53,7 +53,7 @@ type PageProps = { orgId: string; plugin: string; id: string; params: Record<str
 
 function PluginPageData({ orgId, plugin, id, params }: PageProps) {
   const scope = usePagePath("org");
-  const t = useTranslations();
+  const _t = useTranslations();
   const read = usePageQuery(contributionsQuery(orgId));
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;

@@ -653,7 +653,7 @@ export class ExtensionDeploymentConfigService {
       // record in the admin view without changing the extension's schema or grant.
       const path = `${plugin}.${f.path}`;
       const fileBacked = this.config.extensionFiles.some(
-        (p) => p === path || p.startsWith(path + ".") || path.startsWith(p + "."),
+        (p) => p === path || p.startsWith(`${path}.`) || path.startsWith(`${p}.`),
       );
       const base = {
         path: f.path,

@@ -184,9 +184,10 @@ async function pending(kind: "owner" | "escalated" | "cloud" | "delegated" | "re
   await withOrgScope(f.orgId, () =>
     a.app.get(Waits).suspend(f.runId, f.conversationId, result.waitingFor),
   );
-  const ask = (await withOrgScope(f.orgId, () =>
+  const ask = await withOrgScope(f.orgId, () =>
     a.app.get(ApprovalsService).commandForCall(f.runId, f.callId),
-  ))!;
+  );
+  if (!ask) throw new Error("expected command approval");
   return { ...f, ask };
 }
 async function runOwed(f: Awaited<ReturnType<typeof pending>>) {
@@ -219,10 +220,11 @@ async function runOwed(f: Awaited<ReturnType<typeof pending>>) {
     30000,
     "replica B delivers the committed run obligation",
   );
-  const job = await queue.getJob(run.job_id!);
-  expect(job).not.toBeUndefined();
-  await b.app.get(RunWorker).process(job!, undefined);
-  await b.app.get(RunWorker).process(job!, undefined);
+  if (!run.job_id) throw new Error("expected run.job_id");
+  const job = await queue.getJob(run.job_id);
+  if (!job) throw new Error("expected run job");
+  await b.app.get(RunWorker).process(job, undefined);
+  await b.app.get(RunWorker).process(job, undefined);
 }
 
 it.each(["owner", "escalated"] as const)(
@@ -235,7 +237,8 @@ it.each(["owner", "escalated"] as const)(
     vi.spyOn(service, "grantDirectoriesLocked").mockImplementation(async (...args) => {
       const granted = await directories(...args);
       lost = true;
-      const store = currentStore()!;
+      const store = currentStore();
+      if (!store) throw new Error("expected current transaction store");
       store.hooks.length = 0;
       store.hooks.push = () => 0; // Lose every process continuation after the human transaction.
       return granted;
@@ -578,9 +581,10 @@ it("duplicate reordered recheck and lost response converge while a mandatory wai
     }),
   );
   await runOwed(f);
-  const current = (await withOrgScope(f.orgId, () =>
+  const current = await withOrgScope(f.orgId, () =>
     b.app.get(ApprovalsService).commandForCall(f.runId, f.callId),
-  ))!;
+  );
+  if (!current) throw new Error("expected current command approval");
   expect(current.status).toBe("pending");
   expect(current.command?.permissionCandidate?.binding.profileRevision).toBe(2);
   await withOrgScope(f.orgId, () =>

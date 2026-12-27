@@ -48,7 +48,7 @@ function topLevel(css: string, sel: string): string {
 
 describe("no sideways overflow", () => {
   const touch = read("touch.css");
-  const sidebar = read("sidebar.css");
+  const _sidebar = read("sidebar.css");
   const conv = read("conversation-page.css");
 
   it("the drawer's recent list keeps to the panel: no negative margin, titles end in an ellipsis", () => {

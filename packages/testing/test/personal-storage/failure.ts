@@ -228,7 +228,7 @@ function timing(report: Report, label: "known" | "pending") {
 // Only the successful final A read is eligible. Timing cannot replace the original failure.
 export function finalATiming(report?: Report) {
   try {
-    if (!report || report.invalid !== false) return "unknown";
+    if (report?.invalid !== false) return "unknown";
     const known = timing(report, "known");
     const pending = timing(report, "pending");
     return {

@@ -116,9 +116,9 @@ const nextConfig = {
       })),
     ),
     ...["", "/:locale(zh|en)"].map((prefix) => ({
-      source: prefix + "/admin/settings",
+      source: `${prefix}/admin/settings`,
       has: [{ type: "query", key: "tab", value: "login(?:-methods)?" }],
-      destination: (prefix === "" ? "" : "/:locale") + "/admin/capabilities/login-methods",
+      destination: `${prefix === "" ? "" : "/:locale"}/admin/capabilities/login-methods`,
       permanent: false,
     })),
     // Personal settings moved from /settings/* to /account/* (old links, bookmarks, return URLs)

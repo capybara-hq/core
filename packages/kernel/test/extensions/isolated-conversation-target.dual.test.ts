@@ -312,7 +312,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       firstSources: ["extension_replica_status:INSERT"],
       secondSources: [],
     });
-    // biome-ignore lint/complexity/useLiteralKeys: drive the replica poll between authorization and publication.
     const poll = a.app.get(ExtensionHost)["grantEpoch"];
     expect(a.pid).not.toBe(b.pid);
     expect([...children].map((child) => child.pid)).toEqual(expect.arrayContaining([a.pid, b.pid]));
@@ -413,7 +412,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     // A different serving revision still invalidates the confirmed lease in that window.
     const previous = await epoch();
     // Keep revalidation pending even if the periodic poll observes the insert first.
-    // biome-ignore lint/complexity/useLiteralKeys: pause only the asynchronous lease recheck.
     const leases = a.app.get(ExtensionHost)["revisionLeases"];
     const revalidate = leases.epochChanged.bind(leases);
     const resume = gate();

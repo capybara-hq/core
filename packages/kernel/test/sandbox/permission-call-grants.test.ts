@@ -293,6 +293,8 @@ it("exact binding is required for expansion and exact evidence retries are immut
         },
       },
     ]);
+    if (!view.scopeRevision) throw new Error("expected scopeRevision");
+    const { scopeRevision } = view;
     const result = buildPermissionCandidate(
       { toolKey: "Write", specHash: "write-spec", rawInput: input, validatedInput: input },
       {
@@ -305,8 +307,8 @@ it("exact binding is required for expansion and exact evidence retries are immut
         callId: "outside",
         profile: view.profile,
         profileRevision: view.revision,
-        scopeRevision: view.scopeRevision!,
-        authorityRevision: permissionScopeHash({ scopeRevision: view.scopeRevision, vector }),
+        scopeRevision,
+        authorityRevision: permissionScopeHash({ scopeRevision, vector }),
         baseWriteDirectories: ["/work"],
         baseHosts: [],
         workingRoot: "/work",
@@ -377,7 +379,8 @@ it("exact binding is required for expansion and exact evidence retries are immut
     await k.app.get(PermissionAuthorityLock).acquire(subject, { kind: "write", level: "device" });
     const epochs = k.app.get(PermissionAuthorityEpochStore),
       current = await epochs.readLocked({ orgId: f.orgId, deviceId: f.deviceId });
-    await epochs.bumpLocked("device", f.deviceId, current.device!);
+    if (current.device == null) throw new Error("expected device authority epoch");
+    await epochs.bumpLocked("device", f.deviceId, current.device);
   });
   await orgKernelTransaction(k, f.orgId, async () => {
     await k.app

@@ -3,7 +3,7 @@
 import { SettingsPage } from "@capybara-hq/design";
 import { useTranslations } from "next-intl";
 import { SharesTable } from "../../../../components/SharesTable";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useWorkspace } from "../../../../lib/query/workspace";
 

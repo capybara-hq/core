@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { extensionPointRefs, type PluginExtensionSection } from "@capybara-hq/plugin-sdk";
+import { extensionPointRefs } from "@capybara-hq/plugin-sdk";
 import { OFFICIAL_MARKETPLACE_ID } from "../../catalog/publisher-policy.js";
 import type { ExtensionBlobs } from "../blobs.js";
 import type { LoadedBootstrapManifest } from "../bootstrap-extra.js";
@@ -361,8 +361,7 @@ export async function installedExtensionTier(
     return pinOnlyTier(extension, pinOnly, blobs, verifyBytes);
   }
   if (
-    !evidence ||
-    evidence.source !== "marketplace" ||
+    evidence?.source !== "marketplace" ||
     evidence.version !== extension.version ||
     !evidence.npmName ||
     !evidence.integrity ||

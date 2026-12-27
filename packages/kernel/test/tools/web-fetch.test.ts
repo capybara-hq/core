@@ -355,7 +355,7 @@ describe("WebFetch: fetching", () => {
       const got: Extracted[] = [];
       await tool(got).run({ url, prompt: "p" }, callCtx());
       expect(callsOf(url, "fake-web")).toBe(1);
-      expect(got[0]?.page.markdown).toContain("Fetched " + url + " with fake-web.");
+      expect(got[0]?.page.markdown).toContain(`Fetched ${url} with fake-web.`);
     } finally {
       await policy.setPlatform("web-search", "fake-web", true, ownerId);
     }

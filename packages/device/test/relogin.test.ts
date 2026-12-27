@@ -41,12 +41,12 @@ let base: string;
 let home: string;
 let out: string[];
 let err: string[];
-let calls: Array<{ path: string; body: any }>;
+let calls: Array<{ path: string; body: Record<string, unknown> }>;
 let tokenAnswers: Array<{ status: number; body: unknown }>;
 let decision: Decision;
 /** Overrides one finish answer; return undefined to answer as the deployment would. */
 let onFinish: ((
-  body: any,
+  body: Record<string, unknown>,
 ) => "drop" | "unreachable" | { status: number; body: unknown } | undefined)[];
 /** The deployment's active machine of dev-a (`current` compares the winner with it). */
 let active: string;
@@ -250,7 +250,7 @@ describe("re-login replaces a device only through a finished decision", () => {
   });
 
   describe("every veto sends no commit", () => {
-    const vetoes: Array<[string, () => void | Promise<unknown>]> = [
+    const vetoes: Array<[string, () => unknown]> = [
       ["no original login here", () => {}],
       [
         "the original belongs to another deployment",

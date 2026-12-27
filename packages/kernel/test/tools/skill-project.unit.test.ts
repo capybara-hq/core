@@ -122,7 +122,6 @@ describe("Skill: project skills", () => {
     const t = setup({
       project: usable,
       files: {
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: the Claude Code variable
         [PATH]: skillMd("fix-issue", "Fix issue $0. Helpers: ${CLAUDE_SKILL_DIR}/scripts."),
       },
     });

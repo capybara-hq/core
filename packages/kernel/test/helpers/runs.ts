@@ -421,7 +421,6 @@ export async function enableDeviceProviders(
 /** A fixture can serve before this replica sees its committed grants. Refresh before
  * direct ctx calls so a delayed poll cannot invalidate their lease mid-write. */
 export async function observeFixtureGrants(k: Pick<TestKernel, "app">): Promise<void> {
-  // biome-ignore lint/complexity/useLiteralKeys: drive the replica's real grant poll.
   expect(await k.app.get(ExtensionHost)["grantEpoch"].refreshAfterCommit()).toBeDefined();
 }
 

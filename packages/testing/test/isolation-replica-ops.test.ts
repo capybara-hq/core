@@ -580,7 +580,6 @@ describe("object commands", () => {
     expect(await ops.run("objects", [{ op: "get", scope: scopes[0], key: "p.bin" }])).toBeNull();
     await expect(
       ops.run("objects", [
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: the S3 POST policy variable
         { op: "put", scope: scopes[0], key: "a/${x}", contentType: "text/plain", text: "x" },
       ]),
     ).rejects.toThrow("must not contain '${'");

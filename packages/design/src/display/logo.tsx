@@ -49,7 +49,6 @@ export function Logo({
       {mark && !mark.failed ? (
         // A theme's mark: an image as high as the pixel capybara, its width follows the file; if
         // it fails to load (also before hydration: the ref), this mount draws the pixel capybara.
-        // biome-ignore lint/performance/noImgElement: the mark is a theme asset of any size
         <img
           key={mark.src}
           className="cb-logo-mark"

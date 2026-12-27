@@ -35,7 +35,7 @@ const sidebar = {
   activeNav: "",
   account: { name: "grant", menu: [] },
 };
-const status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
+const _status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
 
 const conversations: DrawerRecent = {
   state: "ready",

@@ -38,8 +38,8 @@ export function discover(root: string, value: unknown, fixture?: string) {
   ) {
     const code = value.code;
     const category =
-      Number.isInteger(code) && code >= 100 && code < 600 ? Math.floor(code / 100) + "xx" : "other";
-    throw new Error("socket_vendor_error_" + category);
+      Number.isInteger(code) && code >= 100 && code < 600 ? `${Math.floor(code / 100)}xx` : "other";
+    throw new Error(`socket_vendor_error_${category}`);
   }
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error("socket_response_invalid");

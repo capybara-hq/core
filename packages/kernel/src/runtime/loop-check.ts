@@ -62,7 +62,7 @@ export async function checkProgress(
 ): Promise<boolean> {
   const { runId, conversationId, orgId } = ctx;
   const key = `loop_check:${runId}:${step}`;
-  const resultKey = key + ":result";
+  const resultKey = `${key}:result`;
   const prior = await deps.eventLog.findByIdem(conversationId, resultKey);
   if (prior?.type === "loop_check" && prior.payload.phase === "result")
     return prior.payload.outcome === "stuck";
@@ -171,7 +171,7 @@ export async function checkProgress(
     events.push({
       type: "usage",
       runId,
-      idemKey: key + ":usage",
+      idemKey: `${key}:usage`,
       payload: { step, provider, model, ...usage, purpose: "loop_check" },
     });
     if (scope && deps.hooks && !ctx.signal.aborted)

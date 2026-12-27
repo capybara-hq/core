@@ -385,7 +385,9 @@ describe("one device page for every provider", () => {
       },
     });
     const user = userEvent.setup();
-    await user.click((await screen.findAllByRole("button", { name: en.owner.enable }))[0]!);
+    const [enableButton] = await screen.findAllByRole("button", { name: en.owner.enable });
+    if (!enableButton) throw new Error("expected enable button");
+    await user.click(enableButton);
     const dialog = await screen.findByRole("dialog");
     await user.click(within(dialog).getByRole("button", { name: en.owner.enable }));
     expect(await screen.findByText(en.errors.outside_grant_conflict)).toBeTruthy();

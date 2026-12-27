@@ -986,7 +986,7 @@ describe("ConversationPage on a phone (§5.4, mobile layout spec §5.4)", () => 
       activeNav: "",
       account: { name: "grant", menu: [] },
     };
-    const status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
+    const _status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
     const inShell = (
       panelBack: (() => void) | undefined,
       onCloseRight: () => void,

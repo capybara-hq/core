@@ -37,7 +37,7 @@ function declaredPrefix(path: string) {
 /** The exact request path of a row, or for a `{model}` row one id segment the call may name. */
 function matchesPath(row: string, path: string, models: ModelIds | undefined) {
   if (!row.endsWith(MODEL_SEGMENT)) return row === path;
-  const prefix = declaredPrefix(row) + "/";
+  const prefix = `${declaredPrefix(row)}/`;
   if (models === undefined || !path.startsWith(prefix)) return false;
   const id = path.slice(prefix.length);
   return MODEL_ID.test(id) && models.includes(id);
@@ -163,7 +163,7 @@ export function modelBinding(
       url.origin !== origin ||
       url.username ||
       url.password ||
-      (url.href !== raw && url.href !== raw + "/") ||
+      (url.href !== raw && url.href !== `${raw}/`) ||
       !/^\/(?:[A-Za-z0-9_~.-]+\/)*[A-Za-z0-9_~.-]*$/.test(url.pathname) ||
       url.search ||
       url.hash ||
@@ -395,7 +395,7 @@ export function vendorRequestAllowed(
     url.href.includes("#")
   )
     return false;
-  if (!url.pathname.startsWith(base.prefix + "/")) return false;
+  if (!url.pathname.startsWith(`${base.prefix}/`)) return false;
   const path = url.pathname.slice(base.prefix.length);
   const set = new Headers(headers);
   if (childSetsAuthority(set)) return false;
@@ -407,7 +407,7 @@ export function vendorRequestAllowed(
     )
       return false;
     if (row.path.endsWith(TASK_SEGMENT)) {
-      const prefix = vendorDeclared(row.path) + "/";
+      const prefix = `${vendorDeclared(row.path)}/`;
       if (!path.startsWith(prefix) || !TASK_ID.test(path.slice(prefix.length))) return false;
     } else if (row.path !== path) return false;
     return queryMatches(url, row.query, call.model) && dashScopeHeadersAllowed(set, row.headers);

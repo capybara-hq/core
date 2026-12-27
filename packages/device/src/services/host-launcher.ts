@@ -315,7 +315,7 @@ const PF_KTHREAD = 0x00200000;
 export function parseLinuxHostRow(pid: number, stat: string): HostRow | undefined {
   // comm may itself contain ')' and spaces. Flags are field 9, counting pid and comm.
   const end = stat.lastIndexOf(") ");
-  if (!stat.startsWith(String(pid) + " (") || end < String(pid).length + 2)
+  if (!stat.startsWith(`${String(pid)} (`) || end < String(pid).length + 2)
     throw Error("Invalid Linux process identity");
   const fields = stat
     .slice(end + 2)
@@ -616,7 +616,7 @@ async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null>
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
   }
   const files = entries
-    .filter((e) => o.service === undefined || e === o.service + ".json")
+    .filter((e) => o.service === undefined || e === `${o.service}.json`)
     .filter((e) => e.endsWith(".json") && DEVICE_SERVICE_ID_RE.test(e.slice(0, -5)))
     .map((e) => join(dir, e));
   if (files.length === 0) return [];
@@ -762,7 +762,7 @@ async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null>
       rmSync(file, { force: true });
       if (rec.group && !rebooted.has(file)) containment.groups.release(rec.group, rec.token);
     } catch (error) {
-      o.warn?.("Cannot confirm host service exit for " + name + ": " + (error as Error).message);
+      o.warn?.(`Cannot confirm host service exit for ${name}: ${(error as Error).message}`);
       return null;
     }
   }
@@ -1057,7 +1057,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             throw Error("Host pre-stop observation unavailable");
           if (o.recordDir) {
             const persisted = JSON.parse(
-              readFileSync(join(o.recordDir, req.name + ".json"), "utf8"),
+              readFileSync(join(o.recordDir, `${req.name}.json`), "utf8"),
             ) as HostProcessRecord;
             if (
               persisted.observation !== registered.observation ||
@@ -1076,7 +1076,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
             });
           }
           req.hostLifecycle?.confirmExit(req.name, token);
-          if (o.recordDir) rmSync(join(o.recordDir, req.name + ".json"), { force: true });
+          if (o.recordDir) rmSync(join(o.recordDir, `${req.name}.json`), { force: true });
           if (registered.group) containment.groups.release(registered.group, token);
         }
         return result;

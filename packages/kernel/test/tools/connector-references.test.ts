@@ -1,6 +1,5 @@
 import {
   type Connector,
-  type ConnectorCredential,
   connectorEndpointJsonSchema,
   credentialOrigin,
   ToolError,

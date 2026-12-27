@@ -112,7 +112,7 @@ let afterReply: (() => Promise<void>) | undefined;
 let rewrite: ((url: string, response: Response) => Promise<Response | undefined>) | undefined;
 function conflict(id: string, domain: string | null) {
   rewrite = async (url, r) =>
-    url.endsWith("/sandboxes/" + id)
+    url.endsWith(`/sandboxes/${id}`)
       ? Response.json({ ...((await r.json()) as object), domain })
       : undefined;
 }
@@ -771,7 +771,7 @@ describe("the lost-create reconcile", () => {
       expect(jobs.some((j) => j.jobId.endsWith(frozen.allocationId))).toBe(true);
       expect(job).toMatchObject({
         name: "device-create-reconcile",
-        jobId: "device-create-reconcile-backstop-" + lost.allocationId,
+        jobId: `device-create-reconcile-backstop-${lost.allocationId}`,
         data: { orgId: org, allocationId: lost.allocationId },
         inTransaction: true,
       });
@@ -807,7 +807,7 @@ describe("the lost-create reconcile", () => {
       status: 200,
       nextToken: String(++pages),
       body: Array.from({ length: count }, (_, n) => ({
-        sandboxID: "s" + pages + "x" + n,
+        sandboxID: `s${pages}x${n}`,
         metadata: { "capybara-sandbox-name": MARKERS.sandbox(intent.allocationId) },
       })),
     }));
@@ -932,7 +932,7 @@ describe("E2B destroyByName", () => {
       const id = (await row(call.generation))?.engine_resource_id as string;
       const altered = async (r: Response) =>
         Response.json({ ...((await r.json()) as object), domain }, { status: r.status });
-      rewrite = async (url, r) => (url.endsWith("/sandboxes/" + id) ? altered(r) : undefined);
+      rewrite = async (url, r) => (url.endsWith(`/sandboxes/${id}`) ? altered(r) : undefined);
       await expect(destroy(call)).rejects.toThrow();
       expect(fake.sandboxes.get(id)?.state).toBe("running");
       rewrite = async (url, r) => (url.endsWith("/v2/sandboxes") ? altered(r) : undefined);
@@ -1211,7 +1211,7 @@ describe("isolated lifecycle", () => {
       expect(i).toBeGreaterThanOrEqual(0);
       expect(fake.calls[i + 1]).toMatchObject({
         method: "PUT",
-        path: "/sandboxes/" + h.id + "/network",
+        path: `/sandboxes/${h.id}/network`,
         body: { allow_internet_access: false },
       });
       await run(call, "suspend", { h });
@@ -1222,7 +1222,7 @@ describe("isolated lifecycle", () => {
             pool,
           )
         ).rows,
-      ).toEqual([{ policy: "closed:" + call.generation }]);
+      ).toEqual([{ policy: `closed:${call.generation}` }]);
     } finally {
       spy.mockRestore();
     }
@@ -1281,7 +1281,7 @@ describe("isolated lifecycle", () => {
     const { call, h } = await instance();
     const tags = Array.from(
       { length: 1000 },
-      (_, i) => "01800000-0000-7000-8000-" + String(i).padStart(12, "0"),
+      (_, i) => `01800000-0000-7000-8000-${String(i).padStart(12, "0")}`,
     );
     await expect(run(call, "kill", { h, tags })).rejects.toThrow();
     expect(await withOrgScope(org, () => intents.stoppedTags(call))).toEqual([]);
@@ -1339,7 +1339,7 @@ describe("isolated lifecycle", () => {
     // Version retains three independent checks. Status reuses the access token
     // within the poll and still checks the allocation before and after input.
     expect(
-      fake.calls.filter((c) => c.method === "GET" && c.path === "/sandboxes/" + h.id),
+      fake.calls.filter((c) => c.method === "GET" && c.path === `/sandboxes/${h.id}`),
     ).toHaveLength(5);
   });
   it("backs off empty output polls, caps the delay and resets after progress", async () => {
@@ -1444,7 +1444,7 @@ describe("isolated lifecycle", () => {
   });
   it("keeps the network closed through root-only settle, harden and version on create and every resume", async () => {
     const call = bound(await device());
-    const fs = (await run(call, "createFileSystem", { name: "cap-device-" + call.deviceId })) as {
+    const fs = (await run(call, "createFileSystem", { name: `cap-device-${call.deviceId}` })) as {
       id: string;
     };
     const h = { id: fs.id, networkFence: { token: 2 } };
@@ -1693,7 +1693,7 @@ describe("isolated lifecycle", () => {
         ? Response.json({ code: 404, message: "no route" }, { status: 404 })
         : undefined;
     await expect(
-      run(c, "destroyByName", { name: "cap-device-" + c.deviceId, fence: null }),
+      run(c, "destroyByName", { name: `cap-device-${c.deviceId}`, fence: null }),
     ).rejects.toThrow();
   });
   it.each([404, 409])(
@@ -1732,7 +1732,7 @@ describe("isolated lifecycle", () => {
       for (const write of writes)
         expect(fake.calls[fake.calls.indexOf(write) + 1]).toMatchObject({
           method: "GET",
-          path: "/sandboxes/" + h.id,
+          path: `/sandboxes/${h.id}`,
         });
     } finally {
       spy.mockRestore();
@@ -1754,7 +1754,7 @@ describe("isolated lifecycle", () => {
     const spy = agent();
     try {
       rewrite = async (url, r) =>
-        url.endsWith("/sandboxes/" + h.id) && fake.calls.at(-2)?.method === "PUT"
+        url.endsWith(`/sandboxes/${h.id}`) && fake.calls.at(-2)?.method === "PUT"
           ? Response.json({ ...((await r.json()) as object), ...change })
           : undefined;
       await expect(run(call, "resume", { h, rules })).rejects.toThrow();
@@ -1812,7 +1812,7 @@ describe("isolated lifecycle", () => {
       if (override)
         rewrite = async (url, r) => {
           if (
-            !url.endsWith("/sandboxes/" + h.id) ||
+            !url.endsWith(`/sandboxes/${h.id}`) ||
             fake.calls.at(-2)?.method !== "PUT" ||
             !(fake.calls.at(-2)?.body as { allowOut?: string[] } | undefined)?.allowOut
           )
@@ -1849,7 +1849,7 @@ describe("isolated lifecycle", () => {
     const spy = agent();
     try {
       rewrite = async (url, r) =>
-        url.endsWith("/sandboxes/" + h.id) &&
+        url.endsWith(`/sandboxes/${h.id}`) &&
         fake.calls.at(-2)?.method === "PUT" &&
         (fake.calls.at(-2)?.body as { allow_internet_access: boolean } | undefined)
           ?.allow_internet_access
@@ -2058,7 +2058,7 @@ describe("E2B terminal recovery", () => {
     await pastFence(c.generation);
     fake.calls.length = 0;
     rewrite = async (url, r) =>
-      url.endsWith("/sandboxes/" + id) && fake.calls.at(-2)?.method === "PUT"
+      url.endsWith(`/sandboxes/${id}`) && fake.calls.at(-2)?.method === "PUT"
         ? Response.json({ ...((await r.json()) as object), allowInternetAccess: true })
         : undefined;
     await erase();
@@ -2146,12 +2146,9 @@ describe("E2B terminal recovery", () => {
       const id = (await row(c.generation))?.engine_resource_id as string;
       fake.expire(id);
       if (mode === "proxy")
-        fake.failNext(
-          { method: "GET", path: new RegExp("^/sandboxes/" + id + "$") },
-          404,
-          "missing",
-          { raw: true },
-        );
+        fake.failNext({ method: "GET", path: new RegExp(`^/sandboxes/${id}$`) }, 404, "missing", {
+          raw: true,
+        });
       if (mode === "duplicate") sandboxFor(c.generation);
       if (mode === "incomplete")
         rewrite = async (url) =>
@@ -2194,7 +2191,7 @@ describe("E2B terminal recovery", () => {
     await pastFence(c.generation);
     const id = (await row(c.generation))?.engine_resource_id as string;
     const revoke = () =>
-      fake.failNext({ method: "GET", path: new RegExp("^/sandboxes/" + id + "$") }, 401, "revoked");
+      fake.failNext({ method: "GET", path: new RegExp(`^/sandboxes/${id}$`) }, 401, "revoked");
     revoke();
     await erase();
     const key = await debt(id);
@@ -2214,7 +2211,7 @@ describe("E2B terminal recovery", () => {
     ).toEqual([{ reason: "erasure_abandoned" }]);
     expect(fake.sandboxes.has(id)).toBe(true);
     expect(
-      fake.calls.filter((c) => c.path === "/sandboxes/" + id && c.method === "GET").length,
+      fake.calls.filter((c) => c.path === `/sandboxes/${id}` && c.method === "GET").length,
     ).toBeGreaterThanOrEqual(2);
   });
 });
@@ -2400,7 +2397,7 @@ describe("E2B worker without a plugin", () => {
         installed
           ? {
               generation: 1,
-              keys: [PRIVATE_ENDPOINT_KEY_PREFIX + "e2b"],
+              keys: [`${PRIVATE_ENDPOINT_KEY_PREFIX}e2b`],
               disabledKeys: [],
               retiredKeys: [],
               realms: {},
@@ -2456,9 +2453,7 @@ describe("E2B worker without a plugin", () => {
       ).rejects.toThrow();
       await scope(() => executor().recover(op, async () => {}));
       expect((await scope(() => revoked().read(op.operation_id))).revoke_acknowledged).toBe(true);
-      expect(hosts).toEqual(
-        new Set(["api.e2b.invalid", "49983-" + op.instance_id + ".e2b.invalid"]),
-      );
+      expect(hosts).toEqual(new Set(["api.e2b.invalid", `49983-${op.instance_id}.e2b.invalid`]));
     } finally {
       controller.abort();
       endpoint = original;
@@ -2468,7 +2463,7 @@ describe("E2B worker without a plugin", () => {
     const op = await command();
     const evidence = await scope(() => executor().clock(op));
     const job = jobs.find(
-      (j) => j.jobId === "sandbox-operation-revoke-cutoff-" + evidence.obligation_id,
+      (j) => j.jobId === `sandbox-operation-revoke-cutoff-${evidence.obligation_id}`,
     );
     expect(job?.runAt?.getTime()).toBe(evidence.stop_owed_at.getTime() + 5000);
     expect(job?.data).toEqual({ orgId: org, operationId: op.operation_id });
@@ -2856,14 +2851,14 @@ describe("frozen create recovery", () => {
     if (scenario === "still-live") rewrite = async () => Response.json([]);
     if (scenario === "proxy")
       rewrite = async (url) =>
-        url.endsWith("/" + id) ? new Response(null, { status: 404 }) : undefined;
+        url.endsWith(`/${id}`) ? new Response(null, { status: 404 }) : undefined;
     if (scenario === "other-id") {
       fake.sandboxes.delete(id);
       sandboxFor(allocation);
     }
     if (scenario === "wrong-marker") vm.metadata["capybara-deployment"] = "different";
     if (scenario === "failed-delete")
-      fake.failNext({ method: "DELETE", path: new RegExp(id + "$") }, 500, "down");
+      fake.failNext({ method: "DELETE", path: new RegExp(`${id}$`) }, 500, "down");
     try {
       await run(allocation);
       expect(fake.calls[0]?.path).toBe("/v2/sandboxes");

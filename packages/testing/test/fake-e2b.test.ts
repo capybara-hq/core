@@ -128,22 +128,22 @@ describe("fake E2B create and inspect", () => {
   it("reads network settings from sandbox details and returns 404 on GET network", async () => {
     const f = await fake();
     const { body } = await createSandbox(f, "base");
-    const path = "/sandboxes/" + body.sandboxID;
-    const put = await api(f, "PUT", path + "/network", { allow_internet_access: false });
+    const path = `/sandboxes/${body.sandboxID}`;
+    const put = await api(f, "PUT", `${path}/network`, { allow_internet_access: false });
     expect(put.status).toBe(204);
-    expect((await api(f, "GET", path + "/network")).status).toBe(404);
+    expect((await api(f, "GET", `${path}/network`)).status).toBe(404);
     const inspect = async () => (await api(f, "GET", path)).json();
     expect(await inspect()).toMatchObject({ allowInternetAccess: false, network: {} });
     const policy = { allowOut: ["example.com"], denyOut: ["0.0.0.0/0"] };
-    expect((await api(f, "PUT", path + "/network", policy)).status).toBe(204);
+    expect((await api(f, "PUT", `${path}/network`, policy)).status).toBe(204);
     expect(await inspect()).toMatchObject({ allowInternetAccess: false, network: policy });
-    expect((await api(f, "POST", path + "/pause", { memory: false })).status).toBe(204);
-    expect((await api(f, "PUT", path + "/network", { allow_internet_access: false })).status).toBe(
+    expect((await api(f, "POST", `${path}/pause`, { memory: false })).status).toBe(204);
+    expect((await api(f, "PUT", `${path}/network`, { allow_internet_access: false })).status).toBe(
       404,
     );
     expect(await inspect()).toMatchObject({ state: "paused", network: policy });
     expect((await api(f, "DELETE", path)).status).toBe(204);
-    expect((await api(f, "PUT", path + "/network", { allow_internet_access: false })).status).toBe(
+    expect((await api(f, "PUT", `${path}/network`, { allow_internet_access: false })).status).toBe(
       404,
     );
   });

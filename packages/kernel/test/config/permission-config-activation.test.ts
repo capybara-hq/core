@@ -131,7 +131,7 @@ it("explicit CAS refuses absence/stale expectation and same candidate is idempot
 it("programmatic-invalid-activation-intent", async () => {
   for (const matching of [false, true]) {
     if (matching) await publisher().initialize();
-    for (const expectedActiveHash of ["", "force", "A".repeat(64), " ", "a".repeat(64) + "\n"]) {
+    for (const expectedActiveHash of ["", "force", "A".repeat(64), " ", `${"a".repeat(64)}\n`]) {
       const before = await snapshot();
       const result = await createKernelApp(await prepareRlsTestConfig(config()), {
         permissionConfigActivation: { expectedActiveHash },

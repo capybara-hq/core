@@ -555,7 +555,6 @@ it("prepares a reviewed model revision without a server exception", async () => 
     {},
   );
   await expect(
-    // biome-ignore lint/complexity/useLiteralKeys: exercise the promotion plan without a database transaction
     approvals["planPromotion"](
       revision(),
       { publisher: { evidence: "none" } },

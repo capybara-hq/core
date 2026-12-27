@@ -56,7 +56,7 @@ function linuxSnapshot(origin: number, hz: number) {
   const rows = [];
   for (const name of readdirSync("/proc")) {
     if (!/^\d+$/.test(name)) continue;
-    const stat = readFileSync("/proc/" + name + "/stat", "utf8");
+    const stat = readFileSync(`/proc/${name}/stat`, "utf8");
     const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
     if (fields[0] === "Z" || fields[0] === "X") continue;
     const ppid = Number(fields[1]),
@@ -199,7 +199,7 @@ export async function legacyWorkLeft(
   platform: NodeJS.Platform,
   processes?: OrphanProcesses,
 ): Promise<string[]> {
-  const path = join(dir, "operation-journal-" + digest(deviceId) + ".json");
+  const path = join(dir, `operation-journal-${digest(deviceId)}.json`);
   let journal: { version?: unknown; entries?: unknown };
   try {
     journal = JSON.parse(evidence(path)) as typeof journal;
@@ -276,13 +276,13 @@ export async function settleLegacyOperations(
     new Set(owed.operationIds).size !== owed.operationIds.length
   )
     return false;
-  const path = join(dir, "operation-journal-" + digest(deviceId) + ".json");
+  const path = join(dir, `operation-journal-${digest(deviceId)}.json`);
   // Only the authenticated server chooses the original enrollment and snapshots
   // all its debt. A reboot requires no journal access and cannot replay a queue.
   if (bootId.toLowerCase() !== owed.bootId.toLowerCase()) {
     const result = { proof: "reboot", bootId } as const;
     writePrivate(
-      path + ".settled",
+      `${path}.settled`,
       JSON.stringify({
         deviceId,
         enrollment: digest(credential),
@@ -299,10 +299,10 @@ export async function settleLegacyOperations(
     return false;
   }
   const text = evidence(path),
-    floor = evidence(path + ".rollback");
+    floor = evidence(`${path}.rollback`);
   const current = inventory(text, deviceId),
     previous = inventory(floor, deviceId);
-  const decision = JSON.parse(evidence(path + ".decision"));
+  const decision = JSON.parse(evidence(`${path}.decision`));
   const tx = current.transaction;
   const outputs = current.entries.flatMap((e) =>
     e.output ? [{ ref: e.ref, locator: e.output.locator, state: e.output.state }] : [],

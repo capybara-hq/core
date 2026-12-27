@@ -173,7 +173,7 @@ it("persists unseen stops, refuses stale placements and keeps the daemon alive",
   expect(await restarted.control(stop, signal())).toEqual(tree);
   await expect(restarted.control({ ...stop, placementId: "future" }, signal())).rejects.toThrow();
   for (let generation = 2; generation <= 6; generation++) {
-    const placement = { placementId: "p" + generation, generation };
+    const placement = { placementId: `p${generation}`, generation };
     expect(
       await serveServiceOp(restarted, hostEnsure(files(), { placement }), signal()),
     ).toMatchObject({ ok: true });
@@ -276,7 +276,7 @@ it("cannot discharge a pending launch with a stale token or missing process reco
       confirmExit: (name, token) => store.confirmExit(name, token),
     }),
   ).toBeNull();
-  expect(readdirSync(dir)).toEqual([KEY + ".json"]);
+  expect(readdirSync(dir)).toEqual([`${KEY}.json`]);
   expect(await serveServiceOp(f.supervisor, stopHost, signal())).toMatchObject({ ok: false });
   expect(() => store.install(KEY, { placementId: "next", generation: 2 }, "d", "main.js")).toThrow(
     /unverified/,
@@ -961,7 +961,7 @@ async function checkLifelineExit(
   ((child as ChildProcess).stdio[3] as Writable).destroy();
   await expect(proc.exited).rejects.toThrow(expected);
   expect(child?.signalCode ?? child?.exitCode).not.toBeNull();
-  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).observation).toBe(
+  expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8")).observation).toBe(
     "pending",
   );
 }
@@ -1170,7 +1170,7 @@ const recordingKill = (sent: number[]) =>
 
 it("withholds exit on uncertain scans and on a tracked helper after a session change", async () => {
   const dir = await recordsOf(TOKEN_A);
-  const rec = join(dir, KEY + ".json");
+  const rec = join(dir, `${KEY}.json`);
   let rows = [{ pid: 701, ppid: 1, pgid: 701, sid: 500 }];
   let confirmed = false;
   const run = () =>
@@ -1850,7 +1850,7 @@ it("rejects prior-boot placement replay and same-boot exit claims, including aft
   store.confirmExit(KEY, TOKEN_A);
   const entry = store.read(KEY);
   await writeFile(
-    join(f.deviceDir, "placements", KEY + ".json"),
+    join(f.deviceDir, "placements", `${KEY}.json`),
     JSON.stringify({ ...entry, bootId: "01234567-89ab-4abc-8123-456789abcdef" }),
   );
   const restarted = await fixture({ root: f.root, watch: false, machineId: "old" });

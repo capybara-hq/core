@@ -572,7 +572,7 @@ export async function drive(opts: {
     const start = now();
     await arm.fenceGrant(replica);
     if (!running || signal.aborted) return;
-    const burst = Array.from({ length: profile.load.cold.burstSize }, (_, i) =>
+    const burst = Array.from({ length: profile.load.cold.burstSize }, (_, _i) =>
       issue("connector", "member", zipf(), replica, "cold"),
     );
     await Promise.all(burst);

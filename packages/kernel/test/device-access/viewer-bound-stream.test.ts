@@ -96,7 +96,15 @@ function deviceStream(o: { capOnSend?: boolean } = {}) {
       }
     })(),
   };
-  return { stream, sent, close, push: (m: Uint8Array) => (queue.push(m), wake?.()) };
+  return {
+    stream,
+    sent,
+    close,
+    push: (m: Uint8Array) => {
+      queue.push(m);
+      wake?.();
+    },
+  };
 }
 
 interface Harness {

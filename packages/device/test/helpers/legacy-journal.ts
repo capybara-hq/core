@@ -15,7 +15,7 @@ export function legacyJournal(
   identity: unknown = { pid: 2147483000, token: randomUUID(), launchedAtMs: 10005 },
   second?: unknown,
 ) {
-  const file = join(dir, "operation-journal-" + digest("d") + ".json");
+  const file = join(dir, `operation-journal-${digest("d")}.json`);
   const ref = { instanceId: "d", instanceGeneration: "g", operationId: "original" };
   const entry = {
     ref,
@@ -57,10 +57,10 @@ export function legacyJournal(
     transaction,
     entries: entries("completed"),
   });
-  writePrivate(file + ".rollback", floor);
+  writePrivate(`${file}.rollback`, floor);
   writePrivate(file, text);
   writePrivate(
-    file + ".decision",
+    `${file}.decision`,
     JSON.stringify({
       version: 1,
       transaction,

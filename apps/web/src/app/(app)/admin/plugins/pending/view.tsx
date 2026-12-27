@@ -2,7 +2,6 @@
 
 import {
   Button,
-  Checkbox,
   Dialog,
   Field,
   ListPage,
@@ -52,8 +51,6 @@ import {
 } from "../../../../../lib/catalog";
 import {
   extensionPermissionConfirmHref,
-  type FullAccessAcknowledgement,
-  fullAccessAcknowledgement,
   scopeReviewRequired,
 } from "../../../../../lib/permission-review";
 import {

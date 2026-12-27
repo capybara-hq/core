@@ -21,7 +21,7 @@ export function extensionFileIssues(
   plugin: string,
   fields: readonly { path: string; secret: boolean }[],
 ): ConfigIssue[] {
-  const prefix = plugin + ".";
+  const prefix = `${plugin}.`;
   const issues: ConfigIssue[] = [];
   for (const file of files) {
     if (!file.startsWith(prefix)) continue;

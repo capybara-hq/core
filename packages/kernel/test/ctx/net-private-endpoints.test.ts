@@ -1586,7 +1586,7 @@ async function checkTelegramOrigin(inProcess: boolean) {
     db,
   });
   const suffix = "host_sentinel";
-  const sentinel = "42:" + suffix;
+  const sentinel = `42:${suffix}`;
   let rows: unknown[] = [];
   try {
     cfg.net.privateEndpoints = { "telegram-api": alias({ origin, plugins: ["telegram"] }) };
@@ -1664,7 +1664,7 @@ describe("host-only inherited model gateway", () => {
       },
     });
     const credential = "private-fixture-value";
-    const snapshot = { baseUrl: origin + "/private", apiKey: credential };
+    const snapshot = { baseUrl: `${origin}/private`, apiKey: credential };
     const declaration = {
       id: "chat",
       field: "apiKey",
@@ -1704,7 +1704,7 @@ describe("host-only inherited model gateway", () => {
     } as const;
     const view = host.project({ baseUrl: snapshot.baseUrl });
     expect(JSON.stringify(view)).not.toContain("gw.internal");
-    const url = new URL(String(view.baseUrl) + "/v1/messages");
+    const url = new URL(`${String(view.baseUrl)}/v1/messages`);
     const init = { method: "POST", redirect: "error" } as const;
     const placed = {
       origin,
@@ -1715,7 +1715,7 @@ describe("host-only inherited model gateway", () => {
     let header: string | undefined;
     handler = (req, res) => {
       header = String(req.headers["x-api-key"]);
-      res.end(credential + " " + origin);
+      res.end(`${credential} ${origin}`);
     };
     const run = (
       source: "platform" | "copy" = "platform",
@@ -1728,12 +1728,12 @@ describe("host-only inherited model gateway", () => {
         return plan.send(init, placed, confirm, undefined);
       });
     await expect(run("copy")).rejects.toThrow("Model request refused");
-    await expect(run("platform", new URL(url.href + "/more"))).rejects.toThrow(
+    await expect(run("platform", new URL(`${url.href}/more`))).rejects.toThrow(
       "Model request refused",
     );
     await expect(
       run("platform", url, async () => {
-        live = { ...snapshot, baseUrl: origin + "/new" };
+        live = { ...snapshot, baseUrl: `${origin}/new` };
       }),
     ).rejects.toThrow("Model request refused");
     expect(seen).toEqual([]);
@@ -1741,7 +1741,7 @@ describe("host-only inherited model gateway", () => {
     const response = await run();
     expect(await response.text()).not.toMatch(/gw\.internal|private-fixture-value/);
     expect(header).toBe(credential);
-    const beta = await run("platform", new URL(url.href + "?beta=true"));
+    const beta = await run("platform", new URL(`${url.href}?beta=true`));
     await beta.text();
     expect(seen).toEqual([
       `POST gw.internal:${tlsPort}/private/v1/messages`,
@@ -1801,7 +1801,7 @@ async function withKeylessEndpoint(
   const snapshot = {
     endpoints: ["west", "east"].map((name) => ({
       name,
-      baseUrl: origin + "/v1",
+      baseUrl: `${origin}/v1`,
       models: [{ id: "local" }],
     })),
     apiKeys: {},
@@ -1851,7 +1851,7 @@ async function withKeylessEndpoint(
             orgId: "one",
             source: "platform",
             config: snapshot,
-            model: name + "/local",
+            model: `${name}/local`,
           },
           new URL("https://model-route.invalid/chat/completions"),
           "POST",

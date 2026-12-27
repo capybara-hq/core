@@ -184,7 +184,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
     const scope = currentScope();
     if (scope?.kind !== "org" || scope.orgId !== key.orgId) throw new Error("Missing E2B scope");
     const { rows } =
-      await sql`UPDATE capybara.device_e2b_network SET policy=${"unusable:" + key.generation}
+      await sql`UPDATE capybara.device_e2b_network SET policy=${`unusable:${key.generation}`}
       WHERE org_id=${key.orgId} AND device_id=${key.deviceId} AND writer=${writer}
       AND expires_at>clock_timestamp()+interval '15 seconds' RETURNING writer`.execute(this.db.db);
     if (!rows.length) throw new Error("Lost E2B network writer");
@@ -236,7 +236,7 @@ export class E2bCreateIntents implements E2bCreateBackend {
   async settleTags(key: E2bKey, writer: string, now: number) {
     await this.checkWriter(key, writer);
     const hex = now.toString(16).padStart(12, "0");
-    const cutoff = hex.slice(0, 8) + "-" + hex.slice(8);
+    const cutoff = `${hex.slice(0, 8)}-${hex.slice(8)}`;
     await sql`DELETE FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
       AND tag IN (SELECT tag FROM capybara.device_e2b_tags WHERE org_id=${key.orgId} AND device_id=${key.deviceId}
         AND (tree_binding_id IS NULL OR NOT EXISTS(SELECT FROM capybara.device_work_bindings b WHERE b.org_id=${key.orgId} AND b.id=tree_binding_id AND b.status<>'stopped')) AND left(tag,13) COLLATE "C" <= ${cutoff} ORDER BY tag COLLATE "C" DESC OFFSET 4096)`.execute(

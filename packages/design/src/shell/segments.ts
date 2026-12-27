@@ -17,7 +17,7 @@ let cached: { key: string; value: ViewportSegment[] } | null = null;
 function read(): ViewportSegment[] | null {
   if (typeof window === "undefined") return null;
   const segments = (window as WithViewport).viewport?.segments;
-  if (!segments || segments.length !== 2) return null;
+  if (segments?.length !== 2) return null;
   const value = segments.map((s) => ({ x: s.x, y: s.y, width: s.width, height: s.height }));
   const key = JSON.stringify(value);
   if (cached?.key !== key) cached = { key, value };

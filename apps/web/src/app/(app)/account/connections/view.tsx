@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { connectionAnchor, usePersonalConnections } from "../../../../components/ConnectionActions";
 import { useMemberGuides } from "../../../../components/ConnectorGuides";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import type { ApiClientError } from "../../../../lib/api";
 import { canManageConnectors, personalConnectors } from "../../../../lib/connectors";

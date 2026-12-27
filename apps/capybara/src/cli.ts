@@ -210,7 +210,7 @@ export async function main(
           await cleanupLegacyE2b(config, {
             logger: log,
             confirm: cmd.confirm,
-            print: (line) => io.stdout.write(line + "\n"),
+            print: (line) => io.stdout.write(`${line}\n`),
           });
           return 0;
         } catch {

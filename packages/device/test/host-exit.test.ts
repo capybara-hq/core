@@ -60,7 +60,7 @@ vi.mock("node:fs", async (original) => {
         const stat = fs.readFileSync(freeze.path, "utf8");
         const end = stat.lastIndexOf(") ") + 2;
         if (freeze.reads === 1 || freeze.fault === "busy")
-          return stat.slice(0, end) + "S" + stat.slice(end + 1);
+          return `${stat.slice(0, end)}S${stat.slice(end + 1)}`;
         if (freeze.fault === "drift") {
           const fields = stat.slice(end).split(" ");
           fields[19] = String(Number(fields[19]) + 1);
@@ -173,7 +173,7 @@ async function fixture(
             ...(process.platform === "darwin" && {
               observeSessions: () =>
                 macFixtureProcesses(
-                  JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).pid,
+                  JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8")).pid,
                   Number(readFileSync(join(root, "helper"), "utf8")),
                 ),
             }),
@@ -535,7 +535,7 @@ it("persists a never-released exit when consent changes at the final gate", asyn
   } finally {
     confirm.mockRestore();
   }
-  const rec = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+  const rec = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
   expect(rec.containment).toBe("process-group");
   expect(rec.observation).toBe("neverReleased");
   expect(ledger.read(KEY)?.launch).toEqual({ token: rec.token });
@@ -610,7 +610,7 @@ it("keeps an ambiguous release byte pending even after group exit", async () => 
     ok: false,
     error: { message: expect.stringContaining("release uncertain") },
   });
-  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+  expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
     containment: "process-group",
     observation: "pending",
   });
@@ -637,7 +637,7 @@ it("settles an ambiguous cgroup release only once the cgroup is recursively empt
     ok: false,
     error: { message: expect.stringContaining("release uncertain") },
   });
-  expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"))).toMatchObject({
+  expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"))).toMatchObject({
     containment: "cgroup",
     observation: "pending",
   });
@@ -646,7 +646,7 @@ it("settles an ambiguous cgroup release only once the cgroup is recursively empt
   isEmpty = true;
   await open().stopAll({ includeHost: true });
   expect(driver.release).toHaveBeenCalledOnce();
-  await expect(stat(join(records, KEY + ".json"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(join(records, `${KEY}.json`))).rejects.toMatchObject({ code: "ENOENT" });
 });
 it
   .runIf(process.platform === "linux")
@@ -798,7 +798,7 @@ it.runIf(process.platform === "linux").each(["scope", "subtree"] as const)(
       attach(which, _pid, token) {
         attempts.push(which);
         if (which !== kind) throw Error("scope unavailable");
-        return { kind, path: "/sys/fs/cgroup/capybara-" + token, inode: "42", device: "1" };
+        return { kind, path: `/sys/fs/cgroup/capybara-${token}`, inode: "42", device: "1" };
       },
       empty: vi.fn(() => {
         if (state === "lost") throw Error("unreadable cgroup");
@@ -813,7 +813,7 @@ it.runIf(process.platform === "linux").each(["scope", "subtree"] as const)(
       ok: true,
     });
     expect(attempts).toEqual(kind === "scope" ? ["scope"] : ["scope", "subtree"]);
-    const record = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+    const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
     expect(record).toMatchObject({
       containment: "cgroup",
       group: { kind },
@@ -847,7 +847,7 @@ it.runIf(process.platform === "linux")(
     expect(await serveServiceOp(supervisor, hostEnsure(source), signal())).toMatchObject({
       ok: true,
     });
-    const record = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+    const record = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
     expect(record.containment).toBe(await containment.mode());
     // This server has no descendants. Keep unrelated processes appearing between
     // the session and environment scans out of the fallback shutdown check.
@@ -941,7 +941,7 @@ it("keeps complete identity pairs when a token disappears and recovers after reb
       kill: () => true,
     });
   expect(await sweep(true)).toBeNull();
-  const pending = JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8"));
+  const pending = JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8"));
   expect(pending).toMatchObject({ ...base, observation: "pending" });
   expect(await sweep(false)).toBeNull();
   expect(confirmExit).not.toHaveBeenCalled();
@@ -980,7 +980,7 @@ it.runIf(process.platform === "linux")(
     }
     expect(() => process.kill(pid, 0)).toThrow();
     expect(ledger.read(KEY)?.launch).toMatchObject({ token: expect.any(String) });
-    expect(JSON.parse(readFileSync(join(records, KEY + ".json"), "utf8")).containment).toBe(
+    expect(JSON.parse(readFileSync(join(records, `${KEY}.json`), "utf8")).containment).toBe(
       "cgroup",
     );
   },

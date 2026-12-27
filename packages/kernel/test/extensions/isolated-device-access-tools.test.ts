@@ -409,7 +409,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       const frame = { invocation, args };
       return serviceUploadSignal(
         scopes,
-        "broker.deviceAccess." + method,
+        `broker.deviceAccess.${method}`,
         method === "write" ? new RpcByteChunk(frame, bytes(1)) : frame,
       );
     };

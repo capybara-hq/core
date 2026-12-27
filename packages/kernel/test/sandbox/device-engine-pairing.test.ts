@@ -936,8 +936,7 @@ describe("image pulls", () => {
   it("reads a progress stream longer than 4 MiB line by line and answers its last status", async () => {
     await seedRow({});
     const line = `{"status":"Downloading","progressDetail":{"current":1,"total":2},"id":"${"f".repeat(12)}"}\n`;
-    const body =
-      line.repeat(Math.ceil((5 * 1024 * 1024) / line.length)) + '{"status":"Downloaded"}\n';
+    const body = `${line.repeat(Math.ceil((5 * 1024 * 1024) / line.length))}{"status":"Downloaded"}\n`;
     expect(body.length).toBeGreaterThan(4 * 1024 * 1024);
     d.reply = streamed(body);
     const { route } = await open(isolated);
@@ -974,7 +973,7 @@ describe("image pulls", () => {
  * a completed tunnel, never after a lost connection.
  */
 describe("attached execs", () => {
-  const EXEC = "e".repeat(63) + "1";
+  const EXEC = `${"e".repeat(63)}1`;
   const execCreate = () =>
     wire(
       "POST",

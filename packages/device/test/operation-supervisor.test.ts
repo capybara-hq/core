@@ -2361,7 +2361,7 @@ it("a disconnected launch cannot pass a delayed execute gate", async () => {
   const connection = new AbortController();
   const req: MacWorkerRequest = {
     ...foreground(f.stateDir, commandTag("disconnect"), Date.now() + 60000),
-    args: { command: "touch " + shellQuote(marker), timeoutMs: 30000, maxOutputBytes: 1000 },
+    args: { command: `touch ${shellQuote(marker)}`, timeoutMs: 30000, maxOutputBytes: 1000 },
     launchSignal: connection.signal,
     beforeExecuteSend: async () => connection.abort(),
   };

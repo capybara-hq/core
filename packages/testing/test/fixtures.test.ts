@@ -817,7 +817,6 @@ describe("loaded by path in a kernel", () => {
       expect(got.status).toBe(200);
       expect(got.headers.get("content-disposition")).toContain('filename="x.png"');
       await expect(
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: a literal POST-policy variable
         s.presignPut("t/${filename}", { contentType: "text/plain", maxSize: 1, ttlSeconds: 60 }),
       ).rejects.toThrow("${");
     });

@@ -19,7 +19,7 @@ const sidebar = {
   activeNav: "agents",
   account: { name: "grant", menu: [] },
 };
-const status = { context: "grant@acme:/", version: "0.1.0" };
+const _status = { context: "grant@acme:/", version: "0.1.0" };
 
 /** A stub `visualViewport` the test resizes, with the listeners it was given. */
 class FakeViewport extends EventTarget {

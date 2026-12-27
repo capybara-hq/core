@@ -412,7 +412,10 @@ describe("console format", () => {
     for (const format of ["json", "pretty"] as const) {
       const out = Object.assign(new EventEmitter(), {
         writes: 0,
-        write: () => (out.writes++, true),
+        write: () => {
+          out.writes++;
+          return true;
+        },
       });
       const logger = createLogger("info", { format, out, colors: false });
       logger.info("before");
@@ -430,7 +433,10 @@ describe("console format", () => {
   it("repeated loggers on the same console stream attach one error listener and share its broken state", async () => {
     const out = Object.assign(new EventEmitter(), {
       writes: 0,
-      write: () => (out.writes++, true),
+      write: () => {
+        out.writes++;
+        return true;
+      },
     });
     const warnings: string[] = [];
     const onWarning = (w: Error) => warnings.push(w.name);
@@ -463,7 +469,10 @@ describe("console format", () => {
   it("reloading the log module in the same worker reuses the existing error listener on a shared stream", async () => {
     const out = Object.assign(new EventEmitter(), {
       writes: 0,
-      write: () => (out.writes++, true),
+      write: () => {
+        out.writes++;
+        return true;
+      },
     });
     const warnings: string[] = [];
     const onWarning = (w: Error) => warnings.push(w.name);

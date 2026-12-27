@@ -886,7 +886,7 @@ describe("permission context projection", () => {
 
   for (const outsideSandbox of [true, false]) {
     it.each(["request-approval", "approve-for-me", "full-access"] as const)(
-      "records %s with outside sandbox " + outsideSandbox,
+      `records %s with outside sandbox ${outsideSandbox}`,
       async (profile) => {
         const spy = spyProvider(k, { outsideSandbox });
         try {

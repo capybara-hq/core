@@ -53,7 +53,7 @@ export type AdmissionMode = "shared" | "exclusive";
 /** A fence: checks the caller's authority, takes its admission locks and says in which mode. */
 export type TransactionFence = (
   admission: FenceAdmission,
-) => Promise<AdmissionMode | undefined | void>;
+) => Promise<AdmissionMode | undefined> | Promise<void>;
 
 /** A caller's execution authority, checked inside every new transaction before domain writes. */
 const fences = new AsyncLocalStorage<TransactionFence>();

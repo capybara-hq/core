@@ -286,7 +286,7 @@ describe("parseCli", () => {
   });
 
   it("requires an explicit bootstrap hash and a lossless cleanup epoch", () => {
-    const hash = "bootstrap:v1:" + "0".repeat(64);
+    const hash = `bootstrap:v1:${"0".repeat(64)}`;
     const args = ["bootstrap", "approve", "--review-hash", hash, "--cleanup-epoch"];
     expect(parseCli([...args, "9007199254740993"])).toMatchObject({
       cleanupEpoch: "9007199254740993",

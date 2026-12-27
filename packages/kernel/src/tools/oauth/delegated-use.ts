@@ -121,8 +121,7 @@ export async function verifyPersonalDestination(
   // disabled after the caller's own status check: a refusal the caller reports as such
   if (row?.status === "disabled") throw new ConnectorDisabled();
   if (
-    !row ||
-    row.status !== "active" ||
+    row?.status !== "active" ||
     canonicalJson(row.auth) !== canonicalJson(auth) ||
     (use.operation === "git"
       ? !row.git_hosts?.some(
