@@ -10,6 +10,7 @@ import {
   DeviceNameplate,
   type DeviceNameplateState,
   Dialog,
+  Disclosure,
   Field,
   Input,
   Stack,
@@ -219,50 +220,62 @@ function Detail({
           />
         }
       >
-        {!e.available && (
-          <Callout tone="warn">
-            {e.unavailableReason === "incompatible_extension_point"
-              ? t("pluginIncompatible")
-              : t("detail.providerOffNote", { provider })}
-          </Callout>
-        )}
-        {e.available && state === "loggedOut" && (
-          <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
-        )}
-        {e.machine?.debtKeyUnavailable === true && (
-          <Callout tone="warn">{t("detail.debtKeyUnavailable")}</Callout>
-        )}
-        {e.available && e.filesLost && (
-          <Callout tone="warn">
-            {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}
-          </Callout>
-        )}
-        {tab === "overview" ? (
-          <Stack gap={12}>
-            <DeviceOverviewSection orgId={orgId} device={e} />
-            <DangerZone title={t("danger.title")}>
-              {machine && (
+        <Stack gap={16}>
+          {!e.available && (
+            <Callout tone="warn">
+              {e.unavailableReason === "incompatible_extension_point"
+                ? t("pluginIncompatible")
+                : t("detail.providerOffNote", { provider })}
+            </Callout>
+          )}
+          {e.available && state === "loggedOut" && (
+            <Stack gap={8}>
+              <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
+              <Disclosure summary={t("detail.loggedOutHelp")}>
+                <Text variant="prose" tone="muted">
+                  {t("detail.loggedOutDetails")}
+                </Text>
+              </Disclosure>
+            </Stack>
+          )}
+          {e.machine?.debtKeyUnavailable === true && (
+            <Callout tone="warn">{t("detail.debtKeyUnavailable")}</Callout>
+          )}
+          {e.available && e.filesLost && (
+            <Callout tone="warn">
+              {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}
+            </Callout>
+          )}
+          {tab === "overview" ? (
+            <Stack gap={12}>
+              <DeviceOverviewSection orgId={orgId} device={e} />
+              <DangerZone title={t("danger.title")}>
+                {machine && (
+                  <DangerZoneItem
+                    title={t("detail.signOutMachine")}
+                    description={t("detail.signOutHint", { name: machine.name })}
+                    action={{
+                      label: t("detail.signOutMachine"),
+                      onSelect: () => setEnrollment(machine),
+                    }}
+                  />
+                )}
                 <DangerZoneItem
-                  title={t("detail.signOutMachine")}
-                  description={t("detail.signOutHint", { name: machine.name })}
-                  action={{
-                    label: t("detail.signOutMachine"),
-                    onSelect: () => setEnrollment(machine),
-                  }}
+                  title={t("detail.delete")}
+                  description={t(
+                    e.isDefault ? "detail.deleteDangerDefault" : "detail.deleteDanger",
+                    {
+                      name,
+                    },
+                  )}
+                  action={{ label: t("detail.delete"), onSelect: () => setOpen("delete") }}
                 />
-              )}
-              <DangerZoneItem
-                title={t("detail.delete")}
-                description={t(e.isDefault ? "detail.deleteDangerDefault" : "detail.deleteDanger", {
-                  name,
-                })}
-                action={{ label: t("detail.delete"), onSelect: () => setOpen("delete") }}
-              />
-            </DangerZone>
-          </Stack>
-        ) : (
-          <DeviceProjectsSection orgId={orgId} device={e} />
-        )}
+              </DangerZone>
+            </Stack>
+          ) : (
+            <DeviceProjectsSection orgId={orgId} device={e} />
+          )}
+        </Stack>
       </DetailPage>
       {open === "rename" && (
         <RenameDialog

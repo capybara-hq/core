@@ -2524,6 +2524,7 @@ describe("org-owned plugins in the admin console (phase 3)", () => {
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
+    "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
   });
 
   it("the plugin list shows the owner org and when its org does not share it", async () => {

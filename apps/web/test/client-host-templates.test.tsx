@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
+import type * as Design from "@capybara-hq/design";
 import { DesignProvider } from "@capybara-hq/design";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentType, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HOST_DESIGN, PageCrumbsProvider } from "../src/components/client-ext/host-api";
@@ -182,5 +183,58 @@ describe("links in forwarded components", () => {
     for (const where of ["Tabs", "ItemList", "ListPage"]) {
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`^${where}: dropped`)));
     }
+  });
+});
+
+describe("plugin full pages", () => {
+  it("forwards the current record page and page changes", () => {
+    const DataTable = HOST_DESIGN.DataTable as unknown as typeof Design.DataTable;
+    const onPage = vi.fn();
+    render(
+      <DesignProvider locale="en">
+        <ListPage header={{ title: "Items" }}>
+          <DataTable
+            label="Items"
+            columns={[{ key: "id", header: "Item", cell: (row: string) => row }]}
+            rows={["CAP-2"]}
+            rowKey={(row) => row}
+            pagination={{ page: 2, pageSize: 1, total: 3, onPage }}
+          />
+        </ListPage>
+      </DesignProvider>,
+    );
+    expect(screen.getByText("CAP-2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(onPage).toHaveBeenCalledWith(3);
+  });
+
+  it("keeps one detail heading, status and expandable permissions with a floating legend", async () => {
+    const DetailPage = HOST_DESIGN.DetailPage as unknown as typeof Design.DetailPage;
+    const Badge = HOST_DESIGN.Badge as unknown as typeof Design.Badge;
+    const Disclosure = HOST_DESIGN.Disclosure as unknown as typeof Design.Disclosure;
+    const Popover = HOST_DESIGN.Popover as unknown as typeof Design.Popover;
+    const Button = HOST_DESIGN.Button as unknown as typeof Design.Button;
+    render(
+      <DesignProvider locale="en">
+        <PageCrumbsProvider value={[{ label: "Acme" }, { label: "Tracker" }]}>
+          <DetailPage header={{ path: [], title: "Tracker", status: <Badge>Ready</Badge> }}>
+            <Disclosure summary="Permissions">Read project items</Disclosure>
+            <Popover trigger={<Button>Legend</Button>}>Selected node</Popover>
+          </DetailPage>
+        </PageCrumbsProvider>
+      </DesignProvider>,
+    );
+    expect(screen.getAllByRole("heading", { name: "Tracker" })).toHaveLength(1);
+    expect(screen.getByText("Ready")).toBeTruthy();
+    expect(screen.queryByText("Read project items")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(screen.getByText("Read project items")).toBeTruthy();
+    expect(screen.queryByText("Selected node")).toBeNull();
+    const trigger = screen.getByRole("button", { name: "Legend" });
+    fireEvent.click(trigger);
+    expect(await screen.findByText("Selected node")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText("Selected node")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
   });
 });

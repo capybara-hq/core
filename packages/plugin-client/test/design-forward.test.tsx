@@ -85,7 +85,7 @@ describe("forwarded design components", () => {
 
   it("DataTable lists its rows and opens one", () => {
     const onOpen = vi.fn();
-    host(
+    const view = host(
       <api.DataTable
         label="Items"
         columns={[{ key: "n", header: "Name", cell: (r: { n: string }) => r.n }]}
@@ -96,6 +96,7 @@ describe("forwarded design components", () => {
     );
     fireEvent.click(screen.getByText("b"));
     expect(onOpen).toHaveBeenCalledWith({ n: "b" });
+    view.unmount();
   });
 
   it("DataTable says its state, lists no rows while loading, and draws empty or noResults", () => {
@@ -272,4 +273,57 @@ it("forwards the empty state reason and recovery action to plugin tests", () => 
   ).toBe("error");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(retry).toHaveBeenCalledTimes(1);
+});
+
+it("opens an item from the URL-selected project page through the fake host", () => {
+  function Items() {
+    const { project, page } = api.usePageParams();
+    const navigate = api.useNavigate();
+    return (
+      <api.ListPage header={{ title: "Items" }} variant="records">
+        <api.DataTable
+          label="Items"
+          columns={[{ key: "id", header: "Item", cell: (row: string) => row }]}
+          rows={[`${project}-${page}`]}
+          rowKey={(row) => row}
+          pagination={{
+            page: Number(page),
+            pageSize: 1,
+            total: 3,
+            onPage: (p) => navigate({ params: { page: String(p) } }),
+          }}
+          onOpen={(item) => navigate({ params: { item } })}
+        />
+      </api.ListPage>
+    );
+  }
+  const view = renderWithFakeHost(<Items />, {
+    slot: "org.page",
+    params: { project: "CAP", page: "2" },
+  });
+  try {
+    const table = screen.getByRole("table", { name: "Items" });
+    expect(table.closest('[data-fake-design="ListPage"]')).toBeTruthy();
+    fireEvent.click(within(table).getByText("CAP-2"));
+    expect(view.navigations).toEqual([{ params: { item: "CAP-2" } }]);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("keeps detail help collapsed until the reader expands it", () => {
+  const view = host(
+    <api.DetailPage header={{ title: "Tracker", status: <api.Badge>Ready</api.Badge> }}>
+      <api.Disclosure summary="Permissions">Read project items</api.Disclosure>
+    </api.DetailPage>,
+  );
+  try {
+    expect(screen.queryByText("Read project items")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Permissions" }));
+    expect(
+      screen.getByText("Read project items").closest('[data-fake-design="DetailPage"]'),
+    ).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
 });

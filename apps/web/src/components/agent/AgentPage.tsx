@@ -128,7 +128,7 @@ export function AgentPage({
     editable &&
     (level === "admin" || (level === "member" && agent.ownerAccountId === me.account.id));
   const name = agent.definition.name || t("agents.form.editTitle");
-  const description = agent.profile.description;
+  const description = agent.profile.description.trim();
   const header: PageHeaderProps = {
     path: [...scope, pw("agents", "/agents"), { label: name }],
     title: name,

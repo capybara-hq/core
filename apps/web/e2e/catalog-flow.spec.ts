@@ -370,8 +370,9 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   // The org's enabled plugin follows the platform version.
   await page.goto(detail);
   await expect(page.getByText("v1.1.0", { exact: true })).toBeVisible();
-  const facts = page.getByRole("definition");
-  await expect(facts.filter({ hasText: P.status.enabled })).toBeVisible();
+  const status = page.getByRole("region", { name: P.bundle.title, exact: true });
+  await expect(status.getByText(P.status.enabled, { exact: true })).toBeVisible();
+  await expect(bundleSwitch(page, "笔记")).toHaveAttribute("aria-checked", "true");
   await page.goto(`${detail}?tab=components`);
   await expect(orgSkills.getByText("notes-extra", { exact: true })).toBeVisible();
   await page.goto(detail);
@@ -379,5 +380,6 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   // Turn the unused skills-only plugin off with its Overview switch ("Disable plugin").
   await bundleSwitch(page, "笔记").click();
   await page.getByRole("dialog").getByRole("button", { name: P.switchOff.confirm }).click();
-  await expect(facts.filter({ hasText: P.state.off })).toBeVisible();
+  await expect(status.getByText(P.state.off, { exact: true })).toBeVisible();
+  await expect(bundleSwitch(page, "笔记")).toHaveAttribute("aria-checked", "false");
 });

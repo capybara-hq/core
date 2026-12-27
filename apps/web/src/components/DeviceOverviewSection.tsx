@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  Field,
   FormSection,
   formatDateTime,
   ItemList,
@@ -53,7 +52,7 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
       {(report !== null || e.available || declarations) && (
         <FormSection id="about" title={t("overview.about")}>
           <Stack gap={8}>
-            <Text variant="prose" {...(report === null ? { tone: "muted" as const } : {})}>
+            <Text variant="prose" pre {...(report === null ? { tone: "muted" as const } : {})}>
               {report === null
                 ? t(awaitingFirstUse ? "overview.notStarted" : "overview.noReport")
                 : deviceText(report.description, lang)}
@@ -207,24 +206,23 @@ function KeepAwakeSection({ orgId, device: e }: { orgId: string; device: Device 
   });
   const value = e.keepAwake ?? "while-busy";
   return (
-    <FormSection id="keep-awake" title={t("title")} description={t("description")}>
+    <FormSection id="keep-awake" title={t("title")}>
       <Stack gap={8}>
-        <Field label={t("label")}>
-          <Select
-            value={value}
-            disabled={save.isPending}
-            options={KEEP_AWAKE.map((k) => ({ value: k, label: t(`options.${k}`) }))}
-            onChange={(ev) => {
-              const next = KEEP_AWAKE.find((k) => k === ev.target.value);
-              if (next === undefined) return;
-              setError(undefined);
-              save.mutate(next, {
-                onSuccess: () => toast.success(t("saved")),
-                onError: (err) => setError(errorMessage(err)),
-              });
-            }}
-          />
-        </Field>
+        <Select
+          aria-label={t("label")}
+          value={value}
+          disabled={save.isPending}
+          options={KEEP_AWAKE.map((k) => ({ value: k, label: t(`options.${k}`) }))}
+          onChange={(ev) => {
+            const next = KEEP_AWAKE.find((k) => k === ev.target.value);
+            if (next === undefined) return;
+            setError(undefined);
+            save.mutate(next, {
+              onSuccess: () => toast.success(t("saved")),
+              onError: (err) => setError(errorMessage(err)),
+            });
+          }}
+        />
         {error !== undefined && <FormError message={error} />}
       </Stack>
     </FormSection>

@@ -149,10 +149,10 @@ describe("the agent page by section (agent profile design §3)", () => {
       AGENT_SECTIONS.map((s) => `/agents/ag1?s=${s}`),
     );
     expect(current()).toBe(P_.sections.basics);
-    // the head: avatar, name, the actions; the template opens the content with the description
+    // The identity summary stays with the avatar, name and actions.
     expect(screen.getByRole("heading", { level: 1, name: "Helper" })).toBeTruthy();
     expect(document.querySelector('[data-part="page-header-avatar"]')).not.toBeNull();
-    expect(document.querySelector('[data-part="settings-description"]')?.textContent).toBe(
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(
       "Helps with notes.",
     );
     expect(screen.getByRole("link", { name: P_.startChat }).getAttribute("href")).toBe(
@@ -563,7 +563,7 @@ describe("the agent page by section (agent profile design §3)", () => {
       { timeout: 2000 },
     );
     await settle();
-    expect(document.querySelector('[data-part="settings-description"]')?.textContent).toBe(
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(
       "New words.",
     );
   });

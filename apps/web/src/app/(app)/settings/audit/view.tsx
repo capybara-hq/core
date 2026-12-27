@@ -35,7 +35,7 @@ export default function OrgAuditView({ initial }: { initial: PagedUrl<AuditFilte
   const ws = useWorkspace({ min: "admin", setup: "step" });
   if (ws.kind === "pending" || ws.kind === "noOrg") return null;
   if (ws.kind === "noAccess") return <NoAccess need={ws.need} />;
-  return <OrgAudit orgId={ws.orgId} initial={initial} />;
+  return <OrgAudit key={ws.orgId} orgId={ws.orgId} initial={initial} />;
 }
 
 function OrgAudit({ orgId, initial }: { orgId: string; initial: PagedUrl<AuditFilters> }) {

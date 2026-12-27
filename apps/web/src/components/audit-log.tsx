@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Avatar,
   Button,
   CellTitle,
   type Column,
@@ -10,6 +11,7 @@ import {
   PersonName,
   Select,
   type SelectEntry,
+  Sheet,
   Stack,
   Text,
   useTimeZone,
@@ -26,6 +28,41 @@ import {
 } from "../lib/audit-filters";
 import { addDays, dayIn, startOfDay } from "../lib/automation-calendar";
 import type { PagedQuery } from "../lib/query/paged";
+
+function actorLabel(e: AuditEvent, t: ReturnType<typeof useTranslations<"admin.audit">>) {
+  const name =
+    e.actor === null ? t("system") : (e.actor.name ?? e.actor.email ?? t("deletedAccount"));
+  const via = [...(e.viaAgent ? [t("viaAgent")] : []), ...(e.viaToken ? [t("viaToken")] : [])].join(
+    " · ",
+  );
+  return { name, via };
+}
+
+function ActorDetail({ event }: { event: AuditEvent }) {
+  const t = useTranslations("admin.audit");
+  const { name, via } = actorLabel(event, t);
+  const url = event.actor?.avatarUrl;
+  return (
+    <>
+      <Stack direction="row" align="start" gap={4}>
+        {event.actor && (
+          <Avatar
+            shape="circle"
+            size={16}
+            name={name}
+            value={url ? { kind: "image", src: url } : null}
+          />
+        )}
+        <Text pre>{name}</Text>
+      </Stack>
+      {via && (
+        <Text variant="small" tone="muted">
+          {via}
+        </Text>
+      )}
+    </>
+  );
+}
 
 /**
  * An audit table's columns, shared by the admin overview, `/admin/audit` and the org's
@@ -51,12 +88,7 @@ export function useAuditColumns(): Column<AuditEvent>[] {
       header: t("columns.actor"),
       compact: "subtitle",
       cell: (e) => {
-        const name =
-          e.actor === null ? t("system") : (e.actor.name ?? e.actor.email ?? t("deletedAccount"));
-        const via = [
-          ...(e.viaAgent ? [t("viaAgent")] : []),
-          ...(e.viaToken ? [t("viaToken")] : []),
-        ].join(" · ");
+        const { name, via } = actorLabel(e, t);
         if (e.actor === null) {
           return <CellTitle title={name} {...(via !== "" ? { description: via } : {})} />;
         }
@@ -417,17 +449,71 @@ export function AuditTable<F extends AuditFilters>({
   const t = useTranslations("admin.audit");
   const locale = useLocale();
   const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
+  // A replacement can retain unrelated rows while pending or after failure. During compact
+  // appends the first read still identifies the current snapshot and its rows remain usable.
+  const first = p.pageReads()[0];
+  const scope =
+    first?.data && !first.isPlaceholderData && !first.error
+      ? JSON.stringify([p.filters, first.data.page, first.data.size, first.data.asOf])
+      : undefined;
+  const [selection, select] = useState<{ scope: string; id: string }>();
+  const selected =
+    selection && selection.scope === scope
+      ? p.rows.find((event) => event.id === selection.id)
+      : undefined;
+  if (selection && !selected) select(undefined);
   const table = (
-    <DataTable<AuditEvent>
-      label={label}
-      columns={columns}
-      rows={p.rows}
-      rowKey={(e) => e.id}
-      state="ready"
-      empty={empty}
-      {...(p.filtered ? { noResults: { description: bar.summary, onClear: bar.clear } } : {})}
-      paging={p.paging}
-    />
+    <>
+      <DataTable<AuditEvent>
+        {...(scope !== undefined
+          ? { onOpen: (event: AuditEvent) => select({ scope, id: event.id }) }
+          : {})}
+        label={label}
+        columns={columns}
+        rows={p.rows}
+        rowKey={(e) => e.id}
+        state="ready"
+        empty={empty}
+        {...(p.filtered ? { noResults: { description: bar.summary, onClear: bar.clear } } : {})}
+        paging={p.paging}
+      />
+      {selected && (
+        <Sheet
+          open
+          onOpenChange={(open) => {
+            if (!open) select(undefined);
+          }}
+          title={label}
+        >
+          <Stack gap={16}>
+            {columns.map((column) => (
+              <Stack key={column.key} gap={4}>
+                <Text variant="small" tone="muted">
+                  {column.header}
+                </Text>
+                {column.key === "actor" ? (
+                  <ActorDetail event={selected} />
+                ) : column.key === "target" && selected.target !== null ? (
+                  <>
+                    {selected.targetLabel && (
+                      <Text variant="prose" pre>
+                        {selected.targetLabel}
+                      </Text>
+                    )}
+                    <Text pre>{selected.target}</Text>
+                    {selected.targetDeleted && <Text tone="muted">{t("targetDeleted")}</Text>}
+                  </>
+                ) : column.key === "action" && auditActionKey(selected.action) === null ? (
+                  <Text pre>{selected.action}</Text>
+                ) : (
+                  column.cell(selected)
+                )}
+              </Stack>
+            ))}
+          </Stack>
+        </Sheet>
+      )}
+    </>
   );
   if (p.newer <= 0) return table;
   // the kernel stops counting at 1,000

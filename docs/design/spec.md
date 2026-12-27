@@ -501,7 +501,7 @@ A new page **must** pick one of the following templates; a new template requires
 | T2 | List | Rail + Content | — | During bulk edits | content | Agents, connectors, extensions |
 | T3 | Detail | Single (one centred column; the facts block first, §5.2) | Yes | — | content | Agent, connector, channel, eval set and run details |
 | T4 | Form | Centered | — | Always (submit actions) | content | Create / edit Agent |
-| T5 | Settings | The PageHeader across the full content width, then below it a 200 px sub-nav (named "Settings navigation"; groups with a mono `faint` label, 30 px items, the current item on `sidebar-active`, optional mono counts; an item that cannot open yet (`disabled`: its reason) is a disabled link in `faint` with the reason in micro type under its label, beside it on compact, never hidden or a link that bounces, #1226) beside the content column (while the frame does not fit the nav, §4.3, it stacks above the content; on compact it is a compact control, one sideways-scrolling row of its items above the content with no group labels, 40 px high, the current item scrolled into view, so the content starts on the first screen; it sticks to the top of the scrolling body, right under the fixed head, on the `bg` ground with its `line-soft` hairline, so the sections stay one tap away while the content scrolls, maintainer decision 2026-11-09); the header's `tabs` (a section's own views, such as the models page's 模型 / 用途默认) and `description` open the content column instead of the head, tabs first, so the head keeps one height and the sub-nav's top, aligned with the content's, has the same y on every settings page | — | When there are changes | content | Org, members, environment, security |
+| T5 | Settings | The PageHeader across the full content width, then below it a 200 px sub-nav (named "Settings navigation"; groups with a mono `faint` label, 30 px items, the current item on `sidebar-active`, optional mono counts; an item that cannot open yet (`disabled`: its reason) is a disabled link in `faint` with the reason in micro type under its label, beside it on compact, never hidden or a link that bounces, #1226) beside the content column (while the frame does not fit the nav, §4.3, it stacks above the content; on compact it is a compact control, one sideways-scrolling row of its items above the content with no group labels, 40 px high, the current item scrolled into view, so the content starts on the first screen; it sticks to the top of the scrolling body, right under the fixed head, on the `bg` ground with its `line-soft` hairline, so the sections stay one tap away while the content scrolls, maintainer decision 2026-11-09); the header's `tabs` (a section's own views, such as the models page's 模型 / 用途默认) and section help open the content column in that order. An object summary stays in the head beside its avatar (§5.8) | — | When there are changes | content | Org, members, environment, security |
 | T6 | Inbox | List + Item (facts inline) | — | During decisions | content | Human approval, alert handling |
 | T7 | Conversation | Title bar + thread + composer, with the properties panel or one right panel (§5.4) | — | — | own columns | The conversation page (`/chat`, `/chat/<id>`) |
 | T8 | Trace | Single: the span waterfall, then the selected span's detail right after it (no stretched waterfall, no gap); from 1280 the detail is a 400 px right panel inside the width, both columns scrolling on their own; stats, waterfall and detail share one left edge | — | — | content | Single run detail |
@@ -512,6 +512,34 @@ A new page **must** pick one of the following templates; a new template requires
 | T13 | Setup | The Shell's geometry with the setup sidebar (§6.13 `context.kind: "setup"`: the setup home and the steps as navigation), the content area (§5.5) | — | — | the page's own (content) | The workspace while the org has no model or no agent (web-order spec §3.8, web-SSR spec §4) |
 | T14 | Shared file | No Shell: a top bar (the file's type, name, who shared it and the expiry, Download) over the file rendered across the full width and the remaining height (§5.12) | — | — | full width | A shared file's link (`/s/<code>`; file sharing design §6) |
 | T15 | Library | The list (320, grouped by time) and the selected file's preview as two cards side by side (§5.13; a side Sheet when they do not fit, a pushed screen on compact) | — | — | content | The Files page (`/files`; file library design §6) |
+
+### Full pages for plugins
+
+Register a component in `org.page` with `frame: "page"`. Mount one template from
+`@capybara-hq/plugin-client` through loading, success and failure. The host adds the org and
+page crumbs. Supply only the deeper path and let the template draw the heading. A contribution
+to `agent.detail.section` or `org.settings.section` lives inside the host page and supplies
+only its content.
+
+| Task | Forwarded components and behavior |
+|---|---|
+| Section navigation and audit records | Use `SettingsPage` with `nav` and `activeNav`. Give a `DataTable` a label and a `compact: "title"` column. Use `CellTitle` for the record and `PersonName` for the actor. |
+| Object details and permissions | Give `DetailPage` a short `header.title`, optional `header.description`, `Badge` in `header.status` and the permitted next step in `header.actions`. Put scope in `facts` with `KeyValue`, components in `ItemList` and extended help in `Disclosure`. Keep impact visible and use `DangerConfirm` for typed confirmation. |
+| Project index and items | Use `ListPage` with `variant="cards"` and `ObjectCard` children for the index. For records, use `variant="records"` and `DataTable` with the current query's rows and `pagination`. The host's `paging` prop is outside the forwarded subset. |
+| Diagram controls | Keep the trigger in the diagram's own control area. Use `<Popover trigger={<Button>{legendLabel}</Button>}>` with the legend as children. Use `open` and `onOpenChange` when controls share state. The host portals that panel. For a canvas with selection bounds, use a forwarded Disclosure in a bounded visualization overlay and keep the scaled selection ring clear. |
+
+For a project list, read the project, filter and page from `usePageParams()`. Validate the page
+as a positive integer before calling `usePluginQuery`. With `const navigate = useNavigate()`,
+pass `onPage: p => navigate({ params: { page: String(p) } })` in `pagination`. Open a row with
+`navigate({ params: { item: id } })` so Back returns to the same list. Commit filter changes
+and reset the page together with `navigate({ params: { filter, page: null, item: null } })`.
+Use `replace: true` to correct an invalid page after the total changes.
+
+The client lists component props in `src/design.ts`, mount points in `src/slots.generated.ts`
+and style targets such as `page-header`, `button` and `menu` in `src/ui-parts.generated.ts`.
+Style targets grant no new mount points. Test row actions and disclosure with
+`renderWithFakeHost`. Its template stubs omit the header and its table omits pagination.
+Exercise those and popover focus in the Web host.
 
 ### 5.5 Setup (T13)
 
@@ -739,6 +767,7 @@ States: `default`, `loading`
 | loading-row | loading | padding-left | space.4 |
 
 ### 5.8 Settings (T5)
+- **Object summary and section help**. When the header has an avatar, the description identifies the object across sections. Keep it with the title and use the measured PageHeader disclosure for overflow. Without an avatar the description explains the active section. Place it below any section tabs and before filters. Omit empty descriptions.
 - **Sections are stacked** (§5.3 "Stacked sections"): beside the sub-nav, each `FormSection` puts its head above its card at every width and whatever the section count (the one exception to §5.3 "Columns by count": the sub-nav is the title column), so the content column starts with the section title right after the nav.
 - **Filters** (`SettingsPage.filters` / `filterCount`; table pagination spec §3, the org's audit log): a section that is one filtered table takes the field filters ListPage takes (§5.1 "Filters"), drawn by the same shared parts: from 600 one wrapping row (`space.2` apart, start-aligned, the controls aligned to their bottom edges) in the content column after the description, `space.3` above the table; below 600 the 筛选 button with the active count in its place, opening one bottom sheet that holds the filters one per line at its width. **The search joins the row** (maintainer decisions 2026-12-05, acceptance items #47 and #54 option A; §4.2 row 4): the head's search (`header.search`) is the row's first item from 600, 240 wide, under the description, and the head draws no tab row; section tabs (`header.tabs`) stay alone on their row atop the content column, their divider across the whole column (a template rule for every page with a section nav on the left, SettingsPage and ListPage `sectionNav` alike: the tablist fills its row, maintainer 2026-12-05); a page with a search and no filters (the members page) gets a row of the search alone in the same place. Below 600 the head keeps it as the compact head's search line (the template draws that line below 600 only). Kept while loading, the search included.
 - **Loading** (`SettingsPage.loading`, `{ sections? }`): the header is its loading state (§4.2); the sub-nav is real (static per page) and so is the header's `description`; an ActionRow the page passes stays with its buttons disabled. `sections` (one entry per section: `fields`, and the `title` / `description` the page already knows) draws each section in the `FormSection` frame (§5.3) in place of `children`: a title the page does not know is an h2-sized slot (`SkeletonText` `heading`, 45%), a description it does not know a `body` slot (70%), then `fields` field placeholders (§5.3; a count or `FieldShape[]`). Without `sections` the children render as they are, each `FormSection` or list saying for itself whether it is loading. One busy announcement (§6.29). Nothing animates.
@@ -5027,6 +5056,34 @@ Playwright screenshots the `/dev/ui` catalog and compares against the baseline; 
 
 - `pnpm check` (lint job, full on every PR) runs §9.1. The measuring, state-coverage and interaction specs run in the `visual` job, by diff: `apps/web/**`, `packages/design/**`, and `docs/design/{spec.md,tokens.json}` through `EXTRA_INPUTS`. `compare` is a local review tool, not CI.
 - Every UI PR is checked against this spec for template choice, density steps, accent color usage, status encoding and ActionRow rules.
+
+### 9.9 Route and plugin coverage
+
+See the [observed route and plugin matrix](stage-08-coverage.md) for stage 08.
+
+Run `pnpm --filter @capybara-hq/checks --silent inventory:templates "$PWD/apps/web/src" --json`
+from the root. Join the result to the App Router entry files and to each official plugin's
+`defineComponent` and embed registrations. Expand query-driven views separately. Record the
+two revisions, path, template, fixture, role, language, viewport, theme, action, observed result
+and evidence in the delivery report. A shared template covers geometry only. A route's access
+checks, lifecycle and content still need their own evidence.
+
+| Surface | Fixture and audience | Interaction and expected result | Regression evidence |
+| --- | --- | --- | --- |
+| Public entry | Guest, login and unusable invitation | Read the failure on AuthPage and go Back to login | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts) |
+| Account, settings and lists | Signed-in account, identities, channels, connectors and evaluations | Reach a single title and return to the previous list without page overflow | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts) |
+| Agent and device | Reader and editor, absent or multiline summary, signed-out device | Reveal the full text, preserve paragraph breaks and return focus on Escape. Keep the device action visible before opening help | [Detail density](../../apps/web/test/detail-density.test.tsx), [device](../../apps/web/test/device-page.test.tsx) |
+| Section navigation and audit | Administrator, long actor, replacement filter and narrow row | Reveal the current section after resize and font changes. Keep manual scrolling until the geometry changes. Close stale event details when the scope changes | [Web navigation](../../apps/web/e2e/design-adoption.spec.ts), [detail density](../../apps/web/test/detail-density.test.tsx) |
+| Organization plugin | Member and org admin, extension only, empty and multi-component | Keep one empty state only when empty. Wrap standalone component names before acting. Inspect prefetch and switches separately | [Components](../../apps/web/test/workspace-components.test.tsx), [hidden actions](../../apps/web/test/plugin-page-hidden.test.tsx) |
+| Platform plugin | Super admin plus denied org roles | Preserve permission impact, provenance and confirmation. Denied roles must make no platform management request | [Review](../../apps/web/test/plugin-review-provenance.test.tsx) |
+| Forwarded full page | Fake host and Web host | Check the page query, detail fields, disclosure, floating controls and focus return | [Client](../../packages/plugin-client/test/design-forward.test.tsx), [host](../../apps/web/test/client-host-templates.test.tsx) |
+| Project cards and items | Project member, more than one page of matching rows | Filter, sort, open a page-two row, go Back and reload. Restore the compact frame or wide body scroll position on traversal | [List restoration](../../packages/design/test/list-page-compact.test.tsx) and official collaboration host run |
+| Memory graph | Member, selected node and reduced motion | Opening the legend preserves canvas bounds and the selected ring. Test keyboard dismissal, zoom and touch inside the visualization | Official memory client tests and host run |
+
+For each representative template run both themes and languages at the widths in the
+[acceptance plan](../superpowers/specs/2026-12-25-capybara-design-upgrade-design.md#delivery-and-acceptance).
+Include a real soft keyboard, desktop shells and assistive technology in the delivery report.
+Keep unavailable environments and untested variants open.
 
 ## 10. Change process
 

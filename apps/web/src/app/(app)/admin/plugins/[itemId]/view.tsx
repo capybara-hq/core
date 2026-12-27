@@ -17,7 +17,7 @@ import {
   useToast,
   versionLabel,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { useComponentScopeText } from "../../../../../components/AdminComponents";
@@ -64,7 +64,7 @@ import {
   shareGated,
 } from "../../../../../lib/catalog";
 import { useClientPaging } from "../../../../../lib/client-paging";
-import { COMPONENT_ROUTES, type PlatformComponent } from "../../../../../lib/components";
+import { COMPONENT_ROUTES, PLATFORM_COMPONENT_KINDS } from "../../../../../lib/components";
 import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
 import { lockWhileRunning } from "../../../../../lib/header-actions";
 import { pagedUrlOf } from "../../../../../lib/paged-url";
@@ -116,8 +116,8 @@ type Tab = AdminPluginTab;
  * scope (follow the plugin or the component's own, linking to the component); its dependencies;
  * the translation report), 权限 (where the platform version runs, its declared permissions and
  * each revision's grant), 版本 (each version's source, origin and import time) and 范围 (the scope
- * and the orgs it names, or how many turned it on). One centred column (no inspector): the full
- * description first, the notes and the facts (the icon is the head's 40 px mark) (package, source,
+ * and the orgs it names, or how many turned it on). The expandable description sits in
+ * the header. The centred column starts with the package facts (package, source,
  * publisher, owner, scope, orgs using it, updated, the license, whose full text opens a Dialog) as
  * a KeyValue, then the tab; Delete is the head's ⋯ menu item. Apply this plugin's appearance (a
  * plugin with a suggested appearance, client extensions spec §6.5) previews the platform changes
@@ -179,9 +179,9 @@ function PluginDetailRead({
           value: initialTab,
           onChange: () => {},
         }}
-        // The facts (the description over a KeyValue of eight), then the contents' sections
+        // The facts (a KeyValue of eight), then the contents' sections
         loading={{
-          facts: { rows: 8, keyWidth: "10ch", lead: true },
+          facts: { rows: 8, keyWidth: "10ch" },
           content: [{ kind: "list" }, { kind: "list" }],
         }}
       />
@@ -444,9 +444,10 @@ function PluginDetail({
             />
           ),
           title: name,
+          description,
           count: versionLabel(platformVersion),
           status: (
-            <Stack direction="row" gap={8} align="center">
+            <Stack direction="row" gap={8} align="center" wrap>
               {item.builtin && <Badge>{t("chips.builtin")}</Badge>}
               {owner !== null && <Badge>{t("chips.owner", { org: owner.name })}</Badge>}
               {claudeCode && <Badge>{t("chips.claudeCode")}</Badge>}
@@ -476,43 +477,35 @@ function PluginDetail({
           ? {}
           : {
               facts: (
-                <Stack gap={12}>
-                  {/* The full description (the head's line would cut it), then the facts */}
-                  {description !== "" && (
-                    <Text variant="prose" tone="muted" pre>
-                      {description}
-                    </Text>
-                  )}
-                  <KeyValue
-                    keyWidth="10ch"
-                    rows={[
-                      { k: t("detail.fields.package"), v: item.packageName ?? "—" },
-                      { k: t("detail.fields.source"), v: sourceLabel(item) },
-                      ...(latest?.sourceDetail
-                        ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
-                        : []),
-                      { k: t("detail.fields.publisher"), v: item.publisher || "—" },
-                      {
-                        k: t("detail.fields.owner"),
-                        v:
-                          owner === null
-                            ? tc("owner.platform")
-                            : t("detail.ownerValue", { org: owner.name }),
-                      },
-                      { k: t("detail.fields.scope"), v: scopeLabel(item) },
-                      { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
-                      { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
-                      ...(license !== undefined
-                        ? [
-                            {
-                              k: td("admin.review.facts.license"),
-                              v: <LicenseFact license={license} />,
-                            },
-                          ]
-                        : []),
-                    ]}
-                  />
-                </Stack>
+                <KeyValue
+                  keyWidth="10ch"
+                  rows={[
+                    { k: t("detail.fields.package"), v: item.packageName ?? "—" },
+                    { k: t("detail.fields.source"), v: sourceLabel(item) },
+                    ...(latest?.sourceDetail
+                      ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
+                      : []),
+                    { k: t("detail.fields.publisher"), v: item.publisher || "—" },
+                    {
+                      k: t("detail.fields.owner"),
+                      v:
+                        owner === null
+                          ? tc("owner.platform")
+                          : t("detail.ownerValue", { org: owner.name }),
+                    },
+                    { k: t("detail.fields.scope"), v: scopeLabel(item) },
+                    { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
+                    { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
+                    ...(license !== undefined
+                      ? [
+                          {
+                            k: td("admin.review.facts.license"),
+                            v: <LicenseFact license={license} />,
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               ),
             })}
         tabs={{
@@ -623,22 +616,18 @@ function PluginDetail({
   );
 }
 
-/**
- * The platform's skills, connector templates and agent templates (sections: empty while they load
- * or failed).
- */
-function usePluginComponents(): PlatformComponent[] {
-  const sq = adminComponentsQuery("skill");
-  const cq = adminComponentsQuery("connector_template");
-  const aq = adminComponentsQuery("agent_template");
-  const skills = useQuery({ ...sq, retryOnMount: retryOnMountOf(sq.queryKey) }).data;
-  const connectors = useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) }).data;
-  const agents = useQuery({ ...aq, retryOnMount: retryOnMountOf(aq.queryKey) }).data;
-  return [
-    ...(skills?.components ?? []),
-    ...(connectors?.components ?? []),
-    ...(agents?.components ?? []),
-  ];
+/** Resolve scope only from successful platform component reads. */
+function usePluginComponents() {
+  const reads = useQueries({
+    queries: PLATFORM_COMPONENT_KINDS.map((kind) => {
+      const query = adminComponentsQuery(kind);
+      return { ...query, retryOnMount: retryOnMountOf(query.queryKey) };
+    }),
+  });
+  return {
+    components: reads.flatMap((read) => (read.isSuccess ? read.data.components : [])),
+    loading: new Set(PLATFORM_COMPONENT_KINDS.filter((_, index) => reads[index]?.isPending)),
+  };
 }
 
 /**
@@ -662,21 +651,29 @@ function ComponentsTab({
   const tx = useTranslations("admin.extensions.status");
   const tcs = useTranslations("adminComponents");
   const locale = useLocale();
-  const components = usePluginComponents();
+  const { components, loading } = usePluginComponents();
   const scopeText = useComponentScopeText();
   const model = fromManifest(detail, components, locale, {
     catalog,
     slots: {
-      // The extension and a component following the plugin: "follow the plugin"; else its own scope
-      scope: (_kind, c) =>
-        c === undefined ? (
+      scope: (kind, c) =>
+        loading.has(kind) ? null : c === undefined ? (
           <Text variant="small" tone="muted">
-            {tcs("follow")}
+            {tcs("scopeUnavailable")}
           </Text>
         ) : (
-          <Link href={`${COMPONENT_ROUTES[c.kind]}/${encodeURIComponent(c.id)}`}>
-            {c.scopeMode === "follow" ? tcs("follow") : scopeText(c)}
-          </Link>
+          <Stack direction="row" gap={8} align="center" wrap>
+            <Text variant="small" tone={c.disabled || c.pluginStopped ? "warn" : "muted"}>
+              {c.disabled
+                ? tcs("state.disabled")
+                : c.pluginStopped
+                  ? tcs("state.pluginStopped")
+                  : tcs("orgsUsing", { n: c.onIn.length })}
+            </Text>
+            <Link href={`${COMPONENT_ROUTES[c.kind]}/${encodeURIComponent(c.id)}`}>
+              {c.scopeMode === "follow" ? tcs("follow") : scopeText(c)}
+            </Link>
+          </Stack>
         ),
       extensionLines: (client, ui) => (
         <Stack gap={4}>

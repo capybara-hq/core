@@ -116,7 +116,10 @@ export function writeScroll(key: string, top: number): void {
  * times. A person's gesture, or a push to another location, drops what is owed without moving
  * the scroller: from then on the position is theirs. Returns the ref for the template root.
  */
-export function useScrollRestore(loaded: boolean): (el: HTMLDivElement | null) => void {
+export function useScrollRestore(
+  loaded: boolean,
+  wide: boolean,
+): (el: HTMLDivElement | null) => void {
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
   const owed = useRef<number | null>(null);
   const tries = useRef(0);
@@ -145,14 +148,16 @@ export function useScrollRestore(loaded: boolean): (el: HTMLDivElement | null) =
   }, []);
   const ref = useCallback(
     (el: HTMLDivElement | null) => {
-      setScroller(el);
-      if (el === null) return;
+      // Wide lists scroll inside the body. Compact lists scroll the entire frame.
+      const target = wide ? (el?.querySelector<HTMLDivElement>(".cb-body-content") ?? el) : el;
+      setScroller(target);
+      if (!target) return;
       listenForTraversals();
       seen.current = here();
       take();
-      settle(el);
+      settle(target);
     },
-    [take, settle],
+    [take, settle, wide],
   );
   // Every render: a list that loaded or grew takes what it is owed, and a traversal that changed
   // only the query (the same list kept mounted) owes the position stored for the new location. A
@@ -166,7 +171,7 @@ export function useScrollRestore(loaded: boolean): (el: HTMLDivElement | null) =
       seen.current = url;
       if (samePath) take();
     }
-    const body = scroller.querySelector(".cb-body");
+    const body = scroller.querySelector(wide ? ".cb-body-frame" : ".cb-body");
     const w = watched.current;
     if (w.ro && body !== w.body) {
       if (w.body) w.ro.unobserve(w.body);
@@ -197,7 +202,7 @@ export function useScrollRestore(loaded: boolean): (el: HTMLDivElement | null) =
     };
     const grown =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => settle(scroller));
-    const body = scroller.querySelector(".cb-body");
+    const body = scroller.querySelector(wide ? ".cb-body-frame" : ".cb-body");
     if (body) grown?.observe(body);
     watched.current = { ro: grown, body };
     scroller.addEventListener("scroll", onScroll, { passive: true });
@@ -212,6 +217,6 @@ export function useScrollRestore(loaded: boolean): (el: HTMLDivElement | null) =
         save();
       }
     };
-  }, [scroller, settle]);
+  }, [scroller, settle, wide]);
   return ref;
 }

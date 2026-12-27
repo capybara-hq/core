@@ -508,7 +508,7 @@ describe("/plugins/<id>: the org's own plugin", () => {
     await waitFor(() => expect(sw.disabled).toBe(false));
   });
 
-  it("one centred column: the plugin's switch first, then its details: the full description and the facts with the owner", async () => {
+  it("an uploaded plugin keeps its description in the heading, then the switch and owner facts", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () =>
         json(200, detailOf(orgItem({ owner: ACME, description: LONG }))),
@@ -516,17 +516,13 @@ describe("/plugins/<id>: the org's own plugin", () => {
     await renderItem({ locale: "zh" });
     await screen.findByText(zh.plugins.chips.ownUpload);
     expect(document.querySelector(".cb-body")?.getAttribute("data-layout")).toBe("single");
-    // The head carries no description: the switch's section comes first (layout A), then the
-    // details, where the full text (line breaks kept) leads the facts
-    expect(document.querySelector('[data-part="page-header-description"]')).toBeNull();
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(LONG);
     const sections = [
       ...document.querySelectorAll('[data-part="form-section"], [data-part="content-section"]'),
     ];
     expect(sections[0]?.getAttribute("aria-label")).toBe(zh.plugins.bundle.title);
     const block = screen.getByRole("region", { name: zh.plugins.details.title });
-    const first = block.querySelector(".cb-stack")?.firstElementChild;
-    expect(first?.textContent).toBe(LONG);
-    expect(first?.getAttribute("data-pre")).toBe("true");
+    expect(block.textContent).not.toContain(LONG);
     const facts = block.querySelector('[data-part="key-value"]');
     expect(facts?.textContent).toContain(zh.catalog.org.detail.fields.owner);
     expect(facts?.textContent).toContain(zh.catalog.owner.self);

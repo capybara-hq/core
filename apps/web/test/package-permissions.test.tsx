@@ -179,6 +179,7 @@ describe("the package's permission parts (plugin package and extension spec §4)
     expect(within(realms).getByText(P.realms.mode.isolated)).toBeTruthy();
     expect(within(realms).getByText(P.realms.realm.browser)).toBeTruthy();
     const declared = screen.getByRole("region", { name: P.declared.title });
+    expect(`${realms.textContent}${declared.textContent}`.match(/v1\.1\.0/g)).toHaveLength(1);
     // the client code is sensitive: open; provides and network fold under one count
     expect(within(declared).getByText("client/index.js")).toBeTruthy();
     expect(within(declared).queryByText("api.acme.example")).toBeNull();
@@ -207,6 +208,7 @@ describe("the package's permission parts (plugin package and extension spec §4)
     );
     const Z = zh.packagePermissions;
     expect(screen.getByRole("region", { name: Z.declared.title })).toBeTruthy();
+    expect(screen.getAllByText(/v1\.1\.0/)).toHaveLength(1);
     expect(screen.getByText(fill(Z.grants.orgApproved, { version: "v1.0.0" }))).toBeTruthy();
     expect(screen.queryByRole("link", { name: Z.grants.confirm })).toBeNull();
   });

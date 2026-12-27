@@ -104,6 +104,13 @@ describe("ItemList", () => {
     expect(css).toMatch(/\.cb-item-list-titles > \.cb-item-list-title \{[^}]*flex: none;/);
   });
 
+  it("wraps standalone component names so similar prefixes remain distinguishable", () => {
+    const css = readFileSync(resolve(__dirname, "../src/styles/templates.css"), "utf8");
+    expect(css).toMatch(
+      /\.cb-item-list-head > \.cb-item-list-titles > span\.cb-item-list-title:only-child \{[^}]*overflow-wrap: anywhere;[^}]*white-space: normal;/,
+    );
+  });
+
   it("empty: the panel empty state (a list is always inside a box, spec §6.18), no list", () => {
     const { container } = zh(<ItemList label="会话" rows={[]} empty="还没有会话。" />);
     expect(screen.queryByRole("list")).toBeNull();

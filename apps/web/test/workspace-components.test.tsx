@@ -772,6 +772,34 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
   beforeEach(() => resetNavigation(`/plugins/${ITEM}`));
   afterEach(() => window.history.replaceState(null, "", "/"));
 
+  it.each([null, "Synchronizes customer records. ".repeat(8).trim()])(
+    "keeps status and kind outside the title and action line for a long name (case %#)",
+    async (description) => {
+      const name = "customer-records-".repeat(10);
+      const r = {
+        ...routes(),
+        [`GET ${ORG}/components?itemId=${ITEM}`]: () =>
+          json(200, {
+            components: [
+              component("t1", name, { kind: "connector_template", on: true, description }),
+            ],
+          }),
+      };
+      stubApi(r);
+      await renderComponents(r);
+      const s = await section();
+      const head = s.querySelector('[data-part="item-list-head"]');
+      const meta = s.querySelector('[data-part="item-list-meta"]');
+      expect(head?.contains(within(s).getByText(name))).toBe(true);
+      expect(
+        head?.contains(within(s).getByRole("button", { name: `${C.action.disable} ${name}` })),
+      ).toBe(true);
+      expect(meta?.contains(within(s).getByText(en.plugins.state.on))).toBe(true);
+      expect(meta?.contains(within(s).getByText(C.kind.connector_template))).toBe(true);
+      if (description) expect(meta?.contains(within(s).getByText(description))).toBe(true);
+    },
+  );
+
   it("lists the plugin's components with their state; an org admin switches one; `all` has none", async () => {
     const r = {
       ...routes(),
@@ -783,6 +811,11 @@ describe("/plugins/[itemId]: components and 补充配置", () => {
     const s = await section();
     expect(within(s).getByText("pdf")).toBeTruthy();
     expect(within(s).getByText(en.plugins.state.platform)).toBeTruthy();
+    const [row] = within(s).getAllByRole("listitem");
+    if (!row) throw new Error("Expected an organization component");
+    expect(within(row).getByText("Use for pdf.")).toBeTruthy();
+    expect(screen.getAllByText("Use for pdf.")).toHaveLength(1);
+    expect(within(row).getByRole("button", { name: `${C.action.disable} pdf` })).toBeTruthy();
     const buttons = within(s).getAllByRole("button");
     expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([`${C.action.disable} pdf`]);
     await userEvent.setup().click(buttons[0] as HTMLElement);

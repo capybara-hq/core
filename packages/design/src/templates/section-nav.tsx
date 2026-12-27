@@ -25,14 +25,31 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
   useEffect(() => {
     const nav = navRef.current;
     const current = nav?.querySelector<HTMLElement>('[aria-current="page"]');
-    if (!nav || !current || nav.scrollWidth <= nav.clientWidth) return;
-    const box = nav.getBoundingClientRect();
-    const item = current.getBoundingClientRect();
-    // the edges fade over space.6 (the scroll hint, spec §6.4): an item under a fade is out of view
-    const fade = 24;
-    if (item.left < box.left + fade || item.right > box.right - fade) {
-      nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
-    }
+    if (!nav || !current) return;
+    // The column can turn into a row without a route change. Ignore height-only
+    // updates so exploring other sections by hand does not snap back.
+    let width = -1;
+    let contentWidth = -1;
+    const reveal = () => {
+      if (width === nav.clientWidth && contentWidth === nav.scrollWidth) return;
+      width = nav.clientWidth;
+      contentWidth = nav.scrollWidth;
+      if (contentWidth <= width) return;
+      const box = nav.getBoundingClientRect();
+      const item = current.getBoundingClientRect();
+      // the edges fade over space.6 (the scroll hint, spec §6.4): an item under a fade is out of view
+      const fade = 24;
+      if (item.left < box.left + fade || item.right > box.right - fade) {
+        nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    // Font loading and the touch-size transition can resize the links after the row settles.
+    for (const link of nav.querySelectorAll(".cb-settings-nav-item")) observer.observe(link);
+    return () => observer.disconnect();
   }, [activeNav]);
   // Beside the content the column is sticky in the body's scroller and scrolls on its own past
   // the scroller's height (templates.css, #1772): give it that room, the scroller's height less

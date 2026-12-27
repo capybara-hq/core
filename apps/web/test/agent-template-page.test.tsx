@@ -165,8 +165,8 @@ describe("/agents/templates/[id]: read view and editor (rulings P4-12, P4-14)", 
     );
     // read-only: no form field
     expect(screen.queryByRole("textbox")).toBeNull();
-    // the head's description, as on the agent page; 基本信息 does not repeat it
-    expect(document.querySelector('[data-part="settings-description"]')?.textContent).toBe(
+    // The header holds the summary once, just as on the agent page.
+    expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(
       "Drafts sales replies.",
     );
     expect(screen.getAllByText("Drafts sales replies.")).toHaveLength(1);

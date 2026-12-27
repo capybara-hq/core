@@ -4,7 +4,7 @@
 // callout and tabs (alone on their row; the search leads the filter row under the description,
 // option A) open the content column; below 600
 // the compact bar keeps the search and the tabs. Without `sectionNav` nothing changes.
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DataTable, ListPage, ObjectCard, type PageHeaderProps } from "../src/index";
@@ -118,6 +118,42 @@ describe("ListPage with a section nav", () => {
     expect(within(bar).getByRole("tablist")).toBeTruthy();
     expect(container.querySelector('[data-part="settings-tabs"]')).toBeNull();
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+  });
+
+  it("reveals the current section when a column becomes a row without resetting manual scroll", () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(readonly notify: () => void) {}
+        observe(el: Element) {
+          if (el.matches(".cb-settings-nav")) observers.push(this.notify);
+        }
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const { container } = renderAtClass(1280, records());
+    const row = container.querySelector<HTMLElement>(".cb-settings-nav") as HTMLElement;
+    const current = row.querySelector<HTMLElement>('[aria-current="page"]') as HTMLElement;
+    Object.defineProperties(row, {
+      clientWidth: { value: 320 },
+      scrollWidth: { value: 640, configurable: true },
+    });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 40));
+    vi.spyOn(current, "getBoundingClientRect").mockReturnValue(new DOMRect(420, 0, 80, 40));
+    const resize = () =>
+      act(() => {
+        for (const notify of observers) notify();
+      });
+    resize();
+    expect(row.scrollLeft).toBe(300);
+    row.scrollLeft = 12;
+    resize();
+    expect(row.scrollLeft).toBe(12);
+    Object.defineProperty(row, "scrollWidth", { value: 720 });
+    resize();
+    expect(row.scrollLeft).toBe(312);
   });
 
   it("gives the sticky nav the body scroller's height as its room, kept current (#1772)", () => {

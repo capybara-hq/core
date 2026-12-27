@@ -1,0 +1,98 @@
+import { readFileSync } from "node:fs";
+import { expect, type Page, test } from "@playwright/test";
+import { hydrated } from "./support/nav";
+import { signIn } from "./support/sign-in";
+
+const zh = JSON.parse(
+  readFileSync(new URL("../messages/zh.json", import.meta.url), "utf8"),
+) as typeof import("../messages/zh.json");
+
+async function surface(page: Page, path: string, template: string) {
+  await page.goto(path);
+  await hydrated(page);
+  await expect(page.locator(`[data-template="${template}"]`)).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+    .toBe(0);
+}
+
+test("an unavailable invitation retains the public layout and a route back to login", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await surface(page, "/login", "AuthPage");
+  await surface(page, "/invite/unavailable-design-invitation", "AuthPage");
+  await expect(page.getByRole("heading", { name: zh.invite.invalidTitle })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/login$/);
+});
+
+test.describe("Management with a fine pointer", () => {
+  test.use({ hasTouch: false });
+
+  test("the selected section stays reachable across a resize and a keyboard switch", async ({
+    page,
+  }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await surface(page, "/settings/audit", "SettingsPage");
+    const nav = page.locator('[data-part="settings-nav"]');
+    const active = nav.locator('[aria-current="page"]');
+    await expect(active).toHaveAttribute("href", "/settings/audit");
+    for (const width of [390, 320, 840]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(active).toBeInViewport({ ratio: 0.99 });
+    }
+    await nav.locator('a[href="/settings/members"]').press("Enter");
+    await expect(page).toHaveURL(/\/settings\/members$/);
+    await expect(active).toHaveAttribute("href", "/settings/members");
+    await expect(active).toBeInViewport({ ratio: 0.99 });
+  });
+
+  test("account and workspace destinations fit the narrow Web shell", async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await surface(page, "/account/identities", "SettingsPage");
+    for (const path of ["/channels", "/connectors", "/evals"]) {
+      await surface(page, path, "ListPage");
+    }
+    await page.goBack();
+    await expect(page).toHaveURL(/\/connectors$/);
+    await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
+  });
+});
+
+test.describe("Touch management boundaries", () => {
+  test.use({ hasTouch: true, reducedMotion: "reduce" });
+
+  test("readable lists stay available and restricted routes offer a way back", async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await surface(page, "/account/identities", "SettingsPage");
+    await surface(page, "/channels", "ListPage");
+    await surface(page, "/connectors", "ListPage");
+    for (const [path, width] of [
+      ["/evals", 320],
+      ["/settings/audit", 1440],
+    ] as const) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto(path);
+      await hydrated(page);
+      const main = page.getByRole("main");
+      await expect(
+        main.getByRole("heading", { name: zh.desktopOnly.title, level: 1 }),
+      ).toBeVisible();
+      await expect(main.getByRole("button", { name: zh.desktopOnly.copy })).toBeVisible();
+      await expect(main.getByRole("link", { name: zh.desktopOnly.back })).toHaveAttribute(
+        "href",
+        "/",
+      );
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth))
+        .toBe(0);
+      await page.goBack();
+      await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
+    }
+  });
+});

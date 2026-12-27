@@ -370,3 +370,19 @@ describe("the row's search", () => {
     expect(compact?.decls["padding-bottom"]).toBe("var(--cb-layout-head-tabs-content)");
   });
 });
+
+it.each([320, 768, 1440])(
+  "at %i an entity summary stays beside its avatar across sections",
+  (w) => {
+    const description = "A long summary for a shared research assistant. ".repeat(15).trim();
+    const { container } = renderAtClass(
+      w,
+      settings({
+        header: head({ avatar: <span>R</span>, description }),
+      }),
+    );
+    const summary = pageHeader(container).querySelector('[data-part="page-header-description"]');
+    expect(summary?.textContent).toBe(description);
+    expect(container.querySelector('[data-part="settings-description"]')).toBeNull();
+  },
+);

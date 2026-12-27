@@ -189,6 +189,19 @@ const claudeSessionDriver: PluginReview = {
 const zh = { locale: "zh" } as const;
 
 describe("PluginReviewBody contents", () => {
+  it("keeps the unverified build and sensitive total visible while the purpose expands", async () => {
+    renderPage(
+      <PluginReviewBody review={{ ...deviceE2b, description: deviceE2b.description.repeat(40) }} />,
+      zh,
+    );
+    await userEvent.setup().click(screen.getByRole("button", { name: R.fullDescription }));
+    expect(
+      screen.getByText("https://github.com/acme/demo@0123456").parentElement?.textContent,
+    ).toContain(R.unverified);
+    expect(screen.getByText("2 项敏感")).toBeTruthy();
+    expect(screen.getByText("device-provider@1")).toBeTruthy();
+  });
+
   it("the head shows the version chip and one sensitive total", () => {
     renderPage(<PluginReviewBody review={deviceE2b} />, zh);
     expect(screen.getByText("安装 v0.1.0-rc.28")).toBeTruthy();
@@ -594,8 +607,15 @@ describe("PluginContents stages, audiences and the row slots", () => {
     expect(screen.queryByText(R.build)).toBeNull();
   });
 
+  it("a truly empty platform package has one detail empty state", () => {
+    renderPage(<PluginContents model={model(review)} audience="platform" stage="detail" />, zh);
+    expect(screen.getByText(zhMessages.catalog.admin.meta.components.none)).toBeTruthy();
+    expect(screen.queryByText(/^没有扩展、/)).toBeNull();
+  });
+
   it("detail: no head, description or facts (the page has its own) and no note line", () => {
     renderPage(<PluginContents model={model(deviceE2b)} audience="platform" stage="detail" />, zh);
+    expect(screen.queryByText("没有技能、连接器模板、智能体模板和依赖。")).toBeNull();
     expect(screen.queryByText("v0.1.0-rc.28")).toBeNull();
     expect(screen.queryByText(firstSentence(deviceE2b.description))).toBeNull();
     expect(screen.queryByRole("button", { name: R.fullDescription })).toBeNull();

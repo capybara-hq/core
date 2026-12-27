@@ -26,7 +26,9 @@ interface RowBase {
   key: string;
   name: string;
   mark?: RowMark;
-  /** Per-surface text or control at the end of the row's title line (a state, a scope link). */
+  /** Platform scope and readiness wrap below the title. */
+  scope?: ReactNode;
+  /** Per-surface text or control at the end of the row's title line. */
   trailing?: ReactNode;
   /** The row's own page: the name links to it. */
   href?: string;
@@ -94,6 +96,7 @@ export interface AgentRow extends RowBase {
 
 export interface ThemeRow extends RowBase {
   kind: "theme";
+  description?: string;
 }
 
 export type ContentsRow = SkillRow | TemplateRow | AgentRow | ThemeRow;

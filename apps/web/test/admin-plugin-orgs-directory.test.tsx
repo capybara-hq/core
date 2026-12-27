@@ -117,6 +117,7 @@ function routes(extra: Record<string, (c: Call) => Response> = {}) {
   return stubApi({
     "GET /api/v1/admin/components?kind=skill": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=connector_template": () => json(200, { components: [] }),
+    "GET /api/v1/admin/components?kind=theme": () => json(200, { components: [] }),
     "GET /api/v1/admin/components?kind=agent_template": () => json(200, { components: [] }),
     "GET /api/v1/admin/extensions": () => json(200, { extensions: [ext], drainSeconds: 30 }),
     "GET /api/v1/admin/extensions/counts/orgs": () =>

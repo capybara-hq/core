@@ -38,11 +38,9 @@ export type SettingsNavGroup = {
  * T5 Settings (spec §5, canvas "组织 · 设置"): the head (path, title, actions) across the full
  * content width, then a 200 px sub-nav (mono group labels, 30 px items, the current one on
  * `sidebar-active`, mono counts; an item that cannot open yet is drawn disabled with its reason)
- * beside the section content; ActionRow on changes. The header's
- * `description` and `tabs` open the content column instead of the head (tabs first), so the head
- * has one height and the sub-nav sits at the same y on every settings page, its top aligned with
- * the content's. From 600 it stays in view while the content scrolls (sticky in the body's
- * scroller): the column beside the content, a sideways row of its items where it stacks above
+ * beside the section content. Tabs and section help lead the content column. An object summary
+ * stays with its avatar in the header across sections. From 600 the sub-nav stays in view
+ * while the content scrolls (sticky in the body's scroller): the column beside the content, a sideways row of its items where it stacks above
  * the content (medium, or a frame too narrow). Below
  * 600 the sub-nav is a compact control: one horizontally scrolling row of its items (no group
  * labels, 40 px tap targets) above the content, the current item scrolled into view. A sub-nav
@@ -98,9 +96,11 @@ export function SettingsPage({
   };
   children?: ReactNode;
 }) {
-  // The tabs and the description belong to this section, not to the settings frame: both open
-  // the content column, beside the sub-nav, so the head keeps one height on every settings page.
-  const { description, tabs, activeTab, ...fullHead } = header;
+  const { tabs, activeTab, ...base } = header;
+  // Object summaries use PageHeader's measured disclosure. Section help follows the tabs.
+  const entity = header.avatar != null && header.avatar !== false;
+  const { description, ...withoutHelp } = base;
+  const fullHead = entity ? base : withoutHelp;
   // The search is never the head's from 600: it leads the content column's filter row, under the
   // description and above the children (a row of the search alone without filters), and the
   // section tabs stay alone on their row; below 600 the head keeps it as its search line (spec
@@ -133,7 +133,7 @@ export function SettingsPage({
                 />
               </div>
             ) : null}
-            {description ? (
+            {!entity && description ? (
               <p className="cb-settings-description" data-part="settings-description">
                 {description}
               </p>

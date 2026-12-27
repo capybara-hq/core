@@ -90,7 +90,7 @@ function configOf(m: NonNullable<PluginManifest["extension"]>["manifest"]): Conf
 /**
  * The contents of the version the platform runs (the platform plugin page's components tab): the
  * extension with its client code and client components as lines under it, the skills, connector
- * templates, agent templates and themes with their scope in the trailing slot, the dependencies
+ * templates, agent templates and themes with scope below their names, the dependencies
  * and the translation report. Names and descriptions come from the platform's components when it
  * lists them. The license is the page's fact (see {@link licenseOf}), not part of this model.
  */
@@ -135,7 +135,7 @@ export function fromManifest(
       key: s.path,
       name,
       description: c === undefined ? "" : (componentDescription(c, locale) ?? ""),
-      trailing: slots.scope("skill", c),
+      scope: slots.scope("skill", c),
       ...hrefOf(c),
     };
   });
@@ -149,7 +149,7 @@ export function fromManifest(
       name: c === undefined ? id : componentName(c, locale),
       icon: c?.icon ?? null,
       description: c === undefined ? "" : (componentDescription(c, locale) ?? ""),
-      trailing: slots.scope("connector_template", c),
+      scope: slots.scope("connector_template", c),
       ...hrefOf(c),
     };
   });
@@ -162,16 +162,22 @@ export function fromManifest(
       name,
       description: c === undefined ? "" : (componentDescription(c, locale) ?? ""),
       needs: [],
-      trailing: slots.scope("agent_template", c),
+      scope: slots.scope("agent_template", c),
       ...hrefOf(c),
     };
   });
-  // Themes are listed without a scope: this page reads no theme list
-  const themes: ThemeRow[] = (m?.themes ?? []).map((th) => ({
-    kind: "theme",
-    key: th.path,
-    name: templateIdOf(th.path),
-  }));
+  const themes: ThemeRow[] = (m?.themes ?? []).map((th) => {
+    const id = templateIdOf(th.path);
+    const c = own("theme", id);
+    return {
+      kind: "theme",
+      key: th.path,
+      name: c === undefined ? id : componentName(c, locale),
+      description: c === undefined ? "" : (componentDescription(c, locale) ?? ""),
+      scope: slots.scope("theme", c),
+      ...hrefOf(c),
+    };
+  });
   const dependencies: ContentsDependency[] = (m?.dependencies ?? []).map((d) => {
     const found = catalog?.find((i) => i.name === d.name);
     return {

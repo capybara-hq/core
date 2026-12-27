@@ -165,9 +165,6 @@ function BasicsReadOnly() {
         <KeyValue
           rows={[
             { k: t("form.nameLabel"), v: agent.definition.name },
-            ...(agent.profile.description !== ""
-              ? [{ k: t("page.descriptionLabel"), v: agent.profile.description }]
-              : []),
             { k: t("form.visibilityLabel"), v: t(`scope.${agent.visibility}`) },
           ]}
         />

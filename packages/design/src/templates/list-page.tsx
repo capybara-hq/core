@@ -193,7 +193,7 @@ export function ListPage({
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const loading = loadingProp !== false;
   const spec = typeof loadingProp === "object" ? loadingProp : {};
-  const rootRef = useScrollRestore(!loading);
+  const rootRef = useScrollRestore(!loading, form === "wide");
   // While loading the head keeps its real layout: the tabs stay (a tab that counts shows a muted
   // dash) and so does the search; only the data region shows skeleton rows.
   const withTabs =

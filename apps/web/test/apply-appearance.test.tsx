@@ -8,7 +8,7 @@ import { keys } from "../src/lib/query/keys";
 import type { Me } from "../src/lib/session";
 import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
-import { renderRouteWithCache } from "./support/query";
+import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -306,13 +306,16 @@ describe("应用此插件的外观 on /admin/plugins/[itemId]", () => {
         });
       },
     });
-    await renderRouteWithCache(`/admin/plugins/${ID}`, lastStubRoutes());
+    // A cold navigation can still be reading themes when preview starts.
+    const { calls } = await renderRouteEmptyCache(`/admin/plugins/${ID}`, lastStubRoutes());
     await userEvent.setup().click(
       await screen.findByRole("button", {
         name: en.catalog.admin.detail.actions.applyAppearance,
       }),
     );
-    await new Promise((r) => setTimeout(r, 50));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "POST" && c.url.endsWith("/appearance"))).toBe(true),
+    );
     // still reading the names: no dialog with raw ids yet
     expect(screen.queryByRole("dialog")).toBeNull();
     release();
