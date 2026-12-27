@@ -698,6 +698,134 @@ describe("Sidebar conversations", () => {
     }
   });
 
+  it.each([
+    ["zh", "待审批", "待回答", "待处理"],
+    ["en", "Needs approval", "Needs reply", "Pending"],
+  ] as const)(
+    "shows the current action without losing the row menu in %s",
+    async (locale, approval, question, unknown) => {
+      const user = userEvent.setup();
+      const p = props();
+      const g = group("device", "Development machine · very long directory name", 1, true);
+      const row = g.conversations[0];
+      if (!row?.title) throw new Error("Expected a titled row");
+      const title = row.title;
+      p.conversations.groups = [g];
+      p.conversations.activeId = row.id;
+      const sidebar = () => (
+        <DesignProvider locale={locale}>
+          <Sidebar {...p} />
+        </DesignProvider>
+      );
+      row.pendingActions = ["unknown", "question", "approval", "question"];
+      const { rerender } = render(sidebar());
+      const link = screen.getByRole("link", {
+        name: title,
+        description: new RegExp(`Native · ${approval} · ${question} · ${unknown} · [0-9]`),
+      });
+      const item = link.closest('[data-part="conversation-row"]');
+      expect(item?.querySelector("time")).toBeNull();
+      expect(within(link).getByText(approval)).toBeTruthy();
+      expect(within(link).queryByText(question)).toBeNull();
+      const menu = screen.getByRole("button", { name: new RegExp(title) });
+      link.focus();
+      await user.tab();
+      expect(document.activeElement).toBe(menu);
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("menu")).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await vi.waitFor(() => expect(document.activeElement).toBe(menu));
+
+      for (const [kind, label] of [
+        ["question", question],
+        ["unknown", unknown],
+      ] as const) {
+        row.pendingActions = [kind];
+        rerender(sidebar());
+        expect(within(link).getByText(label)).toBeTruthy();
+        expect(document.activeElement).toBe(menu);
+      }
+      row.pendingActions = [];
+      row.activity = "waiting";
+      rerender(sidebar());
+      expect(item?.querySelector("time")).toBeTruthy();
+      expect(
+        within(link).getByRole("img", { name: locale === "zh" ? "等待中" : "Waiting" }),
+      ).toBeTruthy();
+      expect(within(link).queryByText(unknown)).toBeNull();
+      expect(document.activeElement).toBe(menu);
+    },
+  );
+
+  it("keeps unloaded categories visible while expanded and summarizes all while collapsed", async () => {
+    const p = props();
+    const g = group("mac", "Mac · core", 1, true);
+    const row = g.conversations[0];
+    if (!row) throw new Error("Expected a loaded conversation");
+    row.pendingActions = ["approval"];
+    g.pendingActions = ["question", "approval", "unknown"];
+    p.conversations.groups = [g];
+    const sidebar = () => (
+      <DesignProvider locale="zh">
+        <Sidebar {...p} />
+      </DesignProvider>
+    );
+    const { rerender } = render(sidebar());
+    const toggle = screen.getByRole("button", {
+      name: g.title,
+      expanded: true,
+      description: "10 待回答 · 待处理",
+    });
+    expect(within(toggle).getByText("待回答")).toBeTruthy();
+    expect(within(toggle).queryByText("待审批")).toBeNull();
+    const user = userEvent.setup();
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(
+      screen.getByRole("button", {
+        name: g.title,
+        expanded: false,
+        description: /10.*待审批 · 待回答 · 待处理/,
+      }),
+    ).toBe(toggle);
+    expect(within(toggle).getByText("待审批")).toBeTruthy();
+    expect(toggle.querySelector('[data-part="group-count"]')?.textContent).toBe("10");
+    await user.keyboard("{Enter}");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(toggle).getByText("待回答")).toBeTruthy();
+    g.conversations.push({
+      ...row,
+      id: "loaded",
+      href: "/chat/loaded",
+      pendingActions: ["question"],
+    });
+    rerender(sidebar());
+    expect(toggle.querySelector(".cb-sidebar-action")?.textContent).toBe("待处理");
+    expect(screen.getByRole("button", { name: g.title, description: "10 待处理" })).toBe(toggle);
+    g.pendingActions = ["approval", "question"];
+    rerender(sidebar());
+    expect(screen.getByRole("button", { name: g.title, description: "10" })).toBe(toggle);
+    expect(document.activeElement).toBe(toggle);
+  });
+
+  it("hides stale actions on archived conversations and their collapsed location", () => {
+    const p = props();
+    const g = group("mac", "Mac", 1);
+    g.pendingActions = ["question"];
+    const row = g.conversations[0];
+    if (!row) throw new Error("Expected one row");
+    row.pendingActions = ["question"];
+    p.conversations.groups = [g];
+    p.conversations.archived = { count: 1, open: true, onOpenChange: vi.fn() };
+    zh(<Sidebar {...p} />);
+    expect(convSection().querySelector("time")).toBeTruthy();
+    expect(within(convSection()).queryByText("待回答")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Mac" });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(within(toggle).queryByText("待回答")).toBeNull();
+  });
+
   it("a touch long press opens the row menu and eats the drawer navigation click", () => {
     vi.useFakeTimers();
     try {
@@ -870,7 +998,7 @@ describe("Sidebar conversations", () => {
     const dots = convSection().querySelectorAll('[data-part="state-dot"]');
     expect([...dots].map((d) => d.getAttribute("data-activity"))).toEqual(["running", "waiting"]);
     expect(screen.getByRole("img", { name: "运行中" })).toBeTruthy();
-    expect(screen.getByRole("img", { name: "等待我" })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "等待中" })).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "研究助手 会话 1", description: /Native · 运行中/ }),
     ).toBeTruthy();

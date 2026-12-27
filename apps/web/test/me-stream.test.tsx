@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import {
 } from "../src/components/shell/use-invalidation-stream";
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
 import { keys } from "../src/lib/query/keys";
+import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { useShellNotifications } from "../src/lib/use-shell-notifications";
 import { json, stubApi } from "./support/api";
 import { pageElement, testQueryClient } from "./support/render";
@@ -183,7 +184,7 @@ describe("hintKeys", () => {
   const k = keys.org("o1");
   const d = keys.deployment();
   it("maps each kind to the spec §3 key set", () => {
-    expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount()]);
+    expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount(), k.conversationGroupsAll()]);
     expect(new Set(hintKeys("o1", "requests"))).toEqual(
       new Set([
         k.inbox(),
@@ -341,6 +342,35 @@ describe("useInvalidationStream", () => {
     expect(result.current.connected).toBe(true);
     expect(invalidated(spy)).toEqual(
       keysJson(["inbox", "requests", "capabilities", "platform-inbox"]),
+    );
+  });
+
+  it("rechecks only the active filtered groups on reconnect, even during the first read", async () => {
+    const replies: ((response: Response) => void)[] = [];
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        new Promise<Response>((resolve) => replies.push(resolve)),
+    });
+    const query = conversationGroupsQuery("o1", { q: "Mac" });
+    const { qc } = mount(() => {
+      useInvalidationStream("o1");
+      return useQuery(query);
+    });
+    qc.setQueryData(keys.org("o1").conversationGroups("default"), { groups: [] });
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(replies).toHaveLength(1));
+    act(() => last().drop());
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(replies).toHaveLength(2));
+    const current = { groups: [{ key: "mac", pendingActions: ["question"] }] };
+    await act(async () => replies[1]?.(json(200, current)));
+    await vi.waitFor(() => expect(qc.getQueryData(query.queryKey)).toEqual(current));
+    await act(async () =>
+      replies[0]?.(json(200, { groups: [{ key: "mac", pendingActions: ["approval"] }] })),
+    );
+    expect(qc.getQueryData(query.queryKey)).toEqual(current);
+    expect(calls.map((c) => c.url)).toEqual(
+      Array(2).fill("/api/v1/orgs/o1/conversations/groups?q=Mac"),
     );
   });
 

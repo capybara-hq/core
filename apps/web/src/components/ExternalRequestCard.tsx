@@ -12,7 +12,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { answerExternalRequest } from "../lib/conversations";
+import { invalidateLive } from "../lib/query/client";
 import { appendEvents } from "../lib/query/conversation";
+import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
@@ -91,6 +93,9 @@ export function ExternalRequestCard({
       const { held } = await post(optionId);
       toast.success(held ? t("answerQueued") : t("answered"));
     } catch (e) {
+      // A success appends the answer to the log, which already refreshes the sidebar.
+      // A failed POST may have lost to a decision elsewhere without a local event.
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
       // someone else answered first: the card says answered, the log names the option
       if (e instanceof ApiClientError && e.code === "conversation.request_answered")
         setLateAnswer(true);

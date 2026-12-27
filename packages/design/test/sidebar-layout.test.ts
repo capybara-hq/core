@@ -54,7 +54,12 @@ describe("the conversation section", () => {
 
   it("shares the same row space between time and actions on hover, focus and menu open", () => {
     expect(decls(".cb-sidebar-row-menu > *")).toContain("grid-area: 1 / 1;");
-    expect(decls(".cb-sidebar-row-menu .cb-icon")).toContain("visibility: hidden;");
+    // Pending labels replace time, so their menu stays discoverable without hover.
+    expect(decls(".cb-sidebar-row-menu .cb-icon")).not.toContain("visibility: hidden;");
+    expect(decls(".cb-sidebar-row-menu:has(.cb-sidebar-time) .cb-icon")).toContain(
+      "visibility: hidden;",
+    );
+    expect(decls(".cb-sidebar-action")).toContain("flex: none;");
     expect(sidebar).toContain(".cb-sidebar-row:is(:hover, :focus-within) .cb-sidebar-time");
     expect(decls('.cb-sidebar-row-menu[data-state="open"] .cb-icon')).toContain(
       "visibility: visible;",

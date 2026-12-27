@@ -32,7 +32,7 @@ import type { ConnectorContent } from "../../tools/connector-content.js";
 import type { MentionableConnectorsService } from "../../tools/mentionable-connectors.js";
 import type { QuestionRecord, QuestionsService } from "../../tools/questions.service.js";
 import type { ConversationAccess } from "../access.js";
-import type { ConversationTargetRef } from "../conversation-lists.js";
+import type { ConversationTargetRef, PendingAction } from "../conversation-lists.js";
 import type { ConversationLocations, LocationRef } from "../conversation-locations.js";
 import type { EventLog } from "../event-log.js";
 import type { ConversationEvent, LogContentBlock } from "../events.js";
@@ -139,6 +139,7 @@ export interface ConversationAgent {
 
 /** One row of `ConversationsService.listMine`: the conversation and its agent. */
 export interface ConversationListRow extends ConversationView {
+  pendingActions?: PendingAction[];
   /** Null only when the agent stopped being visible between the page read and the agent read. */
   agent: ConversationAgent | null;
 }
@@ -465,6 +466,7 @@ export interface CreateInConv {
 }
 
 export interface ListMineOptions {
+  interactive?: boolean;
   locationKey?: string;
   facets?: boolean;
   after?: string;

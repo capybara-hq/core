@@ -349,6 +349,38 @@ describe("useConversation and the cache", () => {
     expect(qc.getQueryState(approval)?.isInvalidated).toBe(false);
   });
 
+  it.each([false, true])(
+    "refreshes pending labels on closure without a phase change and ignores replay (gap: %s)",
+    async (gap) => {
+      stubApi({ [`GET ${BASE}`]: () => json(200, CONV("c1")) });
+      const qc = cached();
+      const groups = keys.org("o1").conversationGroups("default");
+      const other = keys.org("o2").conversationGroups("default");
+      qc.setQueryData(groups, {});
+      qc.setQueryData(other, {});
+      const view = mount(qc);
+      if (gap) {
+        act(() => {
+          appendEvents(qc, "o1", "c1", [userMsg(4, "ahead")]);
+        });
+        await view.findByText("1,2,4");
+      }
+      const event = ev(
+        3,
+        "external_request_closed",
+        { requestId: "req1", reason: "expired" },
+        null,
+      );
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() => es.emit("event", event));
+      await vi.waitFor(() => expect(qc.getQueryState(groups)?.isInvalidated).toBe(true));
+      expect(qc.getQueryState(other)?.isInvalidated).toBe(false);
+      qc.setQueryData(groups, {});
+      act(() => es.emit("event", event));
+      expect(qc.getQueryState(groups)?.isInvalidated).toBe(false);
+    },
+  );
+
   it("approval_updated makes the approval's read stale (its card reads it again)", async () => {
     stubApi({ [`GET ${BASE}`]: () => new Response(JSON.stringify(CONV("c1"))) });
     const qc = cached();

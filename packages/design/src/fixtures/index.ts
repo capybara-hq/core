@@ -370,7 +370,7 @@ export const SIDEBAR_COPY = {
   conversations: "会话",
   filter: "筛选会话",
   filterQuery: "按标题搜索",
-  states: ["全部", "运行中", "等待我"],
+  states: ["全部", "运行中", "等待中"],
   noMatch: "没有匹配的会话",
   clearFilter: "清除筛选",
   archived: "已归档",

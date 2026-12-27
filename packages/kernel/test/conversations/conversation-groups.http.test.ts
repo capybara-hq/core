@@ -204,6 +204,98 @@ async function threeAgents(req: Req, orgId: string) {
 }
 
 describe("GET /conversations/groups", () => {
+  it("summarizes only matching pending actions, including unloaded rows, for an interactive owner", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agent = await createAgent(req, orgId, "Shared");
+    const laptop = await device(orgId, "Laptop");
+    const viewer = await memberSession(orgId, "viewer", "member");
+    const theirs = await createConv(viewer.req, orgId, agent);
+    const older = await createConv(req, orgId, agent);
+    const newer = await createConv(req, orgId, agent);
+    const elsewhere = await createConv(req, orgId, agent);
+    for (const [i, id] of [older, newer, elsewhere].entries()) {
+      await bind(id, laptop, id === elsewhere ? "/other" : "/repo");
+      await db
+        .updateTable("conversations")
+        .set({ title: id === older ? "Earlier" : "Latest" })
+        .where("id", "=", id)
+        .execute();
+      await touch(id, i);
+    }
+    const run = randomUUID();
+    await sql`INSERT INTO capybara.runs
+      (id, conversation_id, status, agent_version, trigger_account_id, trigger_seq)
+      VALUES (${run}, ${older}, 'waiting', 1, ${owner.id}, 0)`.execute(db);
+    await sql`INSERT INTO capybara.questions (id, org_id, conversation_id, run_id, call_id, spec, expires_at)
+      VALUES (${randomUUID()}, ${orgId}, ${older}, ${run}, 'q', '{"form":{"title":"Not for the sidebar"}}', now() + interval '1 hour')`.execute(
+      db,
+    );
+    await sql`INSERT INTO capybara.approvals
+      (id, org_id, conversation_id, run_id, call_id, tool_key, spec_hash, requested_for, kind, expires_at)
+      VALUES (${randomUUID()}, ${orgId}, ${older}, ${run}, 'a', 'shell', 'hidden', ${owner.id}, 'tool', now() + interval '1 hour')`.execute(
+      db,
+    );
+
+    const first = await groups(req, orgId, "?perGroup=1&limit=1");
+    expect(first.groups[0]?.conversations[0]?.id).toBe(elsewhere);
+    expect(JSON.stringify(first)).not.toContain("pendingActions");
+    const query = `?perGroup=1&limit=1&after=${first.next}`;
+    const page = await groups(req, orgId, query);
+    const group = page.groups[0];
+    expect(group).toMatchObject({
+      pendingActions: ["approval", "question"],
+      conversations: [{ id: newer }],
+    });
+    expect(group?.conversations[0]).not.toHaveProperty("pendingActions");
+    const more = `?locationKey=${group?.key}&after=${group?.next}`;
+    const overflow = await list(req, orgId, more);
+    expect(overflow.conversations).toMatchObject([
+      { id: older, pendingActions: ["approval", "question"] },
+    ]);
+    expect(JSON.stringify(overflow)).not.toContain("Not for the sidebar");
+    expect(JSON.stringify(await groups(req, orgId, "?q=Latest"))).not.toContain("pendingActions");
+    expect((await groups(req, orgId, "?state=waiting")).groups).toMatchObject([
+      {
+        pendingActions: ["approval", "question"],
+        conversations: [{ id: older, pendingActions: ["approval", "question"] }],
+      },
+    ]);
+    const someoneElse = await groups(viewer.req, orgId);
+    expect(someoneElse.groups[0]?.conversations[0]?.id).toBe(theirs);
+    expect(JSON.stringify(someoneElse)).not.toContain("pendingActions");
+
+    const { token } = await tokens.createPersonal(owner.id, { name: "list" });
+    for (const suffix of [`/groups${query}`, more]) {
+      const pat = await k.http.inject({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations${suffix}&interactive=true`,
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(pat.statusCode, pat.body).toBe(200);
+      expect(pat.body).toContain(suffix === more ? older : newer);
+      expect(pat.body).not.toContain("pendingActions");
+    }
+    await sql`UPDATE capybara.approvals SET status='cancelled' WHERE run_id=${run}`.execute(db);
+    expect((await groups(req, orgId, query)).groups[0]).toMatchObject({
+      pendingActions: ["question"],
+    });
+    await db
+      .updateTable("conversations")
+      .set({ archived_at: new Date() })
+      .where("id", "=", older)
+      .execute();
+    expect(JSON.stringify(await groups(req, orgId, "?archived=1"))).not.toContain("pendingActions");
+    await db
+      .updateTable("conversations")
+      .set({ archived_at: null })
+      .where("id", "=", older)
+      .execute();
+    await sql`UPDATE capybara.questions SET status='answered' WHERE run_id=${run}`.execute(db);
+    expect(JSON.stringify(await groups(req, orgId, query))).not.toContain("pendingActions");
+    expect(JSON.stringify(await list(req, orgId, more))).not.toContain("pendingActions");
+  });
+
   it("counts and expands only visible agents in one directory", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
@@ -608,7 +700,9 @@ describe("GET /conversations/groups", () => {
       try {
         const page = await traceKernelQueries("groups", () =>
           withOrgScope(orgId, () =>
-            k.app.get(ConversationsService).listGroups(orgId, owner.id, { limit: 20, perGroup: 5 }),
+            k.app
+              .get(ConversationsService)
+              .listGroups(orgId, owner.id, { limit: 20, perGroup: 5, interactive: true }),
           ),
         );
         const history = await traceKernelQueries("groups", () =>

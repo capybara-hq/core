@@ -17,10 +17,12 @@ import {
   useTimeZone,
   useToast,
 } from "@capybara-hq/design";
+import { useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactElement, useState } from "react";
 import type { FormAnswer, InputForm } from "../lib/conversations";
 import { type PersonRef, usePersonLookup, useViewerPerson } from "../lib/people";
+import { invalidateLive } from "../lib/query/client";
 import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import {
@@ -273,6 +275,7 @@ export function QuestionCard({
   const viewer = useViewerPerson();
   const tp = useTranslations("people");
   const timeZone = useTimeZone();
+  const qc = useQueryClient();
   const [pending, setPending] = useState(false);
   // The answer reaches the log as `question_answered` (and the question's cache entry here).
   const { mutateAsync: postAnswer } = useAppMutation({
@@ -354,6 +357,7 @@ export function QuestionCard({
     } catch (e) {
       toast.error(errorMessage(e));
     } finally {
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
       setPending(false);
     }
   }

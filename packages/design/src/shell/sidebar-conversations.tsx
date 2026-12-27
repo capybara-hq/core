@@ -19,6 +19,17 @@ export { useRoving };
 /** What a conversation is doing: a state dot shows only for `running` (ok) and `waiting` (warn). */
 export type SidebarActivity = "running" | "waiting" | null;
 
+type PendingActions = readonly ("approval" | "question" | "unknown")[];
+
+function useActionLabels(actions?: PendingActions) {
+  const t = useDesignT();
+  const labels: string[] = [];
+  if (actions?.includes("approval")) labels.push(t("sidebar.needsApproval"));
+  if (actions?.includes("question")) labels.push(t("sidebar.needsReply"));
+  if (actions?.includes("unknown")) labels.push(t("sidebar.pending"));
+  return labels;
+}
+
 export type SidebarConversation = {
   id: string;
   /** null until the conversation has a title: shown as `untitledLabel(startedAt)`. */
@@ -29,10 +40,8 @@ export type SidebarConversation = {
   agentAvatar?: AvatarValue;
   href: string;
   activity: SidebarActivity;
-  /**
-   * Called with `href` the first time the row scrolls into view (the app warms the route); never
-   * again for the same mounted row.
-   */
+  pendingActions?: PendingActions;
+  /** Warm the route once per mounted row when it first becomes visible. */
   onVisible?(href: string): void;
 };
 
@@ -43,6 +52,8 @@ export type SidebarGroup = {
   kind: "folder" | "device" | "unbound";
   /** All matching conversations, including unloaded pages. */
   count: number;
+  /** Server summary includes matching actions beyond the loaded page. */
+  pendingActions?: PendingActions;
   conversations: SidebarConversation[];
   /** The group has more conversations than it shows: a "Show more" row calls `onMore`. */
   more: boolean;
@@ -70,20 +81,11 @@ export type SidebarConversations = {
   allHref?: string;
   onRefresh?(): Promise<unknown>;
   refreshing?: boolean;
-  /**
-   * Collapsed groups to start with, used instead of the viewer's remembered ones (the reference
-   * set and the catalog only).
-   */
+  /** Reference and catalog only. Overrides remembered collapsed groups. */
   collapsed?: string[];
-  /**
-   * The org, account and view: the remembered collapsed groups are kept per scope, so
-   * pruning in one org never drops another org's. Without it one list per browser.
-   */
+  /** Scope saved groups to org, account and view. Defaults to browser-wide. */
   scope?: string;
-  /**
-   * The filter (controlled). The caller asks the kernel with it; the rows shown are also narrowed
-   * here, so a change applies before the answer arrives.
-   */
+  /** Filter loaded rows immediately while the matching kernel query is in flight. */
   filter: SidebarFilter & { onChange(f: SidebarFilter): void };
   /** The archived list swaps the list in place (`open`); its entry shows when `count` > 0. */
   archived: { count: number; open: boolean; onOpenChange(open: boolean): void };
@@ -94,10 +96,7 @@ export type SidebarConversations = {
   filterOpen?: boolean;
 };
 
-/**
- * `未命名会话 · MM-DD HH:mm` / `Untitled conversation · MM-DD HH:mm`, in local time: in a component
- * pass `useTimeZone()` as `timeZone` (see `formatDateTime`).
- */
+/** Localized untitled label and compact date. Components pass `useTimeZone()`. */
 export function untitledLabel(startedAt: Date, locale: Locale, timeZone?: string): string {
   // The compact date form of dense lists (spec §2.2).
   const at = formatDateTime(startedAt, "compact", timeZone);
@@ -114,11 +113,7 @@ const SKELETON = [
 const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
 
-/**
- * The sidebar's conversation section (spec §6.13): a Conversations label with the filter, the groups by
- * location (collapse, add, rows with a state dot and the `⋯` menu, "Show more"); the archive button
- * below the list swaps the list in place for the archived conversations.
- */
+/** Filterable location groups, swapped in place for the archive (spec §6.13). */
 export function Conversations({
   c,
   newHref,
@@ -402,6 +397,12 @@ function Group({
 }) {
   const t = useDesignT();
   const countId = useId();
+  const pending = archived ? undefined : g.pendingActions;
+  const actions = useActionLabels(
+    pending?.filter(
+      (kind) => collapsed || !g.conversations.some((x) => x.pendingActions?.includes(kind)),
+    ),
+  );
   return (
     <div className="cb-sidebar-group">
       <div className="cb-sidebar-group-head">
@@ -414,7 +415,7 @@ function Group({
           aria-expanded={!collapsed}
           title={g.title}
           aria-label={g.title}
-          aria-describedby={countId}
+          aria-describedby={actions.length ? `${countId} ${countId}-actions` : countId}
           onClick={onToggle}
         >
           <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
@@ -423,6 +424,14 @@ function Group({
           <span className="cb-sidebar-count" id={countId} data-part="group-count">
             {g.count}
           </span>
+          {actions.length > 0 && (
+            <>
+              <span className="cb-sidebar-action">{actions[0]}</span>
+              <span id={`${countId}-actions`} className="cb-sr-only">
+                {actions.join(" · ")}
+              </span>
+            </>
+          )}
         </button>
         {archived || g.kind === "unbound" || !g.onNew ? null : (
           <IconButton
@@ -528,6 +537,7 @@ function Row({
   const Link = useDesignLink();
   const timeZone = useTimeZone();
   const text = x.title ?? untitledLabel(x.startedAt, locale, timeZone);
+  const actions = useActionLabels(archived ? undefined : x.pendingActions);
   const key = `c:${x.id}`;
   const descriptionId = useId();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -609,7 +619,7 @@ function Row({
       ) : (
         <>
           <span className="cb-sr-only" id={descriptionId}>
-            {[x.agentName, activity, formatDateTime(x.updatedAt, "full", timeZone)]
+            {[x.agentName, activity, ...actions, formatDateTime(x.updatedAt, "full", timeZone)]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -631,6 +641,7 @@ function Row({
               {dot}
             </span>
             <span className="cb-sidebar-label">{text}</span>
+            {actions.length > 0 && <span className="cb-sidebar-action">{actions[0]}</span>}
             <LinkPendingMark />
           </Link>
           <Menu
@@ -652,7 +663,7 @@ function Row({
                 // Tab reaches the actions of the row holding the list's tab stop only.
                 tabIndex={holder === key ? 0 : -1}
               >
-                <RowTime updatedAt={x.updatedAt} />
+                {!actions.length && <RowTime updatedAt={x.updatedAt} />}
                 <Icon name="more-horizontal" size={14} />
               </button>
             }

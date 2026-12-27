@@ -35,7 +35,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, table }) => {
       .map((it, i) => {
         const current = o.current === it.id ? ' aria-current="true"' : "";
         const dot = it.state
-          ? `<span class="r-ld-dot" data-state="${it.state}" role="img" aria-label="等待我"></span>`
+          ? `<span class="r-ld-dot" data-state="${it.state}" role="img" aria-label="等待中"></span>`
           : '<span class="r-ld-dot" aria-hidden="true"></span>';
         return `<li class="r-ld-row" data-part="list-row"${current}>${dot}<span class="r-ld-text"><span class="r-ld-title r-ellipsis">${esc(it.title)}</span><span class="r-ld-meta r-ellipsis">${esc(it.meta)}</span></span><span class="r-ld-at">${esc(it.at)}</span></li>`;
       })
