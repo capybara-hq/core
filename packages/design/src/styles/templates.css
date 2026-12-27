@@ -103,6 +103,38 @@
   }
 }
 
+/* A single visualization can claim the spare space without owning the shell's
+   width, header, inset or scroll container (spec §9.9). */
+.cb-template[data-template="DetailPage"]
+.cb-body-frame[data-width="content"]:has(> [data-cb-fill-body="true"]:only-child) {
+  min-height: 100%;
+}
+.cb-template[data-template="DetailPage"]
+  .cb-body-frame[data-width="content"]
+  > [data-cb-fill-body="true"]:only-child {
+  flex: 1 0 0;
+}
+
+@media not all and (min-width: 600px) {
+  .cb-template[data-template="DetailPage"][data-scroll="one"]:has(
+    .cb-body-frame[data-width="content"] > [data-cb-fill-body="true"]:only-child
+  ) {
+    & .cb-body-row {
+      flex-grow: 1;
+    }
+    & .cb-body-content {
+      display: flex;
+      flex-direction: column;
+      flex-grow: 1;
+    }
+    & .cb-body-frame[data-width="content"] {
+      flex: 1 0 auto;
+      min-height: 0;
+      width: 100%;
+    }
+  }
+}
+
 /* The first filter or table toolbar can touch the body's scrollport. Give its focus
    outline (2px + 2px offset, spec §2.5) room inside the scrollport without moving
    the controls or changing the head-to-content gap. Compact scrolls the whole template. */

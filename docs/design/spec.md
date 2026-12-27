@@ -5059,6 +5059,14 @@ Playwright screenshots the `/dev/ui` catalog and compares against the baseline; 
 
 ### 9.9 Route and plugin coverage
 
+**Single visualization in a host detail page.** A component that owns the entire content
+frame of a DetailPage can set `data-cb-fill-body="true"` on its sole root element. The host
+allocates the remaining height after the real header and normal bottom inset. Content width,
+gutters and the scroll owner are unchanged. The component supplies a minimum height for its
+controls. Short windows scroll instead of clipping. Omit the marker on an empty state or a
+fixed fullscreen overlay. Siblings, including a facts section, disable the contract. No
+plugin may reach into the shell with a stylesheet selector.
+
 See the [observed route and plugin matrix](stage-08-coverage.md) for stage 08.
 
 Run `pnpm --filter @capybara-hq/checks --silent inventory:templates "$PWD/apps/web/src" --json`
