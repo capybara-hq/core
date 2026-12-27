@@ -2140,11 +2140,6 @@
   "packages/kernel/src/runtime/loop-guard.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/model-call.ts": {
-    "lines": 3064,
-    "complexFunctions": 3,
-    "nestedTernaries": 5
-  },
   "packages/kernel/src/runtime/plugin-context.service.ts": {
     "nestedTernaries": 1
   },
