@@ -151,6 +151,66 @@ describe("a negotiated connection's observation lane", () => {
     lane.close();
   });
 
+  it("rejects first issuance after retirement even if shared retirement fails", async () => {
+    const registered = signal(),
+      retired = signal();
+    const lane = new ObservationLane(
+      1024,
+      async (frame) => {
+        if (frame.type === "register") registered.resolve();
+        if (frame.type === "retire") {
+          retired.resolve();
+          throw new Error("shared retirement failed");
+        }
+      },
+      vi.fn(),
+    );
+    lane.offer(register);
+    await registered.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    lane.offer(retire);
+    lane.rotate(windowA);
+    expect(lane.offer(report(1))).toBe(false);
+    await retired.promise;
+    lane.rotate(windowB);
+    expect(lane.offer(report(2, windowB))).toBe(false);
+    lane.rotate(next);
+    expect(lane.offer(report(3, next))).toBe(true);
+    lane.close();
+  });
+
+  it("fences previous launches when a successor retires before its first window and allows exact cleanup", async () => {
+    const finished = signal();
+    const cleaned: number[] = [];
+    const lane = new ObservationLane(
+      1024,
+      async (frame) => {
+        if (frame.type === "retire") {
+          cleaned.push(frame.generation);
+          if (frame.generation === 1) finished.resolve();
+        }
+      },
+      vi.fn(),
+    );
+    lane.rotate(windowA);
+    lane.offer(
+      encode({ generation: next.generation, incarnation: next.incarnation, type: "retire" }, 1024),
+    );
+    expect(lane.offer(report(1))).toBe(false);
+    lane.offer(retire);
+    await finished.promise;
+    expect(cleaned).toEqual([2, 1]);
+    lane.rotate(next);
+    expect(lane.offer(report(2, next))).toBe(false);
+    lane.rotate(windowB);
+    expect(lane.offer(report(3, windowB))).toBe(false);
+    const successor = { generation: 3, incarnation: id(8), challenge: id(9) };
+    lane.rotate(successor);
+    lane.offer(retire);
+    expect(lane.offer(report(4, successor))).toBe(true);
+    lane.close();
+  });
+
   it("a matching retire withdraws reports synchronously and still goes through the ordered lane", async () => {
     const done = signal();
     const received: LocalObservationMachineFrame[] = [];

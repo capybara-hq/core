@@ -75,7 +75,9 @@ export class ObservationLane {
   // Preserve the latest server-issued identity between windows. A pending
   // callback from an earlier launch must not become current again.
   private latest?: Window;
-  private retired = false;
+  // A service can retire before it has any eligible trees or issued windows.
+  // Fence delayed publication locally even if shared cleanup is unavailable.
+  private retiredThrough = 0;
   private window?: Window;
   private frames = 0;
   private bytes = 0;
@@ -98,8 +100,7 @@ export class ObservationLane {
     if (this.closed) return;
     if (window) {
       if (!this.eligible(window) || this.latest?.challenge === window.challenge) return;
-      if (this.retired && this.latest && same(this.latest, window)) return;
-      this.retired = false;
+      if (window.generation <= this.retiredThrough) return;
       this.latest = this.window = { ...window };
     } else delete this.window;
     this.frames = this.bytes = this.rows = 0;
@@ -164,14 +165,12 @@ export class ObservationLane {
       (!this.window || !same(frame, this.window) || frame.challenge !== this.window.challenge)
     )
       return false;
-    if (frame.type === "retire") {
-      if (this.latest && same(frame, this.latest)) {
-        this.retired = true;
-        this.rotate(undefined);
-      }
-      if (this.active?.frame.type === "register" && same(frame, this.active.frame))
-        this.active.cancelled = true;
-      this.queue = this.queue.filter((j) => j.frame.type !== "register" || !same(frame, j.frame));
+    if (frame.type === "retire" && this.eligible(frame)) {
+      this.retiredThrough = Math.max(this.retiredThrough, frame.generation);
+      if (this.window && this.window.generation <= this.retiredThrough) this.rotate(undefined);
+      this.queue = this.queue.filter(
+        ({ frame: f }) => f.type !== "register" || f.generation > this.retiredThrough,
+      );
     }
     this.queue.push({ frame, cancelled: false });
     this.schedule();
@@ -192,7 +191,12 @@ export class ObservationLane {
     this.active = job;
     const current = () => {
       if (this.closed || this.active !== job || job.cancelled) return false;
-      return this.eligible(job.frame);
+      // Retiring a newer launch must not prevent exact cleanup of an older
+      // active registration. Redis still checks the generation and incarnation.
+      return (
+        this.eligible(job.frame) &&
+        (job.frame.type === "retire" || job.frame.generation > this.retiredThrough)
+      );
     };
     try {
       if (current()) await this.validate(job.frame, current);
