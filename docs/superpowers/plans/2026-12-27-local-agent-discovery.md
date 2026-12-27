@@ -17,10 +17,16 @@ Paths are under plugins/local-agents in capybara-hq/plugins. One integration bra
    owner keys, preserving independent edits. Test in test/page.test.ts and test/kernel.test.ts that a first settings
    change succeeds, a hide survives detection and defaults reset, unauthorized changes fail,
    existing sessions remain available and quota reads stay scoped. Preserve approval retries.
+   Exercise setupStatus and setup with two devices. Reject malformed inputs, assert that
+   the status query cannot start a service and check that only an explicit setup action
+   can request startup on the selected device. Use running-only calls for passive reads.
 3. Wave 3 after page shapes and visual confirmation, plugin UI owner, normal risk. In src/client/
    and test/client.test.ts remove the mandatory add path. Keep settings, device setup, visibility,
    refresh, usage age and a direct chat action. Check both locales and narrow and wide layouts.
    Verify a newly detected agent opens the correct device and hidden tools can be restored.
+   Replay a delayed quota result and confirm stable order and uninterrupted chat actions
+   for ready tools. Check first useful render separately from time to a fresh quota.
+   Verify the plugin-only setup view never mounts queries for all devices.
    Include a local-agents patch changeset and check package descriptions and permissions.
 
 For each wave reproduce failures first, run focused tests, lint and typecheck, obtain independent

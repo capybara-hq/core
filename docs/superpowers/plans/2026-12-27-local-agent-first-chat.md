@@ -4,20 +4,18 @@ Refs #2410. Follow the [discovery design](../specs/2026-12-27-local-agent-discov
 Coordinate with the visual line before touching shared components. The plugin discovery release
 can ship independently. Verify against its target list before Web acceptance.
 
-1. Wave 1, visual owner, normal risk. Use the existing shared Composer and device picker.
-   Review the cold-device setup entry, readiness hints and return flow at each size class with
-   the maintainer. Name any required packages/design files and tests in the ledger before work.
-   Reuse existing components wherever possible. Do not introduce a second agent picker.
+1. Wave 1, visual owner. The maintainer reviewed the proposed home setup shortcut and
+   declined it. Retain the existing AgentRow, Composer and location picker at every width.
+   Setup and guidance belong to plugin management. File review belongs to device details.
+   A new home shortcut needs a separate design decision.
 2. Wave 2, Web owner, normal risk. In apps/web/src/components/conversation/NewConversation.tsx
    and useSelection.ts consume conversationTargetsQuery and devicesQuery. Bind choices to the
    selected device, preserve a valid directory, and keep a draft when a choice disappears.
-   Use existing scoped discovery and authorized setup entry points. A missing target alone
-   cannot distinguish an absent plugin, a hidden tool, a cold service or a failed read.
-   Do not infer an installation failure, offer unauthorized routes or start a service from a
-   render. If the existing reads cannot identify the required action, record the missing data
-   and review the contract separately before introducing any field. On return from setup
-   re-read the scoped targets without repeating the setup action. Include both locales and
-   a capybara changeset.
+   Use existing scoped discovery. A missing target alone cannot distinguish an absent
+   plugin, a hidden tool, a cold service or a failed read. Do not query the plugin setup
+   view, infer a startup failure or request machine consent from the home page. Re-read
+   scoped targets on return with bounded follow-up for delayed results. Preserve the draft
+   and selected location during refresh. Include a capybara changeset for Web changes.
 3. Extend apps/web/test/new-conversation-page.test.tsx with a first chat
    without preferences, a hidden tool, no device, a pending device, identical tool names on
    two machines, reverse response order, a lost device, denied authorization and a restored

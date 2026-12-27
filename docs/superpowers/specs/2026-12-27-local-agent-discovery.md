@@ -24,11 +24,33 @@ service on every read can prompt the owner while opening unrelated conversations
   an invalid preference or transfer it to a different device or provider.
 - Preserve an explicitly chosen location. If a tool is unavailable there, never silently move the
   draft to another device or agent. Leave the draft intact and explain the next action.
-- On a cold device show one setup path for that device. Consent and any necessary sign-in remain
-  owner actions. On return, refresh the choices. Never require a second per-tool add.
+- Keep setup, service guidance and explicit single-device startup on the plugin page. File
+  approval stays on device details. The home Composer keeps its existing agent and location
+  controls. No setup shortcut or approval prompt there. Refresh the choices on return.
+  Never require a second per-tool add.
 - The visual owner confirms the shared interaction with the maintainer at all size classes before
   layout work. Reuse the shared Composer. The management surface should offer settings and a
   reversible visibility control without an add checklist.
+
+## Stable management reads
+
+A running device can report new usage while its tool list is unchanged. In rc.23 a passive
+refresh asked the kernel to ensure a running service again. The intermediate waiting state
+hid every chat action. Sorting by remaining quota also moved tools after the response.
+
+- Keep one device heading. Give each tool a stable place independent of usage, readiness
+  and refresh timing. Keep the previous observation and its time visible during background
+  work. A previous observation never authorizes launch. Recheck before starting.
+- Read only a running service for routine detection and quota updates. A slow quota source
+  must not block the tool list or imply a service restart. Show a concrete action only when
+  needed. Distinguish device offline, service unavailable, tool sign-in and stale usage.
+- Preserve the ten-minute current and thirty-minute historical limits for eligible usage.
+  Keep unsupported readings out of the list and explain the reason in details. Never use
+  an old number after reset, loss of authority, a reported error or device disconnect.
+- Within the plugin, load a dedicated setup view for exactly one owner device. Its status
+  query reads existing observations without requesting a start, claiming work or mounting
+  fleet queries. Revalidate the device at explicit startup. Reject an invalid id without
+  falling back to all devices. A waiting start alone does not prove a pending file decision.
 
 ## Discovery, preferences and authority
 
