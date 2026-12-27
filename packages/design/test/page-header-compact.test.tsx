@@ -401,3 +401,12 @@ it("keeps an inline header control in the compact actions row", () => {
   expect(control.closest('[data-part="page-header-controls"]')).not.toBeNull();
   expect(control.closest('[data-part="page-header-actions"]')).not.toBeNull();
 });
+
+it("keeps long extension names and their detail actions within flush headings", () => {
+  const rules = parseCss(css("display.css"));
+  const prefix = '.cb-subsection[data-variant="flush"] > .cb-subsection-head';
+  const style = (suffix: string) => rules.find((r) => r.selector === prefix + suffix)?.decls;
+  expect(style(" > .cb-subsection-heading")?.["flex-wrap"]).toBe("wrap");
+  expect(style(" .cb-subsection-title")?.["overflow-wrap"]).toBe("anywhere");
+  expect(style(" .cb-subsection-actions")?.["max-width"]).toBe("100%");
+});
