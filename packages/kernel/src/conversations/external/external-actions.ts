@@ -1,5 +1,5 @@
 import { parseMachineConsent } from "@capybara-hq/plugin-sdk";
-import { sql } from "kysely";
+import { type RawBuilder, sql } from "kysely";
 import { currentTreeAuthority, LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
 
@@ -12,11 +12,17 @@ type Candidate = Action & {
 
 // Both answer and closure consume the same key. A stale or dismissed inbox item is
 // neither evidence of an outstanding request nor proof that it has been resolved.
-const unresolved = sql`NOT EXISTS (
+// OFFSET 0 keeps the computed key outside the RLS-protected lookup. Otherwise
+// the concatenation can stay in a filter and scan every message. The scalar
+// subquery is safe because (conversation_id, idem_key) is unique for non-null keys.
+const resolutionKey = sql`CROSS JOIN LATERAL (
+  SELECT 'external-answer:' || (e.payload->>'requestId') AS key OFFSET 0
+) resolution`;
+const unresolved = sql`(
   SELECT 1 FROM capybara.conversation_events done
   WHERE done.org_id=c.org_id AND done.conversation_id=c.id
-    AND done.idem_key='external-answer:' || (e.payload->>'requestId')
-)`;
+    AND done.idem_key=resolution.key
+) IS NULL`;
 
 // A generic target owns its request lifetime. Return only the category, never the
 // prompt, options or arguments. A missing purpose stays generic even for old approvals.
@@ -30,6 +36,7 @@ const generic = sql`
   FROM owned c
   JOIN capybara.conversation_events e ON e.conversation_id=c.id AND e.org_id=c.org_id
     AND e.type='external_request'
+  ${resolutionKey}
   WHERE c.extension <> 'local-agents' AND ${unresolved}`;
 
 // Mirror readEnrollment and serverAllows for every candidate in one snapshot. Check
@@ -90,6 +97,7 @@ const local = sql`
     AND p.placement_id=b.placement_id AND p.status IN ('ready','sealed')
     AND p.machine_id=b.machine_id AND p.epoch=b.epoch
   ${enrolled}
+  ${resolutionKey}
   WHERE c.extension='local-agents' AND ${currentTreeAuthority} AND ${unresolved}`;
 
 function currentCeiling(row: Candidate): boolean {
@@ -106,12 +114,16 @@ function currentCeiling(row: Candidate): boolean {
   }
 }
 
-/** Read-only sidebar hint. A reply still goes through the locked decision path. */
+/**
+ * Read-only sidebar hint. The single-column candidate query narrows work to the
+ * caller's page, never substitutes for viewer checks or the locked reply path.
+ */
 export async function externalActions(
   db: KernelDb,
   orgId: string,
   accountId: string,
   serving: readonly string[],
+  candidates: RawBuilder<unknown>,
 ): Promise<Action[]> {
   if (!serving.length) return [];
   const queries = [];
@@ -122,6 +134,7 @@ export async function externalActions(
       SELECT id, org_id, account_id, device_id, external->>'extension' AS extension
       FROM capybara.conversations
       WHERE org_id=${orgId} AND account_id=${accountId} AND kind='external'
+        AND id IN (${candidates})
         AND deleted_at IS NULL AND archived_at IS NULL AND external_delivered_seq>=0
         AND external->>'extension'=ANY(${[...serving]}::text[])
     )

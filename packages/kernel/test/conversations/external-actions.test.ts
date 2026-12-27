@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { deviceServiceFilesDigest, type TargetOption } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+import { sql } from "kysely";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { externalActions } from "../../src/conversations/external/external-actions.js";
 import {
@@ -92,10 +93,13 @@ const options = (decision: "choice" | "allow"): TargetOption[] => [
   { id: "one", label: { zh: "是", en: "Yes" }, answer: { decision } },
 ];
 
+const candidate = (id: string) => sql`SELECT ${id}::text AS id`;
+const all = sql`SELECT id FROM capybara.conversations`;
+
 it("projects only distinct unanswered categories for this owner, organization and serving target", async () => {
   await withOrgScope(orgId, async () => {
     const { id, append } = await conversation("sample");
-    const read = () => externalActions(db, orgId, accountId, ["sample"]);
+    const read = () => externalActions(db, orgId, accountId, ["sample"], candidate(id));
     const pending = (action: string) => ({ conversation_id: id, action });
     const ask = (requestId: string, purpose?: string) =>
       append("external_request", requestId, {
@@ -107,6 +111,22 @@ it("projects only distinct unanswered categories for this owner, organization an
         options: options("choice"),
       });
     await ask("q1", "question");
+    const outside = await conversation("sample");
+    await outside.append("external_request", "elsewhere", {
+      treeId: "tree",
+      turnId: "turn",
+      purpose: "approval",
+      title: "other",
+      options: options("allow"),
+    });
+    expect(await read()).toEqual([pending("question")]);
+    expect(await externalActions(db, orgId, accountId, ["sample"], candidate(outside.id))).toEqual([
+      { conversation_id: outside.id, action: "approval" },
+    ]);
+    expect(
+      await externalActions(db, orgId, accountId, ["sample"], candidate(randomUUID())),
+    ).toEqual([]);
+    await outside.append("external_request_closed", "elsewhere", { reason: "cancelled" });
     await ask("q2", "question");
     await ask("a", "approval");
     await ask("old");
@@ -115,11 +135,13 @@ it("projects only distinct unanswered categories for this owner, organization an
       expect.arrayContaining([pending("question"), pending("approval"), pending("unknown")]),
     );
     expect(await read()).toHaveLength(3);
-    expect(await externalActions(db, orgId, otherId, ["sample"])).toEqual([]);
-    expect(await externalActions(db, orgId, accountId, ["other"])).toEqual([]);
-    expect(await externalActions(db, orgId, accountId, [])).toEqual([]);
-    expect(await externalActions(db, otherOrg, accountId, ["sample"])).toEqual([]);
-    expect(await externalActions(db, orgId, accountId, ["sample", "local-agents"])).toHaveLength(3);
+    expect(await externalActions(db, orgId, otherId, ["sample"], all)).toEqual([]);
+    expect(await externalActions(db, orgId, accountId, ["other"], all)).toEqual([]);
+    expect(await externalActions(db, orgId, accountId, [], all)).toEqual([]);
+    expect(await externalActions(db, otherOrg, accountId, ["sample"], all)).toEqual([]);
+    expect(
+      await externalActions(db, orgId, accountId, ["sample", "local-agents"], all),
+    ).toHaveLength(3);
     await append("external_request_closed", "q1", { reason: "cancelled" });
     await append("external_request_answered", "a", { optionId: "one", byAccountId: accountId });
     await ask("a", "approval");
@@ -274,7 +296,7 @@ async function host() {
   };
 }
 
-const local = (account = accountId) => externalActions(db, orgId, account, ["local-agents"]);
+const local = (account = accountId) => externalActions(db, orgId, account, ["local-agents"], all);
 
 it("checks each live local decision without requiring a connected socket or consuming the request", async () => {
   await withOrgScope(orgId, async () => {
@@ -286,6 +308,9 @@ it("checks each live local decision without requiring a connected socket or cons
     await ask("choice", "question", "choice");
     await ask("permission", "approval", "allow");
     await ask("mixed", "question", "allow");
+    expect(
+      await externalActions(db, orgId, accountId, ["local-agents"], candidate(randomUUID())),
+    ).toEqual([]);
     const holder = new TestHolder(kernel.app.get(REDIS), kernel.app.get(KERNEL_BUS), who.deviceId);
     const held = () => kernel.app.get(DeviceTargets).deliveryHeld(who.deviceId);
     await holder.connect();
@@ -383,6 +408,8 @@ it("rejects expired, unbound and revoked decisions despite an unresolved event",
     expect(await local()).toEqual([]);
   });
   await withOrgScope(otherOrg, async () =>
-    expect(await externalActions(db, otherOrg, accountId, ["local-agents", "sample"])).toEqual([]),
+    expect(await externalActions(db, otherOrg, accountId, ["local-agents", "sample"], all)).toEqual(
+      [],
+    ),
   );
 });
