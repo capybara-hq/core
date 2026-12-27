@@ -800,7 +800,8 @@ describe("Sidebar conversations", () => {
       pendingActions: ["question"],
     });
     rerender(sidebar());
-    expect(within(toggle).getByText("待处理")).toBeTruthy();
+    expect(toggle.querySelector(".cb-sidebar-action")?.textContent).toBe("待处理");
+    expect(screen.getByRole("button", { name: g.title, description: "10 待处理" })).toBe(toggle);
     g.pendingActions = ["approval", "question"];
     rerender(sidebar());
     expect(screen.getByRole("button", { name: g.title, description: "10" })).toBe(toggle);
