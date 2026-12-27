@@ -1,4 +1,4 @@
-import { queryOptions, type UseQueryOptions } from "@tanstack/react-query";
+import { type QueryClient, queryOptions, type UseQueryOptions } from "@tanstack/react-query";
 import type { ApiClientError } from "../api";
 import { FRESHNESS, type Freshness } from "./freshness";
 
@@ -9,7 +9,7 @@ import { FRESHNESS, type Freshness } from "./freshness";
 export function defineQuery<T>(o: {
   key: readonly unknown[];
   /** Receives TanStack's query function context; `signal` aborts when the read is cancelled. */
-  fn: (ctx: { signal: AbortSignal }) => Promise<T>;
+  fn: (ctx: { client: QueryClient; signal: AbortSignal }) => Promise<T>;
   freshness: Freshness;
   /**
    * Replaces TanStack's structural sharing (`replaceEqualDeep`): what the cache keeps when a read

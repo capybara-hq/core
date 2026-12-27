@@ -4,10 +4,16 @@ import {
   Sidebar,
   type SidebarProps,
 } from "@capybara-hq/design";
-import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  onlineManager,
+  type QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
 import { noOrgConversations, useConversationGroups } from "../src/components/shell/conversations";
@@ -85,19 +91,21 @@ const base: Omit<SidebarProps, "conversations"> = {
 };
 const onError = vi.fn();
 
-function Harness({ orgId, path = "/" }: { orgId: string; path?: string }) {
-  const conversations = useConversationGroups(orgId, path, "viewer", { onError });
+function Harness({ orgId, path = "/", viewer }: { orgId: string; path?: string; viewer: string }) {
+  const conversations = useConversationGroups(orgId, path, viewer, { onError });
+  // AppFrame also mounts the disabled drawer observer after this hook.
+  useQuery({ ...conversationGroupsQuery(orgId), enabled: false });
   return <Sidebar {...base} conversations={conversations} mode="full" />;
 }
 
 /** The query client of the latest `show` (the browser's cache). */
 let client: QueryClient = testQueryClient();
 
-const frame = (orgId: string, path?: string) => (
+const frame = (orgId: string, path?: string, viewer = "viewer") => (
   <QueryClientProvider client={client}>
     <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
       <DesignProvider locale="zh" link={Link as LinkComponent}>
-        <Harness orgId={orgId} {...(path ? { path } : {})} />
+        <Harness viewer={viewer} orgId={orgId} {...(path ? { path } : {})} />
       </DesignProvider>
     </NextIntlClientProvider>
   </QueryClientProvider>
@@ -121,7 +129,7 @@ it("counts only waiting conversations in the filtered catalog and hides More", (
   ]);
 });
 
-describe("confirmed local process stops", () => {
+describe("local process evidence", () => {
   const url = "GET /api/v1/orgs/o1/conversations/groups";
   const overflow = "GET /api/v1/orgs/o1/conversations?locationKey=mac&after=Recent.123";
   const local = (id: string, resume?: string) => ({
@@ -141,6 +149,169 @@ describe("confirmed local process stops", () => {
   });
   const mac = group("mac", "Mac", [conv("Recent", "a")], true);
   const marks = () => section().querySelectorAll('[data-icon="power"]');
+
+  const observed = (id: string, state = "running") => ({
+    ...local(id),
+    pendingActions: [],
+    activity: "running",
+    localProcess: { state, remainingMs: 1000 },
+  });
+  const livePage = () => ({
+    groups: [{ ...mac, conversations: [observed("Recent")] }],
+    next: "mac.123",
+  });
+  const observedStates = () =>
+    Array.from(section().querySelectorAll("[data-observation]"), (e) =>
+      e.getAttribute("data-observation"),
+    );
+
+  it("expires both overflow kinds with the first page and renews identical samples in one read", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const more = `${url}?after=mac.123`;
+      let renew: (response: Response) => void = () => {};
+      const renewal = new Promise<Response>((resolve) => {
+        renew = resolve;
+      });
+      let initial = true;
+      const calls = stubApi({
+        [url]: () => (initial ? json(200, livePage()) : renewal),
+        [overflow]: () => json(200, { conversations: [observed("Older", "idle")], next: null }),
+        [more]: () =>
+          json(200, {
+            groups: [{ ...mac, key: "project", conversations: [observed("Project")] }],
+            next: null,
+          }),
+      });
+      show("o1");
+      const tick = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await tick(5);
+      expect(observedStates()).toEqual(["running"]);
+      await act(async () => screen.getByRole("button", { name: "再显示 1 个" }).click());
+      await tick(5);
+      await act(async () => screen.getByRole("button", { name: "更多分组" }).click());
+      await tick(5);
+      expect(observedStates()).toEqual(["running", "idle", "running"]);
+      initial = false;
+      await tick(1000);
+      expect(observedStates()).toEqual([]);
+      expect(calls).toHaveLength(4);
+      renew(json(200, livePage()));
+      await tick(5);
+      expect(observedStates()).toEqual(["running", "idle", "running"]);
+      expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+        url,
+        overflow,
+        more,
+        url,
+        more,
+        overflow,
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("accepts only a mounted client read, including when a disabled observer owns the loader", async () => {
+    const calls = stubApi({ [url]: () => json(200, livePage()) });
+    client = testQueryClient();
+    await client.prefetchQuery(conversationGroupsQuery("o1"));
+    const html = renderToString(frame("o1"));
+    expect(html).toContain("Recent");
+    expect(html).not.toContain("data-observation");
+    const { rerender } = render(frame("o1"));
+    expect(observedStates()).toEqual([]);
+    await invalidate();
+    await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: keys.org("o1").conversationList("recent") });
+    });
+    expect(observedStates()).toEqual(["running"]);
+    rerender(frame("o1", "/", "next-viewer"));
+    expect(observedStates()).toEqual([]);
+    expect(calls).toHaveLength(2);
+    await invalidate();
+    await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "筛选会话" }));
+    await user.click(screen.getByRole("radio", { name: "等待中" }));
+    await vi.waitFor(() => expect(calls).toHaveLength(4));
+    await user.click(screen.getByRole("radio", { name: "全部" }));
+    expect(observedStates()).toEqual([]);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("does not show positive evidence for pending, waiting, moved or unavailable rows", async () => {
+    stubApi({
+      [url]: () =>
+        json(200, {
+          groups: [
+            {
+              ...mac,
+              conversations: [
+                { ...observed("Question"), pendingActions: ["question"] },
+                { ...observed("Approval"), pendingActions: ["approval"] },
+                { ...observed("Waiting"), activity: "waiting" },
+                { ...observed("Moved"), deviceId: "elsewhere" },
+              ],
+            },
+            {
+              ...mac,
+              key: "other",
+              location: { ...mac.location, deviceAvailable: false },
+              conversations: [observed("Unavailable")],
+            },
+          ],
+          next: null,
+        }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "Unavailable" });
+    expect(observedStates()).toEqual([]);
+    expect(section().querySelector('[data-activity="running"]')).toBeNull();
+    expect(within(section()).getByText("待回答")).toBeTruthy();
+    expect(within(section()).getByText("待审批")).toBeTruthy();
+  });
+
+  it("removes marks offline and on exact invalidation, then rereads on reconnect and foreground", async () => {
+    let fresh = true;
+    const calls = stubApi({
+      [url]: () => (fresh ? json(200, livePage()) : new Promise<Response>(() => {})),
+    });
+    show("o1");
+    await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+    try {
+      act(() => {
+        window.dispatchEvent(new Event("offline"));
+      });
+      expect(observedStates()).toEqual([]);
+      expect(calls).toHaveLength(1);
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+      expect(calls).toHaveLength(2);
+      fresh = false;
+      act(() => {
+        void client.invalidateQueries({
+          queryKey: conversationGroupsQuery("o1").queryKey,
+          exact: true,
+        });
+      });
+      expect(observedStates()).toEqual([]);
+      fresh = true;
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await vi.waitFor(() => expect(observedStates()).toEqual(["running"]));
+      expect(calls).toHaveLength(4);
+    } finally {
+      onlineManager.setOnline(true);
+    }
+  });
 
   it("retains a stop during a routine poll and clears it if invalidated mid-poll", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

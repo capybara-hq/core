@@ -5,6 +5,7 @@ import type {
   ConversationGroupsPage,
   ConversationSearch,
 } from "../../lib/conversations";
+import type { ObservationClock } from "../../lib/observation-clock";
 import { moreConversationsQuery, moreGroupsQuery } from "../../lib/query/shell";
 
 type Page = Pick<ConversationGroupsPage, "groups" | "next">;
@@ -35,6 +36,7 @@ function unique(page: Page): Page {
 type Loaded = { page: Page; depth: Depth };
 async function load(
   qc: QueryClient,
+  clock: ObservationClock,
   orgId: string,
   search: ConversationSearch,
   from: State,
@@ -46,7 +48,7 @@ async function load(
   let count = from.depth.groups;
   while (count < wanted.groups && next !== null && current()) {
     const page = await qc.fetchQuery({
-      ...moreGroupsQuery(orgId, from.version, { after: next, ...search }),
+      ...moreGroupsQuery(clock, orgId, from.version, { after: next, ...search }),
       gcTime: 0,
     });
     if (page.cursorMissing || next === page.next) return null;
@@ -62,7 +64,7 @@ async function load(
     let group = g;
     while (loaded < target && group.next !== null && current()) {
       const page = await qc.fetchQuery({
-        ...moreConversationsQuery(orgId, from.version, {
+        ...moreConversationsQuery(clock, orgId, from.version, {
           locationKey: g.key,
           after: group.next,
           ...search,
@@ -98,6 +100,7 @@ type State = Loaded & {
  * first pages. A missing anchor resets depth before one same-view refresh.
  */
 export function useLocationPages(
+  clock: ObservationClock,
   orgId: string,
   view: string,
   search: ConversationSearch,
@@ -129,7 +132,7 @@ export function useLocationPages(
   useEffect(() => {
     if (!ready || snapshot.wanted === snapshot.depth) return;
     let current = true;
-    void load(qc, orgId, search, snapshot, snapshot.wanted, () => current)
+    void load(qc, clock, orgId, search, snapshot, snapshot.wanted, () => current)
       .then((result) => {
         if (!current) return;
         if (!result) {
@@ -147,7 +150,7 @@ export function useLocationPages(
     return () => {
       current = false;
     };
-  }, [snapshot, ready, qc, orgId, search]);
+  }, [snapshot, ready, qc, clock, orgId, search]);
   const more = (key?: string) => {
     if (!ready) return;
     setState((s) =>
