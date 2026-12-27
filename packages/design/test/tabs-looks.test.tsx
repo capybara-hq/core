@@ -47,15 +47,14 @@ describe("Tabs segmented look CSS", () => {
         .includes(selector),
     );
 
-  it("preserves intrinsic tab widths, a baseline and a touch target", () => {
+  it("keeps the baseline and matches the loading slots at either pointer density", () => {
     expect(find('.cb-tabs[data-look="segmented-compact"]')?.decls["border-bottom"]).toBe(
       "1px solid var(--cb-line)",
     );
     expect(find('.cb-tabs[data-look="segmented-compact"] > .cb-tab')?.decls).toMatchObject({
       flex: "none",
-      "padding-inline": "var(--cb-space-4)",
-      "min-width": "var(--cb-touch-hit)",
-      height: "var(--cb-touch-hit)",
+      "min-width": "var(--cb-control-default)",
+      height: "var(--cb-control-default)",
     });
   });
 });

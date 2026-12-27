@@ -2560,8 +2560,7 @@ a.cb-attachment:hover {
   }
   .cb-tabs[data-look="segmented-compact"] > .cb-tab {
     flex: none;
-    min-width: var(--cb-touch-hit);
-    padding-inline: var(--cb-space-4);
-    height: var(--cb-touch-hit);
+    min-width: var(--cb-control-default);
+    height: var(--cb-control-default);
   }
 }
