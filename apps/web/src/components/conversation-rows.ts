@@ -110,7 +110,7 @@ export function useConversationRowActions(
   });
   const archive = useAppMutation({
     fn: (v: { id: string; archived: boolean }) => archiveConversation(orgId, v.id, v.archived),
-    invalidates,
+    invalidates: ({ id }) => [...invalidates(), keys.org(orgId).conversation(id).row()],
   });
   const remove = useAppMutation({
     fn: async (id: string) => {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, json, stubApi } from "./support/api";
+import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, sendComposer } from "./support/composer";
 import {
   CONV,
@@ -573,3 +573,29 @@ it("cancels an archived review when the projected option changes", async () => {
   expect(writes()).toHaveLength(0);
   expect(draftText()).toBe("resume");
 });
+
+it.each(["archive notification", "refused send"])(
+  "reviews the previous mode after an in-place unarchive refresh (%s)",
+  async (trigger) => {
+    const { row, client, writes } = await setup({ mode: "opaque-4", revoked: "before" });
+    await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+    const resumed = { ...external(7, "opaque-4", true), archivedMode: "opaque-4" };
+    lastStubRoutes()[`GET ${base}`] = () =>
+      json(200, { conversation: { ...row.conversation, external: resumed } });
+    if (trigger === "archive notification") {
+      act(() => FakeEventSource.instances[0]?.emit("changed", { what: "archived" }));
+    } else {
+      sendComposer("resume");
+      await screen.findByText(en.chat.reconfirmMode);
+    }
+    await waitFor(() =>
+      expect(client.getQueryData(keys.org("o1").conversation("c1").row())).toMatchObject({
+        external: resumed,
+      }),
+    );
+    sendComposer(trigger === "refused send" ? "" : "resume");
+    await screen.findByRole("dialog", { name: en.owner.resumeMode });
+    expect(draftText()).toBe("resume");
+    expect(writes()).toHaveLength(trigger === "refused send" ? 1 : 0);
+  },
+);

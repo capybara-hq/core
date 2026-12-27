@@ -678,6 +678,8 @@ describe("useConversationGroups filter, archived list and row actions (web order
       },
     });
     show("o1");
+    const rowKey = keys.org("o1").conversation("c1").row();
+    client.setQueryData(rowKey, conv("c1", "a1", "旧的"));
     const user = userEvent.setup();
     await user.click(await within(section()).findByRole("button", { name: "已归档 · 1" }));
     expect(await screen.findByRole("link", { name: "旧的" })).toBeTruthy();
@@ -687,6 +689,7 @@ describe("useConversationGroups filter, archived list and row actions (web order
     await vi.waitFor(() =>
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ archived: false }),
     );
+    expect(client.getQueryState(rowKey)?.isInvalidated).toBe(true);
     // the archived view stays open, now empty, and its count follows
     expect(await within(section()).findByText("没有已归档的会话")).toBeTruthy();
     expect(

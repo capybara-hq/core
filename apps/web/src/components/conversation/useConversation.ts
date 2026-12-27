@@ -352,6 +352,8 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (what === "archived" || what === "deleted") {
         invalidate(groups);
         if (what === "deleted") router.push(HOME_PATH);
+        // Both archive transitions change the local mode available to the open composer.
+        else invalidate(c.row());
         return;
       }
       if (what === "selection") invalidate(c.row());
@@ -567,10 +569,12 @@ export function useConversation(orgId: string, conversationId: string): Conversa
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
         const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
-        if (closed && m.expectedLocalModeRevision !== undefined) {
+        if (closed && external?.extension === "local-agents") {
           void qc.invalidateQueries({
             queryKey: keys.org(orgId).conversation(conversationId).row(),
           });
+        }
+        if (closed && m.expectedLocalModeRevision !== undefined) {
           const reason = owner("stale");
           if (!inline) setFailure(reason);
           return { ok: false, error: e, reason };
@@ -586,7 +590,16 @@ export function useConversation(orgId: string, conversationId: string): Conversa
         return { ok: false, error: e, unconfirmed };
       }
     },
-    [sendMutation.mutateAsync, errorMessage, unconfirmedRevision, owner, qc, orgId, conversationId],
+    [
+      sendMutation.mutateAsync,
+      errorMessage,
+      unconfirmedRevision,
+      external?.extension,
+      owner,
+      qc,
+      orgId,
+      conversationId,
+    ],
   );
 
   // A stop under way ends when the run's end reaches the log (not at the HTTP answer), when the
