@@ -2,7 +2,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { root } from "../src/cli/report.js";
 import {
   CODE_QUALITY_BASELINE,
   type CodeQualityBaseline,
@@ -119,7 +118,17 @@ describe("check:code-quality", () => {
     expect(checkCodeQuality(dir)).toEqual([]);
   });
 
-  it("passes on the repository root", () => {
-    expect(checkCodeQuality(root)).toEqual([]);
-  });
+  // The full repository scan runs in pnpm check and CI.
+  it.each(["apps", "packages", "plugins", "tools"])(
+    "checks production sources under %s",
+    (root) => {
+      const path = `${root}/a/src/example.ts`;
+      const dir = makeRepo({ [path]: "export const x = 1;\n" });
+      expect(checkCodeQuality(dir)).toEqual([]);
+
+      const file = join(dir, path);
+      writeFileSync(file, complexFunctionSource());
+      expect(checkCodeQuality(dir)).toMatchObject([{ file, rule: "code-quality-complexity" }]);
+    },
+  );
 });

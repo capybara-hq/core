@@ -2324,11 +2324,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/sandbox/sandbox.service.ts": {
-    "lines": 4946,
-    "complexFunctions": 8,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/sandbox/service-network-delivery.ts": {
     "complexFunctions": 1
   },
