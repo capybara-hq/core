@@ -751,6 +751,7 @@ span.cb-title-btn {
 .cb-cmenu-segments {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--cb-space-2);
@@ -760,6 +761,8 @@ span.cb-title-btn {
 }
 .cb-cmenu-effort-label {
   display: flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: var(--cb-space-3);
   color: var(--cb-muted);
@@ -772,7 +775,10 @@ span.cb-title-btn {
 .cb-cmenu-segment-row {
   display: flex;
   min-width: 0;
-  overflow-x: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  max-height: 36dvh;
+  overflow-y: auto;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--cb-line);
@@ -785,15 +791,25 @@ span.cb-title-btn {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  height: var(--cb-control-dense);
+  min-height: var(--cb-control-dense);
+  max-width: 100%;
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-muted);
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   outline: none;
   cursor: pointer;
+}
+/* Reserve a separate line for extended effort sets. The last row shares its space. */
+.cb-cmenu-segment-row:has(> :nth-child(5)) {
+  flex-basis: 100%;
+}
+.cb-cmenu-segment-row:has(> :nth-child(5)) > .cb-cmenu-segment {
+  flex: 1 0 22%;
+  min-width: fit-content;
 }
 .cb-cmenu-segment[data-highlighted] {
   background: var(--cb-hover);
@@ -1417,7 +1433,7 @@ span.cb-title-btn {
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);
-  min-height: 40px;
+  min-height: var(--cb-row-default);
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-ink);

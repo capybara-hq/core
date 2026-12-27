@@ -371,10 +371,11 @@ it("shares the selected provider mark with the model list and falls back on load
   const { container } = wrap(<Harness few />);
   const triggers = container.querySelectorAll('button img[src="/deepseek-dark.svg"]');
   expect(triggers).toHaveLength(2);
+  expect(triggers[0]?.getAttribute("width")).toBe("16");
   await user.click(screen.getByRole("button", { name: /^切换模型/ }));
   const menu = screen.getByRole("menu");
   const mark = menu.querySelector('img[src="/deepseek-dark.svg"]');
-  expect(mark).toBeTruthy();
+  expect(mark?.getAttribute("width")).toBe("20");
   if (mark) fireEvent.error(mark);
   expect(menu.querySelector("img")).toBeNull();
   expect(menu.querySelector('[data-icon="cpu"]')).toBeTruthy();

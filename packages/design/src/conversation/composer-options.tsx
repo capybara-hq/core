@@ -460,7 +460,7 @@ export function ComposerOptions({
           aria-label={`${name}: ${full.join(" · ")}`}
           title={full.join(" · ")}
         >
-          {model ? <ModelMark item={selectedModel(model.groups)} /> : null}
+          {model ? <ModelMark item={selectedModel(model.groups)} size={16} /> : null}
           {model || effort ? (
             <span className="cb-model-summary">
               {model ? (
@@ -601,7 +601,7 @@ function OptionsGroup({
       ) : segmented &&
         picker.groups.length === 1 &&
         !picker.disabled &&
-        !picker.groups[0]?.items.some((it) => it.disabled) ? (
+        !picker.groups[0]?.items.some((it, i) => i >= 4 || it.disabled || it.label.length > 6) ? (
         <SegmentedItems title={title} picker={picker} />
       ) : (
         <div className="cb-options-list" role="radiogroup" aria-labelledby={titleId}>
