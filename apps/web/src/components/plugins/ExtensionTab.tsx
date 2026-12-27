@@ -193,6 +193,7 @@ export function ExtensionDetailsFacts({
   children?: ReactNode;
 }) {
   const t = useTranslations("plugins.extensionTab.details");
+  const capabilityList = capabilities.length > 0 ? capabilities.join(" · ") : "—";
   const groups = permissions?.permissions ?? [];
   return (
     <FormSection id="extension-details" title={t("title")}>
@@ -201,10 +202,7 @@ export function ExtensionDetailsFacts({
           wrap
           keyWidth="14ch"
           rows={[
-            {
-              k: t("capabilities"),
-              v: capabilities.length > 0 ? capabilities.join(" · ") : "—",
-            },
+            { k: t("capabilities"), v: capabilityList },
             ...(permissions !== undefined
               ? [
                   {
