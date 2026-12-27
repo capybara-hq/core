@@ -2329,7 +2329,7 @@ describe("run rows (spec §6.16.23)", () => {
   });
   const row = () => document.querySelector<HTMLElement>("[data-entry='run']") as HTMLElement;
 
-  it("a finished run ends with one quiet collapsed row; the properties panel shows the last run", async () => {
+  it("a finished run opens usage only from the total and retains the properties summary", async () => {
     api({
       [`GET ${BASE}/events`]: () =>
         json(200, {
@@ -2343,10 +2343,18 @@ describe("run rows (spec §6.16.23)", () => {
     });
     window.history.replaceState(null, "", "/chat/c1#properties");
     await renderChat();
-    const line = within(row()).getByRole("button", {
-      name: /^Run · fake-1 · 2\.0s · 1,234 tokens/,
-    });
+    const line = within(row()).getByRole("button", { name: "Run usage 1,234 tokens" });
     expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(row().textContent).toContain("Run · fake-1 · 2.0s");
+    await userEvent.click(line);
+    const usagePanel = screen.getByRole("dialog", { name: "Run usage" });
+    expect(usagePanel.textContent).toContain("Input1,000");
+    expect(usagePanel.textContent).not.toContain("Cache write");
+    expect(
+      within(usagePanel).getByRole("link", { name: en.chat.run.trajectory }).getAttribute("href"),
+    ).toBe("/trajectories/c1");
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(line);
     expect(row().getAttribute("data-run-status")).toBe("ok");
     expect(row().querySelector('[data-part="run-status"]')?.textContent).toBe("Done");
     expect(document.querySelectorAll("[data-entry='run']")).toHaveLength(1);

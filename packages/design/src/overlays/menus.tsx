@@ -119,6 +119,7 @@ export function Popover({
 }
 
 export function Menu({
+  density,
   trigger,
   items,
   onCloseAutoFocus,
@@ -132,6 +133,7 @@ export function Menu({
   head,
   foot,
 }: {
+  density?: "dense" | "default";
   trigger: ReactElement<Record<string, unknown>>;
   items: MenuItem[];
   /**
@@ -199,6 +201,7 @@ export function Menu({
       <RM.Portal>
         <RM.Content
           className="cb-menu"
+          data-density={density}
           data-cap-part="menu"
           sideOffset={sideOffset}
           align="start"

@@ -91,7 +91,7 @@
   height: var(--cb-convlist-avatar);
   border-radius: var(--cb-radius-sm);
 }
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-convlist-avatar > .cb-avatar,
   .cb-convlist-avatar > .cb-skeleton-box {
     border-radius: min(var(--cb-radius-sm), 25%);

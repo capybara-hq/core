@@ -803,7 +803,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
   function modelSheet() {
     const PU = F.PICKER_UNAVAILABLE_FIXTURE;
     const opt = (m, checked) =>
-      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span>${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
+      `<div class="r-sheet-option" data-part="option" role="radio" aria-checked="${checked}"><span class="r-sheet-option-check">${checked ? icon("check", 14) : ""}</span>${icon("cpu", 20)}<span class="r-ellipsis">${esc(m.label)}</span>${checked ? '<span class="r-tag">智能体默认</span>' : ""}</div>`;
     const off = (r) =>
       `<li class="r-options-unavailable-row" data-part="options-unavailable-row"><span class="r-options-body"><span class="r-ellipsis">${esc(r.label)}</span><span class="r-options-desc" data-part="options-desc">${esc(r.status)}</span></span>${r.action ? `<button class="r-btn" data-variant="default" data-step="dense" aria-label="${esc(`${r.action} · ${r.label}`)}">${esc(r.action)}</button>` : ""}</li>`;
     const groups = C.models
@@ -957,7 +957,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
             .map((m) => {
               const sel = g.provider === C.selected.provider && m.id === C.selected.model;
               const tag = gi === 0 && m === g.models[0] ? '<span class="r-tag">智能体默认</span>' : "";
-              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${icon("cpu", 16)}${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
+              return `<div class="r-menu-item" role="menuitemradio" aria-checked="${sel}">${icon("cpu", 20)}${esc(m.label)}${tag}<span class="r-grow"></span>${sel ? icon("check", 14) : ""}</div>`;
             })
             .join("");
           return `<div class="r-menu-label">${esc(g.label)}</div>${items}${offRows(g)}`;
@@ -990,7 +990,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const all = L.groups.flatMap((g) => g.models.map((m) => ({ ...m, group: g.label })));
       const at = all.findIndex((m) => m.id === L.selected);
       const item = (m, selected) =>
-        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}">${icon("cpu", 16)}<span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
+        `<div class="r-menu-item" role="menuitemradio" aria-checked="${selected}" title="${esc(m.label)}">${icon("cpu", 20)}<span class="r-ellipsis">${esc(m.label)}</span><span class="r-grow"></span>${selected ? icon("check", 14) : ""}</div>`;
       const rows = `<div class="r-menu-label">当前与默认</div>${item(all[at], true)}<div class="r-menu-label">${esc(L.groups[0].label)}</div>${L.groups[0].models.map(m => item(m, false)).join("")}`;
       body = `<input class="r-menu-filter" placeholder="搜索模型" aria-label="搜索模型"><div class="r-menu-list">${rows}</div><div class="r-menu-note">${esc(K.modelHint)}</div>`;
       const value = all[at]?.label ?? L.selected;

@@ -38,11 +38,12 @@ function touchDevice() {
 }
 
 const rules = [...parseCss(css("conversation.css")), ...parseCss(css("conversation-page.css"))];
+const toolbarQuery = `(max-width: 599px), ${MOBILE_SIZE_QUERY}`;
 /** The declarations of `selector` under the touch query, merged in source order. */
 function touch(selector: string): Record<string, string> {
   const hits = rules.filter(
     (r) =>
-      r.at === MOBILE_SIZE_QUERY &&
+      (r.at === MOBILE_SIZE_QUERY || r.at === toolbarQuery) &&
       r.selector
         .split(",")
         .map((s) => s.trim())
@@ -61,7 +62,11 @@ describe("touch rules (stylesheets)", () => {
     expect(touch(".cb-composer-input")["max-height"]).toBe("min(20dvh, 140px)");
     expect(rules.filter((r) => r.selector.includes(".cb-composer::before"))).toEqual([]);
     expect(
-      rules.filter((r) => r.at === MOBILE_SIZE_QUERY && r.selector === ".cb-composer-box"),
+      rules.filter(
+        (r) =>
+          (r.at === MOBILE_SIZE_QUERY || r.at === toolbarQuery) &&
+          r.selector === ".cb-composer-box",
+      ),
     ).toEqual([]);
   });
 
@@ -223,6 +228,7 @@ describe("outside touch the composer and thread keep their base rules", () => {
       .filter(
         (r) =>
           r.at !== MOBILE_SIZE_QUERY &&
+          r.at !== toolbarQuery &&
           r.selector.startsWith(".cb-composer") &&
           r.decls["grid-row"],
       )
@@ -291,11 +297,11 @@ describe("the settings chip and sheet", () => {
     expect(sheet.querySelector('[data-part="segmented"]')).not.toBeNull();
   });
 
-  it("outside touch the effort stays a list of options", async () => {
+  it("the same effort track works with a mouse without a touch note", async () => {
     wrap(box());
     await userEvent.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
     const sheet = screen.getByRole("dialog");
-    expect(sheet.querySelector('[data-part="segmented"]')).toBeNull();
+    expect(sheet.querySelector('[data-part="segmented"]')).not.toBeNull();
     expect(within(sheet).queryByText("设置只对这次会话生效。")).toBeNull();
   });
 });

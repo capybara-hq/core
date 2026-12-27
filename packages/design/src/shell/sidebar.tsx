@@ -27,6 +27,7 @@ import { DragFill } from "./drag-fill";
 import { OnboardingChecklistPopover, type OnboardingChecklistProps } from "./onboarding-checklist";
 import { type PreferenceBarProps, ThemeToggle } from "./preference-bar";
 import { Conversations, type SidebarConversations, useRoving } from "./sidebar-conversations";
+import { keepSidebarEdit, morePlacement } from "./sidebar-overlay";
 import { type SizeClass, useSizeClass } from "./size-class";
 import { useHydrated } from "./use-media-query";
 
@@ -41,6 +42,7 @@ export {
 export { initialOf };
 
 export type SidebarNavItem = {
+  compact?: "kept" | "drawer" | "hidden";
   id: string;
   label: string;
   href: string;
@@ -395,10 +397,7 @@ function DrawerLayer({ p, onClose }: { p: SidebarProps; onClose(): void }) {
           if (target?.closest('[data-part="drawer-toggle"], [data-part="top-row-drawer-toggle"]'))
             e.preventDefault();
         }}
-        onEscapeKeyDown={(e) => {
-          const target = e.target as HTMLElement | null;
-          if (target?.closest('[data-part="rename"], [data-part="filter"]')) e.preventDefault();
-        }}
+        onEscapeKeyDown={keepSidebarEdit}
         onClick={(e: MouseEvent<HTMLElement>) => {
           if ((e.target as HTMLElement).closest("a[href]")) onClose();
         }}
@@ -444,10 +443,7 @@ function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void }) {
           if ((e.target as HTMLElement | null)?.closest('[data-part="conversations-button"]'))
             e.preventDefault();
         }}
-        onEscapeKeyDown={(e) => {
-          const target = e.target as HTMLElement | null;
-          if (target?.closest('[data-part="rename"], [data-part="filter"]')) e.preventDefault();
-        }}
+        onEscapeKeyDown={keepSidebarEdit}
         onClick={(e: MouseEvent<HTMLElement>) => {
           if ((e.target as HTMLElement).closest("a[href]")) onClose();
         }}
@@ -464,7 +460,7 @@ function SheetLayer({ p, onClose }: { p: SidebarProps; onClose(): void }) {
   );
 }
 
-function SidebarPanel({
+export function SidebarPanel({
   p,
   variant,
   responsive,
@@ -472,16 +468,15 @@ function SidebarPanel({
   sessions,
   drawer,
   inDrawer,
+  compactDrawer,
 }: {
   p: SidebarProps;
   variant: Variant;
   /** The medium rail's sidebar toggle (opens the drawer); before hydration drawn for medium. */
   drawer?: { open: boolean; onToggle(): void } | undefined;
-  /** The full sidebar drawn in the medium rail's drawer: its toggle closes the drawer. */
   inDrawer?: () => void;
-  /** Drawn before hydration next to the other variant; CSS media queries pick one. */
+  compactDrawer?: { checklist: ReactNode };
   responsive?: boolean;
-  /** The rail of the medium class: no expand button. */
   mediumRail?: boolean;
   /** The rail's Conversations button (work context with conversations). */
   sessions?: { open: boolean; onToggle(): void } | undefined;
@@ -489,7 +484,7 @@ function SidebarPanel({
   const t = useDesignT();
   const rail = variant === "rail";
   const ctx = p.context;
-  const middle = (
+  const content = (
     <>
       {ctx.kind === "admin" ? (
         <AdminBlock back={ctx.back} rail={rail} />
@@ -522,6 +517,13 @@ function SidebarPanel({
       ) : (
         <div className="cb-sidebar-fill" />
       )}
+      {ctx.kind === "work" && !inDrawer && p.onboardingChecklist ? (
+        <OnboardingChecklistPopover data={p.onboardingChecklist} rail={rail} />
+      ) : null}
+      {compactDrawer?.checklist}
+      {ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
+        <AdminEntry href={ctx.adminHref} rail={rail} />
+      ) : null}
     </>
   );
   return (
@@ -596,13 +598,7 @@ function SidebarPanel({
           {ctx.kind === "work" ? <BrandTools p={p} rail /> : null}
         </div>
       ) : null}
-      {middle}
-      {ctx.kind === "work" && !inDrawer && p.onboardingChecklist ? (
-        <OnboardingChecklistPopover data={p.onboardingChecklist} rail={rail} />
-      ) : null}
-      {ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
-        <AdminEntry href={ctx.adminHref} rail={rail} />
-      ) : null}
+      {compactDrawer ? <div className="cb-sidebar-scroll">{content}</div> : content}
       <Account
         account={withNativeMore(rail ? withTheme(p.account, p.theme) : p.account, p, t)}
         rail={rail}
@@ -905,7 +901,6 @@ function AdminEntry({ href, rail }: { href: string; rail: boolean }) {
   );
 }
 
-/** The nav items; More opens a flyout beside the sidebar or the rail. */
 function SidebarNav({
   p,
   rail,
@@ -919,6 +914,7 @@ function SidebarNav({
   const t = useDesignT();
   const Link = useDesignLink();
   const ctx = p.context;
+  const placement = morePlacement(useSizeClass());
   const work = ctx.kind === "work";
   const groups = ctx.kind === "admin" ? ctx.groups.filter((g) => g.items.length > 0) : [];
   const primary = work
@@ -1092,8 +1088,7 @@ function SidebarNav({
         <Menu
           key="more"
           items={moreItems}
-          side="right"
-          sideOffset={SIZES.space[3]}
+          {...placement}
           label={moreLabel}
           open={moreOpen}
           onOpenChange={setMoreOpen}

@@ -176,7 +176,7 @@
   margin: var(--cb-space-2) 0;
 }
 
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-onboarding-entry {
     min-height: var(--cb-touch-row);
     padding-inline: var(--cb-space-3);

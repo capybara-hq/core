@@ -86,7 +86,7 @@ describe("ProcessBlock head", () => {
     );
     const h = head(container);
     expect(h.querySelector('[data-part="process-summary"]')?.textContent).toBe(
-      "Worked for 2m 43s · 2 tools",
+      "Completed 2 tool calls · 2m 43s",
     );
     expect(h.querySelector('[data-part="error-dot"]')).toBeNull();
   });
@@ -148,7 +148,7 @@ describe("ProcessBlock head", () => {
       "en",
     );
     expect(head(container).querySelector('[data-part="process-summary"]')?.textContent).toBe(
-      "Worked for 2m 43s · Thought once · 1 tool",
+      "Completed 1 tool call · 2m 43s · Thought once",
     );
     expect(screen.getByText("1 background task still running")).toBeTruthy();
   });
@@ -512,7 +512,10 @@ describe("ProcessBlock spacing in the thread", () => {
     expect(own?.decls["margin-bottom"]).toBeUndefined();
     expect(own?.decls["margin-top"]).toBeUndefined();
     const after = rules.filter((r) => r.selector.includes(":has(> .cb-process:only-child) +"));
-    expect(after).toHaveLength(1);
+    expect(after).toHaveLength(2);
+    expect(after[1]?.at).toBe("not all and (min-width: 600px)");
+    expect(after[1]?.selector).toContain("+ :has(> .cb-reply)");
+    expect(after[1]?.decls["margin-top"]).toBe("0");
     // the thread's space.3 gap plus space.2; a user message or the run row after it is left out
     expect(after[0]?.selector).toContain('.cb-stack[data-gap="12"]');
     expect(after[0]?.selector).toContain(":not(:has(> .cb-user-msg, > .cb-run-row))");
@@ -537,8 +540,11 @@ describe("ProcessBlock on touch and boxes", () => {
 
   it("head stays one line at compact", () => {
     // the head's toggle is hit high and full width; its label is the one part that ellipsizes
-    expect(touch(".cb-process-head .cb-tool-line")["min-height"]).toBe("var(--cb-touch-hit)");
-    expect(touch(".cb-process-head .cb-tool-line")).toMatchObject({ width: "100%" });
+    const toolLine = rules.find((r) => r.at === null && r.selector === ".cb-tool-line");
+    expect(toolLine?.decls["min-height"]).toBe("var(--cb-row-dense)");
+    expect(touch(".cb-process-head > button.cb-tool-line")).toMatchObject({
+      width: "calc(100% + var(--cb-space-2))",
+    });
     expect(touch(".cb-process-head .cb-tool-label")).toMatchObject({ flex: "1 1 auto" });
     const label = rules.find(
       (r) => r.at === null && r.selector === ".cb-process-head .cb-tool-label",
@@ -569,21 +575,25 @@ describe("ProcessBlock on touch and boxes", () => {
   });
 });
 
-describe("the tool line's key argument stays faint", () => {
+describe("the tool line's key argument keeps readable contrast", () => {
   const rules = parseCss(css("conversation.css"));
   const color = (sel: string) =>
     rules
-      .filter((r) =>
-        r.selector
-          .split(",")
-          .map((s) => s.trim())
-          .includes(sel),
+      .filter(
+        (r) =>
+          r.decls.color !== undefined &&
+          r.selector
+            .split(",")
+            .map((s) => s.trim())
+            .includes(sel),
       )
       .at(-1)?.decls.color;
 
   it("in a row and in a single tool line, whatever the row state", () => {
-    expect(color('.cb-tool-row [data-part="key-arg"]')).toBe("var(--cb-faint)");
-    expect(color('.cb-tool-line [data-part="key-arg"]:not(.cb-ink)')).toBe("var(--cb-faint)");
+    expect(color(".cb-process-fold")).toBe("var(--cb-muted)");
+    expect(color(".cb-reply-time")).toBe("var(--cb-muted)");
+    expect(color('.cb-tool-row [data-part="key-arg"]')).toBe("var(--cb-muted)");
+    expect(color('.cb-tool-line [data-part="key-arg"]:not(.cb-ink)')).toBe("var(--cb-muted)");
     // the running label turns `ink`; the key argument is its own element with its own colour
     expect(color('.cb-tool-row[data-status="running"] .cb-tool-label')).toBe("var(--cb-ink)");
   });
@@ -593,7 +603,7 @@ describe("the tool line's key argument stays faint", () => {
       (r) => r.selector.includes("key-arg") && r.decls.color !== undefined && r.at === null,
     );
     for (const r of hits) {
-      expect(r.decls.color, r.selector).toBe("var(--cb-faint)");
+      expect(r.decls.color, r.selector).toBe("var(--cb-muted)");
     }
   });
 });

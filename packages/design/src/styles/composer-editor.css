@@ -202,7 +202,7 @@
 }
 
 /* With the mobile type (compact, or a touch device) the box is the line height minus 2. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-inline-token {
     --cb-inline-token-inset: 1px;
   }

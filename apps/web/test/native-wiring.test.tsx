@@ -250,6 +250,7 @@ describe("profiles@1: 切换平台", () => {
   });
 
   it("is absent without profiles@1", async () => {
+    install(shellWith({}));
     renderFrame(shellOf(ME, pending));
     const sheet = await openAccountSheet();
     expect(within(sheet).queryByRole("button", { name: "切换平台" })).toBeNull();

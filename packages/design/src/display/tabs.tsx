@@ -239,6 +239,8 @@ export function Segmented({
   fill,
   ...a11y
 }: ControlA11y & {
+  /** Keep focus in the group during an asynchronous selection. */
+  "aria-disabled"?: boolean;
   options: { value: string; label: string }[];
   value: string;
   onChange: (v: string) => void;
@@ -252,11 +254,18 @@ export function Segmented({
   const haptics = useHaptics();
   // a change of the value plays the `selection` haptic (a native shell's); the current one none
   const change = (next: string) => {
+    if (a11y["aria-disabled"]) return;
     if (next !== value) haptics("selection");
     onChange(next);
   };
   const onKey = (e: KeyboardEvent) => {
-    const idx = options.findIndex((o) => o.value === value);
+    if (a11y["aria-disabled"]) return;
+    // A rejected selection leaves focus on a different radio from the checked one.
+    const focused = e.target instanceof HTMLElement ? e.target.dataset.value : undefined;
+    const idx = Math.max(
+      0,
+      options.findIndex((o) => o.value === (focused ?? value)),
+    );
     let next: { value: string } | undefined;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") next = options[(idx + 1) % options.length];
     else if (e.key === "ArrowLeft" || e.key === "ArrowUp")
@@ -291,11 +300,15 @@ export function Segmented({
             data-part="segment"
             data-value={o.value}
             aria-checked={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={
+              selected || (o === options[0] && !options.some((item) => item.value === value))
+                ? 0
+                : -1
+            }
             data-state={selected ? "selected" : undefined}
             onClick={() => change(o.value)}
           >
-            {o.label}
+            <span>{o.label}</span>
           </button>
         );
       })}

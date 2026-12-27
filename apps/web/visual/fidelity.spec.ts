@@ -56,10 +56,12 @@ type Row = (typeof tables)[number]["rows"][number];
 /** Measures `rows` against the open reference page; returns one message per failing row. */
 async function measure(page: Page, component: string, rows: Row[], theme: Theme) {
   const failures: string[] = [];
+  const touch = await page.evaluate(
+    () =>
+      matchMedia("(pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))").matches,
+  );
   for (const r of rows) {
-    // a phone-window state is measured under the mobile sizes (spec §2.5): tokens take their
-    // `touch.size` override there
-    const expected = resolveToken(tokens, r.value, theme, isNarrow(r.state));
+    const expected = resolveToken(tokens, r.value, theme, touch);
     const got = await page.evaluate(
       ({ block, selector, property, expected, isColor }) => {
         const b = document.querySelector(`[data-ref-block="${block}"]`);

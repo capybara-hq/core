@@ -145,7 +145,7 @@
     margin-left: var(--cb-space-4);
   }
 }
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-subline-toggle {
     min-height: var(--cb-touch-hit);
   }
@@ -421,7 +421,7 @@ span.cb-title-btn {
         box-shadow: none;
       }
       & .cb-float-btn:active {
-        background: var(--cb-hover);
+        background: transparent;
       }
       & .cb-title-bar {
         margin-top: var(--cb-inset-top);
@@ -452,11 +452,13 @@ span.cb-title-btn {
       padding-inline: var(--cb-space-2);
     }
     /* Keep touch targets full height while insetting their feedback from the divider. */
-    & .cb-title-bar button {
+    & .cb-title-bar button,
+    & .cb-float-btn {
       position: relative;
       isolation: isolate;
     }
-    & .cb-title-bar button::before {
+    & .cb-title-bar button::before,
+    & .cb-float-btn::before {
       content: "";
       position: absolute;
       z-index: -1;
@@ -464,12 +466,23 @@ span.cb-title-btn {
       border-radius: var(--cb-radius-control-default);
       pointer-events: none;
     }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible {
+      outline: none;
+    }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible::before {
+      outline: 1px solid var(--cb-accent);
+      outline-offset: -1px;
+    }
+    & .cb-float-btn::before {
+      inset-inline: var(--cb-space-1);
+    }
+    & .cb-float-btn:active::before,
     & .cb-title-bar button:is([aria-expanded="true"], :active)::before {
       background: var(--cb-hover);
     }
     @media (hover: hover) and (pointer: fine) {
       & .cb-title-bar button:hover::before,
-      & .cb-float-btn:hover {
+      & .cb-float-btn:hover::before {
         background: var(--cb-hover);
       }
     }
@@ -735,9 +748,22 @@ span.cb-title-btn {
   min-width: min(360px, var(--cb-menu-room));
   max-width: min(440px, var(--cb-menu-room));
 }
+/* If the footer would crowd out the list, let the whole menu scroll as well. */
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) > .cb-cmenu-list:not(:empty) {
+  min-height: var(--cb-row-default);
+}
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) > .cb-cmenu-list:has(.cb-cmenu-label) {
+  min-height: calc(var(--cb-row-default) + var(--cb-type-micro-line) + var(--cb-space-3));
+}
 .cb-cmenu-segments {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--cb-space-2);
@@ -747,6 +773,8 @@ span.cb-title-btn {
 }
 .cb-cmenu-effort-label {
   display: flex;
+  flex: none;
+  white-space: nowrap;
   align-items: center;
   gap: var(--cb-space-3);
   color: var(--cb-muted);
@@ -759,7 +787,8 @@ span.cb-title-btn {
 .cb-cmenu-segment-row {
   display: flex;
   min-width: 0;
-  overflow-x: auto;
+  max-width: 100%;
+  flex-wrap: nowrap;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--cb-line);
@@ -772,7 +801,8 @@ span.cb-title-btn {
   align-items: center;
   justify-content: center;
   min-width: 0;
-  height: var(--cb-control-dense);
+  min-height: var(--cb-control-dense);
+  max-width: 100%;
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-muted);
@@ -781,6 +811,57 @@ span.cb-title-btn {
   white-space: nowrap;
   outline: none;
   cursor: pointer;
+}
+.cb-cmenu-segment-row:has(> :nth-child(5)) {
+  flex-basis: 100%;
+}
+.cb-cmenu-segment-row,
+.cb-effort-track .cb-segmented {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: var(--cb-space-4);
+  &[data-before] {
+    --cb-track-start: transparent;
+  }
+  &[data-after] {
+    --cb-track-end: transparent;
+  }
+  mask-image: linear-gradient(
+    to right,
+    var(--cb-track-start, black),
+    black 16px,
+    black calc(100% - 16px),
+    var(--cb-track-end, black)
+  );
+}
+.cb-cmenu-segment-row:has(> :nth-child(5)) > .cb-cmenu-segment,
+.cb-effort-track .cb-segmented[data-fill="true"] > .cb-seg {
+  flex: 1 0 auto;
+  min-width: 52px;
+  padding-inline: var(--cb-space-3);
+}
+/* The scrollport clips the shared touch control's negative margins. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-effort-track .cb-segmented {
+    border-width: 0;
+  }
+  .cb-effort-track .cb-seg {
+    margin: 0;
+  }
+}
+@media (hover: none) {
+  .cb-effort-track .cb-seg:hover:not([data-state="selected"]):not(:active) {
+    background: transparent;
+    color: var(--cb-muted);
+    &::before {
+      background: transparent;
+    }
+  }
+}
+.cb-effort-track .cb-seg:focus-visible {
+  outline-offset: -2px;
 }
 .cb-cmenu-segment[data-highlighted] {
   background: var(--cb-hover);
@@ -1383,6 +1464,24 @@ span.cb-title-btn {
 .cb-sheet-option-count {
   color: var(--cb-muted);
 }
+.cb-options-group[data-group="model"] .cb-sheet-row {
+  min-height: var(--cb-row-default);
+  padding-inline: var(--cb-space-2);
+  gap: var(--cb-space-2);
+}
+.cb-options-group[data-group="model"] .cb-sheet-row-icon {
+  width: 20px;
+}
+.cb-options-group[data-group="model"] .cb-sheet-row-label,
+.cb-options-group[data-group="model"] .cb-sheet-row-value {
+  font-size: var(--cb-type-body-size);
+}
+.cb-options-group[data-group="effort"] .cb-options-title {
+  padding-block: 0 var(--cb-space-2);
+}
+.cb-effort-track .cb-segmented {
+  min-height: var(--cb-row-default);
+}
 .cb-options-group + .cb-options-group {
   margin-top: var(--cb-space-2);
   padding-top: var(--cb-space-2);
@@ -1407,7 +1506,7 @@ span.cb-title-btn {
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);
-  min-height: 40px;
+  min-height: var(--cb-row-default);
   padding: 0 var(--cb-space-2);
   border-radius: var(--cb-radius-sm);
   color: var(--cb-ink);
@@ -2453,7 +2552,7 @@ button.cb-property-row {
   outline-offset: -1px;
 }
 /* Mobile sizes (spec §2.5; MOBILE_SIZE_QUERY): a panel tab is a touch.hit (44) high target. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-panel-tab {
     min-height: var(--cb-touch-hit);
   }
@@ -2653,11 +2752,11 @@ button.cb-property-row {
 
 /*
  * The touch form (spec §6.16.2, §6.16.6, §6.16.8, §6.16.11; mobile layout spec touch amendments),
- * under MOBILE_SIZE_QUERY: a compact window whatever the pointer, or a touch device at any width
- * (maintainer decision 2026-11-22: mobile sizes and styles follow the width, same components).
+ * under MOBILE_SIZE_QUERY: a touch device at any width
+ * (the toolbar still collapses when the available width is limited).
  * Use the same field and tray on touch, with larger controls and a secondary actions row.
  */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
   [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"]) {
     /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor position. */
@@ -2718,13 +2817,18 @@ button.cb-property-row {
     min-height: 26px;
     max-height: min(20dvh, 140px);
   }
+  .cb-composer-box > .cb-composer-editor {
+    margin-bottom: 2px;
+  }
+}
+
+/* Collapse toolbar columns and position auxiliary actions whenever space is tight.
+   A fine pointer keeps the desktop text scale and menus. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* The placeholder is absolutely positioned and cannot grow the editor. */
   .cb-composer-editor .cb-composer-editor-placeholder {
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-  .cb-composer-box > .cb-composer-editor {
-    margin-bottom: 2px;
   }
   .cb-composer-field {
     grid-template-columns: auto minmax(0, 1fr) auto auto auto;
@@ -2864,7 +2968,9 @@ button.cb-property-row {
     justify-self: start;
     margin-top: 6px;
   }
+}
 
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* The composer floats over the thread's bottom; the thread's padding clears it. The page lifts
      the whole column by the keyboard's height (`--cb-keyboard-inset`, above), so the floating
      composer rises with it; the home indicator's inset counts only while the keyboard is shut. */

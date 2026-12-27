@@ -510,6 +510,7 @@ describe("the place tray and the even inset", () => {
     ...parseCss(stylesheet("composer-menu.css")),
   ];
   /** The declarations of `selector` in the rules sitting under `at` (null: no at-rule), merged. */
+  const toolbarQuery = `(max-width: 599px), ${MOBILE_SIZE_QUERY}`;
   const decl = (selector: string, at: string | null = null): Record<string, string> => {
     const hits = rules.filter(
       (r) =>
@@ -555,7 +556,7 @@ describe("the place tray and the even inset", () => {
     wrap(<ComposerBox {...props()} />);
     expect(strip().nextElementSibling).toBe(field());
     expect(full().querySelectorAll("button")).toHaveLength(2);
-    expect(decl(".cb-composer-field", MOBILE_SIZE_QUERY).display).toBeUndefined();
+    expect(decl(".cb-composer-field", toolbarQuery).display).toBeUndefined();
     expect(decl(".cb-composer > .cb-composer-place", MOBILE_SIZE_QUERY)["padding-block"]).toBe(
       "2px",
     );
@@ -699,9 +700,9 @@ describe("the place tray and the even inset", () => {
 
   it("reserves the last touch column for either send or stop", () => {
     for (const control of ["send", "stop"]) {
-      expect(
-        decl(`.cb-composer-box > .cb-${control}.cb-btn`, MOBILE_SIZE_QUERY)["grid-column"],
-      ).toBe("5");
+      expect(decl(`.cb-composer-box > .cb-${control}.cb-btn`, toolbarQuery)["grid-column"]).toBe(
+        "5",
+      );
     }
   });
 

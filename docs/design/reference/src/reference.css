@@ -3753,7 +3753,7 @@ div.r-textarea textarea {
   color: var(--cb-muted);
 }
 .r-reply-time {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   font-variant-numeric: tabular-nums;
 }

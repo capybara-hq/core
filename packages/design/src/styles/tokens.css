@@ -286,7 +286,7 @@
   }
 }
 
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   :root {
     --cb-type-body-size: 14px;
     --cb-type-body-line: 21px;

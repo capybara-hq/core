@@ -311,11 +311,11 @@ describe("tap targets below 600", () => {
     });
   }
 
-  it("the control scale is 44 below 600", () => {
+  it("the control scale is 44 for a touch pointer", () => {
     const tokens = css("tokens.css");
     const block = media(
       tokens,
-      "(max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))",
+      "(pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))",
     );
     expect(block).toContain("--cb-control-default: 44px;");
     expect(block).toContain("--cb-control-dense: 44px;");

@@ -21,12 +21,8 @@ export type SizeStep = number | [number, number];
 /** The touch media query the overrides sit in (`packages/design/src/shell/touch.ts`, the same text). */
 export const TOUCH_QUERY = "(pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))";
 
-/**
- * Where the size overrides apply (`MOBILE_SIZE_QUERY` in touch.ts, the same text): a compact window
- * whatever the pointer, or a touch device at any width (design spec §2.5, maintainer decision
- * 2026-11-22). The font overrides stay under `TOUCH_QUERY`.
- */
-export const MOBILE_SIZE_QUERY = `(max-width: 599px), ${TOUCH_QUERY}`;
+/** Control sizing follows the primary input, independently of the window width. */
+export const MOBILE_SIZE_QUERY = TOUCH_QUERY;
 
 /** The size groups a touch override may replace, and the smallest touch type size (px). */
 const TOUCH_GROUPS = ["type", "control", "row", "radius"] as const;
@@ -484,7 +480,7 @@ export function renderTokensCss(t: DesignTokens): string {
 
 /**
  * The mobile override blocks, one `:root` rule each: the font stacks under `@media TOUCH_QUERY`, the
- * size steps under `@media MOBILE_SIZE_QUERY` (a compact window or a touch device).
+ * size steps under `@media MOBILE_SIZE_QUERY` (a touch device at any width).
  */
 function renderTouchBlock(t: DesignTokens): string {
   if (t.touch === undefined) return "";
