@@ -40,6 +40,7 @@ describe("tokens.css", () => {
       panel: "#1E1E1C",
       field: "#252523",
       raised: "#252523",
+      "segment-active": "#474744",
       selected: "rgba(255,255,255,0.0784)",
     });
   });

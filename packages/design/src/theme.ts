@@ -47,9 +47,16 @@ export const SYSTEM_SCHEME_SCRIPT =
   "document.documentElement.setAttribute('data-theme','light');" +
   "}catch(e){}})();";
 
-/** 设置 `<html data-theme>` 并把选择写入 Cookie（一年），服务端首屏据此渲染。 */
+/** Apply the scheme in one paint and persist it for the server-rendered first paint. */
 export function applyTheme(t: Theme): void {
-  document.documentElement.dataset.theme = t;
+  const root = document.documentElement;
+  if (root.dataset.theme !== t) {
+    // Resolve all surfaces with transitions suppressed before restoring hover feedback.
+    root.setAttribute("data-cb-switching-scheme", "");
+    root.dataset.theme = t;
+    void root.offsetWidth;
+    root.removeAttribute("data-cb-switching-scheme");
+  }
   // biome-ignore lint/suspicious/noDocumentCookie: 需同步写入，Cookie Store API 为异步且支持不全
   document.cookie = `${THEME_COOKIE}=${t}; max-age=31536000; path=/; samesite=lax`;
 }

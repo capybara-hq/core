@@ -4,7 +4,7 @@
 /** The built-in token values a theme overrides (design spec §2). */
 export const THEME_TOKENS = {
   color: {
-    "segment-active": { dark: "#424650", light: "#FFFFFF" },
+    "segment-active": { dark: "#474744", light: "#FFFFFF" },
     "dialog-edge": { dark: "rgba(255,255,255,0.102)", light: "rgba(0,0,0,0)" },
     "dialog-scrim": { dark: "rgba(0,0,0,.60)", light: "rgba(24,24,24,.22)" },
     "bg": { dark: "#161615", light: "#FDFDFC" },

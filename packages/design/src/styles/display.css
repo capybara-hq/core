@@ -159,6 +159,8 @@
 }
 .cb-seg[data-state="selected"] {
   font-weight: 600;
+  /* The segment clips long labels, so an outer shadow on its pseudo-element is clipped too. */
+  box-shadow: var(--cb-shadow-segment);
   background: var(--cb-segment-active);
   color: var(--cb-ink);
 }
@@ -167,7 +169,6 @@
   position: absolute;
   inset: 0;
   border: 1px solid var(--cb-line-soft);
-  box-shadow: var(--cb-shadow-segment);
   border-radius: inherit;
   pointer-events: none;
 }
@@ -215,6 +216,7 @@
   }
   .cb-seg:hover:not([data-state="selected"]),
   .cb-seg[data-state="selected"] {
+    box-shadow: none;
     background: transparent;
   }
   .cb-seg::before {
@@ -225,6 +227,7 @@
     border-radius: calc(var(--cb-radius-control-prominent) - 3px);
   }
   .cb-seg[data-state="selected"]::after {
+    box-shadow: var(--cb-shadow-segment);
     inset: 3px;
     border-radius: calc(var(--cb-radius-control-prominent) - 3px);
   }
