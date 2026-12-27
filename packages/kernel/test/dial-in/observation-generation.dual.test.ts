@@ -267,7 +267,17 @@ it("rejects duplicate reservation commands and a delayed activation with an expi
     for (const delta of [-5000, 5000]) {
       const original = Number(activate.at(-1));
       const altered = original + delta;
-      await redis.hset(state, "connection", c.connectionId, "phase", "pending", "sample", altered);
+      await redis.hset(
+        state,
+        "connection",
+        c.connectionId,
+        "phase",
+        "pending",
+        "server",
+        String(activate.at(-2)),
+        "sample",
+        altered,
+      );
       await redis.pexpire(state, 5000);
       const changed = [...activate] as typeof activate;
       changed[changed.length - 1] = altered;
@@ -354,6 +364,35 @@ it("never moves a pending activation to a new transport after a disconnect", asy
     expect(duplicate).toHaveBeenCalledTimes(2);
   } finally {
     duplicate.mockRestore();
+    own.close();
+  }
+});
+
+it("requires a known and unchanged server identity from reservation through service mutations", async () => {
+  const duplicate = vi.spyOn(redis, "duplicate");
+  const own = new ObservationGenerations(redis);
+  try {
+    const { c, s, f } = await fixture();
+    const activate = await own.reserve(c);
+    if (!activate) throw new Error("Missing reservation");
+    const [, state] = observationKeys(c);
+    const other = "0".repeat(40);
+    await redis.hset(state, "server", other);
+    expect(await activate(ready)).toBe(false);
+    const client = duplicate.mock.results[0]?.value as Redis;
+    const info = vi.spyOn(client, "info");
+    for (const unavailable of ["", "run_id:bad\r\n", `run_id:${other}\r\n`]) {
+      info.mockResolvedValueOnce(unavailable);
+      expect(await own.reserve((await fixture()).c)).toBeUndefined();
+    }
+    const next = await fixture();
+    expect(await (await own.reserve(next.c))?.(ready)).toBe(true);
+    await redis.hdel(observationKeys(next.c)[1], "server");
+    expect(await b.heartbeat(next.c)).toBe(false);
+    expect(await b.register(next.c, next.s, next.f)).toBe(false);
+    expect(await a.matches(c, s, f)).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
     own.close();
   }
 });
