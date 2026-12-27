@@ -6,15 +6,14 @@ import { waitForCatalogReady } from "./reference-page";
 /**
  * The geometric half of the compact rule set (mobile layout spec §11.3): every template's catalog
  * page at the two phone widths (382: the iPhone Duo outer display, 390) on a coarse pointer, and at
- * 480 with a fine pointer (a narrowed desktop window: the mobile sizes follow the width too, design
- * spec §2.5, maintainer decision 2026-11-22), with JavaScript on and off (the first paint):
+ * 480 with a fine pointer (desktop controls in compact layout, design spec §2.5), with JavaScript on and off (the first paint):
  *
  * - no horizontal page scroll;
  * - every control the mobile sizes cover (buttons, chips, tabs, segments, text fields, selects, the
- *   floating and title bar buttons) has a 44 x 44 hit box (`touch.hit`); the others are counted;
+ *   floating and title bar buttons) has a 44px touch or 24px mouse target; the others are counted;
  * - every one of those controls with text pads wider than it is tall from its text;
  * - the primary action is reachable (inside the window) after a vertical scroll;
- * - text fields are at least 16 px (a smaller one makes iOS zoom the page on focus).
+ * - touch text fields are at least 16 px to avoid zoom on focus.
  *
  * The measurements are `mobile-sizes.ts` (proven red in `mobile-sizes.interaction.spec.ts`); the
  * structural half is `findCompactViolations` in packages/design (jsdom). No screenshots: this spec
@@ -73,34 +72,36 @@ for (const javaScriptEnabled of [true, false]) {
           }));
           expect(overflow.scroll, "scrollWidth <= innerWidth").toBeLessThanOrEqual(overflow.inner);
 
-          // every control the mobile sizes cover has a 44 x 44 hit box
-          const small = await findSmallTargets(page);
+          // Check each pointer against its minimum hit box.
+          const small = await findSmallTargets(page, undefined, touch ? 44 : 24);
           if (small.census.length > 0) {
             test.info().annotations.push({
               type: "hit-census",
               description: `${small.census.length} controls without a stated tap target: ${small.census.join("; ")}`,
             });
           }
-          expect(small.out, "controls without a 44 x 44 hit box").toEqual([]);
+          expect(small.out, "controls below the pointer target size").toEqual([]);
 
           // a control with text pads wider than it is tall
           expect(await findTallPadding(page), "text controls padded taller than wide").toEqual([]);
 
           // text fields are at least 16 px under the mobile sizes
-          const fonts = await page.evaluate(() =>
-            Array.from(
-              document.querySelectorAll(
-                "input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select",
-              ),
-            )
-              .filter((el) => getComputedStyle(el).display !== "none")
-              .map((el) => ({
-                name: el.getAttribute("aria-label") ?? el.getAttribute("name") ?? el.tagName,
-                px: Number.parseFloat(getComputedStyle(el).fontSize),
-              }))
-              .filter((f) => f.px < 16),
+          const fonts = await page.evaluate(
+            (minSize) =>
+              Array.from(
+                document.querySelectorAll(
+                  "input:not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select",
+                ),
+              )
+                .filter((el) => getComputedStyle(el).display !== "none")
+                .map((el) => ({
+                  name: el.getAttribute("aria-label") ?? el.getAttribute("name") ?? el.tagName,
+                  px: Number.parseFloat(getComputedStyle(el).fontSize),
+                }))
+                .filter((f) => f.px < minSize),
+            touch ? 16 : 12,
           );
-          expect(fonts, "text fields under 16 px").toEqual([]);
+          expect(fonts, "text fields below the input scale").toEqual([]);
 
           await scrollToEnd(page);
 

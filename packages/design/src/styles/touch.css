@@ -545,7 +545,7 @@
   padding-top: var(--cb-space-1);
 }
 
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* the chat-first shell's floating row (shell.css) takes the touch size of its buttons */
   .cb-shell {
     --cb-float-size: var(--cb-touch-float);

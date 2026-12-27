@@ -37,7 +37,7 @@ AGENTS.md keeps one line per rule below and points here; this is the full text a
   scope. Platform admin views under `/admin/**` require the super admin role in both layers.
 - **Mobile and shells:** layout follows size classes by window width only (compact < 600, medium
   600–840, expanded ≥ 841), adapted in design templates and the shell, never in pages
-  (`design-breakpoint`); control sizes take the mobile sizes at compact whatever the pointer, or
+  (`design-breakpoint`); control sizes follow the pointer independently of width. Use larger targets
   on a touch device at any width (one `MOBILE_SIZE_QUERY` in the design tokens, no separate mobile
   components); a control with text pads wider than it is tall; native shells are detected only
   through `window.capybaraShell` capabilities, never the user agent (`web-shell-access`);

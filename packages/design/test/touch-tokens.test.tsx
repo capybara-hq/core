@@ -7,8 +7,7 @@ import { isTouchPointer, MOBILE_SIZE_QUERY, TOUCH_QUERY, useTouch } from "../src
 import { css, parseCss } from "./css-rules";
 
 // The touch tokens (spec §2.2, §2.5, §2.6, §4.3): in the generated tokens.css one `@media
-// TOUCH_QUERY` block holds the font overrides and one `@media MOBILE_SIZE_QUERY` block (compact or
-// touch, maintainer decision 2026-11-22) the size overrides, and nothing else; every pre-touch declaration is unchanged; the
+// TOUCH_QUERY` block holds the font overrides and one `@media MOBILE_SIZE_QUERY` block (touch at any width) the size overrides, and nothing else; every pre-touch declaration is unchanged; the
 // code font role (`--cb-font-code`) keeps Sarasa where the UI font turns into the system font.
 
 const tokensCss = css("tokens.css");
@@ -67,8 +66,8 @@ describe("TOUCH_QUERY", () => {
 });
 
 describe("MOBILE_SIZE_QUERY", () => {
-  it("is the compact class or the touch query", () => {
-    expect(MOBILE_SIZE_QUERY).toBe(`(max-width: 599px), ${TOUCH_QUERY}`);
+  it("keeps narrow pointer windows on the desktop scale", () => {
+    expect(MOBILE_SIZE_QUERY).toBe(TOUCH_QUERY);
   });
 });
 

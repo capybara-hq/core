@@ -419,10 +419,6 @@
 /* Compact search sits above the scrolling tabs. The header owns one continuous
    bottom border, including the space beyond the last tab. */
 @media not all and (min-width: 600px) {
-  /* The placeholders follow the loaded parts' phone sizes (44 px tabs), so nothing moves. */
-  .cb-pageheader-tabs .cb-pageheader-tab-slots {
-    height: var(--cb-touch-hit);
-  }
   .cb-pageheader-tabs {
     flex-wrap: wrap;
     row-gap: var(--cb-space-2);
