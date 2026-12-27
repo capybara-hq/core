@@ -142,6 +142,15 @@ function touchWindow(width = 390, coarse = true) {
 }
 
 describe("the compact frame", () => {
+  it.each([false, true])("opens the shared Web sidebar at 390px (touch %s)", async (coarse) => {
+    touchWindow(390, coarse);
+    render(shell({ drawer: drawerData() }));
+    await userEvent.click(menuButton() as HTMLElement);
+    expect(drawerEl()?.querySelector('[data-part="sidebar"]')).toBeTruthy();
+    await userEvent.keyboard("{Escape}");
+    expect(drawerEl()).toBeNull();
+  });
+
   it("a chat surface: the menu button with the badge, no back, no top bar, no bottom navigation", () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     render(shell({ drawer: drawerData() }));
@@ -405,9 +414,20 @@ describe("transitions (re-keyed on chat surfaces)", () => {
   });
 });
 
-describe("the drawer from the menu button", () => {
+function nativeDrawerWindow() {
+  vi.stubGlobal("capybaraShell", {
+    version: 1,
+    kind: "mobile",
+    platform: "ios",
+    shellVersion: "0.1.0",
+    on: () => () => {},
+  });
+}
+
+describe("the native drawer from the menu button", () => {
   it("sections in order with the inbox badge, the more level, the recent list, the foot", async () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
+    nativeDrawerWindow();
     render(shell({ drawer: drawerData() }));
     await userEvent.click(menuButton() as HTMLElement);
     const panel = drawerEl() as HTMLElement;
@@ -443,6 +463,7 @@ describe("the drawer from the menu button", () => {
       ...data.account,
       orgMenu: [{ label: "Beta", checked: false, onSelect: () => {} }],
     };
+    nativeDrawerWindow();
     render(shell({ drawer: { ...data, account } }));
     await userEvent.click(menuButton() as HTMLElement);
     await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: /Grant/ }));
@@ -455,6 +476,7 @@ describe("the drawer from the menu button", () => {
   it("a guest's data without automations renders two sections", async () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     const data = drawerData();
+    nativeDrawerWindow();
     render(shell({ drawer: { ...data, sections: data.sections.slice(0, 2) } }));
     await userEvent.click(menuButton() as HTMLElement);
     expect(drawerEl()?.querySelectorAll("[data-nav-section]")).toHaveLength(2);
@@ -463,6 +485,7 @@ describe("the drawer from the menu button", () => {
   it("a pick closes the drawer and navigates; a recent conversation is a pick too", async () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     const visits: string[] = [];
+    nativeDrawerWindow();
     render(shell({ drawer: drawerData(), link: recordingLink(visits) }));
     await userEvent.click(menuButton() as HTMLElement);
     await userEvent.click(within(drawerEl() as HTMLElement).getByRole("link", { name: /收件箱/ }));
@@ -489,7 +512,7 @@ describe("the drawer from the menu button", () => {
       if (width < 600) expect(menuButton()).not.toBeNull();
     }
     await userEvent.click(menuButton() as HTMLElement);
-    await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: "搜索" }));
+    await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: /^搜索/ }));
     await waitFor(() => expect(drawerEl()).toBeNull());
     expect(document.querySelector(".cb-palette, [cmdk-root]")).not.toBeNull();
   });
@@ -516,7 +539,7 @@ describe("drawer search opens the palette (T27 review)", () => {
       </DesignProvider>,
     );
     await userEvent.click(menuButton() as HTMLElement);
-    await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: "搜索" }));
+    await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: /^搜索/ }));
     await waitFor(() => expect(drawerEl()).toBeNull());
     const palette = () => document.querySelector("[cmdk-root]") as HTMLElement | null;
     await waitFor(() => expect(palette()?.contains(document.activeElement)).toBe(true));
@@ -557,6 +580,7 @@ describe("back closes overlays first (Decision 25)", () => {
     const seen: unknown[] = [];
     const onSignOut = vi.fn(() => seen.push(marker()));
     const data = drawerData();
+    nativeDrawerWindow();
     render(shell({ drawer: { ...data, account: { ...data.account, onSignOut } } }));
     await openAccount();
     const go = vi.spyOn(window.history, "go");
@@ -573,6 +597,7 @@ describe("back closes overlays first (Decision 25)", () => {
     window.history.replaceState(null, "", "/");
     const onSwitchProfile = vi.fn();
     const data = drawerData();
+    nativeDrawerWindow();
     render(shell({ drawer: { ...data, account: { ...data.account, onSwitchProfile } } }));
     await openAccount();
     const go = vi.spyOn(window.history, "go");
@@ -587,6 +612,7 @@ describe("back closes overlays first (Decision 25)", () => {
     touchWindow();
     window.history.replaceState(null, "", "/agents");
     window.history.pushState(null, "", "/");
+    nativeDrawerWindow();
     render(shell({ drawer: drawerData() }));
     await userEvent.click(menuButton() as HTMLElement);
     await userEvent.click(within(drawerEl() as HTMLElement).getByRole("button", { name: /Grant/ }));
@@ -811,5 +837,94 @@ describe("head actions and the scrolled title in the compact top row (responsive
     expect(bar().querySelector('[data-part="floating-title"]')?.textContent).toBe("研究助手");
     rerender(pushed(<Page away={false} />));
     expect(bar().querySelector('[data-part="floating-title"]')).toBeNull();
+  });
+});
+
+describe("workspace drawer interactions", () => {
+  async function openWorkspace(onNew = vi.fn()) {
+    touchWindow(390);
+    const item = {
+      id: "hidden",
+      label: "Not on compact",
+      href: "/p/hidden",
+      icon: "extension" as const,
+      compact: "hidden" as const,
+    };
+    render(
+      <DesignProvider locale="en">
+        <AppShell
+          sidebar={{
+            ...sidebar,
+            context: {
+              ...sidebar.context,
+              primaryExtensions: [item],
+              moreExtensions: [
+                { ...item, id: "hidden-more" },
+                {
+                  ...item,
+                  id: "shown",
+                  href: "/p/shown",
+                  label: "Shown",
+                  compact: "kept" as const,
+                },
+              ],
+            },
+            conversations: {
+              state: "ready",
+              groups: [
+                {
+                  agentId: "a",
+                  agentName: "Assistant",
+                  conversations: [],
+                  more: false,
+                  onMore: vi.fn(),
+                  onNew,
+                },
+              ],
+              moreGroups: false,
+              onMoreGroups: vi.fn(),
+              onRetry: vi.fn(),
+              filterOpen: true,
+              filter: { q: "", state: "all", onChange: vi.fn() },
+              archived: { count: 0, open: false, onOpenChange: vi.fn() },
+              onRename: vi.fn(),
+              onDelete: vi.fn(),
+              onArchive: vi.fn(),
+            },
+          }}
+          drawer={drawerData()}
+          chatSurface
+          pathname="/"
+        />
+      </DesignProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(within(bar()).getByRole("button", { name: /Open menu/ }));
+    return user;
+  }
+  it("filters hidden plugin pages from both navigation groups", async () => {
+    const user = await openWorkspace();
+    expect(screen.queryByText("Not on compact")).toBeNull();
+    await user.click(drawerEl()?.querySelector('[data-part="more-toggle"]') as HTMLElement);
+    expect(await screen.findByText("Shown")).toBeTruthy();
+    expect(screen.queryByText("Not on compact")).toBeNull();
+  });
+  it("keeps the drawer open when Escape dismisses the filter", async () => {
+    const user = await openWorkspace();
+    await user.click(drawerEl()?.querySelector('[data-part="filter"] input') as HTMLElement);
+    await user.keyboard("{Escape}");
+    expect(drawerEl()).toBeTruthy();
+    expect(drawerEl()?.querySelector('[data-part="filter"]')).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(drawerEl()).toBeNull();
+  });
+  it("pops the overlay before starting a group conversation", async () => {
+    const onNew = vi.fn(() => window.history.state?.cbOverlay);
+    const user = await openWorkspace(onNew);
+    expect(window.history.state?.cbOverlay).toBeTruthy();
+    await user.click(drawerEl()?.querySelector('[data-rove="n:a"]') as HTMLElement);
+    await waitFor(() => expect(onNew).toHaveBeenCalledTimes(1));
+    expect(onNew.mock.results[0]?.value).toBeUndefined();
+    expect(drawerEl()).toBeNull();
   });
 });

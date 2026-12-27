@@ -421,7 +421,7 @@ span.cb-title-btn {
         box-shadow: none;
       }
       & .cb-float-btn:active {
-        background: var(--cb-hover);
+        background: transparent;
       }
       & .cb-title-bar {
         margin-top: var(--cb-inset-top);
@@ -452,11 +452,13 @@ span.cb-title-btn {
       padding-inline: var(--cb-space-2);
     }
     /* Keep touch targets full height while insetting their feedback from the divider. */
-    & .cb-title-bar button {
+    & .cb-title-bar button,
+    & .cb-float-btn {
       position: relative;
       isolation: isolate;
     }
-    & .cb-title-bar button::before {
+    & .cb-title-bar button::before,
+    & .cb-float-btn::before {
       content: "";
       position: absolute;
       z-index: -1;
@@ -464,12 +466,23 @@ span.cb-title-btn {
       border-radius: var(--cb-radius-control-default);
       pointer-events: none;
     }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible {
+      outline: none;
+    }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible::before {
+      outline: 1px solid var(--cb-accent);
+      outline-offset: -1px;
+    }
+    & .cb-float-btn::before {
+      inset-inline: var(--cb-space-1);
+    }
+    & .cb-float-btn:active::before,
     & .cb-title-bar button:is([aria-expanded="true"], :active)::before {
       background: var(--cb-hover);
     }
     @media (hover: hover) and (pointer: fine) {
       & .cb-title-bar button:hover::before,
-      & .cb-float-btn:hover {
+      & .cb-float-btn:hover::before {
         background: var(--cb-hover);
       }
     }
