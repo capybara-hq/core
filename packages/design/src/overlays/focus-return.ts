@@ -1,12 +1,29 @@
 import { useRef } from "react";
 
-/** 触发元素常在浮层之外受控打开，Radix 不认识它，所以自己记录并归还焦点（spec §8）。 */
+// Menu items disappear when their action opens an overlay. Follow the labelled-by
+// links across portalled submenus while the original trigger is still identifiable.
+function focusOrigin() {
+  const active = document.activeElement;
+  if (!(active instanceof HTMLElement)) return null;
+  let menu = active.closest('[data-cap-part="menu"]');
+  const seen = new Set<Element>();
+  while (menu && !seen.has(menu)) {
+    seen.add(menu);
+    const id = menu.getAttribute("aria-labelledby");
+    const trigger = id && document.getElementById(id);
+    if (!trigger) break;
+    if (trigger.dataset.cbTrigger === "menu") return trigger;
+    menu = trigger.closest('[data-cap-part="menu"]');
+  }
+  return active;
+}
+
+/** Controlled overlays can open outside their trigger's component tree. */
 export function useFocusReturn() {
   const returnTo = useRef<HTMLElement | null>(null);
   return {
     capture() {
-      returnTo.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      returnTo.current = focusOrigin();
     },
     restore(e: Event) {
       const el = returnTo.current;

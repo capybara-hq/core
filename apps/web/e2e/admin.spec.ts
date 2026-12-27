@@ -14,7 +14,9 @@ const A = zh.admin;
 const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (_, k: string) => String(vars[k]));
 
-test("超级管理员：顶栏「管理」→ 组织 → 设置运行并发并保存成功", async ({ page }) => {
+test("a super admin can dismiss organization limits, reopen from the row and save concurrency", async ({
+  page,
+}) => {
   // the shell (an org with an agent), whose sidebar carries the admin console's entry
   await signIn(page);
 
@@ -28,10 +30,17 @@ test("超级管理员：顶栏「管理」→ 组织 → 设置运行并发并�
   await expect(page).toHaveURL(/\/admin\/orgs$/);
 
   const row = page.getByRole("row").filter({ hasText: "Acme" });
-  await row.getByRole("button", { name: RECORD_ROW_MENU }).click();
+  const actions = row.getByRole("button", { name: RECORD_ROW_MENU });
+  await actions.click();
   await page.getByRole("menuitem", { name: A.orgs.edit }).click();
   const dialog = page.getByRole("dialog", { name: fill(A.orgs.dialog.title, { name: "Acme" }) });
-  await dialog.getByRole("textbox", { name: A.orgs.dialog.runConcurrency }).fill("17");
+  const concurrency = dialog.getByRole("textbox", { name: A.orgs.dialog.runConcurrency });
+  await expect(concurrency).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
+  await actions.press("Enter");
+  await page.getByRole("menuitem", { name: A.orgs.edit }).click();
+  await concurrency.fill("17");
   await dialog.getByRole("button", { name: A.orgs.dialog.save }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.getByText(A.orgs.saved)).toBeVisible();
