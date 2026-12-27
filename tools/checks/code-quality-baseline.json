@@ -1509,7 +1509,7 @@
     "nestedTernaries": 2
   },
   "packages/kernel/src/dial-in/gateway.ts": {
-    "lines": 2569,
+    "lines": 2513,
     "complexFunctions": 3,
     "nestedTernaries": 4
   },

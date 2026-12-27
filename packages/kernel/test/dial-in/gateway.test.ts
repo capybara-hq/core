@@ -5,6 +5,8 @@ import {
   type DebtEvidence,
   DeviceOfflineError,
   debtProofBytes,
+  decodeLocalObservationKernelFrame,
+  encodeLocalObservationMachineFrame,
   parseDialInKernelFrame,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -20,6 +22,7 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
+import * as bindings from "../../src/conversations/external/local-observation-bindings.js";
 import { EXTENSION_RLS_PREDICATE } from "../../src/db/extension-rls-predicate.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -37,6 +40,9 @@ import {
 } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import * as authority from "../../src/dial-in/observation-authority.js";
+import { observationKeys } from "../../src/dial-in/observation-generation.js";
+import { ObservationReceipts } from "../../src/dial-in/observation-receipts.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { deviceJson } from "../../src/extensions/isolated/codecs/device-controls.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -44,6 +50,8 @@ import { currentScope, withOrgScope } from "../../src/infra/database/org-scope.j
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { credentialRedisKey } from "../../src/infra/throttler/credential-throttler.js";
 import { NAMED_THROTTLERS } from "../../src/infra/throttler/named-throttlers.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { DeviceProgramRestartedError } from "../../src/sandbox/request-not-sent.js";
@@ -232,13 +240,13 @@ describe("protocol 10 admission", () => {
     sessionIsolation: false,
     consent,
   };
-  async function fixture() {
+  async function fixture(plugin = "fake-dial-in") {
     const m = await connected();
     const gw = k.app.get(DialInGateway);
     const onHello = vi.fn(async () => ({ ok: true as const }));
     const onFrame = vi.fn(async () => {});
     const handler = vi.spyOn(gw.handlers, "forDevice").mockResolvedValue({
-      plugin: "fake-dial-in",
+      plugin,
       protocol: DEVICE_DIAL_IN_PROTOCOL,
       handler: { onHello, onFrame },
     });
@@ -375,6 +383,260 @@ describe("protocol 10 admission", () => {
       },
     };
   }
+  describe("activity observations", () => {
+    const offered = { ...body, features: ["hostServices", "localObservationV1"] };
+    const launch = { generation: 1, incarnation: randomUUID() };
+    const placement = { placementId: randomUUID(), digest: `sha256:${"a".repeat(64)}` };
+    const registration = encodeLocalObservationMachineFrame(
+      { type: "register", ...launch, ...placement },
+      1024,
+    );
+
+    it.each([
+      ["fake-dial-in", offered],
+      ["device-local", body],
+      ["device-local", { ...offered, features: ["localObservationV1"] }],
+      ["device-local", { ...offered, consent: { ...consent, hostServices: false } }],
+    ] as const)("refuses tag 2 without agreement on %s with %o", async (plugin, hello) => {
+      const f = await fixture(plugin);
+      try {
+        const c = await f.dial(hello);
+        const ready = await c.frame();
+        expect(ready.type).toBe("ready");
+        expect(ready).not.toHaveProperty("localObservationV1");
+        c.ws.send(registration);
+        expect(await c.closed).toBe(4400);
+      } finally {
+        f.cleanup();
+      }
+    });
+
+    it("does not admit tag 2 while provider acceptance is pending", async () => {
+      const f = await fixture("device-local");
+      const entered = gate();
+      const release = gate();
+      const open = vi.spyOn(f.gw.observations, "open");
+      f.onHello.mockImplementationOnce(async () => {
+        entered.open();
+        await release.promise;
+        return { ok: true };
+      });
+      try {
+        const c = await f.dial(offered);
+        await entered.promise;
+        c.ws.send(registration);
+        expect(await c.closed).toBe(4400);
+        expect(open).not.toHaveBeenCalled();
+      } finally {
+        release.open();
+        open.mockRestore();
+        f.cleanup();
+      }
+    });
+
+    it("drops a backed-up challenge and renews only on the normal heartbeat", async () => {
+      const f = await fixture("device-local");
+      const { deviceId, machineId, accountId } = f;
+      const service = {
+        deviceId,
+        machineId,
+        accountId,
+        orgId,
+        ...placement,
+        instanceId: deviceId,
+        epoch: consent.epoch,
+      };
+      const binding = {
+        treeId: randomUUID(),
+        bindingId: randomUUID(),
+        conversationId: randomUUID(),
+        revision: 1,
+      };
+      const lookup = vi.spyOn(authority, "readObservationService").mockResolvedValue(service);
+      const recheck = vi
+        .spyOn(authority, "revalidateObservationService")
+        .mockResolvedValue(service);
+      const select = vi
+        .spyOn(bindings, "selectObservationBindings")
+        .mockResolvedValue({ bindings: [binding] });
+      const open = vi.spyOn(f.gw.observations, "open");
+      const interval = f.gw.pingIntervalMs;
+      f.gw.pingIntervalMs = 200;
+      try {
+        const c = await f.dial(offered);
+        expect((await c.frame()).localObservationV1).toBe(true);
+        const messages: Buffer[] = [];
+        c.ws.on("message", (data, binary) => {
+          if (binary && Buffer.isBuffer(data)) messages.push(data);
+        });
+        const socket = open.mock.calls[0]?.[0];
+        if (!socket) throw new Error("Expected observation socket");
+        const backlog = vi.spyOn(socket, "bufferedAmount", "get").mockReturnValue(512);
+        c.ws.send(registration);
+        await waitFor(async () => backlog.mock.calls.length > 0);
+        expect(messages).toHaveLength(0);
+        backlog.mockRestore();
+        const bytes = await waitFor(async () => messages[0]);
+        expect(decodeLocalObservationKernelFrame(bytes, 8192).treeIds).toEqual([binding.treeId]);
+        expect(recheck).toHaveBeenCalled();
+      } finally {
+        f.gw.pingIntervalMs = interval;
+        f.cleanup();
+        for (const spy of [open, select, recheck, lookup]) spy.mockRestore();
+      }
+    });
+
+    it("negotiates only for the accepted local hello and isolates activity from stops and events", async () => {
+      const f = await fixture("device-local");
+      const { deviceId, machineId, accountId } = f;
+      const identity = { deviceId, machineId, accountId, orgId };
+      const service = { ...identity, ...placement, instanceId: deviceId, epoch: consent.epoch };
+      const binding = {
+        treeId: randomUUID(),
+        bindingId: randomUUID(),
+        conversationId: randomUUID(),
+        revision: 1,
+      };
+      // Keep a real credential, socket, generation and receipt store. The fake provider has
+      // no host placement. Its eligibility and binding queries are covered in the dual suites.
+      const lookup = vi.spyOn(authority, "readObservationService").mockResolvedValue(service);
+      const recheck = vi
+        .spyOn(authority, "revalidateObservationService")
+        .mockResolvedValue(service);
+      const select = vi
+        .spyOn(bindings, "selectObservationBindings")
+        .mockResolvedValue({ bindings: [binding] });
+      const validate = vi
+        .spyOn(bindings, "revalidateObservationBindings")
+        .mockResolvedValue([binding]);
+      const hints = vi.spyOn(k.app.get(InvalidationHints), "publish");
+      const accepted = vi.spyOn(ObservationReceipts.prototype, "accept");
+      const reader = new ObservationReceipts(redis);
+      const reading = async () =>
+        (await (await reader.read(service, [binding]))([binding])).get(binding.treeId);
+      const release = gate();
+      const validating = gate();
+      try {
+        const c = await f.dial(offered);
+        const ready = await c.frame();
+        expect(ready).toMatchObject({ type: "ready", localObservationV1: true });
+        expect(ready).not.toHaveProperty("binaryStreamData");
+        const messages: Buffer[] = [];
+        c.ws.on("message", (data, binary) => {
+          if (binary && Buffer.isBuffer(data)) messages.push(data);
+        });
+        c.ws.send(registration);
+        const bytes = await waitFor(async () => messages[0]);
+        const { challenge, treeIds } = decodeLocalObservationKernelFrame(bytes, 8192);
+        expect(treeIds).toEqual([binding.treeId]);
+        expect(lookup).toHaveBeenCalledWith(expect.anything(), identity, {
+          type: "register",
+          ...launch,
+          ...placement,
+        });
+        function report(seq: number) {
+          c.ws.send(
+            encodeLocalObservationMachineFrame(
+              {
+                type: "report",
+                ...launch,
+                challenge,
+                seq,
+                rows: [{ treeId: binding.treeId, state: "running" }],
+              },
+              1024,
+            ),
+          );
+        }
+        report(1);
+        expect((await waitFor(reading)).state).toBe("running");
+        const ownerHints = () =>
+          hints.mock.calls.filter(([, hint]) => hint.kind === "conversation-state");
+        await waitFor(async () => ownerHints().length >= 2);
+        expect(ownerHints()).toEqual(
+          Array(2).fill([[acctTopic(accountId)], { kind: "conversation-state" }]),
+        );
+        validate.mockImplementationOnce(async () => {
+          validating.open();
+          await release.promise;
+          return [binding];
+        });
+        report(2);
+        await validating.promise;
+        for (let i = 0; i < 512; i++) c.ws.send(Buffer.from([2, 1, 3]));
+        c.ws.send(JSON.stringify({ type: "event", body: { op: "ordinary" } }));
+        await waitFor(async () => f.onFrame.mock.calls.length === 1);
+        const target = { machineId, service: "ext.agent", placementId: "original" };
+        const stop = { op: "service.stopHost", ...target };
+        const request = c.frame();
+        const result = relay.request(deviceId, stop, {
+          timeoutMs: 9000,
+          expectedConnectionId: String(ready.connectionId),
+        });
+        const sent = await request;
+        expect(sent.body).toEqual(stop);
+        const receipt = { ok: true, result: target };
+        c.ws.send(JSON.stringify({ type: "res", id: sent.id, body: receipt }));
+        await expect(result).resolves.toEqual(receipt);
+        c.ws.close();
+        await c.closed;
+        await waitFor(async () => ownerHints().length === 3);
+        expect(await reading()).toBeUndefined();
+        release.open();
+        // Give the interrupted validation its continuation after the socket is gone.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(accepted).toHaveBeenCalledTimes(1);
+        expect(ownerHints()).toHaveLength(3);
+        expect(f.onFrame).toHaveBeenCalledTimes(1);
+      } finally {
+        release.open();
+        f.cleanup();
+        reader.close();
+        for (const spy of [accepted, hints, validate, select, recheck, lookup]) spy.mockRestore();
+      }
+    });
+
+    it("retires the observation generation before a stalled consent releases the socket lease", async () => {
+      const f = await fixture("device-local");
+      const held = gate();
+      const entered = gate();
+      const record = vi.spyOn(f.gw.consents, "record");
+      try {
+        const c = await f.dial(offered);
+        const ready = await c.frame();
+        expect(ready.localObservationV1).toBe(true);
+        const token = await redis.get(deviceLeaseKey(f.deviceId));
+        if (!token) throw new Error("Expected a live lease");
+        const [, key] = observationKeys({
+          deviceId: f.deviceId,
+          token,
+          connectionId: String(ready.connectionId),
+        });
+        await waitFor(async () => (await redis.hget(key, "phase")) === "active");
+        record.mockImplementationOnce(async () => {
+          entered.open();
+          await held.promise;
+          return true;
+        });
+        c.ws.send(
+          JSON.stringify({
+            type: "event",
+            body: { type: "consent", consent: { ...consent, revision: 2 } },
+          }),
+        );
+        await entered.promise;
+        c.ws.close();
+        await c.closed;
+        await waitFor(async () => (await redis.hget(key, "phase")) === "closed");
+        expect(await redis.get(deviceLeaseKey(f.deviceId))).toBe(token);
+      } finally {
+        held.open();
+        record.mockRestore();
+        f.cleanup();
+      }
+    });
+  });
+
   function settlementKeys() {
     const keys = generateKeyPairSync("ed25519");
     const x = keys.publicKey.export({ format: "jwk" }).x;
