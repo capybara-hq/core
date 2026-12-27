@@ -1,5 +1,11 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.233
+
+### Patch Changes
+
+- 1a3feb2: Show owners the previously active local agent mode after unarchiving. Allow a message to require the exact mode revision the owner confirmed.
+
 ## 0.1.0-rc.232
 
 ### Patch Changes
