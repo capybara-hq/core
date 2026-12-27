@@ -1,3 +1,7 @@
+import { completedAction, keyArgPreview } from "./tool-label";
+
+export { KEY_ARG_MAX, keyArgPreview } from "./tool-label";
+
 import { type JSX, type ReactNode, type Ref, useCallback, useId, useRef, useState } from "react";
 import { formatBytes, isSafeAttachmentHref } from "../display/attachments";
 import { DetailViewport } from "../display/detail-viewport";
@@ -167,19 +171,6 @@ export type ToolRowImage = { id: string; name: string; src: string };
 
 const utf8 = (s: string) => new TextEncoder().encode(s).length;
 
-/** The key argument preview's length before it is cut with "…". */
-export const KEY_ARG_MAX = 80;
-
-/** The key argument as the row previews it: its first line, at most {@link KEY_ARG_MAX} characters. */
-export function keyArgPreview(s: string): string {
-  const nl = s.indexOf("\n");
-  const first = nl < 0 ? s : s.slice(0, nl);
-  // a long line is cut before it is split into code points (a streaming command can be 512 KB)
-  const chars = [...first.slice(0, 2 * KEY_ARG_MAX + 1)];
-  if (chars.length > KEY_ARG_MAX) return `${chars.slice(0, KEY_ARG_MAX).join("")}…`;
-  return nl >= 0 ? `${first}…` : first;
-}
-
 /**
  * "**name [tool]** preview · extra" plus the error dot and the error's first line, one line with
  * an ellipsis (§6.16.9). The
@@ -197,6 +188,13 @@ export function ToolLabel({ row }: { row: ToolRowData }): JSX.Element {
     row.added !== undefined || row.removed !== undefined
       ? `+${row.added ?? 0} −${row.removed ?? 0}`
       : row.extra;
+  const name =
+    row.kind === "question"
+      ? t("tool.verb.question")
+      : row.tool
+        ? `${row.name} [${row.tool}]`
+        : row.name;
+  const action = completedAction(row, preview, extra);
   const reason = row.blockedBy
     ? fillCopy(t("tool.blockedBy"), { name: row.blockedBy })
     : row.error?.split("\n")[0]?.trim();
@@ -207,11 +205,7 @@ export function ToolLabel({ row }: { row: ToolRowData }): JSX.Element {
       {...(row.tooltip ? { title: row.tooltip } : {})}
     >
       <span className="cb-tool-name" data-part="tool-name">
-        {row.kind === "question"
-          ? t("tool.verb.question")
-          : row.tool
-            ? `${row.name} [${row.tool}]`
-            : row.name}
+        {action ? t(action) : name}
       </span>
       {preview ? (
         <>
@@ -224,7 +218,7 @@ export function ToolLabel({ row }: { row: ToolRowData }): JSX.Element {
           <span data-part="key-arg">{preview}</span>
         </>
       ) : null}
-      {extra ? <span className="cb-faint">{` · ${extra}`}</span> : null}
+      {extra && !action ? <span className="cb-faint">{` · ${extra}`}</span> : null}
       {row.status === "failed" ? (
         <>
           {" "}

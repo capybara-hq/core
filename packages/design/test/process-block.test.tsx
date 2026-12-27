@@ -86,7 +86,7 @@ describe("ProcessBlock head", () => {
     );
     const h = head(container);
     expect(h.querySelector('[data-part="process-summary"]')?.textContent).toBe(
-      "Worked for 2m 43s · 2 tools",
+      "Completed 2 tool calls · 2m 43s",
     );
     expect(h.querySelector('[data-part="error-dot"]')).toBeNull();
   });
@@ -148,7 +148,7 @@ describe("ProcessBlock head", () => {
       "en",
     );
     expect(head(container).querySelector('[data-part="process-summary"]')?.textContent).toBe(
-      "Worked for 2m 43s · Thought once · 1 tool",
+      "Completed 1 tool call · 2m 43s · Thought once",
     );
     expect(screen.getByText("1 background task still running")).toBeTruthy();
   });

@@ -959,6 +959,103 @@ span.cb-bubble-conv {
   gap: var(--cb-space-2);
 }
 
+/* The virtualized entry clips paint to its own box. Let the hover and focus edges
+   extend past the reading axis without moving its children or changing their measure. */
+.cb-conv-thread .cb-stack > :has(> .cb-process:only-child) {
+  margin-inline: calc(-1 * var(--cb-space-3));
+  padding-inline: var(--cb-space-3);
+}
+.cb-run-total,
+.cb-run-trajectory {
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  border-radius: var(--cb-radius-sm);
+}
+button.cb-run-total,
+.cb-run-trajectory,
+.cb-run-usage header button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  min-height: var(--cb-row-dense);
+  cursor: pointer;
+  text-decoration: none;
+}
+button.cb-run-total {
+  padding-inline: var(--cb-space-1);
+}
+.cb-process-completed {
+  color: var(--cb-ink);
+}
+.cb-run-usage {
+  width: min(232px, calc(100vw - 36px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  padding: var(--cb-space-2) var(--cb-space-3);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-run-usage header,
+.cb-run-usage dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cb-space-2);
+  min-height: 24px;
+}
+.cb-run-usage header {
+  color: var(--cb-ink);
+}
+.cb-run-usage header button {
+  justify-content: center;
+  width: var(--cb-row-dense);
+  margin-inline-end: calc(-1 * var(--cb-space-2));
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-muted);
+}
+.cb-run-usage dl,
+.cb-run-usage dd {
+  margin: 0;
+}
+.cb-run-usage dd {
+  font-family: var(--cb-font-mono);
+  color: var(--cb-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cb-run-sum {
+  margin-top: var(--cb-space-1);
+  border-top: 1px solid var(--cb-line);
+  padding-top: var(--cb-space-1);
+  color: var(--cb-ink);
+}
+.cb-run-usage .cb-run-trajectory {
+  margin-top: var(--cb-space-1);
+}
+.cb-run-total:focus-visible,
+.cb-run-trajectory:focus-visible,
+.cb-run-usage header button:focus-visible {
+  outline: 1px solid var(--cb-accent);
+  outline-offset: -1px;
+}
+button.cb-run-total[aria-expanded="true"],
+button.cb-run-total:hover,
+.cb-run-usage header button:hover {
+  background: var(--cb-hover);
+  color: var(--cb-ink);
+}
+.cb-run-trajectory:hover {
+  text-decoration: underline;
+}
+
 /* ── Tool group, tool box, tool row (§6.16.8, §6.16.9) ── */
 
 .cb-tool-group {
@@ -3165,6 +3262,9 @@ button.cb-file-card:focus-visible {
   }
   .cb-result-fact > dd {
     margin-bottom: var(--cb-space-1);
+  }
+  .cb-run-prefix {
+    display: none;
   }
 }
 

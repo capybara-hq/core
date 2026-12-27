@@ -242,10 +242,7 @@ test("image viewer: a thumbnail click opens it in the page and Escape returns th
   await expect(thumb).toBeFocused();
 });
 
-test("completed reply shares a stable footer with its expandable run", async ({
-  page,
-  context,
-}) => {
+test("completed reply shares a stable footer with its usage popover", async ({ page, context }) => {
   await signIn(page);
   const org = await currentOrg(page);
   const agent = await createAgent(page, org, "Reply footer");
@@ -271,20 +268,42 @@ test("completed reply shares a stable footer with its expandable run", async ({
   expect(row.x + row.width).toBeLessThanOrEqual(time.x);
   expect(button.x - time.x - time.width).toBeCloseTo(4, 0);
   await context.grantPermissions(["clipboard-write"], { origin: new URL(page.url()).origin });
-  for (const expanded of [true, false]) {
-    await run.click();
-    await expect(run).toHaveAttribute("aria-expanded", String(expanded));
-    if (expanded) {
-      const detail = page.locator('[data-run-status="ok"] [data-part="run-detail"]');
-      await expect(detail).toBeVisible();
-      expect(await detail.evaluate((el) => el.getBoundingClientRect().width)).toBe(
-        await reply.evaluate((el) => el.getBoundingClientRect().width),
-      );
-      await expect(detail).toHaveCSS("pointer-events", "auto");
-    }
-    await copy.hover();
-    await expect(actions).toHaveCSS("opacity", "1");
-  }
+  const usage = run.getByRole("button");
+  await usage.click();
+  const detail = page.locator('[data-part="run-usage"]');
+  await expect(detail).toBeVisible();
+  await expect(usage).toHaveAttribute("aria-expanded", "true");
+  expect(await run.boundingBox()).toEqual(before);
+  await page.keyboard.press("Escape");
+  await expect(detail).toHaveCount(0);
+  await expect(usage).toBeFocused();
+  await copy.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
   await copy.click();
   await expect(copy).toHaveAccessibleName(designZh("copy.copied"));
+});
+
+test("a virtualized process keeps its left hover inset on the reading axis", async ({ page }) => {
+  await signIn(page);
+  const org = await currentOrg(page);
+  const agent = await createAgent(page, org, "Process inset");
+  await openConversation(page, org, agent);
+  await send(page, "tool:TaskList:{}");
+  const entry = page.locator('[data-entry="process"]');
+  await expect(entry).toHaveCSS("content-visibility", "auto");
+  const head = entry.locator(".cb-process-head button.cb-tool-line");
+  await expect(head).toBeVisible();
+  await head.hover({ position: { x: 2, y: 12 } });
+  await expect
+    .poll(() =>
+      head.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(r.left + 2, r.top + 12));
+      }),
+    )
+    .toBe(true);
+  const chips = head.locator(".cb-process-chips");
+  const before = await chips.boundingBox();
+  await head.click();
+  expect(await chips.boundingBox()).toEqual(before);
 });

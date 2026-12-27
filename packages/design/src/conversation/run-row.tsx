@@ -3,7 +3,9 @@ import { Button, LinkButton } from "../controls/button";
 import { ErrorDetail } from "../display/error-detail";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
-import { useDesignT } from "../provider";
+import { Popover } from "../overlays/menus";
+import { useDesignLink, useDesignLocale, useDesignT } from "../provider";
+import { fillCopy } from "./tool-copy";
 
 export type RunRowStatus = "ok" | "failed" | "stopped" | "warning";
 
@@ -18,6 +20,11 @@ export type RunRowProps = {
    * hold a person ("Stopped by <PersonName>", spec §6.16.23).
    */
   statusText?: ReactNode;
+  /** Successful conversation runs keep usage separate from error disclosure. */
+  completion?: {
+    usage?: { input: number; cacheRead: number; cacheWrite: number; output: number; total: number };
+    trajectory?: { label: string; href: string };
+  };
   /** Optional controlled disclosure, shared with a related status entry. */
   open?: boolean;
   onOpenChange?(open: boolean): void;
@@ -54,6 +61,7 @@ export function RunRow({
   label,
   parts,
   statusText,
+  completion,
   defaultOpen,
   open: controlledOpen,
   onOpenChange,
@@ -69,15 +77,27 @@ export function RunRow({
   const [localOpen, setLocalOpen] = useState(defaultOpen ?? status === "failed");
   const open = controlledOpen ?? localOpen;
   const id = useId();
+  const success = status === "ok" ? completion : undefined;
   const hasActions = onRetry !== undefined || (links !== undefined && links.length > 0);
   const hasDetail =
-    error !== undefined ||
-    (facts !== undefined && facts.length > 0) ||
-    hasActions ||
-    children !== undefined;
+    !success &&
+    (error !== undefined ||
+      (facts !== undefined && facts.length > 0) ||
+      hasActions ||
+      children !== undefined);
   const line: ReactNode = (
     <>
-      <span className="cb-tool-label">{[label ?? t("run.label"), ...parts].join(" · ")}</span>
+      <span className="cb-tool-label">
+        {success && !label && parts.length > 0 ? (
+          <>
+            <span className="cb-run-prefix">{t("run.label")} · </span>
+            {parts.join(" · ")}
+          </>
+        ) : (
+          [label ?? t("run.label"), ...parts].join(" · ")
+        )}
+      </span>
+      {success && <CompletionUsage {...success} />}
       <span className="cb-run-status" data-part="run-status" data-status={status}>
         <span className="cb-run-mark" data-part="run-mark" aria-hidden="true">
           <Icon name={MARK[status]} size={12} />
@@ -144,5 +164,71 @@ export function RunRow({
         </section>
       ) : null}
     </div>
+  );
+}
+
+function CompletionUsage({
+  usage,
+  trajectory,
+}: NonNullable<RunRowProps["completion"]>): JSX.Element {
+  const locale = useDesignLocale();
+  const t = useDesignT();
+  const Link = useDesignLink();
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const link = trajectory ? (
+    <Link className="cb-run-trajectory" href={trajectory.href}>
+      {trajectory.label}
+      <Icon name="chevron-right" size={12} />
+    </Link>
+  ) : null;
+  if (!usage) return <>{link}</>;
+  const total = fillCopy(t("run.tokens"), { n: usage.total.toLocaleString(locale) });
+  if (usage.total === 0)
+    return (
+      <>
+        <span className="cb-run-total">{total}</span>
+        {link}
+      </>
+    );
+  const title = t("run.usage");
+  return (
+    <Popover
+      part="run-usage"
+      align="center"
+      labelledBy={id}
+      open={open}
+      onOpenChange={setOpen}
+      flush
+      trigger={
+        <button type="button" className="cb-run-total" aria-label={`${title} ${total}`}>
+          {total}
+        </button>
+      }
+    >
+      <div className="cb-run-usage">
+        <header>
+          <strong id={id}>{title}</strong>
+          <button type="button" aria-label={t("overlay.close")} onClick={() => setOpen(false)}>
+            <Icon name="x" size={14} />
+          </button>
+        </header>
+        <dl>
+          {(["input", "cacheRead", "cacheWrite", "output"] as const).map((key) =>
+            usage[key] > 0 ? (
+              <div key={key}>
+                <dt>{t(`run.${key}`)}</dt>
+                <dd>{usage[key].toLocaleString(locale)}</dd>
+              </div>
+            ) : null,
+          )}
+          <div className="cb-run-sum">
+            <dt>{t("run.total")}</dt>
+            <dd>{total}</dd>
+          </div>
+        </dl>
+        {link}
+      </div>
+    </Popover>
   );
 }
