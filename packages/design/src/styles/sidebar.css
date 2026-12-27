@@ -1133,6 +1133,9 @@
   .cb-sidebar .cb-sidebar-convs .cb-sidebar-rename .cb-input {
     --cb-field-height: 32px;
   }
+  .cb-sidebar .cb-sidebar-convs .cb-sidebar-rename .cb-input:focus-within {
+    box-shadow: 0 0 0 2px var(--cb-focus-ring);
+  }
   /* In short landscape windows reserve one complete target in each scroll area. */
   @media (max-height: 479px) {
     .cb-sidebar .cb-sidebar-convs {
