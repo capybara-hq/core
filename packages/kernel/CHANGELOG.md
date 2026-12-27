@@ -1,5 +1,13 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.236
+
+### Patch Changes
+
+- 6204019: Retain the latest local agent launch and its confirmed end across replicas and cleanup of stopped work.
+- Updated dependencies [0ee0e1c]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.160
+
 ## 0.1.0-rc.235
 
 ### Patch Changes

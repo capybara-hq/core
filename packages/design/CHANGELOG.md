@@ -1,5 +1,12 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.75
+
+### Patch Changes
+
+- 989169f: Mark confirmed local process stops in the sidebar. The conversation menu explains whether the
+  next message can attempt to resume, a new conversation is required, or recovery is uncertain.
+
 ## 0.2.0-rc.74
 
 ### Patch Changes

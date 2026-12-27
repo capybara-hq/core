@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.160
+
+### Patch Changes
+
+- 0ee0e1c: Allow conversation targets to report a display-only resume hint on `tree_ended`. Missing or invalid hints mean unknown. Stop acknowledgements and restart permissions are unchanged.
+
 ## 0.1.0-rc.159
 
 ### Patch Changes
