@@ -33,7 +33,7 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
-import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
+import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
@@ -48,8 +48,13 @@ import {
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { publishConversationState } from "../../src/invalidation/audiences.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -984,7 +989,23 @@ function latestLaunch(conversationId: string) {
     .executeTakeFirst();
 }
 
-function reportDeath({ conversationId, service, placementId, treeId }: ServiceAdmission) {
+function stateHints() {
+  const spies = [a, b].map((k) => vi.spyOn(k.app.get(InvalidationHints), "publish"));
+  onTestFinished(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+  return () =>
+    spies.flatMap((spy) =>
+      spy.mock.calls
+        .filter(([, hint]) => hint.kind === "conversation-state")
+        .map(([topics]) => topics),
+    );
+}
+
+function reportDeath(
+  { conversationId, service, placementId, treeId }: ServiceAdmission,
+  resume?: unknown,
+) {
   return withOrgScope(orgId, () =>
     a.app.get(ExternalConversationsService).appendExternal(
       "local-agents",
@@ -999,6 +1020,7 @@ function reportDeath({ conversationId, service, placementId, treeId }: ServiceAd
               service,
               placementId,
               reason: "exited",
+              ...(resume !== undefined && { resume }),
             },
           },
         ],
@@ -1016,6 +1038,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       await gates[attempt++]?.promise;
       return { ok: true };
     });
+  const hints = stateHints();
   try {
     const approved = await second({
       method: "POST",
@@ -1025,9 +1048,12 @@ it("keeps death before acceptance and ignores a late death during a replacement 
     expect(approved.statusCode, approved.body).toBe(201);
     const launch = await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
     await reportDeath(launch);
+    await reportDeath(launch, "attempt");
+    expect(hints()).toEqual([]);
     expect(await latestLaunch(conversationId)).toMatchObject({
       tree_id: launch.treeId,
       outcome: null,
+      resume: "unknown",
       death_reported: true,
     });
     gates[0]?.open();
@@ -1041,6 +1067,8 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       outcome: "accepted",
       death_reported: true,
     });
+    const owner = [acctTopic(launch.accountId)];
+    expect(hints()).toEqual([owner]);
     const sent = await first({
       method: "POST",
       url: `${url}/${conversationId}/messages`,
@@ -1052,6 +1080,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
     await reportDeath(launch);
     const pendingLaunch = {
       tree_id: next.treeId,
+      resume: null,
       outcome: null,
       death_reported: false,
       stop_acknowledged: false,
@@ -1066,8 +1095,144 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       ...pendingLaunch,
       outcome: "accepted",
     });
+    expect(hints()).toEqual([owner, owner]);
+    await reportDeath(next, "attempt");
+    await reportDeath(next, "new_conversation");
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      resume: "attempt",
+      death_reported: true,
+    });
+    expect(hints()).toEqual([owner, owner, owner]);
   } finally {
     for (const g of gates) g.open();
+  }
+});
+
+async function acknowledgedLaunch() {
+  const start = await localStart();
+  const { first, decisions, pending, delivered, conversationId, received, accountId } = start;
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "initial admission");
+  const launch = received[0];
+  if (!launch) throw Error("No launch");
+  const hints = stateHints();
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      await endLocalTree(a.app.get(KernelDb).db, a.app.get(OutboxService), launch, launch);
+    }),
+  );
+  await waitFor(
+    async () => (await latestLaunch(conversationId))?.stop_acknowledged && hints().length > 0,
+    30000,
+    "exact stop hint",
+  );
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  const owner = [acctTopic(accountId)];
+  expect(hints()).toEqual([owner]);
+  return { ...start, launch, hints, owner };
+}
+
+it("publishes a late disposition after commit only and freezes the first matched report", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  const queued = vi.spyOn(a.app.get(InvalidationHints), "publishAfterCommit");
+  onTestFinished(() => {
+    queued.mockRestore();
+  });
+  const report = (rollback: boolean) =>
+    withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        queued.mockClear();
+        await reportDeath(launch, "new_conversation");
+        expect(queued).toHaveBeenCalledWith(owner, { kind: "conversation-state" });
+        expect(hints()).toEqual([owner]);
+        if (rollback) throw Error("rollback");
+        publishConversationState(a.app.get(InvalidationHints), launch.accountId);
+      }),
+    );
+  await expect(report(true)).rejects.toThrow("rollback");
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  expect(hints()).toEqual([owner]);
+  await report(false);
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    death_reported: true,
+    resume: "new_conversation",
+  });
+  expect(hints()).toEqual([owner, owner]);
+});
+
+it("freezes invalid resume evidence as unknown after acknowledgement without another hint", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  await reportDeath({ ...launch, placementId: randomUUID() }, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  await reportDeath(launch, { resume: "attempt" });
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    death_reported: true,
+    resume: "unknown",
+    stop_acknowledged: true,
+  });
+  expect(hints()).toEqual([owner]);
+});
+
+it("serializes a first delayed death with a replacement on another replica", async () => {
+  const { launch, conversationId, hints, owner, first, url, delivered, received } =
+    await acknowledgedLaunch();
+  const admissions = b.app.get(LocalAdmissions);
+  const prepare = admissions.prepare.bind(admissions);
+  const spy = vi.spyOn(admissions, "prepare");
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  let holder: number | undefined;
+  const release = gate();
+  spy.mockImplementationOnce((...args) =>
+    b.app.get(TransactionHost).run(async () => {
+      const result = await prepare(...args);
+      holder = (
+        await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(b.app.get(KernelDb).db)
+      ).rows[0]?.pid;
+      await release.promise;
+      return result;
+    }),
+  );
+  try {
+    const sent = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text: "next", clientMessageId: randomUUID() },
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const pid = await waitFor(async () => holder, 30000, "replacement before commit");
+    const death = reportDeath(launch, "attempt");
+    await waitFor(
+      async () =>
+        (
+          await sql`SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%conversations%'`.execute(
+            raw,
+          )
+        ).rows.length > 0,
+      10000,
+      "mirror blocked on reservation",
+    );
+    expect(hints()).toEqual([owner]);
+    release.open();
+    await Promise.all([death, waitFor(() => delivered(2), 30000, "replacement")]);
+    expect(received[1]?.treeId).not.toBe(launch.treeId);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      tree_id: received[1]?.treeId,
+      death_reported: false,
+      resume: null,
+      stop_acknowledged: false,
+    });
+    expect(hints()).toEqual([owner, owner]);
+  } finally {
+    release.open();
   }
 });
 

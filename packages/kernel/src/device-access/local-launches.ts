@@ -1,5 +1,6 @@
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import type { Binding, Dependency, TreeKey } from "../devices/grant-lifecycle.js";
+import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
 import { LOCAL_SERVICE } from "./host-decisions.js";
 
 /** The conversation lock orders reservations. Never infer the latest launch from
@@ -55,6 +56,24 @@ export async function replaceLocalLaunch(
     .execute();
 }
 
+/** Called under the conversation lock before the reservation trigger clears the old launch. */
+export async function invalidateReplacedLaunch(
+  db: KernelSchemaDb,
+  key: TreeKey,
+  hints: HintPublisher,
+) {
+  const previous = await db
+    .selectFrom("device_local_launches")
+    .select("account_id")
+    .where("org_id", "=", key.orgId)
+    .where("conversation_id", "=", key.conversationId)
+    .where("account_id", "=", key.accountId)
+    .where("outcome", "=", "accepted")
+    .where((eb) => eb.or([eb("death_reported", "=", true), eb("stop_acknowledged", "=", true)]))
+    .executeTakeFirst();
+  if (previous) publishConversationState(hints, previous.account_id);
+}
+
 export function currentLaunch(db: KernelSchemaDb, key: TreeKey) {
   return db
     .updateTable("device_local_launches")
@@ -69,7 +88,11 @@ export function currentLaunch(db: KernelSchemaDb, key: TreeKey) {
 
 /** Only the worker's validated stop receipt proves an acknowledged stop.
  * Administrative retirement and detached enrollment also settle work. */
-export async function acknowledgeLocalStop(db: KernelSchemaDb, b: Binding) {
+export async function acknowledgeLocalStop(
+  db: KernelSchemaDb,
+  b: Binding,
+  hints: HintPublisher | undefined,
+) {
   if (
     b.service !== LOCAL_SERVICE ||
     !b.conversation_id ||
@@ -79,7 +102,7 @@ export async function acknowledgeLocalStop(db: KernelSchemaDb, b: Binding) {
     !b.placement_id
   )
     return;
-  await currentLaunch(db, {
+  const launch = await currentLaunch(db, {
     orgId: b.org_id,
     conversationId: b.conversation_id,
     accountId: b.account_id,
@@ -93,5 +116,9 @@ export async function acknowledgeLocalStop(db: KernelSchemaDb, b: Binding) {
     .where("instance_id", "=", b.instance_id)
     .where("machine_id", "=", b.machine_id)
     .where("epoch", "=", b.epoch)
-    .execute();
+    .where("stop_acknowledged", "=", false)
+    .returning(["outcome", "death_reported"])
+    .executeTakeFirst();
+  if (hints && launch?.outcome === "accepted" && !launch.death_reported)
+    publishConversationState(hints, b.account_id);
 }
