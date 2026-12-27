@@ -361,12 +361,17 @@ test.describe("touch conversation groups", () => {
     const create = await group.locator(".cb-sidebar-group-head .cb-icon-btn").boundingBox();
     const label = await group.locator(".cb-sidebar-group-toggle .cb-sidebar-label").boundingBox();
     if (!create || !label) throw new Error("Missing group actions");
+    expect(create).toMatchObject({ width: 44, height: 36 });
     const rows = group.locator('[data-part="conversation-row"]');
     await expect(rows.first()).toBeVisible();
     for (const row of await rows.all()) {
       const menu = await row.locator('[data-part="row-menu"]').boundingBox();
       const title = await row.locator('[data-part="conversation"] .cb-sidebar-label').boundingBox();
-      expect(menu).toMatchObject({ width: 44, height: 44, x: create.x });
+      expect(menu).toMatchObject({ width: 44, height: 36, x: create.x });
+      const link = row.locator('[data-part="conversation"]');
+      await expect(link).toHaveCSS("height", "36px");
+      const box = await row.boundingBox();
+      expect(menu?.y).toBe(box?.y);
       expect(title?.x).toBe(label.x);
     }
   });

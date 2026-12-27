@@ -1115,7 +1115,19 @@
   }
   .cb-sidebar-row .cb-sidebar-row-menu {
     width: 44px;
-    height: 44px;
+  }
+  /* Only the continuous list uses compact touch rows. Adjacent targets never overlap. */
+  .cb-sidebar
+    .cb-sidebar-convs
+    :is(
+      .cb-sidebar-row,
+      .cb-sidebar-more,
+      .cb-sidebar-row-menu,
+      .cb-sidebar-group-head,
+      .cb-sidebar-group-head .cb-icon-btn
+    ) {
+    min-height: 0;
+    height: 36px;
   }
   /* In short landscape windows reserve one complete target in each scroll area. */
   @media (max-height: 479px) {
