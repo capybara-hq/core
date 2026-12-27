@@ -1,6 +1,6 @@
 ---
 name: ai-native-delivery
-description: Use when a maintainer hands over a goal, an issue or a whole line of work, and when planning or executing any change with more than a few tasks. Covers who decides what (the four categories that go to the maintainer, everything else ruled and recorded), designing and planning, splitting work into PR-sized tasks by area and risk, running area owners and subagents in parallel waves across any agent host, independent review by risk tier with at most two fix rounds, integration branches and worktrees, the verification ladder from task to live acceptance, merging and pruning on green, and milestone reporting.
+description: Use when a maintainer hands over a goal, issue, or multi-task line of work. Covers maintainer vs coordinator decisions, specs and plans, splitting PR-sized tasks by area and risk, parallel waves of area owners or subagents, risk-tiered review, worktree integration, the verification ladder, merging on green, and milestone reporting.
 ---
 
 # AI-native delivery

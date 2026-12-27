@@ -276,7 +276,8 @@ export const CHECKS: readonly CheckEntry[] = [
     cli: "agent-docs-budget",
     ciMode: "full",
     reason: CHEAP,
-    description: "AGENTS.md stays within its line budget, which may only go down.",
+    description:
+      "AGENTS.md and .agents/skills/*/SKILL.md stay within line, byte, description and reference-link budgets.",
     inAll: true,
   },
   {
