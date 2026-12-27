@@ -232,16 +232,32 @@ function fakeDesign(): Record<string, ComponentType<never>> {
       ),
     );
   out.RadioGroup = FakeRadioGroup as ComponentType<never>;
-  const FakeUsageMeter = (p: UsageMeterProps) =>
-    Number.isFinite(p.pct)
-      ? createElement("meter", {
+  const FakeUsageMeter = (p: UsageMeterProps) => {
+    const [open, setOpen] = useState(false);
+    if (!Number.isFinite(p.pct)) return null;
+    if (p.ringDetails != null)
+      return createElement(
+        "span",
+        null,
+        createElement("button", {
+          type: "button",
           "aria-label": p.label,
-          "aria-valuenow": Math.min(100, Math.max(0, Math.round(p.pct))),
-          min: 0,
-          max: 100,
-          value: p.pct,
-        })
-      : null;
+          onClick: () => setOpen(true),
+          onFocus: () => setOpen(true),
+          onBlur: () => setOpen(false),
+          onMouseEnter: () => setOpen(true),
+          onMouseLeave: () => setOpen(false),
+        }),
+        open && createElement("span", { role: "tooltip" }, p.ringDetails),
+      );
+    return createElement("meter", {
+      "aria-label": p.label,
+      "aria-valuenow": Math.min(100, Math.max(0, Math.round(p.pct))),
+      min: 0,
+      max: 100,
+      value: p.pct,
+    });
+  };
   out.UsageMeter = FakeUsageMeter as ComponentType<never>;
   const FakeSwitch = (props: SwitchProps) =>
     createElement("button", {
