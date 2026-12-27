@@ -271,6 +271,20 @@ describe("AgentRow and AgentPanel (spec §6.16.26)", () => {
     expect(screen.queryByRole("combobox")).toBeNull();
   });
 
+  it("Escape restores focus to the selection when all agents now fit", async () => {
+    const user = userEvent.setup();
+    const row = (max: number) => (
+      <DesignProvider locale="zh">
+        <AgentRow agents={AGENTS} selected="a1" max={max} onSelect={vi.fn()} />
+      </DesignProvider>
+    );
+    const view = render(row(5));
+    await user.click(screen.getByRole("button", { name: "更多 +3" }));
+    view.rerender(row(8));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(screen.getByRole("button", { pressed: true }));
+  });
+
   it("panel keyboard: arrows, Enter selects, Escape closes", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();

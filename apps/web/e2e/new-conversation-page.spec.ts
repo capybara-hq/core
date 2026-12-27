@@ -196,3 +196,47 @@ test.describe("compact new conversation", () => {
     }
   });
 });
+
+test("new chat keeps More on the selected agent's line as the window resizes", async ({ page }) => {
+  await page.goto("/dev/ui/templates/conversation?state=new-long");
+  const row = page.locator(".cb-agent-row");
+  const more = row.locator('[data-part="agent-more"]');
+  const selected = row.locator('[aria-pressed="true"]');
+  await expect(more).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  let wideCount = 0;
+  for (const width of [1440, 840, 600, 390, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(selected).toBeVisible();
+    const chips = row.locator('[data-part="agent-chip"]');
+    if (width === 390) {
+      await expect(chips).toHaveCount(5);
+      continue;
+    }
+    await expect
+      .poll(() =>
+        row.evaluate(
+          (el, { width, wideCount }) => {
+            const buttons = Array.from(el.querySelectorAll("button"));
+            const count = buttons.length - 1;
+            if (count < 1 || count >= 5 || !buttons.at(-1)?.textContent?.endsWith(`+${6 - count}`))
+              return false;
+            if (width === 600 && count >= wideCount) return false;
+            if (width === 1440 && (wideCount ? count !== wideCount : count < 2)) return false;
+            const boxes = buttons.map((b) => b.getBoundingClientRect());
+            const end =
+              el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight);
+            return boxes.every((b) => b.top === boxes[0]?.top && b.right <= end + 0.5);
+          },
+          { width, wideCount },
+        ),
+      )
+      .toBe(true);
+    if (width === 1440) wideCount = await chips.count();
+  }
+  await more.press("Enter");
+  const search = page.getByRole("combobox");
+  await expect(search).toBeFocused();
+  await search.press("Escape");
+  await expect(more).toBeFocused();
+});
