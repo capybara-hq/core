@@ -115,6 +115,10 @@ test("a single opt-in detail visualization fills the remaining space without wid
   });
   for (const width of [1440, 390, 840, 320]) {
     await page.setViewportSize({ width, height: 960 });
+    // The shell can still reserve the previous sidebar width after the viewport changes.
+    const sidebar = page.locator('[data-part="sidebar"]');
+    if (width < 600) await expect(sidebar).toHaveCount(0);
+    else await expect(sidebar).toHaveAttribute("data-mode", width <= 840 ? "rail" : "full");
     const normalWidth = await frame.evaluate((node) => {
       const graph = node.firstElementChild;
       graph?.removeAttribute("data-cb-fill-body");
