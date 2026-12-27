@@ -175,3 +175,4 @@ No change to the separate resume-hint rollout.
   scheduling. Hints are disposable and published after committed state changes.
 - Preserve owner-only device permissions, conversation replay and all grants.
   No new user operation, model input, device entitlement or permission decision.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
