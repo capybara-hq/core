@@ -138,7 +138,7 @@ const routes = (agents: unknown = AGENTS, groups: unknown = GROUPS) => ({
   [`GET ${ORG}/conversations/groups`]: () => json(200, groups),
 });
 
-const input = () => screen.getByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+const input = () => screen.getByLabelText(en.chat.inputLabel, { selector: "[contenteditable]" });
 /*
  * The agent row, the zap button and its menu are found with selectors on their accessible names
  * (`aria-label`), not role queries by name: those compute the accessible name of every candidate on

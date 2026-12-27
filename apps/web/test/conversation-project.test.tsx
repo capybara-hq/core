@@ -85,7 +85,8 @@ const newRoutes = (projects: unknown = projectsOf()) => ({
   [`GET ${ORG}/conversations/groups`]: () => json(200, GROUPS),
 });
 
-const input = (m = en) => screen.getByRole("combobox", { name: m.chat.inputLabel, hidden: true });
+const input = (m = en) =>
+  screen.getByLabelText(m.chat.inputLabel, { selector: "[contenteditable]" });
 const devicePicker = (m = en) =>
   screen.getByRole("button", { name: new RegExp(`^${m.chat.pickDevice}: `) });
 const projectPicker = (m = en) =>
@@ -127,7 +128,7 @@ describe("binding a new conversation to a project (the top strip)", () => {
       [`GET ${ORG}/devices`]: () => devices,
       [`GET ${ORG}/devices/e1/projects`]: () => projects,
     });
-    await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+    await screen.findByRole("textbox", { name: en.chat.inputLabel, hidden: true });
     const place = strip(container);
     expect(place).toBeTruthy();
     expect(place.textContent).toContain(en.common.loading);

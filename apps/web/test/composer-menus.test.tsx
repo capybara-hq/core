@@ -208,7 +208,7 @@ function api(extra: Record<string, (c: Call) => Response | Promise<Response>> = 
 }
 
 const input = (m = en) =>
-  screen.getByRole("combobox", { name: m.chat.inputLabel, hidden: true }) as HTMLElement;
+  screen.getByLabelText(m.chat.inputLabel, { selector: "[contenteditable]" }) as HTMLElement;
 const menu = async () => {
   await screen.findByRole("listbox");
   return document.querySelector('[data-part="composer-menu"]') as HTMLElement;
@@ -465,12 +465,16 @@ describe("the / menu", () => {
     pressComposer("Backspace");
     noMenu();
     clearComposer();
+    const editor = input();
     typeComposer("/fi");
     await menu();
+    expect(input()).toBe(editor);
+    expect(editor.getAttribute("role")).toBe("combobox");
     pressComposer("Escape");
     noMenu();
+    expect(input()).toBe(editor);
     expect(draftText()).toBe("/fi");
-    expect(input().getAttribute("aria-expanded")).toBe("false");
+    expect(input().getAttribute("role")).toBe("textbox");
   });
 
   it("an IME composition's ↵ never picks", async () => {

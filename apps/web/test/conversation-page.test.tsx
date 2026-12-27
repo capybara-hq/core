@@ -74,7 +74,8 @@ function sidebarRefreshes() {
   const groups = JSON.stringify(keys.org("o1").conversationGroupsAll());
   return () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === groups).length;
 }
-const input = (m = en) => screen.getByRole("combobox", { name: m.chat.inputLabel, hidden: true });
+const input = (m = en) =>
+  screen.getByLabelText(m.chat.inputLabel, { selector: "[contenteditable]" });
 const posts = (calls: Call[], path: string) =>
   calls.filter((c) => c.method === "POST" && c.url.split("?")[0] === path);
 

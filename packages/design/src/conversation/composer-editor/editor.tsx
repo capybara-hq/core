@@ -388,8 +388,8 @@ function Bridge({
  * The composer's editor (composer inline tokens spec §2): plain text with inline tokens (§1),
  * one line when empty growing to 8 lines, then scrolling. ↵ sends (a line break with Shift, and
  * on a touch device), paste and copy are plain text, a token is deleted, selected and undone as
- * one unit, and nothing reacts during an IME composition. `role="textbox"`, or `combobox` (still
- * multiline) with the menu's attributes while the page hosts a menu.
+ * one unit, and nothing reacts during an IME composition. `role="textbox"`, or `combobox`
+ * while the suggestions are open, without replacing the editable node.
  */
 export const ComposerEditor: ForwardRefExoticComponent<
   ComposerEditorProps & RefAttributes<ComposerEditorHandle>
@@ -403,7 +403,13 @@ export const ComposerEditor: ForwardRefExoticComponent<
   const showPlaceholder = initial.length === 0 || hydrated;
   const ghost = props.hint ? ghostOf(shown) : null;
   const hintId = `${id}-hint`;
-  const { role: _role, ...aria } = props.combobox ?? ({} as Partial<ComposerMenuCombobox>);
+  const menu = props.combobox?.["aria-expanded"] ? props.combobox : undefined;
+  const placeholder = () =>
+    showPlaceholder ? (
+      <div className="cb-composer-editor-placeholder" aria-hidden="true">
+        {props.placeholder}
+      </div>
+    ) : null;
   const describedBy = [ghost ? hintId : undefined, props.describedBy].filter(Boolean).join(" ");
   return (
     <LexicalComposer
@@ -431,24 +437,20 @@ export const ComposerEditor: ForwardRefExoticComponent<
             <ContentEditable
               className="cb-composer-input"
               data-part="composer-input"
-              // the combobox of §6.16.2 while the page hosts a menu, a text box otherwise
-              role={props.combobox ? "combobox" : "textbox"}
-              ariaMultiline
+              {...(menu ?? {
+                role: "textbox",
+                ariaMultiline: true,
+                "aria-placeholder": props.placeholder,
+                placeholder,
+              })}
               ariaLabel={t("composer.message")}
               autoCapitalize="sentences"
               autoCorrect="on"
               {...(describedBy ? { ariaDescribedBy: describedBy } : {})}
-              {...aria}
-              aria-placeholder={props.placeholder}
-              placeholder={() =>
-                showPlaceholder ? (
-                  <div className="cb-composer-editor-placeholder" aria-hidden="true">
-                    {props.placeholder}
-                  </div>
-                ) : null
-              }
             />
           }
+          // Keep the visual hint in an empty editor without attaching textbox attributes to a combobox.
+          placeholder={menu ? placeholder : null}
           ErrorBoundary={LexicalErrorBoundary}
         />
         {ghost ? (

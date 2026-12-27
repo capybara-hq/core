@@ -54,7 +54,7 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
   await hydrated(page);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: zh.nav.agents })
+    .getByRole("link", { name: zh.nav.agents, exact: true })
     .click();
   await expect(page).toHaveURL(/\/agents$/);
   await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
@@ -118,7 +118,7 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
       .filter({ hasText: /.+/ })
       .first(),
   ).toBeVisible();
-  await expect(page.getByRole("combobox", { name: zh.chat.inputLabel })).toBeEnabled();
+  await expect(composer(page)).toBeEnabled();
   await interject(page, "echo:interject");
   await expect(assistants(page).filter({ hasText: SECOND_TEXT })).toHaveCount(1);
   await expect(assistants(page).filter({ hasText: /^.*interject$/ })).toHaveCount(1);
