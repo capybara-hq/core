@@ -20,6 +20,7 @@ import type {
   TitleSource,
 } from "../db/kernel-schema.js";
 import { oweConversationDeletedNotice } from "../device-access/conversation-notices.js";
+import { LOCAL_SERVICE } from "../device-access/host-decisions.js";
 import { archiveLocalAgent } from "../device-access/local-admissions.js";
 import { revokeSiteGrantsOfConversation } from "../device-access/site-grants.js";
 import {
@@ -181,6 +182,8 @@ export interface ExternalConversationView {
   mode?: string;
   /** A revoked choice on an owned detail read. It confers no authority. */
   unconfirmedMode?: string;
+  /** Previously active personal choice, for explicit confirmation after unarchiving only. */
+  archivedMode?: string;
   extension: string;
   targetKey: string;
   label: string;
@@ -1633,18 +1636,49 @@ export class ConversationsService {
       if (choices.effort !== undefined) view.external.effort = choices.effort;
     }
     if (view.external?.extension === "local-agents") {
+      // Archive markers copy even rejected or delegated choices. Check the last non-marker
+      // decision and tree settlement in the same snapshot as the revision shown to the owner.
       const latest = await this.db
-        .selectFrom("device_person_modes")
-        .select(["revision", "mode", "revoked_at"])
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .orderBy("revision", "desc")
+        .selectFrom("device_person_modes as m")
+        .innerJoin("conversations as c", "c.id", "m.conversation_id")
+        .select(["m.revision", "m.mode", "m.revoked_at"])
+        .select(
+          sql<boolean>`
+          c.archived_at is null and c.external_delivered_seq > 0
+          and m.decision @> '{"archived":true}'::jsonb and m.revoked_reason = 'archived'
+          and m.device_id = c.device_id and m.account_id = c.account_id
+          and m.agent = c.external->>'targetKey'
+          and m.root = coalesce(c.project_path, '~/.capybara/workspace/' || c.device_id)
+          and (
+            select p.revoked_reason = 'archived' and p.decision->>'initiator' = 'person'
+              and p.device_id = m.device_id and p.account_id = m.account_id
+              and p.agent = m.agent and p.root = m.root and p.mode = m.mode
+            from capybara.device_person_modes p
+            where p.org_id = m.org_id and p.conversation_id = m.conversation_id
+              and p.revision < m.revision and not (p.decision @> '{"archived":true}'::jsonb)
+            order by p.revision desc limit 1
+          )
+          and not exists (
+            select 1 from capybara.device_work_bindings b
+            where b.org_id = m.org_id and b.conversation_id = m.conversation_id
+              and b.service = ${LOCAL_SERVICE} and b.status <> 'stopped'
+          )`.as("restorable"),
+        )
+        .where("m.org_id", "=", orgId)
+        .where("c.org_id", "=", orgId)
+        .where("c.account_id", "=", viewerAccountId)
+        .where("m.conversation_id", "=", conversationId)
+        .orderBy("m.revision", "desc")
+        .limit(1)
         .executeTakeFirst();
       view.external.modeRevision = latest?.revision ?? 0;
       // The launch option can outlive its grant. A revoked decision must stay
       // selectable for explicit confirmation after the previous tree stops.
       if (latest?.revoked_at === null) view.external.mode = latest.mode;
-      else if (latest) view.external.unconfirmedMode = latest.mode;
+      else if (latest) {
+        view.external.unconfirmedMode = latest.mode;
+        if (latest.restorable && row.archived_at === null) view.external.archivedMode = latest.mode;
+      }
     }
     return view;
   }

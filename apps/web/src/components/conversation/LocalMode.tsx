@@ -25,6 +25,7 @@ export function LaunchReview({
   confirm,
   cancel,
   switching = false,
+  sending = false,
   label,
   full,
   restart = false,
@@ -34,6 +35,7 @@ export function LaunchReview({
   confirm: () => void;
   cancel: () => void;
   switching?: boolean;
+  sending?: boolean;
   label: string;
   full: boolean;
   restart?: boolean;
@@ -46,7 +48,7 @@ export function LaunchReview({
   return (
     <Dialog
       open
-      title={t(switching ? "switchMode" : "launch")}
+      title={t(sending ? "resumeMode" : switching ? "switchMode" : "launch")}
       onOpenChange={(open) => {
         if (!open) cancel();
       }}
@@ -56,7 +58,7 @@ export function LaunchReview({
             {t("cancel")}
           </Button>
           <Button variant="primary" onClick={confirm}>
-            {t("confirm")}
+            {t(sending ? "confirmSend" : "confirm")}
           </Button>
         </>
       }
@@ -111,6 +113,7 @@ function canSwitch(option: Option, agent: string) {
 }
 
 type Review = {
+  sending: boolean;
   choice: Option;
   scope: { scopeKey: string };
   previous: string | undefined;
@@ -138,6 +141,7 @@ export function useLocalMode(
   const agent = external?.targetKey;
   const revision = external?.modeRevision;
   const unconfirmed = external?.unconfirmedMode;
+  const archived = external?.archivedMode;
   const current = unconfirmed === undefined ? external?.mode : undefined;
   const root = conversation?.project?.path ?? `~/.capybara/workspace/${deviceId}`;
   const managed = owner && external?.extension === "local-agents" && !!deviceId;
@@ -148,11 +152,13 @@ export function useLocalMode(
     enabled: owner && !!deviceId && !!external,
     refetchInterval: managed ? 10000 : false,
   });
-  const device = owner
-    ? read.data?.targets
-        .find((x) => x.extension === external?.extension && x.target.key === agent)
-        ?.target.devices.find((d) => d.deviceId === deviceId)
-    : undefined;
+  const deviceOf = (data: typeof read.data) =>
+    owner
+      ? data?.targets
+          .find((x) => x.extension === external?.extension && x.target.key === agent)
+          ?.target.devices.find((d) => d.deviceId === deviceId)
+      : undefined;
+  const device = deviceOf(read.data);
   const scopeKey = JSON.stringify([
     orgId,
     id,
@@ -180,6 +186,7 @@ export function useLocalMode(
     ready &&
     device.modes.includes(ask.choice) &&
     ask.scope === scope &&
+    (!ask.sending || (archived === ask.choice.id && unconfirmed === archived)) &&
     ask.previous === (current ?? unconfirmed) &&
     ask.launch.expectedRevision === revision
       ? ask
@@ -203,7 +210,7 @@ export function useLocalMode(
     invalidates: () => [],
   });
 
-  async function select(mode: string): Promise<ComposerSelectionResult> {
+  async function select(mode: string, sending = false): Promise<ComposerSelectionResult> {
     const choice = device?.modes.find((o) => o.id === mode);
     const policy = choice && projected(choice);
     if (
@@ -218,9 +225,9 @@ export function useLocalMode(
     )
       return { status: "cancelled" };
     const launch = { deviceId, agent, root, mode, expectedRevision: revision };
-    if (policy.restarts || policy.requiresOwnerReview) {
+    if (sending || policy.restarts || policy.requiresOwnerReview) {
       const accepted = await new Promise<boolean>((resolve) =>
-        setAsk({ choice, launch, resolve, scope, previous: current ?? unconfirmed }),
+        setAsk({ sending, choice, launch, resolve, scope, previous: current ?? unconfirmed }),
       );
       if (!accepted) return { status: "cancelled" };
     }
@@ -280,10 +287,41 @@ export function useLocalMode(
     }
     if (active.current !== scope) return { status: "cancelled" };
     if (conflict) return { status: "failed", message: t("waiting") };
-    if (policy.restarts) toast.success(t("next"));
+    if (sending) {
+      const fresh = qc.getQueryData<Conversation>(row.queryKey)?.external;
+      const available = deviceOf(qc.getQueryData(targets.queryKey));
+      if (
+        !sameTarget() ||
+        fresh?.modeRevision !== revision + 1 ||
+        fresh.mode !== mode ||
+        fresh.unconfirmedMode !== undefined ||
+        fresh.archivedMode !== undefined ||
+        !available?.modes.includes(choice) ||
+        available.ready === false ||
+        available.restarting
+      )
+        return { status: "failed", message: t("stale") };
+    } else if (policy.restarts) toast.success(t("next"));
     return { status: "applied" };
   }
   const unavailable = t("modeUnavailable");
+  async function confirmArchivedMode() {
+    if (
+      !archived ||
+      archived !== unconfirmed ||
+      revision === undefined ||
+      !agent ||
+      !device?.modes.some((o) => o.id === archived && canSwitch(o, agent)) ||
+      !ready
+    ) {
+      toast.error(ready ? unavailable : t("waiting"));
+      return;
+    }
+    const result = await select(archived, true);
+    if (result.status === "failed") toast.error(result.message);
+    if (result.status === "applied") return revision + 1;
+  }
+  const confirmSend = managed && archived !== undefined ? confirmArchivedMode : undefined;
   const status =
     unconfirmed === undefined
       ? (current ?? chat("pickMode"))
@@ -321,14 +359,15 @@ export function useLocalMode(
   const dialog = reviewing?.choice.policy && (
     <LaunchReview
       switching
+      sending={reviewing.sending}
       label={reviewing.choice.label[locale]}
       full={reviewing.choice.policy.requiresOwnerReview}
-      restart={reviewing.choice.policy.restarts}
+      restart={!reviewing.sending && reviewing.choice.policy.restarts}
       launch={reviewing.launch}
       name={deviceName ?? reviewing.launch.deviceId}
       cancel={() => finish(false)}
       confirm={() => finish(true)}
     />
   );
-  return { device, scopeKey, mode, dialog };
+  return { device, scopeKey, mode, dialog, confirmSend };
 }

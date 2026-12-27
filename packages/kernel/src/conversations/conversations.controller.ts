@@ -249,10 +249,13 @@ function tokenRules(b: RuleBody & { tokens?: MessageToken[] | undefined }, ctx: 
 
 /**
  * `POST …/messages`. On an external conversation only `text` (with `clientMessageId` and the
- * browser context) and `interrupt` (stop the target's current turn first) are taken; the other
- * fields are `conversation.external_fields`, and so is `interrupt` on any other conversation.
+ * browser context), `interrupt` and an optional personal mode revision are taken.
+ * A chat conversation refuses both external-only fields.
  */
-const MessageBody = MessageFields.extend({ interrupt: z.boolean().optional() })
+const MessageBody = MessageFields.extend({
+  interrupt: z.boolean().optional(),
+  expectedLocalModeRevision: z.number().int().positive().optional(),
+})
   .strict()
   .refine(...textRule)
   .superRefine(tokenRules);
@@ -798,16 +801,19 @@ export class ConversationsController {
         event: await this.external.send(org.orgId, id, p.account.id, {
           text: body.text,
           interrupt: body.interrupt ?? false,
+          ...(body.expectedLocalModeRevision !== undefined && {
+            expectedLocalModeRevision: body.expectedLocalModeRevision,
+          }),
           ...(body.clientMessageId !== undefined && { clientMessageId: body.clientMessageId }),
         }),
       };
     };
-    if (body.interrupt !== undefined) {
+    if (body.interrupt !== undefined || body.expectedLocalModeRevision !== undefined) {
       const sent = await toExternal();
       if (sent) return sent;
       throw new ApiError(
         "conversation.external_fields",
-        "interrupt is only for a local agent's conversation",
+        "interrupt and expectedLocalModeRevision are only for local agent conversations",
       );
     }
     // A chat message pays no external lookup: the chat path's own row read refuses an external

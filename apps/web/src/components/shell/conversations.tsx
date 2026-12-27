@@ -366,7 +366,7 @@ export function useConversationGroups(
       await archiveConversation(orgId, v.id, v.archived);
       dropRow(v.id);
     },
-    invalidates,
+    invalidates: ({ id }) => [...invalidates(), keys.org(orgId).conversation(id).row()],
   });
   const remove = useAppMutation({
     fn: async (id: string) => {

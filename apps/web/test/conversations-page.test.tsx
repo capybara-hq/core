@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { useDrawerRecent } from "../src/components/shell/conversations";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { resetNavigation } from "./support/navigation";
 import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
@@ -372,7 +373,9 @@ describe("/conversations", () => {
   });
 
   it("a right click (or long press) opens the row's actions in an action sheet", async () => {
-    await renderRouteWithCache("/conversations", ROUTES);
+    const { client } = await renderRouteWithCache("/conversations", ROUTES);
+    const rowKey = keys.org("o1").conversation("c1").row();
+    client.setQueryData(rowKey, FIRST.conversations[0]);
     const calls = stubApi({
       ...ROUTES,
       [`PATCH ${O}/conversations/c1`]: () => json(200, { conversation: FIRST.conversations[0] }),
@@ -396,6 +399,7 @@ describe("/conversations", () => {
       expect(calls.find((c) => c.method === "PATCH")?.url).toBe(`${O}/conversations/c1`),
     );
     expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ archived: true });
+    expect(client.getQueryState(rowKey)?.isInvalidated).toBe(true);
     expect(document.querySelector('[data-part="action-sheet"]')).toBeNull();
   });
 

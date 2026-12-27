@@ -751,6 +751,8 @@ describe("later calls", () => {
     const withModel = await send(id, { text: "x", effort: "high" });
     expect(withModel.statusCode).toBe(400);
     expect(errCode(withModel)).toBe("conversation.external_fields");
+    const guarded = await send(id, { text: "local only", expectedLocalModeRevision: 1 });
+    expect(guarded.statusCode, guarded.body).toBe(409);
     const interrupt = await send(id, { text: "stop that", interrupt: true });
     expect(interrupt.statusCode, interrupt.body).toBe(202);
     await waitFor(async () => callsOf(id, "send").length === 4, 30_000, "the interrupt");

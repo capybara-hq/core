@@ -4,8 +4,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
-import { bodyOf, json, stubApi } from "./support/api";
-import { CONV, FakeEventSource, renderChatRoute, snapshotDefaults } from "./support/conversation";
+import { bodyOf, json, lastStubRoutes, stubApi } from "./support/api";
+import { draftText, sendComposer } from "./support/composer";
+import {
+  CONV,
+  FakeEventSource,
+  renderChatRoute,
+  snapshotDefaults,
+  userMsg,
+} from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { stubWindowWidth } from "./support/width";
 
@@ -82,6 +89,9 @@ async function setup({
   owner = true,
   afterMode,
   revoked,
+  archivedMode,
+  afterRevision = 8,
+  send,
   post = () => json(409, { message: "pending" }),
 }: {
   locale?: "en" | "zh";
@@ -90,6 +100,9 @@ async function setup({
   mode?: string;
   owner?: boolean;
   afterMode?: string;
+  archivedMode?: string;
+  afterRevision?: number;
+  send?: () => Response;
   revoked?: "before" | "after";
   post?: () => Response | Promise<Response>;
 } = {}) {
@@ -98,7 +111,10 @@ async function setup({
     kind: "external",
     agentId: null,
     deviceId,
-    external: external(revision, mode, revoked === "before"),
+    external: {
+      ...external(revision, mode, revoked === "before"),
+      ...(archivedMode && { archivedMode }),
+    },
   });
   let posted = false;
   const calls = stubApi({
@@ -112,13 +128,16 @@ async function setup({
           ? {
               conversation: {
                 ...row.conversation,
-                external: external(8, afterMode, revoked === "after"),
+                external: external(afterRevision, afterMode, revoked === "after"),
               },
             }
           : row,
       ),
     [`GET ${base}/events`]: () => json(200, { events: [] }),
     [`GET ${org}/conversation-targets`]: () => json(200, targets(restarting)),
+    [`POST ${base}/messages`]:
+      send ??
+      (() => json(409, { error: { code: "conversation.request_closed", message: "closed" } })),
     [`POST ${base}/local-mode`]: () => {
       posted = true;
       return post();
@@ -406,5 +425,177 @@ it.each(["before", "after"] as const)(
       expectedRevision: 7 + count,
       mode: "opaque-4",
     });
+  },
+);
+
+it("keeps a refused draft and guides the owner until they reconfirm the local mode", async () => {
+  const { user, writes } = await setup({
+    mode: "opaque-4",
+    revoked: "before",
+    afterMode: "opaque-4",
+    post: () => json(200, { changed: true }),
+  });
+  const trigger = await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+  sendComposer("keep this");
+  await waitFor(() => expect(writes().map((c) => c.url)).toEqual([`${base}/messages`]));
+  await screen.findByText(en.chat.reconfirmMode);
+  expect(draftText()).toBe("keep this");
+  await user.click(trigger);
+  await user.click(await screen.findByText("Choice 4"));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+  await screen.findByRole("button", { name: "Mode: Choice 4" });
+  await waitFor(() => expect(screen.queryByText(en.chat.reconfirmMode)).toBeNull());
+  expect(draftText()).toBe("keep this");
+  expect(writes()).toHaveLength(2);
+});
+
+const archived = {
+  mode: "opaque-4",
+  archivedMode: "opaque-4",
+  revoked: "before",
+  afterMode: "opaque-4",
+  post: () => json(200, { changed: true }),
+  send: () => json(202, { event: userMsg(1, "resume") }),
+} as const;
+
+async function reviewSend() {
+  await screen.findByRole("button", { name: /Mode: Choice .*unconfirmed/ });
+  sendComposer("resume");
+  return within(await screen.findByRole("dialog", { name: en.owner.resumeMode }));
+}
+
+it("reviews the archived mode and sends the draft once under the refreshed revision", async () => {
+  const { user, writes } = await setup(archived);
+  const review = await reviewSend();
+  expect(review.getByText(/codex · Choice 4 · ~\/\.capybara/)).toBeTruthy();
+  expect(review.getByText(en.owner.yolo)).toBeTruthy();
+  expect(review.queryByText(en.owner.restartSession)).toBeNull();
+  expect(writes()).toHaveLength(0);
+  await user.dblClick(review.getByRole("button", { name: en.owner.confirmSend }));
+  await waitFor(() =>
+    expect(writes().map((c) => c.url)).toEqual([`${base}/local-mode`, `${base}/messages`]),
+  );
+  expect(bodyOf(writes()[0])).toMatchObject({ mode: "opaque-4", deviceId, expectedRevision: 7 });
+  expect(bodyOf(writes()[1])).toMatchObject({ text: "resume", expectedLocalModeRevision: 8 });
+  expect(draftText()).toBe("");
+});
+
+it("requires explicit review even for a low-risk archived mode and keeps the cancelled draft", async () => {
+  const { user, writes } = await setup({ ...archived, mode: "opaque-1", archivedMode: "opaque-1" });
+  const review = await reviewSend();
+  expect(review.queryByText(en.owner.yolo)).toBeNull();
+  await user.click(review.getByRole("button", { name: en.owner.cancel }));
+  expect(writes()).toHaveLength(0);
+  expect(draftText()).toBe("resume");
+});
+
+it.each([
+  { afterMode: "opaque-3" },
+  { afterRevision: 9 },
+  { post: () => json(409, { message: "pending" }) },
+])("keeps the draft if restoration is stale or refused %#", async (change) => {
+  const { user, writes } = await setup({ ...archived, ...change });
+  const review = await reviewSend();
+  await user.click(review.getByRole("button", { name: en.owner.confirmSend }));
+  await screen.findByRole("button", { name: /^Mode: Choice [34]$/ });
+  expect(writes()).toHaveLength(1);
+  expect(draftText()).toBe("resume");
+});
+
+it("never sends from a departed conversation when restoration completes", async () => {
+  const pending = pendingResponse();
+  const { user, writes, navigate } = await setup({ ...archived, post: pending.post });
+  const review = await reviewSend();
+  await user.click(review.getByRole("button", { name: en.owner.confirmSend }));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  await navigate("/chat/c2");
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Mode: Choice/ })).toBeNull());
+  await act(async () => pending.reply(json(200, { changed: true })));
+  expect(writes()).toHaveLength(1);
+});
+
+it("keeps the reviewed revision on retry when the server receipt was lost", async () => {
+  let attempt = 0;
+  const { user, writes } = await setup({
+    ...archived,
+    send: () => {
+      if (++attempt === 1) throw new TypeError("Lost response");
+      return archived.send();
+    },
+  });
+  const review = await reviewSend();
+  await user.click(review.getByRole("button", { name: en.owner.confirmSend }));
+  await user.click(await screen.findByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(writes()).toHaveLength(3));
+  expect(bodyOf(writes()[2])).toEqual(bodyOf(writes()[1]));
+  expect(bodyOf(writes()[2])).toMatchObject({ expectedLocalModeRevision: 8 });
+});
+
+it("reports stale permissions and keeps the draft if the reviewed revision expires during send", async () => {
+  const { user } = await setup({
+    ...archived,
+    send: () => json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
+  });
+  const review = await reviewSend();
+  await user.click(review.getByRole("button", { name: en.owner.confirmSend }));
+  await screen.findByText(en.owner.stale);
+  expect(draftText()).toBe("resume");
+});
+
+it("uses an ordinary send after the owner chooses a different mode", async () => {
+  const { user, writes } = await setup({ ...archived, afterMode: "opaque-1" });
+  await user.click(await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" }));
+  await user.click(await screen.findByText("Choice 1"));
+  await screen.findByRole("button", { name: "Mode: Choice 1" });
+  sendComposer("resume");
+  await waitFor(() => expect(writes()).toHaveLength(2));
+  expect(bodyOf(writes()[1])).not.toHaveProperty("expectedLocalModeRevision");
+});
+
+it.each(["opaque-0", "different", "broken", "removed"])(
+  "keeps the draft when the archived option %s is unavailable",
+  async (mode) => {
+    const { writes } = await setup({ ...archived, mode, archivedMode: mode });
+    await screen.findByRole("button", { name: /Mode: .*unconfirmed/ });
+    sendComposer("resume");
+    await screen.findByText(en.owner.modeUnavailable);
+    expect(writes()).toHaveLength(0);
+    expect(draftText()).toBe("resume");
+  },
+);
+
+it("cancels an archived review when the projected option changes", async () => {
+  const { client, writes } = await setup(archived);
+  await reviewSend();
+  act(() => client.setQueryData(keys.org("o1").conversationTargets(), targets(true)));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writes()).toHaveLength(0);
+  expect(draftText()).toBe("resume");
+});
+
+it.each(["archive notification", "refused send"])(
+  "reviews the previous mode after an in-place unarchive refresh (%s)",
+  async (trigger) => {
+    const { row, client, writes } = await setup({ mode: "opaque-4", revoked: "before" });
+    await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+    const resumed = { ...external(7, "opaque-4", true), archivedMode: "opaque-4" };
+    lastStubRoutes()[`GET ${base}`] = () =>
+      json(200, { conversation: { ...row.conversation, external: resumed } });
+    if (trigger === "archive notification") {
+      act(() => FakeEventSource.instances[0]?.emit("changed", { what: "archived" }));
+    } else {
+      sendComposer("resume");
+      await screen.findByText(en.chat.reconfirmMode);
+    }
+    await waitFor(() =>
+      expect(client.getQueryData(keys.org("o1").conversation("c1").row())).toMatchObject({
+        external: resumed,
+      }),
+    );
+    sendComposer(trigger === "refused send" ? "" : "resume");
+    await screen.findByRole("dialog", { name: en.owner.resumeMode });
+    expect(draftText()).toBe("resume");
+    expect(writes()).toHaveLength(trigger === "refused send" ? 1 : 0);
   },
 );

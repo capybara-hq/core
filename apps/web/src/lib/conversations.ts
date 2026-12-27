@@ -1014,6 +1014,8 @@ export interface ExternalConversationView {
   modeRevision?: number;
   /** Last revoked choice. It is never a grant and requires a new owner decision. */
   unconfirmedMode?: string;
+  /** A previous personal choice revoked by archiving, eligible for explicit review. */
+  archivedMode?: string;
   mode?: string;
 }
 
@@ -1214,6 +1216,8 @@ export interface MessageInput {
   /** Switch the conversation's model from the next run (the agent's own model = back to it). */
   model?: ModelRef;
   effort?: Effort;
+  /** A send confirmed together with restoring an archived local mode. */
+  expectedLocalModeRevision?: number;
   /** A retry after a failed run: the seq of the repeated message. */
   retryOf?: number;
   /** Invoke this skill (phase D): `text` is its arguments. */
@@ -1258,7 +1262,7 @@ const messageBody = (m: MessageInput) => ({
  */
 export interface AgentFirstMessageRequest {
   agentId: string;
-  message: Omit<MessageInput, "retryOf" | "clientMessageId">;
+  message: Omit<MessageInput, "retryOf" | "clientMessageId" | "expectedLocalModeRevision">;
   permission: PermissionSelection;
   deviceId?: string;
   /** One of the device's projects to bind (project root §4.3); undefined: free mode. */
@@ -1575,7 +1579,10 @@ export async function listAllEvents(
 export const postMessage = (orgId: string, id: string, m: MessageInput) =>
   apiFetch<{ event: ConversationEvent }>(`${one(orgId, id)}/messages`, {
     method: "POST",
-    body: JSON.stringify(messageBody(m)),
+    body: JSON.stringify({
+      ...messageBody(m),
+      expectedLocalModeRevision: m.expectedLocalModeRevision,
+    }),
   });
 
 /**
