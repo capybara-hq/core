@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.263
+
+### Patch Changes
+
+- 8b2cb10: After unarchiving a local agent conversation, review the previous mode and send the draft in one confirmation. Other revoked modes still require explicit reselection.
+- cf03f39: Return keyboard focus to the original menu button when a dialog opened from a menu or submenu closes.
+- Updated dependencies [1a3feb2]
+  - @capybara-hq/kernel@0.1.0-rc.233
+
 ## 0.1.0-rc.262
 
 ### Patch Changes
