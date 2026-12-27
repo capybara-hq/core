@@ -3281,6 +3281,7 @@ export type ExternalEvent = {
     type: "tree_ended";
     payload: TreeStop & {
         reason: "exited" | "expired" | "interrupted" | "failed";
+        resume?: "attempt" | "new_conversation" | "unknown";
         error?: string;
     };
 } | {

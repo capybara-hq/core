@@ -512,6 +512,9 @@ export type ExternalEvent =
       type: "tree_ended";
       payload: TreeStop & {
         reason: "exited" | "expired" | "interrupted" | "failed";
+        /** Display only, absent means unknown. An attempt requires durable state for the bound
+         * directory and a separately authorized send. Continuity is never guaranteed. */
+        resume?: "attempt" | "new_conversation" | "unknown";
         /** Short, user-safe diagnostic only. Omit credentials, prompts and process output. */
         error?: string;
       };
@@ -642,14 +645,9 @@ function oneOf<T extends string>(
 
 function treeError(value: unknown, at: string): string | undefined {
   if (value === undefined) return;
-  if (
-    typeof value !== "string" ||
-    value.length > EXTERNAL_EVENT_LIMITS.treeErrorBytes ||
-    bytes(value) > EXTERNAL_EVENT_LIMITS.treeErrorBytes
-  )
-    throw new TypeError(
-      `${at}.error must be text of at most ${EXTERNAL_EVENT_LIMITS.treeErrorBytes} bytes`,
-    );
+  const limit = EXTERNAL_EVENT_LIMITS.treeErrorBytes;
+  if (typeof value !== "string" || value.length > limit || bytes(value) > limit)
+    throw new TypeError(`${at}.error must be text of at most ${limit} bytes`);
   // Remove control, directional and separator characters, including unpaired surrogates.
   return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
 }
@@ -706,6 +704,13 @@ function turnDiagnostic(
     return;
   }
   return clean || undefined;
+}
+
+function treeResume(payload: Record<string, unknown>) {
+  const resume = Object.hasOwn(payload, "resume") ? payload.resume : undefined;
+  if (resume === "attempt" || resume === "new_conversation" || resume === "unknown")
+    return { resume } as const;
+  return {};
 }
 
 /** Rebuild one event from its known fields. Terminal reports require an exact shape. */
@@ -798,19 +803,17 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
       };
     case "tree_ended": {
       strictRecord(e, ["type", "payload"], at);
-      const payload = strictRecord(p, ["service", "placementId", "treeId", "reason", "error"], pa);
+      const fields = ["service", "placementId", "treeId", "reason", "error", "resume"];
+      const payload = strictRecord(p, fields, pa);
       const { service, placementId, treeId } = payload;
       const tree = parseTreeStop({ service, placementId, treeId });
-      const reason = oneOf(payload, "reason", pa, [
-        "exited",
-        "expired",
-        "interrupted",
-        "failed",
-      ] as const);
+      const reasons = ["exited", "expired", "interrupted", "failed"] as const;
+      const reason = oneOf(payload, "reason", pa, reasons);
       const error = treeError(payload.error, pa);
+      const hint = treeResume(payload);
       return {
         type: "tree_ended",
-        payload: { ...tree, reason, ...(error !== undefined && { error }) },
+        payload: { ...tree, reason, ...(error !== undefined && { error }), ...hint },
       };
     }
     case "external_turn": {
