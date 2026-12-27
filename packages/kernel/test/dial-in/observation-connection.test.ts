@@ -201,6 +201,7 @@ it("keeps only the latest pending candidate for a scheduled check after installa
   read.mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
   c.start();
   register();
+  await tick();
   register(next);
   await tick();
   await tick();
@@ -541,4 +542,49 @@ it("drops remaining fragments on backpressure and recovers on a scheduled window
   expect(socket.send).toHaveBeenCalledTimes(9);
   const frames = socket.send.mock.calls.slice(1).map(([bytes]) => decode(bytes, 1024));
   expect(frames.flatMap((f) => f.treeIds)).toEqual(page.map((b) => b.treeId));
+});
+
+it("waits for exact cleanup before registering a replacement and ignores delayed predecessor frames", async () => {
+  const {
+    controller: c,
+    register,
+    retire,
+    generations: g,
+    launch,
+    next,
+    socket,
+    receipts,
+  } = fixture();
+  const { waiting, release } = pause();
+  g.retire.mockImplementationOnce(async () => {
+    await waiting;
+    return true;
+  });
+  c.start();
+  register();
+  await tick();
+  receipts.issue.mockResolvedValueOnce(randomUUID());
+  register(next);
+  await tick();
+  expect(g.retire).toHaveBeenCalledExactlyOnceWith(socket.connection, {
+    type: "retire",
+    ...launch,
+  });
+  expect(g.register).toHaveBeenCalledOnce();
+  register(launch);
+  retire(launch);
+  release();
+  await tick();
+  await tick();
+  await tick();
+  expect(g.register).toHaveBeenCalledTimes(2);
+  expect(socket.send).toHaveBeenCalledTimes(2);
+  register(launch);
+  retire(launch);
+  retire({ ...next, incarnation: randomUUID() });
+  await tick();
+  await tick();
+  await tick();
+  expect(g.retire).toHaveBeenCalledOnce();
+  expect(g.shutdown).not.toHaveBeenCalled();
 });

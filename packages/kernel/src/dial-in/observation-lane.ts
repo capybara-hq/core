@@ -89,6 +89,10 @@ export class ObservationLane {
     private readonly validate: Validate,
     // Retire the shared observation generation without closing the device socket.
     private readonly onControlOverflow: () => void | Promise<void>,
+    // Negative evidence must not sit behind an unrelated PostgreSQL await.
+    private readonly onControl?: (
+      frame: Exclude<LocalObservationMachineFrame, { type: "report" }>,
+    ) => void,
   ) {}
 
   private eligible(f: Launch) {
@@ -186,6 +190,7 @@ export class ObservationLane {
         ({ frame: f }) => f.type !== "register" || f.generation > this.retiredThrough,
       );
     }
+    if (frame.type !== "report" && this.eligible(frame)) this.onControl?.(frame);
     this.queue.push({ frame, cancelled: false });
     this.schedule();
     return true;

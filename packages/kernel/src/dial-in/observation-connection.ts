@@ -57,6 +57,8 @@ export class ObservationController {
   private activation?: Promise<boolean>;
   private closed = false;
   private candidate?: Candidate;
+  private highest = 0;
+  private fence?: Promise<void>;
   private selected: readonly ObservationBinding[] = [];
 
   constructor(
@@ -68,6 +70,7 @@ export class ObservationController {
       socket.maxFrameBytes,
       (frame, current) => this.run(() => this.receive(frame, current)),
       () => this.close(),
+      (frame) => this.control(frame),
     );
   }
 
@@ -148,50 +151,45 @@ export class ObservationController {
     }
   }
 
+  /** Called at admission, after decoding and charging the control budget.
+   * Only the exact prior candidate can be retired. Removing it synchronously
+   * keeps a single fence in flight, even during rapid replacements. */
+  private control(frame: Registration | Retirement) {
+    if (frame.generation < this.highest) return;
+    this.highest = frame.generation;
+    const prior = this.candidate?.frame;
+    if (!prior || frame.generation < prior.generation) return;
+    if (
+      frame.generation === prior.generation &&
+      (frame.type !== "retire" || frame.incarnation !== prior.incarnation)
+    )
+      return;
+    this.fence = this.retire(prior).catch(() => this.close());
+  }
+
   private async receive(frame: LocalObservationMachineFrame, current: () => boolean) {
-    if (!current()) return;
-    if (frame.type === "retire") return this.retire(frame);
+    if (!current() || frame.type === "retire") return;
     if (frame.type === "report") return this.report(frame, current);
-    const previous = this.candidate;
-    if (previous) {
-      if (frame.generation <= previous.frame.generation) return;
-      await this.retire({
-        type: "retire",
-        generation: previous.frame.generation,
-        incarnation: previous.frame.incarnation,
-      });
-      if (!current() || !this.live()) return;
-    }
+    await this.fence;
+    if (!current() || !this.live() || this.candidate || frame.generation !== this.highest) return;
     const candidate = { frame, after: undefined };
     this.candidate = candidate;
     await this.refresh(candidate, "early");
   }
 
-  private async retire(frame: Retirement) {
-    const previous = this.candidate;
-    if (previous && frame.generation < previous.frame.generation) return;
-    if (
-      previous &&
-      frame.generation === previous.frame.generation &&
-      frame.incarnation !== previous.frame.incarnation
-    )
-      return;
+  private async retire(frame: Registration) {
+    if (this.candidate?.frame !== frame) return;
     delete this.candidate;
     this.lane.rotate(undefined);
     this.selected = [];
-    const { generations } = this.stores;
-    const { connection } = this.socket;
-    // Retirement of a later launch also fences the prior active registration.
-    if (previous?.service && previous.frame.generation < frame.generation) {
-      const { generation, incarnation } = previous.frame;
-      if (!(await generations.retire(connection, { type: "retire", generation, incarnation })))
-        return this.close();
-    }
-    const retired = await generations.retire(connection, frame);
-    if (previous?.service) {
-      if (!retired) return this.close();
-      this.hint();
-    }
+    const { generation, incarnation } = frame;
+    const retired = await this.stores.generations.retire(this.socket.connection, {
+      type: "retire",
+      generation,
+      incarnation,
+    });
+    if (!retired) return this.close();
+    this.hint();
   }
 
   private current(candidate: Candidate) {
@@ -246,12 +244,7 @@ export class ObservationController {
 
   private async authorized(service: ObservationService, frame: Registration) {
     if (await revalidateObservationService(this.stores.db, service)) return true;
-    if (this.live())
-      await this.retire({
-        type: "retire",
-        generation: frame.generation,
-        incarnation: frame.incarnation,
-      });
+    if (this.live()) await this.retire(frame);
     return false;
   }
 
