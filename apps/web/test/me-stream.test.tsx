@@ -11,7 +11,7 @@ import {
 } from "../src/components/shell/use-invalidation-stream";
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
 import { keys } from "../src/lib/query/keys";
-import { conversationGroupsQuery } from "../src/lib/query/shell";
+import { conversationGroupsQuery, moreGroupsQuery } from "../src/lib/query/shell";
 import { useShellNotifications } from "../src/lib/use-shell-notifications";
 import { json, stubApi } from "./support/api";
 import { pageElement, testQueryClient } from "./support/render";
@@ -378,6 +378,71 @@ describe("useInvalidationStream", () => {
       await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
     });
     expect(calls.map((c) => c.url)).toEqual(["/api/v1/orgs/o2/conversations/groups?q=Mac"]);
+  });
+
+  it.each(["filtered", "default"])(
+    "rejects a late stop from an inactive %s view across a conversation hint",
+    async (view) => {
+      const first = conversationGroupsQuery("o1", view === "default" ? {} : { q: "A" });
+      const second = conversationGroupsQuery("o1", { q: "B" });
+      let current = first;
+      const replies: ((response: Response) => void)[] = [];
+      stubApi({
+        "GET /api/v1/orgs/o1/conversations/groups?q=B": () => json(200, { groups: [] }),
+        "GET /api/v1/orgs/o1/conversations/groups": () =>
+          new Promise<Response>((resolve) => replies.push(resolve)),
+      });
+      const { qc, result, rerender } = mount(() => {
+        useInvalidationStream("o1");
+        // The drawer observes the default groups even while disabled.
+        useQuery({ ...conversationGroupsQuery("o1"), enabled: false });
+        return useQuery(current);
+      });
+      act(() => last().emit("open"));
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      const signal = vi.mocked(fetch).mock.calls[0]?.[1]?.signal;
+      current = second;
+      rerender();
+      await vi.waitFor(() => expect(result.current.isSuccess).toBe(true));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await act(async () => {
+        last().emit("hint", { kind: "conversation-state" });
+        await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+      });
+      vi.useRealTimers();
+      const stopped = { id: "c", localProcess: { state: "stopped", resume: "attempt" } };
+      await act(async () => replies[0]?.(json(200, { groups: [{ conversations: [stopped] }] })));
+      current = first;
+      rerender();
+      expect(result.current.data).toBeUndefined();
+      expect(signal?.aborted).toBe(true);
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      const fresh = { groups: [{ conversations: [{ id: "c" }] }] };
+      await act(async () => replies[1]?.(json(200, fresh)));
+      await vi.waitFor(() => expect(qc.getQueryData(first.queryKey)).toEqual(fresh));
+    },
+  );
+
+  it("leaves an imperative More groups read to its page generation during a hint", async () => {
+    let release: (response: Response) => void = () => {};
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups?after=cursor": () =>
+        new Promise<Response>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const { qc } = mount(() => useInvalidationStream("o1"));
+    act(() => last().emit("open"));
+    const more = qc.fetchQuery(moreGroupsQuery("o1", "1", { after: "cursor" }));
+    const result = expect(more).resolves.toEqual({ groups: [] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      last().emit("hint", { kind: "conversation-state" });
+      await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+    });
+    vi.useRealTimers();
+    release(json(200, { groups: [] }));
+    await result;
   });
 
   it.each(["reconnect", "conversation-state"])(

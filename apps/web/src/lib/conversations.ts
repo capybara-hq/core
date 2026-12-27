@@ -1410,6 +1410,7 @@ const searchQuery = (s: ConversationSearch) => {
 export const listConversationGroups = (
   orgId: string,
   opts: { perGroup?: number; limit?: number; after?: string } & ConversationSearch = {},
+  signal?: AbortSignal,
 ) =>
   apiFetch<ConversationGroupsPage>(
     `${base(orgId)}/groups${query({
@@ -1418,6 +1419,7 @@ export const listConversationGroups = (
       after: opts.after,
       ...searchQuery(opts),
     })}`,
+    signal ? { signal } : {},
   );
 
 /** History reads request counts and chips on the first page only. */
