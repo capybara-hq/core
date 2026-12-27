@@ -49,7 +49,6 @@ export async function attachSidebarHints(
     "conversations" in page ? page.conversations : groups.flatMap((group) => group.conversations);
   if (!conversations.length) return;
 
-  await attachLocalProcesses(db, scope, conversations);
   const ids = conversations.map((c) => c.id);
   const displayId = sql<string | null>`
     CASE WHEN conversations.id = ANY(${ids}::text[]) THEN conversations.id END
@@ -89,4 +88,11 @@ export async function attachSidebarHints(
   }
   for (const group of groups) assign(group, byGroup.get(group.key));
   for (const conversation of conversations) assign(conversation, byId.get(conversation.id));
+  // A replacement can commit between snapshots. Keep a pending decision visible
+  // and never pair it with an end from a different launch.
+  await attachLocalProcesses(
+    db,
+    scope,
+    conversations.filter((c) => !c.pendingActions?.length),
+  );
 }

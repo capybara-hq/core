@@ -540,7 +540,7 @@ async function sidebar(read: Req, id: string, query = "") {
 }
 
 it("shows only the owner's latest accepted terminal launch on grouped and overflow pages", async () => {
-  const { id, who, launch, treeId, placement_id } = await withOrgScope(orgId, () =>
+  const { id, who, launch, treeId, placement_id, ask, append } = await withOrgScope(orgId, () =>
     localLaunch(db, orgId, accountId),
   );
   const spies = [serveLocal(a), serveLocal(b)];
@@ -568,6 +568,13 @@ it("shows only the owner's latest accepted terminal launch on grouped and overfl
       await launch().set({ stop_acknowledged: true }).execute();
       await check("unknown");
       await launch().set({ death_reported: true }).execute();
+      await check("attempt");
+      // A decision for the replacement can become visible between list reads.
+      // Keep the action and omit any contradictory stop from the same response.
+      await ask("replacement", "approval", "allow");
+      await check();
+      expect((await sidebar(readB, id)).row?.pendingActions).toEqual(["approval"]);
+      await append("external_request_closed", "replacement", { reason: "cancelled" });
       await check("attempt");
       expect((await sidebar(await session(b, "other"), id)).row).toBeUndefined();
       const service = a.app.get(ConversationsService);
