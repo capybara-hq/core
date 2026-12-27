@@ -45,7 +45,7 @@ const generic = sql`
 
 // Mirror readEnrollment and serverAllows for every candidate in one snapshot. Check
 // the ceiling again with the SDK below, including its revision and strict shape.
-const enrolled = sql`
+export const enrolled = sql`
   JOIN capybara.devices dev ON dev.id=c.device_id AND dev.org_id=c.org_id
     AND dev.owner_account_id=c.account_id AND dev.owner_kind='personal'
     AND dev.deleted_at IS NULL AND dev.logged_out_at IS NULL
@@ -104,7 +104,9 @@ const local = sql`
   ${resolutionKey}
   WHERE c.extension='local-agents' AND ${currentTreeAuthority} AND ${unresolved}`;
 
-function currentCeiling(row: Candidate): boolean {
+export function currentCeiling(
+  row: Pick<Candidate, "epoch" | "consent" | "consent_revision">,
+): boolean {
   if (row.epoch === null) return true;
   try {
     const ceiling = parseMachineConsent(row.consent);
