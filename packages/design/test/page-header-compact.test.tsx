@@ -372,8 +372,7 @@ describe("the compact detail title (spec §5.2 Classes)", () => {
     const rules = parseCss(css("shell.css"));
     const line = rules.find(
       (r) =>
-        r.at === "not all and (min-width: 600px)" &&
-        r.selector === '[data-template="DetailPage"] .cb-pageheader-titleline',
+        r.at === null && r.selector === '[data-template="DetailPage"] .cb-pageheader-titleline',
     )?.decls;
     expect(line?.["flex-wrap"]).toBe("wrap");
   });

@@ -729,6 +729,11 @@
   column-gap: var(--cb-space-3);
   row-gap: var(--cb-space-1);
 }
+/* In a facts grid the available width depends on both label columns. Preserve full values. */
+.cb-kv[data-columns="2"][data-variant="facts"] .cb-kv-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .cb-kv[data-columns="2"] > .cb-kv-row {
   display: contents;
 }

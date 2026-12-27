@@ -2,4 +2,4 @@
 "@capybara-hq/capybara": patch
 ---
 
-Keep compact detail titles visible by wrapping version and status labels when space runs out.
+Keep detail titles visible as metadata wraps. Group platform plugin facts and simplify extension navigation.

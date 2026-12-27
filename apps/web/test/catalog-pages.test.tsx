@@ -6076,8 +6076,11 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
     expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(LONG);
     const block = document.querySelector('[data-part="detail-facts"]');
     expect(block?.textContent).not.toContain("Use when a meeting ends.");
-    // The facts are one KeyValue in that block
+    // Keep package metadata together, with prose values and an intrinsic label column.
+    expect(block?.querySelector(".cb-card")).toBeTruthy();
     const facts = block?.querySelector('[data-part="key-value"]');
+    expect(facts?.getAttribute("data-variant")).toBe("facts");
+    expect(facts?.getAttribute("data-columns")).toBe("2");
     expect(facts?.textContent).toContain(d.fields.publisher);
     expect(facts?.textContent).toContain(d.fields.owner);
     // 删除 is a destructive item of the head's ⋯ menu, not a button in the page
