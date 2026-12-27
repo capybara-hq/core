@@ -43,19 +43,19 @@ import type { PermissionSet } from "./permission-set.js";
  * needs live in `permission-diff.ts`.
  */
 
+type OrgKey = string | Expression<string>;
 type GrantsDb = KernelDatabase & { g: KernelDatabase["extension_revision_grants"] };
-
 /** Whether live `auto` grants count here (they never do in production). */
 const autoGrantsCount = (): boolean => autoGrantRefusal() === undefined;
 
 /** The live grants (`g`), without the `auto` ones where they do not count. */
-function liveGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool> {
+export function liveGrant(eb: ExpressionBuilder<GrantsDb, "g">): Expression<SqlBool> {
   const live = eb("g.state", "in", ["approved", "partially_revoked"]);
   return autoGrantsCount() ? live : eb.and([live, eb("g.authority", "<>", "auto")]);
 }
 
 /** `g` serves the key (an SQL text expression): granted, neither revoked nor retired. */
-function servesKey(key: RawBuilder<unknown> | string): RawBuilder<boolean> {
+export function servesKey(key: RawBuilder<unknown> | string): RawBuilder<boolean> {
   // parenthesized: `?` binds tighter than `||`, so a concatenated key would apply to its left part
   const k = typeof key === "string" ? sql`${key}::text` : sql`(${key})`;
   return sql<boolean>`(g.keys ? ${k} and not (g.disabled_keys ? ${k}) and not (g.retired_keys ? ${k}))`;
@@ -150,7 +150,7 @@ const grants = (db: Pick<KernelSchemaDb, "selectFrom">) =>
   db.selectFrom("extension_revision_grants as g");
 
 /** Whether a live grant's scope reaches this org, including the exact named generation. */
-function grantReachesOrg(eb: ExpressionBuilder<GrantsDb, "g">, orgId: string | Expression<string>) {
+export function grantReachesOrg(eb: ExpressionBuilder<GrantsDb, "g">, orgId: OrgKey) {
   return eb.or([
     eb("g.approval_scope", "<>", "named"),
     eb.exists(
