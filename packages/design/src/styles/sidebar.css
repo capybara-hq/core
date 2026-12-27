@@ -578,6 +578,13 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   background: transparent;
   color: var(--cb-ink);
 }
+.cb-sidebar-action {
+  flex: none;
+  color: var(--cb-warn);
+  font-size: var(--cb-type-micro-size);
+  font-weight: 500;
+  white-space: nowrap;
+}
 .cb-sidebar-row-menu {
   display: inline-grid;
   flex: none;
@@ -601,7 +608,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
 .cb-sidebar-row-menu > * {
   grid-area: 1 / 1;
 }
-.cb-sidebar-row-menu .cb-icon {
+.cb-sidebar-row-menu:has(.cb-sidebar-time) .cb-icon {
   visibility: hidden;
 }
 .cb-sidebar-row:is(:hover, :focus-within) .cb-sidebar-row-menu .cb-icon,
