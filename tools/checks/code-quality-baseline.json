@@ -2376,11 +2376,6 @@
   "packages/kernel/src/themes/themes.service.ts": {
     "nestedTernaries": 2
   },
-  "packages/kernel/src/tools/approvals.service.ts": {
-    "lines": 4036,
-    "complexFunctions": 4,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/tools/builtins/artifacts.ts": {
     "complexFunctions": 1
   },
