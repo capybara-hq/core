@@ -1784,11 +1784,6 @@
     "lines": 888,
     "complexFunctions": 1
   },
-  "packages/kernel/src/extensions/isolated/revision.ts": {
-    "lines": 3396,
-    "complexFunctions": 8,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/extensions/isolated/rpc-frame.ts": {
     "complexFunctions": 2
   },
