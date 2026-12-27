@@ -176,14 +176,14 @@ export function useNewConversationPage(
   // A local row or sidebar link stays local even while its target is missing.
   const requested = picked ?? preferredAgent;
   const local = requested?.startsWith("target:") === true;
+  const pin = useState(preferredDevice);
   const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(
     orgId,
     local ? requested : null,
-    preferredDevice,
+    pin[0],
   );
   const targets = targetsRead.data?.targets ?? [];
   const pickedTarget = targets.find((x) => targetRowId(x) === requested);
-  // Wait for the most recent agent before resolving a default.
   const agent = local
     ? undefined
     : (usable.find((a) => a.id === picked) ??
@@ -262,7 +262,7 @@ export function useNewConversationPage(
   });
   const devices = devicesRead.data;
   const targetDevices = local ? (pickedTarget?.target.devices ?? []) : undefined;
-  const device = useDeviceChoice(orgId, devicesRead, targetDevices, preferredDevice);
+  const device = useDeviceChoice(orgId, devicesRead, pin, targetDevices);
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);

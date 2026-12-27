@@ -681,7 +681,7 @@ export function ComposerBar({
    * Its files can be referenced from the + menu (Project files); a change of it drops their
    * tokens.
    */
-  project?: { deviceId: string; name: string } | undefined;
+  project?: { deviceId: string; name: string; path?: string } | undefined;
   /**
    * The conversation takes text only (a local agent's, external conversations): the + button is
    * disabled, pasted and dropped files are not taken, and `/` and `@` stay plain text.
@@ -744,7 +744,8 @@ export function ComposerBar({
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [argsFor, setArgsFor] = useState<ConnectorPrompt | null>(null);
   // Results from a previous scope cannot insert text into the current draft.
-  const menuKey = JSON.stringify([selection.scopeKey, project?.deviceId, project?.name]);
+  const projectKey = project && JSON.stringify([project.deviceId, project.name, project.path]);
+  const menuKey = JSON.stringify([selection.scopeKey, projectKey]);
   const [menuScope, setMenuScope] = useState({ key: menuKey });
   const liveScope = useRef(menuScope);
   useLayoutEffect(() => {
@@ -777,8 +778,6 @@ export function ComposerBar({
   }, []);
 
   // Another project (the new conversation's picker) has other files: their tokens go.
-  const projectKey =
-    project === undefined ? null : JSON.stringify([project.deviceId, project.name]);
   const projectAt = useRef(projectKey);
   useEffect(() => {
     if (projectAt.current === projectKey) return;

@@ -1949,6 +1949,84 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(body).not.toHaveProperty("project");
   });
 
+  it("drops old project files only after choosing a same-name replacement directory", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache("/", {
+      ...routes(),
+      [`GET ${ORG}/devices/e1/projects`]: () => json(200, projects("/old")),
+    });
+    await choose(en.chat.projectGroup, /core/);
+    appendTokens([{ kind: "projectFile", id: "README", label: "README" }]);
+    typeComposer("keep");
+    const before = draftSegments();
+    act(() => {
+      client.setQueryData(keys.org("o1").deviceProjects("e1"), projects("/new"));
+    });
+    await screen.findByText(en.chat.external.failures.invalid_cwd);
+    expect(draftSegments()).toEqual(before);
+    await choose(en.chat.projectGroup, /core/);
+    await vi.waitFor(() => expect(draftText()).toBe("keep"));
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ deviceId: "e1", project: "core", message: { text: "keep" } });
+    expect(body).not.toHaveProperty("message.tokens");
+  });
+
+  it("lets a sole native agent return to automatic device selection after losing its last machine", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(
+      "/",
+      routes({ agents: AGENTS.agents.slice(0, 1) }),
+    );
+    await choose(en.chat.pickDevice, /Build box/);
+    typeComposer("keep");
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), { ...DEVICES, items: [], providers: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    sendComposer();
+    expect(draftText()).toBe("keep");
+    await choose(en.chat.pickDevice, new RegExp(en.chat.modeTier.auto));
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), DEVICES);
+    });
+    await vi.waitFor(() =>
+      expect(picker(en.chat.pickDevice)?.textContent).toContain(en.devices.personal),
+    );
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ agentId: "ag1", message: { text: "keep" } });
+    expect(body).toHaveProperty("deviceId", "e1");
+  });
+
+  it("follows up both lists after foreground when only the original machine is ready at first", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const first = deviceOptions("e1", true);
+    const second = deviceOptions("e2", true);
+    let targets = 0;
+    let devices = 0;
+    stubApi({
+      ...routes(),
+      [`GET ${ORG}/devices`]: () =>
+        json(200, ++devices === 1 ? { ...DEVICES, items: DEVICES.items.slice(0, 1) } : DEVICES),
+      [`GET ${ORG}/conversation-targets`]: () =>
+        json(200, { targets: [++targets === 1 ? codex(first) : codex(first, second)] }),
+    });
+    await renderRouteWithCache(`${codexPath}&deviceId=e1`, withTargets([codex(first, second)]));
+    await choose(en.chat.pickDevice, /Build box/);
+    typeComposer("keep");
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await screen.findByText(en.chat.targetNotReady);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await vi.waitFor(() => expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box"));
+    expect(draftText()).toBe("keep");
+    expect([targets, devices]).toEqual([2, 2]);
+  });
+
   it("lists targets after agents", async () => {
     const item = targetItem("codex", "Codex CLI", [deviceOptions("e1", true)]);
     await renderRouteWithCache(

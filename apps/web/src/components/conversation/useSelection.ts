@@ -277,49 +277,51 @@ export function useSelection(
 }
 
 /** Keep the hydrated first paint. A return from setup may precede the first service report. */
-export function useDraftDiscovery(
-  orgId: string,
-  requested: string | null,
-  preferredDevice: string | null,
-) {
+export function useDraftDiscovery(orgId: string, requested: string | null, picked: string | null) {
   const qc = useQueryClient();
   const targetsQ = conversationTargetsQuery(orgId);
   const devicesQ = devicesQuery(orgId);
   // Hydration restores the answer without the query function. A browser observer (including
   // LocalMode) installs the function, so a later visit must refresh even a fresh cache.
-  const [entry] = useState(() => {
+  const [client] = useState(() => {
     const cached = qc.getQueryCache().find(targetsQ);
-    const client = !cached || cached.options.queryFn !== undefined;
-    const reads = cached?.state.dataUpdateCount ?? 0;
-    return {
-      client,
-      reads: reads + Number(client),
-      devices: qc.getQueryState(devicesQ.queryKey)?.dataUpdateCount,
-    };
+    return !cached || cached.options.queryFn !== undefined;
   });
-  const [followUp, setFollowUp] = useState(entry.reads);
+  // Each list may need one more read after the first answer on entry or return.
+  const budget = useCallback(
+    (offset: 0 | 1) => {
+      const count = (key: readonly unknown[]) =>
+        (qc.getQueryState(key)?.dataUpdateCount ?? 0) + offset;
+      return {
+        devices: count(keys.org(orgId).devices()),
+        targets: count(keys.org(orgId).conversationTargets()),
+        hydrated: !offset,
+      };
+    },
+    [qc, orgId],
+  );
+  const [followUp, setFollowUp] = useState(() => budget(client ? 1 : 0));
   useEffect(
     () =>
       onForeground((event) => {
         if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
         const targetKey = keys.org(orgId).conversationTargets();
-        setFollowUp((qc.getQueryState(targetKey)?.dataUpdateCount ?? 0) + 1);
+        setFollowUp(budget(1));
         for (const queryKey of [targetKey, keys.org(orgId).devices()])
           void qc.invalidateQueries({ queryKey, exact: true });
       }),
-    [orgId, qc],
+    [orgId, qc, budget],
   );
-  const refetchOnMount = entry.client ? ("always" as const) : true;
-  const wanted = (id: string) => preferredDevice === null || id === preferredDevice;
+  const refetchOnMount = client ? ("always" as const) : true;
+  const wanted = (id: string) => picked === null || id === picked;
   const devicesRead = useQuery({
     ...devicesQ,
     refetchOnMount,
     retryOnMount: retryOnMountOf(devicesQ.queryKey),
     refetchInterval: ({ state }) =>
-      !entry.client &&
       requested !== null &&
       state.status === "success" &&
-      state.dataUpdateCount === entry.devices &&
+      state.dataUpdateCount === followUp.devices &&
       !state.data?.items.some((d) => wanted(d.id) && devicePickable(d))
         ? 3000
         : false,
@@ -329,10 +331,10 @@ export function useDraftDiscovery(
     refetchOnMount,
     retryOnMount: retryOnMountOf(targetsQ.queryKey),
     refetchInterval: ({ state }) => {
-      if (state.status !== "success" || state.dataUpdateCount !== followUp) return false;
+      if (state.status !== "success" || state.dataUpdateCount !== followUp.targets) return false;
       if (requested === null) {
         if (!devicesRead.data?.items.some(deviceHasOwner)) return false;
-        if (!entry.client && followUp === entry.reads && state.data?.targets.length) return false;
+        if (followUp.hydrated && state.data?.targets.length) return false;
       } else {
         const tool = state.data?.targets.find((t) => targetRowId(t) === requested);
         if (
@@ -347,7 +349,7 @@ export function useDraftDiscovery(
 }
 
 export type DeviceChoice = {
-  draftProject?: { deviceId: string; name: string };
+  draftProject?: { deviceId: string; name: string; path: string };
   onNative?: () => void;
   blocked?: boolean;
   isCurrent?: () => boolean;
@@ -363,6 +365,7 @@ export type DeviceChoice = {
 
 /** A project item's id in the project picker; the bare prefix is free mode. */
 const PROJECT_ITEM = "project:";
+const AUTO_DEVICE = "auto-device";
 
 /**
  * The last used, default or first usable device starts the draft. Picking a device or project,
@@ -372,19 +375,14 @@ const PROJECT_ITEM = "project:";
 export function useDeviceChoice(
   orgId: string,
   { data: fullList, isPending }: { data: DeviceList | undefined; isPending: boolean },
-  /**
-   * A local agent is chosen: only the devices it is on are listed, one where it is not ready is
-   * shown disabled with the readiness hint, and the single device left is locked.
-   */
+  [picked, setPicked]: [string | null, (choice: string | null) => void],
   target?: readonly TargetDeviceOptions[],
-  preferredDevice: string | null = null,
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
   const common = useTranslations("common");
   const nameOf = useDeviceName();
   const qc = useQueryClient();
-  const [picked, setPicked] = useState(preferredDevice);
   /** Choosing a directory pins its device as well as the project name and path. */
   const [pickedProject, setPickedProject] = useState<{ name: string; path: string } | null>(null);
   const [creating, setCreating] = useState(false);
@@ -404,10 +402,13 @@ export function useDeviceChoice(
   // Bind the first resolved local device, including when it was the sole option.
   if (target !== undefined && id !== undefined && picked === null) setPicked(id);
   const noDevice = fullList !== undefined && chosenDeviceId(fullList) === undefined;
+  const offerAutomatic = missing && noDevice && target === undefined && !pickedProject;
   const draft = {
     ...(pickedProject &&
-      picked && { draftProject: { deviceId: picked, name: pickedProject.name } }),
-    ...(noDevice && !pickedProject && { onNative: () => setPicked(null) }),
+      picked && {
+        draftProject: { deviceId: picked, name: pickedProject.name, path: pickedProject.path },
+      }),
+    ...(target && noDevice && !pickedProject && { onNative: () => setPicked(null) }),
   };
   const unavailable =
     missing || (target !== undefined && !id)
@@ -441,14 +442,12 @@ export function useDeviceChoice(
   }
   if (
     list === undefined ||
-    (!pickedProject && !deviceChoiceShown(list)) ||
+    (!offerAutomatic && !pickedProject && !deviceChoiceShown(list)) ||
     (target !== undefined && !list.items.length)
   ) {
     return { ...draft, ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
   }
-  if (!pickedProject && list.items.length === 0) {
-    // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a
-    // provider is on, so a device can be created)
+  if (!offerAutomatic && !pickedProject && list.items.length === 0) {
     return {
       ...draft,
       ...unavailable,
@@ -512,14 +511,15 @@ export function useDeviceChoice(
     isCurrent,
     ...(lost && id !== undefined
       ? { blocked: true, unavailable: t("external.failures.invalid_cwd") }
-      : !missing && target === undefined && id === undefined && list.providers.length === 0
+      : !missing && target === undefined && noDevice && list.providers.length === 0
         ? { unavailable: t("deviceOffline") }
         : unavailable),
     picker: locked ?? {
       label: t("pickDevice"),
-      value: list.items.length ? name : t("noDevice"),
-      disabled: !list.items.length,
+      value: name,
+      disabled: !offerAutomatic && !list.items.length,
       groups: [
+        ...(offerAutomatic ? [{ items: [{ id: AUTO_DEVICE, label: t("modeTier.auto") }] }] : []),
         {
           items: list.items.map((e) => ({
             id: e.id,
@@ -534,7 +534,7 @@ export function useDeviceChoice(
       onPick: (choice) => {
         // a project belongs to its device: another device (even back to this one) starts free
         if (choice !== id) setPickedProject(null);
-        setPicked(choice);
+        setPicked(choice === AUTO_DEVICE ? null : choice);
       },
     },
     ...(projectsLoading
