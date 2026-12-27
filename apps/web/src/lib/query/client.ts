@@ -12,12 +12,11 @@ import { ApiClientError } from "../api";
  * first page's generation discards their result without reporting a user error. */
 export function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
   const first: QueryFilters = {
-    queryKey,
     type: "active",
     predicate: (q) => q.state.data === undefined,
   };
-  if (!qc.isFetching(first)) void qc.invalidateQueries({ queryKey });
-  else void qc.cancelQueries(first).then(() => qc.invalidateQueries({ queryKey }));
+  if (!qc.isFetching({ ...first, queryKey })) void qc.invalidateQueries({ queryKey });
+  else void qc.cancelQueries({ ...first, queryKey }).then(() => qc.invalidateQueries({ queryKey }));
 }
 
 /** A kernel error as it crosses the server -> client boundary (plain, serializable). */
