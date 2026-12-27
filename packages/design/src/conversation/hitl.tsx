@@ -393,7 +393,7 @@ function stackActions(count: number) {
  * (the first scope) last, at the thumb's end of the row.
  */
 function useActionOrder() {
-  // the mobile order follows the mobile sizes (compact or touch, design spec §2.5)
+  // Action order follows the pointer, independently of window width (design spec §2.5).
   const touch = useMobileSizes() === true;
   return (approve: ReactNode[], deny: ReactNode, touchDeny: ReactNode): ReactNode[] =>
     touch ? [touchDeny, ...approve.slice(1), ...approve.slice(0, 1)] : [...approve, deny];
