@@ -27,6 +27,7 @@ import {
 } from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
 import { commandTag } from "./helpers/command-tag.js";
+import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { sealWorkspaceRuntime } from "./runtime-seal.js";
 
 // restricted workers launch only from a verified, sealed runtime closure (B-7)
@@ -1265,6 +1266,8 @@ it("keeps a dispatched command behind its durable launch gate throughout recover
 });
 
 it("preserves completion when publishing the background start time fails after release", async () => {
+  // Keep unrelated Darwin exits out of this journal assertion. The real worker still has to exit.
+  if (process.platform === "darwin") scopeMacFixtureProcesses();
   const { stateDir } = await fixture();
   const tag = commandTag("start-time");
   const prefix = linuxReceiptPrefix(stateDir, "d");
