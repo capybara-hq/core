@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.266
+
+### Patch Changes
+
+- 14d2f87: Allow a single visualization to fill a detail page while keeping the standard content width and bottom inset.
+- 1428fe2: Increase contrast for secondary sidebar text, including group labels and the Show more action. Keep the sidebar collapse and drawer close buttons fully reachable on touchscreens.
+  Align touch conversation titles and actions, and keep navigation and recent conversations reachable in short windows.
+
 ## 0.1.0-rc.265
 
 ### Patch Changes
