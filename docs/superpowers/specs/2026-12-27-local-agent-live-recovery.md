@@ -47,4 +47,4 @@ Use design components, existing scoped queries, bilingual UI copy and determinis
 No public SDK, wire, grant, storage, kernel or device changes. Ship web image and official plugin
 changesets independently. User approves plugin installation and any host files.
 
-A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
