@@ -306,43 +306,60 @@ test("completed reply shares a stable footer with its usage popover", async ({ p
   }
 });
 
-test("a virtualized process keeps its left hover inset on the reading axis", async ({ page }) => {
-  await signIn(page);
-  const org = await currentOrg(page);
-  const agent = await createAgent(page, org, "Process inset");
-  await openConversation(page, org, agent);
-  await send(page, "tool:TaskList:{}");
-  const entry = page.locator('[data-entry="process"]');
-  await expect(entry).toHaveCSS("content-visibility", "auto");
-  const head = entry.locator(".cb-process-head button.cb-tool-line");
-  await expect(head).toBeVisible();
-  await head.hover({ position: { x: 2, y: 12 } });
-  await expect
-    .poll(() =>
-      head.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(r.left + 2, r.top + 12));
-      }),
-    )
-    .toBe(true);
-  const chips = head.locator(".cb-process-chips");
-  const before = await chips.boundingBox();
-  await head.click();
-  expect(await chips.boundingBox()).toEqual(before);
+for (const touch of [false, true]) {
+  test.describe(touch ? "touch" : "mouse", () => {
+    test.use({ hasTouch: touch });
+    test("a virtualized process keeps its left hover inset on the reading axis", async ({
+      page,
+    }) => {
+      await signIn(page);
+      const org = await currentOrg(page);
+      const agent = await createAgent(page, org, "Process inset");
+      await openConversation(page, org, agent);
+      if (touch) {
+        await composer(page).fill("tool:TaskList:{}");
+        await page.locator('[data-part="send"]').tap();
+      } else {
+        await send(page, "tool:TaskList:{}");
+      }
+      const entry = page.locator('[data-entry="process"]');
+      await expect(entry).toHaveCSS("content-visibility", "auto");
+      const head = entry.locator(".cb-process-head button.cb-tool-line");
+      await expect(head).toBeVisible();
+      await head.hover({ position: { x: 2, y: 12 } });
+      await expect
+        .poll(() =>
+          head.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(r.left + 2, r.top + 12));
+          }),
+        )
+        .toBe(true);
+      const chips = head.locator(".cb-process-chips");
+      const before = await chips.boundingBox();
+      await head.click();
+      expect(await chips.boundingBox()).toEqual(before);
 
-  await page.setViewportSize({ width: 390, height: 844 });
-  const mark = entry.locator('[data-part="rail-gutter"]').first();
-  const step = entry.locator(".cb-rail-body button.cb-tool-line").first();
-  await expect(step).toBeVisible();
-  const touch = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
-  await expect(head).toHaveCSS("height", touch ? "44px" : "28px");
-  const icon = await mark.boundingBox();
-  const line = await step.boundingBox();
-  const parent = await chips.boundingBox();
-  if (!icon || !line || !parent) throw new Error("Missing process geometry");
-  expect(icon.y + icon.height / 2).toBeCloseTo(line.y + line.height / 2, 0);
-  expect(icon.x).toBeCloseTo(parent.x, 0);
-  if (touch) {
-    expect(await head.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("34px");
-  }
-});
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mark = entry.locator('[data-part="rail-gutter"]').first();
+      const step = entry.locator(".cb-rail-body button.cb-tool-line").first();
+      await expect(step).toBeVisible();
+      const usage = page.locator("button.cb-run-total").last();
+      await expect(usage).toHaveCSS("height", touch ? "44px" : "28px");
+      await expect(head).toHaveCSS("height", touch ? "44px" : "28px");
+      const icon = await mark.boundingBox();
+      const line = await step.boundingBox();
+      const parent = await chips.locator(".cb-process-chip").first().boundingBox();
+      if (!icon || !line || !parent) throw new Error("Missing process geometry");
+      expect(icon.y + icon.height / 2).toBeCloseTo(line.y + line.height / 2, 0);
+      expect(icon.x + icon.width / 2).toBeCloseTo(parent.x + parent.width / 2, 0);
+      if (touch) {
+        expect(await head.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("34px");
+      } else {
+        await head.focus();
+        await page.keyboard.press("Enter");
+        await expect(head).toHaveCSS("outline-offset", "-1px");
+      }
+    });
+  });
+}
