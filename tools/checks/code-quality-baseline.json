@@ -1757,11 +1757,6 @@
   "packages/kernel/src/extensions/isolated/lane-groups.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/extensions/isolated/lanes.ts": {
-    "lines": 3990,
-    "complexFunctions": 8,
-    "nestedTernaries": 5
-  },
   "packages/kernel/src/extensions/isolated/loopback-listing.ts": {
     "complexFunctions": 1
   },
