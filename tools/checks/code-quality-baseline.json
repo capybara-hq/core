@@ -1407,9 +1407,6 @@
   "packages/kernel/src/conversations/conversations.controller.ts": {
     "lines": 1015
   },
-  "packages/kernel/src/conversations/conversations.service.ts": {
-    "lines": 3410
-  },
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
   },
