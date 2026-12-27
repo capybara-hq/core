@@ -1046,6 +1046,10 @@ button.cb-run-total {
   outline: 1px solid var(--cb-accent);
   outline-offset: -1px;
 }
+/* The usage pill paints its open state inside the larger popover trigger. */
+button.cb-run-total[data-cb-trigger][data-state="open"][aria-expanded="true"] {
+  background: transparent;
+}
 button.cb-run-total {
   position: relative;
   &:is([aria-expanded="true"], :hover) {
