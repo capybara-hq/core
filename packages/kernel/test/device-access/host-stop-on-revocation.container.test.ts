@@ -1137,6 +1137,38 @@ async function acknowledgedLaunch() {
   return { ...start, launch, hints, owner };
 }
 
+async function pruneStoppedBinding(treeId: string) {
+  await db
+    .updateTable("device_work_bindings")
+    .set({ stopped_at: sql<Date>`clock_timestamp()-interval '1 hour'` })
+    .where("org_id", "=", orgId)
+    .where("tree_id", "=", treeId)
+    .execute();
+  await withOrgScope(orgId, () => b.app.get(GrantRepair).repair(orgId));
+  expect(
+    await db
+      .selectFrom("device_work_bindings")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", treeId)
+      .execute(),
+  ).toHaveLength(0);
+}
+
+it("keeps the stop acknowledgement without a resume hint when the first death arrives after pruning", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  await pruneStoppedBinding(launch.treeId);
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: launch.treeId,
+    outcome: "accepted",
+    stop_acknowledged: true,
+    death_reported: false,
+    resume: null,
+  });
+  expect(hints()).toEqual([owner]);
+});
+
 it("publishes a late disposition after commit only and freezes the first matched report", async () => {
   const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
   const queued = vi.spyOn(a.app.get(InvalidationHints), "publishAfterCommit");
@@ -1810,21 +1842,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
         30000,
         "terminal tree settlement",
       );
-      await db
-        .updateTable("device_work_bindings")
-        .set({ stopped_at: sql<Date>`clock_timestamp()-interval '1 hour'` })
-        .where("org_id", "=", orgId)
-        .where("tree_id", "=", treeId)
-        .execute();
-      await withOrgScope(orgId, () => b.app.get(GrantRepair).repair(orgId));
-      expect(
-        await db
-          .selectFrom("device_work_bindings")
-          .select("id")
-          .where("org_id", "=", orgId)
-          .where("tree_id", "=", treeId)
-          .execute(),
-      ).toHaveLength(0);
+      await pruneStoppedBinding(treeId);
     }
     await withOrgScope(orgId, () =>
       mirror.appendExternal(
