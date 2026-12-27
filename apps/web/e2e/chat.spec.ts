@@ -281,6 +281,29 @@ test("completed reply shares a stable footer with its usage popover", async ({ p
   await expect(actions).toHaveCSS("opacity", "1");
   await copy.click();
   await expect(copy).toHaveAccessibleName(designZh("copy.copied"));
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect
+      .poll(async () => {
+        const clock = await actions.locator("time").boundingBox();
+        const target = await usage.boundingBox();
+        const summary = await run.boundingBox();
+        const action = await copy.boundingBox();
+        if (!clock || !target || !summary || !action) return false;
+        return (
+          action.height === button.height &&
+          target.height === row.height &&
+          Math.abs(target.y + target.height / 2 - action.y - action.height / 2) < 1 &&
+          summary.x + summary.width <= clock.x
+        );
+      })
+      .toBe(true);
+    await usage.click();
+    await expect(detail).toBeInViewport({ ratio: 1 });
+    await expect(usage).toHaveCSS("height", "28px");
+    await page.keyboard.press("Escape");
+    await expect(usage).toBeFocused();
+  }
 });
 
 test("a virtualized process keeps its left hover inset on the reading axis", async ({ page }) => {
@@ -306,4 +329,20 @@ test("a virtualized process keeps its left hover inset on the reading axis", asy
   const before = await chips.boundingBox();
   await head.click();
   expect(await chips.boundingBox()).toEqual(before);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mark = entry.locator('[data-part="rail-gutter"]').first();
+  const step = entry.locator(".cb-rail-body button.cb-tool-line").first();
+  await expect(step).toBeVisible();
+  const touch = await page.evaluate(() => matchMedia("(pointer: coarse)").matches);
+  await expect(head).toHaveCSS("height", touch ? "44px" : "28px");
+  const icon = await mark.boundingBox();
+  const line = await step.boundingBox();
+  const parent = await chips.boundingBox();
+  if (!icon || !line || !parent) throw new Error("Missing process geometry");
+  expect(icon.y + icon.height / 2).toBeCloseTo(line.y + line.height / 2, 0);
+  expect(icon.x).toBeCloseTo(parent.x, 0);
+  if (touch) {
+    expect(await head.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("34px");
+  }
 });

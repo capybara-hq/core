@@ -3173,14 +3173,42 @@ button.cb-file-card:focus-visible {
   outline-offset: 2px;
 }
 
-/* Mobile sizes (MOBILE_SIZE_QUERY): the head is a touch row, still one line (the label yields). */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Paint a dense feedback surface inside the full hit target. */
+  .cb-process-head > button.cb-tool-line,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line,
+  button.cb-run-total {
+    position: relative;
+    &:is(:hover, :focus-visible, [aria-expanded="true"]) {
+      background: transparent;
+      outline: none;
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      inset: var(--cb-space-2) 0;
+      pointer-events: none;
+      border-radius: inherit;
+    }
+    &:focus-visible::after {
+      outline: 1px solid var(--cb-accent);
+      outline-offset: -1px;
+    }
+    @media (hover: hover) {
+      &:hover::after {
+        background: var(--cb-hover);
+      }
+    }
+  }
+  button.cb-run-total[aria-expanded="true"]::after {
+    background: var(--cb-hover);
+  }
   .cb-run-divider {
     column-gap: var(--cb-space-1);
   }
   .cb-process-chip {
-    width: var(--cb-space-6);
-    height: var(--cb-space-6);
+    width: 22px;
+    height: 22px;
   }
   .cb-process-chip .cb-icon,
   .cb-process-chip .cb-process-img {
@@ -3195,11 +3223,11 @@ button.cb-file-card:focus-visible {
   }
   .cb-process-head > button.cb-tool-line,
   .cb-rail-body .cb-tool-group > button.cb-tool-line {
-    width: 100%;
-  }
-  .cb-process-head .cb-tool-line {
-    width: 100%;
-    min-height: var(--cb-touch-hit);
+    width: calc(100% + var(--cb-space-2));
+    max-width: none;
+    &::after {
+      inset-block: max(2px, calc((var(--cb-row-dense) - 34px) / 2));
+    }
   }
   .cb-process-head .cb-tool-label {
     flex: 1 1 auto;
@@ -3263,8 +3291,26 @@ button.cb-file-card:focus-visible {
   .cb-result-fact > dd {
     margin-bottom: var(--cb-space-1);
   }
+  .cb-stack[data-gap="12"] > :has(> .cb-process:only-child) + :has(> .cb-reply) {
+    margin-top: 0;
+  }
+  .cb-run-row[data-status="ok"] > .cb-tool-line {
+    gap: var(--cb-space-1);
+  }
   .cb-run-prefix {
     display: none;
+  }
+}
+
+/* Leave the check next to the token count on the narrowest conversation columns. */
+@container (max-width: 359px) {
+  .cb-run-row[data-status="ok"]:has(.cb-run-total) .cb-run-status-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 }
 
@@ -3292,31 +3338,32 @@ button.cb-file-card:focus-visible {
 }
 /* Adjacent successful runs share a footer with the reply. Keep the detail body full width
    and reserve the end of the summary for the copy target, five clock digits and their gaps. */
-@media (min-width: 600px) and (hover: hover) and (pointer: fine) {
-  .cb-stack[data-gap="12"] {
-    & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
-      align-self: flex-end;
-      flex-direction: row-reverse;
-      height: var(--cb-row-dense);
-      margin-left: 0;
+.cb-stack[data-gap="12"] {
+  & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
+    align-self: flex-end;
+    flex-direction: row-reverse;
+    height: var(--cb-row-dense);
+    margin-left: 0;
+  }
+  & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
+    margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
+    /* Pass the unused end of the summary through to the reply controls. */
+    pointer-events: none;
+    & > .cb-run-row > * {
+      pointer-events: auto;
     }
-    & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
-      margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
-      /* Pass the unused end of the summary through to the reply controls. */
-      pointer-events: none;
-      & > .cb-run-row > * {
-        pointer-events: auto;
+    & > .cb-run-row > .cb-tool-line {
+      max-width: calc(100% - 6rem);
+      @container (max-width: 359px) {
+        max-width: calc(100% - 2 * var(--cb-touch-hit));
       }
-      & > .cb-run-row > .cb-tool-line {
-        max-width: calc(100% - 6rem);
-      }
     }
-    &
-      > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
-      > .cb-reply
-      > .cb-reply-actions {
-      opacity: 1;
-    }
+  }
+  &
+    > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
+    > .cb-reply
+    > .cb-reply-actions {
+    opacity: 1;
   }
 }
 .cb-reply-time {

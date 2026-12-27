@@ -102,7 +102,7 @@ export function RunRow({
         <span className="cb-run-mark" data-part="run-mark" aria-hidden="true">
           <Icon name={MARK[status]} size={12} />
         </span>
-        {statusText ?? t(`run.${status}`)}
+        <span className="cb-run-status-word">{statusText ?? t(`run.${status}`)}</span>
       </span>
       {hasDetail ? <Icon name={open ? "chevron-down" : "chevron-right"} size={12} /> : null}
     </>
