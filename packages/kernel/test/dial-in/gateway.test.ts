@@ -5,7 +5,9 @@ import {
   type DebtEvidence,
   DeviceOfflineError,
   debtProofBytes,
+  decodeDialInStreamData,
   decodeLocalObservationKernelFrame,
+  encodeDialInStreamData,
   encodeLocalObservationMachineFrame,
   parseDialInKernelFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -240,7 +242,7 @@ describe("protocol 10 admission", () => {
     sessionIsolation: false,
     consent,
   };
-  async function fixture(plugin = "fake-dial-in") {
+  async function fixture(plugin = "fake-dial-in", binaryStreamData = false) {
     const m = await connected();
     const gw = k.app.get(DialInGateway);
     const onHello = vi.fn(async () => ({ ok: true as const }));
@@ -282,6 +284,8 @@ describe("protocol 10 admission", () => {
         ws.once("error", reject);
       });
       const envelope = helloEnvelope({ bootId: bootId ?? undefined });
+      if (binaryStreamData)
+        envelope.transport = { ...(envelope.transport as object), binaryStreamData: true };
       ws.send(
         JSON.stringify({
           ...envelope,
@@ -593,6 +597,86 @@ describe("protocol 10 admission", () => {
         f.cleanup();
         reader.close();
         for (const spy of [accepted, hints, validate, select, recheck, lookup]) spy.mockRestore();
+      }
+    });
+
+    it("keeps binary stream bytes, credits, replies and stops independent of a busy observation lane", async () => {
+      const f = await fixture("device-local", true);
+      const entered = gate();
+      const release = gate();
+      const lookup = vi.spyOn(authority, "readObservationService").mockImplementation(async () => {
+        entered.open();
+        await release.promise;
+        return undefined;
+      });
+      try {
+        const c = await f.dial(offered);
+        const ready = await c.frame();
+        expect(ready).toMatchObject({
+          type: "ready",
+          binaryStreamData: true,
+          localObservationV1: true,
+        });
+        const opening = c.frame();
+        const pending = f.gw.openStream(f.deviceId, {}, new AbortController().signal);
+        const request = await opening;
+        expect(request.type).toBe("stream-open");
+        const streamId = String(request.streamId);
+        c.ws.send(JSON.stringify({ type: "stream-opened", streamId, ok: true }));
+        const stream = await pending;
+        const messages = stream.messages[Symbol.asyncIterator]();
+        const target = { machineId: f.machineId, service: "ext.agent", placementId: "original" };
+        const opts = { timeoutMs: 9000, expectedConnectionId: String(ready.connectionId) };
+        const malformed = Buffer.from([2, 1, 3]);
+        function burst(count: number) {
+          for (let i = 0; i < count; i++) c.ws.send(malformed);
+        }
+        async function roundTrip(stop: boolean, count: number) {
+          const body = stop ? { op: "service.stopHost", ...target } : execBody(f.deviceId);
+          const receipt = { ok: true, result: stop ? target : EXEC_RESULT };
+          const next = c.frame();
+          burst(count);
+          const result = relay.request(f.deviceId, body, opts);
+          const sent = await next;
+          expect(sent.body).toEqual(body);
+          burst(count);
+          c.ws.send(JSON.stringify({ type: "res", id: sent.id, body: receipt }));
+          await expect(result).resolves.toEqual(receipt);
+        }
+        // Exercise both paths on the same connection before and throughout bounded pressure.
+        for (const count of [0, 32]) {
+          if (count) {
+            c.ws.send(registration);
+            await entered.promise;
+          }
+          for (let i = 0; i < 4; i++) {
+            await roundTrip(false, count);
+            // Even a complete activity registration inside a stream is opaque payload.
+            const payload = Uint8Array.from([...registration, i, 0, 255]);
+            const credit = c.frame();
+            const incoming = messages.next();
+            burst(count);
+            c.ws.send(encodeDialInStreamData(streamId, payload));
+            expect(await incoming).toEqual({ value: payload, done: false });
+            expect(await credit).toMatchObject({ type: "stream-credit", streamId, messages: 1 });
+            const outgoing = new Promise<Uint8Array>((resolve, reject) => {
+              c.ws.once("message", (data, binary) => {
+                if (binary && Buffer.isBuffer(data)) resolve(new Uint8Array(data));
+                else reject(new Error("Expected binary stream data"));
+              });
+            });
+            await stream.send(payload);
+            expect(decodeDialInStreamData(await outgoing)).toEqual({ streamId, data: payload });
+            c.ws.send(JSON.stringify({ type: "stream-credit", streamId, messages: 1 }));
+            await roundTrip(true, count);
+          }
+          expect(lookup).toHaveBeenCalledTimes(count ? 1 : 0);
+        }
+        stream.close("done");
+      } finally {
+        release.open();
+        lookup.mockRestore();
+        f.cleanup();
       }
     });
 
