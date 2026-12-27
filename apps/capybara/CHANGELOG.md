@@ -1,5 +1,11 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.265
+
+### Patch Changes
+
+- b1b9fed: Restore live updates for mounted plugin views after a dropped connection and recheck active client builds on recovery.
+
 ## 0.1.0-rc.264
 
 ### Patch Changes
