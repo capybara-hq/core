@@ -3266,6 +3266,7 @@ export type ExternalEvent = {
         treeId: string;
         turnId: string;
         requestId: string;
+        purpose?: "question" | "approval";
         title: string;
         detail?: string;
         options: TargetOption[];

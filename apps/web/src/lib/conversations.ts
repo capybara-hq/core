@@ -823,8 +823,7 @@ type EventBody =
         usage: ConversationUsage;
       };
     }
-  // An external conversation's mirror (kernel `events.ts`, local agents spec Part 2): written
-  // by the kernel (the person's messages and answers) or appended by the target
+  // External mirror. Only the kernel writes the person's messages and answers (local agents §2).
   | {
       type: "external_user_message";
       payload: {
@@ -850,6 +849,7 @@ type EventBody =
       type: "external_request";
       payload: {
         requestId: string;
+        purpose?: "question" | "approval";
         title: string;
         detail?: string;
         options: ExternalRequestOption[];

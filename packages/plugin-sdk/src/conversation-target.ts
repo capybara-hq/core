@@ -487,6 +487,8 @@ export type ExternalEvent =
         treeId: string;
         turnId: string;
         requestId: string;
+        /** Presentation only. Omit when unknown. Never grants authority to answer. */
+        purpose?: "question" | "approval";
         title: string;
         detail?: string;
         options: TargetOption[];
@@ -711,7 +713,7 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
   const e = obj(raw, at);
   const p = obj(e.payload, `${at}.payload`);
   const pa = `${at}.payload`;
-  const { idChars } = EXTERNAL_EVENT_LIMITS;
+  const { idChars, optionIdChars } = EXTERNAL_EVENT_LIMITS;
   switch (e.type) {
     case "external_message":
       return {
@@ -754,13 +756,7 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
       const options = entries.map((opt, j) => {
         const oa = `${pa}.options[${j}]`;
         const o = obj(opt, oa);
-        const optionId = id(
-          o,
-          "id",
-          oa,
-          EXTERNAL_OPTION_ID_RE,
-          EXTERNAL_EVENT_LIMITS.optionIdChars,
-        );
+        const optionId = id(o, "id", oa, EXTERNAL_OPTION_ID_RE, optionIdChars);
         if (offered.has(optionId)) throw new TypeError(`${oa} repeats an option id`);
         offered.add(optionId);
         if ("launch" in o) throw new TypeError(`${oa} cannot supply launch`);
@@ -776,6 +772,9 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
           treeId,
           turnId,
           requestId,
+          ...(Object.hasOwn(p, "purpose") && {
+            purpose: oneOf(p, "purpose", pa, ["question", "approval"] as const),
+          }),
           title: t,
           ...(detail !== undefined && { detail }),
           options,

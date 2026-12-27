@@ -210,6 +210,36 @@ describe("parseExternalEvents", () => {
     ).toThrow(/status/);
   });
 
+  it("leaves requests without a purpose unclassified even when the title suggests approval", () => {
+    expect(parseExternalEvents([request])).toStrictEqual([request]);
+  });
+
+  it.each(["question", "approval"] as const)("preserves %s and the offered answers", (purpose) => {
+    const event: ExternalEvent = {
+      ...request,
+      payload: {
+        ...request.payload,
+        purpose,
+        options: [
+          { id: "yes", label: { zh: "是", en: "Yes" }, answer: { decision: "choice" } },
+          { id: "no", label: { zh: "否", en: "No" }, answer: { decision: "deny" } },
+        ],
+      },
+    };
+    expect(parseExternalEvents([event])).toStrictEqual([event]);
+    expect(() =>
+      parseExternalEvents([{ ...event, payload: { ...event.payload, approval: true } }]),
+    ).toThrow(/cannot supply approval/);
+  });
+
+  it.each(["unknown", "", "Approval", null, undefined, 1, true, {}])(
+    "rejects a supplied invalid request purpose %j",
+    (purpose) => {
+      const event = { ...request, payload: { ...request.payload, purpose } };
+      expect(() => parseExternalEvents([event])).toThrow(/events\[0\]\.payload\.purpose/);
+    },
+  );
+
   it("refuses an option label that is not a { zh, en } localized name", () => {
     const request = (label: unknown) => [
       {

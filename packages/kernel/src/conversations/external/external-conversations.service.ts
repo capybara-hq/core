@@ -273,9 +273,8 @@ function externalIdemKey(e: ExternalEvent): string | undefined {
 }
 
 /**
- * The event as stored: rebuilt from its type's known fields only, whatever else the target's
- * object carried (`parseExternalEvents` already drops unknown keys; this is the kernel's own
- * projection, so nothing an extension adds reaches the log).
+ * Rebuild the stored event from known fields only. Keep this projection explicit even though
+ * `parseExternalEvents` already drops unknown keys.
  */
 function projectExternal(
   e: Exclude<ExternalEvent, { type: "tree_ended" }>,
@@ -297,7 +296,7 @@ function projectExternal(
       };
     }
     case "external_request": {
-      const { requestId, title, detail } = e.payload;
+      const { requestId, purpose, title, detail } = e.payload;
       const options = e.payload.options.map((o) => ({
         id: o.id,
         ...(o.answer && { answer: o.answer }),
@@ -309,6 +308,7 @@ function projectExternal(
           treeId: e.payload.treeId,
           turnId: e.payload.turnId,
           requestId,
+          ...(purpose !== undefined && { purpose }),
           title,
           ...(detail !== undefined && { detail }),
           options,

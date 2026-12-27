@@ -791,6 +791,43 @@ describe("later calls", () => {
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["x", "y"]);
   });
 
+  it("replays the original request purpose only to its owner after duplicate delivery", async () => {
+    const id = await startConversation("classify requests");
+    const request = (requestId: string, purpose?: "question" | "approval") => ({
+      type: "external_request" as const,
+      payload: {
+        treeId: "tree",
+        turnId: "turn",
+        requestId,
+        ...(purpose && { purpose }),
+        title: "Continue?",
+        options: [
+          { id: "no", label: { en: "No", zh: "否" }, answer: { decision: "deny" as const } },
+        ],
+      },
+    });
+    const append = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
+      );
+    const requests = [request("a", "approval"), request("q", "question"), request("legacy")];
+    const invalid = { ...request("bad").payload, purpose: "allow" };
+    await expect(
+      append([request("partial"), { type: "external_request", payload: invalid } as never]),
+    ).rejects.toMatchObject({ code: "invalid_args" });
+    await append(requests);
+    await append([request("a", "question"), request("legacy", "approval")]);
+    const url = `/api/v1/orgs/${orgId}/conversations/${id}/events`;
+    expect((await other({ method: "GET", url })).statusCode).toBe(404);
+    const replay = await owner({ method: "GET", url });
+    expect(replay.statusCode, replay.body).toBe(200);
+    const { events } = replay.json() as { events: { type: string; payload: unknown }[] };
+    for (const rows of [await eventsOf(id), events]) {
+      const stored = rows.filter((e) => e.type === "external_request").map((e) => e.payload);
+      expect(stored).toStrictEqual(requests.map((e) => e.payload));
+    }
+  });
+
   it("answer is accepted once and reaches the target", async () => {
     const id = await startConversation("ask me");
     await withOrgScope(orgId, () =>
@@ -804,6 +841,7 @@ describe("later calls", () => {
               treeId: "tree",
               turnId: "turn",
               requestId: "req-1",
+              purpose: "question",
               title: "Run the tests?",
               options: [
                 { id: "yes", label: { zh: "是", en: "Yes" } },
