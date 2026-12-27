@@ -60,6 +60,7 @@ describe("parseExternalEvents", () => {
       "quota",
       "rate_limit",
       "policy",
+      "host_consent_missing",
       "resume_failed",
       "invalid_cwd",
       "other",

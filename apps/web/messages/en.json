@@ -2065,6 +2065,7 @@
         "network": "The local agent could not connect. Check your network and try again.",
         "quota": "The quota is exhausted. Check the remaining quota and reset time in Local agents.",
         "rate_limit": "Requests are too frequent. Check the remaining quota in Local agents and try again later.",
+        "host_consent_missing": "The local agent needs host service approval. Check the approval status in device details before trying again.",
         "policy": "A policy blocked this request. Check the local agent policy with your administrator.",
         "resume_failed": "The local agent could not resume this session. Start a new one.",
         "invalid_cwd": "The project directory is unavailable. Check the project path and permissions on your device.",
