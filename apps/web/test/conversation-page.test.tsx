@@ -1,3 +1,4 @@
+import { QueryObserver } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,7 @@ import zh from "../messages/zh.json";
 import ChatPage from "../src/app/(app)/chat/[conversationId]/page";
 import { navigateBrowser } from "../src/lib/browser";
 import { keys } from "../src/lib/query/keys";
+import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { bodyOf, type Call, json, kernelPage, lastStubRoutes, stubApi } from "./support/api";
 import { draftText, pressComposer, sendComposer, typeComposer } from "./support/composer";
 import {
@@ -2813,6 +2815,45 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain("Allow");
   });
 
+  it("reads the groups once for a POST answer and its replay, then again for a new request", async () => {
+    const answer = x(7, "external_request_answered", {
+      requestId: "q1",
+      optionId: "yes",
+      byAccountId: "a1",
+    });
+    const groups = vi.fn(() => json(200, { groups: [], next: null }));
+    apiExternal("waiting", log, {
+      "GET /api/v1/orgs/o1/conversations/groups": groups,
+      [`POST ${BASE}/external-requests/q1`]: () => json(202, { event: answer }),
+    });
+    await renderChat("en");
+    const allow = await screen.findByRole("button", { name: "Allow" });
+    const observer = new QueryObserver(currentPageClient(), conversationGroupsQuery(O));
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true));
+      groups.mockClear();
+      await userEvent.setup().click(allow);
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Allow" })).toBeNull());
+      const stream = FakeEventSource.instances[0] as FakeEventSource;
+      await act(async () => stream.emit("event", answer));
+      expect(groups).toHaveBeenCalledTimes(1);
+      await act(async () =>
+        stream.emit(
+          "event",
+          x(8, "external_request", {
+            requestId: "q2",
+            title: "Another request?",
+            options,
+          }),
+        ),
+      );
+      expect(groups).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("zh: the request's buttons use the zh labels", async () => {
     apiExternal("waiting");
     await renderChat("zh");
@@ -2826,7 +2867,10 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
         json(409, { error: { code: "conversation.request_answered", message: "answered" } }),
     });
     await renderChat("en");
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Deny" }));
+    const deny = await screen.findByRole("button", { name: "Deny" });
+    const refreshes = sidebarRefreshes();
+    await userEvent.setup().click(deny);
+    await vi.waitFor(() => expect(refreshes()).toBe(1));
     await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Deny" })).toBeNull());
     expect(document.querySelector('[data-part="question-done"]')?.textContent).toContain(
       en.chat.external.answered,
