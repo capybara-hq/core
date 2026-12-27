@@ -218,7 +218,7 @@ export function ToolLabel({ row }: { row: ToolRowData }): JSX.Element {
           <span data-part="key-arg">{preview}</span>
         </>
       ) : null}
-      {extra && !action ? <span className="cb-faint">{` · ${extra}`}</span> : null}
+      {extra && !action ? <span className="cb-muted">{` · ${extra}`}</span> : null}
       {row.status === "failed" ? (
         <>
           {" "}

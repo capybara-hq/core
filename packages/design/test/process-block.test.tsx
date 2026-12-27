@@ -569,21 +569,25 @@ describe("ProcessBlock on touch and boxes", () => {
   });
 });
 
-describe("the tool line's key argument stays faint", () => {
+describe("the tool line's key argument keeps readable contrast", () => {
   const rules = parseCss(css("conversation.css"));
   const color = (sel: string) =>
     rules
-      .filter((r) =>
-        r.selector
-          .split(",")
-          .map((s) => s.trim())
-          .includes(sel),
+      .filter(
+        (r) =>
+          r.decls.color !== undefined &&
+          r.selector
+            .split(",")
+            .map((s) => s.trim())
+            .includes(sel),
       )
       .at(-1)?.decls.color;
 
   it("in a row and in a single tool line, whatever the row state", () => {
-    expect(color('.cb-tool-row [data-part="key-arg"]')).toBe("var(--cb-faint)");
-    expect(color('.cb-tool-line [data-part="key-arg"]:not(.cb-ink)')).toBe("var(--cb-faint)");
+    expect(color(".cb-process-fold")).toBe("var(--cb-muted)");
+    expect(color(".cb-reply-time")).toBe("var(--cb-muted)");
+    expect(color('.cb-tool-row [data-part="key-arg"]')).toBe("var(--cb-muted)");
+    expect(color('.cb-tool-line [data-part="key-arg"]:not(.cb-ink)')).toBe("var(--cb-muted)");
     // the running label turns `ink`; the key argument is its own element with its own colour
     expect(color('.cb-tool-row[data-status="running"] .cb-tool-label')).toBe("var(--cb-ink)");
   });
@@ -593,7 +597,7 @@ describe("the tool line's key argument stays faint", () => {
       (r) => r.selector.includes("key-arg") && r.decls.color !== undefined && r.at === null,
     );
     for (const r of hits) {
-      expect(r.decls.color, r.selector).toBe("var(--cb-faint)");
+      expect(r.decls.color, r.selector).toBe("var(--cb-muted)");
     }
   });
 });

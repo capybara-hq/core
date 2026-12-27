@@ -962,8 +962,8 @@ span.cb-bubble-conv {
 /* The virtualized entry clips paint to its own box. Let the hover and focus edges
    extend past the reading axis without moving its children or changing their measure. */
 .cb-conv-thread .cb-stack > :has(> .cb-process:only-child) {
-  margin-inline: calc(-1 * var(--cb-space-3));
-  padding-inline: var(--cb-space-3);
+  margin-inline-start: calc(-1 * var(--cb-space-3));
+  padding-inline-start: var(--cb-space-3);
 }
 .cb-run-total,
 .cb-run-trajectory {
@@ -1108,7 +1108,7 @@ button.cb-tool-row {
 }
 .cb-tool-row [data-part="key-arg"],
 .cb-tool-line [data-part="key-arg"]:not(.cb-ink) {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
 .cb-tool-row[data-status="running"] .cb-tool-label,
 .cb-tool-row[data-status="pending"] .cb-tool-label,
@@ -2940,7 +2940,7 @@ button.cb-file-card:focus-visible {
 .cb-rail-body {
   min-width: 0;
 }
-/* Process rows inside the rail are the lighter tier: the name stays muted, arguments faint. A
+/* Process names and arguments use muted text, with weight distinguishing the name. A
    step's tool group may sit in a plain wrapper (the thread marks a step's calls on it). */
 .cb-rail-body .cb-tool-group > .cb-tool-line,
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
@@ -2987,7 +2987,7 @@ button.cb-file-card:focus-visible {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font: inherit;
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
@@ -2995,7 +2995,7 @@ button.cb-file-card:focus-visible {
   cursor: pointer;
 }
 .cb-process-fold:hover {
-  color: var(--cb-muted);
+  color: var(--cb-ink);
 }
 .cb-process-fold:focus-visible {
   outline: 1px solid var(--cb-accent);
@@ -3320,7 +3320,7 @@ button.cb-file-card:focus-visible {
   }
 }
 .cb-reply-time {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   font-variant-numeric: tabular-nums;
 }
