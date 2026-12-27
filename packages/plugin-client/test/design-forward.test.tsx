@@ -10,6 +10,22 @@ afterEach(cleanup);
 const host = (el: ReactElement) => renderWithFakeHost(el, { slot: "org.page" });
 
 describe("forwarded design components", () => {
+  it("reveals the reported quota windows on demand", () => {
+    host(
+      <api.UsageMeter
+        label="Week left 7%"
+        pct={7}
+        remaining
+        ringDetails="Week 7%, five hours 60%"
+      />,
+    );
+    const trigger = screen.getByRole("button", { name: "Week left 7%" });
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByRole("tooltip").textContent).toContain("five hours 60%");
+    fireEvent.blur(trigger);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
   it("forwards selections, descriptions and measured usage through the test host", () => {
     const change = vi.fn();
     host(

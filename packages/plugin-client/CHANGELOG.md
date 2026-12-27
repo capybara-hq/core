@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-client
 
+## 0.1.0-rc.20
+
+### Patch Changes
+
+- bc919fb: Allow plugins to show a compact quota ring with details available on hover, keyboard focus and tap.
+
 ## 0.1.0-rc.19
 
 ### Patch Changes

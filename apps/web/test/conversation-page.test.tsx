@@ -2328,7 +2328,7 @@ describe("run rows (spec §6.16.23)", () => {
   });
   const row = () => document.querySelector<HTMLElement>("[data-entry='run']") as HTMLElement;
 
-  it("a finished run ends with one quiet collapsed row; the properties panel shows the last run", async () => {
+  it("a finished run opens usage only from the total and retains the properties summary", async () => {
     api({
       [`GET ${BASE}/events`]: () =>
         json(200, {
@@ -2342,10 +2342,18 @@ describe("run rows (spec §6.16.23)", () => {
     });
     window.history.replaceState(null, "", "/chat/c1#properties");
     await renderChat();
-    const line = within(row()).getByRole("button", {
-      name: /^Run · fake-1 · 2\.0s · 1,234 tokens/,
-    });
+    const line = within(row()).getByRole("button", { name: "Run usage 1,234 tokens" });
     expect(line.getAttribute("aria-expanded")).toBe("false");
+    expect(row().textContent).toContain("Run · fake-1 · 2.0s");
+    await userEvent.click(line);
+    const usagePanel = screen.getByRole("dialog", { name: "Run usage" });
+    expect(usagePanel.textContent).toContain("Input1,000");
+    expect(usagePanel.textContent).not.toContain("Cache write");
+    expect(
+      within(usagePanel).getByRole("link", { name: en.chat.run.trajectory }).getAttribute("href"),
+    ).toBe("/trajectories/c1");
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(line);
     expect(row().getAttribute("data-run-status")).toBe("ok");
     expect(row().querySelector('[data-part="run-status"]')?.textContent).toBe("Done");
     expect(document.querySelectorAll("[data-entry='run']")).toHaveLength(1);
@@ -2966,6 +2974,28 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     await screen.findByText("fix the bug");
     expect(container.textContent).toContain(expected);
   });
+  it.each([
+    ["host_consent_missing", "a1", true],
+    ["host_consent_missing", "other", false],
+    ["policy", "a1", false],
+  ] as const)(
+    "routes %s to device review only for its owner %s",
+    async (code, accountId, linked) => {
+      const data = external("ended");
+      apiExternal("ended", [log[0] as never, x(2, "external_turn", { state: "failed", code })], {
+        [`GET ${BASE}`]: () =>
+          json(200, { ...data, conversation: { ...data.conversation, accountId } }),
+      });
+      const { container } = await renderChat("en");
+      await screen.findByText("fix the bug");
+      expect(container.textContent).toContain(
+        code === "policy" ? "your administrator" : "host service",
+      );
+      const link = screen.queryByRole("link", { name: "View device" });
+      if (linked) expect(link?.getAttribute("href")).toContain("/devices/d1");
+      else expect(link).toBeNull();
+    },
+  );
   it.each(["quota", "rate_limit"])("links %s to remaining quota", async (code) => {
     apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
     await renderChat("en");

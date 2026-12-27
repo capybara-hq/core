@@ -7,7 +7,7 @@ import { css, parseCss } from "./css-rules";
 import { matchMediaFor } from "./width";
 
 // The mobile sizes of the controls (spec §2.5, maintainer decision 2026-11-22): under
-// MOBILE_SIZE_QUERY (compact whatever the pointer, or touch) the controls take the mobile control
+// MOBILE_SIZE_QUERY (touch at any width) the controls take the mobile control
 // scale and a control with text pads wider than it is tall. The geometry is measured in the
 // browser (apps/web/visual/compact.interaction.spec.ts); these pin the rules and their one query.
 
@@ -78,7 +78,7 @@ describe("mobile size rules", () => {
     });
   });
 
-  it("the touch component forms follow the width; the desktop-only gate stays on the pointer", () => {
+  it("touch controls and the desktop-only gate follow the pointer", () => {
     const touch = parseCss(css("touch.css"));
     const at = (selector: string) => touch.filter((r) => r.selector === selector).map((r) => r.at);
     expect(at(".cb-object-row")).toContain(MOBILE_SIZE_QUERY);
@@ -92,12 +92,14 @@ describe("mobile size rules", () => {
     expect(rules.some((r) => r.decls["font-size"] === "max(16px, 1em) !important")).toBe(true);
   });
 
-  it("every stylesheet spells a compact-or-touch query as MOBILE_SIZE_QUERY exactly", () => {
+  it("only the composer toolbar layout combines compact width and touch", () => {
     const dir = resolve(import.meta.dirname, "../src/styles");
     for (const file of readdirSync(dir).filter((f) => f.endsWith(".css"))) {
       for (const r of parseCss(css(file))) {
         if (r.at?.includes("599px") && r.at.includes("coarse")) {
-          expect(r.at, `${file} ${r.selector}`).toBe(MOBILE_SIZE_QUERY);
+          expect(file).toBe("conversation-page.css");
+          expect(r.selector).toMatch(/\.cb-composer|^& \.cb-agents-chip\.cb-btn$/);
+          expect(r.at).toBe(`(max-width: 599px), ${TOUCH_QUERY}`);
         }
       }
     }
@@ -110,9 +112,9 @@ describe("useMobileSizes", () => {
     window.matchMedia = real;
   });
 
-  it("is true at compact with a fine pointer, false at 1440 with one", () => {
+  it("keeps fine pointers at desktop density at both 480 and 1440", () => {
     window.matchMedia = matchMediaFor(480).matchMedia;
-    expect(renderHook(() => useMobileSizes()).result.current).toBe(true);
+    expect(renderHook(() => useMobileSizes()).result.current).toBe(false);
     window.matchMedia = matchMediaFor(1440).matchMedia;
     expect(renderHook(() => useMobileSizes()).result.current).toBe(false);
   });

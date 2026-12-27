@@ -33,6 +33,7 @@ import {
 } from "../../lib/query/shell";
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, newConversationPath } from "../../lib/routes";
+import { useMobileShell } from "../../lib/shell";
 import {
   useConversationRowActions,
   useConversationRows,
@@ -481,7 +482,8 @@ export function useDrawerRecent(
   pathname: string,
   options: ConversationGroupsOptions = {},
 ): DrawerRecent {
-  const compact = useSizeClass() === "compact";
+  const mobile = useMobileShell();
+  const compact = useSizeClass() === "compact" && mobile;
   const query = drawerRecentQuery(orgId);
   const q = useQuery({
     ...query,

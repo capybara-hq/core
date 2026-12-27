@@ -1325,12 +1325,12 @@
 }
 
 /* Mobile sizes (spec §2.5 "Mobile sizes", maintainer decision 2026-11-22): under MOBILE_SIZE_QUERY
-   (a compact window whatever the pointer, or a touch device at any width) the control tokens are
+   (a touch device at any width) the control tokens are
    44 / 44 / 52 and these controls follow them. A control with text pads wider than it is tall
    from its text: a 44 high button with a 24 px line has 10 above and below, so 16 at the sides
    (20 for the 52 high prominent one); an icon-only button stays a square of the control height.
    Text fields pad their text 12 from the border. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-btn:not(.cb-icon-btn),
   .cb-btn[data-density="dense"]:not(.cb-icon-btn),
   .cb-chip,

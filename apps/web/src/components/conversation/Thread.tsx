@@ -69,7 +69,7 @@ import {
 } from "../../lib/process";
 import { toolOutputSizeQuery } from "../../lib/query/conversation";
 import { uiViewQuery } from "../../lib/query/ui";
-import { canViewTrajectory, configureModelsHref, runParts } from "../../lib/run-row";
+import { canViewTrajectory, configureModelsHref, runPresentation } from "../../lib/run-row";
 import type { CompactionProgress } from "../../lib/stream";
 import { shortTime } from "../../lib/time";
 import {
@@ -95,6 +95,7 @@ import { QuestionCard, type QuestionPanel } from "../QuestionCard";
 import { useOpenDownload } from "../SessionFilePreview";
 import { useSession } from "../shell/session";
 import { CompactingRow } from "./CompactingRow";
+import { externalFailure } from "./external-failure";
 import { NetworkFacts } from "./NetworkFacts";
 import { SubagentWait } from "./SubagentWait";
 
@@ -141,7 +142,7 @@ export type ThreadProps = {
    * admins. Absent (a sub-agent's record), the rows link nowhere. `trajectory: false` (a
    * sub-agent conversation, whose trajectory the kernel gates on the parent's agent) drops 查看轨迹.
    */
-  runLinks?: { agentOwnerId: string | undefined; trajectory?: boolean };
+  runLinks?: { agentOwnerId: string | undefined; trajectory?: boolean; deviceId?: string | null };
   /** Opens a file output in the right panel. */
   onOpenFile?(id: string): void;
   /** Opens the Files section (the "N more files" card). */
@@ -241,7 +242,11 @@ type EntryContext = {
   people: PeopleMap;
   /** The run rows' links this reader may follow. */
   /** `configureModels`: who reads, for the model-setup fix of a failed run (null: no run links). */
-  links: { trajectory: boolean; configureModels: ModelConfigViewer | null };
+  links: {
+    deviceId: string | null;
+    trajectory: boolean;
+    configureModels: ModelConfigViewer | null;
+  };
   /** Which callbacks are given (an absent one hides its control). */
   has: {
     retry: boolean;
@@ -463,7 +468,7 @@ export function Thread({
       listedFiles,
       openSubagent,
       people,
-      links: { trajectory, configureModels },
+      links: { trajectory, configureModels, deviceId: runLinks?.deviceId ?? null },
       has: {
         retry: hasRetry,
         openFile: hasOpenFile,
@@ -499,6 +504,7 @@ export function Thread({
       people,
       trajectory,
       configureModels,
+      runLinks?.deviceId,
       hasRetry,
       hasOpenFile,
       hasMoreFiles,
@@ -654,44 +660,6 @@ const clockMs = (clock: ProcessEntry["clock"], now: number): number | null =>
 
 const hasCards = (b: ProcessEntry) => b.pinned.length > 0 || b.steps.some((s) => s.kind === "card");
 
-// Commands are fixed display hints. Neither the device nor the event supplies a command.
-const localAgentSteps = {
-  claude: { agent: "Claude Code", login: "claude", package: "@anthropic-ai/claude-code" },
-  codex: { agent: "Codex", login: "codex login", package: "@openai/codex" },
-  copilot: { agent: "GitHub Copilot CLI", login: "copilot login", package: "@github/copilot" },
-  kimi: { agent: "Kimi Code CLI", login: "kimi login", package: "@moonshot-ai/kimi-code" },
-  qwen: { agent: "Qwen Code", login: "qwen", package: "@qwen-code/qwen-code" },
-  agy: { agent: "Antigravity", login: "agy", package: null },
-} as const;
-
-function externalFailure(e: FailedRun, t: ReturnType<typeof useTranslations<"chat">>): string {
-  const { failureCode: code, localAgent: kind } = e;
-  if (!code) return t("external.turnFailed");
-  if (
-    kind &&
-    Object.hasOwn(localAgentSteps, kind) &&
-    (code === "not_logged_in" || code === "not_installed" || code === "outdated")
-  ) {
-    const step = localAgentSteps[kind as keyof typeof localAgentSteps];
-    if (code === "not_logged_in")
-      return kind === "qwen"
-        ? t("external.setup.qwenLogin")
-        : t("external.setup.not_logged_in", { agent: step.agent, command: step.login });
-    if (!step.package)
-      return code === "not_installed"
-        ? t("external.setup.agyInstall")
-        : t("external.setup.agyUpdate");
-    const command =
-      code === "not_installed"
-        ? `npm install -g ${step.package}`
-        : kind === "claude"
-          ? "claude update"
-          : `npm install -g ${step.package}@latest`;
-    return t(`external.setup.${code}`, { agent: step.agent, command });
-  }
-  return t(`external.failures.${code}`);
-}
-
 function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
@@ -742,29 +710,13 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
   const imageSrc = (id: string) => imageSrcOf(c, id);
 
   const run = (e: Extract<TimelineEntry, { kind: "run" }>): ReactNode => {
-    const n = (v: number) => v.toLocaleString(locale);
-    const parts = runParts(e, locale, (v) => t("run.tokens", { n: v }));
-    // a manual compaction's row says so instead of naming an ordinary step run
-    const label = e.compact === true ? t("compactionRun") : undefined;
-    const facts = e.tokens
-      ? [
-          t("run.tokenSplit", {
-            input: n(e.tokens.input),
-            output: n(e.tokens.output),
-            cacheRead: n(e.tokens.cacheRead),
-            cacheWrite: n(e.tokens.cacheWrite),
-          }),
-        ]
-      : [];
-    const links =
-      e.origin !== "target" && c.links.trajectory
-        ? [
-            {
-              label: t("run.trajectory"),
-              href: `/trajectories/${encodeURIComponent(conversationId)}`,
-            },
-          ]
-        : [];
+    const { label, parts, facts, links } = runPresentation(
+      e,
+      locale,
+      t,
+      c.links.trajectory,
+      conversationId,
+    );
     if (e.status === "ok" && e.limit !== undefined)
       return (
         <RunRow
@@ -782,8 +734,10 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           status="ok"
           {...(label !== undefined ? { label } : {})}
           parts={parts}
-          facts={facts}
-          links={links}
+          completion={{
+            ...(e.tokens ? { usage: e.tokens } : {}),
+            ...(links[0] ? { trajectory: links[0] } : {}),
+          }}
         />
       );
     if (e.status === "stopped") {
@@ -814,6 +768,11 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
             : te("run.hook_denied_unknown")
           : errorMessage(new ApiClientError(0, e.code, e.code, [], e.budget ? [e.budget] : []));
     const detail = e.hook?.reason ?? e.message;
+    if (e.localAgent && e.failureCode === "host_consent_missing" && c.links.deviceId)
+      links.push({
+        label: t("project.viewDevice"),
+        href: `/devices/${encodeURIComponent(c.links.deviceId)}`,
+      });
     if (e.localAgent && (e.failureCode === "quota" || e.failureCode === "rate_limit"))
       links.push({ label: t("external.viewQuota"), href: "/p/local-agents/agents" });
     const canRetry =
@@ -1642,6 +1601,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   };
   let thoughts = 0;
   let tools = 0;
+  let allDone = true;
   let errors = 0;
   let current: string | null = null;
   let currentStreaming = false;
@@ -1656,6 +1616,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       for (const tool of it.tools) {
         const r = tool.row;
         tools++;
+        allDone &&= r.status === "done";
         if (r.status === "failed") errors++;
         addKind(kindOf(tool));
         current = stepLabel(r);
@@ -1677,6 +1638,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
     } else if (it.kind === "subagent") {
       const r = it.row.row;
       tools++;
+      allDone &&= r.status === "completed";
       if (r.status === "failed") errors++;
       addKind({ key: "agent", icon: { name: "agent" }, label: t("process.kind.agent") });
       current = `${t("process.subagent")} ${r.description}`;
@@ -1827,6 +1789,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       summary={{
         thoughts,
         tools,
+        allDone,
         errors,
         ...(pinnedSummary !== undefined ? { pinned: pinnedSummary } : {}),
       }}

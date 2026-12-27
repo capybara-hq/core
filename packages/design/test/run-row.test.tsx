@@ -174,3 +174,49 @@ it("takes a node in statusText, such as a person", () => {
   expect(status.querySelector('[data-part="run-mark"]')).not.toBeNull();
   expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
 });
+
+describe("successful run usage", () => {
+  const usage = { input: 1320, cacheRead: 980, cacheWrite: 0, output: 412, total: 2712 };
+  const trajectory = { href: "/trajectories/c", label: "查看轨迹" };
+
+  it("opens only from the total and closes back to it without moving the reply", async () => {
+    const { container } = wrap(
+      <RunRow status="ok" parts={["flash", "14 秒"]} completion={{ usage, trajectory }} />,
+      "zh",
+    );
+    const trigger = screen.getByRole("button", { name: "本次运行用量 2,712 token" });
+    expect(container.querySelector('[data-part="run-row"]')?.tagName).toBe("DIV");
+    expect(screen.queryByRole("link")).toBeNull();
+    trigger.focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "本次运行用量" });
+    expect(dialog.textContent).toContain("缓存读取980");
+    expect(dialog.textContent).not.toContain("缓存写入");
+    expect(dialog.textContent).toContain("合计2,712 token");
+    expect(screen.getByRole("link", { name: "查看轨迹" }).getAttribute("href")).toBe(
+      trajectory.href,
+    );
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps a permitted trajectory reachable without inventing missing usage", () => {
+    wrap(<RunRow status="ok" parts={[]} completion={{ trajectory }} />);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link").getAttribute("href")).toBe(trajectory.href);
+    expect(screen.queryByText(/tokens/)).toBeNull();
+  });
+
+  it("keeps a known zero visible without an empty disclosure", () => {
+    wrap(
+      <RunRow
+        status="ok"
+        parts={[]}
+        completion={{ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }}
+      />,
+    );
+    expect(screen.getByText("0 tokens")).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

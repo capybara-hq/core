@@ -41,7 +41,7 @@
   white-space: nowrap;
 }
 /* Mobile sizes (spec §2.5): the value pads space.3 from the border, as the Select's does. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-pp-value {
     padding-left: var(--cb-space-3);
   }

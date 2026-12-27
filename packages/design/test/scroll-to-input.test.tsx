@@ -59,8 +59,17 @@ afterEach(() => {
   else Reflect.deleteProperty(window, "visualViewport");
 });
 
-const renderAt = (width: number) => {
-  window.matchMedia = matchMediaFor(width).matchMedia;
+function touchWindow(width = 390) {
+  const { matchMedia } = matchMediaFor(width);
+  return (query: string) => {
+    const media = matchMedia(query);
+    if (query === "(pointer: coarse)") Object.defineProperty(media, "matches", { value: true });
+    return media;
+  };
+}
+
+const renderAt = (width: number, touch = false) => {
+  window.matchMedia = touch ? touchWindow(width) : matchMediaFor(width).matchMedia;
   return render(
     <DesignProvider locale="en">
       <AppShell sidebar={sidebar}>
@@ -75,7 +84,7 @@ const renderAt = (width: number) => {
 
 describe("scroll to input", () => {
   it("focus inside a scroller scrolls the field into view after the inset changes", () => {
-    const { getByLabelText } = renderAt(390);
+    const { getByLabelText } = renderAt(390, true);
     const field = getByLabelText("name");
     field.focus();
     fireEvent.focus(field);
@@ -88,8 +97,8 @@ describe("scroll to input", () => {
     expect(scrollIntoView.mock.contexts[0]).toBe(field);
   });
 
-  it("no call on a fine pointer at 1440", () => {
-    const { getByLabelText } = renderAt(1440);
+  it.each([390, 1440])("no call on a fine pointer at %i", (width) => {
+    const { getByLabelText } = renderAt(width);
     const field = getByLabelText("notes");
     fireEvent.focus(field);
     act(() => vv.set(500));
@@ -100,7 +109,7 @@ describe("scroll to input", () => {
   });
 
   it("a field outside any scroller is not scrolled", () => {
-    window.matchMedia = matchMediaFor(390).matchMedia;
+    window.matchMedia = touchWindow();
     const { getByLabelText } = render(
       <DesignProvider locale="en">
         <AppShell sidebar={sidebar}>
@@ -117,7 +126,7 @@ describe("scroll to input", () => {
   });
 
   it("scrolls Textarea on a compact window", () => {
-    const { getByLabelText } = renderAt(390);
+    const { getByLabelText } = renderAt(390, true);
     fireEvent.focus(getByLabelText("notes"));
     act(() => vv.set(500));
     act(() => {
@@ -127,7 +136,7 @@ describe("scroll to input", () => {
   });
 
   it("scrolls at once when the keyboard is already open, also inside a portaled sheet", () => {
-    window.matchMedia = matchMediaFor(390).matchMedia;
+    window.matchMedia = touchWindow();
     const Sheet = () =>
       createPortal(
         <div style={{ overflowY: "auto" }}>

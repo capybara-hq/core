@@ -158,7 +158,7 @@ describe("the thread draws process blocks", () => {
     expect(entries()).toEqual(["user", "process", "files", "prose", "run"]);
     const block = theBlock();
     expect(block.getAttribute("data-state")).toBe("finished");
-    const head = within(block).getByRole("button", { name: /Worked/ });
+    const head = within(block).getByRole("button", { name: /Worked|Completed \d+ tool call/ });
     expect(head.getAttribute("aria-expanded")).toBe("false");
     // collapsed: the head counts the work, the rail is not drawn
     expect(head.textContent).toContain("Thought once");
@@ -259,7 +259,7 @@ describe("the thread draws process blocks", () => {
       await user.keyboard(" ");
       const es = FakeEventSource.instances[0] as FakeEventSource;
       act(() => es.emit("event", finished(13)));
-      const head = await screen.findByRole("button", { name: /Worked/ });
+      const head = await screen.findByRole("button", { name: /Worked|Completed \d+ tool call/ });
       expect(document.activeElement === control).toBe(true);
       expect(head.getAttribute("aria-expanded")).toBe("true");
       const fold = within(theBlock()).getByRole("button", { name: /earlier step/ });
@@ -526,7 +526,7 @@ describe("the thread draws process blocks", () => {
     );
     await renderChatRoute();
     await screen.findByText("Planned.");
-    const head = within(theBlock()).getByRole("button", { name: /Worked/ });
+    const head = within(theBlock()).getByRole("button", { name: /Worked|Completed \d+ tool call/ });
     await vi.waitFor(() => expect(head.textContent).toContain("Todos 3/5"));
     expect(view).not.toHaveBeenCalled();
   });
@@ -583,7 +583,9 @@ describe("the thread draws process blocks", () => {
     ]);
     await renderChatRoute();
     await screen.findByText("Two files.");
-    await userEvent.setup().click(within(theBlock()).getByRole("button", { name: /Worked/ }));
+    await userEvent
+      .setup()
+      .click(within(theBlock()).getByRole("button", { name: /Worked|Completed \d+ tool call/ }));
     expect(within(theBlock()).getByText("Checking the files first.")).toBeTruthy();
     // the answer is the only assistant message part; the narration is not inside it
     const answers = document.querySelectorAll('[data-cap-part="message.assistant"]');
@@ -866,7 +868,7 @@ describe("the thread draws process blocks", () => {
     await screen.findByText("Done.");
     const block = theBlock();
     const user = userEvent.setup();
-    await user.click(within(block).getByRole("button", { name: /Worked/ }));
+    await user.click(within(block).getByRole("button", { name: /Worked|Completed \d+ tool call/ }));
     const fold = within(block).getByRole("button", { name: "1 earlier step" });
     const sections = [...block.querySelectorAll<HTMLElement>('[data-part="rail-section"]')];
     expect(sections.map((x) => x.textContent)).toEqual([
@@ -908,7 +910,9 @@ describe("the thread draws process blocks", () => {
     await renderChatRoute();
     await screen.findByText("All done.");
     const block = theBlock();
-    await userEvent.setup().click(within(block).getByRole("button", { name: /Worked/ }));
+    await userEvent
+      .setup()
+      .click(within(block).getByRole("button", { name: /Worked|Completed \d+ tool call/ }));
     expect(railSteps(block)).toHaveLength(4);
     await userEvent.click(within(block).getByRole("button", { name: "396 earlier steps" }));
     const mounted = railSteps(block).length;
@@ -1026,7 +1030,7 @@ describe("the live process block", () => {
 
     const [worked, running] = processEntries();
     if (worked === undefined || running === undefined) throw new Error("missing process blocks");
-    const head = within(worked).getByRole("button", { name: /Worked/ });
+    const head = within(worked).getByRole("button", { name: /Worked|Completed \d+ tool call/ });
     expect(head.textContent).toContain("Thought once");
     expect(head.textContent).toContain("1 tool");
     expect(worked.querySelector('[data-part="process-time"]')).toBeNull();
@@ -1043,8 +1047,10 @@ describe("the live process block", () => {
       es.emit("event", result(8, "t3"));
       es.emit("event", finished(9));
     });
-    const finalHead = await within(running).findByRole("button", { name: /Worked/ });
-    expect(finalHead.textContent).toContain("2 tools");
+    const finalHead = await within(running).findByRole("button", {
+      name: /Worked|Completed \d+ tool call/,
+    });
+    expect(finalHead.textContent).toContain("Completed 2 tool calls");
     expect(finalHead.textContent).not.toContain("Thought");
   });
 
@@ -1238,7 +1244,7 @@ it("previews only recent standalone commands and remembers a keyboard close", as
   ]);
   await renderChatRoute();
   const user = userEvent.setup();
-  const head = await screen.findByRole("button", { name: /Worked/ });
+  const head = await screen.findByRole("button", { name: /Worked|Completed \d+ tool call/ });
   await user.click(head);
   await screen.findByText("latest-result");
   expect(railSteps(theBlock())).toHaveLength(4);
@@ -1379,7 +1385,7 @@ it("keeps manual Bash and Read expansions when a 121-step rail remounts", async 
   await renderChatRoute();
   const user = userEvent.setup();
   const block = await vi.waitFor(theBlock);
-  const head = within(block).getByRole("button", { name: /Worked/ });
+  const head = within(block).getByRole("button", { name: /Worked|Completed \d+ tool call/ });
   await user.click(head);
   const fold = within(block).getByRole("button", { name: "117 earlier steps" });
   await user.click(fold);
@@ -1744,7 +1750,10 @@ it.each([false, true])(
     });
     await renderChatRoute();
     const firstBlock = await vi.waitFor(theBlock);
-    if (done) fireEvent.click(within(firstBlock).getByRole("button", { name: /Worked/ }));
+    if (done)
+      fireEvent.click(
+        within(firstBlock).getByRole("button", { name: /Worked|Completed \d+ tool call/ }),
+      );
     const fold = await screen.findByRole("button", {
       name: done ? "1 earlier step" : "1 more step",
     });
@@ -1777,7 +1786,7 @@ it.each([false, true])(
     if (done) {
       const second = processEntries()[1];
       if (!second) throw new Error("missing second block");
-      const head = within(second).getByRole("button", { name: /Worked/ });
+      const head = within(second).getByRole("button", { name: /Worked|Completed \d+ tool call/ });
       expect(head.getAttribute("aria-expanded")).toBe("false");
       fireEvent.click(head);
       expect(railSteps(second)).toHaveLength(4);
@@ -2003,3 +2012,13 @@ it.each([
     else expect(focus).not.toHaveBeenCalled();
   },
 );
+
+it("does not claim a call without a result completed when the run ended", async () => {
+  api([userMsg(1, "go"), runStarted(2), step(3, 0, [bash("cancelled", "ls")]), finished(4)]);
+  await renderChatRoute();
+  const block = await vi.waitFor(theBlock);
+  expect(block.getAttribute("data-state")).toBe("finished");
+  const summary = block.querySelector('[data-part="process-summary"]');
+  expect(summary?.textContent).toContain("Worked");
+  expect(summary?.textContent).not.toContain("Completed");
+});

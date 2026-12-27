@@ -349,7 +349,7 @@ describe("rendering", () => {
     const media = [...out.matchAll(/@media ([^{]*)\{\n([\s\S]*?)\n\}\n/g)];
     expect(media.map((m) => m[1]?.trim())).toEqual([
       "(pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))",
-      "(max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))",
+      "(pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine))",
     ]);
     expect(media[0]?.[2]).toBe(
       ["  :root {", "    --cb-font: system-ui, sans-serif;", "  }"].join("\n"),
