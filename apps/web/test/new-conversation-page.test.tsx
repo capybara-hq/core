@@ -1758,7 +1758,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
       const ready =
         late === "devices" ? keys.org("o1").conversationTargets() : keys.org("o1").devices();
       await vi.waitFor(() => expect(client.getQueryData(ready)).toBeDefined());
-      await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+      await screen.findByRole("textbox", { name: en.chat.inputLabel, hidden: true });
       sendComposer("wait");
       expect(draftText()).toBe("wait");
       expect(calls.some((c) => c.method === "POST")).toBe(false);
@@ -1862,7 +1862,7 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         await renderRouteEmptyCache(path, api, { client });
         await vi.waitFor(() => expect(reads).toBe(1));
       }
-      await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+      await screen.findByRole("textbox", { name: en.chat.inputLabel, hidden: true });
       typeComposer("hold");
       await act(async () => {
         await vi.advanceTimersByTimeAsync(30_000);
