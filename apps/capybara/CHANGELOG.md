@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.268
+
+### Patch Changes
+
+- 3a1383d: Show larger model marks in pickers and keep reasoning choices on one scrollable row with the current selection in view.
+- 09f2742: Keep conversation step hover backgrounds visible, summarize completed calls, and open successful run usage from the token total without moving the reply.
+- 7093480: Use the workspace sidebar in narrow browsers and keep the brand and account visible while navigation and conversations scroll.
+- a6f3248: Keep desktop control density when resizing a browser and reserve larger targets for touch input.
+
 ## 0.1.0-rc.267
 
 ### Patch Changes
