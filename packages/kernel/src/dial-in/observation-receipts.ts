@@ -52,6 +52,12 @@ end
 const ISSUE =
   BASE +
   `
+-- The optional fifth key belongs to the device, across leases and replicas.
+-- Charge before replacing any previous challenge. Regular heartbeats omit it.
+if KEYS[5] then
+  if redis.call('INCR',KEYS[5]) > 1 then return 0 end
+  redis.call('PEXPIRE',KEYS[5],20000)
+end
 if redis.call('HGET',key,'owner') ~= owner then
   redis.call('DEL',key)
 else
@@ -225,13 +231,21 @@ export class ObservationReceipts {
   }
 
   /** Call once per scheduled window from the serialized gateway lane. */
-  async issue(c: ObservationConnection, s: ObservationService, f: Launch, bindings: Bindings) {
+  async issue(
+    c: ObservationConnection,
+    s: ObservationService,
+    f: Launch,
+    bindings: Bindings,
+    cadence: "early" | "scheduled" = "scheduled",
+  ) {
     try {
       if (!bindings.length) return undefined;
       const challenge = randomUUID();
       const params = [...args(c, s, f), challenge, ...[...proofs(bindings)].flat()];
       const redis = await this.connect();
-      if ((await redis.eval(ISSUE, 4, ...params)) === 1) return challenge;
+      const early = cadence === "early";
+      if (early) params.splice(4, 0, `capk:observation-early:${c.deviceId}`);
+      if ((await redis.eval(ISSUE, early ? 5 : 4, ...params)) === 1) return challenge;
     } catch {
       /* Do not retry or disclose the lease after an uncertain write. */
     }

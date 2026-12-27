@@ -1,13 +1,21 @@
 import { randomUUID } from "node:crypto";
 import type { LocalObservationMachineFrame } from "@capybara-hq/plugin-sdk";
+import {
+  decodeLocalObservationKernelFrame,
+  encodeLocalObservationMachineFrame,
+} from "@capybara-hq/plugin-sdk";
 import { startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import * as bindings from "../../src/conversations/external/local-observation-bindings.js";
+import * as authority from "../../src/dial-in/observation-authority.js";
+import { ObservationController } from "../../src/dial-in/observation-connection.js";
 import {
   ObservationGenerations,
   observationKeys,
 } from "../../src/dial-in/observation-generation.js";
 import { ObservationReceipts } from "../../src/dial-in/observation-receipts.js";
+import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 
 type Report = Extract<LocalObservationMachineFrame, { type: "report" }>;
 let container: TestContainer;
@@ -311,3 +319,133 @@ it("rejects a restored active generation even with an intact lease, service and 
   expect(await lifecycle.reserve(c)).toBeUndefined();
   expect(await lifecycle.shutdown(c)).toBe(true);
 });
+
+it("shares the early issue budget across replicas and lease changes without charging heartbeats", async () => {
+  const { c, s, f, picks, lease } = await fixture();
+  const attempts = await Promise.all([
+    a.issue(c, s, f, picks, "early"),
+    b.issue(c, s, f, picks, "early"),
+  ]);
+  expect(attempts.filter(Boolean)).toHaveLength(1);
+  expect(await a.issue(c, s, f, picks)).toBeTruthy();
+  const next = { ...c, token: randomUUID(), connectionId: randomUUID() };
+  await redis.set(lease, next.token, "PX", 120_000);
+  expect(await (await lifecycle.reserve(next))?.(() => true)).toBe(true);
+  expect(await lifecycle.register(next, s, f)).toBe(true);
+  expect(await b.issue(next, s, f, picks, "early")).toBeUndefined();
+  expect(await b.issue(next, s, f, picks)).toBeTruthy();
+  const key = `capk:observation-early:${c.deviceId}`;
+  const ttl = await redis.pttl(key);
+  expect(ttl).toBeGreaterThan(0);
+  expect(ttl).toBeLessThanOrEqual(20_000);
+  await redis.pexpire(key, 10_000);
+  expect(await a.issue(next, s, f, picks, "early")).toBeUndefined();
+  expect(await redis.pttl(key)).toBeLessThanOrEqual(10_000);
+  await redis.pexpireat(key, 1);
+  expect(await b.issue(next, s, f, picks, "early")).toBeTruthy();
+});
+
+function signal<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it.each(["retire", "replace"] as const)(
+  "fences receipts on %s while PG validation is held",
+  async (action) => {
+    const { c, s, f, picks, x, lease, read } = await fixture();
+    const holder = { ...c, token: randomUUID(), connectionId: randomUUID() };
+    await redis.set(lease, holder.token, "PX", 120000);
+    const { generation, incarnation } = f;
+    const successor = { ...f, generation: 2, incarnation: randomUUID() };
+    const previous = { type: "retire" as const, generation, incarnation };
+    const challenge = signal<string>();
+    const accepted = signal<void>();
+    const stalled = signal<void>(),
+      resume = signal<void>();
+    const retired = signal<void>();
+    const check = vi.spyOn(authority, "readObservationService").mockResolvedValue(s);
+    const recheck = vi.spyOn(authority, "revalidateObservationService").mockResolvedValue(s);
+    const page = vi
+      .spyOn(bindings, "selectObservationBindings")
+      .mockResolvedValue({ bindings: picks });
+    const verify = vi.spyOn(bindings, "revalidateObservationBindings").mockResolvedValue(picks);
+    const original = lifecycle.retire.bind(lifecycle);
+    const cleanup = vi.spyOn(lifecycle, "retire").mockImplementation(async (...args) => {
+      const ok = await original(...args);
+      retired.resolve();
+      return ok;
+    });
+    const controller = new ObservationController(
+      {
+        identity: s,
+        connection: holder,
+        maxFrameBytes: 1024,
+        ready: () => true,
+        send: (bytes) => {
+          challenge.resolve(decodeLocalObservationKernelFrame(bytes, 1024).challenge);
+          return true;
+        },
+        invalidate: () => {
+          if (verify.mock.calls.length) accepted.resolve();
+        },
+      },
+      { db: {} as KernelDb, generations: lifecycle, receipts: a },
+    );
+    try {
+      controller.start();
+      controller.offer(encodeLocalObservationMachineFrame(f, 1024));
+      const key = await challenge.promise;
+      const report = (seq: number) =>
+        controller.offer(
+          encodeLocalObservationMachineFrame(
+            {
+              type: "report",
+              generation,
+              incarnation,
+              challenge: key,
+              seq,
+              rows: [{ treeId: x.treeId, state: "running" }],
+            },
+            1024,
+          ),
+        );
+      report(1);
+      await accepted.promise;
+      expect((await read()).get(x.treeId)?.state).toBe("running");
+      const finalize = await b.read(s, picks);
+      const hold = async () => {
+        stalled.resolve();
+        await resume.promise;
+      };
+      if (action === "retire") {
+        verify.mockImplementationOnce(async () => {
+          await hold();
+          return picks;
+        });
+        report(2);
+      } else {
+        page.mockImplementationOnce(async () => {
+          await hold();
+          return { bindings: picks };
+        });
+        controller.heartbeat();
+      }
+      await stalled.promise;
+      controller.offer(
+        encodeLocalObservationMachineFrame(action === "retire" ? previous : successor, 1024),
+      );
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(holder, previous);
+      await retired.promise;
+      expect((await finalize(picks)).size).toBe(0);
+      expect((await read()).size).toBe(0);
+    } finally {
+      controller.close();
+      resume.resolve();
+      for (const spy of [check, recheck, page, verify, cleanup]) spy.mockRestore();
+    }
+  },
+);
