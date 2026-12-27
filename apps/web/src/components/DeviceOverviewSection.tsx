@@ -59,7 +59,8 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
             </Text>
             {report !== null && report.limits.length > 0 && (
               <KeyValue
-                keyWidth="14ch"
+                wrap
+                keyWidth="18ch"
                 rows={report.limits.map((l) => ({
                   k: deviceText(l.label, lang),
                   v: deviceText(l.value, lang),
@@ -174,7 +175,8 @@ function Capabilities({
           </ItemList>
         )}
         <KeyValue
-          keyWidth="26ch"
+          wrap
+          keyWidth="32ch"
           rows={(
             ["owner", "outsideSandbox", "privateHosts", "hostServices", "egressAllowlist"] as const
           )
@@ -239,7 +241,8 @@ function NetworkEvidence({ sandbox }: { sandbox: NonNullable<Device["sandbox"]> 
     <FormSection id="network" title={t("title")} description={t("description")}>
       <Stack gap={8}>
         <KeyValue
-          keyWidth="14ch"
+          wrap
+          keyWidth="18ch"
           rows={[
             { k: t("target"), v: show(sandbox.network, sandbox.hosts) },
             { k: t("applied"), v: applied ? show(applied.mode, applied.hosts) : t("unknown") },

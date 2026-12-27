@@ -503,9 +503,23 @@ describe("KeyValue", () => {
     expect(dd.tagName).toBe("DD");
     expect(dd.getAttribute("title")).toBe("claude-opus-5-5");
   });
-  it("keyWidth 可配", () => {
+  it("supports a custom key width and truncates by default", () => {
     const { container } = wrap(<KeyValue keyWidth="12ch" rows={[{ k: "a", v: "b" }]} />);
     expect((container.querySelector("dt") as HTMLElement).style.width).toBe("12ch");
+    expect(container.querySelector("dl")?.hasAttribute("data-wrap")).toBe(false);
+  });
+
+  it("wraps a single column of device facts only when requested", () => {
+    const rows = [{ k: "Network", v: "example.org" }];
+    const { container } = wrap(<KeyValue wrap rows={rows} />);
+    expect(container.querySelector("dl")?.dataset.wrap).toBe("true");
+  });
+
+  it("keeps the two-column grid unchanged when wrap is requested", () => {
+    const { container } = wrap(<KeyValue columns={2} wrap rows={[{ k: "Key", v: "Value" }]} />);
+    const list = container.querySelector("dl");
+    expect(list?.dataset.columns).toBe("2");
+    expect(list?.hasAttribute("data-wrap")).toBe(false);
   });
 });
 

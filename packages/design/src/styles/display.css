@@ -678,7 +678,7 @@
   white-space: nowrap;
 }
 
-/* KeyValue：键定宽 muted，值单行省略 */
+/* KeyValue keeps a fixed label column and truncates by default. */
 .cb-kv {
   display: flex;
   flex-direction: column;
@@ -703,6 +703,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.cb-kv[data-wrap="true"] .cb-kv-key {
+  max-width: 54%;
+}
+.cb-kv[data-wrap="true"] :is(.cb-kv-key, .cb-kv-value) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 /* An open item's facts in a list-detail region (spec §6.47): small type, mono keys, prose values
    (a tool key stays mono). */
