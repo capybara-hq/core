@@ -2,7 +2,7 @@
 export function keepSidebarEdit(event: KeyboardEvent) {
   if (
     event.target instanceof Element &&
-    event.target.closest('[data-part="rename"], [data-part="filter"]')
+    event.target.closest('[data-part="rename"], [data-part="filter"] input')
   )
     event.preventDefault();
 }

@@ -918,6 +918,14 @@ describe("workspace drawer interactions", () => {
     await user.keyboard("{Escape}");
     expect(drawerEl()).toBeNull();
   });
+  it("lets Escape close the drawer from a non-editable filter choice", async () => {
+    const user = await openWorkspace();
+    const choice = drawerEl()?.querySelector<HTMLElement>('[data-part="filter"] [role="radio"]');
+    if (!choice) throw new Error("Missing status filter");
+    choice.focus();
+    await user.keyboard("{Escape}");
+    expect(drawerEl()).toBeNull();
+  });
   it("pops the overlay before starting a group conversation", async () => {
     const onNew = vi.fn(() => window.history.state?.cbOverlay);
     const user = await openWorkspace(onNew);
