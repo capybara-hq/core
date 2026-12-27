@@ -5,6 +5,7 @@ import en from "../messages/en.json";
 import zh from "../messages/zh.json";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, stubApi } from "./support/api";
+import { draftText, sendComposer } from "./support/composer";
 import { CONV, FakeEventSource, renderChatRoute, snapshotDefaults } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { stubWindowWidth } from "./support/width";
@@ -119,6 +120,8 @@ async function setup({
       ),
     [`GET ${base}/events`]: () => json(200, { events: [] }),
     [`GET ${org}/conversation-targets`]: () => json(200, targets(restarting)),
+    [`POST ${base}/messages`]: () =>
+      json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
     [`POST ${base}/local-mode`]: () => {
       posted = true;
       return post();
@@ -408,3 +411,25 @@ it.each(["before", "after"] as const)(
     });
   },
 );
+
+it("keeps a refused draft and guides the owner until they reconfirm the local mode", async () => {
+  const { user, writes } = await setup({
+    mode: "opaque-4",
+    revoked: "before",
+    afterMode: "opaque-4",
+    post: () => json(200, { changed: true }),
+  });
+  const trigger = await screen.findByRole("button", { name: "Mode: Choice 4 (unconfirmed)" });
+  sendComposer("keep this");
+  await waitFor(() => expect(writes().map((c) => c.url)).toEqual([`${base}/messages`]));
+  await screen.findByText(en.chat.reconfirmMode);
+  expect(draftText()).toBe("keep this");
+  await user.click(trigger);
+  await user.click(await screen.findByText("Choice 4"));
+  const dialog = await screen.findByRole("dialog");
+  await user.click(within(dialog).getByRole("button", { name: en.owner.confirm }));
+  await screen.findByRole("button", { name: "Mode: Choice 4" });
+  await waitFor(() => expect(screen.queryByText(en.chat.reconfirmMode)).toBeNull());
+  expect(draftText()).toBe("keep this");
+  expect(writes()).toHaveLength(2);
+});

@@ -2198,6 +2198,7 @@
     "noAgents": "No agent is available. Create an agent first.",
     "panelExtensions": "Extensions",
     "agentMapFailed": "The agent map could not be loaded.",
+    "reconfirmMode": "Select the local agent mode again and confirm it, then resend your message.",
     "stopFailed": "Couldn't stop: {reason}",
     "fullOutput": "Full output",
     "fileUploaded": "Uploaded",

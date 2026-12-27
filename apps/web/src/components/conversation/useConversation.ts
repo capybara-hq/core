@@ -283,8 +283,19 @@ export function useConversation(orgId: string, conversationId: string): Conversa
   );
   const state = useMemo(() => ({ ...withExternal, progress }), [withExternal, progress]);
 
-  const [error, setErrorText] = useState<string>();
-  const setError = useCallback((e: unknown) => setErrorText(errorMessage(e)), [errorMessage]);
+  const external = row.data?.external;
+  const unconfirmedRevision =
+    external?.extension === "local-agents" && external.unconfirmedMode !== undefined
+      ? external.modeRevision
+      : undefined;
+  const [failure, setFailure] = useState<string | { revision: number }>();
+  const error =
+    typeof failure === "string" || failure === undefined
+      ? failure
+      : failure.revision === unconfirmedRevision
+        ? t("reconfirmMode")
+        : undefined;
+  const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
   const loaded = events !== undefined;
   /**
    * The current open has not delivered a new event yet: the first one ends its catch-up. A
@@ -330,7 +341,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       setDeltas((d) => [...d, ...frameDeltas]);
     };
     const fail = (e: unknown) => {
-      if (!disposed) setErrorText(errorMessage(e));
+      if (!disposed) setFailure(errorMessage(e));
     };
     const onChanged = (what: ConversationChange) => {
       // Archived or deleted elsewhere (another tab, the CLI): the sidebar's lists change; a deleted
@@ -447,7 +458,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
             stopped = true;
             return fail(new ApiClientError(0, code, code));
           }
-          if (++failures > MAX_REOPEN) return setErrorText(t("streamLost"));
+          if (++failures > MAX_REOPEN) return setFailure(t("streamLost"));
           // Most likely the access token expired: refresh through apiFetch, then resume.
           reopening = true;
           qc.fetchQuery({ ...conversationQuery(orgId, conversationId), staleTime: 0 }).then(
@@ -475,7 +486,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (close?.isSuperseded() && !isVisibleReturn(event)) return;
       close?.();
       failures = 0;
-      setErrorText((cur) => (cur === lost ? undefined : cur));
+      setFailure((cur) => (cur === lost ? undefined : cur));
       open();
       for (const k of inboxChangeKeys(orgId)) invalidate(k);
       invalidate(groups);
@@ -542,7 +553,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       try {
         await sendMutation.mutateAsync(m);
         unresolved.current.delete(m.clientMessageId);
-        setErrorText(undefined);
+        setFailure(undefined);
         return { ok: true };
       } catch (e) {
         // A transport failure gives no evidence that the kernel refused the message.
@@ -552,11 +563,20 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           m.retryOf === undefined && (unconfirmed || unresolved.current.has(m.clientMessageId));
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
-        if (!inline) setErrorText(errorMessage(e));
+        if (!inline) {
+          // Delegated sends can succeed even with a revoked personal mode.
+          setFailure(
+            unconfirmedRevision !== undefined &&
+              e instanceof ApiClientError &&
+              e.code === "conversation.request_closed"
+              ? { revision: unconfirmedRevision }
+              : errorMessage(e),
+          );
+        }
         return { ok: false, error: e, unconfirmed };
       }
     },
-    [sendMutation.mutateAsync, errorMessage],
+    [sendMutation.mutateAsync, errorMessage, unconfirmedRevision],
   );
 
   // A stop under way ends when the run's end reaches the log (not at the HTTP answer), when the
@@ -587,7 +607,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       }
       // The browser's own reason ("Failed to fetch", "Load failed") for diagnosis.
       console.warn("conversation: stop failed", e.code, e);
-      setErrorText(t("stopFailed", { reason: errorMessage(e) }));
+      setFailure(t("stopFailed", { reason: errorMessage(e) }));
     },
   });
   const { mutate: mutateAbort } = abort;
