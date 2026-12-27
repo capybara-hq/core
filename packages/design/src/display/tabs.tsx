@@ -295,7 +295,7 @@ export function Segmented({
             data-state={selected ? "selected" : undefined}
             onClick={() => change(o.value)}
           >
-            {o.label}
+            <span>{o.label}</span>
           </button>
         );
       })}

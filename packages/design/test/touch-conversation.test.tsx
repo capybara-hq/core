@@ -38,11 +38,12 @@ function touchDevice() {
 }
 
 const rules = [...parseCss(css("conversation.css")), ...parseCss(css("conversation-page.css"))];
+const toolbarQuery = `(max-width: 599px), ${MOBILE_SIZE_QUERY}`;
 /** The declarations of `selector` under the touch query, merged in source order. */
 function touch(selector: string): Record<string, string> {
   const hits = rules.filter(
     (r) =>
-      r.at === MOBILE_SIZE_QUERY &&
+      (r.at === MOBILE_SIZE_QUERY || r.at === toolbarQuery) &&
       r.selector
         .split(",")
         .map((s) => s.trim())
@@ -61,7 +62,11 @@ describe("touch rules (stylesheets)", () => {
     expect(touch(".cb-composer-input")["max-height"]).toBe("min(20dvh, 140px)");
     expect(rules.filter((r) => r.selector.includes(".cb-composer::before"))).toEqual([]);
     expect(
-      rules.filter((r) => r.at === MOBILE_SIZE_QUERY && r.selector === ".cb-composer-box"),
+      rules.filter(
+        (r) =>
+          (r.at === MOBILE_SIZE_QUERY || r.at === toolbarQuery) &&
+          r.selector === ".cb-composer-box",
+      ),
     ).toEqual([]);
   });
 
@@ -223,6 +228,7 @@ describe("outside touch the composer and thread keep their base rules", () => {
       .filter(
         (r) =>
           r.at !== MOBILE_SIZE_QUERY &&
+          r.at !== toolbarQuery &&
           r.selector.startsWith(".cb-composer") &&
           r.decls["grid-row"],
       )

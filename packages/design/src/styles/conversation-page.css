@@ -145,7 +145,7 @@
     margin-left: var(--cb-space-4);
   }
 }
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-subline-toggle {
     min-height: var(--cb-touch-hit);
   }
@@ -421,7 +421,7 @@ span.cb-title-btn {
         box-shadow: none;
       }
       & .cb-float-btn:active {
-        background: var(--cb-hover);
+        background: transparent;
       }
       & .cb-title-bar {
         margin-top: var(--cb-inset-top);
@@ -452,11 +452,13 @@ span.cb-title-btn {
       padding-inline: var(--cb-space-2);
     }
     /* Keep touch targets full height while insetting their feedback from the divider. */
-    & .cb-title-bar button {
+    & .cb-title-bar button,
+    & .cb-float-btn {
       position: relative;
       isolation: isolate;
     }
-    & .cb-title-bar button::before {
+    & .cb-title-bar button::before,
+    & .cb-float-btn::before {
       content: "";
       position: absolute;
       z-index: -1;
@@ -464,12 +466,23 @@ span.cb-title-btn {
       border-radius: var(--cb-radius-control-default);
       pointer-events: none;
     }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible {
+      outline: none;
+    }
+    & :is(.cb-title-bar button, .cb-float-btn):focus-visible::before {
+      outline: 1px solid var(--cb-accent);
+      outline-offset: -1px;
+    }
+    & .cb-float-btn::before {
+      inset-inline: var(--cb-space-1);
+    }
+    & .cb-float-btn:active::before,
     & .cb-title-bar button:is([aria-expanded="true"], :active)::before {
       background: var(--cb-hover);
     }
     @media (hover: hover) and (pointer: fine) {
       & .cb-title-bar button:hover::before,
-      & .cb-float-btn:hover {
+      & .cb-float-btn:hover::before {
         background: var(--cb-hover);
       }
     }
@@ -2450,7 +2463,7 @@ button.cb-property-row {
   outline-offset: -1px;
 }
 /* Mobile sizes (spec §2.5; MOBILE_SIZE_QUERY): a panel tab is a touch.hit (44) high target. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-panel-tab {
     min-height: var(--cb-touch-hit);
   }
@@ -2650,11 +2663,11 @@ button.cb-property-row {
 
 /*
  * The touch form (spec §6.16.2, §6.16.6, §6.16.8, §6.16.11; mobile layout spec touch amendments),
- * under MOBILE_SIZE_QUERY: a compact window whatever the pointer, or a touch device at any width
- * (maintainer decision 2026-11-22: mobile sizes and styles follow the width, same components).
+ * under MOBILE_SIZE_QUERY: a touch device at any width
+ * (the toolbar still collapses when the available width is limited).
  * Use the same field and tray on touch, with larger controls and a secondary actions row.
  */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
   [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"]) {
     /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor position. */
@@ -2715,13 +2728,18 @@ button.cb-property-row {
     min-height: 26px;
     max-height: min(20dvh, 140px);
   }
+  .cb-composer-box > .cb-composer-editor {
+    margin-bottom: 2px;
+  }
+}
+
+/* Collapse toolbar columns and position auxiliary actions whenever space is tight.
+   A fine pointer keeps the desktop text scale and menus. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* The placeholder is absolutely positioned and cannot grow the editor. */
   .cb-composer-editor .cb-composer-editor-placeholder {
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-  .cb-composer-box > .cb-composer-editor {
-    margin-bottom: 2px;
   }
   .cb-composer-field {
     grid-template-columns: auto minmax(0, 1fr) auto auto auto;
@@ -2861,7 +2879,9 @@ button.cb-property-row {
     justify-self: start;
     margin-top: 6px;
   }
+}
 
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* The composer floats over the thread's bottom; the thread's padding clears it. The page lifts
      the whole column by the keyboard's height (`--cb-keyboard-inset`, above), so the floating
      composer rises with it; the home indicator's inset counts only while the keyboard is shut. */

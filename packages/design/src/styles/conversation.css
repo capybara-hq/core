@@ -2135,7 +2135,7 @@ button.cb-file-card:focus-visible {
 }
 /* Mobile sizes (spec §2.5; MOBILE_SIZE_QUERY): the 44 high title switch pads space.3 at the sides,
    wider than the space above and below its text; the head gives back the extra start space. */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-rpanel-head:has(> .cb-btn[data-variant="ghost"]:not(.cb-icon-btn):first-child) {
     padding-left: var(--cb-space-2);
   }
@@ -3077,7 +3077,7 @@ button.cb-file-card:focus-visible {
 }
 
 /* Mobile sizes (MOBILE_SIZE_QUERY): the head is a touch row, still one line (the label yields). */
-@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   .cb-run-divider {
     column-gap: var(--cb-space-1);
   }

@@ -1435,11 +1435,6 @@
   "packages/kernel/src/conversations/selection.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/ctx/create-ctx.ts": {
-    "lines": 3213,
-    "complexFunctions": 4,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/ctx/durable-envelope.ts": {
     "nestedTernaries": 1
   },

@@ -419,10 +419,6 @@
 /* Compact search sits above the scrolling tabs. The header owns one continuous
    bottom border, including the space beyond the last tab. */
 @media not all and (min-width: 600px) {
-  /* The placeholders follow the loaded parts' phone sizes (44 px tabs), so nothing moves. */
-  .cb-pageheader-tabs .cb-pageheader-tab-slots {
-    height: var(--cb-touch-hit);
-  }
   .cb-pageheader-tabs {
     flex-wrap: wrap;
     row-gap: var(--cb-space-2);
@@ -1237,6 +1233,118 @@ a.cb-stat-card:focus-visible {
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
+    }
+  }
+}
+
+/* The compact browser drawer is the workspace sidebar in an overlay. */
+.cb-drawer:has(> .cb-sidebar) {
+  width: min(calc(var(--cb-layout-sidebar) + var(--cb-inset-left)), 100vw);
+  padding-left: var(--cb-inset-left);
+  border-right: 0;
+  background: var(--cb-sidebar);
+}
+.cb-drawer > .cb-sidebar {
+  max-width: 100%;
+}
+/* Let navigation and conversations share the space between the brand and account. */
+.cb-sidebar-scroll {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--cb-space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-inline: calc(-1 * var(--cb-space-2));
+  padding: var(--cb-space-1) var(--cb-space-2);
+  scrollbar-width: thin;
+}
+.cb-drawer > .cb-sidebar[data-mode="full"] {
+  height: 100%;
+  min-height: 160px;
+  padding-block: 6px 8px;
+  gap: 4px;
+}
+.cb-drawer > .cb-sidebar[data-mode="full"] :is(.cb-sidebar-nav, .cb-sidebar-convs) {
+  overflow: visible;
+  flex: none;
+  min-block-size: auto;
+  mask-image: none;
+}
+.cb-drawer > .cb-sidebar[data-mode="full"] .cb-sidebar-convs {
+  flex: 1 0 auto;
+  padding-block: 6px;
+  margin-top: 4px;
+  scroll-padding-block-end: 0;
+}
+@media (hover: hover) and (pointer: fine) {
+  .cb-sidebar-scroll .cb-sidebar-nav .cb-sidebar-item {
+    height: var(--cb-row-dense);
+  }
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-drawer > .cb-sidebar .cb-prefs-theme {
+    position: relative;
+    gap: 0;
+    padding: 0;
+    border: none;
+    isolation: isolate;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme::before {
+    content: "";
+    position: absolute;
+    inset: 7px 10px;
+    border: 1px solid var(--cb-line);
+    border-radius: 7px;
+    background: var(--cb-hover);
+    pointer-events: none;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option {
+    width: var(--cb-touch-hit);
+    height: var(--cb-touch-hit);
+    background: none;
+    box-shadow: none;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:first-child {
+    padding-inline-start: 12px;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:last-child {
+    padding-inline-end: 12px;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option::before {
+    content: "";
+    position: absolute;
+    inset-block: 10px;
+    inset-inline: 13px 2px;
+    border-radius: 4px;
+    z-index: -1;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:last-child::before {
+    inset-inline: 2px 13px;
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option[data-state="checked"]::before {
+    background: var(--cb-selected);
+  }
+  .cb-drawer > .cb-sidebar .cb-prefs-theme-option:has(input:focus-visible)::before {
+    outline: 2px solid var(--cb-accent);
+  }
+  .cb-sidebar-scroll .cb-sidebar-row {
+    border-block: 1px solid transparent;
+    background-clip: padding-box;
+    border-radius: 6px / 7px;
+  }
+  .cb-sidebar-scroll .cb-sidebar-row .cb-sidebar-row-menu:is(:hover, [data-state="open"]),
+  .cb-sidebar-scroll .cb-sidebar-group-head .cb-icon-btn:is(:hover, [data-state="open"]) {
+    background: transparent;
+    position: relative;
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 6px 10px;
+      border-radius: var(--cb-radius-sm);
+      background: var(--cb-selected);
+      pointer-events: none;
     }
   }
 }

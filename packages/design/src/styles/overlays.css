@@ -278,6 +278,20 @@
   outline: none;
   cursor: pointer;
 }
+.cb-menu[data-density="dense"] {
+  padding: var(--cb-space-1);
+}
+.cb-menu[data-density="dense"] .cb-menu-item {
+  height: min(36px, var(--cb-row-dense));
+  border-radius: var(--cb-radius-sm);
+  padding-inline: var(--cb-space-2);
+}
+.cb-menu[data-density="dense"] .cb-menu-item[data-highlighted]:not(:focus-visible) {
+  outline: none;
+}
+.cb-menu[data-density="dense"] .cb-menu-sep {
+  margin: 3px var(--cb-space-2);
+}
 .cb-menu-label {
   display: inline-flex;
   align-items: center;

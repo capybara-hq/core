@@ -2,8 +2,7 @@ import type { Page } from "@playwright/test";
 
 /**
  * The mobile size measurements of the compact rule set (design spec §2.5 "Mobile sizes", mobile
- * layout spec §11.3; maintainer decision 2026-11-22). Under `MOBILE_SIZE_QUERY` (a compact window
- * whatever the pointer, or a touch device) every control the mobile sizes cover is a 44 x 44 tap
+ * layout spec §11.3; maintainer decision 2026-11-22). Under `MOBILE_SIZE_QUERY` (a touch device) every control the mobile sizes cover is a 44 x 44 tap
  * target (`touch.hit`), and a control with text pads wider than it is tall from its text.
  * `compact.interaction.spec.ts` runs them on every template page; `mobile-sizes.interaction.spec.ts`
  * proves them red on violating fixtures.
@@ -60,7 +59,7 @@ export const TEXT_CONTROLS = [
 export const HIT = 44;
 
 /**
- * Finds the interactive elements without a 44 x 44 hit box. A control may reach it through an
+ * Finds the interactive elements without the requested minimum hit box. A control may reach it through an
  * invisible ring (getBoundingClientRect does not see one), so the box is probed: the edge midpoints
  * of the square around the element's center, and its corners pulled in to the inscribed circle (a
  * round control's corner is not a hit), must hit the element, something inside it, or the label of a
@@ -71,6 +70,7 @@ export const HIT = 44;
 export async function findSmallTargets(
   page: Page,
   root?: string,
+  hit = HIT,
 ): Promise<{ out: string[]; census: string[] }> {
   return page.evaluate(
     ({ interactive, exempt, guaranteed, frame, edge, corner, root }) => {
@@ -130,8 +130,8 @@ export async function findSmallTargets(
       frame: FIELD_FRAME,
       // half the square, less a pixel so a 44 box's own edge counts; the corners pulled in to the
       // circle of a round 44 control (14 * sqrt 2 < 22): a round control's corner is not a hit
-      edge: HIT / 2 - 1,
-      corner: HIT / 2 - 8,
+      edge: hit / 2 - 1,
+      corner: Math.floor((hit / 2 - 1) / Math.SQRT2),
       root,
     },
   );

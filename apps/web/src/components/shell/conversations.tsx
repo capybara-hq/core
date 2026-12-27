@@ -28,6 +28,7 @@ import { useAppMutation } from "../../lib/query/mutation";
 import { conversationGroupsQuery, drawerRecentQuery, groupsViewKey } from "../../lib/query/shell";
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
+import { useMobileShell } from "../../lib/shell";
 import { useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
@@ -342,7 +343,8 @@ export function useDrawerRecent(
   pathname: string,
   options: ConversationGroupsOptions = {},
 ): DrawerRecent {
-  const compact = useSizeClass() === "compact";
+  const mobile = useMobileShell();
+  const compact = useSizeClass() === "compact" && mobile;
   const query = drawerRecentQuery(orgId);
   const q = useQuery({
     ...query,

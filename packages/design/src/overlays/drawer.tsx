@@ -11,6 +11,7 @@ export type DrawerProps = {
   onOpenChange(open: boolean): void;
   /** The accessible name of the dialog (the drawer draws no title of its own). */
   label: string;
+  onEscapeKeyDown?(event: KeyboardEvent): void;
   /**
    * Client navigation for a link pick (apps/web: the router's push). With it, a pick on a compact
    * touch window pops the drawer's history entry (and a sheet's over it) first and navigates once
@@ -61,7 +62,14 @@ const FIRST_ROW = FIRST_FOCUSABLE;
  * returns to the trigger. While closed it draws nothing, so no edge listens for a swipe (the menu
  * button is the way in). On a compact touch window the system back closes it (`useOverlayHistory`).
  */
-export function Drawer({ open, onOpenChange, label, onNavigate, children }: DrawerProps) {
+export function Drawer({
+  open,
+  onOpenChange,
+  label,
+  onNavigate,
+  onEscapeKeyDown,
+  children,
+}: DrawerProps) {
   const focusReturn = useFocusReturn();
   const panel = useRef<HTMLDivElement | null>(null);
   const history = useOverlayHistory(open, () => onOpenChange(false));
@@ -91,6 +99,7 @@ export function Drawer({ open, onOpenChange, label, onNavigate, children }: Draw
             // a ring only when opened from the keyboard (spec §2.5)
             focusOnOpen(panel.current?.querySelector<HTMLElement>(FIRST_ROW));
           }}
+          {...(onEscapeKeyDown ? { onEscapeKeyDown } : {})}
           onCloseAutoFocus={focusReturn.restore}
           onClickCapture={(e: MouseEvent<HTMLElement>) => {
             // Before the link's own handler: a pick pops the overlays' entries, then navigates.
