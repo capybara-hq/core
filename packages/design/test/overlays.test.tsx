@@ -802,3 +802,45 @@ describe("Popover (controlled)", () => {
     expect(screen.getByRole("status").textContent).toBe("a");
   });
 });
+
+it.each([false, true])(
+  "returns focus to the menu trigger after dismissing a dialog (submenu: %s)",
+  async (nested) => {
+    const user = userEvent.setup();
+    function Example() {
+      const [open, setOpen] = useState(false);
+      const edit = { label: "Edit", onSelect: () => setOpen(true) };
+      return (
+        <>
+          <Menu
+            trigger={<Button>Actions</Button>}
+            items={nested ? [{ label: "More", submenu: [edit] }] : [edit]}
+          />
+          {open && (
+            <Dialog open onOpenChange={setOpen} footer={<Button>Save</Button>} title="Limits">
+              <input aria-label="Limit" />
+            </Dialog>
+          )}
+        </>
+      );
+    }
+    zh(<Example />);
+    const trigger = screen.getByRole("button", { name: "Actions" });
+    if (nested) {
+      await user.tab();
+      await user.keyboard("{Enter}");
+      const more = await screen.findByRole("menuitem", { name: "More" });
+      await vi.waitFor(() => expect(document.activeElement).toBe(more));
+      await user.keyboard("{ArrowRight}");
+      const edit = await screen.findByRole("menuitem", { name: "Edit" });
+      await vi.waitFor(() => expect(document.activeElement).toBe(edit));
+      await user.keyboard("{Enter}");
+    } else {
+      await user.click(trigger);
+      await user.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    }
+    await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox")));
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+  },
+);
