@@ -722,7 +722,7 @@ describe("the composer's settings chip (touch, §6.16.2)", () => {
     window.matchMedia = realMatchMedia;
   });
 
-  it("keeps all seven effort IDs accessible in a narrow touch sheet", async () => {
+  it("keeps all seven effort IDs in one scrollable segmented control", async () => {
     window.matchMedia = ((q: string) => ({
       matches: q === "(pointer: coarse)",
       media: q,
@@ -754,13 +754,13 @@ describe("the composer's settings chip (touch, §6.16.2)", () => {
     );
     await userEvent.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
     const group = screen.getByRole("dialog").querySelector('[data-group="effort"]') as HTMLElement;
-    expect(group.querySelector('[data-part="segmented"]')).toBeNull();
+    expect(group.querySelector('[data-part="segmented"]')).not.toBeNull();
     expect(within(group).getAllByRole("radio")).toHaveLength(7);
     await userEvent.click(within(group).getByRole("radio", { name: "persistent" }));
     expect(onPick).toHaveBeenCalledWith("persistent");
   });
 
-  it("keeps the thinking choice a Segmented under the touch query and a radio list otherwise", async () => {
+  it("uses the same effort track with a narrow mouse window and touch input", async () => {
     const box = (
       <DesignProvider locale="zh">
         <ComposerBox
@@ -793,7 +793,7 @@ describe("the composer's settings chip (touch, §6.16.2)", () => {
       return screen.getByRole("dialog");
     };
     const first = render(box);
-    expect((await open()).querySelector('[data-part="segmented"]')).toBeNull();
+    expect((await open()).querySelector('[data-part="segmented"]')).not.toBeNull();
     first.unmount();
     window.matchMedia = ((q: string) => ({
       matches: q === "(pointer: coarse)",

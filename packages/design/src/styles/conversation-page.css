@@ -788,9 +788,7 @@ span.cb-title-btn {
   display: flex;
   min-width: 0;
   max-width: 100%;
-  flex-wrap: wrap;
-  max-height: 36dvh;
-  overflow-y: auto;
+  flex-wrap: nowrap;
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--cb-line);
@@ -810,18 +808,60 @@ span.cb-title-btn {
   color: var(--cb-muted);
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   outline: none;
   cursor: pointer;
 }
-/* Reserve a separate line for extended effort sets. The last row shares its space. */
 .cb-cmenu-segment-row:has(> :nth-child(5)) {
   flex-basis: 100%;
 }
-.cb-cmenu-segment-row:has(> :nth-child(5)) > .cb-cmenu-segment {
-  flex: 1 0 22%;
-  min-width: fit-content;
+.cb-cmenu-segment-row,
+.cb-effort-track .cb-segmented {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  scroll-padding-inline: var(--cb-space-4);
+  &[data-before] {
+    --cb-track-start: transparent;
+  }
+  &[data-after] {
+    --cb-track-end: transparent;
+  }
+  mask-image: linear-gradient(
+    to right,
+    var(--cb-track-start, black),
+    black 16px,
+    black calc(100% - 16px),
+    var(--cb-track-end, black)
+  );
+}
+.cb-cmenu-segment-row:has(> :nth-child(5)) > .cb-cmenu-segment,
+.cb-effort-track .cb-segmented[data-fill="true"] > .cb-seg {
+  flex: 1 0 auto;
+  min-width: 52px;
+  padding-inline: var(--cb-space-3);
+}
+/* The scrollport clips the shared touch control's negative margins. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-effort-track .cb-segmented {
+    border-width: 0;
+  }
+  .cb-effort-track .cb-seg {
+    margin: 0;
+  }
+}
+@media (hover: none) {
+  .cb-effort-track .cb-seg:hover:not([data-state="selected"]):not(:active) {
+    background: transparent;
+    color: var(--cb-muted);
+    &::before {
+      background: transparent;
+    }
+  }
+}
+.cb-effort-track .cb-seg:focus-visible {
+  outline-offset: -2px;
 }
 .cb-cmenu-segment[data-highlighted] {
   background: var(--cb-hover);
@@ -1420,6 +1460,24 @@ span.cb-title-btn {
 }
 .cb-sheet-option-count {
   color: var(--cb-muted);
+}
+.cb-options-group[data-group="model"] .cb-sheet-row {
+  min-height: var(--cb-row-default);
+  padding-inline: var(--cb-space-2);
+  gap: var(--cb-space-2);
+}
+.cb-options-group[data-group="model"] .cb-sheet-row-icon {
+  width: 20px;
+}
+.cb-options-group[data-group="model"] .cb-sheet-row-label,
+.cb-options-group[data-group="model"] .cb-sheet-row-value {
+  font-size: var(--cb-type-body-size);
+}
+.cb-options-group[data-group="effort"] .cb-options-title {
+  padding-block: 0 var(--cb-space-2);
+}
+.cb-effort-track .cb-segmented {
+  min-height: var(--cb-row-default);
 }
 .cb-options-group + .cb-options-group {
   margin-top: var(--cb-space-2);

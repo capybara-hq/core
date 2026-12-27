@@ -512,7 +512,10 @@ describe("ProcessBlock spacing in the thread", () => {
     expect(own?.decls["margin-bottom"]).toBeUndefined();
     expect(own?.decls["margin-top"]).toBeUndefined();
     const after = rules.filter((r) => r.selector.includes(":has(> .cb-process:only-child) +"));
-    expect(after).toHaveLength(1);
+    expect(after).toHaveLength(2);
+    expect(after[1]?.at).toBe("not all and (min-width: 600px)");
+    expect(after[1]?.selector).toContain("+ :has(> .cb-reply)");
+    expect(after[1]?.decls["margin-top"]).toBe("0");
     // the thread's space.3 gap plus space.2; a user message or the run row after it is left out
     expect(after[0]?.selector).toContain('.cb-stack[data-gap="12"]');
     expect(after[0]?.selector).toContain(":not(:has(> .cb-user-msg, > .cb-run-row))");
@@ -537,8 +540,11 @@ describe("ProcessBlock on touch and boxes", () => {
 
   it("head stays one line at compact", () => {
     // the head's toggle is hit high and full width; its label is the one part that ellipsizes
-    expect(touch(".cb-process-head .cb-tool-line")["min-height"]).toBe("var(--cb-touch-hit)");
-    expect(touch(".cb-process-head .cb-tool-line")).toMatchObject({ width: "100%" });
+    const toolLine = rules.find((r) => r.at === null && r.selector === ".cb-tool-line");
+    expect(toolLine?.decls["min-height"]).toBe("var(--cb-row-dense)");
+    expect(touch(".cb-process-head > button.cb-tool-line")).toMatchObject({
+      width: "calc(100% + var(--cb-space-2))",
+    });
     expect(touch(".cb-process-head .cb-tool-label")).toMatchObject({ flex: "1 1 auto" });
     const label = rules.find(
       (r) => r.at === null && r.selector === ".cb-process-head .cb-tool-label",

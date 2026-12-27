@@ -18,6 +18,7 @@ import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import { SIZES } from "../tokens";
+import { useEffortTrack } from "./effort-track";
 
 // The menus of the conversation page (spec §6.7, §6.16.1, §6.16.3, §6.16.18): the title menu,
 // More, the composer pickers and the right panel's switcher. Unlike the generic Menu they carry
@@ -438,6 +439,7 @@ function DescribedItem({
  */
 function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): JSX.Element {
   const id = useId();
+  const track = useEffortTrack(e.items.find((it) => it.checked)?.id);
   const move = (ev: KeyboardEvent<HTMLDivElement>) => {
     if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
     const row = ev.currentTarget.parentElement;
@@ -452,7 +454,7 @@ function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): J
     next?.focus();
   };
   return (
-    <div className="cb-cmenu-segments" data-part="menu-segments">
+    <div ref={track} className="cb-cmenu-segments" data-part="menu-segments">
       <div className="cb-cmenu-effort-label" data-part="menu-effort-label" id={`${id}-label`}>
         {e.icon ? <Icon name={e.icon} size={20} /> : null}
         {e.label}

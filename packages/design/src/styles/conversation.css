@@ -1046,8 +1046,23 @@ button.cb-run-total {
   outline: 1px solid var(--cb-accent);
   outline-offset: -1px;
 }
-button.cb-run-total[aria-expanded="true"],
-button.cb-run-total:hover,
+button.cb-run-total {
+  position: relative;
+  &:is([aria-expanded="true"], :hover) {
+    color: var(--cb-ink);
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: 22px;
+      transform: translateY(-50%);
+      background: var(--cb-hover);
+      border-radius: inherit;
+      pointer-events: none;
+    }
+  }
+}
+
 .cb-run-usage header button:hover {
   background: var(--cb-hover);
   color: var(--cb-ink);
@@ -3176,8 +3191,7 @@ button.cb-file-card:focus-visible {
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
   /* Paint a dense feedback surface inside the full hit target. */
   .cb-process-head > button.cb-tool-line,
-  .cb-rail-body .cb-tool-group > button.cb-tool-line,
-  button.cb-run-total {
+  .cb-rail-body .cb-tool-group > button.cb-tool-line {
     position: relative;
     &:is(:hover, :focus-visible, [aria-expanded="true"]) {
       background: transparent;
@@ -3200,9 +3214,6 @@ button.cb-file-card:focus-visible {
       }
     }
   }
-  button.cb-run-total[aria-expanded="true"]::after {
-    background: var(--cb-hover);
-  }
   .cb-run-divider {
     column-gap: var(--cb-space-1);
   }
@@ -3221,9 +3232,10 @@ button.cb-file-card:focus-visible {
   .cb-rail-body .cb-tool-group > button.cb-tool-line {
     width: calc(100% + var(--cb-space-2));
     max-width: none;
-    &::after {
-      inset-block: max(2px, calc((var(--cb-row-dense) - 34px) / 2));
-    }
+  }
+  .cb-process-head > button.cb-tool-line::after,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line::after {
+    inset-block: max(2px, calc((var(--cb-row-dense) - 34px) / 2));
   }
   .cb-process-head .cb-tool-label {
     flex: 1 1 auto;

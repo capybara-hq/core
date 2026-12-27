@@ -14,7 +14,6 @@ import {
 import { Button } from "../controls/button";
 import { Badge } from "../display/basic";
 import { useFocusFallback } from "../display/focus-fallback";
-import { Segmented } from "../display/tabs";
 import { Icon } from "../icons/icon";
 import { Text } from "../layout/index";
 import { BottomSheetContent, BottomSheetFrame, SheetOptionList } from "../overlays/bottom-sheet";
@@ -24,6 +23,7 @@ import { useOverlayHistory } from "../overlays/use-overlay-history";
 import { useDesignT } from "../provider";
 import { useMobileSizes } from "../shell/touch";
 import type { PickerItem, PickerProps, PickerUnavailableItem } from "./composer";
+import { SegmentedItems } from "./effort-track";
 import type { ModeMenuProps } from "./mode-menu";
 import { ModelMark, selectedModel } from "./model-mark";
 import {
@@ -357,7 +357,6 @@ export function ComposerOptions({
       );
     }
   }, [page, open]);
-  // the mobile form of the sheet (a Segmented for the effort, the note) follows the mobile sizes
   const touch = useMobileSizes() === true;
   const full = [
     model?.value,
@@ -439,7 +438,7 @@ export function ComposerOptions({
           <OptionsGroup
             key={g.key}
             group={g.key}
-            segmented={touch && g.key === "effort"}
+            segmented={g.key === "effort"}
             title={g.title}
             picker={g.picker}
             onInspect={() => inspect(g.picker)}
@@ -555,7 +554,7 @@ function OptionsGroup({
   onAction,
 }: {
   group: string;
-  /** Touch: the picker's few items as one segmented control (thinking low / medium / high). */
+  /** Plain effort choices as one segmented control (thinking low / medium / high). */
   segmented: boolean;
   title: string;
   picker: PickerProps;
@@ -600,8 +599,8 @@ function OptionsGroup({
         </p>
       ) : segmented &&
         picker.groups.length === 1 &&
-        !picker.disabled &&
-        !picker.groups[0]?.items.some((it, i) => i >= 4 || it.disabled || it.label.length > 6) ? (
+        !picker.groups[0]?.unavailable?.length &&
+        !picker.groups[0]?.items.some((it) => it.disabled || it.description || it.tag) ? (
         <SegmentedItems title={title} picker={picker} />
       ) : (
         <div className="cb-options-list" role="radiogroup" aria-labelledby={titleId}>
@@ -753,24 +752,6 @@ function UnavailableRow({ item: it, rowId }: { item: PickerUnavailableItem; rowI
         </Button>
       ) : null}
     </li>
-  );
-}
-
-/** A picker's items as a `Segmented`: a change picks the item (and plays the selection haptic). */
-function SegmentedItems({ title, picker }: { title: string; picker: PickerProps }): JSX.Element {
-  const items = picker.groups.flatMap((g) => g.items);
-  const checked = items.find((i) => i.checked)?.id ?? "";
-  return (
-    <Segmented
-      fill
-      label={title}
-      value={checked}
-      options={items.map((i) => ({ value: i.id, label: i.label }))}
-      onChange={(id) => {
-        const item = items.find((i) => i.id === id);
-        if (item && item.disabled !== true && picker.disabled !== true) picker.onPick(id);
-      }}
-    />
   );
 }
 

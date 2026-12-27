@@ -301,6 +301,7 @@ test("completed reply shares a stable footer with its usage popover", async ({ p
     await usage.click();
     await expect(detail).toBeInViewport({ ratio: 1 });
     await expect(usage).toHaveCSS("height", "28px");
+    expect(await usage.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("22px");
     await page.keyboard.press("Escape");
     await expect(usage).toBeFocused();
   }
