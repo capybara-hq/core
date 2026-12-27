@@ -1372,6 +1372,8 @@ export interface ConversationAgent {
  * agent became invisible between the kernel's two reads).
  */
 export type ConversationListRow = Conversation & {
+  /** Confirmed by the kernel independently of the target's reported activity. */
+  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
   agent: ConversationAgent | null;
   pendingActions?: ("approval" | "question" | "unknown")[];
 };

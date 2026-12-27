@@ -276,10 +276,18 @@ export function useConversationGroups(
   // Loading shows the skeleton: the first answer of this list (live or archived) is on its way.
   const pending = q.error !== null ? ("error" as const) : ("loading" as const);
   const state = first ? "ready" : pending;
-  // A previous filter can supply placeholder titles, never the new filter's action summary.
-  const currentActions = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
-  const toRow = (c: ConversationListRow) => ({
-    ...(currentActions && c.pendingActions && { pendingActions: c.pendingActions }),
+  // A previous filter can supply placeholder titles, never current actions or process state.
+  const currentView = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
+  const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => ({
+    ...(currentView &&
+      !q.isStale &&
+      c.kind === "external" &&
+      c.external &&
+      location.kind !== "unbound" &&
+      location.deviceAvailable &&
+      c.deviceId === location.deviceId &&
+      c.localProcess?.state === "stopped" && { localProcess: c.localProcess }),
+    ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
     agentName: c.agent?.name ?? c.external?.label ?? "",
     agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
     updatedAt: new Date(c.updatedAt),
@@ -302,8 +310,8 @@ export function useConversationGroups(
       title: titles[i] ?? "",
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,
-      ...(currentActions && g.pendingActions && { pendingActions: g.pendingActions }),
-      conversations: g.conversations.map(toRow),
+      ...(currentView && g.pendingActions && { pendingActions: g.pendingActions }),
+      conversations: g.conversations.map((c) => toRow(c, g.location)),
       more: g.next !== null,
       moreCount: Math.max(0, g.total - g.conversations.length),
       onMore: () => more(g.key),
