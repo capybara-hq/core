@@ -123,3 +123,11 @@ export async function sha256Hex(blob: Blob, signal?: AbortSignal): Promise<strin
   signal?.throwIfAborted();
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
+
+/** Pin a project read to this exact binding without putting an absolute path in the URL.
+ * Same UTF-8 JSON tuple as the kernel. The owner checks are independent of this identifier. */
+export function projectBindingKey(deviceId: string, name: string, path: string): string {
+  const hash = new Sha256();
+  hash.update(new TextEncoder().encode(JSON.stringify([deviceId, name, path])));
+  return hash.digest();
+}

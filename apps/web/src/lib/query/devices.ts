@@ -6,6 +6,7 @@ import {
   listDeviceProjects,
   listDevices,
 } from "../devices";
+import { projectBindingKey } from "../sha256";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 
@@ -55,15 +56,17 @@ export const deviceProjectFilesQuery = (
   orgId: string,
   id: string,
   name: string,
-  root: string | undefined,
+  root: string,
   path: string,
   q: string,
-) =>
-  defineQuery({
-    key: keys.org(orgId).deviceProjectFiles(id, name, root ?? null, path, q),
-    fn: () => listDeviceProjectFiles(orgId, id, name, { path, q }),
+) => {
+  const projectBinding = projectBindingKey(id, name, root);
+  return defineQuery({
+    key: keys.org(orgId).deviceProjectFiles(id, name, projectBinding, path, q),
+    fn: () => listDeviceProjectFiles(orgId, id, name, { path, q, projectBinding }),
     freshness: "live",
   });
+};
 
 /** How long one scan stays fresh: longer than an add dialog stays open. */
 const CANDIDATES_FRESH_MS = 10 * 60_000;

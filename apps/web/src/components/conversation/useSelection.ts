@@ -19,6 +19,7 @@ import {
 } from "../../lib/agents";
 import { modelSubject } from "../../lib/catalog";
 import {
+  type ConversationTargetItem,
   type TargetDeviceOptions,
   type TargetIcon,
   targetEfforts,
@@ -44,6 +45,7 @@ import { conversationTargetsQuery } from "../../lib/query/targets";
 import { onForeground } from "../../lib/sse";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
+import { matchesDraftProject, type useDraftLocation } from "./useDraftLocation";
 
 export type { Effort } from "../../lib/agents";
 
@@ -375,16 +377,17 @@ const AUTO_DEVICE = "auto-device";
 export function useDeviceChoice(
   orgId: string,
   { data: fullList, isPending }: { data: DeviceList | undefined; isPending: boolean },
-  [picked, setPicked]: [string | null, (choice: string | null) => void],
-  target?: readonly TargetDeviceOptions[],
+  location: ReturnType<typeof useDraftLocation>,
+  selection?: ConversationTargetItem | null,
 ): DeviceChoice {
+  // An unresolved external selection still excludes all native devices.
+  const target = selection === undefined ? undefined : (selection?.target.devices ?? []);
   const t = useTranslations("chat");
   const te = useTranslations("devices");
   const common = useTranslations("common");
   const nameOf = useDeviceName();
   const qc = useQueryClient();
-  /** Choosing a directory pins its device as well as the project name and path. */
-  const [pickedProject, setPickedProject] = useState<{ name: string; path: string } | null>(null);
+  const { picked, project: pickedProject, choose } = location;
   const [creating, setCreating] = useState(false);
   const list =
     fullList !== undefined && target !== undefined
@@ -400,7 +403,7 @@ export function useDeviceChoice(
   const missing = picked !== null && candidate !== picked;
   const id = missing ? undefined : candidate;
   // Bind the first resolved local device, including when it was the sole option.
-  if (target !== undefined && id !== undefined && picked === null) setPicked(id);
+  if (target !== undefined && id !== undefined && picked === null) choose(id);
   const noDevice = fullList !== undefined && chosenDeviceId(fullList) === undefined;
   const offerAutomatic = missing && noDevice && target === undefined && !pickedProject;
   const draft = {
@@ -408,13 +411,12 @@ export function useDeviceChoice(
       picked && {
         draftProject: { deviceId: picked, name: pickedProject.name, path: pickedProject.path },
       }),
-    ...(target && noDevice && !pickedProject && { onNative: () => setPicked(null) }),
+    ...(!location.ref && target && noDevice && !pickedProject && { onNative: () => choose(null) }),
   };
   const unavailable =
     missing || (target !== undefined && !id)
       ? { blocked: true, unavailable: t("targetNotReady") }
       : {};
-  // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
     ...projectsQ,
@@ -425,7 +427,7 @@ export function useDeviceChoice(
   const projects = projectsRead.data;
   // Keep the project picker in place while its choices load.
   const projectsLoading = id !== undefined && projectsRead.isPending;
-  if (isPending) {
+  if (isPending || location.pending) {
     return {
       ...draft,
       blocked: picked !== null,
@@ -468,12 +470,11 @@ export function useDeviceChoice(
   const current = list.items.find((e) => e.id === id);
   const offered = projects?.supported === true ? projects.projects : [];
   const matches = (data: DeviceProjectList | undefined) =>
-    pickedProject !== null &&
-    data?.supported &&
-    data.projects.some((p) => p.name === pickedProject.name && p.path === pickedProject.path);
+    matchesDraftProject(data, pickedProject, location.projectRefused, selection?.extension);
   const project = matches(projects) ? pickedProject : null;
   const lost = pickedProject !== null && (!project || projectsRead.isError);
   const isCurrent = () => {
+    if (!location.isCurrent()) return false;
     if (!id) return !missing;
     const device = qc
       .getQueryData<DeviceList>(keys.org(orgId).devices())
@@ -495,7 +496,7 @@ export function useDeviceChoice(
   const name = current ? nameOf(current) : "—";
   // the one device a local agent is on: shown, not changeable
   const locked =
-    target !== undefined && list.items.length === 1 && current !== undefined
+    !location.unavailable && target && list.items.length === 1 && current
       ? lockedDevicePicker(
           { label: t("pickDevice"), hint: t("targetDeviceOnly"), deleted: "—" },
           id,
@@ -533,8 +534,8 @@ export function useDeviceChoice(
       note: t("deviceNote"),
       onPick: (choice) => {
         // a project belongs to its device: another device (even back to this one) starts free
-        if (choice !== id) setPickedProject(null);
-        setPicked(choice === AUTO_DEVICE ? null : choice);
+        if (choice !== id) choose(choice === AUTO_DEVICE ? null : choice);
+        else if (!location.ref || location.unavailable) choose(choice, pickedProject);
       },
     },
     ...(projectsLoading
@@ -569,9 +570,9 @@ export function useDeviceChoice(
                 const name = choice.slice(PROJECT_ITEM.length);
                 const choiceProject = offered.find((p) => p.name === name);
                 if (name && !choiceProject) return;
-                if (id !== undefined) setPicked(id);
-                else if (noDevice && target === undefined) setPicked(null);
-                setPickedProject(choiceProject ?? null);
+                if (id !== undefined) choose(id, choiceProject);
+                else if (noDevice && target === undefined) choose(null);
+                else choose(picked);
               },
             },
           }

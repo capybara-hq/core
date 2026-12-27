@@ -138,12 +138,16 @@ export class DeviceProjectsService {
     @Inject(PermissionFacts)
     private readonly facts: Pick<
       PermissionFacts,
-      "resolveProjectForBinding" | "projectMatches" | "projectScope"
+      "resolveProjectForBinding" | "projectMatches" | "projectScope" | "instanceProjectReach"
     >,
     @Inject(PermissionCeilingWrites) private readonly ceilings: PermissionCeilingWrites,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<KernelLogger, "warn">,
     @Inject(OwnerLock) private readonly owners: OwnerLock,
   ) {}
+
+  instanceProjectReach(orgId: string) {
+    return this.facts.instanceProjectReach(orgId);
+  }
 
   /** Every stored project; see {@link DeviceProjectList}. */
   async list(orgId: string, accountId: string, deviceId: string): Promise<DeviceProjectList> {

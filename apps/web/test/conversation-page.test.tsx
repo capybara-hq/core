@@ -1905,14 +1905,8 @@ describe("a new conversation (/)", () => {
       ...NEW_CHAT,
       "GET /api/v1/orgs/o1/conversations/groups": () =>
         json(200, {
-          groups: [
-            {
-              agent: { id: "ag2", name: "Second agent" },
-              latestAt: "x",
-              conversations: [],
-              more: false,
-            },
-          ],
+          groups: [],
+          recentAgentIds: ["ag2"],
           next: null,
         }),
     });

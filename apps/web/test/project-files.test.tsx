@@ -49,6 +49,7 @@ const ORG = "/api/v1/orgs/o1";
 const BASE = `${ORG}/conversations/c1`;
 const ROOT = "/Users/o/src/core";
 const CORE = { name: "core", path: ROOT };
+const PIN = "97dc4d9ecabdb7344c581e9e80cadc077214cd811241d5116441238c76f2d989";
 const FILES = `${ORG}/devices/e1/projects/core/files`;
 
 const LISTINGS: Record<string, { name: string; kind: "file" | "dir"; size?: number }[]> = {
@@ -192,14 +193,16 @@ describe("the project file picker", () => {
     const dialog = await picker();
     // the root is read with no path and no filter
     await within(dialog).findByRole("option", { name: "README.md" });
-    expect(fileReads(calls)).toEqual([FILES]);
+    expect(fileReads(calls)).toEqual([`${FILES}?projectBinding=${PIN}`]);
     await user.click(within(dialog).getByRole("option", { name: "README.md" }));
     await user.click(within(dialog).getByRole("option", { name: "Folder src" }));
     await within(dialog).findByRole("option", { name: "app.ts" });
-    expect(fileReads(calls)).toContain(`${FILES}?path=src`);
+    expect(fileReads(calls)).toContain(`${FILES}?projectBinding=${PIN}&path=src`);
     // the filter is the directory's `q`
     await user.type(within(dialog).getByRole("searchbox", { name: "Filter this folder" }), "app");
-    await vi.waitFor(() => expect(fileReads(calls)).toContain(`${FILES}?path=src&q=app`));
+    await vi.waitFor(() =>
+      expect(fileReads(calls)).toContain(`${FILES}?projectBinding=${PIN}&path=src&q=app`),
+    );
     await vi.waitFor(() =>
       expect(within(dialog).queryByRole("option", { name: "util.ts" })).toBeNull(),
     );
@@ -285,10 +288,12 @@ describe("the project file picker", () => {
     const dialog = await picker();
     await within(dialog).findByRole("option", { name: "README.md" });
     await user.type(within(dialog).getByRole("searchbox", { name: "Filter this folder" }), "sr");
-    await vi.waitFor(() => expect(fileReads(calls)).toContain(`${FILES}?q=sr`));
+    await vi.waitFor(() =>
+      expect(fileReads(calls)).toContain(`${FILES}?projectBinding=${PIN}&q=sr`),
+    );
     await user.click(await within(dialog).findByRole("option", { name: "Folder src" }));
     await within(dialog).findByRole("option", { name: "util.ts" });
-    expect(fileReads(calls)).toContain(`${FILES}?path=src`);
+    expect(fileReads(calls)).toContain(`${FILES}?projectBinding=${PIN}&path=src`);
     expect(fileReads(calls).some((u) => u.includes("path=src&q="))).toBe(false);
   });
 
@@ -617,6 +622,10 @@ describe("a new conversation in a project: refusals and project changes", () => 
     expect(within(replacement).queryByRole("option", { name: "README.md" })).toBeNull();
     await within(replacement).findByRole("option", { name: "new.txt" });
     expect(fileReads(calls)).toHaveLength(2);
+    const [first, second] = fileReads(calls);
+    expect(first).toBe(`${FILES}?projectBinding=${PIN}`);
+    expect(second).toMatch(/files\?projectBinding=[a-f0-9]{64}$/);
+    expect(second).not.toBe(first);
   });
 
   it("switching the project drops the tokens", async () => {

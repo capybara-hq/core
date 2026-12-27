@@ -4,12 +4,20 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
+import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
 import type { ApiTokenService } from "../../src/identity/api-tokens.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import {
+  type KernelQueryDiagnostic,
+  kernelQueryDiagnostics,
+  traceKernelQueries,
+} from "../../src/infra/database/query-trace.js";
 import { createLogger } from "../../src/log.js";
 import type { MembersService } from "../../src/orgs/members.service.js";
+import { projectBindingError } from "../../src/sandbox/project-binding.js";
 import { truncateTables } from "../helpers/db.js";
 import { asUser, cookieJar } from "../helpers/http.js";
 import { accountsFor, apiTokensFor } from "../helpers/identity.js";
@@ -134,12 +142,35 @@ async function touch(conversationId: string, minute: number): Promise<void> {
 
 type Profile = { avatar: { kind: string; id?: string } | null; updatedAt: string };
 type Group = {
-  agent: { id: string; name: string; profile: Profile };
+  next: string | null;
+  key: string;
+  total: number;
   latestAt: string;
-  conversations: { id: string; title: string | null; agentId: string }[];
+  conversations: ListRow[];
   more: boolean;
 };
-type GroupsJson = { groups: Group[]; next: string | null };
+type GroupsJson = {
+  groups: Group[];
+  next: string | null;
+  recentAgentIds: string[];
+  cursorMissing?: boolean;
+};
+
+async function device(orgId: string, name: string) {
+  const id = randomUUID();
+  await db
+    .insertInto("devices")
+    .values({ id, org_id: orgId, owner_kind: "personal", owner_account_id: owner.id, name })
+    .execute();
+  return id;
+}
+
+async function bind(id: string, deviceId: string, path: string | null, name = "repo") {
+  // Historical snapshots can differ from today's registered paths. Production bindings are immutable.
+  await sql`UPDATE capybara.conversations
+    SET device_id = ${deviceId}, project_name = ${path ? name : null}, project_path = ${path}
+    WHERE id = ${id}`.execute(db);
+}
 
 async function groups(req: Req, orgId: string, query = ""): Promise<GroupsJson> {
   const res = await req({
@@ -173,48 +204,117 @@ async function threeAgents(req: Req, orgId: string) {
 }
 
 describe("GET /conversations/groups", () => {
+  it("counts and expands only visible agents in one directory", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const m = await memberSession(orgId, "mem", "member");
+    const deviceId = randomUUID();
+    await db
+      .insertInto("devices")
+      .values({
+        id: deviceId,
+        org_id: orgId,
+        owner_kind: "personal",
+        owner_account_id: m.account.id,
+        name: "Laptop",
+      })
+      .execute();
+    const a = await createAgent(req, orgId, "A");
+    const hidden = await createAgent(req, orgId, "Hidden");
+    const b = await createAgent(req, orgId, "B");
+    const ids = [];
+    for (const [minute, agent] of [a, hidden, b].entries()) {
+      const id = await createConv(m.req, orgId, agent);
+      ids.push(id);
+      await touch(id, minute);
+      await bind(id, deviceId, "/work/repo");
+      await db.updateTable("conversations").set({ title: "Match" }).where("id", "=", id).execute();
+    }
+    await db
+      .updateTable("agents")
+      .set({ visibility: "private" })
+      .where("id", "=", hidden)
+      .execute();
+    const page = await groups(m.req, orgId, "?perGroup=1&q=Match");
+    expect(page.groups).toHaveLength(1);
+    expect(page.groups[0]).toMatchObject({
+      total: 2,
+      more: true,
+      conversations: [{ id: ids[2], agent: { id: b } }],
+    });
+    const key = page.groups[0]?.key;
+    expect(key).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      (
+        await list(m.req, orgId, `?locationKey=${key}&after=${page.groups[0]?.next}&q=Match`)
+      ).conversations.map((c) => c.id),
+    ).toEqual([ids[0]]);
+    expect(await list(m.req, orgId, `?locationKey=${key}&after=${ids[1]}.1`)).toMatchObject({
+      cursorMissing: true,
+      conversations: [],
+    });
+    expect(page.recentAgentIds).toEqual([b, a]);
+    const facets = "?withFacets=true&limit=1";
+    const history = await list(m.req, orgId, `${facets}&agentId=${b}`);
+    expect(history.conversations.map((c) => c.id)).toEqual([ids[2]]);
+    expect(history).toMatchObject({
+      facets: [
+        { kind: "agent", agent: { id: b } },
+        { kind: "agent", agent: { id: a } },
+      ],
+    });
+    expect(JSON.stringify(history.facets)).not.toContain("/work/repo");
+    expect(await list(req, orgId, facets)).toMatchObject({ facets: [] });
+    expect(await list(m.req, orgId, `${facets}&after=${ids[2]}`)).not.toHaveProperty("facets");
+    await db
+      .updateTable("conversations")
+      .set({ archived_at: new Date() })
+      .where("agent_id", "=", b)
+      .execute();
+    expect(await list(m.req, orgId, facets)).toMatchObject({
+      facets: [{ kind: "agent", agent: { id: a } }],
+    });
+    expect(await list(m.req, orgId, `${facets}&archived=1`)).toMatchObject({
+      facets: [{ kind: "agent", agent: { id: b } }],
+    });
+  });
+
   it("zero conversations -> { groups: [], next: null } (not captured by GET /conversations/:id)", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    expect(await groups(req, orgId)).toEqual({ groups: [], next: null, archivedCount: 0 });
+    expect(await groups(req, orgId)).toEqual({
+      groups: [],
+      next: null,
+      archivedCount: 0,
+      recentAgentIds: [],
+    });
   });
 
-  it("groups by agent, ordered by latest activity; perGroup newest first with `more`", async () => {
+  it("combines unbound agents and returns recent native identities beyond the first page", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    const { a, b, c, aConvs, bConv, cConvs } = await threeAgents(req, orgId);
-    const res = await groups(req, orgId);
-    expect(res.next).toBeNull();
-    expect(res.groups.map((g) => ({ id: g.agent.id, name: g.agent.name }))).toEqual([
-      { id: b, name: "Agent B" },
-      { id: a, name: "Agent A" },
-      { id: c, name: "Agent C" },
-    ]);
-    const [gb, ga, gc] = res.groups as [Group, Group, Group];
-    expect(gb.conversations.map((x) => x.id)).toEqual([bConv]);
-    expect(gb.more).toBe(false);
-    expect(gb.latestAt).toBe("2026-10-26T12:20:00.000Z");
-    expect(ga.conversations.map((x) => x.id)).toEqual(aConvs.slice(2).reverse());
-    expect(ga.more).toBe(true);
-    expect(ga.latestAt).toBe("2026-10-26T12:16:00.000Z");
-    expect(gc.conversations.map((x) => x.id)).toEqual([cConvs[1], cConvs[0]]);
-    expect(gc.more).toBe(false);
-    for (const g of res.groups) {
-      for (const conv of g.conversations) {
-        expect(conv.title).toBeNull();
-        expect(conv.agentId).toBe(g.agent.id);
-      }
-    }
-
-    const two = await groups(req, orgId, "?perGroup=2");
-    expect(two.groups.map((g) => [g.conversations.length, g.more])).toEqual([
-      [1, false],
-      [2, true],
-      [2, false],
-    ]);
+    const { a, b, c, bConv, aConvs } = await threeAgents(req, orgId);
+    const page = await groups(req, orgId, "?perGroup=2");
+    expect(page).toMatchObject({
+      recentAgentIds: [b, a, c],
+      next: null,
+      groups: [
+        {
+          location: { kind: "unbound" },
+          total: 10,
+          canNew: false,
+          more: true,
+          latestAt: "2026-10-26T12:20:00.000Z",
+          conversations: [
+            { id: bConv, agent: { id: b, name: "Agent B" } },
+            { id: aConvs[6], agent: { id: a, name: "Agent A" } },
+          ],
+        },
+      ],
+    });
   });
 
-  it("each group carries its agent's avatar and profile time, as the agents API returns them", async () => {
+  it("each row carries its agent's avatar and profile time, as the agents API returns them", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
     const a = await createAgent(req, orgId, "Agent A");
@@ -228,7 +328,7 @@ describe("GET /conversations/groups", () => {
     const created = await read();
     // an agent created without an avatar gets a random preset
     expect(created.avatar?.kind).toBe("preset");
-    expect((await groups(req, orgId)).groups[0]?.agent.profile).toEqual({
+    expect((await groups(req, orgId)).groups[0]?.conversations[0]?.agent?.profile).toEqual({
       avatar: created.avatar,
       updatedAt: created.updatedAt,
     });
@@ -241,27 +341,66 @@ describe("GET /conversations/groups", () => {
     expect(res.statusCode, res.body).toBe(200);
     const cleared = await read();
     expect(cleared.avatar).toBeNull();
-    expect((await groups(req, orgId)).groups[0]?.agent.profile).toEqual({
+    expect((await groups(req, orgId)).groups[0]?.conversations[0]?.agent?.profile).toEqual({
       avatar: null,
       updatedAt: cleared.updatedAt,
     });
   });
 
-  it("limit pages groups with next = the last group's agent id", async () => {
+  it("distinguishes devices, exact paths, empty bindings and deleted devices across pages", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    const { a, b, c } = await threeAgents(req, orgId);
+    const { aConvs, bConv } = await threeAgents(req, orgId);
+    const laptop = await device(orgId, "Laptop");
+    const other = await device(orgId, "Other");
+    await bind(bConv, laptop, "/workspace", "current");
+    await bind(aConvs[6] as string, laptop, "/workspace", "alias");
+    await bind(aConvs[5] as string, laptop, "/different", "current");
+    await bind(aConvs[4] as string, other, "/workspace", "current");
+    await bind(aConvs[3] as string, laptop, null);
     const p1 = await groups(req, orgId, "?limit=2");
-    expect(p1.groups.map((g) => g.agent.id)).toEqual([b, a]);
-    expect(p1.next).toBe(a);
-    const p2 = await groups(req, orgId, `?limit=2&after=${p1.next}`);
-    expect(p2.groups.map((g) => g.agent.id)).toEqual([c]);
-    expect(p2.next).toBeNull();
-    // A cursor agent that is no longer listed (no conversations of mine) -> empty page.
-    expect(await groups(req, orgId, `?after=${randomUUID()}`)).toEqual({
-      groups: [],
-      next: null,
-      archivedCount: 0,
+    expect(p1.groups).toMatchObject([
+      {
+        location: {
+          kind: "project",
+          deviceId: laptop,
+          deviceName: "Laptop",
+          deviceAvailable: true,
+          project: { path: "/workspace", name: "current" },
+        },
+        total: 2,
+        conversations: [{ id: bConv }, { id: aConvs[6] }],
+      },
+      {
+        location: {
+          kind: "project",
+          deviceId: laptop,
+          project: { path: "/different", name: "current" },
+        },
+        total: 1,
+      },
+    ]);
+    expect(p1.next).not.toContain("workspace");
+    const p2 = await groups(req, orgId, `?after=${p1.next}`);
+    expect(p2.groups).toMatchObject([
+      { location: { kind: "project", deviceId: other, project: { path: "/workspace" } } },
+      { location: { kind: "device", deviceId: laptop } },
+      { location: { kind: "unbound" } },
+    ]);
+    expect(new Set([...p1.groups, ...p2.groups].map((g) => g.key)).size).toBe(5);
+    await db
+      .updateTable("devices")
+      .set({ deleted_at: new Date() })
+      .where("id", "=", laptop)
+      .execute();
+    const replacement = await device(orgId, "Laptop");
+    await bind(aConvs[0] as string, replacement, "/workspace");
+    const after = await groups(req, orgId);
+    expect(after.groups).toHaveLength(6);
+    expect(after.groups[0]).toMatchObject({
+      key: p1.groups[0]?.key,
+      location: { deviceId: laptop, deviceName: null, deviceAvailable: false },
+      canNew: false,
     });
   });
 
@@ -289,7 +428,7 @@ describe("GET /conversations/groups", () => {
     expect(res.groups[0]?.more).toBe(false);
   });
 
-  it("an agent made private to someone else, or soft-deleted, drops its group", async () => {
+  it("an agent made private to someone else, or soft-deleted, drops its rows", async () => {
     const ownerReq = await session("owner");
     const orgId = await createOrg(ownerReq);
     const priv = await createAgent(ownerReq, orgId, "Soon private");
@@ -297,7 +436,7 @@ describe("GET /conversations/groups", () => {
     const kept = await createAgent(ownerReq, orgId, "Kept");
     const m = await memberSession(orgId, "mem", "member");
     for (const agent of [priv, gone, kept]) await createConv(m.req, orgId, agent);
-    expect((await groups(m.req, orgId)).groups).toHaveLength(3);
+    expect((await groups(m.req, orgId)).groups[0]?.total).toBe(3);
 
     const patch = await ownerReq({
       method: "PATCH",
@@ -309,13 +448,13 @@ describe("GET /conversations/groups", () => {
     expect(del.statusCode).toBe(204);
 
     const res = await groups(m.req, orgId);
-    expect(res.groups.map((g) => g.agent.id)).toEqual([kept]);
+    expect(res.groups[0]?.conversations.map((c) => c.agentId)).toEqual([kept]);
   });
 
   it("perGroup / limit out of range -> 400; service token -> 403 forbidden", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    for (const q of ["?perGroup=21", "?perGroup=0", "?limit=51", "?limit=0"]) {
+    for (const q of ["?perGroup=21", "?perGroup=0", "?limit=51", "?limit=0", "?after=invalid"]) {
       const res = await req({
         method: "GET",
         url: `/api/v1/orgs/${orgId}/conversations/groups${q}`,
@@ -337,20 +476,27 @@ describe("GET /conversations/groups", () => {
     expect(errCode(res)).toBe("forbidden");
   });
 
-  it("equal latest activity orders by agent id DESC, and paging crosses the tie", async () => {
+  it("orders tied groups by key and tied conversations by id", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    const x = await createAgent(req, orgId, "X");
-    const y = await createAgent(req, orgId, "Y");
-    await touch(await createConv(req, orgId, x), 30);
-    await touch(await createConv(req, orgId, y), 30);
-    const [hi, lo] = [x, y].sort().reverse() as [string, string];
-    expect((await groups(req, orgId)).groups.map((g) => g.agent.id)).toEqual([hi, lo]);
+    const a = await createAgent(req, orgId, "Tie");
+    const x = await createConv(req, orgId, a);
+    const y = await createConv(req, orgId, a);
+    const z = await createConv(req, orgId, a);
+    await bind(x, await device(orgId, "Solo"), null);
+    for (const id of [x, y, z]) await touch(id, 30);
+    const all = await groups(req, orgId);
+    const sorted = all.groups
+      .map((g) => g.key)
+      .sort()
+      .reverse();
+    expect(all.groups.find((g) => g.total === 2)?.conversations.map((c) => c.id)).toEqual(
+      [y, z].sort().reverse(),
+    );
     const p1 = await groups(req, orgId, "?limit=1");
-    expect(p1.groups.map((g) => g.agent.id)).toEqual([hi]);
-    expect(p1.next).toBe(hi);
-    const p2 = await groups(req, orgId, `?limit=1&after=${p1.next}`);
-    expect(p2.groups.map((g) => g.agent.id)).toEqual([lo]);
+    expect(p1.groups[0]?.key).toBe(sorted[0]);
+    const p2 = await groups(req, orgId, `?after=${p1.next}`);
+    expect(p2.groups[0]?.key).toBe(sorted[1]);
     expect(p2.next).toBeNull();
   });
 
@@ -364,31 +510,132 @@ describe("GET /conversations/groups", () => {
     const c2 = await createConv(req, org2, a2);
     const g1 = await groups(req, org1);
     const g2 = await groups(req, org2);
-    expect(g1.groups.map((g) => [g.agent.id, g.conversations.map((c) => c.id)])).toEqual([
-      [a1, [c1]],
-    ]);
-    expect(g2.groups.map((g) => [g.agent.id, g.conversations.map((c) => c.id)])).toEqual([
-      [a2, [c2]],
-    ]);
-    // A cursor from the other org finds nothing here.
-    expect(await groups(req, org1, `?after=${a2}`)).toEqual({
-      groups: [],
-      next: null,
-      archivedCount: 0,
-    });
+    expect(g1.groups).toMatchObject([{ conversations: [{ id: c1, agentId: a1 }] }]);
+    expect(g2.groups).toMatchObject([{ conversations: [{ id: c2, agentId: a2 }] }]);
+    expect(g1.groups[0]?.key).not.toEqual(g2.groups[0]?.key);
+    expect((await list(req, org1, `?locationKey=${g2.groups[0]?.key}`)).conversations).toEqual([]);
+    const member = await memberSession(org1, "second", "member");
+    await createConv(member.req, org1, a1);
+    expect(
+      (await list(member.req, org1, `?locationKey=${g1.groups[0]?.key}`)).conversations,
+    ).toEqual([]);
   });
 
-  it("a cursor group with new activity after page 1 is re-evaluated: groups may repeat", async () => {
-    // Documented (apps/web listConversationGroups): the cursor is the agent id, re-read at its
-    // current latest activity, so the web merges pages by agent id.
+  it("freezes the group cursor and signals a lost anchor without widening the filter", async () => {
     const req = await session("owner");
     const orgId = await createOrg(req);
-    const { a, b, c, aConvs } = await threeAgents(req, orgId);
+    const { aConvs, bConv } = await threeAgents(req, orgId);
+    const machine = await device(orgId, "Laptop");
+    await bind(bConv, machine, null);
+    const middle = aConvs[6] as string;
+    await bind(middle, machine, "/repo");
+    await bind(aConvs[5] as string, machine, "/repo");
     const p1 = await groups(req, orgId, "?limit=2");
-    expect(p1.groups.map((g) => g.agent.id)).toEqual([b, a]);
-    await touch(aConvs[0] as string, 40);
-    const p2 = await groups(req, orgId, `?limit=2&after=${p1.next}`);
-    expect(p2.groups.map((g) => g.agent.id)).toEqual([b, c]);
+    await touch(middle, 40);
+    const p2 = await groups(req, orgId, `?after=${p1.next}`);
+    expect(p2.groups).toMatchObject([{ location: { kind: "unbound" } }]);
+    await db
+      .updateTable("conversations")
+      .set({ archived_at: new Date(), title: "Archived" })
+      .where("id", "=", middle)
+      .execute();
+    expect(await groups(req, orgId, `?after=${p1.next}`)).toMatchObject({
+      cursorMissing: true,
+      groups: [],
+      archivedCount: 1,
+    });
+    expect(await groups(req, orgId, "?archived=1&q=Archived")).toMatchObject({
+      groups: [{ key: p1.groups[1]?.key, total: 1, conversations: [{ id: middle }] }],
+    });
+    expect(
+      (
+        await list(req, orgId, `?locationKey=${p1.groups[1]?.key}&archived=1&q=Archived`)
+      ).conversations.map((c) => c.id),
+    ).toEqual([middle]);
+  });
+
+  it("freezes both the initial and subsequent location row cursors while flat pages survive archive", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const { aConvs } = await threeAgents(req, orgId);
+    const page = await groups(req, orgId, "?perGroup=2");
+    const g = page.groups[0];
+    expect(g?.next).toBeTruthy();
+    await touch(aConvs[6] as string, 50);
+    const base = `?locationKey=${g?.key}&limit=1&after=`;
+    const p2 = await list(req, orgId, base + g?.next);
+    expect(p2.conversations.map((c) => c.id)).toEqual([aConvs[5]]);
+    await touch(aConvs[5] as string, 55);
+    const p3 = await list(req, orgId, base + p2.next);
+    expect(p3.conversations.map((c) => c.id)).toEqual([aConvs[4]]);
+    await db
+      .updateTable("conversations")
+      .set({ archived_at: new Date() })
+      .where("id", "=", aConvs[5] as string)
+      .execute();
+    expect(await list(req, orgId, base + p2.next)).toMatchObject({
+      cursorMissing: true,
+      conversations: [],
+    });
+    expect(
+      (await list(req, orgId, `?limit=1&after=${aConvs[5]}`)).conversations.map((c) => c.id),
+    ).toEqual([aConvs[6]]);
+  });
+
+  it("applies a narrowed workspace to stored project roots on a directory boundary", () => {
+    const scope = { home: null, workspace: "/work", projectReach: "workspace" as const };
+    expect(projectBindingError({ name: "repo", path: "/work/team" }, scope)).toBeNull();
+    expect(projectBindingError({ name: "repo", path: "/work-other" }, scope)?.code).toBe(
+      "device.project_outside_mode",
+    );
+    expect(projectBindingError({ name: "repo", path: "/work/../outside" }, scope)?.code).toBe(
+      "device.project_outside_mode",
+    );
+  });
+
+  it("keeps database round trips bounded as the number of locations grows", async () => {
+    const req = await session("owner");
+    const orgId = await createOrg(req);
+    const agentId = await createAgent(req, orgId, "History");
+    const deviceId = await device(orgId, "History");
+    const measure = async () => {
+      let count = 0;
+      const sink = (value: unknown) => {
+        const event = value as KernelQueryDiagnostic;
+        if (event.callId === "groups" && !event.wait) count++;
+      };
+      kernelQueryDiagnostics.subscribe(sink);
+      try {
+        const page = await traceKernelQueries("groups", () =>
+          withOrgScope(orgId, () =>
+            k.app.get(ConversationsService).listGroups(orgId, owner.id, { limit: 20, perGroup: 5 }),
+          ),
+        );
+        const history = await traceKernelQueries("groups", () =>
+          withOrgScope(orgId, () =>
+            k.app.get(ConversationsService).listMine(orgId, owner.id, { limit: 1, facets: true }),
+          ),
+        );
+        expect(history.facets).toMatchObject([{ kind: "agent", agent: { id: agentId } }]);
+        expect(history.conversations).toHaveLength(1);
+        return { page, count };
+      } finally {
+        kernelQueryDiagnostics.unsubscribe(sink);
+      }
+    };
+    await createConv(req, orgId, agentId);
+    const small = await measure();
+    expect(small.count).toBeGreaterThan(0);
+    await sql`INSERT INTO capybara.conversations
+      (id,org_id,account_id,kind,agent_id,source,device_id,project_name,project_path)
+      SELECT gen_random_uuid()::text,${orgId},${owner.id},'chat',${agentId},'web',${deviceId},
+        'repo-'||(n%100),'/dir/'||(n%100) FROM generate_series(1,5000) n`.execute(raw);
+    const large = await measure();
+    expect(large.page.groups).toHaveLength(20);
+    expect(large.page.groups.every((g) => g.total === 50 && g.conversations.length === 5)).toBe(
+      true,
+    );
+    expect(large.count).toBeLessThanOrEqual(small.count);
   });
 
   it("the partial index exists (migration)", async () => {
@@ -445,7 +692,12 @@ type ListRow = {
   agentId: string;
   agent: { id: string; name: string; profile: Profile } | null;
 };
-type ListJson = { conversations: ListRow[]; next: string | null; total?: number };
+type ListJson = {
+  facets?: unknown[];
+  conversations: ListRow[];
+  next: string | null;
+  total?: number;
+};
 
 async function list(req: Req, orgId: string, query = ""): Promise<ListJson> {
   const res = await req({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations${query}` });

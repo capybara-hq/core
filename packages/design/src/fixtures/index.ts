@@ -227,6 +227,7 @@ export const EXTENSION_PAGES_FIXTURE: { id: string; label: string; href: string 
 ];
 
 export type FixtureConversation = {
+  agentName: string;
   id: string;
   title: string | null;
   startedAt: string;
@@ -235,18 +236,22 @@ export type FixtureConversation = {
   activity?: "running" | "waiting";
 };
 export type FixtureGroup = {
-  agentId: string;
-  agentName: string;
+  key: string;
+  title: string;
+  kind: "folder" | "device" | "unbound";
+  count: number;
   conversations: FixtureConversation[];
   more: boolean;
 };
 
 const conv = (
+  agentName: string,
   id: string,
   title: string | null,
   at: string,
   activity?: "running" | "waiting",
 ): FixtureConversation => ({
+  agentName,
   id,
   title,
   startedAt: `2026-10-${at}:00+08:00`,
@@ -257,29 +262,35 @@ const conv = (
 /** The default conversation section: the first group has more than it shows. */
 export const GROUPS_FIXTURE: FixtureGroup[] = [
   {
-    agentId: "agt_research",
-    agentName: "研究助手",
+    key: "loc_core",
+    title: "MacBook Pro · core",
+    kind: "folder",
+    count: 14,
     conversations: [
-      conv("cnv_r1", "整理 Q3 竞品调研要点", "24T16:20", "waiting"),
-      conv("cnv_r2", "检索近三年的行业报告", "24T11:05"),
-      conv("cnv_r3", "对比三家云厂商的定价", "23T18:42", "running"),
-      conv("cnv_r4", "Acme 年报摘要", "22T09:30"),
-      conv("cnv_r5", "用户访谈记录归类", "21T15:12"),
+      conv("研究助手", "cnv_r1", "整理 Q3 竞品调研要点", "24T16:20", "waiting"),
+      conv("Local", "cnv_r2", "检索近三年的行业报告", "24T11:05"),
+      conv("研究助手", "cnv_r3", "对比三家云厂商的定价", "23T18:42", "running"),
+      conv("Local", "cnv_r4", "Acme 年报摘要", "22T09:30"),
+      conv("研究助手", "cnv_r5", "用户访谈记录归类", "21T15:12"),
     ],
     more: true,
   },
   {
-    agentId: "agt_support",
-    agentName: "客服分流",
-    conversations: [conv("cnv_s1", "退款工单自动分类规则", "24T10:18", "waiting")],
+    key: "loc_mac",
+    title: "MacBook Pro",
+    kind: "device",
+    count: 1,
+    conversations: [conv("客服分流", "cnv_s1", "退款工单自动分类规则", "24T10:18", "waiting")],
     more: false,
   },
   {
-    agentId: "agt_weekly",
-    agentName: "周报助手",
+    key: "loc_unbound",
+    title: "未绑定设备",
+    kind: "unbound",
+    count: 2,
     conversations: [
-      conv("cnv_w1", "第 43 周团队周报", "23T17:00"),
-      conv("cnv_w2", null, "20T14:32"),
+      conv("周报助手", "cnv_w1", "第 43 周团队周报", "23T17:00"),
+      conv("研究助手", "cnv_w2", null, "20T14:32"),
     ],
     more: false,
   },
@@ -291,17 +302,20 @@ export const ACTIVE_CONVERSATION_ID = "cnv_r2";
 /** The placeholder for a conversation without a title: `未命名会话 · MM-DD HH:mm`. */
 export const UNTITLED_CONVERSATION = "未命名会话";
 
-/** A 48-character CJK title and a 30-character agent name, with no spaces (Review Focus 1). */
+/** A 48-character CJK title and a long location name, with no spaces (Review Focus 1). */
 export const LONG_TITLE_GROUP_FIXTURE: FixtureGroup = {
-  agentId: "agt_long",
-  agentName: "跨部门季度经营分析与年度预算编制及执行情况跟踪复盘总结小助手",
+  key: "loc_long",
+  kind: "folder",
+  count: 2,
+  title: "MacBook Pro · 跨部门季度经营分析与年度预算编制及执行情况跟踪复盘总结资料",
   conversations: [
     conv(
+      "研究助手",
       "cnv_l1",
       "请根据上一季度各事业部提交的经营数据汇总表逐项核对收入成本费用并给出差异原因分析和改进建议清单。",
       "24T09:00",
     ),
-    conv("cnv_l2", "核对预算执行偏差", "23T09:00"),
+    conv("Local", "cnv_l2", "核对预算执行偏差", "23T09:00"),
   ],
   more: false,
 };
@@ -331,9 +345,11 @@ const MANY_AGENTS = [
 
 /** 20 groups of one conversation each; the API has more groups to page in. */
 export const MANY_GROUPS_FIXTURE: FixtureGroup[] = MANY_AGENTS.map((agentName, i) => ({
-  agentId: `agt_many_${i + 1}`,
-  agentName,
-  conversations: [conv(`cnv_m${i + 1}`, `${agentName}的最近一次会话`, "24T08:00")],
+  key: `loc_many_${i + 1}`,
+  title: `MacBook Pro · project-${i + 1}`,
+  kind: "folder",
+  count: 1,
+  conversations: [conv(agentName, `cnv_m${i + 1}`, `${agentName}的最近一次会话`, "24T08:00")],
   more: false,
 }));
 export const MANY_GROUPS_MORE = true;
@@ -341,7 +357,7 @@ export const MANY_GROUPS_MORE = true;
 export const SIDEBAR_COPY = {
   search: "搜索",
   searchShortcut: "⌘K",
-  newConversationIn: "与 {agent} 新建会话",
+  newConversationIn: "在 {location} 新建会话",
   more: "显示更多",
   moreGroups: "更多分组",
   empty: "还没有会话",

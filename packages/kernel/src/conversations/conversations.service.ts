@@ -27,6 +27,8 @@ import { MentionableConnectorsService } from "../tools/mentionable-connectors.js
 import { QuestionsService } from "../tools/questions.service.js";
 import { ConversationAccess } from "./access.js";
 import type { AgentTreeNode } from "./agent-tree.js";
+import type { GroupOptions, GroupsPage, HistoryPage } from "./conversation-lists.js";
+import { ConversationLocations, type LocationRef } from "./conversation-locations.js";
 import { EventLog } from "./event-log.js";
 import { peopleOfEvents } from "./event-people.js";
 import type { ConversationEvent, LogContentBlock } from "./events.js";
@@ -81,8 +83,6 @@ import {
 import { abortConversation, compactConversation, holdTreeTx } from "./service/runs.js";
 import { readSingleConversationRef, resolveExtraFlow } from "./service/tokens.js";
 import type {
-  ConversationGroup,
-  ConversationListRow,
   ConversationRefMeta,
   ConversationsHost,
   ConversationView,
@@ -90,7 +90,6 @@ import type {
   DeletionExpiry,
   DeletionSubject,
   InternalMessageOptions,
-  ListGroupsOptions,
   ListMineOptions,
   MessageAgentContext,
   NewConversationOptions,
@@ -104,9 +103,13 @@ import type {
 } from "./service/types.js";
 
 export { MAX_PROJECT_FILES } from "../devices/device-project-files.service.js";
+export {
+  type ConversationGroup,
+  type ConversationTargetRef,
+  escapeLike,
+} from "./conversation-lists.js";
 export { userMessageIdemKey } from "./idem-keys.js";
 export {
-  escapeLike,
   projectFileText,
   toTargetView,
   toView,
@@ -117,10 +120,8 @@ export {
   CONVERSATION_TITLE_MAX_CHARS,
   type ConnectorMention,
   type ConversationAgent,
-  type ConversationGroup,
   type ConversationListRow,
   type ConversationRefMeta,
-  type ConversationTargetRef,
   type ConversationView,
   EVENTS_TURN_EXTEND,
   type ExternalConversationView,
@@ -149,7 +150,7 @@ export class ConversationsService {
     @Inject(PermissionProfilesService)
     private readonly permissions: Pick<
       PermissionProfilesService,
-      "initialize" | "lockInitial" | "defaultProfile"
+      "preflightInitial" | "initialize" | "lockInitial" | "defaultProfile"
     >,
     @Inject(KernelDb) private readonly db: KernelDb,
     @Inject(EventLog) private readonly eventLog: EventLog,
@@ -204,6 +205,8 @@ export class ConversationsService {
     @Inject(InboxItemsService)
     private readonly inbox: Pick<InboxItemsService, "resolveKernelItems">,
     @Inject(TargetIcons) private readonly targetIcons: Pick<TargetIcons, "resolve">,
+    @Inject(ConversationLocations)
+    private readonly locations: Pick<ConversationLocations, "scope" | "validatePick">,
   ) {}
 
   /** Live facade view backed by `this`, preserving `@Transactional` boundaries and test seams. */
@@ -234,6 +237,7 @@ export class ConversationsService {
       points: this.points,
       inbox: this.inbox,
       targetIcons: this.targetIcons,
+      locations: this.locations,
       createIn: (c, i, n, e, iv, int) => this.createIn(c, i, n, e, iv, int),
       writeArchive: (o, c, a, ar, d) => this.writeArchive(o, c, a, ar, d),
       deletionSubject: (o, c) => this.deletionSubject(o, c),
@@ -272,13 +276,17 @@ export class ConversationsService {
     return createConversationTx(this.host(), orgId, accountId, agentId, pick, opts);
   }
 
-  /** Creates a conversation together with its first message (idempotent on `clientMessageId`). */
+  /**
+   * Atomically store the conversation and first events, then queue the run. Replay the same
+   * clientMessageId before checking new bindings. A permission-bearing request also pins its
+   * choices, including any sidebar reference. The returned events seed the complete initial log.
+   */
   async createWithMessage(
     orgId: string,
     accountId: string,
     agentId: string,
     input: UserMessageInput & { clientMessageId: string },
-    pick: NewConversationDevice = {},
+    pick: NewConversationDevice & { locationRef?: LocationRef; projectBinding?: string } = {},
     internal: InternalMessageOptions & NewConversationOptions,
   ): Promise<{
     conversation: ConversationView;
@@ -414,21 +422,22 @@ export class ConversationsService {
     return this.access.isAccessible(orgId, conversationId, viewerAccountId);
   }
 
-  /** Lists the caller's conversations, most recently updated first. */
-  async listMine(
-    orgId: string,
-    accountId: string,
-    opts: ListMineOptions,
-  ): Promise<{ conversations: ConversationListRow[]; total?: number }> {
+  /**
+   * My conversations, most recently updated first: the chat conversations whose agent is in this
+   * org, not deleted and visible to me, and the external ones whose extension serves
+   * `conversation-target@1` in the org now (local agents spec Part 2). `after` is the previous
+   * page's last conversation id, or a frozen (id, timestamp) for location pages. A cursor that no
+   * longer exists gives an empty page. Each row carries its agent (one batch read for the page;
+   * null for an external conversation). `agentId` keeps one agent's, `target` one target's. With
+   * `total`, also counts every conversation matching the same filters (the cursor aside) in the
+   * same statement.
+   */
+  async listMine(orgId: string, accountId: string, opts: ListMineOptions): Promise<HistoryPage> {
     return listMineConversations(this.host(), orgId, accountId, opts);
   }
 
-  /** Lists the caller's conversations grouped by agent or external target. */
-  async listGroups(
-    orgId: string,
-    accountId: string,
-    opts: ListGroupsOptions,
-  ): Promise<{ groups: ConversationGroup[]; next: string | null; archivedCount: number }> {
+  /** Lists the caller's conversations grouped by working location. */
+  async listGroups(orgId: string, accountId: string, opts: GroupOptions): Promise<GroupsPage> {
     return listConversationGroups(this.host(), orgId, accountId, opts);
   }
 

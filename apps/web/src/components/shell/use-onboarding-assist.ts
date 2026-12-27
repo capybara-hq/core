@@ -50,7 +50,7 @@ export function useOnboardingAssist(orgId: string | null) {
   }, [orgId, qc]);
   const agent =
     agents.isSuccess && groups.isSuccess && !agents.isFetching && !groups.isFetching
-      ? orderAgents(agents.data.agents, groups.data.groups, locale).ordered[0]
+      ? orderAgents(agents.data.agents, groups.data.recentAgentIds, locale).ordered[0]
       : undefined;
   const available =
     enabled &&

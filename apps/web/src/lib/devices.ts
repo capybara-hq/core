@@ -437,9 +437,10 @@ export const listDeviceProjectFiles = (
   orgId: string,
   id: string,
   name: string,
-  opts: { path: string; q: string },
+  opts: { path: string; q: string; projectBinding: string },
 ) => {
   const q = new URLSearchParams();
+  q.set("projectBinding", opts.projectBinding);
   if (opts.path !== "") q.set("path", opts.path);
   if (opts.q !== "") q.set("q", opts.q);
   const s = q.toString();

@@ -68,26 +68,30 @@ export const conversationGroupsQuery = (orgId: string, search: ConversationSearc
     freshness: "live",
   });
 
-/** A group's next rows (the sidebar's More), after its last shown row. */
+/** Each refresh has its own continuation reads. Reusing an older request in flight
+ * could bring back rows the viewer can no longer see. */
 export const moreConversationsQuery = (
   orgId: string,
+  version: string,
   opts: {
-    agentId?: string;
-    target?: string;
-    deviceId?: string;
-    after?: string;
+    locationKey: string;
+    after: string;
   } & ConversationSearch,
 ) =>
   defineQuery({
-    key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify(opts)),
+    key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify([version, opts])),
     fn: () => listConversations(orgId, opts),
     freshness: "live",
   });
 
 /** The groups past the shown ones (the sidebar's More groups). */
-export const moreGroupsQuery = (orgId: string, opts: { after: string } & ConversationSearch) =>
+export const moreGroupsQuery = (
+  orgId: string,
+  version: string,
+  opts: { after: string } & ConversationSearch,
+) =>
   defineQuery({
-    key: keys.org(orgId).conversationGroupsMore("groups", JSON.stringify(opts)),
+    key: keys.org(orgId).conversationGroupsMore("groups", JSON.stringify([version, opts])),
     fn: () => listConversationGroups(orgId, opts),
     freshness: "live",
   });
@@ -131,7 +135,7 @@ export const conversationListQuery = (
         ...(search.agentId ? { agentId: search.agentId } : {}),
         ...(search.target ? { target: search.target } : {}),
         ...(search.deviceId ? { deviceId: search.deviceId } : {}),
-        ...(after !== undefined ? { after } : { withTotal: true }),
+        ...(after !== undefined ? { after } : { withTotal: true, withFacets: true }),
       }),
     freshness: "live",
   });

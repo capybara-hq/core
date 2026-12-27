@@ -17,6 +17,7 @@ import { type AgentDefinition, builtinDisabled } from "../agents/definition.js";
 import { EventLog } from "../conversations/event-log.js";
 import type { EventPayload } from "../conversations/events.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import { type ProjectPick, pickedProject } from "../devices/project-lookup.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
@@ -438,7 +439,7 @@ export class SkillInvoker {
      * Without `conversationId`: the new conversation's picked device project (design §3.2), whose
      * last known snapshot adds the project's skills.
      */
-    pick?: { deviceId: string; project: string },
+    pick?: ProjectPick,
   ): Promise<InvocableSkill[]> {
     const agent = await this.agents.get(orgId, agentId, accountId);
     if (conversationId !== undefined) {
@@ -466,25 +467,10 @@ export class SkillInvoker {
       return [...skills, ...projectInvocables(snapshot?.payload)];
     }
     if (pick === undefined) return skills;
-    const binding = await this.pickedBinding(pick.deviceId, pick.project);
+    const binding = await pickedProject(this.db.db, orgId, accountId, pick);
     if (binding === undefined) return skills;
     const known = await latestKnownProjectRoot(this.db.db, { orgId, accountId, binding });
     return [...skills, ...projectInvocables(known)];
-  }
-
-  /**
-   * The device project a new conversation picked, by device and name, or undefined when the device
-   * has no project of that name. Only its last known snapshot among the caller's own conversations
-   * is used, so nothing of someone else's device can be read through it.
-   */
-  private async pickedBinding(deviceId: string, name: string): Promise<ProjectBinding | undefined> {
-    const row = await this.db.db
-      .selectFrom("device_projects")
-      .select("path")
-      .where("device_id", "=", deviceId)
-      .where("name", "=", name)
-      .executeTakeFirst();
-    return row === undefined ? undefined : { deviceId, name, path: row.path };
   }
 
   /**

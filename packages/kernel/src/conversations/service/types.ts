@@ -32,6 +32,8 @@ import type { ConnectorContent } from "../../tools/connector-content.js";
 import type { MentionableConnectorsService } from "../../tools/mentionable-connectors.js";
 import type { QuestionRecord, QuestionsService } from "../../tools/questions.service.js";
 import type { ConversationAccess } from "../access.js";
+import type { ConversationTargetRef } from "../conversation-lists.js";
+import type { ConversationLocations, LocationRef } from "../conversation-locations.js";
 import type { EventLog } from "../event-log.js";
 import type { ConversationEvent, LogContentBlock } from "../events.js";
 import type { TargetIcons } from "../external/target-icons.js";
@@ -125,12 +127,6 @@ export type ProjectState =
   | { loaded: true; agentsMd: boolean }
   | { unavailable: "gone" | "outside_mode" | "unreadable" | "unsupported" | "removed" };
 
-/** A conversation target as the lists name it (`external.extension`, `external.targetKey`). */
-export interface ConversationTargetRef {
-  extension: string;
-  targetKey: string;
-}
-
 /**
  * An agent as the conversation lists carry it: its name and the avatar half of its profile, in the
  * agents API's shape (the web draws it without reading the agents list).
@@ -145,37 +141,6 @@ export interface ConversationAgent {
 export interface ConversationListRow extends ConversationView {
   /** Null only when the agent stopped being visible between the page read and the agent read. */
   agent: ConversationAgent | null;
-}
-
-/**
- * One group in the sidebar list: the caller's newest conversations with one agent, or with one
- * conversation target (external conversations, local agents spec Part 2). Exactly one of `agent`
- * and `target` is set.
- */
-export interface ConversationGroup {
-  /**
-   * The group's identity and the groups cursor (`after`): the agent's id, or
-   * `target/<extension>/<targetKey>/<deviceId>` for a target's group.
-   */
-  key: string;
-  agent: ConversationAgent | null;
-  /** The target of an external conversations' group; its label is its newest conversation's. */
-  target: {
-    extension: string;
-    targetKey: string;
-    label: string;
-    deviceId: string | null;
-    deviceName: string | null;
-    deviceAvailable: boolean;
-    icon: NamedIcon | null;
-    canNew: boolean;
-  } | null;
-  /** max(updated_at) of the group's conversations. */
-  latestAt: Date;
-  /** At most `perGroup`, updated_at DESC, id DESC. */
-  conversations: ConversationView[];
-  /** The group has more than `perGroup` conversations. */
-  more: boolean;
 }
 
 /** Token usage summed across conversation events. */
@@ -495,9 +460,13 @@ export interface CreateInConv {
   deviceId: string | null;
   /** The project name to bind (`bindingFor`); undefined: free mode. */
   project: string | undefined;
+  locationRef: LocationRef | undefined;
+  projectBinding: string | undefined;
 }
 
 export interface ListMineOptions {
+  locationKey?: string;
+  facets?: boolean;
   after?: string;
   limit: number;
   agentId?: string;
@@ -509,15 +478,6 @@ export interface ListMineOptions {
   total?: boolean;
 }
 
-export interface ListGroupsOptions {
-  perGroup: number;
-  limit: number;
-  after?: string;
-  archived?: boolean;
-  q?: string;
-  state?: "running" | "waiting";
-}
-
 /**
  * Live facade view backed by `ConversationsService`, preserving NestJS `@Transactional`
  * boundaries and `vi.spyOn` / prototype test seams without circular imports.
@@ -525,7 +485,7 @@ export interface ListGroupsOptions {
 export interface ConversationsHost {
   readonly permissions: Pick<
     PermissionProfilesService,
-    "initialize" | "lockInitial" | "defaultProfile"
+    "preflightInitial" | "initialize" | "lockInitial" | "defaultProfile"
   >;
   readonly db: KernelDb;
   readonly eventLog: EventLog;
@@ -553,6 +513,7 @@ export interface ConversationsHost {
   readonly mentions: Pick<MentionableConnectorsService, "resolveForMessage">;
   readonly points: Pick<ExtensionPointDefaults, "serves" | "providersFor">;
   readonly inbox: Pick<InboxItemsService, "resolveKernelItems">;
+  readonly locations: Pick<ConversationLocations, "scope" | "validatePick">;
   readonly targetIcons: Pick<TargetIcons, "resolve">;
 
   createIn(

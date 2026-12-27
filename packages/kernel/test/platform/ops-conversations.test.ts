@@ -142,6 +142,35 @@ describe("reads", () => {
     expect(availability(op("conversations.list"), facts("guest"))).toEqual({ ok: true });
   });
 
+  it("intersects location with the existing filters under the actor's scope", async () => {
+    const a = await agentOf(env.memId);
+    const mine = await createConversation(env.memId, a);
+    const b = await agentOf(env.bossId);
+    await createConversation(env.bossId, b);
+    const page = await withOrgScope(env.orgId, () =>
+      conversations.listGroups(env.orgId, env.memId, { limit: 1, perGroup: 1 }),
+    );
+    const locationKey = page.groups[0]?.key;
+    expect(
+      await run(
+        "conversations.list",
+        { locationKey, after: `${randomUUID()}.123` },
+        ctxOf(env.memId, a),
+      ),
+    ).toMatchObject({ conversations: [], cursorMissing: true, next: null });
+    expect(locationKey).toBeTruthy();
+    expect(
+      await run("conversations.list", { locationKey, agentId: a }, ctxOf(env.memId, a)),
+    ).toMatchObject({ total: 1, conversations: [{ id: mine.id }] });
+    expect(await run("conversations.list", { locationKey }, ctxOf(env.bossId, b))).toMatchObject({
+      total: 0,
+      conversations: [],
+    });
+    expect(
+      await run("conversations.list", { locationKey, q: "missing" }, ctxOf(env.memId, a)),
+    ).toMatchObject({ total: 0, conversations: [] });
+  });
+
   it("someone else's conversation is not found, with the next step", async () => {
     const agent = await agentOf(env.bossId);
     const theirs = await createConversation(env.bossId, agent);

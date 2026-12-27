@@ -71,6 +71,7 @@ import {
 import { PermissionCeilingWritesModule } from "../../sandbox/permission-authority.module.js";
 import { PermissionAuthorityLock } from "../../sandbox/permission-authority-lock.js";
 import { untilAborted } from "../../until-aborted.js";
+import { ConversationLocations, ConversationLocationsModule } from "../conversation-locations.js";
 import { type ConversationView, toTargetView, viewColumns } from "../conversations.service.js";
 import { type AppendEvent, EventLog, EventLogModule } from "../event-log.js";
 import type { ConversationEvent } from "../events.js";
@@ -86,6 +87,13 @@ import {
   requestItemKey,
   TARGET_POINT,
 } from "./external-calls.js";
+import {
+  assertOptionsFit,
+  checkLocalLaunch,
+  checkLocalProject,
+  type ExternalFirstMessage,
+  externalRequestHash,
+} from "./external-first-message.js";
 import { mirrorScope } from "./mirror-scope.js";
 import { TargetIcons } from "./target-icons.js";
 import { EXTERNAL_CONVERSATIONS_BACKEND } from "./token.js";
@@ -150,22 +158,6 @@ export function projectTargetModes(
   };
 }
 
-/** A first message that starts an external conversation (`POST …/conversations/first-message`). */
-export interface ExternalFirstMessage {
-  confirmedLaunch?: { deviceId: string; agent: string; mode: string; root: string };
-  extension: string;
-  targetKey: string;
-  deviceId?: string;
-  project?: string;
-  model?: string;
-  effort?: string;
-  mode?: string;
-  text: string;
-  clientMessageId: string;
-  /** The sender's UI language: the language of the stored target label. */
-  locale?: "zh" | "en";
-}
-
 interface ExternalMessage {
   text: string;
   interrupt: boolean;
@@ -226,36 +218,6 @@ function assertTextFits(text: string): void {
       "validation_failed",
       `A message to a local agent is at most ${EXTERNAL_EVENT_LIMITS.textBytes} bytes (UTF-8); shorten it or send it in parts`,
       [{ path: ["text"], message: `over ${EXTERNAL_EVENT_LIMITS.textBytes} bytes` }],
-    );
-}
-
-/**
- * The start options must be ones the target offers on the conversation's device (its
- * `models[].id`, `efforts`, `modes[].id`), else `conversation.target_fields`.
- */
-function assertOptionsFit(
-  target: ConversationTargetInfo,
-  deviceId: string,
-  req: { model?: string | undefined; effort?: string | undefined; mode?: string | undefined },
-): void {
-  const offered = target.devices.find((d) => d.deviceId === deviceId);
-  const wrong: { path: string[]; message: string }[] = [];
-  const modelId = req.model ?? offered?.defaults.model;
-  const model = offered?.models.find((m) => m.id === modelId);
-  if (req.model !== undefined && !model)
-    wrong.push({ path: ["model"], message: "not a model the target offers on the device" });
-  if (req.effort !== undefined && !(model?.efforts ?? offered?.efforts)?.includes(req.effort))
-    wrong.push({
-      path: ["effort"],
-      message: "not an effort the target offers for this model on the device",
-    });
-  if (req.mode !== undefined && !offered?.modes.some((m) => m.id === req.mode))
-    wrong.push({ path: ["mode"], message: "not a mode the target offers on the device" });
-  if (wrong.length > 0)
-    throw new ApiError(
-      "conversation.target_fields",
-      `The local agent does not offer ${wrong.map((w) => w.path[0]).join(", ")} on the conversation's device; choose from the options it lists there`,
-      wrong,
     );
 }
 
@@ -438,6 +400,7 @@ export class ExternalConversationsService {
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
     @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
+    @Inject(ConversationLocations) private readonly locations: ConversationLocations,
   ) {}
 
   // ---- targets ----
@@ -626,11 +589,23 @@ export class ExternalConversationsService {
       req.extension,
     );
     if (!provider) throw targetUnavailable("its extension does not serve the organization");
-    // a chosen device is checked for the person first; without one, the target's list decides
+    // Check the chosen device and any pinned root before the extension can list targets.
+    // Without a chosen device the target's list decides.
+    const location =
+      req.locationRef || req.projectBinding
+        ? await this.locations.validatePick(orgId, accountId, req)
+        : undefined;
     const chosen =
-      req.deviceId === undefined
+      location?.deviceId ??
+      (req.deviceId === undefined
         ? undefined
-        : await this.devices.forNew(orgId, accountId, { deviceId: req.deviceId });
+        : await this.devices.forNew(orgId, accountId, { deviceId: req.deviceId }));
+    await checkLocalProject(
+      this.db.db,
+      { orgId, accountId, deviceId: chosen },
+      req,
+      location?.project?.path,
+    );
     let listed: ConversationTargetInfo[];
     try {
       listed = this.validTargets(
@@ -750,34 +725,21 @@ export class ExternalConversationsService {
   ): Promise<ConversationEvent | undefined> {
     const { id, orgId, accountId, deviceId } = conv;
     let project: { name: string; path: string } | undefined;
-    if (req.project !== undefined) {
+    // The target list may have taken time. Recheck the pin under the device lock.
+    if (req.locationRef || req.projectBinding) {
+      await this.authority.acquire({ orgId, deviceId }, { kind: "admit" });
+      const location = await this.locations.validatePick(orgId, accountId, { ...req, deviceId });
+      project = location.project ?? undefined;
+    } else if (req.project !== undefined) {
+      if (req.extension === "local-agents")
+        await this.authority.acquire({ orgId, deviceId }, { kind: "admit" });
       project = await this.projects.resolveForBinding(orgId, deviceId, accountId, req.project);
     }
+    await checkLocalProject(this.db.db, conv, req, project?.path);
     await this.assertCanBind(req.extension);
     const launch = option?.launch;
     const root = project?.path ?? `~/.capybara/workspace/${deviceId}`;
-    if (req.extension === "local-agents") {
-      if (
-        !launch ||
-        launch.agent !== req.targetKey ||
-        launch.mode !== option?.id ||
-        !(await readEnrollment(this.db.db, { orgId, accountId, deviceId }))
-      )
-        throw new ApiError("forbidden", "Select an available local agent on your own device.");
-      const confirmation = req.confirmedLaunch;
-      if (
-        localAgentModePolicy(launch.agent, "person", launch.mode).requiresOwnerReview &&
-        (!confirmation ||
-          confirmation.deviceId !== deviceId ||
-          confirmation.agent !== launch.agent ||
-          confirmation.mode !== launch.mode ||
-          confirmation.root !== root)
-      )
-        throw new ApiError(
-          "forbidden",
-          "Confirm this local agent mode and starting directory first.",
-        );
-    }
+    await checkLocalLaunch(this.db.db, conv, req, root, option);
     const title = titleOf(req.text);
     // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
     const mode = launch?.mode ?? req.mode;
@@ -800,6 +762,7 @@ export class ExternalConversationsService {
         title,
         title_source: title === null ? null : "generated",
         create_request_id: req.clientMessageId,
+        create_request_hash: externalRequestHash(req),
         source: "web",
         external: JSON.stringify({
           extension: req.extension,
@@ -883,13 +846,15 @@ export class ExternalConversationsService {
       .select(viewColumns())
       .where("org_id", "=", orgId)
       .where("account_id", "=", accountId)
+      .select("create_request_hash")
       .where("create_request_id", "=", req.clientMessageId)
       .executeTakeFirst();
     if (!row) return null;
     if (
       row.kind !== "external" ||
       row.external?.extension !== req.extension ||
-      row.external.targetKey !== req.targetKey
+      row.external.targetKey !== req.targetKey ||
+      row.create_request_hash !== externalRequestHash(req)
     )
       throw new ApiError(
         "conflict",
@@ -2336,6 +2301,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
  */
 @Module({
   imports: [
+    ConversationLocationsModule,
     ExtensionsModule,
     DialInRelayModule,
     PermissionCeilingWritesModule,

@@ -1,5 +1,10 @@
 import type { AgentProfile, Effort } from "./agents";
 import { apiFetch } from "./api";
+import type {
+  ConversationGroupsPage,
+  ConversationListPage,
+  FirstMessageLocation,
+} from "./conversation-locations";
 import type { TargetIcon } from "./conversation-targets";
 import type {
   ExternalNoticeCode,
@@ -12,6 +17,14 @@ import type { BudgetFailure } from "./model-budgets";
 import type { PersonRef } from "./people";
 import type { PermissionProfile, PermissionSelection } from "./permissions";
 
+export type {
+  ConversationFacet,
+  ConversationGroup,
+  ConversationGroupsPage,
+  ConversationListPage,
+  LocationDevice,
+  LocationRef,
+} from "./conversation-locations";
 export type {
   ExternalNoticeCode,
   ExternalRequestCloseReason,
@@ -1227,13 +1240,10 @@ const messageBody = (m: MessageInput) => ({
  * the message, the permission profile chosen in the composer (with the consented scope revision for
  * Auto) and the device and project; no device for a device-less restricted choice.
  */
-export interface AgentFirstMessageRequest {
+export interface AgentFirstMessageRequest extends FirstMessageLocation {
   agentId: string;
   message: Omit<MessageInput, "retryOf" | "clientMessageId" | "expectedLocalModeRevision">;
   permission: PermissionSelection;
-  deviceId?: string;
-  /** One of the device's projects to bind (project root §4.3); undefined: free mode. */
-  project?: string;
 }
 
 /**
@@ -1252,12 +1262,10 @@ export const setLocalMode = (
   id: string,
   launch: LocalLaunch & { expectedRevision: number },
 ) => apiFetch(`${one(orgId, id)}/local-mode`, { method: "POST", body: JSON.stringify(launch) });
-export interface TargetFirstMessageRequest {
+export interface TargetFirstMessageRequest extends FirstMessageLocation {
   confirmedLaunch?: LocalLaunch;
   target: { extension: string; targetKey: string };
   message: { text: string };
-  deviceId?: string;
-  project?: string;
   model?: string;
   effort?: string;
   mode?: string;
@@ -1288,6 +1296,8 @@ export function serializeFirstMessage(r: FirstMessageRequest, clientMessageId: s
     return JSON.stringify({
       target: r.target,
       confirmedLaunch: r.confirmedLaunch,
+      locationRef: r.locationRef,
+      projectBinding: r.projectBinding,
       message: { text: r.message.text, clientMessageId, ...browserContext() },
       ...(r.deviceId !== undefined ? { deviceId: r.deviceId } : {}),
       ...(r.project !== undefined ? { project: r.project } : {}),
@@ -1297,6 +1307,8 @@ export function serializeFirstMessage(r: FirstMessageRequest, clientMessageId: s
     });
   return JSON.stringify({
     agentId: r.agentId,
+    locationRef: r.locationRef,
+    projectBinding: r.projectBinding,
     message: messageBody({ ...r.message, clientMessageId }),
     ...(r.deviceId !== undefined ? { deviceId: r.deviceId } : {}),
     ...(r.project !== undefined ? { project: r.project } : {}),
@@ -1361,43 +1373,6 @@ export interface ConversationAgent {
  */
 export type ConversationListRow = Conversation & { agent: ConversationAgent | null };
 
-/**
- * A page of the by-time list; `total` (all my matching conversations) only on a first page read
- * with `withTotal`.
- */
-export interface ConversationListPage {
-  conversations: ConversationListRow[];
-  next: string | null;
-  total?: number;
-}
-
-/**
- * One group of my conversations (`GET .../conversations/groups`, the sidebar): one agent's, or one
- * local agent's (`target`, external conversations); exactly one of `agent` and `target` is set.
- */
-export interface ConversationGroup {
-  /** The group's identity and cursor: the agent id, or `target/<extension>/<targetKey>/<deviceId>`. */
-  key: string;
-  agent: ConversationAgent | null;
-  /** A local agent's group: its target; the label is its newest conversation's. */
-  target: {
-    extension: string;
-    targetKey: string;
-    label: string;
-    deviceId: string | null;
-    deviceName: string | null;
-    deviceAvailable: boolean;
-    icon: TargetIcon;
-    canNew: boolean;
-  } | null;
-  /** The group's latest activity (ISO). */
-  latestAt: string;
-  /** At most `perGroup`, newest first. */
-  conversations: Conversation[];
-  /** The group has more conversations than it lists (load them with `listConversations`). */
-  more: boolean;
-}
-
 /** A query string from the defined options, in the given order (`""` when none is set). */
 function query(opts: Record<string, string | number | undefined>): string {
   const q = new URLSearchParams();
@@ -1426,22 +1401,7 @@ const searchQuery = (s: ConversationSearch) => {
   };
 };
 
-/** One page of {@link listConversationGroups}. */
-export interface ConversationGroupsPage {
-  groups: ConversationGroup[];
-  next: string | null;
-  archivedCount?: number;
-}
-
-/**
- * My conversations grouped by agent, by latest activity; `next` is passed back as `after`.
- * `archivedCount` counts my archived conversations whatever the search (the archived entry).
- *
- * The cursor is the last group's agent id, re-read at that group's latest activity when the next
- * page is asked for: a group that gets new activity between two pages can come back on the next
- * page (and one that moved up is skipped until a reload). Callers merge pages by agent id
- * (`useConversationGroups`).
- */
+/** Working locations by latest activity. Return the opaque page cursor unchanged. */
 export const listConversationGroups = (
   orgId: string,
   opts: { perGroup?: number; limit?: number; after?: string } & ConversationSearch = {},
@@ -1455,11 +1415,7 @@ export const listConversationGroups = (
     })}`,
   );
 
-/**
- * My conversations, newest first; `agentId` keeps one agent's (a group's "More"). `withTotal` asks
- * the first page (no `after`) for `total`, which the kernel counts over every match: only a page
- * that shows the count asks, never a polled list.
- */
+/** History reads request counts and chips on the first page only. */
 export const listConversations = (
   orgId: string,
   opts: {
@@ -1467,9 +1423,11 @@ export const listConversations = (
     /** Only a local agent's conversations: `<extension>/<targetKey>`. */
     target?: string;
     deviceId?: string;
+    locationKey?: string;
     after?: string;
     limit?: number;
     withTotal?: boolean;
+    withFacets?: boolean;
   } & ConversationSearch = {},
 ) =>
   apiFetch<ConversationListPage>(
@@ -1477,9 +1435,11 @@ export const listConversations = (
       agentId: opts.agentId,
       target: opts.target,
       deviceId: opts.deviceId,
+      locationKey: opts.locationKey,
       after: opts.after,
       limit: opts.limit,
       withTotal: opts.withTotal === true && opts.after === undefined ? "true" : undefined,
+      withFacets: opts.withFacets && opts.after === undefined ? "true" : undefined,
       ...searchQuery(opts),
     })}`,
   );
