@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { HostPlacements } from "../device-access/host-placements.js";
+import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -403,7 +404,10 @@ export class GrantWorker {
           });
         }
       }
-    } else await settleStop(this.db.db, treeStopTarget(b));
+    } else {
+      await settleStop(this.db.db, treeStopTarget(b));
+      await acknowledgeLocalStop(this.db.db, b);
+    }
     await this.db
       .deleteFrom("device_work_dependencies")
       .where("org_id", "=", job.orgId)

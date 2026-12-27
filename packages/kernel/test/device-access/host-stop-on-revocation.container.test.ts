@@ -61,6 +61,7 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createOrgWithProviders,
   enableExtensions,
+  gate,
   PW,
   runConfig,
   session,
@@ -658,7 +659,7 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
     received.push(admission);
     return {
       ok: true,
-      result: { body: Buffer.from(JSON.stringify(reply(admission))).toString("base64") },
+      result: { body: Buffer.from(JSON.stringify(await reply(admission))).toString("base64") },
     };
   };
   m.machine.onRequest(respond);
@@ -974,6 +975,168 @@ it.each(["deny", "expire"])("closes the first start without dispatch on %s", asy
   await checkState("ended");
 });
 
+function latestLaunch(conversationId: string) {
+  return db
+    .selectFrom("device_local_launches")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .executeTakeFirst();
+}
+
+function reportDeath({ conversationId, service, placementId, treeId }: ServiceAdmission) {
+  return withOrgScope(orgId, () =>
+    a.app.get(ExternalConversationsService).appendExternal(
+      "local-agents",
+      {
+        orgId,
+        conversationId,
+        events: [
+          {
+            type: "tree_ended",
+            payload: {
+              treeId,
+              service,
+              placementId,
+              reason: "exited",
+            },
+          },
+        ],
+      },
+      () => {},
+    ),
+  );
+}
+
+it("keeps death before acceptance and ignores a late death during a replacement launch", async () => {
+  const gates = [gate(), gate()];
+  let attempt = 0;
+  const { first, second, decisions, pending, conversationId, received, url, delivered } =
+    await localStart(async () => {
+      await gates[attempt++]?.promise;
+      return { ok: true };
+    });
+  try {
+    const approved = await second({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: true },
+    });
+    expect(approved.statusCode, approved.body).toBe(201);
+    const launch = await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
+    await reportDeath(launch);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      tree_id: launch.treeId,
+      outcome: null,
+      death_reported: true,
+    });
+    gates[0]?.open();
+    await waitFor(() => delivered(1), 30000, "first receipt");
+    await waitFor(
+      async () => (await latestLaunch(conversationId))?.stop_acknowledged,
+      30000,
+      "exact stop",
+    );
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      outcome: "accepted",
+      death_reported: true,
+    });
+    const sent = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text: "next", clientMessageId: randomUUID() },
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const next = await waitFor(async () => received[1] ?? null, 30000, "replacement dispatch");
+    expect(next.treeId).not.toBe(launch.treeId);
+    await reportDeath(launch);
+    const pendingLaunch = {
+      tree_id: next.treeId,
+      outcome: null,
+      death_reported: false,
+      stop_acknowledged: false,
+    };
+    expect(await latestLaunch(conversationId)).toMatchObject(pendingLaunch);
+    gates[1]?.open();
+    await Promise.all([
+      reportDeath(launch),
+      waitFor(() => delivered(2), 30000, "replacement receipt"),
+    ]);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      ...pendingLaunch,
+      outcome: "accepted",
+    });
+  } finally {
+    for (const g of gates) g.open();
+  }
+});
+
+it("clears stale launch evidence atomically when an older writer replaces a tree", async () => {
+  const { first, decisions, pending, conversationId, delivered } = await localStart();
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "admitted launch");
+  const before = await latestLaunch(conversationId);
+  if (!before) throw Error("Missing local launch");
+  const replace = async (rollback: boolean) =>
+    raw.transaction().execute(async (tx) => {
+      const scoped = legacyDbFor(tx);
+      const read = () =>
+        scoped
+          .selectFrom("device_local_launches")
+          .selectAll()
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .executeTakeFirst();
+      await scoped
+        .updateTable("device_work_bindings")
+        .set({ status: "stopped", stopped_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("id", "=", before.binding_id)
+        .execute();
+      expect(await read()).toEqual(before);
+      const {
+        org_id,
+        device_id,
+        account_id,
+        instance_id,
+        conversation_id,
+        machine_id,
+        epoch,
+        placement_id,
+        service,
+      } = before;
+      await scoped
+        .insertInto("device_work_bindings")
+        .values({
+          org_id,
+          device_id,
+          account_id,
+          instance_id,
+          conversation_id,
+          machine_id,
+          epoch,
+          placement_id,
+          service,
+          id: randomUUID(),
+          tree_id: randomUUID(),
+          required_scope: "{}",
+          status: "dispatching",
+        })
+        .execute();
+      expect(await read()).toBeUndefined();
+      if (rollback) throw Error("abort reservation");
+    });
+  await expect(replace(true)).rejects.toThrow("abort reservation");
+  expect(await latestLaunch(conversationId)).toEqual(before);
+  await replace(false);
+  expect(await latestLaunch(conversationId)).toBeUndefined();
+});
+
 it("allows one settled tree_gone relaunch and closes the second refusal", async () => {
   let launched = false;
   const { second, decisions, pending, received, delivered, redeliver, url, conversationId } =
@@ -1008,6 +1171,11 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   await redeliver(2);
   expect(received.map((a) => a.action.kind)).toEqual(["launch", "turn", "launch"]);
   expect(received[2]?.treeId).not.toBe(received[1]?.treeId);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: received[2]?.treeId,
+    outcome: "tree_gone",
+    death_reported: false,
+  });
   const refused = received[1]?.action;
   if (refused?.kind !== "turn") throw Error("Missing refused turn");
   expect(received[2]?.action).toMatchObject({ messageId: refused.messageId });
@@ -1277,6 +1445,11 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .where("placement_id", "=", wrongPlacement)
       .execute(),
   ).toEqual([]);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: launch.treeId,
+    death_reported: false,
+    stop_acknowledged: false,
+  });
   const send = await second({
     method: "POST",
     url: `${url}/${conversationId}/messages`,
@@ -1547,6 +1720,12 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .where("request_id", "=", staleId)
       .execute(),
   ).toEqual([]);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: treeId,
+    outcome: "accepted",
+    death_reported: true,
+    stop_acknowledged: true,
+  });
   // Once the old tree has stopped, only a new explicit decision restores authority.
   // Archiving a waiting_for_stop marker must not promote the rejected choice.
   for (const archived of [true, false]) {
@@ -1571,8 +1750,18 @@ it("delivers the owner's exact local launch and answer across replicas and fence
 });
 
 it("retains only the archived personal choice and pins the next message to its fresh confirmation", async () => {
-  const { first, second, deviceId, url, conversationId, decisions, pending, delivered, service } =
-    await localStart();
+  const {
+    first,
+    second,
+    deviceId,
+    url,
+    conversationId,
+    decisions,
+    pending,
+    delivered,
+    service,
+    received,
+  } = await localStart();
   const approved = await first({
     method: "POST",
     url: decisions,
@@ -1611,6 +1800,12 @@ it("retains only the archived personal choice and pins the next message to its f
     30000,
     "archived tree settlement",
   );
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    mode_revision: 1,
+    outcome: "accepted",
+    death_reported: false,
+    stop_acknowledged: true,
+  });
   const restored = await detail();
   expect(restored).toMatchObject({
     modeRevision: 2,
@@ -1647,6 +1842,18 @@ it("retains only the archived personal choice and pins the next message to its f
     .where("type", "=", "external_user_message")
     .execute();
   expect(events).toHaveLength(2);
+  await waitFor(() => delivered(2), 30000, "authorized replacement");
+  const previous = received[0];
+  if (!previous) throw Error("Missing archived tree");
+  // Its first death notice arrives after a different tree has taken over.
+  await reportDeath(previous);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: received[1]?.treeId,
+    mode_revision: 4,
+    outcome: "accepted",
+    death_reported: false,
+    stop_acknowledged: false,
+  });
 });
 
 it("does not offer a retained mode when archive dropped the initial launch", async () => {
@@ -1658,6 +1865,7 @@ it("does not offer a retained mode when archive dropped the initial launch", asy
   }
   await redeliver(1);
   await waitFor(() => delivered(-1), 30000, "dropped start");
+  expect(await latestLaunch(conversationId)).toBeUndefined();
   const detail = await second({ method: "GET", url: path });
   expect(detail.json().conversation.external).toMatchObject({
     modeRevision: 2,

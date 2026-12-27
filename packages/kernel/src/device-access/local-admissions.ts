@@ -40,6 +40,7 @@ import {
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
 import { firstConsent, missing, restarting } from "./host-intents.js";
+import { currentLaunch } from "./local-launches.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -142,6 +143,15 @@ export async function mirrorTreeEnd(
     .executeTakeFirst();
   if (seen) return true;
   if (!(await endLocalTree(db, outbox, who, tree))) return false;
+  await currentLaunch(db, {
+    ...who,
+    service: tree.service,
+    placementId: tree.placementId,
+    treeId: tree.treeId,
+  })
+    .set({ death_reported: true })
+    .where("death_reported", "=", false)
+    .execute();
   await db
     .insertInto("device_host_decisions")
     .values({
@@ -696,6 +706,16 @@ export class LocalAdmissions {
         .execute();
       return;
     }
+    // Mirror delivery holds the conversation while it locks the binding and
+    // closes message claims. Serialize before taking those locks in reverse.
+    if (a.action.kind === "launch")
+      await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", a.conversationId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
     const outcome = unsent ? "unsent" : dispatchReceipt(raw);
     if (a.action.kind !== "answer") {
       const recorded = await this.db
@@ -716,11 +736,26 @@ export class LocalAdmissions {
         .executeTakeFirst();
       if (!recorded) return;
     }
-    if (
+    const accepted =
       outcome === "accepted" &&
-      (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)))
-    )
-      return;
+      (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)));
+    if (!accepted) await this.closeUnconfirmed(p, outcome);
+    // A committed death can precede the correlated launch reply. Keep that
+    // reply even when the stopped binding cannot transition back to running.
+    if (a.action.kind === "launch") {
+      await currentLaunch(this.db, a)
+        .set({ outcome })
+        .where("binding_id", "=", p.bindingId)
+        .where("outcome", "is", null)
+        .execute();
+    }
+  }
+  private async closeUnconfirmed(
+    p: Prepared,
+    outcome: ReturnType<typeof dispatchReceipt> | "unsent",
+  ) {
+    const a = p.admission;
+    const { orgId, deviceId } = a;
     if (outcome === "placement_sealed")
       await sealPlacement(this.db, this.outbox, {
         orgId,
