@@ -515,6 +515,24 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   border-radius: var(--cb-radius-md);
   transition: background-color var(--cb-motion-hover);
 }
+.cb-sidebar-unread {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cb-sidebar-unread .cb-sidebar-label {
+  flex: 0 1 auto;
+  font-weight: 600;
+}
+.cb-sidebar-unread-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cb-accent);
+}
 .cb-sidebar-agent {
   position: relative;
   display: inline-flex;
@@ -560,6 +578,14 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   width: 6px;
   height: 6px;
   border-radius: 50%;
+}
+.cb-sidebar-dot[data-observation] {
+  width: var(--cb-space-2);
+  height: var(--cb-space-2);
+}
+.cb-sidebar-dot[data-activity="idle"] {
+  border: 2px solid var(--cb-ok);
+  background: var(--cb-sidebar);
 }
 .cb-sidebar-dot[data-activity="running"] {
   background: var(--cb-ok);
