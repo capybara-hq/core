@@ -438,7 +438,7 @@ export class DevicesOperations implements OnModuleInit {
       defineOperation({
         id: "devices.list-project-files",
         description:
-          "List one directory of a project on one of your devices: its folders, then its files, by name (at most 200; truncated says more exist). path is relative to the project root (empty or absent for the root), never absolute and never above the root; q keeps the names containing it. Names only, never file contents. Takes the id from devices.list and the name from devices.list-projects.",
+          "List one directory of a project on one of your devices: its folders, then its files, by name (at most 200; truncated says more exist). path is relative to the project root (empty or absent for the root), never absolute and never above the root; q keeps the names containing it. Names only, never file contents. Takes the id from devices.list and the name from devices.list-projects. If you have a projectBinding from a draft, pass it to reject a changed root.",
         input: DeviceId.extend({ name: DeviceProjectParams.shape.name })
           .extend(DeviceProjectFilesQuery.shape)
           .strict(),
@@ -503,6 +503,7 @@ export class DevicesOperations implements OnModuleInit {
         ],
         run: (input, ctx) =>
           this.projectFiles.list(ctx.orgId, ctx.actorAccountId, input.deviceId, input.name, {
+            ...(input.projectBinding !== undefined && { projectBinding: input.projectBinding }),
             ...(input.path !== undefined && { path: input.path }),
             ...(input.q !== undefined && { q: input.q }),
           }),

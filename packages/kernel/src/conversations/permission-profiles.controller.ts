@@ -1,6 +1,7 @@
 import { Controller, Get, Inject, Patch, Post, Res } from "@nestjs/common";
 import type { FastifyReply } from "fastify";
 import { z } from "zod";
+import { DeviceProjectFilesQuery } from "../devices/dto.js";
 import { ApiError } from "../errors.js";
 import { requestSignal } from "../http/request-signal.js";
 import {
@@ -12,7 +13,9 @@ import {
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { ZBody, ZParam, ZQuery } from "../infra/validation/zod-params.js";
 import { CurrentOrg, OrgAction, type OrgContext } from "../orgs/org.guard.js";
+import { ConversationLocations, type DraftLocation } from "./conversation-locations.js";
 import { CreateBody } from "./conversations.controller.js";
+import { LocationReference } from "./conversations.schemas.js";
 import { ConversationsService, type ConversationView } from "./conversations.service.js";
 import type { ConversationEvent } from "./events.js";
 import { ExternalTargetRef, TargetOptionId } from "./external/external.schemas.js";
@@ -37,6 +40,8 @@ export const FirstMessageBody = CreateBody.required({ message: true })
   .extend({
     agentId: z.string().min(1).max(100).optional(),
     permission: PermissionSelectionSchema.optional(),
+    locationRef: LocationReference.optional(),
+    projectBinding: DeviceProjectFilesQuery.shape.projectBinding,
     target: ExternalTargetRef.optional(),
     model: TargetOptionId.optional(),
     effort: TargetOptionId.optional(),
@@ -47,6 +52,12 @@ export const FirstMessageBody = CreateBody.required({ message: true })
   })
   .strict()
   .superRefine((b, ctx) => {
+    if (b.projectBinding && (!b.deviceId || !b.project))
+      ctx.addIssue({
+        code: "custom",
+        message: "projectBinding requires deviceId and project",
+        path: ["projectBinding"],
+      });
     if ((b.agentId === undefined) === (b.target === undefined))
       ctx.addIssue({
         code: "custom",
@@ -66,10 +77,12 @@ const NOT_TARGET_MESSAGE_FIELDS = ["tokens", "files", "model", "effort", "skill"
 class PermissionParamsDto extends createZodDto(PermissionGetParams, "PermissionParams") {}
 class PermissionPatchDto extends createZodDto(PermissionPatchBody, "PermissionPatch") {}
 class PermissionPreviewDto extends createZodDto(PermissionPreviewQuery, "PermissionPreview") {}
+class LocationDto extends createZodDto(LocationReference, "ConversationLocation") {}
 class FirstMessageDto extends createZodDto(FirstMessageBody, "ConversationFirstMessage") {}
 @Controller("api/v1/orgs/:orgId")
 export class PermissionProfilesController {
   constructor(
+    @Inject(ConversationLocations) private readonly locations: ConversationLocations,
     @Inject(PermissionProfilesService) private readonly permissions: PermissionProfilesService,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
     @Inject(ExternalConversationsService)
@@ -111,6 +124,17 @@ export class PermissionProfilesController {
   ) {
     return this.permissions.set(org.orgId, id, requireUser(p).account.id, body);
   }
+  @Get("conversation-location")
+  @SessionOnly()
+  @OrgAction("agents.use")
+  location(
+    @CurrentOrg() org: OrgContext,
+    @CurrentPrincipal() p: Principal,
+    @ZQuery(LocationDto) ref: z.infer<typeof LocationReference>,
+  ): Promise<DraftLocation> {
+    return this.locations.validate(org.orgId, requireUser(p).account.id, ref);
+  }
+
   @Get("conversation-permission-preview")
   @SessionOnly()
   @OrgAction("agents.use")
@@ -150,6 +174,8 @@ export class PermissionProfilesController {
         );
       const out = await this.external.createWithMessage(org.orgId, accountId, {
         extension: target.extension,
+        ...(body.projectBinding && { projectBinding: body.projectBinding }),
+        ...(body.locationRef && { locationRef: body.locationRef }),
         ...(body.confirmedLaunch && { confirmedLaunch: body.confirmedLaunch }),
         targetKey: target.targetKey,
         text: message.text,
@@ -191,6 +217,8 @@ export class PermissionProfilesController {
         ...(message.locale !== undefined ? { locale: message.locale } : {}),
       },
       {
+        ...(body.projectBinding && { projectBinding: body.projectBinding }),
+        ...(body.locationRef && { locationRef: body.locationRef }),
         ...(deviceId !== undefined ? { deviceId } : {}),
         ...(project !== undefined ? { project } : {}),
       },

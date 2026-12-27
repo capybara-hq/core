@@ -42,7 +42,7 @@ export function ProjectFilesPicker({
   deviceId: string;
   /** The project's name on the device. */
   project: string;
-  root: string | undefined;
+  root: string;
   open: boolean;
   /** The paths the draft references now (selected when the picker opens). */
   initial: string[];

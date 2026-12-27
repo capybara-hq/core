@@ -2147,6 +2147,8 @@
       "snapshotHint": "对话可以继续。此状态来自上一轮运行；恢复访问权限后，下一轮会重新读取。",
       "composerUnavailable": "项目未加载"
     },
+    "locationUnbound": "未绑定设备",
+    "locationUnavailable": "设备不可用",
     "deviceDeleted": "设备已删除",
     "pickEffort": "思考程度",
     "pickMode": "模式",
@@ -2158,6 +2160,7 @@
       "full": "完全访问"
     },
     "switchTarget": "切换到 {name}",
+    "draftLocationUnavailable": "此位置不可用。请重新选择设备或项目。",
     "targetNotReady": "此设备上未就绪",
     "targetDeviceOnly": "这个本地智能体只在这台设备上",
     "targetNoReferences": "本地智能体仅支持纯文本。请移除内联引用和技能，或切换到云端智能体。",

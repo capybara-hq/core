@@ -310,10 +310,10 @@ function OrgFrame({
   // A failed readiness read draws the shell (as the server's `null` did).
   const readiness =
     useQuery({ ...readinessQ, retryOnMount: retryOnMountOf(readinessQ.queryKey) }).data ?? null;
-  const onSectionError = (e: unknown) =>
+  const onError = (e: unknown) =>
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
-  const conversations = useConversationGroups(orgId, pathname, { onError: onSectionError });
-  const recent = useDrawerRecent(orgId, pathname, { onError: onSectionError });
+  const conversations = useConversationGroups(orgId, pathname, me.account.id, { onError });
+  const recent = useDrawerRecent(orgId, pathname, { onError });
   // inbox, request and capability hints of the account (one stream per browser per org)
   const { connected: live } = useInvalidationStream(orgId);
   const pending = usePendingApprovals(orgId, live);

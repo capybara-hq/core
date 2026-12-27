@@ -10,6 +10,7 @@ import {
 import type { MentionableConnectorsService } from "../../tools/mentionable-connectors.js";
 import { READ_RESOURCE } from "../../tools/resources.js";
 import { agentIdOf } from "../conversation-agent.js";
+import { activitySql } from "../conversation-lists.js";
 import { conversationRefText, REF_TURN_MESSAGES, refMessageText } from "../conversation-ref.js";
 import { TARGET_POINT } from "../external/external-calls.js";
 import {
@@ -23,7 +24,6 @@ import {
   tokenEntityKey,
 } from "../inline-tokens.js";
 import {
-  activitySql,
   conversationRefUnavailable,
   projectFileText,
   projectFileUnavailable,

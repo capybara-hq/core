@@ -2,7 +2,7 @@ import { hasControlChars, MEDIA_NAME_MAX_CHARS, SKILL_LIMITS } from "@capybara-h
 import { z } from "zod";
 import { SKILL_PACKAGE_UPLOAD_MAX_BYTES } from "../conversations/attachments.service.js";
 import { DOWNLOAD_AS } from "../conversations/conversations.schemas.js";
-import { DeviceProjectName } from "../devices/dto.js";
+import { DeviceProjectFilesQuery, DeviceProjectName } from "../devices/dto.js";
 import type { RouteSchemas } from "../platform/route-schemas.js";
 
 /** `POST /skills/uploads`: registers a skill package upload (a presigned form). */
@@ -105,6 +105,7 @@ export const InvocableSkillsQuerySchema = z
     conversationId: z.string().min(1).max(100).optional(),
     deviceId: z.string().min(1).max(100).optional(),
     project: DeviceProjectName.optional(),
+    projectBinding: DeviceProjectFilesQuery.shape.projectBinding,
   })
   .strict();
 

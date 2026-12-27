@@ -32,15 +32,19 @@ afterEach(() => {
 
 const at = (d: number, h: number, m: number) => new Date(2026, 9, d, h, m);
 
-function group(agentId: string, agentName: string, n: number, more = false): SidebarGroup {
+function group(key: string, title: string, n: number, more = false): SidebarGroup {
   return {
-    agentId,
-    agentName,
+    key,
+    title,
+    kind: "folder",
+    count: more ? n + 9 : n,
     conversations: Array.from({ length: n }, (_, i) => ({
-      id: `${agentId}-c${i + 1}`,
-      title: `${agentName} 会话 ${i + 1}`,
+      id: `${key}-c${i + 1}`,
+      title: `${title} 会话 ${i + 1}`,
+      agentName: i === 0 ? "Native" : "Local",
+      updatedAt: at(20 + i, 9, 0),
       startedAt: at(20 + i, 9, 0),
-      href: `/chat/${agentId}-c${i + 1}`,
+      href: `/chat/${key}-c${i + 1}`,
       activity: null,
     })),
     more,
@@ -627,7 +631,7 @@ describe("Sidebar theme switch and account submenus", () => {
 });
 
 describe("Sidebar conversations", () => {
-  it("groups render the agent name and conversation links; aria-current on activeId", () => {
+  it("groups render the location and conversation links; aria-current on activeId", () => {
     const p = props();
     zh(
       <Sidebar {...p} conversations={{ ...p.conversations, activeId: "agt_a-c2" }} activeNav="" />,
@@ -649,6 +653,92 @@ describe("Sidebar conversations", () => {
     ).toBe(false);
   });
 
+  it("puts mixed agents under one location and keeps totals and creation separate from loaded rows", () => {
+    const p = props();
+    const folder = group("opaque", "MacBook Pro · core", 2, true);
+    const device = group("laptop", "MacBook Pro", 1);
+    device.kind = "device";
+    delete device.onNew;
+    const unbound = group("none", "未绑定设备", 1);
+    unbound.kind = "unbound";
+    const [native, local] = folder.conversations;
+    if (!native || !local) throw new Error("Expected two rows");
+    local.agentAvatar = { kind: "image", src: "/local.svg" };
+    const now = at(24, 9, 30);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(now);
+      native.updatedAt = at(24, 9, 22);
+      zh(
+        <Sidebar
+          {...p}
+          conversations={{ ...p.conversations, groups: [folder, device, unbound] }}
+        />,
+      );
+      const sec = convSection();
+      const header = within(sec).getByRole("button", { name: folder.title });
+      expect(header.querySelector('[data-icon="folder"]')).toBeTruthy();
+      expect(header.querySelector('[data-part="group-count"]')?.textContent).toBe("11");
+      expect(header.querySelector('[data-part="avatar"]')).toBeNull();
+      expect(sec.querySelectorAll('[data-part="group-label"]')).toHaveLength(3);
+      expect(sec.querySelector('[data-icon="cpu"]')).toBeTruthy();
+      expect(sec.querySelector('[data-icon="inbox"]')).toBeTruthy();
+      const rows = sec.querySelectorAll('[data-part="conversation-row"]');
+      expect(rows[0]?.querySelector('[data-part="avatar"]')?.textContent).toBe("N");
+      expect(rows[1]?.querySelector("img")?.getAttribute("src")).toBe("/local.svg");
+      expect(rows[0]?.querySelector("time")?.textContent).toBe("8 分");
+      expect(sec.querySelectorAll("[data-drawer-pick]")).toHaveLength(1);
+      header.focus();
+      fireEvent.keyDown(header, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(
+        within(sec).getByRole("button", { name: "在 MacBook Pro · core 新建会话" }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a touch long press opens the row menu and eats the drawer navigation click", () => {
+    vi.useFakeTimers();
+    try {
+      zh(<Sidebar {...props()} />);
+      const row = screen.getByRole("link", { name: "研究助手 会话 1" });
+      fireEvent(
+        row,
+        Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" }),
+      );
+      act(() => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole("menuitem", { name: "重命名" })).toBeTruthy();
+      fireEvent.pointerUp(row);
+      expect(fireEvent.click(row)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("collapsing a filtered location preserves hidden location keys", async () => {
+    localStorage.setItem(STORE_KEY, JSON.stringify(["other-location"]));
+    const p = props();
+    p.conversations.filter.q = "会话 2";
+    p.conversations.groups = [group("core", "Mac · core", 2)];
+    zh(<Sidebar {...p} />);
+    await userEvent.click(screen.getByRole("button", { name: "Mac · core" }));
+    expect(JSON.parse(localStorage.getItem(STORE_KEY) ?? "[]")).toEqual(["other-location", "core"]);
+  });
+
+  it("keeps both pagination controls available for filtered results", async () => {
+    const p = props();
+    p.conversations.filter.q = "会话";
+    p.conversations.moreGroups = true;
+    zh(<Sidebar {...p} />);
+    await userEvent.click(screen.getByRole("button", { name: "显示更多" }));
+    await userEvent.click(screen.getByRole("button", { name: "更多分组" }));
+    expect(p.conversations.groups[0]?.onMore).toHaveBeenCalledOnce();
+    expect(p.conversations.onMoreGroups).toHaveBeenCalledOnce();
+  });
+
   it("untitled conversations read 未命名会话 · MM-DD HH:mm", () => {
     expect(untitledLabel(new Date(2026, 9, 26, 14, 2), "zh")).toBe("未命名会话 · 10-26 14:02");
     expect(untitledLabel(new Date(2026, 0, 5, 9, 7), "en")).toBe(
@@ -658,6 +748,8 @@ describe("Sidebar conversations", () => {
     g.conversations = [
       {
         id: "u1",
+        agentName: "Assistant",
+        updatedAt: at(26, 14, 2),
         title: null,
         startedAt: new Date(2026, 9, 26, 14, 2),
         href: "/chat/u1",
@@ -669,14 +761,22 @@ describe("Sidebar conversations", () => {
     expect(screen.getByRole("link", { name: "未命名会话 · 10-26 14:02" })).toBeTruthy();
   });
 
-  it("long titles and agent names keep the full text in title", () => {
+  it("long titles and location names keep the full text in title", () => {
     const title =
       "请根据上一季度各事业部提交的经营数据汇总表逐项核对收入成本费用并给出差异原因分析和改进建议清单与时间表。";
     const name = "跨部门季度经营分析与年度预算编制及执行情况跟踪复盘总结小助手";
     expect(title.length).toBeGreaterThanOrEqual(48);
     const g = group("agt_l", name, 1);
     g.conversations = [
-      { id: "l1", title, startedAt: at(24, 9, 0), href: "/chat/l1", activity: null },
+      {
+        id: "l1",
+        agentName: "Local",
+        updatedAt: at(25, 10, 0),
+        title,
+        startedAt: at(24, 9, 0),
+        href: "/chat/l1",
+        activity: null,
+      },
     ];
     const p = props();
     zh(<Sidebar {...p} conversations={{ ...p.conversations, groups: [g] }} />);
@@ -684,7 +784,7 @@ describe("Sidebar conversations", () => {
     expect(screen.getByRole("button", { name }).getAttribute("title")).toBe(name);
   });
 
-  it("group toggle collapses, hides the rows and remembers the agent id", async () => {
+  it("group toggle collapses, hides the rows and remembers the location key", async () => {
     zh(<Sidebar {...props()} />);
     const toggle = screen.getByRole("button", { name: "研究助手" });
     await userEvent.click(toggle);
@@ -717,12 +817,12 @@ describe("Sidebar conversations", () => {
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("group ＋ creates with that agent; More loads the group; More groups pages groups", async () => {
+  it("group ＋ starts at that location; More loads the group; More groups pages groups", async () => {
     const p = props({});
     p.conversations.moreGroups = true;
     zh(<Sidebar {...p} />);
     const [a] = p.conversations.groups as [SidebarGroup];
-    await userEvent.click(screen.getByRole("button", { name: "与 研究助手 新建会话" }));
+    await userEvent.click(screen.getByRole("button", { name: "在 研究助手 新建会话" }));
     expect(a.onNew).toHaveBeenCalledTimes(1);
     const more = within(convSection()).getAllByRole("button", { name: "显示更多" });
     expect(more).toHaveLength(1);
@@ -771,8 +871,9 @@ describe("Sidebar conversations", () => {
     expect([...dots].map((d) => d.getAttribute("data-activity"))).toEqual(["running", "waiting"]);
     expect(screen.getByRole("img", { name: "运行中" })).toBeTruthy();
     expect(screen.getByRole("img", { name: "等待我" })).toBeTruthy();
-    // the dot is beside the link: the link's name stays the title
-    expect(screen.getByRole("link", { name: "研究助手 会话 1" })).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "研究助手 会话 1", description: /Native · 运行中/ }),
+    ).toBeTruthy();
   });
 
   it("row menu renames inline (Enter saves, Escape cancels)", async () => {
@@ -948,7 +1049,7 @@ describe("Sidebar conversations", () => {
     expect(
       within(sec)
         .getAllByRole("link")
-        .map((l) => l.textContent),
+        .map((l) => l.querySelector(".cb-sidebar-label")?.textContent),
     ).toEqual(["研究助手 会话 2"]);
     // a group without matching rows is hidden
     expect(within(sec).queryByRole("button", { name: "客服分流" })).toBeNull();
@@ -958,7 +1059,7 @@ describe("Sidebar conversations", () => {
     expect(
       within(sec)
         .getAllByRole("link")
-        .map((l) => l.textContent),
+        .map((l) => l.querySelector(".cb-sidebar-label")?.textContent),
     ).toEqual(["研究助手 会话 1"]);
     await user.type(screen.getByRole("textbox", { name: "按标题搜索" }), "没有这个");
     expect(within(sec).getByText("没有匹配的会话")).toBeTruthy();
@@ -980,9 +1081,9 @@ describe("Sidebar conversations", () => {
     );
     const sec0 = convSection();
     const entry = within(sec0).getByRole("button", { name: "已归档 · 7" });
-    // in the section header, next to the filter; no bottom entry
+    // The archive follows the list and leaves the header to the filter.
     const head = sec0.querySelector(".cb-sidebar-convs-head");
-    expect(head?.contains(entry)).toBe(true);
+    expect(sec0.querySelector('[data-part="conversation-list"]')?.nextElementSibling).toBe(entry);
     expect(head?.contains(within(sec0).getByRole("button", { name: "筛选会话" }))).toBe(true);
     expect(sec0.querySelectorAll('[data-part="archived-entry"]')).toHaveLength(1);
     await user.click(entry);
@@ -1006,10 +1107,10 @@ describe("Sidebar conversations", () => {
     expect(
       within(sec)
         .getAllByRole("link")
-        .map((l) => l.textContent),
+        .map((l) => l.querySelector(".cb-sidebar-label")?.textContent),
     ).toEqual(["旧助手 会话 1"]);
     // no ＋ in the archived list
-    expect(within(sec).queryByRole("button", { name: "与 旧助手 新建会话" })).toBeNull();
+    expect(within(sec).queryByRole("button", { name: "在 旧助手 新建会话" })).toBeNull();
     await user.click(within(sec).getByRole("button", { name: "会话操作：旧助手 会话 1" }));
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["取消归档", "删除"]);
     await user.click(screen.getByRole("menuitem", { name: "取消归档" }));
@@ -1065,7 +1166,7 @@ describe("Sidebar conversations", () => {
     expect(
       within(sec)
         .getAllByRole("link")
-        .map((l) => l.textContent),
+        .map((l) => l.querySelector(".cb-sidebar-label")?.textContent),
     ).toEqual(["旧助手 会话 2"]);
   });
 
@@ -1449,7 +1550,9 @@ describe("Sidebar first paint and remembered state", () => {
 
   it("the avatar initial is the first grapheme", () => {
     zh(<Sidebar {...props({ account: { name: "👩‍💻dev", menu: [] } })} />);
-    expect(document.querySelector('[data-part="avatar"]')?.textContent).toBe("👩‍💻");
+    expect(document.querySelector('[data-part="account"] [data-part="avatar"]')?.textContent).toBe(
+      "👩‍💻",
+    );
   });
 });
 

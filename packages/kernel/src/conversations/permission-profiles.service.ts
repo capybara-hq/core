@@ -94,6 +94,45 @@ export class PermissionProfilesService {
       ...(deviceWrite && { deviceWrite: true as const }),
     });
   }
+  /** Read-only preflight before device work. Initialization repeats it under the authority locks. */
+  async preflightInitial(
+    orgId: string,
+    accountId: string,
+    deviceId: string | null,
+    projectPath: string,
+    project: string,
+    selection: PermissionSelection,
+  ): Promise<void> {
+    await this.checkInitial(orgId, accountId, deviceId, projectPath, project, selection);
+    if (deviceId && selection.deviceGrant)
+      await this.delegations.preflightInitial(
+        { orgId, accountId, deviceId },
+        selection.deviceGrant,
+      );
+  }
+
+  private async checkInitial(
+    orgId: string,
+    accountId: string,
+    deviceId: string | null,
+    projectPath: string | null,
+    project: string | null,
+    selection: PermissionSelection,
+  ) {
+    await this.assertAllowed(orgId, selection.profile);
+    const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
+    const personal = deviceId && (await this.deviceService.needsOwnerDecision(orgId, deviceId));
+    if (selection.deviceGrant && selection.deviceGrant.expectedRevision !== 0)
+      throw staleDecision();
+    if (selection.deviceGrant && (!personal || selection.profile === "request-approval"))
+      throw new ApiError("validation_failed", "Choose an automatic profile on a personal device.");
+    if (deviceId && personal && selection.profile !== "request-approval" && !selection.deviceGrant)
+      throw new ApiError("delegation_required", "Confirm the device scope with this profile.", [
+        { deviceId },
+      ]);
+    return { consent, personal };
+  }
+
   @Transactional({ propagation: "mandatory" })
   async initialize(
     orgId: string,
@@ -107,14 +146,15 @@ export class PermissionProfilesService {
     const subject = { orgId, rootConversationId: id, ...(deviceId ? { deviceId } : {}) };
     await this.locks.acquire(subject, { kind: "write", level: "root" });
     await this.epochs.readLocked(subject);
-    await this.assertAllowed(orgId, selection.profile);
+    const { consent, personal } = await this.checkInitial(
+      orgId,
+      accountId,
+      deviceId,
+      projectPath,
+      project,
+      selection,
+    );
     const oldProfile = await this.defaultProfile(orgId, deviceId);
-    const consent = await this.consent(orgId, accountId, deviceId, projectPath, project, selection);
-    const personal = deviceId && (await this.deviceService.needsOwnerDecision(orgId, deviceId));
-    if (selection.deviceGrant && selection.deviceGrant.expectedRevision !== 0)
-      throw staleDecision();
-    if (selection.deviceGrant && (!personal || selection.profile === "request-approval"))
-      throw new ApiError("validation_failed", "Choose an automatic profile on a personal device.");
     if (deviceId && selection.profile !== "request-approval" && personal) {
       await this.delegations.setModeLocked(
         { orgId, accountId, deviceId },

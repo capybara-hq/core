@@ -792,7 +792,7 @@ export function useConversationPage(
           }
           // the project's files can be referenced by its owner (the listing is the owner's)
           {...(conv.conversation?.project && ownerDevice
-            ? { project: { deviceId: ownerDevice, name: conv.conversation.project.name } }
+            ? { project: { deviceId: ownerDevice, ...conv.conversation.project } }
             : {})}
           running={active}
           textOnly={isExternal}

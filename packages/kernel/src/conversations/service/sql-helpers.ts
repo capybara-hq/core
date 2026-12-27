@@ -1,7 +1,5 @@
 import type { ExternalConversationState } from "@capybara-hq/plugin-sdk";
-import { type SqlBool, sql } from "kysely";
-import { avatarView } from "../../agents/avatar-view.js";
-import type { AgentAvatar } from "../../agents/profile.js";
+import { sql } from "kysely";
 import type {
   ConversationKind,
   ConversationSubject,
@@ -17,8 +15,6 @@ import { fileLine, foldLabel, numberLabels } from "../inline-tokens.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
 import {
   COLUMNS,
-  type ConversationAgent,
-  type ConversationTargetRef,
   type ConversationView,
   type ProjectState,
   type ResolvedExtra,
@@ -48,80 +44,6 @@ export function projectStateSql(ref: string) {
 /** The columns of a single-conversation response: {@link COLUMNS} and its project state. */
 export const viewColumns = () =>
   [...COLUMNS, projectStateSql("conversations").as("project_state")] as const;
-
-/** Escapes `\`, `%` and `_` so user text is matched literally by `LIKE … ESCAPE '\'`. */
-export function escapeLike(s: string): string {
-  return s.replace(/[\\%_]/g, (ch) => `\\${ch}`);
-}
-
-/**
- * SQL for the activity of the conversation row aliased/named `ref` (a correlated subquery).
- * A run waiting on its sub-agents (status waiting with `wait_expires_at`, set only for a
- * `subagents` wait) is still working, so it reports `running`; only a wait for a person
- * (approval, input) reports `waiting`. An idle compact run is not activity (idle compaction spec
- * §6: quiet): the latest other run decides. An external conversation has no runs: its target's
- * reported `external_state` decides (`running` / `waiting`; `idle` and `ended` are no activity).
- */
-export function activitySql(ref: string) {
-  const id = sql.ref(`${ref}.id`);
-  return sql<"running" | "waiting" | null>`CASE WHEN ${sql.ref(`${ref}.kind`)} = 'external'
-    THEN CASE WHEN ${sql.ref(`${ref}.external_state`)} IN ('running', 'waiting')
-      THEN ${sql.ref(`${ref}.external_state`)} END
-    ELSE (
-    SELECT CASE
-      WHEN lr.status IN ('queued', 'running') THEN 'running'
-      WHEN lr.status = 'waiting' AND lr.wait_expires_at IS NOT NULL THEN 'running'
-      WHEN lr.status = 'waiting' THEN 'waiting' END
-    FROM capybara.runs lr
-    WHERE lr.conversation_id = ${id} AND lr.compact_origin IS DISTINCT FROM 'idle'
-    ORDER BY lr.created_at DESC, lr.id DESC LIMIT 1
-  ) END`;
-}
-
-/**
- * SQL: the conversation row aliased/named `ref` is an external conversation of one of `serving`
- * (the extensions serving `conversation-target@1` in the org); false when there are none.
- */
-export function externalOf(serving: readonly string[], ref: string) {
-  if (serving.length === 0) return sql<SqlBool>`false`;
-  return sql<SqlBool>`(${sql.ref(`${ref}.kind`)} = 'external'
-    AND ${sql.ref(`${ref}.external`)}->>'extension' = ANY(${[...serving]}::text[]))`;
-}
-
-/**
- * SQL: the `ConversationGroup` key of the conversation row aliased/named `ref`: its agent id,
- * or `target/<extension>/<targetKey>/<deviceId>` for an external conversation.
- */
-export function groupKeySql(ref: string) {
-  const ext = sql.ref(`${ref}.external`);
-  return sql<string>`CASE WHEN ${sql.ref(`${ref}.kind`)} = 'external'
-    THEN 'target/' || (${ext}->>'extension') || '/' || (${ext}->>'targetKey') || '/' || COALESCE(${sql.ref(`${ref}.device_id`)}, '')
-    ELSE ${sql.ref(`${ref}.agent_id`)} END`;
-}
-
-/** SQL: the conversation row aliased/named `ref` is an external conversation with target `t`. */
-export function targetIs(t: ConversationTargetRef, ref: string) {
-  const ext = sql.ref(`${ref}.external`);
-  return sql<SqlBool>`(${sql.ref(`${ref}.kind`)} = 'external'
-    AND ${ext}->>'extension' = ${t.extension} AND ${ext}->>'targetKey' = ${t.targetKey})`;
-}
-
-/** A {@link ConversationAgent} from an agent row and its current definition's name. */
-export function toConversationAgent(r: {
-  id: string;
-  name: string | null;
-  profile_avatar: unknown;
-  profile_updated_at: Date;
-}): ConversationAgent {
-  return {
-    id: r.id,
-    name: r.name ?? "",
-    profile: {
-      avatar: avatarView(r.profile_avatar as AgentAvatar),
-      updatedAt: r.profile_updated_at.toISOString(),
-    },
-  };
-}
 
 /**
  * The model-visible text of one referenced project file (composer menus §5): English, logged in

@@ -1,32 +1,29 @@
-import type { CacheWriteByTtl, ExternalConversationState } from "@capybara-hq/plugin-sdk";
+import type { CacheWriteByTtl } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import { visibleTo } from "../../agents/agent-lookup.js";
-import type { AgentAvatar } from "../../agents/profile.js";
-import type {
-  ConversationKind,
-  ConversationSubject,
-  ExternalRef,
-  TitleSource,
-} from "../../db/kernel-schema.js";
-import { TARGET_POINT } from "../external/external-calls.js";
 import {
   activitySql,
-  escapeLike,
-  externalOf,
-  groupKeySql,
-  targetIs,
+  type ConversationGroup,
+  type GroupOptions,
+  type GroupsPage,
+  type HistoryPage,
+  historyFacets,
+  historySummary,
+  locationAnchor,
+  locationOf,
+  locationRows,
+  rowCursor,
   toConversationAgent,
-  toUsage,
-  toView,
-  usageSums,
-} from "./sql-helpers.js";
+  visibleConversations,
+} from "../conversation-lists.js";
+import { TARGET_POINT } from "../external/external-calls.js";
+import { toUsage, toView, usageSums } from "./sql-helpers.js";
 import {
   COLUMNS,
   type ConversationAgent,
-  type ConversationGroup,
   type ConversationListRow,
   type ConversationsHost,
-  type ConversationTargetRef,
+  type ListMineOptions,
   notFound,
   type SubagentView,
 } from "./types.js";
@@ -74,76 +71,58 @@ export async function listMineConversations(
   host: ConversationsHost,
   orgId: string,
   accountId: string,
-  opts: {
-    after?: string;
-    limit: number;
-    agentId?: string;
-    target?: ConversationTargetRef;
-    deviceId?: string;
-    archived?: boolean;
-    q?: string;
-    state?: "running" | "waiting";
-    total?: boolean;
-  },
-): Promise<{ conversations: ConversationListRow[]; total?: number }> {
-  const serving = await servingTargets(host, orgId);
-  let q = host.db
-    .selectFrom("conversations")
+  opts: ListMineOptions,
+): Promise<HistoryPage> {
+  const scope = { orgId, accountId, serving: await servingTargets(host, orgId) };
+  const visible = visibleConversations(host.db, scope, opts);
+  let q = visible
     .select(COLUMNS)
     .select(activitySql("conversations").as("activity"))
-    // The total of every match, computed before LIMIT in this same statement. It costs
-    // O(matches) (the window reads every matching row instead of stopping at the page), which
-    // is why only the first page asks for it.
     .$if(opts.total === true, (qb) => qb.select(sql<string>`count(*) OVER ()`.as("total_count")))
-    .where("org_id", "=", orgId)
-    .where("account_id", "=", accountId)
-    // hidden eval replay conversations (kind 'eval') are not among my conversations; external
-    // ones are while a target serves the org. Without one, keep the fixed kind literal so
-    // generic plans can use the partial chat index.
-    .where((eb) =>
-      serving.length === 0
-        ? eb("kind", "=", sql.lit("chat"))
-        : eb("kind", "in", ["chat", "external"]),
-    )
-    .where("deleted_at", "is", null)
-    .where("archived_at", opts.archived === true ? "is not" : "is", null)
-    .where((eb) => {
-      const agentVisible = eb.exists(
-        eb
-          .selectFrom("agents")
-          .select(sql`1`.as("one"))
-          .whereRef("agents.id", "=", "conversations.agent_id")
-          .where("agents.org_id", "=", orgId)
-          .where("agents.deleted_at", "is", null)
-          .where(visibleTo(accountId)),
-      );
-      return serving.length === 0
-        ? agentVisible
-        : eb.or([agentVisible, externalOf(serving, "conversations")]);
-    })
     .orderBy("updated_at", "desc")
     .orderBy("id", "desc")
-    .limit(opts.limit);
-  if (opts.agentId !== undefined) q = q.where("agent_id", "=", opts.agentId);
-  if (opts.target !== undefined) q = q.where(targetIs(opts.target, "conversations"));
-  if (opts.deviceId !== undefined) q = q.where("device_id", "=", opts.deviceId);
-  if (opts.q !== undefined) {
-    q = q.where(sql<boolean>`conversations.title ILIKE ${`%${escapeLike(opts.q)}%`} ESCAPE '\\'`);
-  }
-  if (opts.state !== undefined) {
-    q = q.where(sql<boolean>`${activitySql("conversations")} = ${opts.state}`);
-  }
-  if (opts.after !== undefined) {
-    const after = opts.after;
-    q = q.where(
-      (eb) =>
-        sql<boolean>`(${eb.ref("updated_at")}, ${eb.ref("id")}) < (
-          SELECT c.updated_at, c.id FROM capybara.conversations c
-          WHERE c.id = ${after} AND c.org_id = ${orgId} AND c.account_id = ${accountId}
-        )`,
-    );
+    .$if(opts.locationKey !== undefined, (qb) =>
+      qb.select(rowCursor("conversations").as("row_cursor")),
+    )
+    .limit(opts.limit + 1);
+  const cursor =
+    opts.locationKey && opts.after ? locationAnchor(host.db, scope, opts, opts.after) : undefined;
+  const missing = { conversations: [], next: null, cursorMissing: true as const };
+  if (cursor === null) return missing;
+  if (cursor) q = q.where(cursor.before).where(sql<boolean>`exists ${cursor.anchor}`);
+  else if (opts.after !== undefined) {
+    // Flat history retains its position when the previous page's last row was archived.
+    const position = host.db
+      .selectFrom("conversations")
+      .select(["updated_at", "id"])
+      .where("org_id", "=", orgId)
+      .where("account_id", "=", accountId)
+      .where("id", "=", opts.after);
+    q = q.where(sql<boolean>`(updated_at,id) < ${position}`);
   }
   const rows = await q.execute();
+  if (cursor && rows.length === 0 && !(await cursor.anchor.executeTakeFirst())) return missing;
+  const page = rows.slice(0, opts.limit);
+  const conversations = await listRows(host, orgId, accountId, page);
+  const last = page.at(-1);
+  const next = rows.length > opts.limit ? (last?.row_cursor ?? last?.id ?? null) : null;
+  return {
+    conversations,
+    next,
+    ...(opts.total && { total: Number(rows[0]?.total_count ?? 0) }),
+    ...(opts.facets &&
+      opts.after === undefined && {
+        facets: await historyFacets(host.db, scope, !!opts.archived, host.targetIcons),
+      }),
+  };
+}
+
+async function listRows(
+  host: ConversationsHost,
+  orgId: string,
+  accountId: string,
+  rows: Parameters<typeof toView>[0][],
+): Promise<ConversationListRow[]> {
   const agents = await listAgents(host, orgId, accountId, [
     ...new Set(rows.flatMap((r) => (r.agent_id === null ? [] : [r.agent_id]))),
   ]);
@@ -152,179 +131,54 @@ export async function listMineConversations(
     accountId,
     rows.map((r) => r.external),
   );
-  const conversations = rows.map((r, i) => ({
+  return rows.map((r, i) => ({
     ...toView(r, icons[i] ?? null),
     agent: r.agent_id === null ? null : (agents.get(r.agent_id) ?? null),
   }));
-  if (opts.total !== true) return { conversations };
-  return { conversations, total: Number(rows[0]?.total_count ?? 0) };
 }
 
 export async function listConversationGroups(
   host: ConversationsHost,
   orgId: string,
   accountId: string,
-  opts: {
-    perGroup: number;
-    limit: number;
-    after?: string;
-    archived?: boolean;
-    q?: string;
-    state?: "running" | "waiting";
-  },
-): Promise<{ groups: ConversationGroup[]; next: string | null; archivedCount: number }> {
-  const serving = await servingTargets(host, orgId);
-  const visibleAgents = host.db
-    .selectFrom("agents")
-    .select("agents.id")
-    .where("agents.org_id", "=", orgId)
-    .where("agents.deleted_at", "is", null)
-    .where(visibleTo(accountId));
-  // a chat conversation of a listed agent, or an external one of a serving target
-  const listed = sql`((c.kind = 'chat' AND c.agent_id IN ${visibleAgents}) OR ${externalOf(serving, "c")})`;
-  const archivedFilter =
-    opts.archived === true ? sql`c.archived_at IS NOT NULL` : sql`c.archived_at IS NULL`;
-  const searchFilter =
-    opts.q === undefined ? sql`` : sql`AND c.title ILIKE ${`%${escapeLike(opts.q)}%`} ESCAPE '\\'`;
-  const stateFilter =
-    opts.state === undefined ? sql`` : sql`AND ${activitySql("c")} = ${opts.state}`;
-  const cursor =
-    opts.after === undefined
-      ? sql``
-      : sql`WHERE (g.latest_at, g.group_key) < (
-          SELECT g2.latest_at, g2.group_key FROM g g2 WHERE g2.group_key = ${opts.after}
-        )`;
-  const { rows } = await sql<{
-    group_key: string;
-    device_name: string | null;
-    device_available: boolean;
-    latest_at: Date;
-    agent_id: string | null;
-    agent_name: string | null;
-    profile_avatar: AgentAvatar | null;
-    profile_updated_at: Date | null;
-    id: string;
-    org_id: string;
-    account_id: string;
-    title: string | null;
-    title_source: TitleSource | null;
-    selection: unknown;
-    last_seq: string;
-    created_at: Date;
-    updated_at: Date;
-    parent_conversation_id: string | null;
-    automation_id: string | null;
-    subject: ConversationSubject | null;
-    subagent_type: string | null;
-    archived_at: Date | null;
-    device_id: string | null;
-    project_name: string | null;
-    project_path: string | null;
-    kind: ConversationKind;
-    external: ExternalRef | null;
-    external_state: ExternalConversationState;
-    activity: "running" | "waiting" | null;
-  }>`
-    WITH g AS (
-      SELECT c.agent_id, c.external->>'extension' AS extension,
-        c.external->>'targetKey' AS target_key,
-        CASE WHEN c.kind = 'external' THEN c.device_id END AS target_device,
-        ${groupKeySql("c")} AS group_key, max(c.updated_at) AS latest_at
-      FROM capybara.conversations c
-      WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
-        AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
-        AND ${listed}
-      GROUP BY 1, 2, 3, 4, 5
-    ), page AS (
-      SELECT g.agent_id, g.extension, g.target_key, g.target_device, g.group_key, g.latest_at FROM g
-      ${cursor}
-      ORDER BY g.latest_at DESC, g.group_key DESC
-      LIMIT ${opts.limit + 1}
-    )
-    SELECT page.group_key, d.name AS device_name, d.id IS NOT NULL AS device_available, page.latest_at, page.agent_id, v.definition ->> 'name' AS agent_name,
-      a.profile_avatar, a.profile_updated_at, cs.id, cs.org_id, cs.account_id, cs.title, cs.title_source, cs.selection, cs.last_seq,
-      cs.created_at, cs.updated_at, cs.parent_conversation_id, cs.subagent_type,
-      cs.archived_at, cs.device_id, cs.automation_id, cs.subject, cs.project_name, cs.project_path,
-      cs.kind, cs.external, cs.external_state, cs.activity
-    FROM page
-    LEFT JOIN capybara.devices d ON d.id = page.target_device AND d.org_id = ${orgId}
-      AND d.owner_kind = 'personal' AND d.owner_account_id = ${accountId} AND d.deleted_at IS NULL
-    LEFT JOIN capybara.agents a ON a.id = page.agent_id
-    LEFT JOIN capybara.agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
-    CROSS JOIN LATERAL (
-      SELECT c.id, c.org_id, c.account_id, c.title, c.title_source, c.selection, c.last_seq,
-        c.created_at, c.updated_at, c.parent_conversation_id, c.subagent_type,
-        c.archived_at, c.device_id, c.automation_id, c.subject, c.project_name, c.project_path,
-        c.kind, c.external, c.external_state, ${activitySql("c")} AS activity
-      FROM capybara.conversations c
-      WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
-        AND c.deleted_at IS NULL AND ${archivedFilter} ${searchFilter} ${stateFilter}
-        AND (
-          (page.agent_id IS NOT NULL AND c.kind = 'chat' AND c.agent_id = page.agent_id)
-          OR (page.agent_id IS NULL AND c.kind = 'external'
-            AND c.external->>'extension' = page.extension
-            AND c.external->>'targetKey' = page.target_key
-            AND c.device_id IS NOT DISTINCT FROM page.target_device)
-        )
-      ORDER BY c.updated_at DESC, c.id DESC
-      LIMIT ${opts.perGroup + 1}
-    ) cs
-    ORDER BY page.latest_at DESC, page.group_key DESC, cs.updated_at DESC, cs.id DESC
-  `.execute(host.db.db);
+  opts: GroupOptions,
+): Promise<GroupsPage> {
+  const scope = await host.locations.scope(orgId, accountId);
+  const rows = await locationRows(host.db, scope, opts);
+  const summary = await historySummary(host.db, scope);
   const groups: ConversationGroup[] = [];
+  const views = await listRows(host, orgId, accountId, rows);
   let current: ConversationGroup | undefined;
-  const icons = await host.targetIcons.resolve(
-    orgId,
-    accountId,
-    rows.map((r) => r.external),
-  );
-  for (const [i, r] of rows.entries()) {
-    if (current?.key !== r.group_key) {
+  let cursor: string | null = null;
+  for (const [i, row] of rows.entries()) {
+    if (current?.key !== row.group_key) {
+      if (groups.length === opts.limit) return { ...summary, groups, next: cursor };
       current = {
-        key: r.group_key,
-        agent:
-          r.agent_id === null || r.profile_updated_at === null
-            ? null
-            : toConversationAgent({
-                id: r.agent_id,
-                name: r.agent_name,
-                profile_avatar: r.profile_avatar,
-                profile_updated_at: r.profile_updated_at,
-              }),
-        // the newest conversation's label names its target (rows come newest first)
-        target:
-          r.agent_id === null && r.external !== null
-            ? {
-                extension: r.external.extension,
-                targetKey: r.external.targetKey,
-                label: r.external.label,
-                deviceId: r.device_id,
-                deviceName: r.device_name,
-                deviceAvailable: r.device_available,
-                icon: icons[i] ?? null,
-                canNew: false,
-              }
-            : null,
-        latestAt: r.latest_at,
+        key: row.group_key,
+        location: locationOf(row),
+        latestAt: row.updated_at,
+        canNew: row.can_new,
+        total: Number(row.total),
+        more: Number(row.total) > opts.perGroup,
+        next: null,
         conversations: [],
-        more: false,
       };
       groups.push(current);
+      cursor = row.cursor;
     }
-    if (current.conversations.length < opts.perGroup) {
-      current.conversations.push(toView(r, icons[i] ?? null));
-    } else current.more = true;
+    if (current.more) current.next = row.row_cursor;
+    const view = views[i];
+    if (view) current.conversations.push(view);
   }
-  const page = groups.slice(0, opts.limit);
-  const next = groups.length > opts.limit ? (page.at(-1)?.key ?? null) : null;
-  // The archived entry's count ignores `q` and `state`
-  const counted = await sql<{ n: string }>`
-    SELECT count(*) AS n FROM capybara.conversations c
-    WHERE c.org_id = ${orgId} AND c.account_id = ${accountId}
-      AND c.deleted_at IS NULL AND c.archived_at IS NOT NULL
-      AND ${listed}
-  `.execute(host.db.db);
-  return { groups: page, next, archivedCount: Number(counted.rows[0]?.n ?? 0) };
+  if (opts.after && groups.length === 0) {
+    const [locationKey = "", micros] = opts.after.split(".");
+    const anchor = await visibleConversations(host.db, scope, { ...opts, locationKey })
+      .where(sql<boolean>`extract(epoch FROM updated_at)*1000000 >= ${micros}::numeric`)
+      .select("id")
+      .executeTakeFirst();
+    if (!anchor) return { ...summary, groups, next: null, cursorMissing: true };
+  }
+  return { ...summary, groups, next: null };
 }
 
 export async function listConversationSubagents(

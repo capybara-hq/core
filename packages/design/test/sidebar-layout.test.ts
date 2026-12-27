@@ -36,12 +36,33 @@ describe("the conversation section", () => {
     );
   });
 
-  it("one vertical rhythm: the head, the filter, each agent group and 已归档 are space.1 apart", () => {
+  it("one vertical rhythm: the head, the filter, each location group and 已归档 are space.1 apart", () => {
     expect(decls(".cb-sidebar-convs")).toContain("gap: var(--cb-space-1);");
     // the groups sit in the list's own column, at the section's gap, never a larger one
     expect(decls(".cb-sidebar-convs-body")).toContain("gap: var(--cb-space-1);");
     expect(decls(".cb-sidebar-group + .cb-sidebar-group")).toBe("");
     expect(decls(".cb-sidebar-group")).not.toMatch(/margin/);
+  });
+
+  it("keeps the count and agent visible while long names truncate", () => {
+    expect(decls(".cb-sidebar-label")).toContain("text-overflow: ellipsis;");
+    expect(decls(".cb-sidebar-group-toggle")).toContain("min-width: 0;");
+    expect(decls(".cb-sidebar-count")).toContain("flex: none;");
+    expect(decls(".cb-sidebar-agent")).toContain("flex: none;");
+    expect(decls(".cb-sidebar-agent .cb-sidebar-dot")).toContain("position: absolute;");
+  });
+
+  it("shares the same row space between time and actions on hover, focus and menu open", () => {
+    expect(decls(".cb-sidebar-row-menu > *")).toContain("grid-area: 1 / 1;");
+    expect(decls(".cb-sidebar-row-menu .cb-icon")).toContain("visibility: hidden;");
+    expect(sidebar).toContain(".cb-sidebar-row:is(:hover, :focus-within) .cb-sidebar-time");
+    expect(decls('.cb-sidebar-row-menu[data-state="open"] .cb-icon')).toContain(
+      "visibility: visible;",
+    );
+    expect(decls('.cb-sidebar-row-menu[data-state="open"] .cb-sidebar-time')).toContain(
+      "visibility: hidden;",
+    );
+    expect(decls(".cb-sidebar-row .cb-sidebar-row-menu")).toContain("min-width: 44px;");
   });
 
   it("the empty list states draw the panel empty state, centered, space.8 above and below", () => {

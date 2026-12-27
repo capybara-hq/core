@@ -653,7 +653,7 @@ function sidebarBlocks(): ReactNode {
         force={{ pseudo: ["focus", "focus-visible"], selector: navAt("skills-connectors") }}
       />
       <SidebarBlock id="sidebar-conversation-active" activeConversation="cnv_r2" />
-      <SidebarBlock id="sidebar-group-collapsed" {...base} collapsed={["agt_research"]} />
+      <SidebarBlock id="sidebar-group-collapsed" {...base} collapsed={["loc_core"]} />
       <SidebarBlock id="sidebar-more-open" active="plugins" activeConversation="cnv_r2" moreOpen />
       <SidebarBlock id="sidebar-filter" {...base} filter={{ q: "", state: "waiting" }} />
       <SidebarBlock id="sidebar-filter-empty" {...base} filter={{ q: "发票", state: "all" }} />
@@ -1254,7 +1254,7 @@ function filePickerBlocks(): ReactNode {
 
 // ── Avatar (spec §6.30) ─────────────────────────────────────────────────────
 
-/** The default sidebar with an avatar on each conversation group's row. */
+/** The default sidebar with an agent avatar on each conversation row. */
 function sidebarWithAvatars(): ReturnType<typeof sidebarProps> {
   const p = sidebarProps({}, here);
   const c = p.conversations;
@@ -1265,7 +1265,13 @@ function sidebarWithAvatars(): ReturnType<typeof sidebarProps> {
       ...c,
       groups: c.groups.map((g, i) => ({
         ...g,
-        agentAvatar: { kind: "preset" as const, id: AVATAR_PRESET_IDS[i % 10] ?? "capybara" },
+        conversations: g.conversations.map((row, j) => ({
+          ...row,
+          agentAvatar: {
+            kind: "preset" as const,
+            id: AVATAR_PRESET_IDS[(i + j) % 10] ?? "capybara",
+          },
+        })),
       })),
     },
   };
