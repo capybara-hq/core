@@ -451,7 +451,7 @@ describe("useConversationGroups", () => {
     show("o1");
     await userEvent.click(await screen.findByRole("button", { name: "已归档 · 2" }));
     await userEvent.click(screen.getByRole("button", { name: "筛选会话" }));
-    await userEvent.click(screen.getByRole("radio", { name: "等待我" }));
+    await userEvent.click(screen.getByRole("radio", { name: "等待中" }));
     await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
     await screen.findByRole("link", { name: "After" });
     expect(reads).toBe(2);
@@ -1246,7 +1246,7 @@ describe("useConversationGroups filter races (review r1)", () => {
     });
     const user = userEvent.setup();
     await user.click(within(section()).getByRole("button", { name: "筛选会话" }));
-    await user.click(screen.getByRole("radio", { name: "等待我" }));
+    await user.click(screen.getByRole("radio", { name: "等待中" }));
     await screen.findByRole("link", { name: "等我" });
     await act(async () => {
       releaseOld(

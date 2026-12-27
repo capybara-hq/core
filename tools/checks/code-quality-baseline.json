@@ -523,8 +523,7 @@
     "nestedTernaries": 15
   },
   "apps/web/src/components/conversation/useConversation.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 6
+    "nestedTernaries": 5
   },
   "apps/web/src/components/conversation/useSelection.ts": {
     "complexFunctions": 1,
