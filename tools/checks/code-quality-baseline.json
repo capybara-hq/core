@@ -520,7 +520,7 @@
   "apps/web/src/components/conversation/Thread.tsx": {
     "lines": 2076,
     "complexFunctions": 3,
-    "nestedTernaries": 16
+    "nestedTernaries": 15
   },
   "apps/web/src/components/conversation/useConversation.ts": {
     "complexFunctions": 1,

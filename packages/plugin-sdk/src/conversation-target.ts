@@ -453,6 +453,7 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
   "quota",
   "rate_limit",
   "policy",
+  "host_consent_missing",
   "resume_failed",
   "invalid_cwd",
   "other",
@@ -466,10 +467,7 @@ export const EXTERNAL_TURN_FAILURE_CODES = Object.freeze([
 ] as const);
 export type ExternalTurnFailureCode = (typeof EXTERNAL_TURN_FAILURE_CODES)[number];
 
-/**
- * What a target appends to an external conversation. User messages and the answers to requests are
- * written by the kernel, never by the extension.
- */
+/** Target events only. The kernel alone writes user messages and answers to requests. */
 export type ExternalEvent =
   | { type: "external_notice"; payload: { noticeId: string; code: ExternalNoticeCode } }
   | { type: "external_message"; payload: { messageId: string; role: "assistant"; text: string } }
