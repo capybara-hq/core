@@ -1,5 +1,15 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.235
+
+### Patch Changes
+
+- a675907: Show pending approvals and questions on conversations and collapsed locations for the person who can act. Keep unclassified requests generic and preserve the existing permission checks when answering.
+- c8d5893: Group conversations across agents by device and working directory. Start a new chat from a group with its location preselected and rechecked before sending.
+- 15c84a5: Preserve the optional question or approval label on external requests in conversation history. Existing requests stay unclassified and the rules for answering are unchanged.
+- Updated dependencies [13d7092]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.159
+
 ## 0.1.0-rc.234
 
 ### Patch Changes
