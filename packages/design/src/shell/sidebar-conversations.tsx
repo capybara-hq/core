@@ -96,10 +96,7 @@ export type SidebarConversations = {
   filterOpen?: boolean;
 };
 
-/**
- * `未命名会话 · MM-DD HH:mm` / `Untitled conversation · MM-DD HH:mm`, in local time: in a component
- * pass `useTimeZone()` as `timeZone` (see `formatDateTime`).
- */
+/** Localized untitled label and compact date. Components pass `useTimeZone()`. */
 export function untitledLabel(startedAt: Date, locale: Locale, timeZone?: string): string {
   // The compact date form of dense lists (spec §2.2).
   const at = formatDateTime(startedAt, "compact", timeZone);
@@ -400,7 +397,12 @@ function Group({
 }) {
   const t = useDesignT();
   const countId = useId();
-  const actions = useActionLabels(collapsed && !archived ? g.pendingActions : undefined);
+  const pending = archived ? undefined : g.pendingActions;
+  const actions = useActionLabels(
+    pending?.filter(
+      (kind) => collapsed || !g.conversations.some((x) => x.pendingActions?.includes(kind)),
+    ),
+  );
   return (
     <div className="cb-sidebar-group">
       <div className="cb-sidebar-group-head">

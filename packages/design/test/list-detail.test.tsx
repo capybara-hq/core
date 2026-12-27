@@ -379,7 +379,7 @@ describe("ListDetailList and ListDetailItem (spec §6.47: the list rows, the ope
     const [first, second] = rows as [HTMLElement, HTMLElement];
     // the dot slot is always there (the text keeps one indent); only a waiting item fills it
     expect(first.querySelector('[data-part="list-dot"]')?.getAttribute("data-state")).toBe("warn");
-    expect(within(first).getByRole("img", { name: "等待我" })).toBeTruthy();
+    expect(within(first).getByRole("img", { name: "等待中" })).toBeTruthy();
     expect(second.querySelector('[data-part="list-dot"]')?.getAttribute("data-state")).toBeNull();
     expect(within(second).queryByRole("img")).toBeNull();
     expect(first.querySelector('[data-part="list-title"]')?.textContent).toBe("需要你批准");

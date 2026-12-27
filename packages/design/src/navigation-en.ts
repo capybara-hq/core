@@ -27,7 +27,7 @@ export const navigationEnglish = {
   "sidebar.filterState": "Conversation state",
   "sidebar.stateAll": "All",
   "sidebar.stateRunning": "Running",
-  "sidebar.stateWaiting": "Needs me",
+  "sidebar.stateWaiting": "Waiting",
   "sidebar.needsApproval": "Needs approval",
   "sidebar.needsReply": "Needs reply",
   "sidebar.pending": "Pending",
