@@ -687,10 +687,9 @@ function Row({
             density="dense"
             items={items}
             onCloseAutoFocus={(e) => {
-              if (keepFocus.current) {
-                keepFocus.current = false;
-                e.preventDefault();
-              }
+              if (!keepFocus.current) return;
+              keepFocus.current = false;
+              e.preventDefault();
             }}
             trigger={
               <button
