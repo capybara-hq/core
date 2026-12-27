@@ -748,6 +748,15 @@ span.cb-title-btn {
   min-width: min(360px, var(--cb-menu-room));
   max-width: min(440px, var(--cb-menu-room));
 }
+/* If the footer would crowd out the list, let the whole menu scroll as well. */
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.cb-cmenu[data-anchored="true"]:has(.cb-cmenu-segments) > .cb-cmenu-list:not(:empty) {
+  min-height: var(--cb-row-default);
+}
 .cb-cmenu-segments {
   display: flex;
   flex: none;
