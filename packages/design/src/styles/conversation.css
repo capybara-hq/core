@@ -1278,6 +1278,8 @@ button.cb-tool-toggle:focus-visible {
 }
 .cb-kv-value {
   color: var(--cb-ink);
+}
+.cb-kv[data-part="kv"] .cb-kv-value {
   word-break: break-all;
 }
 .cb-tool-fold.cb-link-btn {

@@ -198,7 +198,8 @@ export function ExtensionDetailsFacts({
     <FormSection id="extension-details" title={t("title")}>
       <Stack gap={16}>
         <KeyValue
-          keyWidth="10ch"
+          wrap
+          keyWidth="14ch"
           rows={[
             {
               k: t("capabilities"),

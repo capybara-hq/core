@@ -203,3 +203,9 @@ it("marks the selected segment independently of the hover fill without changing 
   expect(active).toContain("font-weight: 600");
   expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });
+
+it("breaks arbitrary argument strings only in conversation grids", () => {
+  const css = style("conversation.css");
+  expect(css).not.toMatch(/\n\.cb-kv-value\s*\{[^}]*word-break:\s*break-all/);
+  expect(rule(css, '.cb-kv[data-part="kv"] .cb-kv-value')).toContain("word-break: break-all");
+});

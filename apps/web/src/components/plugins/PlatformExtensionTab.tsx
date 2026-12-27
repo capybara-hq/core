@@ -699,7 +699,8 @@ function DeploymentStatus({
         }
       >
         <KeyValue
-          keyWidth="10ch"
+          wrap
+          keyWidth="16ch"
           rows={[
             {
               k: tt("stateKey"),

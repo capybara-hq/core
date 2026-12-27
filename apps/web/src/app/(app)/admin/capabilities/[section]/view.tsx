@@ -191,7 +191,7 @@ export function PlatformLoginMethodsView() {
     <SectionFrame section="loginMethods">
       <LoginMethodsSection />
       <FormSection id="builtin-login" title={t("builtinLogin")}>
-        <KeyValue rows={[{ k: t("passwordLogin"), v: t("passwordPolicy") }]} />
+        <KeyValue wrap keyWidth="20ch" rows={[{ k: t("passwordLogin"), v: t("passwordPolicy") }]} />
       </FormSection>
     </SectionFrame>
   );

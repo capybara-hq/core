@@ -272,7 +272,8 @@ export function ComponentFacts({ c }: { c: PlatformComponent }) {
   const ownerText = useOwnerText();
   return (
     <KeyValue
-      keyWidth="8ch"
+      wrap
+      keyWidth="14ch"
       rows={[
         { k: t("detail.fields.from"), v: <ComponentFrom c={c} /> },
         { k: t("detail.fields.owner"), v: ownerText(c) },

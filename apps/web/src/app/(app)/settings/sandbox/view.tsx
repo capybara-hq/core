@@ -187,7 +187,8 @@ function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) 
       >
         <Stack gap={8}>
           <KeyValue
-            keyWidth="10ch"
+            wrap
+            keyWidth="16ch"
             rows={[
               { k: t("deviceNetwork.platform"), v: describe(platform) },
               { k: t("deviceNetwork.effective"), v: describe(effectiveNetwork) },
