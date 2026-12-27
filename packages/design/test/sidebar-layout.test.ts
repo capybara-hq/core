@@ -70,6 +70,18 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
     Object.assign({}, ...ruleOf(sel, at).map((r) => r.decls)) as Record<string, string>;
   const WIDE = "(min-width: 600px)";
 
+  // check:tokens enforces 4.5:1 for muted on the sidebar in both themes.
+  it.each([
+    ".cb-sidebar-kbd",
+    ".cb-sidebar-section-label",
+    ".cb-sidebar-archived",
+    ".cb-sidebar-more",
+    ".cb-sidebar-step-group-label",
+    ".cb-sidebar-nav-group-label",
+  ])("%s uses readable secondary text on the sidebar", (selector) => {
+    expect(declsOf(selector).color).toBe("var(--cb-muted)");
+  });
+
   it(".cb-sidebar-foot draws no line above the account row", () => {
     for (const r of rules.filter((x) => x.selector.includes(".cb-sidebar-foot")))
       expect(r.decls["border-top"]).toBeUndefined();
