@@ -2195,6 +2195,7 @@ export type DialInKernelFrame = DebtChallenge
     connectionId: string;
     maxFrameBytes: number;
     binaryStreamData?: true;
+    localObservationV1?: true;
 }
 /**
 * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
@@ -4940,6 +4941,9 @@ export interface ObjectStore {
     }): Promise<ObjectHead>;
     uri?(key: string): Promise<string>;
 }
+
+// @public
+export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean;
 
 // @public
 export function oklabL(hex: string): number;

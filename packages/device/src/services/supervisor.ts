@@ -235,16 +235,14 @@ export interface ServiceLaunch {
   launchSignal?: AbortSignal;
   verifyBeforeSpawn?: () => void;
   hostLifecycle?: { begin(token: string): void; confirmExit(name: string, token: string): void };
+  localObservationPlacementId?: string;
   name: string;
   /** `process.execPath`, the script, then the spec's arguments. */
   argv: string[];
   cwd: string;
   env: Record<string, string>;
   stateDir: string;
-  /**
-   * The state directory and `<workspace>/downloads`, and the install directory while it is not
-   * sealed ({@link DEVICE_SERVICE_INSTALL_ENV}).
-   */
+  /** State, workspace downloads and the unsealed install directory ({@link DEVICE_SERVICE_INSTALL_ENV}). */
   writeRoots: string[];
   /** What the service reads besides its write roots. */
   readRoots: string[];
@@ -261,6 +259,8 @@ export interface ServiceLaunch {
 
 /** A running service process. */
 export interface ServiceProcess {
+  /** Private duplex for this host process only, independent of its lifeline. */
+  readonly localObservation?: Socket;
   /** Resolves when the process is gone (exit code, or null when killed). */
   readonly exited: Promise<{ code: number | null }>;
   /** Ends the process: a polite signal, then a kill after `graceMs`. Resolves once it is gone. */

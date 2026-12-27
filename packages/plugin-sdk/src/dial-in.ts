@@ -9,7 +9,7 @@
 
 import { z } from "zod";
 import { memberCount } from "./device-control-fields.js";
-import { DEVICE_DIAL_IN_PROTOCOL } from "./device-protocol.js";
+import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import {
   type ServiceNetworkAccessAck,
@@ -121,6 +121,35 @@ export type DialInMachineFrame =
   | { type: "stream-opened"; streamId: string; ok: boolean; error?: string }
   | DialInStreamFrame;
 
+/**
+ * Check the current envelope from {@link parseDialInMachineFrame} against its authenticated
+ * provider. The transport offer is lost when the provider normalizes device features.
+ * Negotiation alone never authorizes service access or establishes process state.
+ */
+export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean {
+  if (
+    provider !== "device-local" ||
+    frame.type !== "hello" ||
+    frame.protocol !== DEVICE_DIAL_IN_PROTOCOL
+  )
+    return false;
+  const body = frame.body;
+  if (!body || typeof body !== "object" || !("features" in body)) return false;
+  const features = body.features;
+  if (
+    !Array.isArray(features) ||
+    !features.includes("localObservationV1") ||
+    !features.every((f) => typeof f === "string")
+  )
+    return false;
+  try {
+    const hello = parseDeviceFrame(body, "hello");
+    return hello.consent.hostServices && hello.features?.includes("hostServices") === true;
+  } catch {
+    return false;
+  }
+}
+
 /** A frame from the kernel to the machine. */
 export type DialInKernelFrame =
   | DebtChallenge
@@ -150,9 +179,11 @@ export type DialInKernelFrame =
       maxFrameBytes: number;
       /**
        * Set when the machine's hello offered it: from now on both sides send `stream-data` only
-       * as binary messages ({@link encodeDialInStreamData}); every other frame stays JSON text.
+       * as binary messages ({@link encodeDialInStreamData}).
        */
       binaryStreamData?: true;
+      /** Only for this authenticated connection after {@link offersLocalObservationV1} succeeds. */
+      localObservationV1?: true;
     }
   /**
    * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
@@ -475,6 +506,7 @@ const kernelFrame = z.discriminatedUnion("type", [
     connectionId: id,
     maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),
     binaryStreamData: z.literal(true).optional(),
+    localObservationV1: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal("req"),
@@ -506,7 +538,7 @@ export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKe
   return frame;
 }
 
-/** The first byte of a binary `stream-data` message (the only binary dial-in message). */
+/** The first byte of a binary `stream-data` message. */
 export const DIAL_IN_STREAM_DATA_TAG = 1;
 
 /**
