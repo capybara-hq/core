@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { type RawBuilder, sql } from "kysely";
 import { currentCeiling, enrolled } from "../conversations/external/external-actions.js";
 import type { ObservationService } from "../conversations/external/local-observation-bindings.js";
 import {
@@ -10,7 +10,7 @@ import type { KernelDb } from "../infra/database/kernel-db.js";
 import { currentScope } from "../infra/database/org-scope.js";
 import type { MachineIdentity } from "./machines.js";
 
-type Placement = ObservationService & {
+export type Placement = ObservationService & {
   consent: unknown;
   consent_revision: number;
   package_sha: string | null;
@@ -18,28 +18,15 @@ type Placement = ObservationService & {
   config_digest: string | null;
 };
 
-/** Only after a negotiated hello, under the authenticated machine's org scope.
- * Registration names a candidate, never an owner, enrollment or instance. This
- * snapshot cannot replace the gateway's live socket and lease checks. */
-export async function readObservationService(
+export function observationPlacements(
   db: KernelDb,
-  identity: MachineIdentity,
-  registration: Pick<ObservationService, "placementId" | "digest">,
-): Promise<ObservationService | undefined> {
-  const { orgId, deviceId, accountId, machineId } = identity;
-  const { placementId, digest } = registration;
-  const scope = currentScope();
-  if (scope?.kind !== "org" || scope.orgId !== orgId) return;
-  if (
-    typeof placementId !== "string" ||
-    typeof digest !== "string" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(placementId) ||
-    !/^sha256:[0-9a-f]{64}$/.test(digest)
-  )
-    return;
+  orgId: string,
+  accountId: string,
+  target: RawBuilder<unknown>,
+) {
   // Share the exact enrollment join used by the binding reader. Extract the caller
   // once because the same placement document also holds the service bundle.
-  const placement = sql<Placement>`
+  return sql<Placement>`
     SELECT p.org_id AS "orgId",p.device_id AS "deviceId",p.account_id AS "accountId",
       p.machine_id AS "machineId",p.placement_id AS "placementId",p.digest,p.epoch,
       i.handle->>'id' AS "instanceId",m.consent,m.consent_revision,
@@ -58,8 +45,7 @@ export async function readObservationService(
     JOIN capybara.device_instances i ON i.org_id=p.org_id AND i.device_id=p.device_id
       AND i.provider=dev.provider AND i.status='running' AND i.abandoned_at IS NULL
       AND i.handle->>'id'=p.device_id
-    WHERE p.org_id=${orgId} AND p.device_id=${deviceId} AND p.account_id=${accountId}
-      AND p.machine_id=${machineId} AND p.placement_id=${placementId} AND p.digest=${digest}
+    WHERE p.org_id=${orgId} AND p.account_id=${accountId} AND (${target})
       AND p.extension='local-agents' AND p.service='agents' AND p.status IN ('ready','sealed')
       AND plan.caller->>'extension'=p.extension AND dev.provider='device-local'
       AND ${extensionIntent(db.db, orgId, "local-agents")}
@@ -68,8 +54,49 @@ export async function readObservationService(
       AND NOT EXISTS (SELECT 1 FROM capybara.device_withdrawals w
         WHERE w.org_id=p.org_id AND w.state<>'complete' AND (w.scope='org' OR w.provider=dev.provider))
   `;
+}
+
+function validRegistration({
+  placementId,
+  digest,
+}: Pick<ObservationService, "placementId" | "digest">) {
+  if (
+    typeof placementId !== "string" ||
+    typeof digest !== "string" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(placementId) ||
+    !/^sha256:[0-9a-f]{64}$/.test(digest)
+  )
+    return false;
+  return true;
+}
+
+/** Only after a negotiated hello, under the authenticated machine's org scope.
+ * Registration names a candidate, never an owner, enrollment or instance. This
+ * snapshot cannot replace the gateway's live socket and lease checks. */
+export async function readObservationService(
+  db: KernelDb,
+  identity: MachineIdentity,
+  registration: Pick<ObservationService, "placementId" | "digest">,
+): Promise<ObservationService | undefined> {
+  const { orgId, deviceId, accountId, machineId } = identity;
+  const { placementId, digest } = registration;
+  const scope = currentScope();
+  if (scope?.kind !== "org" || scope.orgId !== orgId) return;
+  if (!validRegistration(registration)) return;
+  const placement = observationPlacements(
+    db,
+    orgId,
+    accountId,
+    sql`
+    p.device_id=${deviceId} AND p.machine_id=${machineId}
+    AND p.placement_id=${placementId} AND p.digest=${digest}`,
+  );
   const row = await approvedHostService(db.db, orgId, "local-agents", "agents", placement);
-  if (!row?.epoch || !currentCeiling(row)) return;
+  return row && observationService(row);
+}
+
+export function observationService(row: Placement): ObservationService | undefined {
+  if (!row.epoch || !validRegistration(row) || !currentCeiling(row)) return;
   return {
     orgId: row.orgId,
     deviceId: row.deviceId,

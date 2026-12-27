@@ -17,7 +17,7 @@ import {
   selectObservationBindings,
 } from "../../src/conversations/external/local-observation-bindings.js";
 import { decideAnswer, mirrorDecision } from "../../src/device-access/host-decisions.js";
-import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
+import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
@@ -42,7 +42,13 @@ import {
   waitFor,
 } from "../helpers/runs.js";
 import { TestHolder } from "../helpers/test-holder.js";
-import { externalConversation, localHost, localLaunch, options } from "./action-fixture.js";
+import {
+  externalConversation,
+  localHost,
+  localLaunch,
+  observationReservations,
+  options,
+} from "./action-fixture.js";
 
 const extension = "fake-conversation-target";
 let pg: TestContainer, redis: TestContainer;
@@ -816,60 +822,14 @@ async function observationHost(owner = accountId) {
     placementId: placement_id,
     digest,
   };
-  // Reserve through the real writer to include its immutable scope and all three dependencies.
-  await db.deleteFrom("device_work_bindings").where("id", "=", bindingId).execute();
-  const root = `~/.capybara/workspace/${who.deviceId}`;
-  async function reserve(treeId: string, conversationId = id, personModeId = modeId) {
-    const key = { ...service, conversationId, treeId, service: "local-agents.agents" };
-    const result = await reserveTree(db.db, a.app.get(OutboxService), {
-      ...key,
-      extension: "local-agents",
-      agent: "claude",
-      mode: "manual",
-      root,
-      initiator: "person",
-      personModeId,
-    });
-    await db
-      .updateTable("device_local_launches")
-      .set({ outcome: "accepted" })
-      .where("binding_id", "=", result.bindingId)
-      .execute();
-    return { key, row: { treeId, bindingId: result.bindingId, revision: 1, conversationId } };
-  }
-  async function another(treeId: string) {
-    const conv = await externalConversation(
-      db,
-      orgId,
-      owner,
-      "local-agents",
-      who.deviceId,
-      "claude",
-    );
-    const mode = randomUUID();
-    await db
-      .insertInto("device_person_modes")
-      .values({
-        org_id: orgId,
-        device_id: who.deviceId,
-        account_id: owner,
-        conversation_id: conv.id,
-        id: mode,
-        agent: "claude",
-        mode: "manual",
-        root,
-        decision: JSON.stringify({ initiator: "person" }),
-      })
-      .execute();
-    await db
-      .updateTable("conversations")
-      .set({ external_delivered_seq: 1 })
-      .where("id", "=", conv.id)
-      .execute();
-    const { key, row } = await reserve(treeId, conv.id, mode);
-    expect(await confirmTree(db.db, key, 1)).toBe(true);
-    return row;
-  }
+  const { reserve, another } = await observationReservations(
+    db,
+    a.app.get(OutboxService),
+    service,
+    id,
+    modeId,
+    bindingId,
+  );
   return { service, reserve, another, modeId };
 }
 
