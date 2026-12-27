@@ -2471,11 +2471,6 @@
   "packages/kernel/src/tools/oauth/tokens.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/tools/pipeline.ts": {
-    "lines": 6495,
-    "complexFunctions": 10,
-    "nestedTernaries": 22
-  },
   "packages/kernel/src/tools/policy.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 5
