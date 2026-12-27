@@ -297,11 +297,11 @@ describe("the settings chip and sheet", () => {
     expect(sheet.querySelector('[data-part="segmented"]')).not.toBeNull();
   });
 
-  it("outside touch the effort stays a list of options", async () => {
+  it("the same effort track works with a mouse without a touch note", async () => {
     wrap(box());
     await userEvent.click(document.querySelector('[data-part="composer-options"]') as HTMLElement);
     const sheet = screen.getByRole("dialog");
-    expect(sheet.querySelector('[data-part="segmented"]')).toBeNull();
+    expect(sheet.querySelector('[data-part="segmented"]')).not.toBeNull();
     expect(within(sheet).queryByText("设置只对这次会话生效。")).toBeNull();
   });
 });

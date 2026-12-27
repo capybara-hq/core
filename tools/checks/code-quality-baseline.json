@@ -518,7 +518,7 @@
     "nestedTernaries": 2
   },
   "apps/web/src/components/conversation/Thread.tsx": {
-    "lines": 2076,
+    "lines": 2066,
     "complexFunctions": 3,
     "nestedTernaries": 15
   },
@@ -826,7 +826,7 @@
   },
   "packages/design/src/conversation/process-block.tsx": {
     "complexFunctions": 1,
-    "nestedTernaries": 4
+    "nestedTernaries": 2
   },
   "packages/design/src/conversation/process-rail.tsx": {
     "nestedTernaries": 2
@@ -859,7 +859,7 @@
     "nestedTernaries": 2
   },
   "packages/design/src/conversation/tool-row.tsx": {
-    "lines": 1041,
+    "lines": 1035,
     "complexFunctions": 3,
     "nestedTernaries": 7
   },
@@ -936,7 +936,7 @@
     "nestedTernaries": 5
   },
   "packages/design/src/i18n.ts": {
-    "lines": 1620
+    "lines": 1599
   },
   "packages/design/src/layout/index.tsx": {
     "nestedTernaries": 2

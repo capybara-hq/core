@@ -266,7 +266,7 @@ export function Picker({
     </span>
   ) : null;
   const leading = searchable ? (
-    <ModelMark item={selectedModel(groups)} />
+    <ModelMark item={selectedModel(groups)} size={16} />
   ) : icon ? (
     <Icon name={icon} size={14} />
   ) : null;

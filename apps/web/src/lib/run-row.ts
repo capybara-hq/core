@@ -1,4 +1,5 @@
 import { formatDuration } from "@capybara-hq/design";
+import type { useTranslations } from "next-intl";
 import { myRole, roleAtLeast } from "./members";
 import { type ModelConfigCause, type ModelConfigViewer, modelConfigHref } from "./model-config";
 import type { RunData } from "./timeline";
@@ -57,4 +58,43 @@ export function runParts(
       : []),
     ...(run.tokens ? [tokens(run.tokens.total.toLocaleString(locale))] : []),
   ];
+}
+
+/** Link to a readable conversation trajectory. External targets have no local trajectory. */
+function trajectoryLinks(allowed: boolean, conversationId: string, label: string) {
+  return allowed ? [{ label, href: `/trajectories/${encodeURIComponent(conversationId)}` }] : [];
+}
+
+/** Successful runs show the token total in a dedicated control. Other statuses retain the full detail. */
+export function runPresentation(
+  e: RunData,
+  locale: string,
+  t: ReturnType<typeof useTranslations<"chat">>,
+  canReadTrajectory: boolean,
+  conversationId: string,
+) {
+  const n = (v: number) => v.toLocaleString(locale);
+  const parts = runParts(
+    e.status === "ok" && e.limit === undefined ? { ...e, tokens: null } : e,
+    locale,
+    (v) => t("run.tokens", { n: v }),
+  );
+  // a manual compaction's row says so instead of naming an ordinary step run
+  const label = e.compact === true ? t("compactionRun") : undefined;
+  const facts = e.tokens
+    ? [
+        t("run.tokenSplit", {
+          input: n(e.tokens.input),
+          output: n(e.tokens.output),
+          cacheRead: n(e.tokens.cacheRead),
+          cacheWrite: n(e.tokens.cacheWrite),
+        }),
+      ]
+    : [];
+  const links = trajectoryLinks(
+    e.origin !== "target" && canReadTrajectory,
+    conversationId,
+    t("run.trajectory"),
+  );
+  return { label, parts, facts, links };
 }

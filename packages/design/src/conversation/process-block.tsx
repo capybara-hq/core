@@ -35,6 +35,8 @@ export type ProcessBlockProps = {
     thoughts: number;
     tools: number;
     errors: number;
+    /** False when an ended run includes pending, cancelled or interrupted calls. */
+    allDone?: boolean;
     pinned?: { title: string; badge?: string };
   };
   /** The kinds the block used, first-use order; at most six are drawn as chips. */
@@ -118,24 +120,31 @@ export function ProcessBlock({
       ? "process.hideEarlier"
       : "process.earlier";
 
-  const time =
-    elapsedMs === null
-      ? t("process.workedNoTime")
-      : fillCopy(t("process.worked"), { time: formatDuration(elapsedMs, locale) });
-  const parts = [
-    time,
-    summary.pinned ? [summary.pinned.title, summary.pinned.badge].filter(Boolean).join(" ") : null,
-    summary.thoughts === 1
-      ? t("process.thoughts1")
-      : summary.thoughts > 0
-        ? fillCopy(t("process.thoughts"), { n: summary.thoughts })
-        : null,
-    summary.tools === 1
-      ? t("process.tools1")
-      : summary.tools > 0
-        ? fillCopy(t("process.tools"), { n: summary.tools })
-        : null,
-  ].filter((p): p is string => p !== null);
+  const completed =
+    state === "finished" && summary.tools > 0 && summary.errors === 0 && summary.allDone !== false;
+  const duration = elapsedMs === null ? null : formatDuration(elapsedMs, locale);
+  const parts: string[] = [];
+  if (!completed)
+    parts.push(
+      duration === null
+        ? t("process.workedNoTime")
+        : fillCopy(t("process.worked"), { time: duration }),
+    );
+  else if (duration) parts.push(duration);
+  if (summary.pinned)
+    parts.push([summary.pinned.title, summary.pinned.badge].filter(Boolean).join(" "));
+  if (summary.thoughts > 0)
+    parts.push(
+      summary.thoughts === 1
+        ? t("process.thoughts1")
+        : fillCopy(t("process.thoughts"), { n: summary.thoughts }),
+    );
+  if (!completed && summary.tools > 0)
+    parts.push(
+      summary.tools === 1
+        ? t("process.tools1")
+        : fillCopy(t("process.tools"), { n: summary.tools }),
+    );
 
   const errorLabel =
     summary.errors === 1
@@ -226,6 +235,14 @@ export function ProcessBlock({
           </span>
         ) : null}
         <span className="cb-tool-label" data-part="process-summary">
+          {completed && (
+            <span className="cb-process-completed">
+              {summary.tools === 1
+                ? t("process.completed1")
+                : fillCopy(t("process.completed"), { n: summary.tools })}
+            </span>
+          )}
+          {completed && parts.length > 0 ? " · " : null}
           {parts.join(" · ")}
         </span>
         {errors}

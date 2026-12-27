@@ -363,3 +363,37 @@ for (const width of [320, 390]) {
     }
   });
 }
+
+test("a short model menu keeps its model and last effort reachable by keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 780, height: 400 });
+  await openInteractive(page, "/dev/ui/reference/composer");
+  await block(page, "place-medium").locator('[data-part="composer-pickers"] button').click();
+  const menu = page
+    .locator('[role="menu"]:visible')
+    .filter({ has: page.locator(".cb-cmenu-segments") });
+  const list = menu.locator(".cb-cmenu-list");
+  await expect(list).toBeVisible();
+  // Reproduce the space left above a multiline composer in a short window.
+  await menu.evaluate((el) =>
+    el.style.setProperty("--radix-dropdown-menu-content-available-height", "92px"),
+  );
+  // A target with no default opens at the first provider heading.
+  await list.evaluate((el) => {
+    if (!el.querySelector(".cb-cmenu-label")) {
+      const heading = document.createElement("div");
+      heading.className = "cb-cmenu-label";
+      heading.textContent = "Provider";
+      el.prepend(heading);
+    }
+    el.scrollTop = 0;
+  });
+  await expect(list.locator('[role="menuitemradio"]').first()).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press("End");
+  const last = menu.locator(".cb-cmenu-segment:not([data-disabled])").last();
+  await expect(last).toBeFocused();
+  await expect(last).toBeInViewport({ ratio: 0.99 });
+  await page.keyboard.press("Home");
+  await expect(list.locator('[role="menuitemradio"]:focus')).toBeInViewport({ ratio: 0.99 });
+});

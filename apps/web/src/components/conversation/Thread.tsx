@@ -69,7 +69,7 @@ import {
 } from "../../lib/process";
 import { toolOutputSizeQuery } from "../../lib/query/conversation";
 import { uiViewQuery } from "../../lib/query/ui";
-import { canViewTrajectory, configureModelsHref, runParts } from "../../lib/run-row";
+import { canViewTrajectory, configureModelsHref, runPresentation } from "../../lib/run-row";
 import type { CompactionProgress } from "../../lib/stream";
 import { shortTime } from "../../lib/time";
 import {
@@ -710,29 +710,13 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
   const imageSrc = (id: string) => imageSrcOf(c, id);
 
   const run = (e: Extract<TimelineEntry, { kind: "run" }>): ReactNode => {
-    const n = (v: number) => v.toLocaleString(locale);
-    const parts = runParts(e, locale, (v) => t("run.tokens", { n: v }));
-    // a manual compaction's row says so instead of naming an ordinary step run
-    const label = e.compact === true ? t("compactionRun") : undefined;
-    const facts = e.tokens
-      ? [
-          t("run.tokenSplit", {
-            input: n(e.tokens.input),
-            output: n(e.tokens.output),
-            cacheRead: n(e.tokens.cacheRead),
-            cacheWrite: n(e.tokens.cacheWrite),
-          }),
-        ]
-      : [];
-    const links =
-      e.origin !== "target" && c.links.trajectory
-        ? [
-            {
-              label: t("run.trajectory"),
-              href: `/trajectories/${encodeURIComponent(conversationId)}`,
-            },
-          ]
-        : [];
+    const { label, parts, facts, links } = runPresentation(
+      e,
+      locale,
+      t,
+      c.links.trajectory,
+      conversationId,
+    );
     if (e.status === "ok" && e.limit !== undefined)
       return (
         <RunRow
@@ -750,8 +734,10 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
           status="ok"
           {...(label !== undefined ? { label } : {})}
           parts={parts}
-          facts={facts}
-          links={links}
+          completion={{
+            ...(e.tokens ? { usage: e.tokens } : {}),
+            ...(links[0] ? { trajectory: links[0] } : {}),
+          }}
         />
       );
     if (e.status === "stopped") {
@@ -1615,6 +1601,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
   };
   let thoughts = 0;
   let tools = 0;
+  let allDone = true;
   let errors = 0;
   let current: string | null = null;
   let currentStreaming = false;
@@ -1629,6 +1616,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       for (const tool of it.tools) {
         const r = tool.row;
         tools++;
+        allDone &&= r.status === "done";
         if (r.status === "failed") errors++;
         addKind(kindOf(tool));
         current = stepLabel(r);
@@ -1650,6 +1638,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
     } else if (it.kind === "subagent") {
       const r = it.row.row;
       tools++;
+      allDone &&= r.status === "completed";
       if (r.status === "failed") errors++;
       addKind({ key: "agent", icon: { name: "agent" }, label: t("process.kind.agent") });
       current = `${t("process.subagent")} ${r.description}`;
@@ -1800,6 +1789,7 @@ function ProcessView({ b, c }: { b: ProcessEntry; c: EntryContext }): ReactNode 
       summary={{
         thoughts,
         tools,
+        allDone,
         errors,
         ...(pinnedSummary !== undefined ? { pinned: pinnedSummary } : {}),
       }}

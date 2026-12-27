@@ -445,3 +445,36 @@ describe("complete tool output", () => {
     expect(container.textContent).not.toContain("row-13.");
   });
 });
+
+it.each([
+  ["Platform", "conversations.events", "调用平台操作 conversations.events"],
+  [
+    "ReadToolOutput",
+    "9093976f-cafe-4f44-9efc-3c3604622190",
+    "已读取输出 9093976f-cafe-4f44-9efc-3c3604622190",
+  ],
+])("does not repeat the %s argument inside the completed summary", (name, keyArg, extra) => {
+  const { container } = wrap(
+    <ToolRow row={{ id: "action", kind: "meta", status: "done", name, keyArg, extra }} />,
+  );
+  const label = container.querySelector('[data-part="tool-label"]');
+  expect(label?.textContent?.split(keyArg)).toHaveLength(2);
+});
+
+it("keeps distinct summaries that end with the operation ID", () => {
+  const { container } = wrap(
+    <ToolRow
+      row={{
+        id: "operation",
+        kind: "meta",
+        status: "done",
+        name: "Platform",
+        keyArg: "runs.list",
+        extra: "No results for runs.list",
+      }}
+    />,
+  );
+  expect(container.querySelector('[data-part="tool-label"]')?.textContent).toContain(
+    "No results for runs.list",
+  );
+});
