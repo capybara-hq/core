@@ -14,7 +14,9 @@ import {
   DialInStreamElsewhereError,
   decodeDialInStreamData,
   type ExtensionContext,
+  LOCAL_OBSERVATION_TAG,
   type MachineConsent,
+  offersLocalObservationV1,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
   parseMachineConsent,
@@ -68,6 +70,8 @@ import {
   transitClock,
   wireFrameOf,
 } from "./envelope.js";
+import { GatewayObservations } from "./gateway-observations.js";
+import { ACCEPT, DELETE_ADDR, PUT_BACK, READ_ADDR, TAKE, WRITE_ADDR } from "./gateway-scripts.js";
 import { DialInHandlers, type DialInServing, type DialInUnavailable } from "./handlers.js";
 import { type ConnectedCallbacks, isolatedConnections } from "./isolated-connections.js";
 import {
@@ -86,6 +90,7 @@ import {
 } from "./keys.js";
 import { MachineConsents } from "./machine-consent.js";
 import { DialInMachines, type MachineIdentity, type MachineRevokedMessage } from "./machines.js";
+import type { ObservationController } from "./observation-connection.js";
 import {
   isWorkOp,
   onceApprovalOf,
@@ -156,91 +161,6 @@ const MAX_PUBLISH_FAILURES = 3;
 const MAX_ACCESS_IN_FLIGHT = 32;
 /** How often a held connection re-checks its credential (membership, org, device). */
 const REAUTH_EVERY_MS = 60_000;
-
-/**
- * Puts a frame the holder popped but could not send back at the head of the list, keeping the
- * list's TTL at least `ARGV[2]` ms (the list never exists without one).
- */
-const PUT_BACK = `
-redis.call('LPUSH', KEYS[1], ARGV[1])
-if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[2]) then
-  redis.call('PEXPIRE', KEYS[1], ARGV[2])
-end
-return 1
-`;
-
-/**
- * Pops the next frame of the request list (`KEYS[1]`) and, when it is a `req`, marks it taken in
- * the same step: `<ARGV[1]><id>` → the device id `ARGV[2]`, for the reconnect grace
- * `ARGV[3]` ms plus the request's deadline plus the margin `ARGV[4]` ms (ruling R20). Returns the
- * frame, or false when the list is empty. A frame that is not JSON is returned as is (the caller
- * drops it). The taken key cannot be declared in KEYS (its id is known only after the pop): like
- * the rest of the kernel, this assumes a single-node Valkey / Redis, not a cluster.
- */
-const TAKE = `
-local raw = redis.call('LPOP', KEYS[1])
-if not raw then return false end
-local ok, f = pcall(cjson.decode, raw)
-if ok and type(f) == 'table' and f.type == 'req' and type(f.id) == 'string'
-  and type(f.deadlineMs) == 'number' and f.deadlineMs > 0 then
-  local ttl = tonumber(ARGV[3]) + math.ceil(f.deadlineMs) + tonumber(ARGV[4])
-  redis.call('SET', ARGV[1] .. f.id, ARGV[2], 'PX', ttl)
-end
-return raw
-`;
-
-/**
- * Accepts a result (ruling R20): only when its request is marked taken (`KEYS[1]`) for the
- * device `ARGV[1]`. Stores the frame `ARGV[2]` under `KEYS[2]` for what is left of the taken
- * mark's TTL (the caller's whole window, also after a reconnect) and clears the mark. Returns 1
- * when stored, 0 otherwise.
- */
-const ACCEPT = `
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-local ttl = redis.call('PTTL', KEYS[1])
-if ttl <= 0 then return 0 end
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
-redis.call('DEL', KEYS[1])
-return 1
-`;
-
-/**
- * Writes the holder record `ARGV[2]` (`{ token, address }`) under `KEYS[2]` for `ARGV[3]` ms, only
- * while the lease `KEYS[1]` is held by the token `ARGV[1]` (a connection that lost its lease never
- * overwrites its successor's address). Returns 1 when written.
- */
-const WRITE_ADDR = `
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ARGV[3])
-return 1
-`;
-
-/**
- * Reads the lease `KEYS[1]` and the holder record `KEYS[2]` in one step: the record's address
- * only when its token is the current lease's (an expired lease or a takeover whose holder has not
- * written its address yet answers nothing, never a gone or replaced replica's address).
- */
-const READ_ADDR = `
-local holder = redis.call('GET', KEYS[1])
-if not holder then return false end
-local raw = redis.call('GET', KEYS[2])
-if not raw then return false end
-local ok, rec = pcall(cjson.decode, raw)
-if not ok or type(rec) ~= 'table' or rec.token ~= holder or type(rec.address) ~= 'string' then
-  return false
-end
-return rec.address
-`;
-
-/**
- * Deletes the holder's address `KEYS[2]` once the lease `KEYS[1]` is free or still the token
- * `ARGV[1]`'s: a successor that already claimed the lease keeps the address it writes.
- */
-const DELETE_ADDR = `
-local holder = redis.call('GET', KEYS[1])
-if holder and holder ~= ARGV[1] then return 0 end
-return redis.call('DEL', KEYS[2])
-`;
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -403,6 +323,7 @@ class DeviceConnection {
   /** The program run the hello named (`programRunId`), published with the capacity. */
   private programRunId: string | undefined;
   private ready = false;
+  private observations?: ObservationController;
   private debtReceipt: ((frame: DebtReceipt) => void) | undefined;
   private receipt: ((frame: Extract<DialInMachineFrame, { type: "settled" }>) => void) | undefined;
   private readonly probes = new Map<string, { pong: () => void; cancel: () => void }>();
@@ -758,8 +679,8 @@ class DeviceConnection {
   }
 
   /**
-   * A binary message: only `stream-data`, only after a ready that agreed on binary stream data,
-   * within the negotiated capacity. It goes to this socket's stream table like its JSON form.
+   * Binary activities and streams negotiate independently. Only stream data reaches the
+   * socket stream table. The observation lane charges malformed frames before decoding.
    */
   private async onBinary(data: Buffer | ArrayBuffer | Buffer[]): Promise<void> {
     const bytes = Array.isArray(data)
@@ -767,6 +688,11 @@ class DeviceConnection {
       : Buffer.isBuffer(data)
         ? data
         : Buffer.from(data);
+    if (this.ready && this.observations && bytes[0] === LOCAL_OBSERVATION_TAG) {
+      // A full or disabled observation lane cannot disrupt requests, stops or streams.
+      this.observations.offer(bytes);
+      return;
+    }
     if (!this.ready || !this.binaryStreamData) {
       this.close(DEVICE_CLOSE.protocol, "frames are JSON text");
       return;
@@ -1102,6 +1028,9 @@ class DeviceConnection {
         return;
       }
     }
+    // Capture the original transport offer before the provider normalizes hello features.
+    const observe =
+      serving.plugin === this.provider && offersLocalObservationV1(this.provider, hello);
     const verdict = await this.askProvider(serving, hello.body);
     if (this.state !== "holding") return;
     if (!verdict.ok) {
@@ -1119,7 +1048,7 @@ class DeviceConnection {
       if (this.state !== "holding") return;
       // A clean connection should never enter device-wide drain for a later single stop.
       await this.current(false);
-      await this.sendReady();
+      await this.sendReady(observe);
       const callbacks = this.isolated;
       if (this.serving && callbacks && this.deferredReports > 0) {
         this.callbackQueue?.queueHelloReport(() =>
@@ -1432,7 +1361,7 @@ class DeviceConnection {
   }
 
   /** Publishes the capacity, sends `ready` and drains what was queued meanwhile. */
-  private async sendReady(): Promise<void> {
+  private async sendReady(observe: boolean): Promise<void> {
     // the effective capacity: the smaller of the machine's announced limit and the kernel's
     const ready: DialInKernelFrame = {
       type: "ready",
@@ -1440,6 +1369,7 @@ class DeviceConnection {
       connectionId: this.connectionId,
       maxFrameBytes: this.effectiveCap ?? 0,
       ...(this.binaryStreamData && { binaryStreamData: true as const }),
+      ...(observe && { localObservationV1: true as const }),
     };
     const raw = JSON.stringify(ready);
     if (this.effectiveCap === undefined || Buffer.byteLength(raw) > this.effectiveCap)
@@ -1456,8 +1386,19 @@ class DeviceConnection {
     });
     this.socket.send(raw);
     this.ready = true;
+    if (observe) this.startObservations(this.effectiveCap);
     // what was queued while nobody held the machine
     this.drain();
+  }
+
+  private startObservations(cap: number) {
+    this.observations = this.gw.observations.open(
+      this.socket,
+      this.identity,
+      { deviceId: this.deviceId, token: this.token, connectionId: this.connectionId },
+      cap,
+      () => this.serving && this.lease?.lost.aborted === false && this.gw.maxFrameBytes() >= cap,
+    );
   }
 
   /** Subscribes for this connection; a subscription that completes after the close is ended. */
@@ -1955,6 +1896,7 @@ class DeviceConnection {
         },
       );
       this.drain();
+      this.observations?.heartbeat();
     }
     if (this.state === "holding" && Date.now() - this.lastAuth >= this.gw.reauthEveryMs) {
       this.lastAuth = Date.now();
@@ -2049,6 +1991,7 @@ class DeviceConnection {
   shutdown(): Promise<void> {
     if (this.released) return this.released;
     this.state = "closed";
+    this.observations?.close();
     this.callbackQueue?.dispose();
     this.ready = false;
     clearTimeout(this.helloTimer);
@@ -2266,6 +2209,7 @@ export class DialInGateway {
     @Inject(KEYRING) readonly keyring: Keyring,
     /** The database the boot installation reads isolated facts from. */
     @Inject(KernelDb) private readonly kdb: KernelDb,
+    @Inject(GatewayObservations) readonly observations: GatewayObservations,
   ) {
     // ctx.dialIn.openStream on this process reaches the sockets this gateway holds
     access.serveStreams(this);
