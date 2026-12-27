@@ -166,6 +166,13 @@ export interface ExternalFirstMessage {
   locale?: "zh" | "en";
 }
 
+interface ExternalMessage {
+  text: string;
+  interrupt: boolean;
+  clientMessageId?: string;
+  expectedLocalModeRevision?: number;
+}
+
 /** What the first message answers (as for a chat conversation). */
 export interface ExternalCreated {
   conversation: ConversationView;
@@ -939,7 +946,7 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     accountId: string,
-    input: { text: string; interrupt: boolean; clientMessageId?: string },
+    input: ExternalMessage,
   ): Promise<ConversationEvent> {
     if (input.text.trim() === "")
       throw new ApiError("validation_failed", "A message to a local agent needs text");
@@ -955,13 +962,15 @@ export class ExternalConversationsService {
     orgId: string,
     conversationId: string,
     accountId: string,
-    input: { text: string; interrupt: boolean; clientMessageId?: string },
+    input: ExternalMessage,
   ): Promise<{ event: ConversationEvent; fresh: boolean }> {
     // the row lock orders the delivery seqs (and the delivery's cursor move, which takes it too)
     const live = await this.lockLive(orgId, conversationId);
     // a session that never started takes no messages: none would reach it as a `send`
     if (startDropped(live)) throw externalEnded();
     if (live.account_id !== accountId) throw notFound();
+    const expected = input.expectedLocalModeRevision;
+    if (expected !== undefined && live.external?.extension !== "local-agents") throw closed();
     let localAuthority: { modeId: string } | { bindingId: string; revision: number } | undefined;
     if (live.external?.extension === "local-agents") {
       if (
@@ -986,12 +995,13 @@ export class ExternalConversationsService {
         .where("status", "!=", "stopped")
         .executeTakeFirst();
       if (active && (active.status === "stopping" || !active.authorized)) throw closed();
-      if (active?.initiator === "agent")
+      if (active?.initiator === "agent") {
+        if (expected !== undefined) throw closed();
         localAuthority = { bindingId: active.id, revision: active.revision };
-      else {
+      } else {
         const person = await this.db
           .selectFrom("device_person_modes")
-          .select(["id", "revision"])
+          .select(["id", "revision", "root", "agent"])
           .where("org_id", "=", orgId)
           .where("account_id", "=", accountId)
           .where("device_id", "=", live.device_id)
@@ -999,6 +1009,13 @@ export class ExternalConversationsService {
           .where("revoked_at", "is", null)
           .executeTakeFirst();
         if (!person) throw closed();
+        if (
+          expected !== undefined &&
+          (expected !== person.revision ||
+            person.agent !== live.external.targetKey ||
+            person.root !== (live.project_path ?? `~/.capybara/workspace/${live.device_id}`))
+        )
+          throw closed();
         if (!active)
           await requireTakeover(
             this.db.db,

@@ -1479,9 +1479,126 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .execute(),
   ).toEqual([]);
   // Once the old tree has stopped, only a new explicit decision restores authority.
-  const explicit = await change(second, 2);
+  // Archiving a waiting_for_stop marker must not promote the rejected choice.
+  for (const archived of [true, false]) {
+    const r = await first({
+      method: "PATCH",
+      url: `${url}/${conversationId}`,
+      payload: { archived },
+    });
+    expect(r.statusCode, r.body).toBe(200);
+  }
+  const restored = await second({ method: "GET", url: `${url}/${conversationId}` });
+  expect(restored.json().conversation.external).toMatchObject({
+    modeRevision: 3,
+    unconfirmedMode: "manual",
+  });
+  expect(restored.json().conversation.external).not.toHaveProperty("archivedMode");
+  const explicit = await change(second, 3);
   expect(explicit.statusCode, explicit.body).toBe(201);
   const active = await first({ method: "GET", url: `${url}/${conversationId}` });
-  expect(active.json().conversation.external).toMatchObject({ modeRevision: 3, mode: "manual" });
+  expect(active.json().conversation.external).toMatchObject({ modeRevision: 4, mode: "manual" });
   expect(active.json().conversation.external).not.toHaveProperty("unconfirmedMode");
+});
+
+it("retains only the archived personal choice and pins the next message to its fresh confirmation", async () => {
+  const { first, second, deviceId, url, conversationId, decisions, pending, delivered, service } =
+    await localStart();
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "admitted start");
+  const path = `${url}/${conversationId}`;
+  const detail = async () =>
+    (await second({ method: "GET", url: path })).json().conversation.external;
+  const archive = async (archived: boolean) => {
+    const r = await first({ method: "PATCH", url: path, payload: { archived } });
+    expect(r.statusCode, r.body).toBe(200);
+  };
+  const clientMessageId = randomUUID();
+  const send = (expectedLocalModeRevision: number) =>
+    second({
+      method: "POST",
+      url: `${path}/messages`,
+      payload: { text: "resume", clientMessageId, expectedLocalModeRevision },
+    });
+  await archive(true);
+  expect(await detail()).not.toHaveProperty("archivedMode");
+  expect((await send(1)).statusCode).toBe(404);
+  await archive(false);
+  await waitFor(
+    async () =>
+      !(await db
+        .selectFrom("device_work_bindings")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("service", "=", service)
+        .where("status", "!=", "stopped")
+        .executeTakeFirst()),
+    30000,
+    "archived tree settlement",
+  );
+  const restored = await detail();
+  expect(restored).toMatchObject({
+    modeRevision: 2,
+    unconfirmedMode: "manual",
+    archivedMode: "manual",
+  });
+  expect(restored).not.toHaveProperty("mode");
+  expect((await send(2)).statusCode).toBe(409);
+  const confirm = (expectedRevision: number) =>
+    first({
+      method: "POST",
+      url: `${path}/local-mode`,
+      payload: {
+        deviceId,
+        agent: "claude",
+        mode: "manual",
+        root: `~/.capybara/workspace/${deviceId}`,
+        expectedRevision,
+      },
+    });
+  expect((await confirm(2)).statusCode).toBe(201);
+  expect(await detail()).not.toHaveProperty("archivedMode");
+  expect((await confirm(3)).statusCode).toBe(201);
+  expect((await send(0)).statusCode).toBe(400);
+  expect((await send(3)).statusCode).toBe(409);
+  const accepted = await send(4);
+  expect(accepted.statusCode, accepted.body).toBe(202);
+  expect((await send(4)).json().event.seq).toBe(accepted.json().event.seq);
+  const events = await db
+    .selectFrom("conversation_events")
+    .select("payload")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("type", "=", "external_user_message")
+    .execute();
+  expect(events).toHaveLength(2);
+});
+
+it("does not offer a retained mode when archive dropped the initial launch", async () => {
+  const { first, second, url, conversationId, redeliver, delivered } = await localStart();
+  const path = `${url}/${conversationId}`;
+  for (const archived of [true, false]) {
+    const r = await first({ method: "PATCH", url: path, payload: { archived } });
+    expect(r.statusCode, r.body).toBe(200);
+  }
+  await redeliver(1);
+  await waitFor(() => delivered(-1), 30000, "dropped start");
+  const detail = await second({ method: "GET", url: path });
+  expect(detail.json().conversation.external).toMatchObject({
+    modeRevision: 2,
+    unconfirmedMode: "manual",
+  });
+  expect(detail.json().conversation.external).not.toHaveProperty("archivedMode");
+  const refused = await second({
+    method: "POST",
+    url: `${path}/messages`,
+    payload: { text: "resume", expectedLocalModeRevision: 2 },
+  });
+  expect(refused.json()).toMatchObject({ error: { code: "conversation.external_ended" } });
 });
