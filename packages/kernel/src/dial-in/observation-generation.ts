@@ -103,7 +103,8 @@ if redis.call('GET', spent) ~= connection or
 export const MATCH_OBSERVATION_SERVICE =
   LIVE +
   `
-if redis.call('HGET', state, 'generation') ~= ARGV[3] or
+if redis.call('HGET', state, 'highest') ~= ARGV[3] or
+   redis.call('HGET', state, 'generation') ~= ARGV[3] or
    redis.call('HGET', state, 'incarnation') ~= ARGV[4] or
    redis.call('HGET', state, 'scope') ~= ARGV[5] then return 0 end
 `;
@@ -127,10 +128,16 @@ if active and op == 'retire' and active == incarnation and
 end
 -- A later launch may already have retired while its authorization was pending.
 -- Fence it without losing the ability to retire the earlier active service.
-if not highest or generation <= highest or (active and op == 'register') then return 0 end
+if not highest or generation <= highest then return 0 end
 local count = tonumber(redis.call('HGET', state, 'count'))
-if not count or count >= ${INCARNATIONS} or
-   redis.call('HEXISTS', state, 'seen:'..incarnation) == 1 then return 0 end
+if not count or redis.call('HEXISTS', state, 'seen:'..incarnation) == 1 then return 0 end
+if count >= ${INCARNATIONS} then
+  -- Exhaustion refuses every subsequent launch. Advance only the fixed-size
+  -- fence so a replacement cannot leave its predecessor observable.
+  redis.call('HSET', state, 'highest', ARGV[4])
+  return 0
+end
+if active and op == 'register' then return 0 end
 redis.call('HSET', state, 'highest', ARGV[4], 'count', count+1, 'seen:'..incarnation, '1')
 if op == 'register' then
   redis.call('HSET', state, 'generation', ARGV[4], 'incarnation', incarnation, 'scope', ARGV[6])

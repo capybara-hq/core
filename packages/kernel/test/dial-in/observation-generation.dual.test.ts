@@ -208,6 +208,14 @@ it("bounds remembered launches without blocking retirement or other devices", as
   for (let generation = 1; generation <= 256; generation++) {
     const incarnation = randomUUID();
     expect(await a.register(c, s, { ...f, generation, incarnation })).toBe(true);
+    if (generation === 256) {
+      const last = { generation, incarnation };
+      expect(await b.matches(c, s, last)).toBe(true);
+      const replacement = { generation: 257, incarnation: randomUUID() };
+      expect(await a.retire(c, { type: "retire", ...replacement })).toBe(false);
+      expect(await b.matches(c, s, last)).toBe(false);
+      expect(await a.register(c, s, { ...f, ...replacement })).toBe(false);
+    }
     expect(await b.retire(c, { type: "retire", generation, incarnation })).toBe(true);
   }
   const [, key] = observationKeys(c);
@@ -313,13 +321,17 @@ it("fences a newer retirement even before the current service has retired", asyn
   expect(await b.retire(c, { type: "retire", generation: 2, incarnation: newer.incarnation })).toBe(
     true,
   );
-  expect(await a.matches(c, s, f)).toBe(true);
+  expect(await a.matches(c, s, f)).toBe(false);
+  expect(await b.heartbeat(c)).toBe(true);
+  expect(await b.matches(c, s, f)).toBe(false);
   expect(await b.retire(c, { type: "retire", generation: 1, incarnation: f.incarnation })).toBe(
     true,
   );
   expect(await b.register(c, s, newer)).toBe(false);
   expect(await b.register(c, s, { ...newer, generation: 3 })).toBe(false);
-  expect(await a.register(c, s, { ...newer, generation: 4, incarnation: randomUUID() })).toBe(true);
+  const next = { ...newer, generation: 3, incarnation: randomUUID() };
+  expect(await a.register(c, s, next)).toBe(true);
+  expect(await b.matches(c, s, next)).toBe(true);
 });
 
 it("never moves a pending activation to a new transport after a disconnect", async () => {
