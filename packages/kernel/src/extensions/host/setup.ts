@@ -33,11 +33,9 @@ function logUiResolution(host: HostRuntime, inst: ExtensionInstance): ExtensionI
 function buildStorageGate(
   host: HostRuntime,
   name: string,
-  authority: AbortController | undefined,
-  providesStore: boolean,
+  authority: AbortController,
   getActive: () => ExtensionInstance | undefined,
-): StorageReadiness | undefined {
-  if (!authority || !providesStore) return undefined;
+): StorageReadiness {
   return new StorageReadiness(authority.signal, {
     probe: async () =>
       host.storageContext(async () => {
@@ -164,13 +162,10 @@ export async function setupHostInstance(
   let lanes: IsolatedLanes | undefined;
   let warmCheck: ((orgId?: string, startup?: StorageStartup) => Promise<boolean>) | undefined;
   const authority = spec.isolated ? new AbortController() : undefined;
-  const storageGate = buildStorageGate(
-    host,
-    name,
-    authority,
-    spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT),
-    () => active,
-  );
+  const storageGate =
+    authority && spec.manifest.provides.includes(OBJECT_STORE_EXTENSION_POINT)
+      ? buildStorageGate(host, name, authority, () => active)
+      : undefined;
   let extensionDb: ReturnType<HostRuntime["openExtensionDb"]> | undefined;
   const refs: IsolatedSetupRefs = {
     getActive: () => active,
