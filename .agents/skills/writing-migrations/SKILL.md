@@ -1,6 +1,6 @@
 ---
 name: writing-migrations
-description: 'Use when adding or changing a SQL migration in core (kernel packages/kernel/src/migrations, or the migrations of plugins/model-fake and the fake extensions of @capybara-hq/testing): file naming, applied migrations are immutable, the schema each file runs in, idempotent style, the expand-then-contract two-step column drop, the exemption comment and reason required for destructive statements, and how to run capybara migrate locally. For an official plugin''s migrations see writing-migrations in capybara-hq/plugins.'
+description: 'Use when adding or changing SQL migrations in core (packages/kernel/src/migrations, plugins/model-fake, or @capybara-hq/testing fake extensions): naming, immutability, schemas, RLS policies, idempotency, expand-then-contract drops, destructive exemptions, and capybara migrate. Official plugins use capybara-hq/plugins.'
 ---
 
 # Writing migrations

@@ -1,0 +1,58 @@
+# Writing plugins: Toolchain and plugin.json
+
+Part of [SKILL.md](../SKILL.md).
+
+## Toolchain (`capybara-plugin`, `@capybara-hq/plugin-tools`)
+
+The published package `@capybara-hq/plugin-tools` (`packages/plugin-tools`) is the one toolchain for official and third-party plugins; a plugin repository adds it as a devDependency. Every relative path resolves against the current directory; a root is either a repository with `plugins/*` or a single-plugin directory (its own `.capybara-plugin/plugin.json`).
+
+| Command | What it does | In core |
+|---|---|---|
+| `capybara-plugin pack <dir>… [--all <root>] [--out <dir>]` | the packer described above; byte-reproducible, so the sha512 of a pack is known before publishing | `pnpm pack-plugin <dir>` (any plugin directory you give it), `pnpm pack-plugins` (core's `plugins/*`: `model-fake`) |
+| `capybara-plugin check [--root <dir>] [--plugins <glob>] [--base <ref>]` | every plugin-scoped check: the SDK boundary (`check:deps`), extension state (timers, module-level state), permissions (`perm-hooks` / `perm-ui` / `perm-storage`), plugin packing (`plugin-pack-dropped` etc.), config classification (`plugin-config-unbound`: an overridable deployment field on an extension with no org-bound entry (tools, `ctx.ui` views / actions, hooks, or model-provider / web-search / web-fetch / directory / file-preview), so mark it `platformOnly`; `plugin-org-url-net`: an overridable URL field (`format: "uri"`, nested included, or a URL-named plain string that is not `z.url()` or platform-only) must be fetched through a used `configUrlFetch` imported from the SDK whose `url` reads the field; both errors, replacing the old warning `plugin-org-override-unbound`), config forms (`plugin-config-ui`: invalid hints; `plugin-config-labels`: a published plugin's rendered config field without a zh + en label, secret records drawn per item skipped), release metadata (`plugin-release-metadata`, `release-display-name`: a published plugin's `plugin.json` needs `displayName`), the tool design rules, migrations; with `--base`, an edited applied migration fails | part of `pnpm check` (core runs the same code on `plugins/model-fake` and the fake extensions) |
+| `capybara-plugin sync-versions [--root <dir>] [--plugins <glob>]` | copies each plugin's `package.json` version into its `plugin.json` and extension manifest (the packer requires them equal); run after `changeset version` | `pnpm sync:plugin-versions` (inside `pnpm version-packages`) |
+| `capybara-plugin marketplace --write\|--check [--base <rev>] [--root <dir>] [--file <path>] [--plugins <glob>]` | keeps `.capybara-plugin/marketplace.json` listing one npm entry per public plugin, its current version, with the sha512 of its reproducible pack, `summary` from the `plugin.json` `description` (`{ en, zh? }`, a string being `en`), `displayName` from `plugin.json` and `icon`, the repository path of the `plugin.json` `icon` (`./plugins/<dir>/<icon>`); `--write` replaces a plugin's entry when its version moves, drops its other versions (entries of plugins not in the tree stay) and refreshes a listed entry's `summary` / `displayName` / `icon` from `plugin.json` (`marketplace-display-stale` in `--check`; source, integrity and a hand-set `deprecated` untouched); listed versions are left to the release gate; `--base` lets a plugin's version only increase, also against a base listing several versions (`marketplace-version-decrease`), keeps a published version's integrity and checks added entries against the packs (`marketplace-integrity`); also `marketplace-missing`, `marketplace-invalid` | not used in core; the plugins repository's Version Packages PR and CI |
+| `capybara-plugin release [--dry-run] [--provenance] [--auto] [--root <dir>] [--plugins <pattern>]... [--marketplace <file>]` | the npm half of the release: publish plan, dist tags, skips versions already on npm, plugins as their plugin tgz; `--plugins` limits the plugins, `--marketplace` (default the repository's `marketplace.json` when present) checks every plugin pack against its entry before the first publish (`release.integrity_mismatch`) | `pnpm release` |
+
+The extension-state check (timers, module-level state) skips the plugin-root `ui/`, `ui-src/` (embed apps) and `daemon/` (device service code, which runs in the device, not in replicas) unless the server bundle reaches them; a deeper `src/daemon/` stays checked.
+
+## `plugin.json`
+
+```json
+{
+  "$schema": "https://capybarahq.com/schemas/plugin.v1.schema.json",
+  "schemaVersion": 1,
+  "name": "crm",
+  "version": "1.2.0",
+  "publisher": "Acme",
+  "description": "CRM tools for sales teams",
+  "displayName": { "zh": "CRM", "en": "CRM" },
+  "icon": "./icon.svg",
+  "license": "Apache-2.0",
+  "homepage": "https://acme.example/crm",
+  "dependencies": [{ "name": "crm-core", "version": "^1.0.0" }],
+  "skills": [{ "path": "./skills/crm-notes" }],
+  "connectorTemplates": [{ "path": "./connectors/crm-mcp.json" }]
+}
+```
+
+- Objects are strict: an unknown key is an error, not ignored (`$schema` is allowed). The text is at most 256K characters; errors come back as `path: message`, at most 50.
+- `name`: the catalog item name, `^[a-z0-9][a-z0-9-]{0,63}$`. With an extension it must also be a valid extension name (`EXTENSION_NAME_RE`) and equal `extension.manifest.name`: the extension's PG schema `plugin_<name>`, storage prefix, tool keys and hook ownership stay keyed by that one name. The plugin name is independent of the npm name (`package.json` `name`, recorded as the item's package name; one catalog name belongs to one npm package: `catalog.name_conflict`).
+- `version`: an exact semver version, equal to `package.json` `version` and to the extension manifest's `version`.
+- `description` <= 1024 characters, `publisher` and `displayName` <= 100; `homepage` is https; `icon` is a `./…` `.svg` / `.png` (the kernel also checks the content is really svg / png, <= 64 KB; icons are served only through kernel routes with nosniff + CSP sandbox).
+- `icons` maps up to 32 keys matching `^[a-z0-9][a-z0-9-]{0,63}$` to a file under the same rules or to `{ light, dark? }` files. Use a key in `ConversationTargetInfo.icon` and `<Avatar value={{ pluginIcon: key }} />`. The host resolves the calling plugin's files for its selected build. Missing keys show a neutral avatar.
+- Paths start with `./`, stay inside the plugin root (`isSafePackagePath`) and do not nest (no skill directory inside another).
+- `skills` (<= 50): directories holding `SKILL.md`. Omitted = scan `skills/*/SKILL.md`. Each `SKILL.md` goes through `parseSkillMd` (YAML frontmatter, Agent Skills format) and skill names are unique. Every skill is on in every agent of an org where it is on (skills default-on spec); there is no pinning: `skills[].pinned` is gone from the SDK type and the schema, and the kernel strips it from a stored package's `plugin.json` before parsing (`plugin-package.ts`), so packages imported before still read.
+  - **Invocation keys** (phase D, Claude Code's names, checked by `parseSkillMd` / `skillInvocation`, `SKILL_INVOCATION_LIMITS`): `disable-model-invocation: true` makes the skill **manual-only** (never in the model's catalog; only a person runs it with `/name args`), `user-invocable: false` hides it from the `/` menu (both together is refused), `context: fork` runs a person's invocation as a sub-agent (`agent:` picks the sub-agent type: `general-purpose`, `Explore`, `Plan` or one of the plugin's `agents/*.md`, as `<plugin>:<name>`; an unknown one runs as `general-purpose` with a warning), `argument-hint` is the `/` menu's placeholder (a YAML list such as `[issue-number]` reads back as text) and `arguments` names positional values. The body uses `$ARGUMENTS`, `$N`, `$ARGUMENTS[N]`, `$name`, `\$` and `${CLAUDE_SKILL_DIR}` (`<skills root>/<name>@<digest>`, the conversation device's skills root: `/skills` in a container, a connected machine's real path on a local device); nothing is executed: `` !`cmd` `` lines stay text and the model is told to run them with `Bash` when it has it. Arguments are at most 10 000 characters and the rendered skill at most 200 000 (`renderedMaxChars`). A wrong type is refused at import (the strict `parseSkillMd`); only the Claude translation drops such a key with a warning.
+- `connectorTemplates` (<= 20): `./…/<id>.json` files; the template id is the file's base name (`^[a-z0-9][a-z0-9-]{0,63}$`), unique in the plugin. Omitted = scan `connectors/*.json`.
+- `dependencies` (<= 20): a plugin name and a semver range; no self-dependency, no duplicates. There is no integrity lock: each dependency was verified against its own source when it was imported.
+- `agents` (<= 64, phase C, sub-agents spec §16): `./…/<name>.md` agent templates (`parseAgentTemplate`: frontmatter `name` (the template name rule), `description` (<= 4096), optional `tools` / `disallowedTools` (tool keys), `toolPolicies` (`ask` / `deny`), `model` (`inherit` / `fast` / `standard` / `capable`, a purpose tier, never a model id), `effort`, `maxSteps`, `skills` (<= 3 names: at dispatch the kernel writes each one's invocation message into the child, after its task, so it starts with the instructions; one it cannot read gets a notice to load it with `Skill`; never pinned); the body (<= 100 000 characters) is the instructions). Omitted = scan `agents/*.md`. Names are unique in the plugin; an agent with the builtin `Agent` tool that selects a template dispatches it as `<plugin>:<name>`. A plugin with only templates is valid and needs no extension or permission approval. Phase 4 (spec §15, rulings P4-1, P4-2) adds optional fields, so existing files stay valid and unknown keys stay ignored: `disallowedSkills` (<= 64 skills an agent made from it turns off, every other skill on in the org staying on: `<plugin>:<name>`, `<plugin>:*` for the whole plugin including skills it gains later, or a bare `<name>` for an org skill without a plugin; `isDisallowedSkillRef`; it replaced `selectedSkills`), `connectors` (<= 16 entries, each `{ template: "<connector template id | plugin:id>", tools?, policies? }` or `{ needs: { protocol: "mcp" | "openapi", endpoint, tools, label }, tools?, policies? }`; `policies` maps a tool name to `ask` / `deny`), `subagents` (`{ general?, types?, inline? }`, `types` + `inline` <= 16; an inline entry's `tools` absent = all of the agent's tools, `[]` = none), `modelRef` (`provider/model`), `quickActions` and `instructionFiles`. As a sub-agent type the template ignores the new fields except `disallowedSkills`, which narrows the child's skills (the parent's `disabledSkills` plus these; builtin skills stay on).
+- Version ranges on official packages (`pluginVersion`, `dependencies`, the `sdk` range) are written `^0.1.0-rc.0` while they are release candidates: a plain `^0.1.0` does not accept `0.1.0-rc.N`.
+- `extension`: **written by the packer, never by hand** (a source `plugin.json` that has it fails to pack). Its `manifest` is `staticManifestOf(manifest)`; its `sdk` range must have an upper bound and equals `package.json` `peerDependencies["@capybara-hq/plugin-sdk"]`.
+- `package.json` in the tgz: an npm name, no install scripts, no `gypfile`, no dependency fields; `peerDependencies` only the host packages (`@capybara-hq/plugin-sdk`, `zod`) and only with an extension.
+
+A plugin tool that requests `defaultPolicy: "allow"` or uses `readOnlyHint: true` without
+`defaultPolicy: "ask"` needs a matching name with a bilingual purpose in
+`permissions.silentTools`. The `tool-silent-undeclared` check fails undeclared requests and
+requires a `// capybara:allow-dynamic-permission <reason>` marker for computed tool specs or
+policies. `tool-silent-unused` warns when the declared tool never requests silent invocation.

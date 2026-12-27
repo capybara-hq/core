@@ -114,12 +114,13 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   input needs a `DriftReason`. Run the zero-drift fixture tests before and after changing request
   building. [replay-evals](.agents/skills/replay-evals/SKILL.md)
 - **Extensions:** each revision runs under its own grant, isolated or full access per reviewed realm
-  (no in-process fallback). Isolated and in-process revisions can register policy hooks. Both fail closed.
-  Both tiers can register model providers. Failed isolation refuses
-  activation. No restarts. Migrations expand, then contract. Hooks observe or deny. Org calls carry effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
-- **Device access (`ctx.deviceAccess`):** only the acting owner on their own device. Reply-bound
-  human approvals, scoped auto grants until mode exit or revocation, local login ceiling. Platform plugins only
-  for host services. Owe dependent stops transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md)
+  (never falling back to in-process execution). Both tiers can register policy hooks (fail-closed)
+  and model providers; failed isolation refuses activation. Lifecycle changes need no restarts,
+  migrations expand then contract, hooks observe or deny, and org calls carry effective config. [writing-extensions](.agents/skills/writing-extensions/SKILL.md#rules-from-agentsmd)
+- **Device access (`ctx.deviceAccess`):** only the acting owner may access their own device. Human
+  approvals are reply-bound, auto grants stay scoped until mode exit or revocation, and local login
+  sets the capability ceiling. Only platform plugins may provide host services, and dependent stops
+  are recorded transactionally. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md)
 - **Plugins and the catalog:** downloads verified against recorded integrity and attestations; the
   review binds the revision grant (full access acknowledged per realm); URLs through `net` / `ctx.net`;
   org uploads declarative only; installs ask nothing (`needs_config`); platform components never copied. [writing-plugins](.agents/skills/writing-plugins/SKILL.md#rules-from-agentsmd)
@@ -132,10 +133,11 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   contain no dots. [writing-tools](.agents/skills/writing-tools/SKILL.md)
 - **Model providers:** no retries inside the extension; only `chat`, `embedding` and
   `image_generation` are callable; disabled models are refused; usage captures price and currency. [writing-model-providers](.agents/skills/writing-model-providers/SKILL.md#rules-from-agentsmd)
-- **Sandboxes:** bind providers for life. Only verified Docker/E2B brokers isolate engine/cloud. Enforce per-call `OperationRules` for
-  write roots and network access. Private hosts require grants. Sandbox loopback is open.
-  Browser needs a loopback port grant. Review every command and outside write, fail closed, kill on abort
-  and never publish the socket proxy on a host address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
+- **Sandboxes:** bind a sandbox's provider for its lifetime; only verified Docker/E2B brokers isolate
+  engine/cloud runs. Enforce per-call `OperationRules` for write roots and network access (private
+  hosts require grants, sandbox loopback is open, browser needs a loopback port grant). Review every
+  command and outside write, fail closed, kill on abort and never publish the socket proxy on a host
+  address. [writing-device-providers](.agents/skills/writing-device-providers/SKILL.md#rules-from-agentsmd)
 - **Push:** channels are `push-provider@1` plugins; delivery is the kernel's (an outbox row in the
   event's transaction, one `cap-push-deliver` job per registration, retries only there); a push
   token is sealed at rest and never logged, audited or returned; payloads carry no conversation
@@ -168,7 +170,8 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
   compatibility layers for pre-release state. Applied migrations still stay immutable.
 - **When a rule can be checked automatically, the check is the authority.** Every check has a test
   where a violating fixture makes it fail; a new check is proven red first, and its PR names the
-  rule or incident it guards. AGENTS.md's line budget only goes down (`check:agent-docs-budget`). [tools/checks/README.md](tools/checks/README.md)
+  rule or incident it guards. `AGENTS.md` and skill entrypoints stay within their budgets
+  (`check:agent-docs-budget`: put detailed skill topics in `references/<topic>.md`). [tools/checks/README.md](tools/checks/README.md)
 
 ## Common commands
 
