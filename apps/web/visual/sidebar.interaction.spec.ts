@@ -383,13 +383,13 @@ test.describe("touch conversation groups", () => {
     await page.getByRole("menuitem", { name: "重命名", exact: true }).tap();
     const field = row.locator(".cb-sidebar-rename .cb-input");
     await expect(field.locator("input")).toBeFocused();
-    await expect(field).toHaveCSS("box-shadow", /0px 0px 0px 2px/);
+    await expect(field).toHaveCSS("box-shadow", /0px 0px 0px 3px/);
     const box = await row.boundingBox();
     const input = await field.boundingBox();
     if (!box || !input) throw new Error("Missing rename field");
     expect(box.height).toBe(36);
-    expect(input.y).toBeGreaterThanOrEqual(box.y + 2);
-    expect(input.y + input.height).toBeLessThanOrEqual(box.y + box.height - 2);
+    expect(input.y).toBeGreaterThanOrEqual(box.y + 3);
+    expect(input.y + input.height).toBeLessThanOrEqual(box.y + box.height - 3);
     await page.keyboard.press("Escape");
     await expect(row.locator('[data-part="conversation"]')).toBeFocused();
   });

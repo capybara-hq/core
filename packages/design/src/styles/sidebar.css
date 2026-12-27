@@ -1129,12 +1129,9 @@
     min-height: 0;
     height: 36px;
   }
-  /* Reserve two pixels on each side of the field for its focus ring. */
+  /* Reserve three pixels on each side of the field for its focus ring. */
   .cb-sidebar .cb-sidebar-convs .cb-sidebar-rename .cb-input {
-    --cb-field-height: 32px;
-  }
-  .cb-sidebar .cb-sidebar-convs .cb-sidebar-rename .cb-input:focus-within {
-    box-shadow: 0 0 0 2px var(--cb-focus-ring);
+    --cb-field-height: 30px;
   }
   /* In short landscape windows reserve one complete target in each scroll area. */
   @media (max-height: 479px) {
