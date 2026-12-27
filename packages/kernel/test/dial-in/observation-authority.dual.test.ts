@@ -26,7 +26,11 @@ import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
-import { localLaunch, observationReservations } from "../conversations/action-fixture.js";
+import {
+  localLaunch,
+  observationReservations,
+  serveLocal,
+} from "../conversations/action-fixture.js";
 import { hostCeiling } from "../device-access/host-fixture.js";
 import { replicaStatusFor } from "../helpers/extensions.js";
 import {
@@ -353,11 +357,21 @@ it("projects a live receipt across replicas and drops it on withdrawal during th
       digest: service.digest,
       placementId: service.placementId,
     } as const;
+    const read = await session(b, "owner");
+    const get = async (suffix: string) => {
+      const response = await read({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations${suffix}`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json();
+    };
     const client = new Redis(redis.url);
     const lifecycle = new ObservationGenerations(client);
     const writer = new ObservationReceipts(client);
     const receipts = new ObservationReceipts(client);
     const withdrawal = randomUUID();
+    const target = serveLocal(b, orgId);
     try {
       const [lease] = observationKeys(c);
       await client.set(lease, c.token, "PX", 120000);
@@ -383,6 +397,22 @@ it("projects a live receipt across replicas and drops it on withdrawal during th
       const projection = new LocalObservationProjection(receipts);
       const result = await projection.read(reader, viewer(), [id]);
       expect(result.get(id)?.state).toBe("idle");
+      const groups = (await get("/groups")).groups;
+      const group = groups.find((g: { conversations: { id: string }[] }) =>
+        g.conversations.some((r) => r.id === id),
+      );
+      const location = `?locationKey=${group.key}&withFacets=true`;
+      const overflow = await get(location);
+      for (const rows of [group.conversations, overflow.conversations]) {
+        const hint = rows.find((r: { id: string }) => r.id === id).localProcess;
+        expect(hint).toEqual({ state: "idle", remainingMs: expect.any(Number) });
+        expect(hint.remainingMs).toBeGreaterThan(0);
+        expect(hint.remainingMs).toBeLessThan(25_000);
+      }
+      const history = await get("");
+      expect(history.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
+        "localProcess",
+      );
       let withdrawn = false;
       const during = new LocalObservationProjection({
         async read(s, bindings) {
@@ -397,7 +427,12 @@ it("projects a live receipt across replicas and drops it on withdrawal during th
       });
       expect(await during.read(reader, viewer(), [id])).toEqual(new Map());
       expect(withdrawn).toBe(true);
+      const after = await get(location);
+      expect(after.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
+        "localProcess",
+      );
     } finally {
+      target.mockRestore();
       receipts.close();
       writer.close();
       lifecycle.close();

@@ -14,7 +14,7 @@ import { FILES_PAGE_MAX } from "./files.js";
 export const DOWNLOAD_AS = z.enum(["url"]);
 
 /** Shared by the list and groups queries: title search, run activity and the archived list. */
-export const searchFields = {
+const searchFields = {
   q: z.string().min(1).max(100).optional(),
   state: z.enum(["running", "waiting"]).optional(),
   archived: z.enum(["1"]).optional(),
@@ -28,6 +28,16 @@ export const LocationKey = z
 export const LocationReference = z.strictObject({
   locationKey: LocationKey,
   conversationId: z.string().min(1).max(100),
+});
+
+export const GroupsQuery = z.object({
+  perGroup: z.coerce.number().int().min(1).max(20).default(5),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  after: z
+    .string()
+    .regex(/^[a-f0-9]{64}\.-?\d{1,19}$/)
+    .optional(),
+  ...searchFields,
 });
 
 export const ListQuery = z.object({

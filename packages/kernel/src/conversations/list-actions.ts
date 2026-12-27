@@ -6,6 +6,7 @@ import {
   locationKey,
   type PendingAction,
   type Scope,
+  type SidebarOptions,
   visibleConversations,
 } from "./conversation-lists.js";
 import { externalActions } from "./external/external-actions.js";
@@ -39,7 +40,7 @@ function add(map: Map<string, Set<PendingAction>>, key: string, action: PendingA
 export async function attachSidebarHints(
   db: KernelDb,
   scope: Scope,
-  opts: Filters & { interactive?: boolean },
+  opts: Filters & SidebarOptions,
   page: Page,
 ) {
   if (!opts.interactive || opts.archived) return;
@@ -94,5 +95,6 @@ export async function attachSidebarHints(
     db,
     scope,
     conversations.filter((c) => !c.pendingActions?.length),
+    opts.observations,
   );
 }

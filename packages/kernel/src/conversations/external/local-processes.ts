@@ -1,7 +1,8 @@
 import { sql } from "kysely";
 import { LOCAL_SERVICE } from "../../device-access/host-decisions.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
-import type { Scope } from "../conversation-lists.js";
+import { currentStore } from "../../infra/database/transaction-host.js";
+import type { Scope, SidebarOptions } from "../conversation-lists.js";
 import type { ConversationListRow } from "../service/types.js";
 import { currentCeiling, enrolled } from "./external-actions.js";
 
@@ -58,7 +59,7 @@ type Terminal = {
   epoch: string;
   consent: unknown;
   consent_revision: number;
-  resume: NonNullable<ConversationListRow["localProcess"]>["resume"];
+  resume: Extract<ConversationListRow["localProcess"], { state: "stopped" }>["resume"];
 };
 
 /** Read the latest reservation, never historical bindings (pruned after stop).
@@ -68,6 +69,7 @@ export async function attachLocalProcesses(
   db: KernelDb,
   scope: Scope,
   conversations: ConversationListRow[],
+  observations?: SidebarOptions["observations"],
 ) {
   if (!scope.serving.includes("local-agents")) return;
   const page = new Map(
@@ -94,5 +96,16 @@ export async function attachLocalProcesses(
     const conversation = page.get(row.id);
     if (conversation && currentCeiling(row))
       conversation.localProcess = { state: "stopped", resume: row.resume };
+  }
+
+  // The projection needs independent snapshots on either side of the Redis read.
+  if (!observations || currentStore()) return;
+  const eligible = ids.filter((id) => !page.get(id)?.localProcess);
+  if (!eligible.length) return;
+  const live = await observations.read(db, scope, eligible);
+  for (const id of eligible) {
+    const row = page.get(id);
+    const hint = live.get(id);
+    if (row && hint) row.localProcess = hint;
   }
 }

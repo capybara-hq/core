@@ -1,13 +1,30 @@
 import { randomUUID } from "node:crypto";
 import { deviceServiceFilesDigest, type TargetOption } from "@capybara-hq/plugin-sdk";
+import { vi } from "vitest";
+import { TARGET_POINT } from "../../src/conversations/external/external-calls.js";
 import type { ObservationService } from "../../src/conversations/external/local-observation-bindings.js";
 import { LOCAL_SERVICE, mirrorDecision } from "../../src/device-access/host-decisions.js";
 import { replaceLocalLaunch } from "../../src/device-access/local-launches.js";
 import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import type { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { approveFixture, hostCeiling } from "../device-access/host-fixture.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
+import type { TestKernel } from "../helpers/runs.js";
+
+// Core does not install official plugins. Supply only the serving target name, keeping
+// authentication, visibility, decision authority and both HTTP responses real.
+export function serveLocal(k: TestKernel, orgId: string) {
+  const points = k.app.get(ExtensionPointDefaults);
+  const providersFor = points.providersFor.bind(points);
+  return vi.spyOn(points, "providersFor").mockImplementation(async (org, point) => {
+    const result = await providersFor(org, point);
+    if (org === orgId && point === TARGET_POINT)
+      result.providers.push({ extension: "local-agents", impl: {}, config: {} });
+    return result;
+  });
+}
 
 export async function externalConversation(
   db: KernelDb,
