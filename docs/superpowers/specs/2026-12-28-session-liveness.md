@@ -92,3 +92,4 @@ out promising continuity. Never silently start a different history to satisfy re
   rules, immutable forward migrations with forced RLS, and no replica-local authority.
 - Respect SDK dependency direction. Update public reports and changesets for new contracts.
   Keep native and external replay unchanged. Use bilingual design components and reduced motion.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
