@@ -126,8 +126,8 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
     .sort(
       (a, b) =>
         rank(a) - rank(b) ||
-        a.label.localeCompare(b.label) ||
-        a.ext.plugin.localeCompare(b.ext.plugin),
+        a.label.localeCompare(b.label, locale) ||
+        a.ext.plugin.localeCompare(b.ext.plugin, locale),
     );
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   return (
