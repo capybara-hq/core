@@ -349,3 +349,57 @@ test.describe("first paint without JavaScript", () => {
     });
   }
 });
+
+test.describe("touch conversation groups", () => {
+  test.use({ hasTouch: true, viewport: { width: 1440, height: 900 } });
+
+  test("aligns titles with their group name and gives the row menu the same target as New", async ({
+    page,
+  }) => {
+    await open(page);
+    const group = block(page, "sidebar-default").locator(".cb-sidebar-group").first();
+    const create = await group.locator(".cb-sidebar-group-head .cb-icon-btn").boundingBox();
+    const label = await group.locator(".cb-sidebar-group-toggle .cb-sidebar-label").boundingBox();
+    if (!create || !label) throw new Error("Missing group actions");
+    const rows = group.locator('[data-part="conversation-row"]');
+    await expect(rows.first()).toBeVisible();
+    for (const row of await rows.all()) {
+      const menu = await row.locator('[data-part="row-menu"]').boundingBox();
+      const title = await row.locator('[data-part="conversation"] .cb-sidebar-label').boundingBox();
+      expect(menu).toMatchObject({ width: 44, height: 44, x: create.x });
+      expect(title?.x).toBe(label.x);
+    }
+  });
+
+  for (const height of [320, 420, 600]) {
+    test(`keeps navigation and the final conversation reachable at ${height}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1024, height });
+      await open(page);
+      const sidebar = block(page, "sidebar-default").locator('.cb-sidebar[data-mode="full"]');
+      await sidebar.evaluate((el, height) => {
+        el.style.height = `${height}px`;
+      }, height);
+      const list = sidebar.locator(".cb-sidebar-convs");
+      const last = list.locator('[data-part="conversation"]').last();
+      await last.focus();
+      await expect(last).toBeFocused();
+      const nav = await sidebar.locator(".cb-sidebar-nav").boundingBox();
+      expect(nav?.height).toBeGreaterThanOrEqual(44);
+      await expect
+        .poll(() =>
+          last.evaluate((el) => {
+            const area = el.closest(".cb-sidebar-convs")?.getBoundingClientRect();
+            const row = el.getBoundingClientRect();
+            return (
+              !!area &&
+              row.top >= area.top &&
+              row.bottom <= area.bottom - (innerHeight < 400 ? 0 : 16)
+            );
+          }),
+        )
+        .toBe(true);
+    });
+  }
+});

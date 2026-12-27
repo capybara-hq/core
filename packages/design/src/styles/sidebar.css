@@ -1051,3 +1051,56 @@
 [data-native-nav] .cb-sidebar-fill[data-native-fill] {
   display: block;
 }
+
+/* Align grouped conversation titles with their agent name. Keep the activity dot in the avatar column. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-sidebar-convs {
+    min-block-size: clamp(69px, 24%, 164px);
+    padding-block-end: 16px;
+    scroll-padding-block-end: 16px;
+    mask-image: linear-gradient(black calc(100% - 16px), transparent calc(100% - 8px));
+  }
+  .cb-sidebar-group-toggle {
+    font-weight: 600;
+  }
+  .cb-sidebar-group-toggle .cb-sidebar-label:first-child {
+    margin-inline-start: 20px;
+  }
+  .cb-sidebar-group-rows .cb-sidebar-row {
+    position: relative;
+  }
+  .cb-sidebar-group-rows .cb-sidebar-row,
+  .cb-sidebar-group-rows .cb-sidebar-more {
+    padding-inline-start: calc(var(--cb-pad-dense-x) + 20px);
+  }
+  .cb-sidebar-group-rows .cb-sidebar-dot {
+    position: absolute;
+    left: calc(var(--cb-pad-dense-x) + 5px);
+  }
+  .cb-sidebar-row .cb-sidebar-conv {
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-sidebar-conv:not([aria-current="page"]) {
+    color: var(--cb-muted);
+  }
+  .cb-sidebar-row .cb-sidebar-row-menu {
+    width: 44px;
+    height: 44px;
+  }
+  .cb-sidebar-convs-body {
+    gap: var(--cb-space-2);
+  }
+  /* In short landscape windows reserve one complete target in each scroll area. */
+  @media (max-height: 399px) {
+    .cb-sidebar[data-mode="full"] {
+      gap: 4px;
+      padding-top: 4px;
+    }
+    .cb-sidebar .cb-sidebar-convs {
+      min-block-size: 53px;
+      padding-block-end: 0;
+      scroll-padding-block-end: 0;
+      mask-image: none;
+    }
+  }
+}
