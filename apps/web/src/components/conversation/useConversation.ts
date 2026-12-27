@@ -14,7 +14,7 @@ import {
   postMessage,
 } from "../../lib/conversations";
 import type { PersonRef } from "../../lib/people";
-import { retryOnMountOf } from "../../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import {
   appendEvents,
   CONVERSATION_SIDE_KEYS,
@@ -104,15 +104,33 @@ function deliveredOf(qc: QueryClient): Map<string, number> {
  */
 export type HistoryState = "more" | "loading" | "failed" | "start";
 
-// A hint that the server's data changed: read it again. A read in flight may have started
-// before the change, and `invalidateQueries` joins a first read (it cancels only a refetch of
-// data the query already has), so the hint would be lost: e.g. the background list read on the
-// launch's tool call answers empty after the kernel announced the task. A first read in flight
-// is cancelled first, then read again.
-function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
-  const firstRead = qc.isFetching({ queryKey, predicate: (q) => q.state.data === undefined }) > 0;
-  if (!firstRead) void qc.invalidateQueries({ queryKey });
-  else void qc.cancelQueries({ queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+const actionChanges = new Set<ConversationEvent["type"]>([
+  "external_request",
+  "external_request_answered",
+  "external_request_closed",
+  "approval_requested",
+  "approval_updated",
+  "approval_decided",
+  "question_asked",
+  "question_answered",
+  "subagent_waiting",
+  "subagent_finished",
+]);
+
+// A POST can add a later event before the earlier frame arrives. Check gaps only
+// when the ordered log did not simply grow at the end. Ignore prepended history.
+function hasNewAction(
+  events: readonly ConversationEvent[],
+  previous: readonly ConversationEvent[],
+) {
+  if (!previous.length || events[previous.length - 1]?.seq === previous.at(-1)?.seq) {
+    return events.slice(previous.length).some((event) => actionChanges.has(event.type));
+  }
+  const start = previous[0]?.seq ?? 0;
+  const seen = new Set(previous.map((event) => event.seq));
+  return events.some(
+    (event) => event.seq >= start && actionChanges.has(event.type) && !seen.has(event.seq),
+  );
 }
 
 // A stream frame and a recovery read can race. Apply these effects only when the
@@ -664,17 +682,23 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       });
   }, []);
 
-  // The open conversation's run started, began or stopped waiting, or ended: the sidebar's state
-  // dot for it changes. The first phase read (the history) is the baseline, not a change.
-  const phase = !loaded ? null : state.waiting ? "waiting" : state.running ? "running" : "idle";
-  const lastPhase = useRef<{ id: string; phase: string } | null>(null);
+  // A single answer can reveal another request without changing the waiting phase.
+  // Check both in one pass so a question that changes the phase costs one refresh.
+  const phase = state.waiting ? "waiting" : state.running ? "running" : "idle";
+  const lastPhase = useRef<{
+    id: string;
+    phase: string;
+    events: readonly ConversationEvent[];
+  } | null>(null);
   useEffect(() => {
-    if (phase === null) return;
+    if (!events) return;
+    const id = `${orgId}/${conversationId}`;
     const last = lastPhase.current;
-    lastPhase.current = { id: conversationId, phase };
-    if (last !== null && last.id === conversationId && last.phase !== phase)
-      void qc.invalidateQueries({ queryKey: keys.org(orgId).conversationGroupsAll() });
-  }, [qc, orgId, conversationId, phase]);
+    lastPhase.current = { id, phase, events };
+    if (last?.id !== id) return;
+    if (last.phase !== phase || hasNewAction(events, last.events))
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+  }, [qc, orgId, conversationId, phase, events]);
 
   // The page before the window, read when the thread's top edge comes into view.
   const [earlier, setEarlier] = useState<"idle" | "loading" | "failed">("idle");

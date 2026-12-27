@@ -3,6 +3,7 @@
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { HINT_KINDS, type HintKind, openMeStream } from "../../lib/me-stream";
+import { invalidateLive } from "../../lib/query/client";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
 import { enableAskKeys } from "../use-enable-ask";
@@ -11,17 +12,15 @@ import { enableAskKeys } from "../use-enable-ask";
 export const HINT_COALESCE_MS = 250;
 
 /**
- * The query keys a hint kind invalidates (account invalidation stream spec §3): `inbox` the inbox
- * and its count; `requests` those plus the reads the request fields ride on; `capabilities` the
- * pickers' reads and the org's extensions; `platform-inbox` the super admin's inbox, its count and
- * the deployment-stage requests.
+ * An inbox hint also refreshes pending actions across the viewer's conversation groups.
+ * Catalog requests, capabilities and deployment-level hints keep their own cache scopes.
  */
 export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] {
   const k = keys.org(orgId);
   const d = keys.deployment();
   switch (kind) {
     case "inbox":
-      return inboxChangeKeys(orgId);
+      return [...inboxChangeKeys(orgId), k.conversationGroupsAll()];
     case "requests":
       return [...enableAskKeys(orgId), k.agentTemplates()];
     case "capabilities":
@@ -55,7 +54,7 @@ function keysOf(orgId: string, kinds: Iterable<HintKind>): (readonly unknown[])[
 
 /** Invalidates `queryKeys`: only the active queries refetch (TanStack's default). */
 function invalidate(qc: QueryClient, queryKeys: (readonly unknown[])[]): void {
-  for (const queryKey of queryKeys) void qc.invalidateQueries({ queryKey });
+  for (const queryKey of queryKeys) invalidateLive(qc, queryKey);
 }
 
 /**

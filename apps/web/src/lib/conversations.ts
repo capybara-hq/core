@@ -1371,7 +1371,10 @@ export interface ConversationAgent {
  * A row of the by-time list: the conversation and its agent (null only in a rare race, when the
  * agent became invisible between the kernel's two reads).
  */
-export type ConversationListRow = Conversation & { agent: ConversationAgent | null };
+export type ConversationListRow = Conversation & {
+  agent: ConversationAgent | null;
+  pendingActions?: ("approval" | "question" | "unknown")[];
+};
 
 /** A query string from the defined options, in the given order (`""` when none is set). */
 function query(opts: Record<string, string | number | undefined>): string {

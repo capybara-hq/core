@@ -35,7 +35,7 @@ import {
 import type { PermissionScope, SandboxEscalation, ToolInfo } from "../lib/conversations";
 import { withNode } from "../lib/node-slot";
 import { type PersonRef, usePersonLookup, useViewerPerson } from "../lib/people";
-import { retryOnMountOf } from "../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../lib/query/client";
 import { approvalQuery } from "../lib/query/conversation";
 import { inboxChangeKeys } from "../lib/query/inbox";
 import { keys } from "../lib/query/keys";
@@ -218,8 +218,8 @@ export function useDecide(orgId: string) {
       } finally {
         inputsRef.current = undefined;
         setPending(undefined);
-        // The sidebar's pending count follows at once (a failure most likely means someone
-        // already decided: it changed too).
+        // Another viewer may already have decided, even if this request failed.
+        invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
         session.refreshPending?.();
       }
     },

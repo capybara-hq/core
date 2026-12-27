@@ -12,7 +12,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ApiClientError } from "../lib/api";
 import { answerExternalRequest } from "../lib/conversations";
+import { invalidateLive } from "../lib/query/client";
 import { appendEvents } from "../lib/query/conversation";
+import { keys } from "../lib/query/keys";
 import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
@@ -99,6 +101,8 @@ export function ExternalRequestCard({
         setLateClose(true);
       else toast.error(errorMessage(e));
     } finally {
+      // The POST can seed the answer before the stream, or lose to a close in another tab.
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
       setPending(false);
     }
   }

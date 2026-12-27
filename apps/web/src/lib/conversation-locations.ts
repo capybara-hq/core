@@ -35,6 +35,8 @@ export type LocationDevice = {
 };
 
 export interface ConversationGroup {
+  /** All matching rows, including those outside the current page. */
+  pendingActions?: ConversationListRow["pendingActions"];
   key: string;
   location:
     | { kind: "unbound" }

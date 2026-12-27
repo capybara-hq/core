@@ -555,6 +555,71 @@ describe("useConversationGroups", () => {
     expect(await screen.findByRole("link", { name: "新的标题" })).toBeTruthy();
   });
 
+  it("updates pending actions independently of a waiting phase and clears expired actions", async () => {
+    let pendingActions: string[] | undefined = ["question", "approval"];
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () => {
+        const row = { ...conv("c1", "a1", "Draft"), activity: "waiting" as const, pendingActions };
+        return json(200, {
+          groups: [{ ...group("a1", "Mac", [row]), pendingActions }],
+          next: null,
+        });
+      },
+    });
+    show("o1");
+    const row = await screen.findByRole("link", { name: "Draft" });
+    expect(within(row).getByText("待审批")).toBeTruthy();
+    pendingActions = ["question"];
+    await invalidate();
+    await within(row).findByText("待回答");
+    pendingActions = undefined;
+    await userEvent.click(screen.getByRole("button", { name: "刷新会话" }));
+    await vi.waitFor(() => expect(within(row).queryByText("待回答")).toBeNull());
+    expect(row.closest('[data-part="conversation-row"]')?.querySelector("time")).toBeTruthy();
+    expect(calls.map((call) => call.url)).toEqual(
+      Array(3).fill("/api/v1/orgs/o1/conversations/groups"),
+    );
+  });
+
+  it("uses the server summary for unloaded actions and rechecks expanded rows", async () => {
+    let pending = true;
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [
+            {
+              ...group("a1", "Mac", [conv("c1", "a1", "Recent")], true),
+              pendingActions: pending ? ["unknown"] : undefined,
+            },
+          ],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
+        json(200, {
+          conversations: [
+            { ...conv("c0", "a1", "Earlier"), pendingActions: pending ? ["unknown"] : undefined },
+          ],
+          next: null,
+        }),
+    });
+    show("o1");
+    const toggle = await screen.findByRole("button", { name: "Mac", expanded: true });
+    await userEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Mac", description: /待处理/ })).toBe(toggle);
+    await userEvent.click(toggle);
+    await userEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+    expect(
+      within(await screen.findByRole("link", { name: "Earlier" })).getByText("待处理"),
+    ).toBeTruthy();
+    pending = false;
+    await invalidate();
+    await screen.findByRole("link", { name: "Earlier" });
+    expect(within(section()).queryByText("待处理")).toBeNull();
+    await userEvent.click(toggle);
+    expect(within(toggle).queryByText("待处理")).toBeNull();
+    expect(calls.filter((call) => call.url.includes("locationKey="))).toHaveLength(2);
+  });
+
   it("reloads every 30 s, so a background conversation's state dot follows its runs", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {

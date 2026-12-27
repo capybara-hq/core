@@ -1,5 +1,24 @@
-import { type DehydratedState, hashKey, isServer, QueryClient } from "@tanstack/react-query";
+import {
+  type DehydratedState,
+  hashKey,
+  isServer,
+  QueryClient,
+  type QueryFilters,
+} from "@tanstack/react-query";
 import { ApiClientError } from "../api";
+
+/** A stream hint can overtake an active first read. TanStack would join that stale
+ * read instead of restarting it. Leave imperative continuation reads alone; the new
+ * first page's generation discards their result without reporting a user error. */
+export function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
+  const first: QueryFilters = {
+    queryKey,
+    type: "active",
+    predicate: (q) => q.state.data === undefined,
+  };
+  if (!qc.isFetching(first)) void qc.invalidateQueries({ queryKey });
+  else void qc.cancelQueries(first).then(() => qc.invalidateQueries({ queryKey }));
+}
 
 /** A kernel error as it crosses the server -> client boundary (plain, serializable). */
 export interface WireError {
