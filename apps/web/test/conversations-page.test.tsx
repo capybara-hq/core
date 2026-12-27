@@ -63,18 +63,27 @@ const conv = (
   createdAt: updatedAt,
   updatedAt,
 });
-const group = (agentId: string, name: string) => ({
-  agent: { id: agentId, name, profile: { avatar: null, updatedAt: TODAY } },
-  latestAt: TODAY,
-  conversations: [],
-  more: false,
-});
 const GROUPS = {
-  groups: [group("ag1", "Researcher"), group("ag2", "Writer")],
+  groups: [
+    {
+      key: "abc",
+      location: { kind: "unbound" },
+      conversations: [
+        conv("ca", "ag1", "Research", TODAY),
+        conv("cb", "ag2", "Write", TODAY),
+        conv("cc", "ag1", "Read", TODAY),
+      ],
+    },
+  ],
   next: null,
   archivedCount: 0,
 };
+const FACETS = ["ag1", "ag2"].map((id) => ({
+  kind: "agent",
+  agent: conv("facet", id, null, TODAY).agent,
+}));
 const FIRST = {
+  facets: FACETS,
   conversations: [
     conv("c1", "ag1", "Industry reports", TODAY, "running"),
     conv("c2", "ag2", "Weekly digest", YESTERDAY, "waiting"),
@@ -90,7 +99,7 @@ const ROUTES: Routes = {
     call.url.includes("after=c3")
       ? json(200, SECOND)
       : call.url.includes("agentId=ag2")
-        ? json(200, { conversations: [FIRST.conversations[1]], next: null })
+        ? json(200, { facets: FACETS, conversations: [FIRST.conversations[1]], next: null })
         : // like the kernel: the count comes only when the first page asks for it
           json(200, call.url.includes("withTotal=true") ? FIRST : { ...FIRST, total: undefined }),
 };
@@ -135,6 +144,39 @@ afterEach(() => {
 const list = () => screen.getByRole("region", { name: C.list });
 
 describe("/conversations", () => {
+  it("shows history chips beyond both the five-row location preview and the first time page", async () => {
+    const rows = Array.from({ length: 5 }, (_, i) => conv(`row-${i}`, "ag1", "Recent", TODAY));
+    const routes: Routes = {
+      ...ROUTES,
+      [`GET ${O}/conversations/groups`]: () =>
+        json(200, {
+          ...GROUPS,
+          groups: [{ ...GROUPS.groups[0], conversations: rows, more: true }],
+        }),
+      [`GET ${O}/conversations`]: () =>
+        json(200, {
+          ...FIRST,
+          conversations: rows,
+          facets: [
+            ...FACETS,
+            {
+              kind: "target",
+              extension: "tools",
+              targetKey: "code",
+              label: "Code",
+              deviceId: "d2",
+              deviceName: "Studio",
+              deviceAvailable: true,
+              icon: null,
+            },
+          ],
+        }),
+    };
+    await renderRouteWithCache("/conversations", routes);
+    expect(screen.getByRole("radio", { name: "Writer" })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Code · Studio" })).toBeTruthy();
+  });
+
   it("a first render from the hydrated cache makes no browser read", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/conversations", ROUTES);
@@ -242,11 +284,21 @@ describe("/conversations", () => {
           ...GROUPS,
           groups: [
             ...GROUPS.groups,
-            { ...group("unused", "unused"), agent: null, key: "target/tools/code/d1", target },
+            {
+              key: "def",
+              location: {
+                kind: "device",
+                deviceId: target.deviceId,
+                deviceName: target.deviceName,
+                deviceAvailable: true,
+              },
+              conversations: [recent],
+            },
           ],
         }),
       [`GET ${O}/conversations`]: () =>
         json(200, {
+          facets: [...FACETS, { kind: "target", ...target }],
           conversations: [
             recent,
             {
@@ -323,7 +375,7 @@ describe("/conversations", () => {
     await userEvent.click(within(chips).getByRole("radio", { name: "Writer" }));
     await waitFor(() => expect(within(list()).queryByText("Industry reports")).toBeNull());
     expect(calls.map((c) => c.url)).toContain(
-      `${O}/conversations?agentId=ag2&limit=30&withTotal=true`,
+      `${O}/conversations?agentId=ag2&limit=30&withTotal=true&withFacets=true`,
     );
   });
 

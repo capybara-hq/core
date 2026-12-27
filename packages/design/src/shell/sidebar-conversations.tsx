@@ -1,23 +1,20 @@
-import {
-  type FocusEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-import { useTimeZone } from "../clock";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useNow, useTimeZone } from "../clock";
 import { Button, IconButton, Input } from "../controls/index";
 import { Avatar, type AvatarValue } from "../display/avatar";
-import { formatDateTime } from "../display/date-time";
+import { daysAgo, formatDateTime, formatListTime } from "../display/date-time";
 import { EmptyState } from "../display/empty-state";
 import { Segmented } from "../display/tabs";
 import { type Locale, messages } from "../i18n";
 import { Icon } from "../icons/icon";
-import { Dialog, Menu, type MenuItem } from "../overlays/index";
+import { Dialog, Menu, type MenuItem, useLongPress } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../provider";
+
+import { ConversationHeader } from "./sidebar-conversation-header";
+import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
+import { useCollapsed, useRoving } from "./sidebar-navigation";
+
+export { useRoving };
 
 /** What a conversation is doing: a state dot shows only for `running` (ok) and `waiting` (warn). */
 export type SidebarActivity = "running" | "waiting" | null;
@@ -27,6 +24,9 @@ export type SidebarConversation = {
   /** null until the conversation has a title: shown as `untitledLabel(startedAt)`. */
   title: string | null;
   startedAt: Date;
+  updatedAt: Date;
+  agentName: string;
+  agentAvatar?: AvatarValue;
   href: string;
   activity: SidebarActivity;
   /**
@@ -37,17 +37,19 @@ export type SidebarConversation = {
 };
 
 export type SidebarGroup = {
-  agentId: string;
-  agentName: string;
-  /** The agent's avatar, drawn at 16 before the name (§6.30; `null`: the initial); absent, none. */
-  agentAvatar?: AvatarValue;
+  /** Opaque and scoped. Never use a display name or filesystem path. */
+  key: string;
+  title: string;
+  kind: "folder" | "device" | "unbound";
+  /** All matching conversations, including unloaded pages. */
+  count: number;
   conversations: SidebarConversation[];
   /** The group has more conversations than it shows: a "Show more" row calls `onMore`. */
   more: boolean;
   /** How many more there are, when known: the row reads "Show N more". */
   moreCount?: number;
   onMore(): void;
-  /** The group's ＋: a new conversation with this agent. */
+  /** The group's plus button: start a draft at this location. */
   onNew?(): void;
 };
 
@@ -58,18 +60,23 @@ export type SidebarConversations = {
   state: "loading" | "ready" | "error";
   /** The conversations to list: the archived ones while `archived.open`. */
   groups: SidebarGroup[];
+  /** Expanded pages are absent until rechecked for this viewer. */
+  rechecking?: boolean;
   activeId?: string;
   /** More groups than shown: a "More groups" row calls `onMoreGroups`. */
   moreGroups: boolean;
   onMoreGroups(): void;
   onRetry(): void;
+  allHref?: string;
+  onRefresh?(): Promise<unknown>;
+  refreshing?: boolean;
   /**
    * Collapsed groups to start with, used instead of the viewer's remembered ones (the reference
    * set and the catalog only).
    */
   collapsed?: string[];
   /**
-   * Whose groups these are (the org id): the remembered collapsed groups are kept per scope, so
+   * The org, account and view: the remembered collapsed groups are kept per scope, so
    * pruning in one org never drops another org's. Without it one list per browser.
    */
   scope?: string;
@@ -97,101 +104,6 @@ export function untitledLabel(startedAt: Date, locale: Locale, timeZone?: string
   return `${messages[locale]["sidebar.untitled"]} · ${at}`;
 }
 
-/**
- * One roving tab stop for a list (spec §6.11): items carry `data-rove="<key>"`; the item whose
- * key is `stop` (else `fallback`, else the first) has tabIndex 0, the others -1. ↑ / ↓ / Home /
- * End move focus between items; focusing an item makes it the stop.
- */
-export function useRoving(fallback: string | undefined) {
-  const [stop, setStop] = useState<string | null>(null);
-  const holderOf = (keys: readonly string[]) => {
-    const current = stop !== null && keys.includes(stop) ? stop : fallback;
-    return current !== undefined && keys.includes(current) ? current : keys[0];
-  };
-  const tabIndexOf = (key: string, keys: readonly string[]) => (key === holderOf(keys) ? 0 : -1);
-  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-    if ((e.target as HTMLElement).tagName === "INPUT") return;
-    const items = Array.from(
-      e.currentTarget.querySelectorAll<HTMLElement>("[data-rove]:not([inert] *)"),
-    );
-    const at = items.indexOf(document.activeElement as HTMLElement);
-    if (at < 0) return;
-    e.preventDefault();
-    const to =
-      e.key === "Home"
-        ? 0
-        : e.key === "End"
-          ? items.length - 1
-          : Math.min(items.length - 1, Math.max(0, at + (e.key === "ArrowDown" ? 1 : -1)));
-    items[to]?.focus();
-  };
-  const onFocus = (e: FocusEvent<HTMLElement>) => {
-    const key = (e.target as HTMLElement).getAttribute("data-rove");
-    if (key !== null) setStop(key);
-  };
-  return { tabIndexOf, holderOf, onKeyDown, onFocus };
-}
-
-const COLLAPSED_KEY = "cap.sidebar.collapsed";
-/** At most this many remembered collapsed groups (the most recent toggles). */
-const COLLAPSED_CAP = 100;
-
-/**
- * The collapsed groups, per viewer and scope (org) in localStorage. The stored set is read in a
- * layout effect, so it applies before the first paint, and read again when the scope changes;
- * storage errors mean "all expanded". `known` is the full list of agent ids when every group is
- * loaded (stale ids are then pruned, within this scope only), else null.
- */
-function useCollapsed(
-  initial: string[] | undefined,
-  known: string[] | null,
-  scope: string | undefined,
-): [Set<string>, (agentId: string) => void] {
-  const key = scope === undefined ? COLLAPSED_KEY : `${COLLAPSED_KEY}.${scope}`;
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set(initial));
-  const knownRef = useRef(known);
-  knownRef.current = known;
-  const dirty = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read on mount and per scope
-  useLayoutEffect(() => {
-    if (initial) return;
-    dirty.current = false;
-    try {
-      const raw = localStorage.getItem(key);
-      const ids: unknown = raw ? JSON.parse(raw) : [];
-      setCollapsed(
-        new Set(Array.isArray(ids) ? ids.filter((x): x is string => typeof x === "string") : []),
-      );
-    } catch {
-      // Storage blocked or malformed: render expanded.
-      setCollapsed(new Set());
-    }
-  }, [key]);
-  // The write happens after a toggle commits, never inside the state updater.
-  useEffect(() => {
-    if (!dirty.current) return;
-    dirty.current = false;
-    const k = knownRef.current;
-    const ids = [...collapsed].filter((id) => k === null || k.includes(id)).slice(-COLLAPSED_CAP);
-    try {
-      localStorage.setItem(key, JSON.stringify(ids));
-    } catch {
-      // Not remembered; the toggle still applies.
-    }
-  }, [collapsed, key]);
-  const toggle = useCallback((agentId: string) => {
-    dirty.current = true;
-    setCollapsed((prev) => {
-      const next = new Set(prev);
-      if (next.has(agentId)) next.delete(agentId);
-      else next.add(agentId);
-      return next;
-    });
-  }, []);
-  return [collapsed, toggle];
-}
-
 /** Loading: three groups of skeleton bars (widths in %), as the reference set draws them. */
 const SKELETON = [
   [64, 88, 72],
@@ -203,9 +115,9 @@ const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
 
 /**
- * The sidebar's conversation section (spec §6.13): a `会话` label with the filter, the groups by
- * agent (collapse, ＋, rows with a state dot and the `⋯` menu, "Show more"); the archive button
- * in the header swaps the list in place for the archived conversations.
+ * The sidebar's conversation section (spec §6.13): a Conversations label with the filter, the groups by
+ * location (collapse, add, rows with a state dot and the `⋯` menu, "Show more"); the archive button
+ * below the list swaps the list in place for the archived conversations.
  */
 export function Conversations({
   c,
@@ -217,19 +129,20 @@ export function Conversations({
 }) {
   const t = useDesignT();
   const locale = useDesignLocale();
-  const known = c.state === "ready" && !c.moreGroups ? c.groups.map((g) => g.agentId) : null;
+  const f = c.filter;
+  const filtering = f.q.trim() !== "" || f.state !== "all";
+  const known =
+    c.state === "ready" && !c.moreGroups && !filtering ? c.groups.map((g) => g.key) : null;
   const [collapsed, toggleGroup] = useCollapsed(c.collapsed, known, c.scope);
   // Height motion only after the viewer toggles a group: the remembered state applies without it.
   const [motion, setMotion] = useState(false);
-  const [filterOpen, setFilterOpen] = useState(c.filterOpen ?? false);
-  const [renaming, setRenaming] = useState<string | null>(null);
+  const [filterOpen, setFilterOpen] = useState(c.filterOpen ?? filtering);
+  const [renaming, setRenaming] = useState<RenameDraft | null>(null);
   const [deleting, setDeleting] = useState<SidebarConversation | null>(null);
-  const toggle = (agentId: string) => {
+  const toggle = (key: string) => {
     setMotion(true);
-    toggleGroup(agentId);
+    toggleGroup(key);
   };
-  const f = c.filter;
-  const filtering = f.q.trim() !== "" || f.state !== "all";
   const timeZone = useTimeZone();
   const textOf = (x: SidebarConversation) =>
     x.title ?? untitledLabel(x.startedAt, locale, timeZone);
@@ -244,29 +157,29 @@ export function Conversations({
 
   // A rename whose row left the list (filtered out, another view) ends.
   const shownIds = groups.flatMap((g) => g.conversations.map((x) => x.id));
-  const renamingShown = renaming !== null && shownIds.includes(renaming);
+  const renamingShown = renaming !== null && shownIds.includes(renaming.id);
   // biome-ignore lint/correctness/useExhaustiveDependencies: ends a rename when its row goes away
   useEffect(() => {
-    if (renaming !== null && !renamingShown) setRenaming(null);
-  }, [renamingShown]);
+    if (renaming !== null && !renamingShown && !c.rechecking) setRenaming(null);
+  }, [renamingShown, c.rechecking]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a view or filter change ends a rename
   useEffect(() => {
     setRenaming(null);
-  }, [archivedList, f.q, f.state]);
+  }, [archivedList, f.q, f.state, c.scope]);
 
   const keys: string[] = [];
   // The way back from the archived list is there in every state (loading, error too).
   if (archivedList) keys.push("ab");
   if (c.state === "ready") {
     for (const g of groups) {
-      keys.push(`t:${g.agentId}`);
-      if (!archivedList && g.onNew) keys.push(`n:${g.agentId}`);
-      if (!collapsed.has(g.agentId)) {
+      keys.push(`t:${g.key}`);
+      if (!archivedList && g.kind !== "unbound" && g.onNew) keys.push(`n:${g.key}`);
+      if (!collapsed.has(g.key)) {
         keys.push(...g.conversations.map((x) => `c:${x.id}`));
-        if (g.more && !filtering) keys.push(`m:${g.agentId}`);
+        if (g.more) keys.push(`m:${g.key}`);
       }
     }
-    if (c.moreGroups && !filtering) keys.push("mg");
+    if (c.moreGroups) keys.push("mg");
   }
   const roving = useRoving(c.activeId === undefined ? undefined : `c:${c.activeId}`);
   const tab = (key: string) => roving.tabIndexOf(key, keys);
@@ -341,13 +254,12 @@ export function Conversations({
       <>
         {groups.map((g) => (
           <Group
-            key={g.agentId}
+            key={g.key}
             g={g}
             activeId={c.activeId}
-            collapsed={collapsed.has(g.agentId)}
+            collapsed={collapsed.has(g.key)}
             archived={archivedList}
-            showMore={!filtering}
-            onToggle={() => toggle(g.agentId)}
+            onToggle={() => toggle(g.key)}
             tab={tab}
             holder={holder}
             renaming={renaming}
@@ -357,7 +269,7 @@ export function Conversations({
             onDelete={setDeleting}
           />
         ))}
-        {c.moreGroups && !filtering ? (
+        {c.moreGroups ? (
           <button
             type="button"
             className="cb-sidebar-more"
@@ -383,28 +295,12 @@ export function Conversations({
       onKeyDown={roving.onKeyDown}
       onFocus={roving.onFocus}
     >
-      <div className="cb-sidebar-convs-head">
-        <span className="cb-sidebar-section-label" aria-hidden="true">
-          {t("sidebar.conversations")}
-        </span>
-        {!archivedList && count > 0 && c.state === "ready" ? (
-          <IconButton
-            density="dense"
-            label={fill(t("sidebar.archived"), { n: count })}
-            icon={<Icon name="archive" size={14} />}
-            part="archived-entry"
-            onClick={() => c.archived.onOpenChange(true)}
-          />
-        ) : null}
-        <IconButton
-          density="dense"
-          label={t("sidebar.filter")}
-          icon={<Icon name="filter" size={14} />}
-          aria-expanded={filterOpen}
-          data-active={filtering ? "true" : undefined}
-          onClick={() => (filterOpen ? closeFilter() : setFilterOpen(true))}
-        />
-      </div>
+      <ConversationHeader
+        c={c}
+        filtering={filtering}
+        open={filterOpen}
+        toggle={() => (filterOpen ? closeFilter() : setFilterOpen(true))}
+      />
       {filterOpen ? (
         <div className="cb-sidebar-filter" data-part="filter">
           <Input
@@ -449,9 +345,22 @@ export function Conversations({
           <span className="cb-sidebar-label">{fill(t("sidebar.archived"), { n: count })}</span>
         </button>
       ) : null}
-      <div className="cb-sidebar-convs-body" data-part="conversation-list">
+      <SidebarList scope={c.scope} rechecking={!!c.rechecking}>
         {body}
-      </div>
+      </SidebarList>
+      {!archivedList && count > 0 && c.state === "ready" ? (
+        <button
+          type="button"
+          className="cb-sidebar-archived"
+          data-part="archived-entry"
+          aria-label={fill(t("sidebar.archived"), { n: count })}
+          onClick={() => c.archived.onOpenChange(true)}
+        >
+          <Icon name="archive" size={14} />
+          <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
+          {count}
+        </button>
+      ) : null}
       <DeleteConfirm
         target={deleting}
         text={deleting ? textOf(deleting) : ""}
@@ -462,12 +371,13 @@ export function Conversations({
   );
 }
 
+const locationIcons = { folder: "folder", device: "cpu", unbound: "inbox" } as const;
+
 function Group({
   g,
   activeId,
   collapsed,
   archived,
-  showMore,
   onToggle,
   tab,
   holder,
@@ -481,17 +391,17 @@ function Group({
   activeId: string | undefined;
   collapsed: boolean;
   archived: boolean;
-  showMore: boolean;
   onToggle(): void;
   tab(key: string): number;
   holder: string | undefined;
-  renaming: string | null;
-  onRenameStart(id: string): void;
+  renaming: RenameDraft | null;
+  onRenameStart(draft: RenameDraft): void;
   onRenameEnd(): void;
   c: SidebarConversations;
   onDelete(x: SidebarConversation): void;
 }) {
   const t = useDesignT();
+  const countId = useId();
   return (
     <div className="cb-sidebar-group">
       <div className="cb-sidebar-group-head">
@@ -499,25 +409,28 @@ function Group({
           type="button"
           className="cb-sidebar-group-toggle"
           data-part="group-label"
-          data-rove={`t:${g.agentId}`}
-          tabIndex={tab(`t:${g.agentId}`)}
+          data-rove={`t:${g.key}`}
+          tabIndex={tab(`t:${g.key}`)}
           aria-expanded={!collapsed}
-          title={g.agentName}
+          title={g.title}
+          aria-label={g.title}
+          aria-describedby={countId}
           onClick={onToggle}
         >
-          {g.agentAvatar !== undefined ? (
-            <Avatar value={g.agentAvatar} name={g.agentName} size={16} />
-          ) : null}
-          <span className="cb-sidebar-label">{g.agentName}</span>
           <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
+          <Icon name={locationIcons[g.kind]} size={14} />
+          <span className="cb-sidebar-label">{g.title}</span>
+          <span className="cb-sidebar-count" id={countId} data-part="group-count">
+            {g.count}
+          </span>
         </button>
-        {archived || !g.onNew ? null : (
+        {archived || g.kind === "unbound" || !g.onNew ? null : (
           <IconButton
             density="dense"
-            label={t("sidebar.newWith").replace("{agent}", g.agentName)}
+            label={fill(t("sidebar.newAt"), { location: g.title })}
             icon={<Icon name="plus" size={14} />}
-            data-rove={`n:${g.agentId}`}
-            tabIndex={tab(`n:${g.agentId}`)}
+            data-rove={`n:${g.key}`}
+            tabIndex={tab(`n:${g.key}`)}
             // starts a conversation: inside the compact drawer it is a pick (closes it, §6.52)
             data-drawer-pick="true"
             onClick={g.onNew}
@@ -540,20 +453,20 @@ function Group({
               archived={archived}
               tab={tab}
               holder={holder}
-              renaming={renaming === x.id}
-              onRenameStart={() => onRenameStart(x.id)}
+              renaming={renaming?.id === x.id ? renaming : null}
+              onRenameStart={() => onRenameStart(startRename(x.id))}
               onRenameEnd={onRenameEnd}
               c={c}
               onDelete={() => onDelete(x)}
             />
           ))}
-          {g.more && showMore ? (
+          {g.more ? (
             <button
               type="button"
               className="cb-sidebar-more"
               data-part="more"
-              data-rove={`m:${g.agentId}`}
-              tabIndex={tab(`m:${g.agentId}`)}
+              data-rove={`m:${g.key}`}
+              tabIndex={tab(`m:${g.key}`)}
               onClick={g.onMore}
             >
               {g.moreCount !== undefined
@@ -564,6 +477,26 @@ function Group({
         </div>
       </div>
     </div>
+  );
+}
+
+function RowTime({ updatedAt }: { updatedAt: Date }) {
+  const now = useNow();
+  const zone = useTimeZone();
+  const locale = useDesignLocale();
+  const t = useDesignT();
+  const minutes = Math.floor((now - updatedAt.getTime()) / 60_000);
+  function label() {
+    if (minutes < 1) return t("sidebar.now");
+    if (minutes < 60) return fill(t("sidebar.minutes"), { n: minutes });
+    if (daysAgo(updatedAt, now, zone) === 0)
+      return fill(t("sidebar.hours"), { n: Math.floor(minutes / 60) });
+    return formatListTime(updatedAt, locale, now, zone);
+  }
+  return (
+    <time className="cb-sidebar-time" dateTime={updatedAt.toISOString()}>
+      {label()}
+    </time>
   );
 }
 
@@ -584,7 +517,7 @@ function Row({
   archived: boolean;
   tab(key: string): number;
   holder: string | undefined;
-  renaming: boolean;
+  renaming: RenameDraft | null;
   onRenameStart(): void;
   onRenameEnd(): void;
   c: SidebarConversations;
@@ -596,6 +529,9 @@ function Row({
   const timeZone = useTimeZone();
   const text = x.title ?? untitledLabel(x.startedAt, locale, timeZone);
   const key = `c:${x.id}`;
+  const descriptionId = useId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const press = useLongPress(() => setMenuOpen(true));
   const rowRef = useRef<HTMLDivElement>(null);
   // A rename chosen from the menu keeps focus in the input (the menu would return it to ⋯).
   const keepFocus = useRef(false);
@@ -641,26 +577,28 @@ function Row({
         { label: t("sidebar.archive"), onSelect: () => archive(true) },
         { label: t("sidebar.delete"), danger: true, onSelect: onDelete },
       ];
-  const dot =
-    x.activity === "running" || x.activity === "waiting" ? (
-      <span
-        className="cb-sidebar-dot"
-        data-part="state-dot"
-        data-activity={x.activity}
-        role="img"
-        aria-label={t(x.activity === "running" ? "sidebar.stateRunning" : "sidebar.stateWaiting")}
-      />
-    ) : null;
+  const activity =
+    x.activity && t(x.activity === "running" ? "sidebar.stateRunning" : "sidebar.stateWaiting");
+  const dot = activity ? (
+    <span
+      className="cb-sidebar-dot"
+      data-part="state-dot"
+      data-activity={x.activity}
+      role="img"
+      aria-label={activity}
+    />
+  ) : null;
   return (
     <div
       ref={rowRef}
       className="cb-sidebar-row"
       data-part="conversation-row"
+      data-conversation-id={x.id}
       data-current={current ? "true" : undefined}
     >
-      {dot}
       {renaming ? (
         <RenameInput
+          draft={renaming}
           initial={x.title ?? ""}
           onCancel={onRenameEnd}
           onSave={async (title) => {
@@ -670,7 +608,15 @@ function Row({
         />
       ) : (
         <>
+          <span className="cb-sr-only" id={descriptionId}>
+            {[x.agentName, activity, formatDateTime(x.updatedAt, "full", timeZone)]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
           <Link
+            {...press}
+            aria-label={text}
+            aria-describedby={descriptionId}
             href={x.href}
             className="cb-sidebar-conv"
             data-part="conversation"
@@ -680,10 +626,16 @@ function Row({
             title={text}
             {...(current ? { "aria-current": "page" as const } : {})}
           >
+            <span className="cb-sidebar-agent" title={x.agentName}>
+              <Avatar name={x.agentName} value={x.agentAvatar ?? null} size={16} />
+              {dot}
+            </span>
             <span className="cb-sidebar-label">{text}</span>
             <LinkPendingMark />
           </Link>
           <Menu
+            open={menuOpen}
+            onOpenChange={setMenuOpen}
             items={items}
             onCloseAutoFocus={(e) => {
               if (keepFocus.current) {
@@ -700,6 +652,7 @@ function Row({
                 // Tab reaches the actions of the row holding the list's tab stop only.
                 tabIndex={holder === key ? 0 : -1}
               >
+                <RowTime updatedAt={x.updatedAt} />
                 <Icon name="more-horizontal" size={14} />
               </button>
             }
@@ -711,24 +664,31 @@ function Row({
 }
 
 function RenameInput({
+  draft,
   initial,
   onSave,
   onCancel,
 }: {
+  draft: RenameDraft;
   initial: string;
   onSave(title: string): Promise<void>;
   onCancel(): void;
 }) {
   const t = useDesignT();
-  const [value, setValue] = useState(initial);
+  const [value, setValue] = useState(draft.buffer.current?.value ?? initial);
   const [invalid, setInvalid] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(!!draft.buffer.current?.saving);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (draft.buffer.current) {
+      draft.buffer.current.saving?.catch(() => setBusy(false));
+      return;
+    }
+    draft.buffer.current = { value: initial };
     const input = ref.current?.querySelector("input");
     input?.focus();
     input?.select();
-  }, []);
+  }, [draft, initial]);
   return (
     <div ref={ref} className="cb-sidebar-rename" data-part="rename">
       <Input
@@ -741,6 +701,7 @@ function RenameInput({
         aria-busy={busy || undefined}
         maxLength={200}
         onChange={(e) => {
+          draft.buffer.current = { value: e.target.value };
           setValue(e.target.value);
           setInvalid(false);
         }}
@@ -760,7 +721,12 @@ function RenameInput({
               return;
             }
             setBusy(true);
-            onSave(title).catch(() => setBusy(false));
+            const saving = onSave(title);
+            draft.buffer.current = { value, saving };
+            saving.catch(() => {
+              draft.buffer.current = { value };
+              setBusy(false);
+            });
           }
         }}
       />

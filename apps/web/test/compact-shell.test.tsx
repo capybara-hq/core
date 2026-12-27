@@ -217,7 +217,7 @@ describe("the drawer from the menu button", () => {
     renderFrame(
       shellOf(ME, {
         ...pending,
-        groups: { groups: [], next: null },
+        groups: { groups: [], next: null, archivedCount: 0, recentAgentIds: [] },
       }),
     );
     await userEvent.click(menuButton() as HTMLElement);

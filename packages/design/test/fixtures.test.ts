@@ -68,18 +68,19 @@ describe("@capybara-hq/design/fixtures", () => {
     const title = fixtures.LONG_TITLE_GROUP_FIXTURE.conversations[0]?.title ?? "";
     expect([...title].length).toBeGreaterThanOrEqual(40);
     expect(title).not.toContain(" ");
-    expect([...fixtures.LONG_TITLE_GROUP_FIXTURE.agentName].length).toBeGreaterThanOrEqual(30);
+    expect([...fixtures.LONG_TITLE_GROUP_FIXTURE.title].length).toBeGreaterThanOrEqual(30);
     expect(fixtures.MANY_GROUPS_FIXTURE.length).toBe(20);
   });
 
-  it("the default groups: 研究助手 (5 + more), 客服分流 (1), 周报助手 (2, one untitled)", () => {
+  it("location groups cover a mixed folder with more rows, a device and unbound history", () => {
     expect(
-      fixtures.GROUPS_FIXTURE.map((g) => [g.agentName, g.conversations.length, g.more]),
+      fixtures.GROUPS_FIXTURE.map((g) => [g.kind, g.count, g.conversations.length, g.more]),
     ).toEqual([
-      ["研究助手", 5, true],
-      ["客服分流", 1, false],
-      ["周报助手", 2, false],
+      ["folder", 14, 5, true],
+      ["device", 1, 1, false],
+      ["unbound", 2, 2, false],
     ]);
+    expect(new Set(fixtures.GROUPS_FIXTURE[0]?.conversations.map((c) => c.agentName)).size).toBe(2);
     expect(fixtures.GROUPS_FIXTURE[2]?.conversations.some((c) => c.title === null)).toBe(true);
   });
 

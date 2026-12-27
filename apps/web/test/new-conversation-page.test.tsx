@@ -109,22 +109,9 @@ const AGENTS = {
   ],
 };
 
-const group = (
-  id: string,
-  name: string,
-  latestAt: string,
-  avatar: AgentProfile["avatar"] = null,
-) => ({
-  agent: { id, name, profile: { avatar, updatedAt: "2026-10-20T06:32:00.000Z" } },
-  latestAt,
-  conversations: [],
-  more: false,
-});
 const GROUPS = {
-  groups: [
-    group("ag2", "Beta", "2026-11-03T08:00:00.000Z"),
-    group("ag1", "Alpha", "2026-11-02T08:00:00.000Z"),
-  ],
+  recentAgentIds: ["ag2", "ag1"],
+  groups: [],
   next: null,
 };
 
@@ -373,27 +360,30 @@ describe("the new conversation page (agent profile design §4)", () => {
     expect(link.querySelector('[data-part="avatar"]')?.getAttribute("data-size")).toBe("16");
     cleanup();
 
-    // the sidebar group titles (16), from the avatars the groups carry (no agents list cached)
+    // Mixed rows in one location keep their own icons without an agents query.
     const client = testQueryClient();
+    const updatedAt = "2026-11-03T08:00:00.000Z";
+    const rowAgent = (id: string, name: string, avatar: AgentProfile["avatar"] = null) => ({
+      id: `c-${id}`,
+      agent: { id, name, profile: { avatar, updatedAt } },
+      title: name,
+      createdAt: updatedAt,
+      updatedAt,
+    });
     client.setQueryData(conversationGroupsQuery("o1").queryKey, {
       groups: [
-        { ...group("ag1", "echo agent", "2026-11-03T08:00:00.000Z") },
-        { ...group("ag2", "Beta", "2026-11-02T08:00:00.000Z", { kind: "preset", id: "owl" }) },
-        { ...group("ag9", "gone agent", "2026-11-01T08:00:00.000Z") },
-      ].map((g) => ({
-        ...g,
-        conversations: [
-          {
-            id: `c-${g.agent.id}`,
-            orgId: "o1",
-            agentId: g.agent.id,
-            title: "t",
-            lastSeq: 1,
-            createdAt: "2026-10-20T06:32:00.000Z",
-            updatedAt: "2026-10-20T06:32:00.000Z",
-          },
-        ],
-      })),
+        {
+          key: "abc",
+          location: { kind: "unbound" },
+          total: 3,
+          next: null,
+          conversations: [
+            rowAgent("ag1", "echo agent"),
+            rowAgent("ag2", "Beta", { kind: "preset", id: "owl" }),
+            rowAgent("ag9", "gone agent"),
+          ],
+        },
+      ],
       next: null,
     });
     stubApi({ [`GET ${ORG}/conversations/groups`]: () => new Promise<Response>(() => {}) });
@@ -406,8 +396,7 @@ describe("the new conversation page (agent profile design §4)", () => {
         </NextIntlClientProvider>
       </QueryClientProvider>,
     );
-    const head = (name: string) =>
-      screen.getByRole("button", { name }).closest('[data-part="group-label"]');
+    const head = (name: string) => screen.getByRole("link", { name });
     expect(initialIn(head("echo agent"))).toBe("E");
     expect(
       head("echo agent")?.querySelector('[data-part="avatar"]')?.getAttribute("data-size"),
@@ -1074,7 +1063,7 @@ const sidebarBase: Omit<SidebarProps, "conversations"> = {
 };
 
 function SidebarHarness() {
-  const conversations = useConversationGroups("o1", "/");
+  const conversations = useConversationGroups("o1", "/", "viewer");
   return <Sidebar {...sidebarBase} conversations={conversations} mode="full" />;
 }
 
@@ -2230,6 +2219,342 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     policy: { tier: "full", requiresOwnerReview: true, canSwitch: true, restarts: true },
   };
   const localPath = "/?agent=target%3Alocal-agents%3Acodex";
+
+  const locationRef = { locationKey: "a".repeat(64), conversationId: "c1" };
+  const locationSearch = new URLSearchParams(locationRef);
+  const locationPath = `/?${locationSearch}`;
+  const resolve = `GET ${ORG}/conversation-location?${locationSearch}`;
+  const locationRoutes = () => ({
+    ...withTargets([managed(elevated)]),
+    [resolve]: () => json(200, { deviceId: "e2", project: { name: "core", path: "/repo/core" } }),
+    [`GET ${ORG}/agents`]: () => json(200, { agents: AGENTS.agents.slice(0, 1) }),
+    [`GET ${ORG}/devices/e2/projects`]: () => json(200, projects("/repo/core")),
+    [`GET ${ORG}/conversation-permission-preview?deviceId=e2&project=core`]: () =>
+      json(200, permissionPreview({ deviceId: "e2" })),
+  });
+
+  it("inherits a location across agents and reviews its exact root on each local launch", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { calls: reads } = await renderRouteWithCache(locationPath, locationRoutes());
+    expect(reads.map((r) => r.url)).not.toContain(`${ORG}/devices/e1/projects`);
+    expect(picker(en.chat.projectGroup)?.textContent).toContain("core");
+    const user = userEvent.setup();
+    typeComposer("keep");
+    await user.click(_chip("Codex CLI"));
+    sendComposer();
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("/repo/core");
+    await user.click(within(dialog).getByRole("button", { name: en.owner.cancel }));
+    expect(draftText()).toBe("keep");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    sendComposer();
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.confirm }),
+    );
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts).toHaveLength(1);
+    expect(bodyOf(posts[0])).toMatchObject({
+      locationRef,
+      deviceId: "e2",
+      projectBinding: "8c5186b0a0c0dfdc305fc652b3666db64b4ce7e3f7349fa70621fcc2f6fcfd43",
+      project: "core",
+      message: { text: "keep" },
+      confirmedLaunch: { deviceId: "e2", root: "/repo/core" },
+    });
+  });
+
+  it("does not report changed controls after an unchanged reviewed launch loses its response", async () => {
+    stubApi({
+      [FIRST]: () => {
+        throw new TypeError("Failed to fetch");
+      },
+    });
+    await renderRouteWithCache(locationPath, locationRoutes());
+    const user = userEvent.setup();
+    await user.click(_chip("Codex CLI"));
+    sendComposer("keep");
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: en.owner.confirm }),
+    );
+    const retry = await screen.findByRole("button", { name: en.chat.firstSend.retryOriginal });
+    expect(retry.parentElement?.textContent).toContain(en.chat.firstSend.newRequest);
+    expect(retry.parentElement?.textContent).not.toContain(en.chat.firstSend.changed);
+  });
+
+  it.each([
+    [404, "device.project_not_found"],
+    [422, "device.project_outside_mode"],
+  ] as const)(
+    "refreshes the explicit project after a %i refusal without resending",
+    async (status, code) => {
+      const calls = stubApi({
+        ...locationRoutes(),
+        [`GET ${ORG}/devices/e2/projects`]: () =>
+          json(200, projects(status === 422 ? "/repo/core" : "")),
+        [FIRST]: () => json(status, { error: { code, message: "Unavailable" } }),
+      });
+      await renderRouteWithCache(locationPath, locationRoutes());
+      await choose(en.chat.projectGroup, /core/);
+      sendComposer("keep");
+      await screen.findByText(en.chat.external.failures.invalid_cwd);
+      expect(draftText()).toBe("keep");
+      sendComposer();
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).not.toHaveProperty("locationRef");
+    },
+  );
+
+  it("blocks a local launch when the selected directory still needs confirmation", async () => {
+    const routes = {
+      ...locationRoutes(),
+      [`GET ${ORG}/devices/e2/projects`]: () =>
+        json(200, {
+          supported: true,
+          base: null,
+          projects: [{ name: "core", path: "/repo/core", needsConfirmation: true }],
+        }),
+    };
+    const calls = stubApi({ ...routes, [FIRST]: created });
+    await renderRouteWithCache(locationPath, routes);
+    await choose(en.chat.projectGroup, /core/);
+    typeComposer("keep");
+    await userEvent.click(_chip("Codex CLI"));
+    await screen.findByText(en.chat.external.failures.invalid_cwd);
+    sendComposer();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(draftText()).toBe("keep");
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("keeps the local directory confirmation rule out of unrelated targets", async () => {
+    const routes = {
+      ...locationRoutes(),
+      [`GET ${ORG}/conversation-targets`]: () =>
+        json(200, { targets: [{ ...managed(elevated), extension: "source" }] }),
+      [`GET ${ORG}/devices/e2/projects`]: () =>
+        json(200, {
+          supported: true,
+          base: null,
+          projects: [{ name: "core", path: "/repo/core", needsConfirmation: true }],
+        }),
+    };
+    const calls = stubApi({ ...routes, [FIRST]: created });
+    await renderRouteWithCache(locationPath, routes);
+    await choose(en.chat.projectGroup, /core/);
+    await userEvent.click(_chip("Codex CLI"));
+    sendComposer("keep");
+    expect((await screen.findByRole("dialog")).textContent).toContain("Elevated");
+    expect(calls.filter((c) => c.method === "POST")).toHaveLength(0);
+  });
+
+  it("preserves a refused native draft and only drops the reference on explicit replacement", async () => {
+    let attempt = 0;
+    const calls = stubApi({
+      ...locationRoutes(),
+      [FIRST]: () =>
+        attempt++ ? created() : json(409, { error: { code: "conflict", message: "Changed" } }),
+    });
+    const { client } = await renderRouteWithCache(locationPath, locationRoutes());
+    sendComposer("keep");
+    await screen.findByText(en.errors.conflict);
+    expect(draftText()).toBe("keep");
+    const posts = () => calls.filter((c) => c.method === "POST");
+    expect(bodyOf(posts()[0])).toMatchObject({
+      locationRef,
+      agentId: "ag1",
+      deviceId: "e2",
+      project: "core",
+    });
+    act(() => {
+      client.setQueryData(keys.org("o1").deviceProjects("e2"), projects("/replacement"));
+    });
+    await screen.findByText(en.chat.external.failures.invalid_cwd);
+    sendComposer();
+    expect(posts()).toHaveLength(1);
+    await choose(en.chat.projectGroup, /core/);
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(posts()[1])).not.toHaveProperty("locationRef");
+    expect(bodyOf(posts()[1])).toMatchObject({
+      deviceId: "e2",
+      projectBinding: "241dd7dca0c7bc0bb69ebdd8ca88baf66387ca361147209cfd0eacfb5b9b353d",
+      project: "core",
+      message: { text: "keep" },
+    });
+  });
+
+  it("keeps a device-only location on an unchanged retry without inheriting permissions", async () => {
+    let attempt = 0;
+    const calls = stubApi({
+      [FIRST]: () => {
+        if (!attempt++) throw new TypeError("Lost reply");
+        return created();
+      },
+    });
+    await renderRouteWithCache(locationPath, {
+      ...locationRoutes(),
+      [resolve]: () => json(200, { deviceId: "e2", project: null }),
+    });
+    sendComposer("keep");
+    await vi.waitFor(() =>
+      expect(document.body.textContent).toContain(en.chat.firstSend.unconfirmed),
+    );
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]?.body).toBe(posts[0]?.body);
+    expect(bodyOf(posts[0])).toMatchObject({
+      locationRef,
+      deviceId: "e2",
+      permission: { profile: "request-approval" },
+    });
+    expect(bodyOf(posts[0])).not.toHaveProperty("project");
+  });
+
+  it.each(["online", "visibilitychange"])(
+    "rechecks a pinned directory on %s without discarding the draft",
+    async (event) => {
+      let reads = 0;
+      const calls = stubApi({
+        ...locationRoutes(),
+        [resolve]: () => {
+          reads++;
+          return json(409, { error: { code: "conflict", message: "Location changed" } });
+        },
+        [FIRST]: created,
+      });
+      await renderRouteWithCache(locationPath, locationRoutes());
+      typeComposer("preserve");
+      expect(reads).toBe(0);
+      act(() => (event === "online" ? window : document).dispatchEvent(new Event(event)));
+      await screen.findByText(en.chat.draftLocationUnavailable);
+      expect(reads).toBe(1);
+      expect(draftText()).toBe("preserve");
+      sendComposer();
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    },
+  );
+
+  it("refuses a location that changes before confirmation reaches React", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(locationPath, locationRoutes());
+    await userEvent.setup().click(_chip("Codex CLI"));
+    sendComposer("keep");
+    const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+      name: en.owner.confirm,
+    });
+    act(() => {
+      client.setQueryData(
+        keys.org("o1").draftLocation(locationRef.locationKey, locationRef.conversationId),
+        {
+          deviceId: "e2",
+          project: { name: "core", path: "/replacement" },
+        },
+      );
+      confirm.click();
+    });
+    await screen.findByText(en.chat.draftLocationUnavailable);
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    expect(draftText()).toBe("keep");
+  });
+
+  it.each([
+    [en.chat.pickDevice, en.devices.personal],
+    [en.chat.projectGroup, en.chat.freeMode],
+  ] as const)(
+    "rebinds after %s on the same sidebar plus and keeps the draft and library file",
+    async (pickerLabel, value) => {
+      const api = { ...locationRoutes(), [FIRST]: created };
+      const calls = stubApi(api);
+      window.history.replaceState(null, "", locationPath);
+      try {
+        const { navigate } = await renderRouteWithCache(locationPath, api);
+        typeComposer("save");
+        appendTokens([{ kind: "file", id: "f1", label: "report.pdf" }]);
+        await choose(pickerLabel, new RegExp(value));
+        expect(window.location.search).toBe("");
+        expect(picker(pickerLabel)?.textContent).toContain(value);
+        // Next reuses the page tree when the same location and representative are opened again.
+        window.history.pushState(null, "", locationPath);
+        await navigate(locationPath);
+        await vi.waitFor(() => expect(picker(en.chat.projectGroup)?.textContent).toContain("core"));
+        sendComposer();
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+        expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+          locationRef,
+          deviceId: "e2",
+          project: "core",
+          permission: { profile: "request-approval" },
+          message: {
+            text: expect.stringContaining("save"),
+            tokens: [expect.objectContaining({ type: "file" })],
+          },
+        });
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
+    },
+  );
+
+  it.each(["project", "agent"])(
+    "resets only project skills after a same-name replacement (%s)",
+    async (source) => {
+      const name = source === "project" ? "project:inspect" : "inspect";
+      const api = {
+        ...locationRoutes(),
+        [`GET ${ORG}/agents/ag1/invocable-skills`]: () =>
+          json(200, {
+            skills: [
+              {
+                name,
+                id: name,
+                source,
+                description: "Inspect",
+                version: 1,
+                manual: false,
+                fork: false,
+              },
+            ],
+          }),
+        [`GET ${ORG}/connectors/prompts`]: () => json(200, { prompts: [], unavailable: [] }),
+        [FIRST]: created,
+      };
+      const calls = stubApi(api);
+      const { client } = await renderRouteWithCache(locationPath, api);
+      typeComposer("/");
+      await userEvent.setup().click(await screen.findByRole("option", { name: /^inspect/ }));
+      typeComposer("keep");
+      act(() => {
+        client.setQueryData(keys.org("o1").deviceProjects("e2"), projects("/other"));
+      });
+      await screen.findByText(en.chat.external.failures.invalid_cwd);
+      expect(screen.getByRole("img", { name: "Skill: /inspect" })).toBeTruthy();
+      await choose(en.chat.projectGroup, /core/);
+      sendComposer();
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      const body = bodyOf(calls.find((c) => c.method === "POST"));
+      expect(body).toMatchObject({ project: "core", message: { text: "keep" } });
+      if (source === "project") expect(body).not.toHaveProperty("message.skill");
+      else expect(body).toHaveProperty("message.skill.name", name);
+    },
+  );
+
+  it("never substitutes a default device when a location cannot be resolved", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    await renderRouteWithCache(locationPath, {
+      ...locationRoutes(),
+      [resolve]: () => json(409, { error: { code: "conflict", message: "Changed" } }),
+    });
+    sendComposer("wait");
+    expect(draftText()).toBe("wait");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await choose(en.chat.pickDevice, /Build box/);
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).not.toHaveProperty("locationRef");
+  });
 
   it.each([
     ["absent", undefined, false],

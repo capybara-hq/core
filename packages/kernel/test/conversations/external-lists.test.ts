@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,12 @@ import {
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  fakeTargetCalls,
   fakeTargetConversations,
   setFakeTargetDevices,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
 import { ConversationAccess } from "../../src/conversations/access.js";
+import { ConversationLocations } from "../../src/conversations/conversation-locations.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
 import {
   EXTERNAL_CALLS_QUEUE,
@@ -27,6 +29,8 @@ import { TargetIcons } from "../../src/conversations/external/target-icons.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ConversationDevices } from "../../src/devices/conversation-devices.js";
+import { DeviceProjectFilesService } from "../../src/devices/device-project-files.service.js";
+import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { InboxItemsService } from "../../src/inbox/inbox-items.service.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -34,8 +38,9 @@ import { OUTBOX_DISPATCH_FAILS } from "../../src/infra/outbox/outbox.dispatcher.
 import { nextStepFor, toToolError } from "../../src/platform/errors.js";
 import type { OperationContext } from "../../src/platform/operation.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
+import { SkillInvoker } from "../../src/skills/invoke.js";
 import { asUser, cookieJar } from "../helpers/http.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import {
   createAgent,
@@ -87,7 +92,7 @@ beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "cap-external-lists-"));
   const base = runConfig(
     { pg: pgc.url, redis: rd.url },
-    { roles: ["api"], extensionConfig: { "device-fake": { root } } },
+    { roles: ["api"], extensionConfig: { "device-fake": { root, list: true } } },
   );
   k = await startKernel(
     { ...base, extensions: [...base.extensions, DEVICE_FAKE, fakeExtensionEntry(EXT)] },
@@ -156,10 +161,9 @@ interface ConversationOut {
 }
 type Row = ConversationOut & { agent: { id: string } | null };
 interface GroupOut {
+  next: string | null;
   key: string;
-  agent: { id: string } | null;
-  target: { extension: string; targetKey: string; label: string } | null;
-  conversations: ConversationOut[];
+  conversations: Row[];
   more: boolean;
 }
 
@@ -262,36 +266,36 @@ describe("lists, reads and search", () => {
     });
     // title search covers external titles
     expect((await list(owner, "?q=docs%20site")).map((r) => r.id)).toEqual([ext]);
-    // a target's conversations alone (a target group's "More"); an agent's leave it out
+    // The target and agent filters remain independent of working location.
     expect((await list(owner, `?target=${EXT}/echo`)).map((r) => r.id)).toContain(ext);
     expect((await list(owner, `?target=${EXT}/echo`)).every((r) => r.kind === "external")).toBe(
       true,
     );
     expect((await list(owner, `?agentId=${agentId}`)).map((r) => r.id)).not.toContain(ext);
 
-    // groups: one per agent and one per target, exactly one of agent / target set
     const g = await groups(owner);
-    const targetGroup = g.groups.find((x) => x.target !== null);
-    expect(targetGroup).toMatchObject({
-      key: `target/${EXT}/echo/${device}`,
-      agent: null,
-      target: { extension: EXT, targetKey: "echo", label: "Echo" },
-    });
-    expect(targetGroup?.conversations.map((c) => c.id)).toContain(ext);
-    const agentGroup = g.groups.find((x) => x.agent?.id === agentId);
-    expect(agentGroup).toMatchObject({ key: agentId, target: null });
-    expect(agentGroup?.conversations.map((c) => c.id)).toContain(plain);
+    expect(g.groups).toMatchObject([
+      {
+        location: { kind: "device", deviceId: device },
+        total: 2,
+        conversations: [
+          { id: plain, agent: { id: agentId } },
+          { id: ext, agent: null, external: { extension: EXT, targetKey: "echo", label: "Echo" } },
+        ],
+      },
+    ]);
     const searched = await groups(owner, "?q=docs%20site");
-    expect(searched.groups.map((x) => x.key)).toEqual([`target/${EXT}/echo/${device}`]);
-    // the groups cursor pages past a target group
-    const first = await groups(owner, "?limit=1");
-    expect(first.groups).toHaveLength(1);
-    expect(first.next).toBe(first.groups[0]?.key);
-    const second = await groups(owner, `?limit=1&after=${encodeURIComponent(first.next ?? "")}`);
-    expect(second.groups.map((x) => x.key)).not.toContain(first.groups[0]?.key);
-    expect([...first.groups, ...second.groups].map((x) => x.key).sort()).toEqual(
-      [agentId, `target/${EXT}/echo/${device}`].sort(),
-    );
+    expect(searched.groups).toMatchObject([
+      { key: g.groups[0]?.key, total: 1, conversations: [{ id: ext }] },
+    ]);
+    expect(
+      (
+        await list(
+          owner,
+          `?locationKey=${g.groups[0]?.key}&after=${(await groups(owner, "?perGroup=1")).groups[0]?.next}`,
+        )
+      ).map((c) => c.id),
+    ).toEqual([ext]);
 
     // the owner reads it, its log and its stream
     const read = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations/${ext}` });
@@ -318,10 +322,40 @@ describe("lists, reads and search", () => {
 
   it("hides them while the target is disabled and shows them again after", async () => {
     const ext = await external("Rotate the keys");
+    const sibling = await chat("Rotate the docs");
+    const prior = (await groups(owner, "?q=Rotate&perGroup=1")).groups[0];
+    const key = prior?.key ?? "";
+    const locationRef = { locationKey: key, conversationId: ext };
+    const draft = await owner({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/conversation-location?${new URLSearchParams(locationRef)}`,
+    });
+    expect(draft.json()).toEqual({ deviceId: device, project: null });
     await setFixtureExtensionEnabled(k, raw, orgId, EXT, false);
+    const history = await owner({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/conversations?limit=1&withFacets=true`,
+    });
+    expect(history.json().facets).toMatchObject([{ kind: "agent", agent: { id: agentId } }]);
+    const denied = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+      payload: {
+        locationRef,
+        agentId,
+        deviceId: device,
+        permission: { profile: "request-approval" },
+        message: { text: "revoked", clientMessageId: randomUUID() },
+      },
+    });
+    expect(denied.statusCode, denied.body).toBe(409);
+    expect(errCode(denied)).toBe("conflict");
     expect((await list(owner)).map((r) => r.id)).not.toContain(ext);
-    expect((await list(owner, "?q=Rotate")).map((r) => r.id)).toEqual([]);
-    expect((await groups(owner)).groups.some((g) => g.target !== null)).toBe(false);
+    expect((await list(owner, "?q=Rotate")).map((r) => r.id)).toEqual([sibling]);
+    expect((await groups(owner, "?q=Rotate")).groups).toMatchObject([
+      { key, total: 1, conversations: [{ id: sibling }] },
+    ]);
+    expect(await list(owner, `?locationKey=${key}&after=${prior?.next}&q=Rotate`)).toEqual([]);
     const read = await owner({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations/${ext}` });
     expect(read.statusCode).toBe(404);
     expect(errCode(read)).toBe("conversation.not_found");
@@ -339,7 +373,7 @@ describe("lists, reads and search", () => {
 
     await setFixtureExtensionEnabled(k, raw, orgId, EXT, true);
     expect((await list(owner)).map((r) => r.id)).toContain(ext);
-    expect((await groups(owner)).groups.some((g) => g.target !== null)).toBe(true);
+    expect((await groups(owner, "?q=Rotate")).groups).toMatchObject([{ key, total: 2 }]);
     const again = await owner({
       method: "GET",
       url: `/api/v1/orgs/${orgId}/conversations/${ext}`,
@@ -753,19 +787,37 @@ it("keeps target devices separate through search, both cursors and loss of a tar
     const firstId = await external("split-device old", second);
     const otherId = await external("split-device other", device);
     const lastId = await external("split-device new", second);
+    const facets = async () => {
+      const res = await owner({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations?limit=1&withFacets=true`,
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().facets.filter((f: { kind: string }) => f.kind === "target");
+    };
+    expect(await facets()).toMatchObject([
+      {
+        extension: EXT,
+        targetKey: "echo",
+        deviceId: second,
+        deviceName: "Studio",
+        deviceAvailable: true,
+      },
+      { extension: EXT, targetKey: "echo", deviceId: device },
+    ]);
     const filter = "?q=split-device&perGroup=1&limit=1";
     const first = await groups(owner, filter);
     expect(first.groups).toMatchObject([
       {
-        key: `target/${EXT}/echo/${second}`,
-        target: { deviceId: second, deviceName: "Studio", canNew: true, icon: null },
+        location: { deviceId: second, deviceName: "Studio" },
+        canNew: true,
         more: true,
         conversations: [{ id: lastId }],
       },
     ]);
     expect(
       (await groups(owner, `${filter}&after=${encodeURIComponent(first.next ?? "")}`)).groups,
-    ).toMatchObject([{ target: { deviceId: device }, conversations: [{ id: otherId }] }]);
+    ).toMatchObject([{ location: { deviceId: device }, conversations: [{ id: otherId }] }]);
     expect(
       (await list(owner, `?target=${EXT}/echo&deviceId=${second}&after=${lastId}`)).map(
         (r) => r.id,
@@ -773,13 +825,83 @@ it("keeps target devices separate through search, both cursors and loss of a tar
     ).toEqual([firstId]);
     expect((await groups(other, filter)).groups).toEqual([]);
     setFakeTargetDevices([option(device)]);
-    expect((await groups(owner, filter)).groups[0]?.target).toMatchObject({
-      deviceName: "Studio",
-      canNew: false,
+    expect((await groups(owner, filter)).groups[0]).toMatchObject({
+      location: { deviceName: "Studio" },
+      canNew: true,
     });
   } finally {
     setFakeTargetDevices([option(device)]);
   }
+});
+
+/** Seed a historical binding without making the production project columns mutable. */
+async function seedProjectSnapshot(id: string, name: string, path: string) {
+  await sql`UPDATE capybara.conversations SET project_name = ${name}, project_path = ${path}
+    WHERE id = ${id}`.execute(db);
+}
+
+it("resolves only the exact owner-visible binding behind the selected location", async () => {
+  const old = await chat("location-alias old");
+  const recent = await chat("location-alias current");
+  const path = "/workspace/team";
+  for (const [name, id] of [
+    ["alpha", old],
+    ["beta", recent],
+  ] as const) {
+    await db
+      .insertInto("device_projects")
+      .values({ device_id: device, name, path, created_by: ownerId, confirmed_at: new Date() })
+      .execute();
+    await seedProjectSnapshot(id, name, path);
+  }
+  const group = (await groups(owner, "?q=location-alias")).groups[0];
+  expect(group).toMatchObject({
+    total: 2,
+    canNew: true,
+    location: { kind: "project", project: { name: "beta", path } },
+  });
+  const key = group?.key ?? "";
+  const resolve = (id?: string, accountId = ownerId, locationKey = key) =>
+    withOrgScope(orgId, () =>
+      k.app.get(ConversationLocations).resolveLocation(orgId, accountId, locationKey, id),
+    );
+  expect(await resolve()).toEqual({ deviceId: device, project: { name: "beta", path } });
+  expect(await resolve(old)).toEqual({ deviceId: device, project: { name: "alpha", path } });
+  await db
+    .updateTable("devices")
+    .set({
+      report: JSON.stringify({
+        revision: "new-home",
+        description: { en: "New home" },
+        limits: [],
+        reset: false,
+        home: `${path}/me`,
+      }),
+    })
+    .where("id", "=", device)
+    .execute();
+  expect(await resolve(old)).toBeNull();
+  expect((await groups(owner, "?q=location-alias")).groups[0]).toMatchObject({ canNew: false });
+  await db.updateTable("devices").set({ report: null }).where("id", "=", device).execute();
+  expect(await resolve(old, otherId)).toBeNull();
+  expect(await resolve(old, ownerId, "0".repeat(64))).toBeNull();
+  expect(await resolve(await chat("unrelated device-only"))).toBeNull();
+  await db
+    .updateTable("device_projects")
+    .set({ path: "/replacement" })
+    .where("device_id", "=", device)
+    .where("name", "=", "alpha")
+    .execute();
+  expect(await resolve(old)).toBeNull();
+  expect((await groups(owner, "?q=location-alias%20old")).groups).toMatchObject([
+    { key, canNew: false },
+  ]);
+  await db
+    .updateTable("conversations")
+    .set({ deleted_at: new Date() })
+    .where("id", "=", recent)
+    .execute();
+  expect(await resolve(recent)).toBeNull();
 });
 
 it("keeps the creation key across list, group and detail reads without matching old rows to live targets", async () => {
@@ -821,11 +943,345 @@ it("keeps the creation key across list, group and detail reads without matching 
     const group = (await groups(owner)).groups.find((g) =>
       g.conversations.some((c) => c.id === id),
     );
-    expect(group?.target).toMatchObject({ icon });
+    expect(group?.conversations.find((c) => c.id === id)?.external).toMatchObject({ icon });
     expect(group?.conversations.find((c) => c.id === old)?.external).toMatchObject({ icon: null });
-    expect(targets).toHaveBeenCalledTimes(1);
+    expect(targets).not.toHaveBeenCalled();
   } finally {
     resolve.mockRestore();
     targets.mockRestore();
+  }
+});
+
+async function launchFixture(name: string) {
+  const path = `/workspace/${name}`;
+  const conversationId = await chat(name);
+  await db
+    .insertInto("device_projects")
+    .values({
+      device_id: device,
+      name,
+      path,
+      created_by: ownerId,
+      confirmed_at: new Date(),
+    })
+    .execute();
+  await seedProjectSnapshot(conversationId, name, path);
+  const locationKey = (await groups(owner, `?q=${name}`)).groups[0]?.key ?? "";
+  const locationRef = { locationKey, conversationId };
+  const replace = () =>
+    db
+      .updateTable("device_projects")
+      .set({ path: `${path}-new` })
+      .where("device_id", "=", device)
+      .where("name", "=", name)
+      .execute();
+  return { locationRef, path, replace };
+}
+
+it("returns only the location for a valid draft in the owner's session", async () => {
+  const { locationRef, path } = await launchFixture("launch-draft");
+  const url = `/api/v1/orgs/${orgId}/conversation-location?${new URLSearchParams(locationRef)}`;
+  const draft = await owner({ method: "GET", url });
+  expect(draft.statusCode, draft.body).toBe(200);
+  expect(draft.json()).toEqual({ deviceId: device, project: { name: "launch-draft", path } });
+  const { token } = await apiTokensFor(db).createService(orgId, {
+    name: "bot",
+    role: "admin",
+    createdBy: ownerId,
+  });
+  for (const [r, status, code] of [
+    [await k.http.inject({ method: "GET", url }), 401, "auth.required"],
+    [
+      await k.http.inject({ method: "GET", url, headers: { authorization: `Bearer ${token}` } }),
+      403,
+      "forbidden",
+    ],
+    [await owner({ method: "GET", url: url.replace(orgId, randomUUID()) }), 404, "org.not_found"],
+    [
+      await owner({ method: "GET", url: url.replace(locationRef.locationKey, "bad") }),
+      400,
+      "validation_failed",
+    ],
+    [await other({ method: "GET", url }), 409, "conflict"],
+  ] as const) {
+    expect(r.statusCode, r.body).toBe(status);
+    expect(errCode(r)).toBe(code);
+  }
+  await db
+    .updateTable("devices")
+    .set({ deleted_at: new Date() })
+    .where("id", "=", device)
+    .execute();
+  try {
+    const removed = await owner({ method: "GET", url });
+    expect(removed.statusCode).toBe(409);
+    expect(errCode(removed)).toBe("conflict");
+    const calls = fakeTargetCalls().length;
+    const start = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+      payload: {
+        locationRef,
+        target: { extension: EXT, targetKey: "echo" },
+        deviceId: device,
+        project: "launch-draft",
+        message: { text: "removed", clientMessageId: randomUUID() },
+      },
+    });
+    expect(start.statusCode, start.body).toBe(409);
+    expect(errCode(start)).toBe("conflict");
+    expect(fakeTargetCalls()).toHaveLength(calls);
+  } finally {
+    await db.updateTable("devices").set({ deleted_at: null }).where("id", "=", device).execute();
+  }
+});
+
+it.each([
+  { kind: "native", pin: "location" },
+  { kind: "external", pin: "location" },
+  { kind: "native", pin: "project" },
+  { kind: "external", pin: "project" },
+])(
+  "checks the $kind $pin before work and at commit, replaying only an identical send",
+  async ({ kind, pin }) => {
+    const project = `launch-${kind}-${pin}`;
+    const { locationRef, path, replace } = await launchFixture(project);
+    const url = `/api/v1/orgs/${orgId}/conversations/first-message`;
+    const message = { text: "hello", clientMessageId: randomUUID() };
+    const projectBinding = createHash("sha256")
+      .update(JSON.stringify([device, project, path]))
+      .digest("hex");
+    const body = {
+      deviceId: device,
+      project,
+      ...(pin === "location" ? { locationRef } : { projectBinding }),
+      message,
+      ...(kind === "native"
+        ? { agentId, permission: { profile: "request-approval" } }
+        : { target: { extension: EXT, targetKey: "echo" } }),
+    };
+    const send = (changes: Record<string, unknown> = {}) =>
+      owner({ method: "POST", url, payload: { ...body, ...changes } });
+    const refused = async (changes: Record<string, unknown>) => {
+      const r = await send(changes);
+      expect(r.statusCode, r.body).toBe(409);
+      expect(errCode(r)).toBe("conflict");
+    };
+    const forged = { locationRef: { ...locationRef, locationKey: "0".repeat(64) } };
+    const calls = fakeTargetCalls().length;
+    if (pin === "location") {
+      await refused(forged);
+      await refused({ deviceId: undefined });
+      await refused({ deviceId: randomUUID() });
+      await refused({ project: undefined });
+      await refused({ project: "beta" });
+      await refused({ projectBinding: "0".repeat(64) });
+    } else {
+      for (const invalid of [
+        { deviceId: undefined },
+        { project: undefined },
+        { projectBinding: "A".repeat(64) },
+      ]) {
+        expect(errCode(await send(invalid))).toBe("validation_failed");
+      }
+    }
+    expect(fakeTargetCalls()).toHaveLength(calls);
+    if (kind === "native")
+      await refused({ permission: { profile: "full-access", consentScopeRevision: "expired" } });
+    const created = await send();
+    expect(created.statusCode, created.body).toBe(201);
+    expect(created.json().conversation).toMatchObject({
+      deviceId: device,
+      project: { name: project, path },
+    });
+    const projects = k.app.get(DeviceProjectsService);
+    const resolve = projects.resolveForBinding.bind(projects);
+    const check = vi
+      .spyOn(projects, "resolveForBinding")
+      .mockImplementationOnce(async (...args) => {
+        const before = await resolve(...args);
+        await replace();
+        return before;
+      });
+    const nextMessage = { text: "race", clientMessageId: randomUUID() };
+    try {
+      await refused({ message: nextMessage });
+      expect(check).toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
+    const before = fakeTargetCalls().length;
+    const { providers } = await withOrgScope(orgId, () =>
+      k.app.get(ExtensionPointDefaults).providersFor<ConversationTarget>(orgId, TARGET_POINT),
+    );
+    const provider = providers.find((p) => p.extension === EXT);
+    if (!provider) throw new Error("missing test provider");
+    const targets = vi.spyOn(provider.impl, "targets");
+    const files = vi.spyOn(k.app.get(DeviceProjectFilesService), "statAll");
+    try {
+      await refused({
+        message:
+          kind === "native"
+            ? {
+                ...nextMessage,
+                text: "\uFFFC",
+                tokens: [{ type: "projectFile", path: "README.md" }],
+              }
+            : nextMessage,
+      });
+      expect(files).not.toHaveBeenCalled();
+      expect(targets).not.toHaveBeenCalled();
+    } finally {
+      files.mockRestore();
+      targets.mockRestore();
+    }
+    const replay = await send();
+    expect(replay.statusCode, replay.body).toBe(200);
+    expect(replay.json().conversation.id).toBe(created.json().conversation.id);
+    if (pin === "location") await refused(forged);
+    else {
+      await refused({ projectBinding: undefined });
+      await refused({ projectBinding: "0".repeat(64) });
+    }
+    expect(fakeTargetCalls()).toHaveLength(before);
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select("id")
+        .where("create_request_id", "=", nextMessage.clientMessageId)
+        .execute(),
+    ).toEqual([]);
+  },
+);
+
+it.each(["file", "skill"])(
+  "rejects expired location consent before reading a project %s",
+  async (kind) => {
+    const project = `launch-expired-${kind}`;
+    const { locationRef } = await launchFixture(project);
+    const clientMessageId = randomUUID();
+    const files = vi.spyOn(k.app.get(DeviceProjectFilesService), "statAll");
+    const skills = vi.spyOn(k.app.get(SkillInvoker), "prepare");
+    try {
+      const res = await owner({
+        method: "POST",
+        url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+        payload: {
+          agentId,
+          deviceId: device,
+          project,
+          locationRef,
+          permission: { profile: "full-access", consentScopeRevision: "expired" },
+          message:
+            kind === "file"
+              ? {
+                  clientMessageId,
+                  text: "\uFFFC",
+                  tokens: [{ type: "projectFile", path: "README.md" }],
+                }
+              : { clientMessageId, text: "deploy", skill: { name: "project:deploy" } },
+        },
+      });
+      expect(files).not.toHaveBeenCalled();
+      expect(skills).not.toHaveBeenCalled();
+      expect(res.statusCode, res.body).toBe(409);
+      expect(errCode(res)).toBe("conflict");
+      expect(
+        await db
+          .selectFrom("conversations")
+          .select("id")
+          .where("create_request_id", "=", clientMessageId)
+          .execute(),
+      ).toEqual([]);
+    } finally {
+      files.mockRestore();
+      skills.mockRestore();
+    }
+  },
+);
+
+it("keeps sidebar first-send IDs separate from direct creation while replaying direct sends", async () => {
+  const project = "launch-replay";
+  const { locationRef } = await launchFixture(project);
+  const url = `/api/v1/orgs/${orgId}/conversations`;
+  const clientMessageId = randomUUID();
+  const sidebar = (id: string) =>
+    owner({
+      method: "POST",
+      url: `${url}/first-message`,
+      payload: {
+        agentId,
+        deviceId: device,
+        project,
+        locationRef,
+        permission: { profile: "request-approval" },
+        message: { text: "sidebar", clientMessageId: id },
+      },
+    });
+  const direct = (id: string) =>
+    owner({
+      method: "POST",
+      url,
+      payload: {
+        agentId,
+        message: { text: "direct", clientMessageId: id },
+      },
+    });
+  const created = await sidebar(clientMessageId);
+  expect(created.statusCode, created.body).toBe(201);
+  const denied = await direct(clientMessageId);
+  expect(denied.statusCode, denied.body).toBe(409);
+  expect(errCode(denied)).toBe("conflict");
+  const directId = randomUUID();
+  const first = await direct(directId);
+  expect(first.statusCode, first.body).toBe(201);
+  const retry = await direct(directId);
+  expect(retry.statusCode, retry.body).toBe(200);
+  expect(retry.json().conversation.id).toBe(first.json().conversation.id);
+  const reversed = await sidebar(directId);
+  expect(reversed.statusCode, reversed.body).toBe(409);
+  expect(errCode(reversed)).toBe("conflict");
+});
+
+it("rejects reuse of an external send ID before a native draft reads the device", async () => {
+  const project = "launch-cross-kind";
+  const { locationRef } = await launchFixture(project);
+  const clientMessageId = randomUUID();
+  const url = `/api/v1/orgs/${orgId}/conversations/first-message`;
+  const first = await owner({
+    method: "POST",
+    url,
+    payload: {
+      deviceId: device,
+      target: { extension: EXT, targetKey: "echo" },
+      message: { text: "external first", clientMessageId, locale: "en" },
+    },
+  });
+  expect(first.statusCode, first.body).toBe(201);
+  const files = vi
+    .spyOn(k.app.get(DeviceProjectFilesService), "statAll")
+    .mockResolvedValue({ missing: [] });
+  try {
+    const replay = await owner({
+      method: "POST",
+      url,
+      payload: {
+        agentId,
+        deviceId: device,
+        project,
+        locationRef,
+        permission: { profile: "request-approval" },
+        message: {
+          clientMessageId,
+          text: "\uFFFC",
+          tokens: [{ type: "projectFile", path: "README.md" }],
+        },
+      },
+    });
+    expect(files).not.toHaveBeenCalled();
+    expect(replay.statusCode, replay.body).toBe(409);
+    expect(errCode(replay)).toBe("conflict");
+  } finally {
+    files.mockRestore();
   }
 });

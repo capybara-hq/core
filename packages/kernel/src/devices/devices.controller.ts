@@ -211,6 +211,7 @@ export class DevicesController {
   ): Promise<ProjectFileList> {
     const p = requireUser(principal);
     return this.files.list(org.orgId, p.account.id, params.id, params.name, {
+      ...(query.projectBinding !== undefined && { projectBinding: query.projectBinding }),
       ...(query.path !== undefined && { path: query.path }),
       ...(query.q !== undefined && { q: query.q }),
     });

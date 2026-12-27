@@ -412,23 +412,7 @@ describe("onboarding progress", () => {
     const { client } = render(
       shellOf(memberMe("member"), {
         readiness: active,
-        groups: {
-          groups: [
-            {
-              key: "recent",
-              target: null,
-              agent: {
-                id: "recent",
-                name: "Recent",
-                profile: { avatar: null, updatedAt: "2026-11-30T00:00:00.000Z" },
-              },
-              latestAt: "2026-11-30T00:00:00.000Z",
-              conversations: [],
-              more: false,
-            },
-          ],
-          next: null,
-        },
+        groups: { groups: [], recentAgentIds: ["recent"], archivedCount: 0, next: null },
       }),
     );
     await userEvent.click(entry(1, 2));

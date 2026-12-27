@@ -542,17 +542,32 @@ export function seeded(): QueryClient {
   );
   qc.setQueryData(acceptanceRulesQuery(ORG).queryKey, { items: [], directedDefault: "auto" });
   qc.setQueryData(conversationListQuery(ORG).queryKey, {
+    facets: [
+      ...new Map(
+        CONVERSATIONS.flatMap(({ agent }) =>
+          agent ? [[agent.id, { kind: "agent" as const, agent }] as const] : [],
+        ),
+      ).values(),
+    ],
     conversations: CONVERSATIONS,
     next: null,
     total: 42,
   });
   qc.setQueryData(conversationGroupsQuery(ORG).queryKey, {
-    groups: AGENTS.map((a) => ({
-      agent: { id: a.id, name: a.definition.name, profile: a.profile },
-      latestAt: RECENT,
-      conversations: [],
-      more: false,
-    })),
+    recentAgentIds: [...new Set(CONVERSATIONS.flatMap((c) => (c.agent ? [c.agent.id] : [])))],
+    archivedCount: 0,
+    groups: [
+      {
+        key: "loc_unbound",
+        location: { kind: "unbound" },
+        canNew: false,
+        total: CONVERSATIONS.length,
+        latestAt: RECENT,
+        conversations: CONVERSATIONS,
+        more: false,
+        next: null,
+      },
+    ],
     next: null,
   });
   qc.setQueryData(inboxQuery(ORG).queryKey, { items: INBOX_ITEMS, truncated: false });

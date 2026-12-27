@@ -20,16 +20,23 @@ export const searchFields = {
   archived: z.enum(["1"]).optional(),
 };
 
+export const LocationKey = z
+  .string()
+  .length(64)
+  .regex(/^[0-9a-f]+$/);
+
+export const LocationReference = z.strictObject({
+  locationKey: LocationKey,
+  conversationId: z.string().min(1).max(100),
+});
+
 export const ListQuery = z.object({
   after: z.string().min(1).max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
-  /** Only this agent's conversations (the sidebar's per-group "More"). */
+  locationKey: LocationKey.optional(),
   deviceId: z.string().min(1).max(100).optional(),
   agentId: z.string().min(1).max(100).optional(),
-  /**
-   * Only the external conversations with this target, as `<extension>/<targetKey>` (a target
-   * group's "More", local agents spec Part 2).
-   */
+  /** Only external conversations with this target, as <extension>/<targetKey>. */
   target: z
     .string()
     .max(164)
@@ -43,6 +50,7 @@ export const ListQuery = z.object({
    * `false`: no count is selected (the count costs O(matches); a polled list never asks for it).
    */
   withTotal: z.enum(["true", "false"]).optional(),
+  withFacets: z.enum(["true", "false"]).optional(),
   ...searchFields,
 });
 

@@ -41,7 +41,11 @@ export class InvocableSkillsController {
         p.account.id,
         q.conversationId,
         q.deviceId !== undefined && q.project !== undefined
-          ? { deviceId: q.deviceId, project: q.project }
+          ? {
+              deviceId: q.deviceId,
+              project: q.project,
+              ...(q.projectBinding !== undefined && { projectBinding: q.projectBinding }),
+            }
           : undefined,
       ),
     };

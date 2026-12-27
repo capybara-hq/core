@@ -5,7 +5,7 @@ import { cleanup, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { frameElement, renderFrame, shellOf } from "./support/shell";
+import { frameElement, locationHistory, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -64,6 +64,28 @@ describe("the collapsible sidebar", () => {
     expect(html.match(/data-collapsed="true"/g)?.length).toBe(2);
     expect(html).toContain('data-mode="full"');
     expect(html).toContain('data-mode="rail"');
+  });
+
+  it("remembers a collapsed location only for this viewer and view", async () => {
+    const shell = shellOf(undefined, { groups: locationHistory() });
+    const key = `cap.sidebar.collapsed.o1.${shell.me.account.id}.live.all`;
+    try {
+      renderFrame(shell);
+      await userEvent.click(screen.getByRole("button", { name: "Mac" }));
+      expect(JSON.parse(localStorage.getItem(key) ?? "[]")).toEqual(["abc"]);
+      cleanup();
+      renderFrame(
+        shellOf(
+          { ...shell.me, account: { ...shell.me.account, id: "other" } },
+          { groups: locationHistory() },
+        ),
+      );
+      expect(screen.getByRole("button", { name: "Mac" }).getAttribute("aria-expanded")).toBe(
+        "true",
+      );
+    } finally {
+      localStorage.removeItem(key);
+    }
   });
 
   it("the shortcut toggles it", async () => {

@@ -608,9 +608,6 @@
   "apps/web/src/components/shell/OrgChooser.tsx": {
     "nestedTernaries": 2
   },
-  "apps/web/src/components/shell/conversations.tsx": {
-    "nestedTernaries": 6
-  },
   "apps/web/src/components/shell/path.ts": {
     "nestedTernaries": 2
   },
@@ -653,7 +650,7 @@
     "nestedTernaries": 1
   },
   "apps/web/src/lib/conversations.ts": {
-    "lines": 1797
+    "lines": 1763
   },
   "apps/web/src/lib/devices.ts": {
     "nestedTernaries": 1
@@ -678,10 +675,10 @@
     "nestedTernaries": 1
   },
   "apps/web/src/lib/query/conversation.ts": {
-    "lines": 918
+    "lines": 917
   },
   "apps/web/src/lib/query/keys.ts": {
-    "lines": 1083
+    "lines": 1082
   },
   "apps/web/src/lib/query/paged.ts": {
     "complexFunctions": 1,
@@ -936,7 +933,7 @@
     "nestedTernaries": 5
   },
   "packages/design/src/i18n.ts": {
-    "lines": 1620
+    "lines": 1535
   },
   "packages/design/src/layout/index.tsx": {
     "nestedTernaries": 2
@@ -976,9 +973,8 @@
     "nestedTernaries": 1
   },
   "packages/design/src/shell/sidebar-conversations.tsx": {
-    "lines": 822,
     "complexFunctions": 1,
-    "nestedTernaries": 2
+    "nestedTernaries": 1
   },
   "packages/design/src/shell/sidebar.tsx": {
     "lines": 1419,
@@ -1405,7 +1401,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/conversations/conversations.controller.ts": {
-    "lines": 1015
+    "lines": 985
   },
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
@@ -1415,7 +1411,7 @@
     "complexFunctions": 1
   },
   "packages/kernel/src/conversations/external/external-conversations.service.ts": {
-    "lines": 2368,
+    "lines": 2353,
     "complexFunctions": 3,
     "nestedTernaries": 1
   },
@@ -2338,7 +2334,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/skills/invoke.ts": {
-    "lines": 846,
+    "lines": 832,
     "nestedTernaries": 2
   },
   "packages/kernel/src/skills/package.ts": {

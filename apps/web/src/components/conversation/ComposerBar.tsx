@@ -679,7 +679,7 @@ export function ComposerBar({
   /**
    * Keep the owner's draft binding while blocked. Only a different binding drops its tokens.
    */
-  project?: { deviceId: string; name: string; path?: string } | undefined;
+  project?: { deviceId: string; name: string; path: string } | undefined;
   projectBlocked?: boolean;
   /**
    * The conversation takes text only (a local agent's, external conversations): the + button is
@@ -782,12 +782,14 @@ export function ComposerBar({
   useEffect(() => {
     if (projectAt.current === projectKey) return;
     projectAt.current = projectKey;
-    const cur = segmentsNow.current;
-    if (cur.some((s) => isToken(s) && s.kind === "projectFile")) {
-      putSegments(withoutTokens(cur, (x) => x.kind === "projectFile"));
-    }
+    const projectSkill = pickedSkill?.source === "project";
+    const drop = (x: ComposerTokenData) =>
+      x.kind === "projectFile" || (projectSkill && x.kind === "skill");
+    if (segmentsNow.current.some((s) => isToken(s) && drop(s)))
+      putSegments(withoutTokens(segmentsNow.current, drop));
+    if (projectSkill) setPickedSkill(null);
     setListUnsupported(null);
-  }, [projectKey, putSegments]);
+  }, [projectKey, pickedSkill, putSegments]);
 
   // A new agent (a new conversation's picker) has other skills: the skill token goes.
   // (a change, not the mount: a given-back draft keeps its token)
@@ -795,10 +797,8 @@ export function ComposerBar({
   useEffect(() => {
     if (agentAt.current === agentId) return;
     agentAt.current = agentId;
-    const cur = segmentsNow.current;
-    if (cur.some((s) => isToken(s) && s.kind === "skill")) {
-      putSegments(withoutTokens(cur, (x) => x.kind === "skill"));
-    }
+    if (segmentsNow.current.some((s) => isToken(s) && s.kind === "skill"))
+      putSegments(withoutTokens(segmentsNow.current, (x) => x.kind === "skill"));
     setPickedSkill(null);
   }, [agentId, putSegments]);
 

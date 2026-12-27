@@ -3857,7 +3857,7 @@ States: `text`, `box`, `group`
 
 ### 6.30 Avatar and AvatarPicker
 
-An agent's picture (a person's, as a circle, below), everywhere an agent appears (the new conversation page, the agent picker, the agent list rows, the agent page head, the conversation title bar, the sidebar group titles; agent profile design §2.3).
+An agent's picture (a person's, as a circle, below), everywhere an agent appears (the new conversation page, the agent picker, the agent list rows, the agent page head, the conversation title bar, the sidebar conversation rows; agent profile design §2.3).
 
 - `Avatar({ value, name, size })`, `size` 16, 24, 28, 40 or 64, a square of that size. `value` is one of:
   - `{ kind: "preset", id }`: one of the ten pixel animals (`AVATAR_PRESETS`): 水豚 / Capybara, 黑熊 / Black bear, 熊猫 / Panda, 大象 / Elephant, 狐狸 / Fox, 猫头鹰 / Owl, 企鹅 / Penguin, 兔子 / Rabbit, 乌龟 / Turtle, 鲸 / Whale (ids `capybara`, `black-bear`, `panda`, `elephant`, `fox`, `owl`, `penguin`, `rabbit`, `turtle`, `whale`). Each is a 12×12 bitmap drawn like the Logo (§3: solid squares, `shape-rendering: crispEdges`, no outline, no anti-aliasing), one SVG path per palette color, on its ground color. The palette values and the ground are token names (`avatar-*`, and `accent` for the capybara, §2.1), so no color literal is involved. The pixel unit is the whole number nearest to `size / 12` (16: 1, 24: 2, 28: 2, 40: 3, 64: 5), the drawing centred in the square; every size holds the whole drawing, nothing is clipped.
@@ -3910,8 +3910,8 @@ States: `presets`, `sizes`, `initial`, `person`, `title-bar`, `sidebar-row`, `li
 | avatar[data-shape=circle][data-size=64] | person | border-top-left-radius | 50% |
 | avatar | title-bar | width | 16 |
 | avatar | title-bar | height | 16 |
-| group-label avatar | sidebar-row | width | 16 |
-| group-label avatar | sidebar-row | height | 16 |
+| conversation avatar | sidebar-row | width | 16 |
+| conversation avatar | sidebar-row | height | 16 |
 | avatar | list-row | width | 28 |
 | avatar | list-row | height | 28 |
 | avatar-tile | picker | width | 48 |

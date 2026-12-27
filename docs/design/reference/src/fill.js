@@ -76,19 +76,20 @@
       c.activity && !o.archived
         ? `<span class="r-conv-dot" data-activity="${c.activity}" aria-hidden="true"></span>`
         : "";
-    const menu = isCurrent
+    const avatar = `<span class="r-location-avatar" title="${esc(c.agentName)}">${esc(Array.from(c.agentName)[0])}${dot}</span>`;
+    const menu = st
       ? `<button class="r-row-menu" aria-label="会话操作">${icon("more-horizontal", 14)}</button>`
-      : "";
-    return `<div class="r-conv-row"${isCurrent ? ' data-current="true"' : ""}${state(st)}>${dot}<a class="r-conv" href="#" title="${esc(text)}"${isCurrent ? ' aria-current="page"' : ""}><span class="r-ellipsis">${esc(text)}</span></a>${menu}</div>`;
+      : `<time class="r-location-time">${esc(c.updatedAt.slice(5,10))}</time>`;
+    return `<div class="r-conv-row"${isCurrent ? ' data-current="true"' : ""}${state(st)}>${avatar}<a class="r-conv" href="#" title="${esc(text)}"${isCurrent ? ' aria-current="page"' : ""}><span class="r-ellipsis">${esc(text)}</span></a>${menu}</div>`;
   }
 
   function group(g, o) {
-    const collapsed = (o.collapsed || []).includes(g.agentId);
-    const plus = o.archived
+    const collapsed = (o.collapsed || []).includes(g.key);
+    const plus = o.archived || g.kind === "unbound"
       ? ""
-      : `<button class="r-icon-btn" data-step="dense" aria-label="${esc(F.SIDEBAR_COPY.newConversationIn.replace("{agent}", g.agentName))}">${icon("plus", 14)}</button>`;
-    const head = `<div class="r-group-head"${state(o.hover === g.agentId ? "hover" : "")}>
-      <button class="r-group-toggle" aria-expanded="${!collapsed}" title="${esc(g.agentName)}"><span class="r-ellipsis">${esc(g.agentName)}</span>${icon(collapsed ? "chevron-right" : "chevron-down", 12)}</button>${plus}
+      : `<button class="r-icon-btn" data-step="dense" aria-label="${esc(F.SIDEBAR_COPY.newConversationIn.replace("{location}", g.title))}">${icon("plus", 14)}</button>`;
+    const head = `<div class="r-group-head"${state(o.hover === g.key ? "hover" : "")}>
+      <button class="r-group-toggle" aria-expanded="${!collapsed}" title="${esc(g.title)}">${icon(collapsed ? "chevron-right" : "chevron-down", 12)}${icon({folder:"folder", device:"cpu", unbound:"inbox"}[g.kind], 14)}<span class="r-ellipsis">${esc(g.title)}</span><span class="r-location-count">${g.count}</span></button>${plus}
     </div>`;
     if (collapsed) return `<div class="r-group">${head}</div>`;
     const more = g.more ? `<button class="r-conv-more">${esc(F.SIDEBAR_COPY.more)}</button>` : "";
@@ -138,7 +139,7 @@
               (c.title ?? "").toLowerCase().includes(q),
           ),
         }))
-        .filter((g) => g.conversations.length > 0);
+        .filter((g) => g.conversations.length > 0).map(g => ({...g, count:g.conversations.length}));
       // the panel empty state, as the empty list draws it
       if (groups.length === 0)
         return sidebarEmpty(
@@ -156,13 +157,10 @@
   function conversations(o) {
     const C = F.SIDEBAR_COPY;
     const n = F.ARCHIVED_COUNT_FIXTURE;
-    // the archived list's icon button sits in the head before the filter (spec §6.13), shown
-    // while the plain list is up
-    const archive =
-      !o.archived && !o.state
-        ? `<button class="r-icon-btn" data-step="dense" aria-label="${esc(C.archived)} · ${n}" title="${esc(C.archived)} · ${n}">${icon("archive", 14)}</button>`
-        : "";
-    const head = `<div class="r-sb-convs-head"><span class="r-sb-section">${esc(C.conversations)}</span>${archive}<button class="r-icon-btn" data-step="dense" aria-label="${esc(C.filter)}"${o.filter ? ' data-active="true"' : ""}>${icon("filter", 14)}</button></div>`;
+    const archive = !o.archived && !o.state
+      ? `<button class="r-sb-archived">${icon("archive",14)}<span class="r-ellipsis">${esc(C.archived)} · ${n}</span></button>`
+      : "";
+    const head = `<div class="r-sb-convs-head"><span class="r-sb-section">${esc(C.conversations)}</span><button class="r-icon-btn" data-step="dense" aria-label="${esc(C.filter)}"${o.filter ? ' data-active="true"' : ""}>${icon("filter", 14)}</button></div>`;
     const filter = o.filter
       ? `<div class="r-sb-filter"><input class="r-input r-sb-filter-input" placeholder="${esc(C.filterQuery)}" aria-label="${esc(C.filterQuery)}"${o.query ? ` value="${esc(o.query)}"` : ""}><div class="r-seg r-seg-fill r-sb-filter-seg" role="radiogroup" aria-label="会话状态">${C.states
           .map((label, i) => `<button role="radio" aria-checked="${["all", "running", "waiting"][i] === o.filter}">${esc(label)}</button>`)
@@ -171,7 +169,7 @@
     const back = o.archived
       ? `<button class="r-sb-archived" data-back="true">${icon("arrow-left", 14)}<span class="r-ellipsis">${esc(C.archived)} · ${n}</span></button>`
       : "";
-    return `<div class="r-sb-convs" aria-label="${esc(C.conversations)}">${head}${filter}${back}${conversationList(o)}</div>`;
+    return `<div class="r-sb-convs" aria-label="${esc(C.conversations)}">${head}${filter}${back}${conversationList(o)}${archive}</div>`;
   }
 
   function orgBlock(o) {

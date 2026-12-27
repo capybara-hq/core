@@ -983,14 +983,34 @@ div.r-textarea textarea {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  height: var(--cb-row-dense);
-  padding: 0 var(--cb-space-1) 0 var(--cb-pad-dense-x);
+  height: var(--cb-space-8);
+  padding: 0 var(--cb-space-1) 0 var(--cb-space-4);
   border-radius: var(--cb-radius-sm);
 }
 .r-conv-row[data-current="true"] {
   background: var(--cb-sidebar-active);
 }
+.r-location-count,
+.r-location-time {
+  flex: none;
+  color: var(--cb-muted);
+  font-size: var(--cb-type-micro-size);
+}
+.r-location-avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--cb-hover);
+  font-size: var(--cb-type-micro-size);
+}
 .r-conv-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
   flex: none;
   width: 6px;
   height: 6px;

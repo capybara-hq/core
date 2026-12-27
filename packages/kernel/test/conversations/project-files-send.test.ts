@@ -13,6 +13,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DeviceProjectFilesService } from "../../src/devices/device-project-files.service.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
+import { readEnrollment } from "../../src/devices/owner-consent.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -716,4 +717,70 @@ describe("project file tokens on send", () => {
       .execute();
     expect(none).toEqual([]);
   });
+});
+
+it("refuses stale grants before accessing project files on a sidebar first send", async () => {
+  const d = await owned();
+  const machine = await connect(d);
+  const { deviceId, accountId } = d;
+  const enrollment = await readEnrollment(db, { orgId, deviceId, accountId });
+  if (!enrollment) throw new Error("Missing fixture enrollment");
+  const { machineId, ceiling } = enrollment;
+  const grant = {
+    machineId,
+    epoch: ceiling.epoch,
+    ceilingRevision: ceiling.revision,
+    expectedRevision: 0,
+    scope: { kinds: [] },
+  };
+  const conversationId = await conversation(d);
+  const url = `/api/v1/orgs/${orgId}/conversations`;
+  const groups = await d.req({ method: "GET", url: `${url}/groups` });
+  const locationRef = { locationKey: groups.json().groups[0].key, conversationId };
+  const files = vi.spyOn(k.app.get(DeviceProjectFilesService), "statAll");
+  const start = vi.spyOn(k.app.get(SandboxService), "ensureRunningForOwner");
+  const clientMessageId = randomUUID();
+  const send = (deviceGrant: Record<string, unknown>) =>
+    d.req({
+      method: "POST",
+      url: `${url}/first-message`,
+      payload: {
+        agentId,
+        deviceId,
+        project: "app",
+        locationRef,
+        message: { ...withFiles("start", "README.md"), clientMessageId },
+        permission: { profile: "approve-for-me", deviceGrant },
+      },
+    });
+  for (const stale of [
+    { machineId: randomUUID() },
+    { epoch: randomUUID() },
+    { ceilingRevision: ceiling.revision + 1 },
+    { scope: { kinds: ["outside-sandbox"] } },
+    {
+      scope: {
+        kinds: ["host-service"],
+        services: ["mock.agent"],
+        serviceScopes: { "mock.agent": {} },
+      },
+    },
+  ]) {
+    const res = await send({ ...grant, ...stale });
+    expect(files).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
+    expect(res.statusCode, res.body).toBe(409);
+    expect(errOf(res)?.code).toBe("conflict");
+  }
+  expect(statPaths(machine)).toEqual([]);
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select("id")
+      .where("create_request_id", "=", clientMessageId)
+      .execute(),
+  ).toEqual([]);
+  const accepted = await send(grant);
+  expect(accepted.statusCode, accepted.body).toBe(201);
+  expect(statPaths(machine)).toEqual([`${ROOT}/README.md`]);
 });

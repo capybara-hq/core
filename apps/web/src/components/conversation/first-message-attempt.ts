@@ -2,10 +2,59 @@ import { ApiClientError } from "../../lib/api";
 import {
   type FirstMessageRequest,
   isTargetRequest,
+  type LocationRef,
   serializeFirstMessage,
 } from "../../lib/conversations";
 import type { PermissionProfile } from "../../lib/permissions";
+import { projectBindingKey } from "../../lib/sha256";
 import type { ComposerMessage } from "./ComposerBar";
+import type { DeviceChoice } from "./useSelection";
+
+/** Keep a selected project pinned even when the user has overridden the sidebar location. */
+export function firstMessagePlace(
+  { deviceId, project, projectPath }: DeviceChoice,
+  ref: LocationRef | null,
+) {
+  return {
+    ...(ref && { locationRef: ref }),
+    ...(deviceId !== undefined && { deviceId }),
+    ...(project !== undefined && { project }),
+    ...(deviceId &&
+      project &&
+      projectPath && {
+        projectBinding: projectBindingKey(deviceId, project, projectPath),
+      }),
+  };
+}
+
+export function refusedProject(attempt: FirstMessageAttempt, error: unknown) {
+  return attempt.state === "rejected" &&
+    error instanceof ApiClientError &&
+    error.code === "device.project_outside_mode"
+    ? attempt.projectBinding
+    : undefined;
+}
+
+export function shouldRefreshDevice(attempt: FirstMessageAttempt, error: unknown): boolean {
+  return (
+    attempt.conflict ||
+    (attempt.state === "rejected" &&
+      (attempt.hasDeviceGrant ||
+        (error instanceof ApiClientError &&
+          (error.code === "device.project_not_found" ||
+            error.code === "device.project_outside_mode"))))
+  );
+}
+
+export function reviewScope(device: DeviceChoice, launch?: { agent: string; mode: string }) {
+  if (!device.deviceId || !launch) return undefined;
+  return {
+    deviceId: device.deviceId,
+    agent: launch.agent,
+    mode: launch.mode,
+    root: device.projectPath ?? `~/.capybara/workspace/${device.deviceId}`,
+  };
+}
 
 /**
  * A new conversation's first send, as one attempt (permission profiles, Task 10 slice C):
@@ -33,6 +82,7 @@ export interface FirstMessageAttempt {
   intentKey: string;
   /** The exact request body every retry sends. */
   serializedBody: string;
+  projectBinding?: string;
   /** Some send of this attempt had no definite answer. */
   hadUnknownOutcome: boolean;
   /** The latest refusal was a generic 409 conflict. */
@@ -65,6 +115,8 @@ export function firstMessageControls(orgId: string, r: FirstMessageRequest): str
       r.mode ?? null,
       r.deviceId ?? null,
       r.project ?? null,
+      r.locationRef ?? null,
+      r.projectBinding ?? null,
     ]);
   return JSON.stringify([
     orgId,
@@ -73,6 +125,8 @@ export function firstMessageControls(orgId: string, r: FirstMessageRequest): str
     r.message.effort ?? null,
     r.deviceId ?? null,
     r.project ?? null,
+    r.locationRef ?? null,
+    r.projectBinding ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
     r.permission.deviceGrant ?? null,
@@ -97,6 +151,8 @@ export function firstMessageIntent(orgId: string, r: FirstMessageRequest): strin
       r.mode ?? null,
       r.deviceId ?? null,
       r.project ?? null,
+      r.locationRef ?? null,
+      r.projectBinding ?? null,
     ]);
   const m = r.message;
   return JSON.stringify([
@@ -110,6 +166,8 @@ export function firstMessageIntent(orgId: string, r: FirstMessageRequest): strin
     m.effort ?? null,
     r.deviceId ?? null,
     r.project ?? null,
+    r.locationRef ?? null,
+    r.projectBinding ?? null,
     r.permission.profile,
     r.permission.consentScopeRevision ?? null,
     r.permission.deviceGrant ?? null,
@@ -130,6 +188,7 @@ export function startFirstMessage(
     agentId: isTargetRequest(r) ? null : r.agentId,
     clientMessageId,
     intentKey: firstMessageIntent(orgId, r),
+    ...(r.projectBinding && { projectBinding: r.projectBinding }),
     serializedBody: serializeFirstMessage(r, clientMessageId),
     hadUnknownOutcome: false,
     conflict: false,

@@ -228,6 +228,15 @@ describe("a first message to a local agent", () => {
     expect(recoverableFor([lost], firstMessageIntent("o1", toTarget()))).toBe(lost);
   });
 
+  it("distinguishes same-name project replacements on both first-send paths", () => {
+    for (const base of [request(), toTarget()]) {
+      const oldRoot = { ...base, project: "core", projectBinding: "a".repeat(64) };
+      const replacement = { ...oldRoot, projectBinding: "b".repeat(64) };
+      expect(firstMessageControls("o1", oldRoot)).not.toBe(firstMessageControls("o1", replacement));
+      expect(firstMessageIntent("o1", oldRoot)).not.toBe(firstMessageIntent("o1", replacement));
+    }
+  });
+
   it("a changed pick changes the controls the page compares", () => {
     const a: FirstMessageRequest = toTarget();
     const b: FirstMessageRequest = toTarget({ mode: "build" });

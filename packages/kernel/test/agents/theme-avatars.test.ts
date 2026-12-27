@@ -397,8 +397,14 @@ describe("theme avatars in the views", () => {
     });
     expect(groups.statusCode, groups.body).toBe(200);
     const g = (
-      groups.json() as { groups: { agent: { id: string; profile: { avatar: unknown } } }[] }
-    ).groups.find((x) => x.agent.id === a.id);
-    expect(g?.agent.profile.avatar).toEqual(view);
+      groups.json() as {
+        groups: {
+          conversations: { agent: { id: string; profile: { avatar: unknown } } | null }[];
+        }[];
+      }
+    ).groups
+      .flatMap((group) => group.conversations)
+      .find((x) => x.agent?.id === a.id);
+    expect(g?.agent?.profile.avatar).toEqual(view);
   });
 });
