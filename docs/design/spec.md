@@ -4454,11 +4454,11 @@ States: `compact-list`, `compact-detail`, `two-pane`
 <!-- size-table: list-detail -->
 | Part | State | Property | Value |
 |---|---|---|---|
-| float-btn | compact-list | width | touch.float |
+| float-btn | compact-list | width | control.prominent |
 | list-row | compact-list | height | 64 |
 | list-row | compact-list | padding-left | space.4 |
-| float-btn | compact-detail | width | touch.float |
-| float-btn | compact-detail | height | touch.float |
+| float-btn | compact-detail | width | control.prominent |
+| float-btn | compact-detail | height | control.prominent |
 | action-row | compact-detail | background-color | color.panel-2 |
 | action-row | compact-detail | border-top-color | color.line-soft |
 | action-row | compact-detail | padding-top | space.2 |
