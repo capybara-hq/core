@@ -1058,12 +1058,17 @@
     gap: var(--cb-space-1);
     padding-top: 6px;
   }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-org {
+    height: 44px;
+  }
   .cb-sidebar[data-mode="full"] .cb-sidebar-org-initial {
     width: 28px;
     height: 28px;
   }
   .cb-sidebar[data-mode="full"] .cb-sidebar-nav {
     gap: 0;
+    margin-block: calc(-1 * var(--cb-space-1));
+    padding-block: var(--cb-space-1);
   }
   /* Inset only the paint. The navigation link still owns the entire touch row. */
   .cb-sidebar[data-mode="full"] .cb-sidebar-item {

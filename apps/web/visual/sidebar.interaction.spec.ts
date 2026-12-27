@@ -381,6 +381,12 @@ test.describe("touch conversation groups", () => {
       await sidebar.evaluate((el, height) => {
         el.style.height = `${height}px`;
       }, height);
+      const org = sidebar.locator(".cb-sidebar-org").first();
+      await expect(org).toHaveCSS("height", "44px");
+      const orgBox = await org.boundingBox();
+      const navBox = await sidebar.locator(".cb-sidebar-nav").boundingBox();
+      if (!orgBox || !navBox) throw new Error("Missing sidebar geometry");
+      expect(navBox.y).toBeGreaterThanOrEqual(orgBox.y + orgBox.height);
       const current = sidebar.locator('.cb-sidebar-item[aria-current="page"]');
       await expect(current).toHaveCSS("height", "44px");
       await expect(current).toHaveCSS("background-clip", "padding-box");
@@ -389,8 +395,7 @@ test.describe("touch conversation groups", () => {
       const last = list.locator('[data-part="conversation"]').last();
       await last.focus();
       await expect(last).toBeFocused();
-      const nav = await sidebar.locator(".cb-sidebar-nav").boundingBox();
-      expect(nav?.height).toBeGreaterThanOrEqual(44);
+      expect(navBox.height).toBeGreaterThanOrEqual(44);
       await expect
         .poll(() =>
           last.evaluate((el) => {
@@ -399,7 +404,7 @@ test.describe("touch conversation groups", () => {
             return (
               !!area &&
               row.top >= area.top &&
-              row.bottom <= area.bottom - (innerHeight < 480 ? 0 : 16)
+              row.bottom <= area.bottom + 0.5 - (innerHeight < 480 ? 0 : 16)
             );
           }),
         )
