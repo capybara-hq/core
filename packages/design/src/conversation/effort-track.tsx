@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
 import { Segmented } from "../display/tabs";
 import type { PickerProps } from "./composer";
 
@@ -41,6 +41,18 @@ export function useEffortTrack(selected: string | undefined) {
     };
   }, [selected]);
   return ref;
+}
+
+export function moveEffortFocus(ev: KeyboardEvent<HTMLDivElement>) {
+  if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+  const row = ev.currentTarget.parentElement;
+  if (!row) return;
+  const all = [...row.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([data-disabled])')];
+  const at = all.indexOf(ev.currentTarget);
+  const next = all[at + (ev.key === "ArrowRight" ? 1 : -1)];
+  ev.preventDefault();
+  ev.stopPropagation();
+  next?.focus();
 }
 
 export function SegmentedItems({ title, picker }: { title: string; picker: PickerProps }) {

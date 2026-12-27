@@ -18,7 +18,7 @@ import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import { SIZES } from "../tokens";
-import { useEffortTrack } from "./effort-track";
+import { moveEffortFocus, useEffortTrack } from "./effort-track";
 
 // The menus of the conversation page (spec §6.7, §6.16.1, §6.16.3, §6.16.18): the title menu,
 // More, the composer pickers and the right panel's switcher. Unlike the generic Menu they carry
@@ -440,19 +440,6 @@ function DescribedItem({
 function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): JSX.Element {
   const id = useId();
   const track = useEffortTrack(e.items.find((it) => it.checked)?.id);
-  const move = (ev: KeyboardEvent<HTMLDivElement>) => {
-    if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
-    const row = ev.currentTarget.parentElement;
-    if (!row) return;
-    const all = [
-      ...row.querySelectorAll<HTMLElement>('[role="menuitemradio"]:not([data-disabled])'),
-    ];
-    const at = all.indexOf(ev.currentTarget);
-    const next = all[at + (ev.key === "ArrowRight" ? 1 : -1)];
-    ev.preventDefault();
-    ev.stopPropagation();
-    next?.focus();
-  };
   return (
     <div ref={track} className="cb-cmenu-segments" data-part="menu-segments">
       <div className="cb-cmenu-effort-label" data-part="menu-effort-label" id={`${id}-label`}>
@@ -469,7 +456,7 @@ function Segments({ e }: { e: Extract<ConvMenuEntry, { kind: "segments" }> }): J
             role="menuitemradio"
             aria-checked={it.checked === true}
             disabled={it.disabled}
-            onKeyDown={move}
+            onKeyDown={moveEffortFocus}
             onSelect={(ev) => {
               ev.preventDefault();
               e.onSelect(it.id);
