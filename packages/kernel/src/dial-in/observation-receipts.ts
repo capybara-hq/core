@@ -35,7 +35,7 @@ const BASE =
   MATCH_OBSERVATION_SERVICE +
   `
 local key = KEYS[4]
-local owner = connection..':'..ARGV[3]..':'..ARGV[4]..':'..ARGV[5]
+local owner = server..':'..connection..':'..ARGV[3]..':'..ARGV[4]..':'..ARGV[5]
 local time = redis.call('TIME')
 local now = time[1]*1000 + math.floor(time[2]/1000)
 local function fresh(sample)

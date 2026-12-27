@@ -54,6 +54,14 @@ if ttl <= 0 then return 0 end
 local keep = ttl + ${LIVE_MS}
 `;
 
+// AOF can restore the entire lease and active generation inside a receipt's lifetime.
+// Compare the process identity in the same script as every serving operation.
+// Restricted INFO access disables observations, but never blocks shutdown.
+const SERVER = `
+local server = string.match(redis.call('INFO','server'), 'run_id:(%x+)%s')
+if not server or #server ~= 40 then return 0 end
+`;
+
 // The separate spent key prevents recreating a spent reservation if the active hash is evicted.
 // Neither a missing hash nor a missing receipt can be repaired on a heartbeat.
 const LIFECYCLE =
@@ -70,20 +78,23 @@ if op == 'shutdown' then
   redis.call('PEXPIRE', state, keep)
   return 1
 end
+${SERVER}
+if server ~= ARGV[4] then return 0 end
 local t = redis.call('TIME')
 local now = t[1]*1000 + math.floor(t[2]/1000)
-local sampled = tonumber(ARGV[4])
+local sampled = tonumber(ARGV[5])
 if not sampled or now < sampled or now - sampled >= ${TRANSPORT_BOUND_MS} then return 0 end
 if op == 'reserve' then
   if receipt or redis.call('EXISTS', state) ~= 0 then return 0 end
   redis.call('SET', spent, connection, 'PX', keep)
-  redis.call('HSET', state, 'connection', connection, 'phase', 'pending', 'sample', ARGV[4])
+  redis.call('HSET', state, 'connection', connection, 'phase', 'pending', 'sample', ARGV[5], 'server', server)
   redis.call('PEXPIREAT', state, sampled + ${TRANSPORT_BOUND_MS})
   return 1
 end
 if op ~= 'activate' or not receipt or not owner or
    redis.call('HGET', state, 'phase') ~= 'pending' or
-   redis.call('HGET', state, 'sample') ~= ARGV[4] then return 0 end
+   redis.call('HGET', state, 'server') ~= server or
+   redis.call('HGET', state, 'sample') ~= ARGV[5] then return 0 end
 redis.call('HSET', state, 'phase', 'active', 'highest', '0', 'count', '0')
 redis.call('PEXPIRE', state, ${LIVE_MS})
 redis.call('PEXPIRE', spent, keep)
@@ -92,8 +103,10 @@ return 1
 
 const LIVE =
   LEASE +
+  SERVER +
   `
-if redis.call('GET', spent) ~= connection or
+if redis.call('HGET', state, 'server') ~= server or
+   redis.call('GET', spent) ~= connection or
    redis.call('HGET', state, 'connection') ~= connection or
    redis.call('HGET', state, 'phase') ~= 'active' then return 0 end
 `;
@@ -212,14 +225,18 @@ export class ObservationGenerations {
     try {
       const redis = await this.connect();
       let sample = 0;
+      let server = "";
       const clock = await transitClock(async () => {
-        const time = await redis.time();
+        const [info, time] = await Promise.all([redis.info("server"), redis.time()]);
+        server = /^run_id:([a-f0-9]{40})$/m.exec(info)?.[1] ?? "";
         sample = Number(time[0]) * 1000 + Math.floor(Number(time[1]) / 1000);
         return time;
       });
       clock("start");
+      if (!server) return undefined;
       const args = [...observationKeys(c), c.token, c.connectionId];
-      if ((await redis.eval(LIFECYCLE, 3, ...args, "reserve", sample)) !== 1) return undefined;
+      if ((await redis.eval(LIFECYCLE, 3, ...args, "reserve", server, sample)) !== 1)
+        return undefined;
       let consumed = false;
       return async (stillReady: () => boolean) => {
         if (consumed) return false;
@@ -227,7 +244,7 @@ export class ObservationGenerations {
         try {
           clock("end");
           if (this.closed || !stillReady()) return false;
-          return (await redis.eval(LIFECYCLE, 3, ...args, "activate", sample)) === 1;
+          return (await redis.eval(LIFECYCLE, 3, ...args, "activate", server, sample)) === 1;
         } catch {
           return false;
         }

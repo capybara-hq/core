@@ -289,3 +289,25 @@ it("does not retry on transport loss or leak connection credentials", async () =
     duplicate.mockRestore();
   }
 });
+
+it("rejects a restored active generation even with an intact lease, service and unexpired receipt", async () => {
+  const { c, s, f, state, report, x, read } = await fixture();
+  expect(await a.accept(c, s, report(1), [x])).toEqual({ changed: true });
+  const finish = await b.read(s, [x]);
+  await redis.hset(state, "server", "0".repeat(40));
+  expect((await finish([x])).size).toBe(0);
+  expect((await read()).size).toBe(0);
+  expect(await lifecycle.heartbeat(c)).toBe(false);
+  expect(await lifecycle.matches(c, s, f)).toBe(false);
+  expect(await b.accept(c, s, report(2), [x])).toBeUndefined();
+  expect(await b.issue(c, s, f, [x])).toBeUndefined();
+  expect(
+    await lifecycle.retire(c, {
+      type: "retire",
+      generation: f.generation,
+      incarnation: f.incarnation,
+    }),
+  ).toBe(false);
+  expect(await lifecycle.reserve(c)).toBeUndefined();
+  expect(await lifecycle.shutdown(c)).toBe(true);
+});
