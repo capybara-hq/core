@@ -1,8 +1,8 @@
 "use client";
 
-import { DetailPage, PageLevelContext, Text } from "@capybara-hq/design";
+import { DetailPage, PageLevelContext } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale } from "next-intl";
 import type { ReactNode } from "react";
 import { PageCrumbsProvider } from "../../../../../components/client-ext/host-api";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
@@ -53,7 +53,6 @@ type PageProps = { orgId: string; plugin: string; id: string; params: Record<str
 
 function PluginPageData({ orgId, plugin, id, params }: PageProps) {
   const scope = usePagePath("org");
-  const _t = useTranslations();
   const read = usePageQuery(contributionsQuery(orgId));
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -84,7 +83,8 @@ function PluginPageHidden({
   });
   // A 404 is final (a guest's slot gate answers it): the designed not-found, no further read.
   if (listed === undefined && arrangement.error?.status === 404) return <NotFound />;
-  if (listed === undefined && arrangement.data === undefined && arrangement.error === null) {
+  if (listed === undefined && arrangement.data === undefined) {
+    if (arrangement.error) return <ErrorFrame reset={() => void arrangement.refetch()} />;
     return null;
   }
   const hidden = listed
@@ -92,13 +92,15 @@ function PluginPageHidden({
     : arrangement.data
         ?.find((s): s is UiArrangementListSlot => s.slot === "org.page" && "items" in s)
         ?.items.find((c) => c.plugin === plugin && c.id === id && c.hidden);
+  const contribution = listed ?? hidden;
+  if (!contribution) return <NotFound />;
   return (
     <PluginPage
       orgId={orgId}
       plugin={plugin}
       id={id}
       params={params}
-      contribution={listed ?? hidden}
+      contribution={contribution}
       direct={hidden !== undefined}
     />
   );
@@ -112,15 +114,13 @@ function PluginPage({
   contribution,
   direct,
 }: PageProps & {
-  /** Undefined when the org has no such page. */
-  contribution: UiContributionItem | undefined;
+  contribution: UiContributionItem;
   /** The page is hidden from the lists: the slot gets it as `args.direct`. */
   direct: boolean;
 }) {
   const scope = usePagePath("org");
-  const t = useTranslations();
   const locale = uiLocale(useLocale());
-  const title = contribution?.title[locale] ?? id;
+  const title = contribution.title[locale];
   // The page's own name leads its path (the nav's name for it, such as Projects or Memory), linking to the page
   // without params. The nav opens it without params: a first-level page, no path row; with params
   // (an item opened inside it) it is deeper, and its path row shows (spec §4.2 path rule).
@@ -131,16 +131,14 @@ function PluginPage({
   );
   // a full page (`frame: "page"`) draws its page; the host's DetailPage is only around its other
   // states (loading, failed, off, crashed), and its template gets the host's crumbs
-  const full = contribution?.kind === "component" && contribution.frame === "page";
-  const slot = contribution ? (
+  const full = contribution.kind === "component" && contribution.frame === "page";
+  const slot = (
     <ExtensionSlot
       slot="org.page"
       args={{ orgId, params, ...(direct ? { direct: contribution } : {}) }}
       select={{ plugin, id }}
       {...(full && { host: { page: hostPage } })}
     />
-  ) : (
-    <Text tone="muted">{t("errors.ui.not_found")}</Text>
   );
   return (
     <PageLevelContext.Provider value={level}>

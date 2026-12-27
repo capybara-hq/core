@@ -283,6 +283,27 @@ describe("a hidden org page", () => {
     expect(await screen.findByRole("heading", { name: "Alpha body" })).toBeTruthy();
   });
 
+  it("retries a failed org lookup before concluding that a page is missing", async () => {
+    let unavailable = true;
+    stubApi({
+      [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/file-previewers`]: () => json(200, { items: [] }),
+      [`GET ${BASE}/ui/arrangement`]: () =>
+        unavailable
+          ? json(502, { error: { code: "internal", message: "Unavailable" } })
+          : json(200, { slots: [] }),
+    });
+    vi.stubGlobal("EventSource", FakeEventSource);
+    resetNavigation("/p/ext-z/none");
+    await renderRouteWithCache("/p/ext-z/none", lastStubRoutes(), { me: as("member") });
+    const retry = await screen.findByRole("button", { name: en.errors.page.retry });
+    expect(screen.queryByText(en.notFound.description)).toBeNull();
+    unavailable = false;
+    await userEvent.setup().click(retry);
+    expect(await screen.findByText(en.notFound.description)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: en.errors.page.retry })).toBeNull();
+  });
+
   it("an unknown page is still not found", async () => {
     stubApi({
       [`GET ${BASE}/ui/contributions`]: () => json(200, { items: [] }),
@@ -292,6 +313,8 @@ describe("a hidden org page", () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     resetNavigation("/p/ext-z/none");
     await renderRouteWithCache("/p/ext-z/none", lastStubRoutes(), { me: as("member") });
-    expect(await screen.findByText(en.errors.ui.not_found)).toBeTruthy();
+    expect(await screen.findByText(en.notFound.description)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.notFound.back })).toBeTruthy();
+    expect(screen.queryByText(en.errors.ui.not_found)).toBeNull();
   });
 });
