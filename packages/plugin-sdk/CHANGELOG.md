@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.158
+
+### Patch Changes
+
+- 5dc239c: Distinguish missing host service approval from policy denials in external conversations. Link the owner to the bound device for review.
+
 ## 0.1.0-rc.157
 
 ### Patch Changes
