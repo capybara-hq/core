@@ -1,9 +1,10 @@
 import { focusComposerEnd } from "@capybara-hq/design/testing";
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { keys } from "../src/lib/query/keys";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import { composerBox, composerTokens, draftText, sendComposer } from "./support/composer";
 import {
@@ -558,6 +559,64 @@ describe("a new conversation in a project: refusals and project changes", () => 
     expect(tokenOf("package.json").getAttribute("data-state")).toBe("refused");
     expect(draftText()).toBe("@package.json go");
     expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it("closes browsing on project loss and reads a same-name replacement from its own root", async () => {
+    resetNavigation("/");
+    let root = ROOT;
+    const r = routes({
+      [`GET ${FILES}`]: (call) =>
+        root === ROOT
+          ? listing(call)
+          : json(200, {
+              entries: [{ name: "new.txt", path: "new.txt", kind: "file" }],
+              truncated: false,
+            }),
+    });
+    const calls = stubApi(r);
+    const { client } = await renderRouteWithCache("/", r);
+    const user = userEvent.setup();
+    await pickProject(user, "core");
+    await reference(user, ["README.md"]);
+    await user.click(plus());
+    await user.click(await projectRow());
+    const original = await picker();
+    await within(original).findByRole("option", { name: "README.md" });
+    const replaceRoot = (path: string) => {
+      root = path;
+      act(() => {
+        client.setQueryData(keys.org("o1").deviceProjects("e1"), {
+          supported: true,
+          base: null,
+          projects: [{ name: "core", path }],
+        });
+      });
+    };
+    replaceRoot("/new");
+    await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(composerTokens()).toHaveLength(1);
+    await user.click(plus());
+    await screen.findByRole("listbox");
+    expect(
+      screen.queryByRole("option", { name: new RegExp(en.chat.composerMenu.projectFiles) }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+    replaceRoot(ROOT);
+    await vi.waitFor(() =>
+      expect(screen.queryByText(en.chat.external.failures.invalid_cwd)).toBeNull(),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(composerTokens()).toHaveLength(1);
+    replaceRoot("/new");
+    await screen.findByText(en.chat.external.failures.invalid_cwd);
+    await pickProject(user, "core");
+    await vi.waitFor(() => expect(composerTokens()).toHaveLength(0));
+    await user.click(plus());
+    await user.click(await projectRow());
+    const replacement = await picker();
+    expect(within(replacement).queryByRole("option", { name: "README.md" })).toBeNull();
+    await within(replacement).findByRole("option", { name: "new.txt" });
+    expect(fileReads(calls)).toHaveLength(2);
   });
 
   it("switching the project drops the tokens", async () => {

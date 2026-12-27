@@ -6,9 +6,9 @@ import type {
   PickerProps,
   PickerUnavailableItem,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type Agent,
   EFFORTS,
@@ -22,19 +22,26 @@ import {
   type TargetDeviceOptions,
   type TargetIcon,
   targetEfforts,
+  targetRowId,
 } from "../../lib/conversation-targets";
 import type { ExternalConversationView, ModelRef, Selection } from "../../lib/conversations";
 import {
   chosenDeviceId,
   type Device,
   type DeviceList,
+  type DeviceProjectList,
   deviceChoiceShown,
+  deviceHasOwner,
+  devicePickable,
   deviceState,
   deviceStateBlocksUse,
 } from "../../lib/devices";
 import { extensionLabel } from "../../lib/extension-label";
 import { retryOnMountOf } from "../../lib/query/client";
-import { deviceProjectsQuery } from "../../lib/query/devices";
+import { deviceProjectsQuery, devicesQuery } from "../../lib/query/devices";
+import { keys } from "../../lib/query/keys";
+import { conversationTargetsQuery } from "../../lib/query/targets";
+import { onForeground } from "../../lib/sse";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
 
@@ -269,84 +276,115 @@ export function useSelection(
   };
 }
 
+/** Keep the hydrated first paint. A return from setup may precede the first service report. */
+export function useDraftDiscovery(orgId: string, requested: string | null, picked: string | null) {
+  const qc = useQueryClient();
+  const targetsQ = conversationTargetsQuery(orgId);
+  const devicesQ = devicesQuery(orgId);
+  // Hydration restores the answer without the query function. A browser observer (including
+  // LocalMode) installs the function, so a later visit must refresh even a fresh cache.
+  const [client] = useState(() => {
+    const cached = qc.getQueryCache().find(targetsQ);
+    return !cached || cached.options.queryFn !== undefined;
+  });
+  // Each list may need one more read after the first answer on entry or return.
+  const budget = useCallback(
+    (offset: 0 | 1) => {
+      const count = (key: readonly unknown[]) =>
+        (qc.getQueryState(key)?.dataUpdateCount ?? 0) + offset;
+      return {
+        devices: count(keys.org(orgId).devices()),
+        targets: count(keys.org(orgId).conversationTargets()),
+        hydrated: !offset,
+      };
+    },
+    [qc, orgId],
+  );
+  const [followUp, setFollowUp] = useState(() => budget(client ? 1 : 0));
+  useEffect(
+    () =>
+      onForeground((event) => {
+        if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+        const targetKey = keys.org(orgId).conversationTargets();
+        setFollowUp(budget(1));
+        for (const queryKey of [targetKey, keys.org(orgId).devices()])
+          void qc.invalidateQueries({ queryKey, exact: true });
+      }),
+    [orgId, qc, budget],
+  );
+  const refetchOnMount = client ? ("always" as const) : true;
+  const wanted = (id: string) => picked === null || id === picked;
+  const devicesRead = useQuery({
+    ...devicesQ,
+    refetchOnMount,
+    retryOnMount: retryOnMountOf(devicesQ.queryKey),
+    refetchInterval: ({ state }) =>
+      requested !== null &&
+      state.status === "success" &&
+      state.dataUpdateCount === followUp.devices &&
+      !state.data?.items.some((d) => wanted(d.id) && devicePickable(d))
+        ? 3000
+        : false,
+  });
+  const targetsRead = useQuery({
+    ...targetsQ,
+    refetchOnMount,
+    retryOnMount: retryOnMountOf(targetsQ.queryKey),
+    refetchInterval: ({ state }) => {
+      if (state.status !== "success" || state.dataUpdateCount !== followUp.targets) return false;
+      if (requested === null) {
+        if (!devicesRead.data?.items.some(deviceHasOwner)) return false;
+        if (followUp.hydrated && state.data?.targets.length) return false;
+      } else {
+        const tool = state.data?.targets.find((t) => targetRowId(t) === requested);
+        if (
+          tool?.target.devices.some((d) => wanted(d.deviceId) && d.ready !== false && !d.restarting)
+        )
+          return false;
+      }
+      return 3000;
+    },
+  });
+  return { targetsQ, targetsRead, devicesRead };
+}
+
 export type DeviceChoice = {
-  /**
-   * The device the first message binds the conversation to (none: no provider, or none
-   * usable).
-   */
+  draftProject?: { deviceId: string; name: string; path: string };
+  onNative?: () => void;
+  blocked?: boolean;
+  isCurrent?: () => boolean;
   deviceId: string | undefined;
-  /**
-   * The device's project the first message binds the conversation to (project root §4.3);
-   * undefined: 自由模式.
-   */
   project: string | undefined;
   projectPath?: string | undefined;
-  /**
-   * Without a cloud sandbox, when none of the local devices can be used now (their
-   * machines are offline): the first send goes without a device (any permission profile), and
-   * this says why. Never set while the platform has a cloud sandbox (the kernel then makes or
-   * uses the personal device).
-   */
+  /** Why the chosen location is blocked, or why an unbound cloud draft has no device. */
   unavailable?: string;
-  /**
-   * Disabled while devices load. Undefined if the read fails or the person has no device and
-   * cannot create one: the composer then has no top strip. With no device but a provider, the
-   * picker reads "No device" and offers only "New device".
-   */
   picker: PickerProps | undefined;
-  /**
-   * The chosen device's project picker (project root §4.3, composer menus spec §6): free mode and
-   * the projects its current mode can read; undefined when the device offers none.
-   */
   projectPicker?: PickerProps;
-  /**
-   * The new-device dialog the picker's "New device" opened (the Devices page's, `DeviceCreateDialog`):
-   * the composer draws it while set.
-   */
   create?: { onClose(): void };
 };
 
 /** A project item's id in the project picker; the bare prefix is free mode. */
 const PROJECT_ITEM = "project:";
+const AUTO_DEVICE = "auto-device";
 
 /**
- * The new conversation's device picker (environments design §4.1 item 2, §9): the person's
- * devices; the ones whose provider is gone (hint 不可用), whose files are lost (hint 文件已丢失;
- * 重建文件 on its page first) or whose machine is offline (hint 离线) shown but not selectable; a
- * connected one that is online says 在线. It starts on the last used device, else the
- * default, else the first usable one ({@link chosenDeviceId}). It shows when the platform has a
- * cloud sandbox or the person has a local device. Without a cloud sandbox and with every local
- * device offline, nothing is chosen and `unavailable` holds the reason the composer shows; the
- * first send then goes without a device.
- *
- * A second picker after it binds the conversation to a project (project root §4.3, composer menus
- * spec §6: the top strip reads device / project): free mode (the default) and the chosen device's
- * projects its current mode can read. A device without projects, or one that does not support
- * them, offers no project picker (while its projects are read the picker stands disabled on
- * free mode, with a loading notice); another device drops the pick.
- *
- * With no device at all but a device provider on in the org ({@link canCreateDevice}), there is
- * nothing to pick: the button leads with the device icon and says "No device" (the first send goes
- * without one), and the menu holds only "New device" (the Devices page's new-device dialog, which
- * `create` asks the composer to draw) and the note.
+ * The last used, default or first usable device starts the draft. Picking a device or project,
+ * or resolving a local target, pins the location. A refresh can block it but cannot move it.
+ * Only a deliberate change of location releases the draft's project references.
  */
 export function useDeviceChoice(
   orgId: string,
   { data: fullList, isPending }: { data: DeviceList | undefined; isPending: boolean },
-  /**
-   * A local agent is chosen: only the devices it is on are listed, one where it is not ready is
-   * shown disabled with the readiness hint, and the single device left is locked.
-   */
+  [picked, setPicked]: [string | null, (choice: string | null) => void],
   target?: readonly TargetDeviceOptions[],
-  preferredDevice: string | null = null,
 ): DeviceChoice {
   const t = useTranslations("chat");
   const te = useTranslations("devices");
   const common = useTranslations("common");
   const nameOf = useDeviceName();
-  const [picked, setPicked] = useState<string | null>(null);
-  /** The project picked, with the device it belongs to. */
-  const [pickedProject, setPickedProject] = useState<{ device: string; name: string } | null>(null);
+  const qc = useQueryClient();
+  /** Choosing a directory pins its device as well as the project name and path. */
+  const [pickedProject, setPickedProject] = useState<{ name: string; path: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const list =
     fullList !== undefined && target !== undefined
@@ -358,24 +396,39 @@ export function useDeviceChoice(
   const notReady = new Set(
     target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
   );
-  // A group starts on its own device. Never send its draft to a fallback device.
-  const wanted = picked ?? preferredDevice;
-  const candidate = list === undefined ? undefined : chosenDeviceId(list, wanted, notReady);
-  const missing = preferredDevice !== null && candidate !== wanted;
+  const candidate = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
+  const missing = picked !== null && candidate !== picked;
   const id = missing ? undefined : candidate;
+  // Bind the first resolved local device, including when it was the sole option.
+  if (target !== undefined && id !== undefined && picked === null) setPicked(id);
+  const noDevice = fullList !== undefined && chosenDeviceId(fullList) === undefined;
+  const offerAutomatic = missing && noDevice && target === undefined && !pickedProject;
+  const draft = {
+    ...(pickedProject &&
+      picked && {
+        draftProject: { deviceId: picked, name: pickedProject.name, path: pickedProject.path },
+      }),
+    ...(target && noDevice && !pickedProject && { onNative: () => setPicked(null) }),
+  };
+  const unavailable =
+    missing || (target !== undefined && !id)
+      ? { blocked: true, unavailable: t("targetNotReady") }
+      : {};
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
     ...projectsQ,
     enabled: id !== undefined,
+    refetchOnWindowFocus: pickedProject ? "always" : false,
     retryOnMount: retryOnMountOf(projectsQ.queryKey),
   });
   const projects = projectsRead.data;
-  // while the device's projects are read the project picker stands disabled on free mode, so it
-  // does not pop in later; it is absent only once the read found none (or failed)
+  // Keep the project picker in place while its choices load.
   const projectsLoading = id !== undefined && projectsRead.isPending;
   if (isPending) {
     return {
+      ...draft,
+      blocked: picked !== null,
       deviceId: undefined,
       project: undefined,
       picker: {
@@ -387,13 +440,17 @@ export function useDeviceChoice(
       },
     };
   }
-  if (list === undefined || !deviceChoiceShown(list)) {
-    return { deviceId: undefined, project: undefined, picker: undefined };
+  if (
+    list === undefined ||
+    (!offerAutomatic && !pickedProject && !deviceChoiceShown(list)) ||
+    (target !== undefined && !list.items.length)
+  ) {
+    return { ...draft, ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
   }
-  if (list.items.length === 0) {
-    // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a
-    // provider is on, so a device can be created)
+  if (!offerAutomatic && !pickedProject && list.items.length === 0) {
     return {
+      ...draft,
+      ...unavailable,
       deviceId: undefined,
       project: undefined,
       picker: {
@@ -410,12 +467,22 @@ export function useDeviceChoice(
   }
   const current = list.items.find((e) => e.id === id);
   const offered = projects?.supported === true ? projects.projects : [];
-  const project =
+  const matches = (data: DeviceProjectList | undefined) =>
     pickedProject !== null &&
-    pickedProject.device === id &&
-    offered.some((p) => p.name === pickedProject.name)
-      ? pickedProject.name
-      : undefined;
+    data?.supported &&
+    data.projects.some((p) => p.name === pickedProject.name && p.path === pickedProject.path);
+  const project = matches(projects) ? pickedProject : null;
+  const lost = pickedProject !== null && (!project || projectsRead.isError);
+  const isCurrent = () => {
+    if (!id) return !missing;
+    const device = qc
+      .getQueryData<DeviceList>(keys.org(orgId).devices())
+      ?.items.find((d) => d.id === id);
+    if (!device || !devicePickable(device)) return false;
+    if (!pickedProject) return true;
+    const latest = qc.getQueryState<DeviceProjectList>(projectsQ.queryKey);
+    return latest?.status === "success" && !!matches(latest.data);
+  };
   const tagOf = (e: Device) => {
     const state = deviceState(e);
     if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
@@ -437,18 +504,22 @@ export function useDeviceChoice(
         )
       : undefined;
   return {
+    ...draft,
     deviceId: id,
-    project,
-    projectPath: offered.find((p) => p.name === project)?.path,
-    ...(missing
-      ? { unavailable: t("targetNotReady") }
-      : id === undefined && list.providers.length === 0
+    project: project?.name,
+    projectPath: project?.path,
+    isCurrent,
+    ...(lost && id !== undefined
+      ? { blocked: true, unavailable: t("external.failures.invalid_cwd") }
+      : !missing && target === undefined && noDevice && list.providers.length === 0
         ? { unavailable: t("deviceOffline") }
-        : {}),
+        : unavailable),
     picker: locked ?? {
       label: t("pickDevice"),
       value: name,
+      disabled: !offerAutomatic && !list.items.length,
       groups: [
+        ...(offerAutomatic ? [{ items: [{ id: AUTO_DEVICE, label: t("modeTier.auto") }] }] : []),
         {
           items: list.items.map((e) => ({
             id: e.id,
@@ -463,40 +534,44 @@ export function useDeviceChoice(
       onPick: (choice) => {
         // a project belongs to its device: another device (even back to this one) starts free
         if (choice !== id) setPickedProject(null);
-        setPicked(choice);
+        setPicked(choice === AUTO_DEVICE ? null : choice);
       },
     },
     ...(projectsLoading
       ? {
           projectPicker: {
             label: t("projectGroup"),
-            value: t("freeMode"),
+            value: pickedProject?.name ?? t("freeMode"),
             disabled: true,
             notice: t("projectsLoading"),
             groups: [],
             onPick: () => {},
           },
         }
-      : id !== undefined && offered.length > 0
+      : (id !== undefined && offered.length > 0) || lost
         ? {
             projectPicker: {
               label: t("projectGroup"),
-              value: project ?? t("freeMode"),
+              value: pickedProject?.name ?? t("freeMode"),
               groups: [
                 {
                   items: [
-                    { id: PROJECT_ITEM, label: t("freeMode"), checked: project === undefined },
+                    { id: PROJECT_ITEM, label: t("freeMode"), checked: pickedProject === null },
                     ...offered.map((p) => ({
                       id: `${PROJECT_ITEM}${p.name}`,
                       label: p.name,
-                      checked: p.name === project,
+                      checked: p.name === project?.name,
                     })),
                   ],
                 },
               ],
               onPick: (choice: string) => {
                 const name = choice.slice(PROJECT_ITEM.length);
-                setPickedProject(name === "" ? null : { device: id, name });
+                const choiceProject = offered.find((p) => p.name === name);
+                if (name && !choiceProject) return;
+                if (id !== undefined) setPicked(id);
+                else if (noDevice && target === undefined) setPicked(null);
+                setPickedProject(choiceProject ?? null);
               },
             },
           }

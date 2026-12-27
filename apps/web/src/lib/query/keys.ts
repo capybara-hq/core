@@ -101,16 +101,14 @@ export const keys = {
         id,
         "private-hosts",
       ],
-      /**
-       * One directory of a device project, filtered by `q` (composer menus §5): under the device's
-       * projects key, so a change of them reads it again.
-       */
+      /** A listing belongs to its project root even if a replacement has the same name. */
       deviceProjectFiles: (
         id: string,
         name: string,
+        root: string | null,
         path: string,
         q: string,
-      ): readonly unknown[] => [...all, "device", id, "projects", "files", name, path, q],
+      ): readonly unknown[] => [...all, "device", id, "projects", "files", name, root, path, q],
       /**
        * The project suggestions of a device: outside the device's key, so no device change reads
        * them again (asking the device starts or resumes it).

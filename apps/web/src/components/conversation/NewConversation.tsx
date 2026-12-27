@@ -43,12 +43,10 @@ import {
   modelsQuery,
   seedNewConversation,
 } from "../../lib/query/conversation";
-import { devicesQuery } from "../../lib/query/devices";
 import { keys } from "../../lib/query/keys";
 import { libraryFileQuery } from "../../lib/query/library";
 import { useAppMutation } from "../../lib/query/mutation";
 import { conversationGroupsQuery, readinessQuery } from "../../lib/query/shell";
-import { conversationTargetsQuery } from "../../lib/query/targets";
 import { useWorkspace } from "../../lib/query/workspace";
 import { useErrorMessage } from "../../lib/use-error-message";
 import { DeviceCreateDialog } from "../DeviceCreateDialog";
@@ -82,7 +80,13 @@ import { PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
 import type { SendResult } from "./useConversation";
-import { cloudSelection, useDeviceChoice, useSelection, useTargetChoice } from "./useSelection";
+import {
+  cloudSelection,
+  useDeviceChoice,
+  useDraftDiscovery,
+  useSelection,
+  useTargetChoice,
+} from "./useSelection";
 
 /** The new composer belongs to the current workspace and only mounts once the org can run. */
 export function NewConversationWorkspace({ children }: { children: (orgId: string) => ReactNode }) {
@@ -169,16 +173,14 @@ export function useNewConversationPage(
     groups.data?.groups ?? [],
     locale,
   );
-  // Until the recent agent is known, nothing is picked (the default would flip under the person).
-  const targetsQ = conversationTargetsQuery(orgId);
-  const targetsRead = useQuery({ ...targetsQ, retryOnMount: retryOnMountOf(targetsQ.queryKey) });
-  const targets = targetsRead.data?.targets ?? [];
-  // A local agent picked in the row (its id never equals an agent's): no agent then.
-  // (`/?agent=target:<extension>:<key>` starts with one picked, as a sidebar group's plus button does)
+  // A local row or sidebar link stays local even while its target is missing.
   const requested = picked ?? preferredAgent;
   const local = requested?.startsWith("target:") === true;
+  const pin = useState(preferredDevice);
+  const targetId = local ? requested : null;
+  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(orgId, targetId, pin[0]);
+  const targets = targetsRead.data?.targets ?? [];
   const pickedTarget = targets.find((x) => targetRowId(x) === requested);
-  const fromGroup = picked === null && local && preferredDevice !== null;
   const agent = local
     ? undefined
     : (usable.find((a) => a.id === picked) ??
@@ -255,18 +257,9 @@ export function useNewConversationPage(
         : []),
     ],
   });
-  const devicesQ = devicesQuery(orgId);
-  const devicesRead = useQuery({
-    ...devicesQ,
-    retryOnMount: retryOnMountOf(devicesQ.queryKey),
-  });
   const devices = devicesRead.data;
-  const device = useDeviceChoice(
-    orgId,
-    devicesRead,
-    local ? (pickedTarget?.target.devices ?? []) : undefined,
-    fromGroup ? preferredDevice : null,
-  );
+  const targetDevices = local ? (pickedTarget?.target.devices ?? []) : undefined;
+  const device = useDeviceChoice(orgId, devicesRead, pin, targetDevices);
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);
@@ -402,6 +395,7 @@ export function useNewConversationPage(
       scopeKey,
       device.project,
       device.projectPath,
+      device.blocked,
       targetChoice.picks,
       d?.ready,
       d?.restarting,
@@ -422,6 +416,7 @@ export function useNewConversationPage(
       ?.target.devices.find((d) => d.deviceId === device.deviceId);
     const { model, effort } = targetChoice.picks;
     return (
+      device.isCurrent?.() === true &&
       current !== undefined &&
       current.ready !== false &&
       !current.restarting &&
@@ -437,6 +432,8 @@ export function useNewConversationPage(
     }
   }, [review, reviewKey]);
   const send = async (m: ComposerMessage): Promise<SendResult> => {
+    if (device.blocked || (!local && device.isCurrent?.() === false))
+      return { ok: false, error: new Error("Location unavailable") };
     if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
     let request: FirstMessageRequest;
@@ -597,6 +594,7 @@ export function useNewConversationPage(
     if (body !== undefined) composer.current?.fill(body);
   };
   const selectAgent = (id: string) => {
+    if (!id.startsWith("target:")) device.onNative?.();
     setPicked(id);
     // the composer takes the focus, except on a touch device: switching agents never pops the keyboard
     if (!isTouchPointer()) composer.current?.focus();
@@ -699,7 +697,7 @@ export function useNewConversationPage(
             )
           : null}
         {agents !== undefined && usable.length === 0 ? <FormError message={t("noAgents")} /> : null}
-        {!sent && device.unavailable !== undefined ? (
+        {!sent && (!local || pickedTarget) && device.unavailable !== undefined ? (
           <Text variant="small" tone="muted">
             {device.unavailable}
           </Text>
@@ -767,6 +765,7 @@ export function useNewConversationPage(
           // every local device offline the first send goes without one (Auto needs a device)
           sendDisabled={
             (!agent && (pickedTarget === undefined || device.deviceId === undefined)) ||
+            device.blocked === true ||
             sent ||
             sending ||
             waitingForFiles
@@ -776,9 +775,8 @@ export function useNewConversationPage(
           }}
           onSend={send}
           control={composer}
-          {...(device.deviceId !== undefined && device.project !== undefined
-            ? { project: { deviceId: device.deviceId, name: device.project } }
-            : {})}
+          project={device.draftProject}
+          projectBlocked={device.blocked === true}
           {...(device.picker && (!local || pickedTarget)
             ? {
                 place: {

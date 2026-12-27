@@ -31,6 +31,7 @@ export function ProjectFilesPicker({
   orgId,
   deviceId,
   project,
+  root,
   open,
   initial,
   onClose,
@@ -41,6 +42,7 @@ export function ProjectFilesPicker({
   deviceId: string;
   /** The project's name on the device. */
   project: string;
+  root: string | undefined;
   open: boolean;
   /** The paths the draft references now (selected when the picker opens). */
   initial: string[];
@@ -71,7 +73,14 @@ export function ProjectFilesPicker({
   }, [filter]);
   const listing = useQuery({
     // a cleared filter (opening a folder clears it) reads at once, not the old text for the delay
-    ...deviceProjectFilesQuery(orgId, deviceId, project, path, filter.trim() === "" ? "" : settled),
+    ...deviceProjectFilesQuery(
+      orgId,
+      deviceId,
+      project,
+      root,
+      path,
+      filter.trim() === "" ? "" : settled,
+    ),
     enabled: open,
     placeholderData: keepPreviousData,
   });
