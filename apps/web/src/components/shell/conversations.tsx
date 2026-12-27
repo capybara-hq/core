@@ -9,7 +9,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { targetAvatar } from "../../lib/conversation-targets";
@@ -21,7 +21,7 @@ import {
   type ConversationSearch,
   deleteConversation,
 } from "../../lib/conversations";
-import { retryOnMountOf } from "../../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import { renameWithRow } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
@@ -29,6 +29,7 @@ import { conversationGroupsQuery, drawerRecentQuery, groupsViewKey } from "../..
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
 import { useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
@@ -200,6 +201,27 @@ export function useConversationGroups(
         ? prev
         : undefined,
   });
+  // A suspended tab can miss a hint even if the account stream stays open.
+  useEffect(
+    () =>
+      onForeground((event) => {
+        if (
+          !isVisibleReturn(event) ||
+          (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)
+        )
+          return;
+        invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+      }),
+    [qc, orgId],
+  );
+  // A routine poll leaves confirmed stops intact. Invalidation can arrive mid-poll,
+  // when neither isStale nor isFetching changes, so observe that flag directly.
+  const subscribe = useCallback((notify: () => void) => qc.getQueryCache().subscribe(notify), [qc]);
+  const invalidated = useSyncExternalStore(
+    subscribe,
+    () => qc.getQueryState(query.queryKey)?.isInvalidated ?? false,
+    () => false,
+  );
   const first = q.isError ? undefined : q.data;
   const { page, more, rechecking } = useLocationPages(
     orgId,
@@ -280,9 +302,9 @@ export function useConversationGroups(
   const currentView = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
   const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => ({
     ...(currentView &&
-      !q.isStale &&
+      !invalidated &&
       c.kind === "external" &&
-      c.external &&
+      c.external?.extension === "local-agents" &&
       location.kind !== "unbound" &&
       location.deviceAvailable &&
       c.deviceId === location.deviceId &&
@@ -296,6 +318,7 @@ export function useConversationGroups(
     startedAt: new Date(c.createdAt),
     href: `/chat/${encodeURIComponent(c.id)}`,
     activity: c.activity,
+    suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
     // a touch device's row warms its conversation when it first scrolls into view (mobile spec
     // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
     onVisible: warmOnTouch,

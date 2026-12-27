@@ -8,7 +8,7 @@ const stoppedHints = {
   unknown: "sidebar.stoppedUnknown",
 } as const;
 
-export function useSidebarStatus({ activity, localProcess }: SidebarConversation) {
+export function useSidebarStatus({ activity, localProcess, suppressRunning }: SidebarConversation) {
   const t = useDesignT();
   if (localProcess?.state === "stopped") {
     const hint = t(stoppedHints[localProcess.resume]);
@@ -21,6 +21,9 @@ export function useSidebarStatus({ activity, localProcess }: SidebarConversation
         </span>
       ),
     };
+  }
+  if (suppressRunning && activity === "running") {
+    return { description: undefined, hint: undefined, mark: null };
   }
   const description =
     activity && t(activity === "running" ? "sidebar.stateRunning" : "sidebar.stateWaiting");

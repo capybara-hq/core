@@ -130,12 +130,110 @@ describe("confirmed local process stops", () => {
     agentId: null,
     agent: null,
     deviceId: "mac",
-    external: { label: "Code", icon: { light: "/logo.svg" }, state: "ended" },
+    external: {
+      extension: "local-agents",
+      label: "Code",
+      icon: { light: "/logo.svg" },
+      state: "ended",
+    },
     pendingActions: ["question"],
     localProcess: resume ? { state: "stopped", resume } : undefined,
   });
   const mac = group("mac", "Mac", [conv("Recent", "a")], true);
   const marks = () => section().querySelectorAll('[data-icon="power"]');
+
+  it("retains a stop during a routine poll and clears it if invalidated mid-poll", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const replies: ((response: Response) => void)[] = [];
+      const page = (resume?: string) =>
+        json(200, {
+          groups: [
+            { ...mac, conversations: [{ ...local("Recent", resume), activity: "running" }] },
+          ],
+          next: null,
+        });
+      stubApi({ [url]: () => new Promise<Response>((resolve) => replies.push(resolve)) });
+      show("o1");
+      await act(async () => replies[0]?.(page("attempt")));
+      const row = await screen.findByRole("link", { name: "Recent" });
+      expect(marks()).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_100);
+      });
+      expect(replies).toHaveLength(2);
+      expect(marks()).toHaveLength(1);
+      expect(row.querySelector('[data-activity="running"]')).toBeNull();
+      await act(async () => {
+        void client.invalidateQueries({ queryKey: keys.org("o1").conversationGroupsAll() });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(replies).toHaveLength(3);
+      expect(marks()).toHaveLength(0);
+      expect(row.querySelector('[data-activity="running"]')).toBeNull();
+      await act(async () => replies[2]?.(page()));
+      await act(async () => replies[1]?.(page("attempt")));
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(marks()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps unverified local turns filterable without announcing them as running", async () => {
+    const running = { ...local("Local"), activity: "running" };
+    const rows = [
+      running,
+      { ...local("Wait"), activity: "waiting" },
+      { ...conv("Native", "a", "Native"), activity: "running" },
+      {
+        ...running,
+        id: "Other",
+        title: "Other",
+        external: { ...running.external, extension: "other" },
+      },
+    ];
+    stubApi({
+      [url]: () =>
+        json(200, { groups: [{ ...mac, total: rows.length, conversations: rows }], next: null }),
+    });
+    show("o1");
+    const row = await screen.findByRole("link", { name: "Local" });
+    expect(row.querySelector('[data-part="state-dot"]')).toBeNull();
+    expect(
+      screen.getByRole("link", {
+        name: "Local",
+        description: (s) => s.includes("待回答") && !s.includes("运行中"),
+      }),
+    ).toBe(row);
+    expect(section().querySelectorAll('[data-activity="running"]')).toHaveLength(2);
+    expect(section().querySelectorAll('[data-activity="waiting"]')).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "筛选会话" }));
+    await user.click(screen.getByRole("radio", { name: "运行中" }));
+    expect(screen.getByRole("link", { name: "Local" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Wait" })).toBeNull();
+  });
+
+  it("rechecks a fresh grouped list when the tab returns without a stream event", async () => {
+    let confirmed = true;
+    const calls = stubApi({
+      [url]: () =>
+        json(200, {
+          groups: [{ ...mac, conversations: [local("Recent", confirmed ? "attempt" : undefined)] }],
+          next: null,
+        }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "Recent" });
+    expect(marks()).toHaveLength(1);
+    confirmed = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([url, url]);
+  });
 
   it("refreshes grouped and expanded stops on the account hint without probing a device", async () => {
     let confirmed = true;

@@ -41,6 +41,8 @@ export type SidebarConversation = {
   agentAvatar?: AvatarValue;
   href: string;
   activity: SidebarActivity;
+  /** Keep the reported activity for filtering when execution is unconfirmed. */
+  suppressRunning?: boolean;
   localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
   pendingActions?: PendingActions;
   /** Warm the route once per mounted row when it first becomes visible. */
