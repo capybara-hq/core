@@ -522,6 +522,12 @@ describe("the place tray and the even inset", () => {
     if (hits.length === 0) throw new Error(`no rule for ${selector} under ${at}`);
     return Object.assign({}, ...hits.map((r) => r.decls));
   };
+  it("keeps the enabled model name distinct when reasoning effort is visible", () => {
+    const model =
+      ".cb-picker.cb-btn:enabled .cb-model-summary:has(> .cb-picker-detail) > .cb-picker-value";
+    expect(decl(model).color).toBe("var(--cb-ink)");
+  });
+
   it.each([".cb-composer-editor-placeholder", ".cb-composer-editor-ghost", ".cb-picker-detail"])(
     "uses the readable secondary text token for %s",
     (selector) => {

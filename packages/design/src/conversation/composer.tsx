@@ -238,7 +238,7 @@ export function Picker({
   searchable?: boolean;
   /**
    * The reasoning effort the model menu holds (§6.16.3, the composer's model picker): its value
-   * follows the model's on the button in `faint` ("opus 5.5 Medium"), and unless it is locked its
+   * follows the model's on the button in `muted` ("opus 5.5 Medium"), and unless it is locked its
    * items (only what the selected model declares, in the given order) are segments at the
    * menu's bottom, after a hairline and before the note. Picking one keeps the menu open.
    */
@@ -257,7 +257,7 @@ export function Picker({
 }): JSX.Element {
   const t = useDesignT();
   const [open, setOpen] = useState(false);
-  // the effort's word after the model's, in faint: part of the name and the tooltip
+  // the effort's word after the model's, in muted: part of the name and the tooltip
   const detail = effort?.value;
   const full = detail ? `${value} ${detail}` : value;
   const detailNode = detail ? (
@@ -465,7 +465,7 @@ export type ComposerBoxProps = {
   placeholder: string;
   /** Replaces the placeholder while a run is going (messages sent then reach the agent later). */
   hint?: string;
-  /** The skill's argument hint: faint ghost text after a lone skill token (state `skill`). */
+  /** The skill's argument hint: muted ghost text after a lone skill token (state `skill`). */
   skillHint?: string;
   /**
    * A send refused tokens of the draft (spec §3.4): one fail line at the top of the field, where

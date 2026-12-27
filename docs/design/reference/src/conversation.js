@@ -689,15 +689,16 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const leading = o.icon ? icon(o.icon, o.iconSize ?? 14) : "";
     if (o.locked)
       return `<span class="r-picker" data-locked title="${esc(o.locked === true ? K.agentLocked : o.locked)}">${leading}${o.value ? `<span class="r-ellipsis">${esc(label)}</span>` : esc(label)}</span>`;
-    // the model picker's effort word (§6.16.2 "Effort"): after the model's name in faint
+    // the model picker's effort word (§6.16.2 "Effort"): after the model's name in muted
+    const value = o.detail ? `<span class="r-model-value">${esc(label)}</span>` : esc(label);
     const detail = o.detail ? `<span class="r-picker-detail" data-part="picker-detail">${esc(o.detail)}</span>` : "";
     const name = o.name ? ` aria-label="${esc(`${o.name}: ${label}${o.detail ? ` ${o.detail}` : ""}`)}"` : "";
     // An open picker is the anchor its menu hangs from (the menu is aligned with its trigger).
-    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${leading}${esc(label)}${detail}${icon("chevron-down", 12)}</button>`;
+    return `<button class="r-btn r-picker" data-variant="ghost" data-part="picker"${name}${o.open ? ' aria-expanded="true" data-state="hover" style="anchor-name: --r-open-trigger"' : ""}>${leading}${value}${detail}${icon("chevron-down", 12)}</button>`;
   }
 
   /**
-   * The model picker (§6.16.2, §6.16.3): the model's name, then the effort in faint when the
+   * The model picker (§6.16.2, §6.16.3): the model's name, then the effort in muted when the
    * model declares efforts (`effort` false: a model declaring none).
    */
   function modelPicker(model, o = {}) {
