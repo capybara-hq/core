@@ -290,6 +290,24 @@ describe("Tabs: no focus ring after a pointer (issue Y)", () => {
 });
 
 describe("Segmented", () => {
+  it("moves from the focused radio after a controlled selection is rejected", async () => {
+    const onChange = vi.fn();
+    wrap(
+      <Segmented
+        label="Effort"
+        value="low"
+        onChange={onChange}
+        options={["low", "medium", "high"].map((value) => ({ value, label: value }))}
+      />,
+    );
+    const low = screen.getByRole("radio", { name: "low" });
+    low.focus();
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+    expect(onChange.mock.calls).toEqual([["medium"], ["high"]]);
+    expect(low.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "high" }));
+  });
+
   // Spec §6.4: a Segmented hugs its segments or is `fill`; a stretching parent never widens the frame
   it("hugs its segments unless fill (max-width: max-content; fill lifts it)", () => {
     const css = readFileSync(resolve(import.meta.dirname, "../src/styles/display.css"), "utf8");

@@ -260,9 +260,11 @@ export function Segmented({
   };
   const onKey = (e: KeyboardEvent) => {
     if (a11y["aria-disabled"]) return;
+    // A rejected selection leaves focus on a different radio from the checked one.
+    const focused = e.target instanceof HTMLElement ? e.target.dataset.value : undefined;
     const idx = Math.max(
       0,
-      options.findIndex((o) => o.value === value),
+      options.findIndex((o) => o.value === (focused ?? value)),
     );
     let next: { value: string } | undefined;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") next = options[(idx + 1) % options.length];
