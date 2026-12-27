@@ -982,6 +982,34 @@ describe("the browser kill switch", () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it("rechecks on loss and on replacement open, then handles a kill", async () => {
+    const es = await rootServing(setOf(item()));
+    const reads = setReads();
+    act(() => es.giveUp());
+    await flush();
+    expect(setReads()).toBe(reads + 1);
+    act(() => window.dispatchEvent(new Event("online")));
+    const replacement = FakeEventSource.instances.at(-1);
+    expect(replacement).not.toBe(es);
+    act(() => replacement?.emit("open"));
+    await flush();
+    expect(setReads()).toBe(reads + 2);
+    act(() => replacement?.emit("client-kill", kill()));
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("rechecks a terminal server error without restarting the stream on return", async () => {
+    const es = await rootServing(setOf(item()));
+    const reads = setReads();
+    act(() => es.emit("error", { code: "auth.session_revoked" }));
+    await flush();
+    expect(setReads()).toBe(reads + 1);
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await flush();
+    expect(FakeEventSource.instances.at(-1)).toBe(es);
+    expect(setReads()).toBe(reads + 2);
+  });
+
   it("a stream that ends re-reads the set and subscribes again back in view", async () => {
     const es = await rootServing(setOf(item()));
     const reads = setReads();

@@ -575,6 +575,21 @@ describe("component queries", () => {
     expect(screen.getByTestId("q-items").textContent).toContain("Alpha3");
   });
 
+  it("refreshes a query when transport failed before first open", async () => {
+    renderBoard(Board as ComponentType<never>);
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Alpha"));
+    const streams = () => FakeEventSource.instances.filter((e) => e.url === `${ORG}/ui/stream`);
+    act(() => streams()[0]?.giveUp());
+    expect(screen.getByText(en.pluginPage.liveLost)).toBeTruthy();
+    itemsAnswer = () => json(200, { data: { items: [{ id: "a", title: "Recovered" }] } });
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(streams()).toHaveLength(2);
+    act(() => streams()[1]?.emit("open"));
+    expect(screen.queryByText(en.pluginPage.liveLost)).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("q-items").textContent).toContain("Recovered"));
+    expect(queries("items")).toHaveLength(2);
+  });
+
   it("the first open reads again a query answered before the subscription started", async () => {
     // a query that stays fresh for a minute: the cached answer is not read again on mount
     const Cached = () => {

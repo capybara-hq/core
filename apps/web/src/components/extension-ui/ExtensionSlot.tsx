@@ -770,7 +770,11 @@ function useOrgView(orgId: string | null, c: UiContributionItem) {
       onUi: (r) => {
         if (r.plugin === plugin && r.contribution === id) refreshUiViews(qc, viewsOf(plugin, id));
       },
-      onReconnect: () => refreshUiViews(qc, viewsOf()),
+      onInterrupted: () => setLiveLost(true),
+      onReconnect: () => {
+        setLiveLost(false);
+        refreshUiViews(qc, viewsOf());
+      },
       onError: () => setLiveLost(true),
     });
   }, [orgId, plugin, id, qc]);

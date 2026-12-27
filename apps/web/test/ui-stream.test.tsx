@@ -50,6 +50,8 @@ describe("openUiStream (shared ref-counted stream)", () => {
 
   afterEach(() => {
     while (activeClosers.length > 0) activeClosers.pop()?.();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -205,6 +207,115 @@ describe("openUiStream (shared ref-counted stream)", () => {
     subscribe("org-1", { onUi: vi.fn() });
     expect(FakeEventSource.instances).toHaveLength(2);
   });
+
+  it("shares bounded retries through brief opens, then re-arms on return", () => {
+    vi.useFakeTimers();
+    const onInterrupted = vi.fn();
+    const onReconnect = vi.fn();
+    const onError = vi.fn();
+    const onUi = vi.fn();
+    subscribe("org", { onInterrupted, onReconnect, onUi });
+    subscribe("org", { onError, onUi });
+    const sources = FakeEventSource.instances;
+    const first = sources[0] as FakeEventSource;
+    first.readyState = 0;
+    first.emit("error");
+    vi.advanceTimersByTime(5000);
+    expect(sources).toHaveLength(1);
+    expect(onInterrupted).not.toHaveBeenCalled();
+    first.close();
+    first.emit("error");
+    expect(onInterrupted).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledOnce();
+    const joined = vi.fn();
+    subscribe("org", { onInterrupted: joined });
+    expect(joined).toHaveBeenCalledOnce();
+    for (const [i, delay] of [1000, 2000, 4000].entries()) {
+      vi.advanceTimersByTime(delay - 1);
+      expect(sources).toHaveLength(i + 1);
+      vi.advanceTimersByTime(1);
+      expect(sources).toHaveLength(i + 2);
+      const replacement = sources.at(-1) as FakeEventSource;
+      replacement.emit("open");
+      expect(onReconnect).toHaveBeenCalledTimes(i + 1);
+      replacement.close();
+      replacement.emit("error");
+    }
+    vi.advanceTimersByTime(60000);
+    expect(sources).toHaveLength(4);
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sources).toHaveLength(5);
+    first.emit("ui", { plugin: "p", contribution: "a" });
+    first.emit("error", "invalid");
+    sources.at(-1)?.emit("ui", { plugin: "p", contribution: "a" });
+    expect(onUi).toHaveBeenCalledOnce();
+    sources.at(-1)?.close();
+    sources.at(-1)?.emit("error");
+    vi.advanceTimersByTime(1000);
+    expect(sources).toHaveLength(6);
+  });
+
+  it("renews the budget after a stable connection even if native retry fails", () => {
+    vi.useFakeTimers();
+    subscribe("org", { onInterrupted: vi.fn() });
+    const sources = FakeEventSource.instances;
+    sources[0]?.close();
+    sources[0]?.emit("error");
+    vi.advanceTimersByTime(1000);
+    const recovered = sources[1] as FakeEventSource;
+    recovered.emit("open");
+    vi.advanceTimersByTime(30000);
+    recovered.readyState = 0;
+    recovered.emit("error");
+    recovered.close();
+    recovered.emit("error");
+    vi.advanceTimersByTime(1000);
+    expect(sources).toHaveLength(3);
+  });
+
+  it("waits while offline or hidden and cancels pending retries on release", () => {
+    vi.useFakeTimers();
+    const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const close = subscribe(null, { onInterrupted: vi.fn() });
+    const sources = FakeEventSource.instances;
+    sources[0]?.close();
+    sources[0]?.emit("error");
+    visible.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    vi.advanceTimersByTime(10000);
+    visible.mockReturnValue("hidden");
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+    vi.advanceTimersByTime(10000);
+    expect(sources).toHaveLength(1);
+    visible.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(sources).toHaveLength(2);
+    sources[1]?.close();
+    sources[1]?.emit("error");
+    close();
+    window.dispatchEvent(new Event("online"));
+    vi.advanceTimersByTime(10000);
+    expect(sources).toHaveLength(2);
+  });
+
+  it.each(["invalid", { code: "auth.session_revoked" }])(
+    "never retries explicit errors %j",
+    (frame) => {
+      vi.useFakeTimers();
+      const onError = vi.fn();
+      subscribe(null, { onInterrupted: vi.fn(), onError });
+      const es = FakeEventSource.instances[0];
+      es?.close();
+      es?.emit("error", frame);
+      window.dispatchEvent(new Event("online"));
+      vi.advanceTimersByTime(10000);
+      expect(FakeEventSource.instances).toHaveLength(1);
+      expect(onError).toHaveBeenCalledOnce();
+    },
+  );
 
   it("fans out transport CLOSED errors and ignores CONNECTING errors", () => {
     const onErrorA = vi.fn();

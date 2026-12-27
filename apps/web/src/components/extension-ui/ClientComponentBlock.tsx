@@ -429,7 +429,11 @@ export function ComponentHost({
         if (r.queries === true && r.plugin === plugin && r.contribution === id) all();
       },
       onOpen: stale,
-      onReconnect: all,
+      onInterrupted: () => setLiveLost(true),
+      onReconnect: () => {
+        setLiveLost(false);
+        all();
+      },
       onError: () => setLiveLost(true),
     });
   }, [listening, orgId, plugin, id, qc]);

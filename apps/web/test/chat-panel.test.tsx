@@ -174,7 +174,7 @@ describe("extension pages in the sidebar's More group", () => {
 });
 
 describe("插件页面 /p/<plugin>/<id>", () => {
-  it("用 DetailPage（无 Inspector）渲染组织视图；收到组织流的 ui 后重取", async () => {
+  it("renders the org view in DetailPage and refreshes on a UI frame and recovery", async () => {
     params.current = { plugin: "board", id: "overview" };
     let n = 1;
     const calls = stubApi({
@@ -206,6 +206,16 @@ describe("插件页面 /p/<plugin>/<id>", () => {
     n = 2;
     act(() => stream?.emit("ui", { plugin: "board", contribution: "overview" }));
     expect(await screen.findByRole("heading", { name: "Cards 2" })).toBeTruthy();
+    stream?.close();
+    act(() => stream?.emit("error"));
+    expect(screen.getByText(en.pluginPage.liveLost)).toBeTruthy();
+    n = 3;
+    act(() => window.dispatchEvent(new Event("online")));
+    const resumed = FakeEventSource.instances.findLast((s) => s.url === `${UI}/stream`);
+    expect(resumed).not.toBe(stream);
+    act(() => resumed?.emit("open"));
+    expect(screen.queryByText(en.pluginPage.liveLost)).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Cards 3" })).toBeTruthy();
   });
 
   it("连续 8 次组织流 ui：最多 2 次重取（I1）；卸载时关闭组织流（M1）", async () => {

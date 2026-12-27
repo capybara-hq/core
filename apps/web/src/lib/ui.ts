@@ -510,6 +510,8 @@ export interface UiStreamHandlers {
   /** The first successful open (a caller that read before subscribing reads once more). */
   onOpen?(): void;
   onReconnect?(): void;
+  /** Opt into bounded recovery after transport loss. The next open is a reconnect. */
+  onInterrupted?(): void;
   onError?(e: { code?: string }): void;
 }
 
@@ -522,6 +524,9 @@ interface SharedUiStream {
   url: string;
   es?: EventSource;
   opened: boolean;
+  interrupted: boolean;
+  attempts: number;
+  openedAt?: number;
   stopWaiting?: () => void;
   subscribers: Set<UiStreamSubscriber>;
 }
@@ -535,6 +540,57 @@ function teardownUiStream(entry: SharedUiStream): void {
   delete entry.stopWaiting;
   entry.es?.close();
   delete entry.es;
+}
+
+const RETRY_DELAYS = [1000, 2000, 4000];
+// A brief open followed by another opaque failure must not restart the retry loop.
+const STABLE_OPEN_MS = 30_000;
+
+function waitForTransport(entry: SharedUiStream): void {
+  const available = () => document.visibilityState === "visible" && navigator.onLine;
+  const retry = (returned: boolean) => {
+    if (entry.stopWaiting !== cancel || !available()) return;
+    cancel();
+    delete entry.stopWaiting;
+    entry.attempts = returned ? 0 : entry.attempts + 1;
+    connectUiStream(entry);
+  };
+  const stop = onForeground((event) => {
+    if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+    retry(true);
+  });
+  const delay = RETRY_DELAYS[entry.attempts];
+  const timer =
+    available() && delay !== undefined ? setTimeout(() => retry(false), delay) : undefined;
+  const cancel = () => {
+    stop();
+    clearTimeout(timer);
+  };
+  entry.stopWaiting = cancel;
+}
+
+function endOpenPeriod(entry: SharedUiStream): void {
+  if (entry.openedAt !== undefined && performance.now() - entry.openedAt >= STABLE_OPEN_MS) {
+    entry.attempts = 0;
+  }
+  delete entry.openedAt;
+}
+
+function interruptUiStream(entry: SharedUiStream): void {
+  entry.es?.close();
+  delete entry.es;
+  entry.interrupted = true;
+  const subscribers = [...entry.subscribers];
+  for (const sub of subscribers) {
+    if (!sub.handlers.onInterrupted) entry.subscribers.delete(sub);
+  }
+  if (entry.subscribers.size) waitForTransport(entry);
+  else teardownUiStream(entry);
+  for (const sub of subscribers) {
+    if (sub.closed) continue;
+    if (sub.handlers.onInterrupted) sub.handlers.onInterrupted();
+    else sub.handlers.onError?.({});
+  }
 }
 
 function connectUiStream(entry: SharedUiStream): void {
@@ -551,7 +607,9 @@ function connectUiStream(entry: SharedUiStream): void {
 
   es.addEventListener("open", () => {
     if (entry.es !== es) return;
-    const reconnect = entry.opened;
+    const reconnect = entry.opened || entry.interrupted;
+    entry.interrupted = false;
+    entry.openedAt = performance.now();
     entry.opened = true;
     for (const sub of [...entry.subscribers]) {
       if (sub.closed) continue;
@@ -594,6 +652,7 @@ function connectUiStream(entry: SharedUiStream): void {
     if (entry.es !== es || !isSupersededFrame(e)) return;
     es.close();
     delete entry.es;
+    endOpenPeriod(entry);
     entry.stopWaiting = onForeground((event) => {
       if (!isVisibleReturn(event)) return;
       entry.stopWaiting?.();
@@ -605,7 +664,7 @@ function connectUiStream(entry: SharedUiStream): void {
   // `error` is both a server error frame (MessageEvent with data) and an EventSource transport error.
   es.addEventListener("error", (e) => {
     if (entry.es !== es) return;
-    if (e instanceof MessageEvent && typeof e.data === "string") {
+    if (e instanceof MessageEvent) {
       let code: string | undefined;
       try {
         const d = JSON.parse(e.data) as { code?: unknown };
@@ -617,7 +676,8 @@ function connectUiStream(entry: SharedUiStream): void {
       return;
     }
     // Still CONNECTING: the browser will reconnect on its own.
-    if (es.readyState === 2) terminate({});
+    endOpenPeriod(entry);
+    if (es.readyState === 2) interruptUiStream(entry);
   });
 }
 
@@ -630,13 +690,21 @@ function connectUiStream(entry: SharedUiStream): void {
  * - `onClientKill`: receives parsed `event: client-kill` frames (the browser kill switch).
  * - `onOpen`: fires once when the stream first opens (or on a microtask if already open).
  * - `onReconnect`: fires after the browser reconnects (callers refetch in case frames were missed).
+ * - `onInterrupted`: keeps this subscription during transport recovery, including when joining
+ *   a pending retry. A replacement open reports `onReconnect` even if the original never opened.
  * - `onError`: fires when the stream terminates (`code` from server `event: error`, empty if the
  *   browser gave up reconnecting).
  */
 export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): () => void {
   const url = uiStreamUrl(orgId);
   const existing = sharedUiStreams.get(url);
-  const entry: SharedUiStream = existing ?? { url, opened: false, subscribers: new Set() };
+  const entry: SharedUiStream = existing ?? {
+    url,
+    opened: false,
+    interrupted: false,
+    attempts: 0,
+    subscribers: new Set(),
+  };
   if (existing === undefined) {
     connectUiStream(entry);
     sharedUiStreams.set(url, entry);
@@ -644,9 +712,11 @@ export function openUiStream(orgId: string | null, handlers: UiStreamHandlers): 
   const sub: UiStreamSubscriber = { handlers, closed: false };
   entry.subscribers.add(sub);
 
-  if (entry.opened && entry.es?.readyState === 1 && handlers.onOpen) {
+  const source = entry.es;
+  if (entry.interrupted) handlers.onInterrupted?.();
+  else if (entry.opened && source?.readyState === 1 && handlers.onOpen) {
     queueMicrotask(() => {
-      if (!sub.closed && entry.es?.readyState === 1) handlers.onOpen?.();
+      if (!sub.closed && entry.es === source && source.readyState === 1) handlers.onOpen?.();
     });
   }
 
