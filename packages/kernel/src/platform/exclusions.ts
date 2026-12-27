@@ -1,11 +1,6 @@
 export type ExclusionCategory = "human-only" | "secret" | "transport" | "internal";
 
-/**
- * Kernel HTTP routes the `Platform` tool does not mirror, each with a reason (spec §9);
- * `check:platform-ops` fails a route that is neither mirrored by an operation nor listed here.
- * Every exclusion is for good: there is no "later" (rule `platform-op-later`).
- */
-
+/** Permanent route exclusions for the Platform tool, enforced by check:platform-ops (spec §9). */
 export const PLATFORM_EXCLUSIONS: readonly {
   route: string;
   category: ExclusionCategory;
@@ -102,6 +97,11 @@ export const PLATFORM_EXCLUSIONS: readonly {
     route: "PATCH /api/v1/orgs/:orgId/conversations/:id/permissions",
     category: "human-only",
     reason: "Interactive owner session permission selection and device-bound consent",
+  },
+  {
+    route: "GET /api/v1/orgs/:orgId/conversation-location",
+    category: "human-only",
+    reason: "Resolves the owner's sidebar selection for the interactive first-message draft",
   },
   {
     route: "GET /api/v1/orgs/:orgId/conversation-permission-preview",
@@ -429,7 +429,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
     route: "GET /api/v1/orgs/:orgId/conversations/groups",
     category: "internal",
     reason:
-      "The sidebar's per-agent grouping of the same rows; conversations.list with its agentId filter returns the same data",
+      "The sidebar groups the same rows available through conversations.list by working location",
   },
   {
     route: "GET /api/v1/orgs/:orgId/conversations/:id/outputs/:outputId",

@@ -129,6 +129,7 @@ export function conversationsFor(
   const invoker = d.invoker;
   return new ConversationsService(
     {
+      preflightInitial: refuse("permission preflight"),
       initialize: refuse("permission initialization"),
       lockInitial: async () => {},
       defaultProfile: async () => "approve-for-me",
@@ -150,7 +151,9 @@ export function conversationsFor(
     // no sandbox provider here: new conversations stay unbound
     { forNew: async () => null },
     // unbound conversations have no project to bind
-    { resolveForBinding: refuse("resolveForBinding") },
+    {
+      resolveForBinding: refuse("resolveForBinding"),
+    },
     // ... nor project files to check
     { statAll: refuse("statAll") },
     // no runs here: a message skips no question
@@ -169,6 +172,7 @@ export function conversationsFor(
     // no external conversations here: no request items to resolve
     { resolveKernelItems: async () => {} },
     { resolve: async () => [] },
+    { scope: refuse("location scope"), validatePick: refuse("location validation") },
   );
 }
 

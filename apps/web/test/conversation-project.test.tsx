@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
+import { invocableSkillsQuery } from "../src/lib/query/conversation";
 import { bodyOf, type Call, json, stubApi } from "./support/api";
 import {
   draftText,
@@ -55,6 +56,14 @@ vi.mock("next/navigation", () => ({
 
 const ORG = "/api/v1/orgs/o1";
 const BASE = `${ORG}/conversations/c1`;
+const PIN = "97dc4d9ecabdb7344c581e9e80cadc077214cd811241d5116441238c76f2d989";
+
+it("partitions skill menus by root when a device project is replaced under the same name", () => {
+  const key = (path: string) =>
+    invocableSkillsQuery("o1", "a1", undefined, { deviceId: "e1", name: "core", path }).queryKey;
+  expect(key("/old")).not.toEqual(key("/new"));
+});
+
 const ROOT = "/Users/o/src/core";
 const CORE = { name: "core", path: ROOT };
 
@@ -227,7 +236,7 @@ describe("binding a new conversation to a project (the top strip)", () => {
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const endpoint = `${ORG}/agents/ag1/invocable-skills?deviceId=e1&project=core`;
+    const endpoint = `${ORG}/agents/ag1/invocable-skills?deviceId=e1&project=core&projectBinding=${PIN}`;
     const routes = {
       ...newRoutes(),
       [`GET ${endpoint}`]: async () => {
@@ -270,7 +279,8 @@ describe("binding a new conversation to a project (the top strip)", () => {
     const routes = {
       ...newRoutes(),
       [`GET ${INVOCABLE}`]: () => json(200, { skills: [] }),
-      [`GET ${INVOCABLE}?deviceId=e1&project=core`]: () => json(200, { skills: [projectSkill] }),
+      [`GET ${INVOCABLE}?deviceId=e1&project=core&projectBinding=${PIN}`]: () =>
+        json(200, { skills: [projectSkill] }),
       [`GET ${ORG}/connectors/prompts`]: () => json(200, { prompts: [], unavailable: [] }),
       [`POST ${ORG}/conversations/first-message`]: createdAt,
     };
@@ -283,7 +293,9 @@ describe("binding a new conversation to a project (the top strip)", () => {
     await user.click(await screen.findByRole("option", { name: /^fix-issue/ }));
     // the picked skill is the draft's leading token
     expect(screen.getByRole("img", { name: "Skill: /fix-issue" })).toBeTruthy();
-    expect(calls.some((c) => c.url === `${INVOCABLE}?deviceId=e1&project=core`)).toBe(true);
+    expect(
+      calls.some((c) => c.url === `${INVOCABLE}?deviceId=e1&project=core&projectBinding=${PIN}`),
+    ).toBe(true);
     sendComposer("1063");
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
     expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({

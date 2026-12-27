@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import {
+  type ConversationTarget,
   DEVICE_CLOSE_PROVIDER_OFF,
   DEVICE_HOST_KEY_PREFIX,
   DeviceAccessError,
@@ -40,6 +41,7 @@ import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
+import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import {
   ExtensionRevisionGrants,
   fullAccessKey,
@@ -570,6 +572,73 @@ describe("host services across a program restart", () => {
     ]);
     expect(fakeHostServiceRunning(m.deviceId, KEY)).toBe(true);
   });
+});
+
+it("rejects an unconfirmed local project before target discovery and again at commit", async () => {
+  const { deviceId, accountId, login } = await placed({ via: a });
+  const project = "repo";
+  const path = "/Users/owner/repo";
+  await db
+    .insertInto("device_projects")
+    .values({ device_id: deviceId, created_by: accountId, name: project, path, confirmed_at: null })
+    .execute();
+  const projectBinding = createHash("sha256")
+    .update(JSON.stringify([deviceId, project, path]))
+    .digest("hex");
+  const send = await session(a, login);
+  const clientMessageId = randomUUID();
+  const refuse = async (pinned = true) => {
+    const response = await send({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/first-message`,
+      payload: {
+        deviceId,
+        project,
+        ...(pinned && { projectBinding }),
+        target: { extension: "local-agents", targetKey: "claude" },
+        message: { text: "hello", clientMessageId },
+      },
+    });
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json().error.code).toBe("conflict");
+  };
+  const provider = await withOrgScope(orgId, () =>
+    a.app
+      .get(ExtensionPointDefaults)
+      .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+  );
+  if (!provider) throw Error("missing local target");
+  const list = provider.impl.targets.bind(provider.impl);
+  const targets = vi.spyOn(provider.impl, "targets");
+  const confirm = (confirmed_at: Date | null) =>
+    db
+      .updateTable("device_projects")
+      .set({ confirmed_at })
+      .where("device_id", "=", deviceId)
+      .where("name", "=", project)
+      .execute();
+  try {
+    await refuse();
+    await refuse(false);
+    expect(targets).not.toHaveBeenCalled();
+    await confirm(new Date());
+    targets.mockImplementationOnce(async (call) => {
+      const offered = await list(call);
+      await confirm(null);
+      return offered;
+    });
+    await refuse();
+    expect(targets).toHaveBeenCalledTimes(1);
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select("id")
+        .where("create_request_id", "=", clientMessageId)
+        .execute(),
+    ).toEqual([]);
+  } finally {
+    targets.mockRestore();
+  }
 });
 
 async function localStart(reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true })) {

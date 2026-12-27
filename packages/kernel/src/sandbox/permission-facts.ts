@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 import {
   DEFAULT_SANDBOX_ROOTS,
   type DeviceProviderDeclarations,
-  machineWriteRootRefusal,
   type PermissionProfile,
   rootsOf,
   type SandboxHandle,
@@ -13,13 +12,8 @@ import type { PermissionRoot } from "../conversations/permission-profile-store.j
 import { DeviceAccess, deviceUnavailable } from "../devices/access.js";
 import { deviceNotFound, projectsUnsupported } from "../devices/errors.js";
 import { serverAllows } from "../devices/owner-consent.js";
-import {
-  type DeviceProjectScope,
-  machineRefusal,
-  projectNotFound,
-  tooBroad,
-} from "../devices/project-rules.js";
-import { aboveHome, canonicalRoot, type WorkingProject } from "../devices/working-root.js";
+import { type DeviceProjectScope, projectNotFound } from "../devices/project-rules.js";
+import type { WorkingProject } from "../devices/working-root.js";
 import { ApiError } from "../errors.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -42,7 +36,6 @@ import {
   orgDeviceSandboxOf,
   readDeviceSandboxSettings,
 } from "./device-sandbox-settings.js";
-import { ownerRefusalOpts } from "./machine-write-roots.js";
 import {
   appliedOf,
   appliedWider,
@@ -56,6 +49,7 @@ import {
 import { assertAuthorityHeld } from "./permission-authority-lock.js";
 import { permissionAvailabilityFor } from "./permission-availability.js";
 import type { AppliedEnvironment, AppliedOuterNetwork } from "./permission-context-types.js";
+import { projectBindingError, projectRoots } from "./project-binding.js";
 import { DeviceProviders } from "./providers.js";
 import { homeOf } from "./review/rules.js";
 
@@ -135,6 +129,11 @@ export class PermissionFacts {
       this.orgSettings(orgId),
     ]);
     return ownerlessDeviceSandbox(platform.network, org.deviceNetwork);
+  }
+
+  /** Ownerless devices share one org policy. An owner machine has no project reach override. */
+  async instanceProjectReach(orgId: string) {
+    return (await this.instanceSandbox(orgId)).projectReach;
   }
 
   /** Ownership is a provider declaration. The creator account only identifies whose consent to read. */
@@ -365,18 +364,14 @@ export class PermissionFacts {
       // an owner device's sandbox carries no project reach (`ownerDeviceSandbox`)
       this.deviceSandbox(orgId, deviceId),
     ]);
-    const home =
-      sandbox.projectReach === "workspace" ? null : (storedReport(row.report)?.home ?? null);
     const entry = this.providers.forDevice(row.provider);
     const impl = entry?.impl;
     const handle = row.handle as SandboxHandle | null;
     return {
       mode,
-      workspace: handle === null ? DEFAULT_SANDBOX_ROOTS.workspace : rootsOf(handle).workspace,
-      home,
+      ...projectRoots(row.report, handle, sandbox.projectReach),
       supported: typeof impl?.list === "function",
       ...(deviceHasOwner(entry) && { owner: true as const }),
-      ...(sandbox.projectReach !== undefined && { projectReach: sandbox.projectReach }),
     };
   }
 
@@ -390,35 +385,8 @@ export class PermissionFacts {
     if (!scope.supported) throw projectsUnsupported();
     const row = await this.readProject(orgId, deviceId, name);
     if (row === null) throw projectNotFound(name);
-    // a home reported after the project was added can put it above the home: the working root
-    // would fall back for it, so it is not bound (the add rule, project root §4.3)
-    if (aboveHome(row.path, scope.home)) throw tooBroad(row.name);
-    // a device with an owner: a stored project its machine now refuses as a write root (a home
-    // reported after it was added, the home itself) is refused as adding it would be
-    // (`device.project_refused` with the machine's reason), never bound. A stored path the check
-    // cannot read is left to the callers' own checks (a generic failure, never naming the path)
-    if (scope.owner === true && scope.home !== null) {
-      let refusal: string | null = null;
-      try {
-        refusal = machineWriteRootRefusal(
-          row.path,
-          scope.home,
-          ownerRefusalOpts(scope.home, scope.workspace),
-        );
-      } catch {
-        // unreadable: not this check's to refuse
-      }
-      if (refusal !== null) throw machineRefusal(row.path, refusal);
-    }
-    if (scope.projectReach === "workspace") {
-      const path = canonicalRoot(row.path),
-        workspace = canonicalRoot(scope.workspace);
-      if (path !== workspace && !path.startsWith(workspace === "/" ? "/" : `${workspace}/`))
-        throw new ApiError(
-          "device.project_outside_mode",
-          "The project's path is outside the device workspace.",
-        );
-    }
+    const error = projectBindingError(row, scope);
+    if (error) throw error;
     return { name: row.name, path: row.path };
   }
 

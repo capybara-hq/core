@@ -41,6 +41,7 @@ import {
   type ArtifactPreview,
   ConversationArtifacts,
 } from "./artifacts.js";
+import type { GroupsPage, HistoryPage } from "./conversation-lists.js";
 import { MAX_CONVERSATION_REFS } from "./conversation-ref.js";
 import {
   CompactBody,
@@ -55,8 +56,6 @@ import {
   targetRefOf,
 } from "./conversations.schemas.js";
 import {
-  type ConversationGroup,
-  type ConversationListRow,
   ConversationsService,
   type ConversationView,
   MAX_PROJECT_FILES,
@@ -82,11 +81,10 @@ import { ConversationQueue } from "./queue.service.js";
 const GroupsQuery = z.object({
   perGroup: z.coerce.number().int().min(1).max(20).default(5),
   limit: z.coerce.number().int().min(1).max(50).default(20),
-  /**
-   * The last group's key from the previous page (`next`): an agent id, or
-   * `target/<extension>/<targetKey>/<deviceId>`.
-   */
-  after: z.string().min(1).max(300).optional(),
+  after: z
+    .string()
+    .regex(/^[a-f0-9]{64}\.-?\d{1,19}$/)
+    .optional(),
   ...searchFields,
 });
 
@@ -471,43 +469,33 @@ export class ConversationsController {
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @ZQuery(ConversationListQueryDto) q: z.infer<typeof ListQuery>,
-  ): Promise<{ conversations: ConversationListRow[]; next: string | null; total?: number }> {
+  ): Promise<HistoryPage> {
     const p = requireUser(principal);
-    const { conversations: rows, total } = await this.conversations.listMine(
-      org.orgId,
-      p.account.id,
-      {
-        limit: q.limit + 1,
-        total: q.withTotal === "true" && q.after === undefined,
-        ...(q.after !== undefined && { after: q.after }),
-        ...(q.agentId !== undefined && { agentId: q.agentId }),
-        ...(q.deviceId !== undefined ? { deviceId: q.deviceId } : {}),
-        ...(q.target !== undefined && { target: targetRefOf(q.target) }),
-        ...(q.q !== undefined && { q: q.q }),
-        ...(q.state !== undefined && { state: q.state }),
-        ...(q.archived !== undefined && { archived: true }),
-      },
-    );
-    const conversations = rows.slice(0, q.limit);
-    const next = rows.length > q.limit ? (conversations.at(-1)?.id ?? null) : null;
-    return { conversations, next, ...(total !== undefined && { total }) };
+    return this.conversations.listMine(org.orgId, p.account.id, {
+      limit: q.limit,
+      total: q.withTotal === "true" && q.after === undefined,
+      facets: q.withFacets === "true",
+      ...(q.after !== undefined && { after: q.after }),
+      ...(q.locationKey !== undefined && { locationKey: q.locationKey }),
+      ...(q.agentId !== undefined && { agentId: q.agentId }),
+      ...(q.deviceId !== undefined ? { deviceId: q.deviceId } : {}),
+      ...(q.target !== undefined && { target: targetRefOf(q.target) }),
+      ...(q.q !== undefined && { q: q.q }),
+      ...(q.state !== undefined && { state: q.state }),
+      ...(q.archived !== undefined && { archived: true }),
+    });
   }
 
-  /**
-   * My conversations grouped by agent, and my external ones by target, for the sidebar: groups by
-   * latest activity, `perGroup` newest conversations each with `more`; `next` is the last group's
-   * key (passed back as
-   * `after`), null when there are no more groups. Declared before `:id` so it is not captured.
-   */
+  /** Most recent working locations and their newest matching rows. Pass next as after. */
   @Get("groups")
   @OrgAction("agents.use")
   async groups(
     @CurrentPrincipal() principal: Principal,
     @CurrentOrg() org: OrgContext,
     @ZQuery(ConversationGroupsQueryDto) q: z.infer<typeof GroupsQuery>,
-  ): Promise<{ groups: ConversationGroup[]; next: string | null; archivedCount: number }> {
+  ): Promise<GroupsPage> {
     const p = requireUser(principal);
-    const result = await this.conversations.listGroups(org.orgId, p.account.id, {
+    return this.conversations.listGroups(org.orgId, p.account.id, {
       perGroup: q.perGroup,
       limit: q.limit,
       ...(q.after !== undefined && { after: q.after }),
@@ -515,24 +503,6 @@ export class ConversationsController {
       ...(q.state !== undefined && { state: q.state }),
       ...(q.archived !== undefined && { archived: true }),
     });
-    // Only consult live capabilities for pages with external history. An absent
-    // target leaves the history readable without offering a new launch.
-    if (result.groups.some((g) => g.target !== null)) {
-      const targets = await this.external.targets(org.orgId, p.account.id);
-      for (const { target } of result.groups) {
-        if (!target) continue;
-        const info = targets.find(
-          (x) => x.extension === target.extension && x.target.key === target.targetKey,
-        )?.target;
-        const device = info?.devices.find((d) => d.deviceId === target.deviceId);
-        target.canNew =
-          target.deviceAvailable &&
-          device !== undefined &&
-          device.ready !== false &&
-          !device.restarting;
-      }
-    }
-    return result;
   }
 
   @Get(":id")

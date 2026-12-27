@@ -16,7 +16,7 @@ import { NoAccess } from "../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../components/shell/path";
 import { usePathname } from "../../../i18n/navigation";
 import { avatarValue } from "../../../lib/agents";
-import type { ConversationListRow } from "../../../lib/conversations";
+import type { ConversationFacet, ConversationListRow } from "../../../lib/conversations";
 import { retryOnMountOf } from "../../../lib/query/client";
 import {
   type ConversationListSearch,
@@ -36,7 +36,7 @@ const ALL = "all";
 /**
  * `/conversations` (All conversations, maintainer decision 2026-11-22): my conversations by time, newest
  * first, sectioned Today / Yesterday / This week / Earlier (design spec §6.60), with a title search and a chip per
- * agent (the agents of the sidebar's groups). The first page comes from the query cache (the
+ * agent or local target and device in visible history. The first page comes from the query cache (the
  * drawer reads the same one); the next is read as the list's end comes near (no Load more row).
  * The primary starts a new conversation (the floating action button below 600); a row's long
  * press, right click or ⋯ offers rename, archive and delete.
@@ -87,29 +87,7 @@ function Conversations({ orgId }: { orgId: string }) {
   const groupsQ = conversationGroupsQuery(orgId);
   const groups = useQuery({ ...groupsQ, retryOnMount: retryOnMountOf(groupsQ.queryKey) }).data;
   const items = useConversationRows(rows, orgId, groups?.groups);
-  const identity = useTargetIdentity();
-  const agents = (groups?.groups ?? []).flatMap(
-    (g): (RowAgent & { id: string; search: ConversationListSearch })[] => {
-      if (g.agent)
-        return [
-          {
-            id: g.agent.id,
-            name: g.agent.name,
-            avatar: avatarValue(g.agent, orgId),
-            search: { agentId: g.agent.id },
-          },
-        ];
-      const target = g.target;
-      if (!target?.deviceId) return [];
-      return [
-        {
-          id: g.key,
-          ...identity(target),
-          search: { target: `${target.extension}/${target.targetKey}`, deviceId: target.deviceId },
-        },
-      ];
-    },
-  );
+  const agents = useAgentChips(orgId, read.isError ? [] : (read.data?.facets ?? []));
   const actions = useConversationRowActions(orgId, pathname, (e) => toast.error(errorMessage(e)));
   if (read.error?.status === 404) return <NotFound />;
   const loading = read.data === undefined && read.error === null;
@@ -179,4 +157,26 @@ function Conversations({ orgId }: { orgId: string }) {
 function dedupe(rows: ConversationListRow[]): ConversationListRow[] {
   const seen = new Set<string>();
   return rows.filter((c) => !seen.has(c.id) && seen.add(c.id));
+}
+
+/** A native agent can have many locations. A local target chip still filters by device. */
+function useAgentChips(orgId: string, facets: ConversationFacet[]) {
+  const identity = useTargetIdentity();
+  return facets.map((facet): RowAgent & { search: ConversationListSearch } => {
+    if (facet.kind === "agent") {
+      const { agent } = facet;
+      return {
+        id: agent.id,
+        name: agent.name,
+        avatar: avatarValue(agent, orgId),
+        search: { agentId: agent.id },
+      };
+    }
+    const target = `${facet.extension}/${facet.targetKey}`;
+    return {
+      id: `target/${target}/${facet.deviceId}`,
+      ...identity(facet),
+      search: { target, deviceId: facet.deviceId },
+    };
+  });
 }

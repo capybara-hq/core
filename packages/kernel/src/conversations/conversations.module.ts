@@ -17,6 +17,7 @@ import { ToolsModule } from "../tools/tools.module.js";
 import { ConversationAccessModule } from "./access.js";
 import { ConversationArtifacts } from "./artifacts.js";
 import { AttachmentsModule } from "./attachments.module.js";
+import { ConversationLocationsModule } from "./conversation-locations.js";
 import { ConversationsService } from "./conversations.service.js";
 import { ConversationDeviceStatus } from "./device-status.js";
 import { EventLogModule } from "./event-log.js";
@@ -36,6 +37,7 @@ import { ConversationQueue } from "./queue.service.js";
  */
 @Module({
   imports: [
+    ConversationLocationsModule,
     ServiceNetworksModule,
     OperationAuthorityModule,
     PermissionFactsModule,
@@ -76,6 +78,7 @@ import { ConversationQueue } from "./queue.service.js";
     ConversationDeviceStatus,
   ],
   exports: [
+    ConversationLocationsModule,
     OperationAuthorityModule,
     PermissionProfilesService,
     EventLogModule,

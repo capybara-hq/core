@@ -154,7 +154,7 @@ describe("a conversation row in view", () => {
   }
   // the real sidebar draws the rows; each reports through `onVisible`
   function Harness() {
-    const conversations = useConversationGroups("o1", "/");
+    const conversations = useConversationGroups("o1", "/", "viewer");
     return (
       <Sidebar
         context={{ kind: "work", org: null, primary: [], more: [] }}
@@ -200,9 +200,18 @@ function stubApiWithGroups() {
     "GET /api/v1/orgs/o1/conversations/groups": hit({
       groups: [
         {
-          agent: { id: "a1", name: "A", profile: null },
+          key: "loc",
+          location: { kind: "unbound" },
+          canNew: false,
+          total: 1,
+          next: null,
           latestAt: CONV.updatedAt,
-          conversations: [CONV],
+          conversations: [
+            {
+              ...CONV,
+              agent: { id: "a1", name: "A", profile: { avatar: null, updatedAt: CONV.updatedAt } },
+            },
+          ],
           more: false,
         },
       ],

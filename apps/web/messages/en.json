@@ -2147,6 +2147,8 @@
       "snapshotHint": "You can continue chatting. This status reflects the last run; the next run reads the project again after access is restored.",
       "composerUnavailable": "Project not loaded"
     },
+    "locationUnbound": "Unbound",
+    "locationUnavailable": "Device unavailable",
     "deviceDeleted": "Device deleted",
     "pickEffort": "Effort",
     "pickMode": "Mode",
@@ -2158,6 +2160,7 @@
       "full": "Full access"
     },
     "switchTarget": "Switch to {name}",
+    "draftLocationUnavailable": "This location is unavailable. Choose a device or project again.",
     "targetNotReady": "Not set up on this device",
     "targetDeviceOnly": "The only device this local agent is on",
     "targetNoReferences": "Local agents accept text only. Remove inline references and skills or choose a cloud agent.",

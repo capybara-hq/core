@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
+import type { ConversationGroupsPage } from "../src/lib/conversations";
 import {
   composer,
   createAgent,
@@ -77,17 +78,27 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
   await send(page, "echo:hello capybara");
   await expect(assistants(page).last()).toHaveText(/hello capybara/);
   await expect(stopButton(page)).toHaveCount(0);
-  // The sidebar lists the new conversation under its agent group, as the current row (the
-  // conversation-groups endpoint, the web glue and the shell together; review m8).
+  // The location owns the group. The active link identifies the agent in its description.
   const sidebarConversations = page.getByRole("region", { name: "会话" });
-  await expect(
-    sidebarConversations.getByRole("button", { name: "Echo agent", exact: true }),
-  ).toBeVisible();
   const conversationId = new URL(page.url()).pathname.split("/").at(-1) ?? "";
-  await expect(sidebarConversations.locator(`a[href$="/chat/${conversationId}"]`)).toHaveAttribute(
-    "aria-current",
-    "page",
+  const active = sidebarConversations.locator(`a[href$="/chat/${conversationId}"]`);
+  await expect(active).toHaveAttribute("aria-current", "page");
+  await expect(active).toHaveAccessibleDescription(/^Echo agent · /);
+  const location = sidebarConversations.locator(".cb-sidebar-group").filter({
+    has: page.locator(`a[href$="/chat/${conversationId}"]`),
+  });
+  const heading = location.locator('[data-part="group-label"]');
+  await expect(heading).toBeVisible();
+  const groups = await page.request.get(
+    `/api/v1/orgs/${await currentOrg(page)}/conversations/groups`,
   );
+  expect(groups.ok()).toBe(true);
+  const { location: binding } =
+    ((await groups.json()) as ConversationGroupsPage).groups.find((group) =>
+      group.conversations.some((row) => row.id === conversationId),
+    ) ?? {};
+  if (binding?.kind !== "device") throw new Error("Expected the default device group");
+  await expect(heading).toHaveAccessibleName(binding.deviceName ?? zh.devices.personal);
 
   // 3. slow 长文本：流式草稿逐步出现，运行中点「停止」→「已停止」，部分文本保留
   await send(page, `slow:300:${LONG_TEXT}`);

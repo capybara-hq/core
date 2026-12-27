@@ -16,6 +16,8 @@ import {
   type ConversationGroup,
   type ConversationListRow,
   deleteConversation,
+  type ExternalConversationView,
+  type LocationDevice,
 } from "../lib/conversations";
 import { retryOnMountOf } from "../lib/query/client";
 import { renameWithRow } from "../lib/query/conversation";
@@ -29,12 +31,13 @@ import { useDeviceName } from "./use-device-name";
 /** An agent as a conversation row draws it. */
 export type RowAgent = { id: string; name: string; avatar: AvatarValue };
 
-type Target = NonNullable<ConversationGroup["target"]>;
+type Target = Pick<ExternalConversationView, "label" | "icon"> &
+  Pick<LocationDevice, "deviceAvailable" | "deviceName">;
 
 export function useTargetIdentity() {
   const nameOf = useDeviceName();
   const t = useTranslations("chat");
-  return (target: Pick<Target, "label" | "deviceName" | "deviceAvailable" | "icon">) => ({
+  return (target: Target) => ({
     name: `${target.label} · ${target.deviceAvailable ? nameOf({ name: target.deviceName }) : t("deviceDeleted")}`,
     avatar: targetAvatar(target.icon),
   });
@@ -48,14 +51,13 @@ export function useConversationRows(
   groups: ConversationGroup[] = [],
 ): ConversationListItem[] {
   const identity = useTargetIdentity();
+  const devicesById = new Map(
+    groups.flatMap(({ location }) =>
+      location.kind === "unbound" ? [] : [[location.deviceId, location] as const],
+    ),
+  );
   const groupOf = (c: ConversationListRow) =>
-    groups.find(
-      (g) =>
-        g.target &&
-        g.target.extension === c.external?.extension &&
-        g.target.targetKey === c.external.targetKey &&
-        g.target.deviceId === c.deviceId,
-    )?.target;
+    c.deviceId ? devicesById.get(c.deviceId) : undefined;
   const enabled = rows.some((c) => c.external && !groupOf(c));
   const devices = devicesQuery(orgId);
   const d = useQuery({ ...devices, enabled, retryOnMount: retryOnMountOf(devices.queryKey) }).data;
@@ -64,7 +66,7 @@ export function useConversationRows(
     const ext = c.external;
     if (!ext) return { name: c.agentId ?? "", avatar: null };
     const target = groupOf(c);
-    if (target) return identity({ ...target, icon: ext.icon });
+    if (target) return identity({ ...target, label: ext.label, icon: ext.icon });
     const device = d?.items.find((item) => item.id === c.deviceId);
     return d
       ? identity({

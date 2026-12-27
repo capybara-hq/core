@@ -11,6 +11,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
 import { noOrgConversations, useConversationGroups } from "../src/components/shell/conversations";
+import { sidebarProps } from "../src/dev/catalog/shell-fixture";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
@@ -36,6 +37,11 @@ const conv = (id: string, agentId: string, title: string | null = null) => ({
   kind: "chat" as const,
   external: null,
   agentId,
+  agent: {
+    id: agentId,
+    name: agentId,
+    profile: { avatar: null, updatedAt: "2026-10-20T06:32:00.000Z" },
+  },
   title,
   titleSource: null,
   deviceId: null,
@@ -45,19 +51,27 @@ const conv = (id: string, agentId: string, title: string | null = null) => ({
   updatedAt: "2026-10-20T06:32:00.000Z",
 });
 type Row = ReturnType<typeof conv>;
-type Avatar = NonNullable<ConversationGroupsPage["groups"][number]["agent"]>["profile"]["avatar"];
+type Avatar = NonNullable<
+  ConversationGroupsPage["groups"][number]["conversations"][number]["agent"]
+>["profile"]["avatar"];
 const group = (
-  agentId: string,
+  key: string,
   name: string,
   convs: Row[],
   more = false,
   avatar: Avatar = { kind: "preset", id: "fox" },
 ) => ({
-  key: agentId,
-  target: null,
-  agent: { id: agentId, name, profile: { avatar, updatedAt: "2026-10-20T06:32:00.000Z" } },
+  key,
+  location: { kind: "device" as const, deviceId: key, deviceName: name, deviceAvailable: true },
+  canNew: true,
+  total: convs.length + Number(more),
+  next: more ? `${convs.at(-1)?.id}.123` : null,
   latestAt: "2026-10-20T06:32:00.000Z",
-  conversations: convs,
+  conversations: convs.map((c) => ({
+    ...c,
+    deviceId: key,
+    agent: { ...c.agent, name, profile: { ...c.agent.profile, avatar } },
+  })),
   more,
 });
 
@@ -71,7 +85,7 @@ const base: Omit<SidebarProps, "conversations"> = {
 const onError = vi.fn();
 
 function Harness({ orgId, path = "/" }: { orgId: string; path?: string }) {
-  const conversations = useConversationGroups(orgId, path, { onError });
+  const conversations = useConversationGroups(orgId, path, "viewer", { onError });
   return <Sidebar {...base} conversations={conversations} mode="full" />;
 }
 
@@ -98,6 +112,109 @@ const invalidate = (orgId = "o1") =>
     await client.invalidateQueries({ queryKey: keys.org(orgId).conversationGroupsAll() });
   });
 
+it("counts only waiting conversations in the filtered catalog and hides More", () => {
+  const c = sidebarProps({ filter: { state: "waiting", q: "" } }, (id) => id).conversations;
+  expect(c?.groups.map((g) => [g.count, g.conversations.length, g.more])).toEqual([
+    [1, 1, false],
+    [1, 1, false],
+  ]);
+});
+
+describe("revalidating expanded locations", () => {
+  const extra = () => json(200, { conversations: [conv("x", "a", "Earlier")], next: null });
+  const fail = () => json(500, { error: { code: "internal", message: "x" } });
+  async function editing() {
+    let next: () => Promise<Response> | Response = extra;
+    let firstFailed = false;
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        firstFailed
+          ? fail()
+          : json(200, {
+              groups: [group("abc", "Mac", [conv("c", "a", "First")], true)],
+              next: null,
+            }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () => next(),
+    });
+    show("o1");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
+    await user.click(await screen.findByRole("menuitem", { name: "重命名" }));
+    const input = (await screen.findByRole("textbox", { name: "会话标题" })) as HTMLInputElement;
+    await user.clear(input);
+    await user.type(input, "Unsaved");
+    input.setSelectionRange(2, 4);
+    return {
+      async refresh(first = false) {
+        firstFailed = first;
+        let release: (r: Response) => void = () => {};
+        const held = new Promise<Response>((resolve) => {
+          release = resolve;
+        });
+        next = () => held;
+        await invalidate();
+        await vi.waitFor(() =>
+          expect(screen.queryByRole("textbox", { name: "会话标题" })).toBeNull(),
+        );
+        expect(screen.queryByText("Earlier")).toBeNull();
+        return (r: Response) => act(async () => release(r));
+      },
+    };
+  }
+  it("restores the editor, selection and focus only after the same row returns", async () => {
+    const e = await editing();
+    const list = section().querySelector<HTMLElement>('[data-part="conversation-list"]');
+    if (!list) throw new Error("Missing sidebar list");
+    const measured = vi
+      .spyOn(list, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, 240, 640));
+    section().scrollTop = 322;
+    const release = await e.refresh();
+    expect(list.style.minHeight).toBe("640px");
+    await release(extra());
+    measured.mockRestore();
+    expect(list.style.minHeight).toBe("");
+    expect(section().scrollTop).toBe(322);
+    const input = (await screen.findByRole("textbox", { name: "会话标题" })) as HTMLInputElement;
+    expect(input.value).toBe("Unsaved");
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([2, 4]);
+  });
+  it("keeps focus where the viewer moved it during the refresh", async () => {
+    const e = await editing();
+    const release = await e.refresh();
+    const link = screen.getByRole("link", { name: "First" });
+    link.focus();
+    await release(extra());
+    await screen.findByRole("textbox", { name: "会话标题" });
+    expect(document.activeElement).toBe(link);
+  });
+
+  it("does not restore the draft on a different row or later reappearance", async () => {
+    const e = await editing();
+    const release = await e.refresh();
+    await release(json(200, { conversations: [conv("y", "b", "Other")], next: null }));
+    await screen.findByRole("link", { name: "Other" });
+    await (await e.refresh())(extra());
+    await screen.findByRole("link", { name: "Earlier" });
+    expect(screen.queryByRole("textbox", { name: "会话标题" })).toBeNull();
+  });
+  it.each([true, false])(
+    "clears overflow on failed revalidation (first page failure %s)",
+    async (first) => {
+      const e = await editing();
+      const release = await e.refresh(first);
+      if (!first) {
+        await release(fail());
+        await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+      }
+      expect(screen.queryByRole("textbox", { name: "会话标题" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+    },
+  );
+});
+
 describe("useConversationGroups", () => {
   it("renders my groups; untitled rows read 未命名会话; the row under /chat/<id> is current", async () => {
     stubApi({
@@ -115,7 +232,7 @@ describe("useConversationGroups", () => {
     expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
   });
 
-  it("group titles show the avatars the groups carry, with no agents list cached or read", async () => {
+  it("conversation rows show the avatars the groups carry, with no agents list cached or read", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/conversations/groups": () =>
         json(200, {
@@ -134,17 +251,14 @@ describe("useConversationGroups", () => {
     show("o1", "/connectors");
     await screen.findByRole("link", { name: "一" });
     const head = (name: string) =>
-      screen
-        .getByRole("button", { name })
-        .closest('[data-part="group-label"]')
-        ?.querySelector('[data-part="avatar"]');
-    expect(head("研究助手")?.getAttribute("data-preset")).toBe("owl");
-    expect(head("客服分流")?.getAttribute("data-kind")).toBe("image");
-    expect(head("客服分流")?.querySelector("img")?.getAttribute("src")).toBe(
+      screen.getByRole("link", { name }).querySelector('[data-part="avatar"]');
+    expect(head("一")?.getAttribute("data-preset")).toBe("owl");
+    expect(head("二")?.getAttribute("data-kind")).toBe("image");
+    expect(head("二")?.querySelector("img")?.getAttribute("src")).toBe(
       "/api/v1/orgs/o1/agents/a2/avatar?v=2026-10-20T06%3A32%3A00.000Z",
     );
-    expect(head("echo agent")?.getAttribute("data-kind")).toBe("initial");
-    expect(head("echo agent")?.textContent).toBe("E");
+    expect(head("三")?.getAttribute("data-kind")).toBe("initial");
+    expect(head("三")?.textContent).toBe("E");
     expect(calls.map((c) => c.url)).toEqual(["/api/v1/orgs/o1/conversations/groups"]);
   });
 
@@ -155,18 +269,20 @@ describe("useConversationGroups", () => {
           groups: [group("a1", "研究助手", [conv("c1", "a1", "一")], true)],
           next: null,
         }),
-      "GET /api/v1/orgs/o1/conversations?agentId=a1&after=c1": () =>
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
         json(200, { conversations: [conv("c0", "a1", "二")], next: null }),
     });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     expect(await screen.findByRole("link", { name: "二" })).toBeTruthy();
-    expect(calls.some((c) => c.url.endsWith("/conversations?agentId=a1&after=c1"))).toBe(true);
-    expect(within(section()).queryByRole("button", { name: "显示更多" })).toBeNull();
+    expect(calls.some((c) => c.url.endsWith("/conversations?locationKey=a1&after=c1.123"))).toBe(
+      true,
+    );
+    expect(within(section()).queryByRole("button", { name: "再显示 1 个" })).toBeNull();
   });
 
-  it("More groups appends the next page, de-duplicating groups by agent id", async () => {
+  it("More groups appends the next page, de-duplicating groups by location key", async () => {
     stubApi({
       "GET /api/v1/orgs/o1/conversations/groups": () =>
         json(200, { groups: [group("a1", "研究助手", [conv("c1", "a1", "一")])], next: "a1" }),
@@ -232,106 +348,198 @@ describe("useConversationGroups", () => {
     expect(screen.queryByRole("link", { name: "A 的会话" })).toBeNull();
   });
 
-  it("the group ＋ opens a new conversation with that agent picked (created on first send)", async () => {
+  it("the group ＋ opens a new conversation at this location without choosing an agent", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/conversations/groups": () =>
         json(200, { groups: [group("a1", "研究助手", [conv("c1", "a1", "一")])], next: null }),
     });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(screen.getByRole("button", { name: "与 研究助手 新建会话" }));
-    expect(router.push).toHaveBeenCalledWith("/?agent=a1");
+    await userEvent.click(screen.getByRole("button", { name: "在 研究助手 新建会话" }));
+    expect(router.push).toHaveBeenCalledWith("/?locationKey=a1&conversationId=c1");
     expect(calls.some((c) => c.method === "POST")).toBe(false);
   });
 
-  describe("a local agent's group (external conversations)", () => {
-    const ext = (id: string, title: string) => ({
-      ...conv(id, "x", title),
-      kind: "external" as const,
-      agentId: null as string | null,
-      external: {
-        extension: "local-agents",
-        targetKey: "claude-code",
-        label: "Claude Code",
-        icon: null,
-        state: "running" as const,
-      },
-      activity: "running" as "running" | "waiting" | null,
-    });
-    const targetGroup = (convs: ReturnType<typeof ext>[], more = false) => ({
-      key: "target/local-agents/claude-code/d2",
-      agent: null,
-      target: {
-        extension: "local-agents",
-        targetKey: "claude-code",
-        label: "Claude Code",
-        deviceId: "d2",
-        deviceName: "MacBook",
+  it("mixes local and native agents, disambiguates same-name projects and keeps paths out of links", async () => {
+    const project = (key: string, path: string) => ({
+      ...group(key, "Mac", [conv(key, "a", key)]),
+      location: {
+        kind: "project",
+        deviceName: "Mac",
+        deviceId: "d",
         deviceAvailable: true,
-        icon: { light: "/logo.svg" },
-        canNew: true,
+        project: { name: "core", path },
       },
-      latestAt: "2026-10-20T06:32:00.000Z",
-      conversations: convs,
-      more,
     });
-    const GROUPS = "GET /api/v1/orgs/o1/conversations/groups";
+    const first = project("abc", "/one/core");
+    const external = {
+      ...conv("e", "x", "Build"),
+      agent: null,
+      agentId: null,
+      kind: "external",
+      external: { label: "Code", icon: { light: "/logo.svg" } },
+    };
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [
+            { ...first, total: 2, conversations: [external, ...first.conversations] },
+            project("def", "/two/core"),
+          ],
+          next: null,
+        }),
+    });
+    show("o1", "/chat/e");
+    const row = await screen.findByRole("link", { name: "Build" });
+    expect(row.getAttribute("aria-current")).toBe("page");
+    expect(row.querySelector("img")?.getAttribute("src")).toBe("/logo.svg");
+    const headers = screen.getAllByRole("button", { name: /^Mac · core/ });
+    expect(new Set(headers.map((h) => h.title)).size).toBe(2);
+    expect(headers[0]?.querySelector('[data-part="group-count"]')?.textContent).toBe("2");
+    await userEvent.click(screen.getByRole("button", { name: /^在 Mac .*one/ }));
+    expect(router.push).toHaveBeenCalledWith("/?locationKey=abc&conversationId=e");
+    expect(calls).toHaveLength(1);
+  });
 
-    it("is one group per target, named by its label, with its conversations as rows", async () => {
-      stubApi({
-        [GROUPS]: () =>
-          json(200, {
-            groups: [
-              group("a1", "研究助手", [conv("c1", "a1", "一")]),
-              targetGroup([ext("e1", "修复构建")]),
-            ],
-            next: null,
-          }),
-      });
-      show("o1", "/chat/e1");
-      const row = await screen.findByRole("link", { name: "修复构建" });
-      expect(row.getAttribute("href")).toBe("/chat/e1");
-      expect(row.getAttribute("aria-current")).toBe("page");
-      expect(
-        screen
-          .getByRole("button", { name: "Claude Code · MacBook" })
-          .querySelector("img")
-          ?.getAttribute("src"),
-      ).toBe("/logo.svg");
-      expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
+  it("keeps deleted devices separate from Unbound and offers no plus", async () => {
+    const old = group("abc", "Mac", [conv("c", "a", "History")]);
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [
+            {
+              ...old,
+              location: { ...old.location, deviceAvailable: false, deviceName: null },
+              canNew: false,
+            },
+            {
+              ...group("def", "", [conv("d", "a", "Free")]),
+              location: { kind: "unbound" },
+              canNew: false,
+            },
+          ],
+          next: null,
+        }),
     });
+    show("o1");
+    await screen.findByRole("button", { name: "未绑定设备" });
+    expect(screen.getByRole("button", { name: "设备不可用" })).toBeTruthy();
+    expect(within(section()).queryByRole("button", { name: /新建会话/ })).toBeNull();
+  });
 
-    it("leaves history readable without offering a new conversation on a withdrawn device", async () => {
-      const g = targetGroup([ext("e1", "修复构建")]);
-      g.target.canNew = false;
-      stubApi({ [GROUPS]: () => json(200, { groups: [g], next: null }) });
-      show("o1");
-      expect(await screen.findByRole("link", { name: "修复构建" })).toBeTruthy();
-      expect(screen.queryByRole("button", { name: /与 Claude Code.*新建会话/ })).toBeNull();
+  it("refreshes a missing archived row cursor once in the same filter", async () => {
+    const url = "GET /api/v1/orgs/o1/conversations/groups";
+    let reads = 0;
+    stubApi({
+      [url]: () => json(200, { groups: [], next: null, archivedCount: 2 }),
+      [`${url}?archived=1`]: () => json(200, { groups: [], next: null, archivedCount: 2 }),
+      [`${url}?state=waiting&archived=1`]: () =>
+        json(200, {
+          groups: [
+            group(
+              "abc",
+              "Mac",
+              [{ ...conv("c", "a", ++reads === 1 ? "Before" : "After"), activity: "waiting" }],
+              true,
+            ),
+          ],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123&state=waiting&archived=1":
+        () => json(200, { conversations: [], next: null, cursorMissing: true }),
     });
+    show("o1");
+    await userEvent.click(await screen.findByRole("button", { name: "已归档 · 2" }));
+    await userEvent.click(screen.getByRole("button", { name: "筛选会话" }));
+    await userEvent.click(screen.getByRole("radio", { name: "等待我" }));
+    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await screen.findByRole("link", { name: "After" });
+    expect(reads).toBe(2);
+  });
 
-    it("More asks for the target's next conversations; ＋ picks the local agent", async () => {
-      const calls = stubApi({
-        [GROUPS]: () => json(200, { groups: [targetGroup([ext("e1", "一")], true)], next: null }),
-        "GET /api/v1/orgs/o1/conversations?target=local-agents%2Fclaude-code&deviceId=d2&after=e1":
-          () => json(200, { conversations: [ext("e0", "二")], next: null }),
-      });
-      show("o1");
-      await screen.findByRole("link", { name: "一" });
-      await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
-      expect(await screen.findByRole("link", { name: "二" })).toBeTruthy();
-      expect(
-        calls.some((c) =>
-          c.url.endsWith("/conversations?target=local-agents%2Fclaude-code&deviceId=d2&after=e1"),
-        ),
-      ).toBe(true);
-      await userEvent.click(
-        screen.getByRole("button", { name: "与 Claude Code · MacBook 新建会话" }),
-      );
-      expect(router.push).toHaveBeenCalledWith(
-        "/?agent=target%3Alocal-agents%3Aclaude-code&deviceId=d2",
-      );
+  it("rechecks later pages on refresh even when the same location and cursor survive", async () => {
+    let revoked = false;
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [group("abc", "Mac", [conv("c", "a", "First")], true)],
+          next: "abc.123",
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        json(200, {
+          conversations: revoked ? [conv("z", "a", "Allowed")] : [conv("x", "b", "Restricted")],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations/groups?after=abc.123": () =>
+        json(200, {
+          groups: [group("def", "PC", [conv("d", "d", revoked ? "New" : "Old")])],
+          next: null,
+        }),
     });
+    show("o1");
+    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await screen.findByRole("link", { name: "Restricted" });
+    await userEvent.click(screen.getByRole("button", { name: "更多分组" }));
+    await screen.findByRole("link", { name: "Old" });
+    revoked = true;
+    await invalidate();
+    await screen.findByRole("link", { name: "Allowed" });
+    await screen.findByRole("link", { name: "New" });
+    expect(screen.queryByRole("link", { name: /Restricted|Old/ })).toBeNull();
+  });
+
+  it("a refresh rechecks an in-flight page before revealing any older rows", async () => {
+    let release: (response: Response) => void = () => {};
+    let calls = 0;
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, { groups: [group("abc", "Mac", [conv("c", "a", "First")], true)], next: null }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        ++calls === 1
+          ? new Promise<Response>((resolve) => {
+              release = resolve;
+            })
+          : json(200, { conversations: [conv("z", "a", "Allowed")], next: null }),
+    });
+    show("o1");
+    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await vi.waitFor(() => expect(calls).toBe(1));
+    await invalidate();
+    await screen.findByRole("link", { name: "Allowed" });
+    await act(async () =>
+      release(json(200, { conversations: [conv("x", "b", "Revoked")], next: null })),
+    );
+    expect(screen.queryByRole("link", { name: "Revoked" })).toBeNull();
+  });
+
+  it("moves the active row between locations after a reorder and ignores duplicate rows", async () => {
+    let moved = false;
+    const current = conv("x", "a", "Current");
+    const mac = group("abc", "Mac", [current]);
+    const pc = group("def", "PC", [conv("c", "a", "Other")]);
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: moved
+            ? [group("def", "PC", [current]), group("abc", "Mac", [conv("m", "b", "Home")])]
+            : [mac],
+          next: moved ? null : "abc.123",
+        }),
+      "GET /api/v1/orgs/o1/conversations/groups?after=abc.123": () =>
+        json(200, {
+          groups: [{ ...pc, conversations: [current, ...pc.conversations] }],
+          next: null,
+        }),
+    });
+    show("o1", "/chat/x");
+    await userEvent.click(await screen.findByRole("button", { name: "更多分组" }));
+    await screen.findByRole("link", { name: "Other" });
+    const active = () => screen.getByRole("link", { name: "Current", current: "page" });
+    expect(active().closest(".cb-sidebar-group")?.textContent).toContain("Mac");
+    moved = true;
+    await invalidate();
+    await screen.findByRole("link", { name: "Home" });
+    expect(active().closest(".cb-sidebar-group")?.textContent).toContain("PC");
   });
 
   it("reloads when its query is invalidated (a conversation's title changed)", async () => {
@@ -380,7 +588,9 @@ describe("useConversationGroups", () => {
     show("o1");
     await screen.findByRole("link", { name: "一" });
     await userEvent.click(screen.getByRole("button", { name: "研究助手" }));
-    expect(JSON.parse(localStorage.getItem("cap.sidebar.collapsed.o1") ?? "[]")).toEqual(["a1"]);
+    expect(
+      JSON.parse(localStorage.getItem("cap.sidebar.collapsed.o1.viewer.live.all") ?? "[]"),
+    ).toEqual(["a1"]);
   });
 
   it("no current org: an empty ready list, no request", () => {
@@ -402,6 +612,7 @@ describe("useConversationGroups from the cache the layout filled (web query cach
     groups: [group("a1", "研究助手", [conv("c1", "a1", title)])],
     next: null,
     archivedCount: 3,
+    recentAgentIds: ["a1"],
   });
   /** `show` with the default view already cached (`data`), as the layout's prefetch leaves it. */
   const seeded = (orgId: string, data: ConversationGroupsPage) => {
@@ -476,7 +687,7 @@ describe("useConversationGroups refresh (I1)", () => {
           next: opts.groupsNext ?? null,
         });
       },
-      "GET /api/v1/orgs/o1/conversations?agentId=a1&after=c1": () =>
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
         json(200, { conversations: [conv("c0", "a1", "二")], next: null }),
       // a later page: an older latest activity than page 1's groups (the kernel's order)
       "GET /api/v1/orgs/o1/conversations/groups?after=a1": () =>
@@ -497,30 +708,32 @@ describe("useConversationGroups refresh (I1)", () => {
     const { pageOneCalls } = api();
     const r = show("o1", "/agents");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     await screen.findByRole("link", { name: "二" });
     r.rerender(frame("o1", "/chat/c0"));
     await invalidate();
     await vi.waitFor(() => expect(pageOneCalls()).toBe(2));
     // let the refresh's answer apply
     await act(async () => {});
-    const row = screen.getByRole("link", { name: "二" });
+    const row = await screen.findByRole("link", { name: "二" });
     expect(row.getAttribute("aria-current")).toBe("page");
-    expect(within(section()).queryByRole("button", { name: "显示更多" })).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "再显示 1 个" })).toBeNull();
   });
 
   it("More, then a refresh: the loaded rows stay; a new conversation shows first", async () => {
     const { pageOneCalls } = api({ fresh: true });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     await screen.findByRole("link", { name: "二" });
     await invalidate();
     expect(pageOneCalls()).toBe(2);
     await screen.findByRole("link", { name: "新的" });
+    await screen.findByRole("link", { name: "二" });
     const names = within(section())
       .getAllByRole("link")
-      .map((a) => a.textContent);
+      .filter((link) => link.matches('[data-part="conversation"]'))
+      .map((a) => a.getAttribute("aria-label"));
     expect(names).toEqual(["新的", "一", "二"]);
   });
 
@@ -535,7 +748,7 @@ describe("useConversationGroups refresh (I1)", () => {
       expect(calls.filter((c) => c.url.endsWith("/conversations/groups"))).toHaveLength(2),
     );
     await act(async () => {});
-    expect(screen.getByRole("link", { name: "九" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: "九" })).toBeTruthy();
     // a2 was the last page: no More groups row comes back
     expect(screen.queryByRole("button", { name: "更多分组" })).toBeNull();
   });
@@ -588,24 +801,53 @@ describe("useConversationGroups errors (I3)", () => {
           groups: [group("a1", "研究助手", [conv("c1", "a1", "一")], true)],
           next: "a1",
         }),
-      "GET /api/v1/orgs/o1/conversations?agentId=a1&after=c1": () =>
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
         json(500, { error: { code: "internal", message: "x" } }),
       "GET /api/v1/orgs/o1/conversations/groups?after=a1": () =>
         json(500, { error: { code: "internal", message: "x" } }),
     });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "更多分组" }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     // the rows stay, so the viewer can try again
-    expect(within(section()).getByRole("button", { name: "显示更多" })).toBeTruthy();
+    expect(within(section()).getByRole("button", { name: "再显示 1 个" })).toBeTruthy();
   });
 });
 
 describe("useConversationGroups filter, archived list and row actions (web order §2.1)", () => {
   const groupsUrl = "GET /api/v1/orgs/o1/conversations/groups";
+
+  it("links all conversations and refreshes only the current archived groups", async () => {
+    const page = () =>
+      json(200, {
+        groups: [group("a1", "Studio Mac", [conv("c1", "a1", "整理要点")])],
+        next: null,
+        archivedCount: 1,
+        recentAgentIds: [],
+      });
+    const calls = stubApi({ [groupsUrl]: page, [`${groupsUrl}?archived=1`]: page });
+    show("o1");
+    await screen.findByRole("link", { name: "整理要点" });
+    const region = within(section());
+    expect(region.getByRole("link", { name: "全部会话" }).getAttribute("href")).toBe(
+      "/conversations",
+    );
+    const user = userEvent.setup();
+    await user.click(region.getByRole("button", { name: "已归档 · 1" }));
+    await region.findByRole("button", { name: "返回会话列表：已归档 · 1" });
+    await region.findByRole("link", { name: "整理要点" });
+    const before = calls.length;
+    await user.click(region.getByRole("button", { name: "刷新会话" }));
+    await vi.waitFor(() =>
+      expect(calls.slice(before).map((c) => c.url)).toEqual([
+        "/api/v1/orgs/o1/conversations/groups?archived=1",
+      ]),
+    );
+    expect(region.getByRole("button", { name: "返回会话列表：已归档 · 1" })).toBeTruthy();
+  });
 
   it("the filter asks the kernel with q and state; an empty q is omitted", async () => {
     const calls = stubApi({
@@ -785,19 +1027,23 @@ describe("useConversationGroups refresh drops rows that left the view (review r1
           next: null,
           archivedCount: archivedElsewhere ? 1 : 0,
         }),
-      "GET /api/v1/orgs/o1/conversations?agentId=a1&after=c3": () =>
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c2.123": () =>
+        json(200, { conversations: [c1], next: null }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c3.123": () =>
         json(200, { conversations: [c2, c1], next: null }),
     });
     show("o1");
     await screen.findByRole("link", { name: "三" });
-    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     await screen.findByRole("link", { name: "一" });
     archivedElsewhere = true;
     await invalidate();
     await vi.waitFor(() => expect(screen.queryByRole("link", { name: "三" })).toBeNull());
+    await screen.findByRole("link", { name: "一" });
     const names = within(section())
       .getAllByRole("link")
-      .map((l) => l.textContent);
+      .filter((link) => link.matches('[data-part="conversation"]'))
+      .map((l) => l.getAttribute("aria-label"));
     expect(names).toEqual(["四", "二", "一"]);
   });
 
@@ -987,7 +1233,7 @@ describe("useConversationGroups filter races (review r1)", () => {
           next: null,
           archivedCount: 1,
         }),
-      "GET /api/v1/orgs/o1/conversations?agentId=a1&after=c1": () =>
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
         new Promise<Response>((r) => {
           releaseMore = r;
         }),
@@ -1001,7 +1247,7 @@ describe("useConversationGroups filter races (review r1)", () => {
     show("o1");
     await screen.findByRole("link", { name: "一" });
     const user = userEvent.setup();
-    await user.click(within(section()).getByRole("button", { name: "显示更多" }));
+    await user.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
     await user.click(within(section()).getByRole("button", { name: "已归档 · 1" }));
     await screen.findByRole("link", { name: "归档的" });
     await act(async () => {

@@ -156,7 +156,7 @@ describe("builtin names", () => {
       AGENT_BUILTIN_NAMES.filter((n) => n !== AGENT_TOOL),
     );
     for (const f of [
-      "apps/web/src/lib/timeline.ts",
+      "apps/web/src/lib/timeline/helpers.ts",
       "apps/web/src/components/AgentSubagents.tsx",
     ]) {
       expect(stringConst(repoFile(f), "AGENT_TOOL"), f).toBe(AGENT_TOOL);

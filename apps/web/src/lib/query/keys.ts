@@ -58,6 +58,7 @@ export const keys = {
         "agentTemplateDeletePreview",
         id,
       ],
+      draftLocation: (key: string, id: string) => [...all, "draftLocation", key, id] as const,
       /** The local agents (conversation targets) the person can start a conversation with. */
       conversationTargets: (): readonly unknown[] => [...all, "conversationTargets"],
       /** The person's devices in the org. */
@@ -105,10 +106,10 @@ export const keys = {
       deviceProjectFiles: (
         id: string,
         name: string,
-        root: string | null,
+        binding: string,
         path: string,
         q: string,
-      ): readonly unknown[] => [...all, "device", id, "projects", "files", name, root, path, q],
+      ): readonly unknown[] => [...all, "device", id, "projects", "files", name, binding, path, q],
       /**
        * The project suggestions of a device: outside the device's key, so no device change reads
        * them again (asking the device starts or resumes it).
@@ -535,13 +536,13 @@ export const keys = {
         agentId: string,
         conversationId: string | null,
         /** A new conversation's picked device project (none with a conversation). */
-        project: { deviceId: string; name: string } | null = null,
+        project: { deviceId: string; name: string; binding: string } | null = null,
       ): readonly unknown[] => [
         ...all,
         "invocableSkills",
         agentId,
         conversationId,
-        ...(project === null ? [] : [project.deviceId, project.name]),
+        ...(project === null ? [] : [project.deviceId, project.name, project.binding]),
       ],
       /** One approval (who may decide, the scopes). */
       approval: (approvalId: string): readonly unknown[] => [...all, "approval", approvalId],

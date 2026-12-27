@@ -46,7 +46,7 @@ test("keyboard: Tab enters the nav at the current item, ↓ moves, Enter follows
 test("group collapse animates its height over motion.expand", async ({ page }) => {
   await open(page);
   const b = block(page, "sidebar-default");
-  const toggle = b.getByRole("button", { name: "研究助手", exact: true });
+  const toggle = b.getByRole("button", { name: "MacBook Pro · core", exact: true });
   const body = b.locator('[data-part="group-body"]').first();
   // No height motion until the viewer toggles: the remembered state applies without it.
   expect(await body.evaluate((e) => getComputedStyle(e).transitionDuration)).toBe("0s");
@@ -97,7 +97,7 @@ test("long titles truncate inside the 256 sidebar", async ({ page }) => {
   expect(await sidebar.evaluate((e) => e.getBoundingClientRect().width)).toBe(256);
   const row = b.locator('[data-part="conversation"][aria-current="page"]');
   const fits = await row.evaluate((e) => {
-    const label = e.firstElementChild as HTMLElement;
+    const label = e.querySelector(".cb-sidebar-label") as HTMLElement;
     return {
       clipped: label.scrollWidth > label.clientWidth,
       width: e.getBoundingClientRect().width,
@@ -191,7 +191,7 @@ test("many groups: the conversation section scrolls on its own, the account stay
   expect((box?.y ?? 0) + (box?.height ?? 0) - ((after?.y ?? 0) + (after?.height ?? 0))).toBe(8);
 });
 
-test("a long agent name truncates in its group toggle, full name in title", async ({ page }) => {
+test("a long location name truncates in its group toggle, full name in title", async ({ page }) => {
   await open(page);
   const b = block(page, "sidebar-long-title");
   const toggle = b.locator('[data-part="group-label"]').first();
@@ -353,7 +353,7 @@ test.describe("first paint without JavaScript", () => {
 test.describe("touch conversation groups", () => {
   test.use({ hasTouch: true, viewport: { width: 1440, height: 900 } });
 
-  test("aligns titles with their group name and gives the row menu the same target as New", async ({
+  test("indents titles under the location and gives the row menu the same target as New", async ({
     page,
   }) => {
     await open(page);
@@ -372,7 +372,10 @@ test.describe("touch conversation groups", () => {
       await expect(link).toHaveCSS("height", "36px");
       const box = await row.boundingBox();
       expect(menu?.y).toBe(box?.y);
-      expect(title?.x).toBe(label.x);
+      const icon = await link.locator(".cb-sidebar-agent").boundingBox();
+      if (!icon || !title) throw new Error("Missing agent or title");
+      expect(title.x).toBeGreaterThan(label.x);
+      expect(title.x - icon.x - icon.width).toBe(8);
     }
   });
 

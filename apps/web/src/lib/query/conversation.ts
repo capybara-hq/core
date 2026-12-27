@@ -38,6 +38,7 @@ import { fileText, listFiles } from "../files";
 import type { PersonRef } from "../people";
 import { listFilePreviewers, renderFilePreview } from "../previewers";
 import { getQuestion } from "../questions";
+import { projectBindingKey } from "../sha256";
 import { listInvocableSkills } from "../skills";
 import { toolKeysOf } from "../tool-keys";
 import { listUiContributions, type UiLocale } from "../ui";
@@ -262,23 +263,20 @@ export const invocableSkillsQuery = (
   agentId: string,
   conversationId?: string,
   /** A new conversation's picked device project: its skills as last read (no conversation yet). */
-  project?: { deviceId: string; name: string },
-) =>
-  defineQuery({
-    key: keys
-      .org(orgId)
-      .invocableSkills(
-        agentId,
-        conversationId ?? null,
-        conversationId === undefined ? (project ?? null) : null,
-      ),
+  project?: { deviceId: string; name: string; path: string },
+) => {
+  const pick =
+    conversationId === undefined && project
+      ? {
+          deviceId: project.deviceId,
+          name: project.name,
+          binding: projectBindingKey(project.deviceId, project.name, project.path),
+        }
+      : undefined;
+  return defineQuery({
+    key: keys.org(orgId).invocableSkills(agentId, conversationId ?? null, pick),
     fn: () =>
-      listInvocableSkills(
-        orgId,
-        agentId,
-        conversationId,
-        conversationId === undefined ? project : undefined,
-      )
+      listInvocableSkills(orgId, agentId, conversationId, pick)
         .catch((e: unknown) => {
           if (
             conversationId !== undefined &&
@@ -291,6 +289,7 @@ export const invocableSkillsQuery = (
         .then((r) => r.skills),
     freshness: "orgConfig",
   });
+};
 
 /** The extensions' UI contributions of every org-reachable slot (`useSlotContributions` filters). */
 export const contributionsQuery = (orgId: string) =>

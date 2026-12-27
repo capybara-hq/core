@@ -20,6 +20,7 @@ import {
   providerUnreachable,
   unavailable,
 } from "./device-projects.service.js";
+import { checkProjectBinding } from "./project-lookup.js";
 import { joinProjectPath, projectFilePath, projectRelativePath } from "./project-paths.js";
 import { clipped } from "./project-rules.js";
 
@@ -146,12 +147,13 @@ export class DeviceProjectFilesService {
     accountId: string,
     deviceId: string,
     projectName: string,
-    opts: { path?: string; q?: string },
+    opts: { path?: string; q?: string; projectBinding?: string },
     signal: AbortSignal = new AbortController().signal,
   ): Promise<ProjectFileList> {
     const rel = projectRelativePath(opts.path ?? "");
     const q = (opts.q ?? "").trim().toLowerCase();
     const project = await this.project(orgId, accountId, deviceId, projectName);
+    checkProjectBinding(deviceId, project.name, project.path, opts.projectBinding);
     const abs = joinProjectPath(project.path, rel);
     const label = rel === "" ? "The project root" : rel;
     // the whole directory as far as the device answers: sorted here before the cut, so a folder

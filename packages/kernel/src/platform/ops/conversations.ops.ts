@@ -113,7 +113,7 @@ export class ConversationsOperations implements OnModuleInit {
       defineOperation({
         id: "conversations.list",
         description:
-          "List your own conversations, most recently updated first: id, name, kind (chat, or external: held with a local agent on your device, which has no agentId and names it in target), state (running, waiting, idle or archived), agentId and agent (id, name, profile; null when no longer visible), target (extension, targetKey, label; null for a chat) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by target (extension/targetKey), by deviceId, by state (running or waiting), or pass archived 1 for the archived ones.",
+          "List your own conversations, most recently updated first: id, name, kind (chat, or external: held with a local agent on your device, which has no agentId and names it in target), state (running, waiting, idle or archived), agentId and agent (id, name, profile; null when no longer visible), target (extension, targetKey, label; null for a chat) and update time. Pages by 50: pass the returned next as params.after; the first page (no after) also returns total, the count of all matches. Filter by title text q, by agentId, by target (extension/targetKey), by deviceId, by a sidebar locationKey, by state (running or waiting), or pass archived 1 for the archived ones.",
         input: ListQuery.pick({
           q: true,
           state: true,
@@ -121,23 +121,25 @@ export class ConversationsOperations implements OnModuleInit {
           agentId: true,
           target: true,
           deviceId: true,
+          locationKey: true,
           after: true,
         }).strict(),
         example: { q: "report" },
         authz: { orgAction: "agents.use" },
         mirrors: ["GET /api/v1/orgs/:orgId/conversations"],
-        // the page size is fixed at 50; the first page always carries its total
-        omits: ["limit", "withTotal"],
+        // Fixed page size and first-page count. Filter chips belong to the history page.
+        omits: ["limit", "withTotal", "withFacets"],
         confirm: "read",
         run: async (input, ctx) => {
-          const { conversations: rows, total } = await this.conversations.listMine(
+          const { conversations: rows, ...page } = await this.conversations.listMine(
             ctx.orgId,
             ctx.actorAccountId,
             {
-              limit: PAGE + 1,
+              limit: PAGE,
               total: input.after === undefined,
               ...(input.after !== undefined && { after: input.after }),
               ...(input.agentId !== undefined && { agentId: input.agentId }),
+              ...(input.locationKey !== undefined && { locationKey: input.locationKey }),
               ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
               ...(input.target !== undefined && { target: targetRefOf(input.target) }),
               ...(input.q !== undefined && { q: input.q }),
@@ -145,12 +147,7 @@ export class ConversationsOperations implements OnModuleInit {
               ...(input.archived !== undefined && { archived: true }),
             },
           );
-          const items = rows.slice(0, PAGE);
-          return {
-            conversations: items.map(row),
-            next: rows.length > PAGE ? (items.at(-1)?.id ?? null) : null,
-            ...(total !== undefined && { total }),
-          };
+          return { ...page, conversations: rows.map(row) };
         },
       }),
       defineOperation({

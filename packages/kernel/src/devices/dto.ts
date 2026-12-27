@@ -88,6 +88,11 @@ export const DevicePrivateHostParams = DeviceParams.extend({
  * one that leaves the project, `device.path_outside_project`); `q` filters the names in it.
  */
 export const DeviceProjectFilesQuery = z.object({
+  projectBinding: z
+    .string()
+    .length(64)
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   path: z.string().max(4096).optional(),
   q: z.string().max(200).optional(),
 });

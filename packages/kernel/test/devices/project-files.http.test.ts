@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -262,6 +262,28 @@ type Listing = {
 };
 
 describe("device project files", () => {
+  it("refuses a replaced project before starting or browsing the device", async () => {
+    const d = await owned();
+    const machine = await connect(d);
+    const starts = vi.spyOn(k.app.get(SandboxService), "ensureRunningForOwner");
+    const pin = createHash("sha256")
+      .update(JSON.stringify([d.deviceId, "app", ROOT]))
+      .digest("hex");
+    await db
+      .updateTable("device_projects")
+      .set({ path: `${HOME}/replacement` })
+      .where("device_id", "=", d.deviceId)
+      .execute();
+    const result = await d.req({
+      method: "GET",
+      url: filesUrl(d.deviceId, "app", `?projectBinding=${pin}`),
+    });
+    expect(result.statusCode, result.body).toBe(409);
+    expect(starts).not.toHaveBeenCalled();
+    expect(reqsOf(machine, "list")).toEqual([]);
+    starts.mockRestore();
+  });
+
   it("lists the root through the owner browse: folders first, then files, by name", async () => {
     const d = await owned();
     const machine = await connect(d);
