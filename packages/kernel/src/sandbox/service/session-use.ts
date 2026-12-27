@@ -54,7 +54,7 @@ import {
  * Makes the device's instance run for its owner (permission activation L2, Hook 3), before an
  * owner browse of a device that may be stopped.
  */
-export async function ensureRunningForOwner(
+export async function startOwnerSandbox(
   host: SandboxHost,
   ctx: {
     orgId: string;
@@ -178,7 +178,7 @@ async function retryAfterSandboxGone<T>(
 }
 
 /**
- * Every use of the device's instance (`withOperations`, `withPreparation`, `withKernelRead`,
+ * Every use of the device's instance (`withOperations`, `withPreparation`, kernel reads,
  * `withDeviceServices`).
  */
 export async function withSandboxUse<T>(

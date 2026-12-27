@@ -360,7 +360,7 @@ export const sandboxUnavailable = (): ApiError =>
 
 /**
  * An owner browse found no running instance of the device (409): the picker starts the device
- * for its owner first (`SandboxService.ensureRunningForOwner`), so this is an instance that
+ * for its owner first (owner start), so this is an instance that
  * stopped in between (idle suspension) or one that could not be started; retrying starts it.
  */
 export const deviceNotRunning = (): ApiError =>

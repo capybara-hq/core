@@ -566,7 +566,7 @@ async function withRunningKernelRead<T>(
 /**
  * A kernel read of the device on behalf of a run (permission activation L2).
  */
-export async function withKernelRead<T>(
+export async function runKernelRead<T>(
   host: SandboxHost,
   ctx: SandboxUseContext,
   read: KernelReadInvocation,
@@ -601,7 +601,7 @@ export async function nearestGitRoots(
 ): Promise<Map<string, string>> {
   const found = new Map<string, string>();
   for (const dir of dirs) {
-    const root = await host.withKernelRead(
+    const root = await host.runKernelRead(
       ctx,
       { claim, purpose: "git_root", dir },
       async (h, p, _info, sig) => {

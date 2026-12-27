@@ -85,13 +85,13 @@ import {
   holdForStream,
   ifRunningAs,
   nearestGitRoots,
+  runKernelRead,
   stopSuspendedLocalHost,
   withBrowse,
-  withKernelRead,
   withTargetStop,
 } from "./service/running-access.js";
 import { prepareFor } from "./service/session-support.js";
-import { ensureRunning, ensureRunningForOwner, withSandboxUse } from "./service/session-use.js";
+import { ensureRunning, startOwnerSandbox, withSandboxUse } from "./service/session-use.js";
 import {
   type DeviceLimitsState,
   type DeviceServiceMethods,
@@ -237,7 +237,7 @@ export class SandboxService {
       currentInstance: (d) => this.currentInstance(d),
       ifRunning: (d, i, fn, s) => this.ifRunning(d, i, fn, s),
       applyLimitsIfRunning: (u, s, n, j) => this.applyLimitsIfRunning(u, s, n, j),
-      withKernelRead: (c, r, fn, s) => this.withKernelRead(c, r, fn, s),
+      runKernelRead: (c, r, fn, s) => this.withKernelRead(c, r, fn, s),
       providerOf: (d, o) => this.providerOf(d, o),
       require: (d, o) => this.require(d, o),
       assertNetworkProvider: (p) => this.assertNetworkProvider(p),
@@ -440,7 +440,7 @@ export class SandboxService {
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ): Promise<void> {
-    return ensureRunningForOwner(this.host(), ctx, signal, narrow);
+    return startOwnerSandbox(this.host(), ctx, signal, narrow);
   }
 
   async ensureRunning(use: SandboxUseContext, signal: AbortSignal): Promise<void> {
@@ -471,7 +471,7 @@ export class SandboxService {
     ) => Promise<T>,
     signal: AbortSignal,
   ): Promise<T> {
-    return withKernelRead(this.host(), ctx, read, fn, signal);
+    return runKernelRead(this.host(), ctx, read, fn, signal);
   }
 
   async nearestGitRoots(

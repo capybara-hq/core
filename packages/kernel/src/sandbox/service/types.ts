@@ -59,7 +59,7 @@ export const EXCLUSIVE_WAIT_MS = 10 * 60_000;
 export const MAINTENANCE_CALL_TIMEOUT_MS = 30_000;
 /** How many owed operation revokes a lifecycle holder delivers inline (the revoke jobs do the rest). */
 export const INLINE_REVOKE_LIMIT = 100;
-/** The holder name of `SandboxService.ensureRunningForOwner`: no conversation holds it. */
+/** The holder name for an owner start: no conversation holds it. */
 export const OWNER_START_HOLDER = "device-owner";
 
 /** What a silent use caused, kept for the holder's next ordinary use (`deferNotice`). */
@@ -338,7 +338,7 @@ export interface SandboxHost {
     narrowingOnly?: boolean,
     job?: NetworkApplyJob,
   ): Promise<"applied" | "unchanged" | "not_running">;
-  withKernelRead<T>(
+  runKernelRead<T>(
     ctx: SandboxUseContext,
     read: KernelReadInvocation,
     fn: SandboxUseCallback<T>,
