@@ -2488,6 +2488,34 @@ button.cb-file-card:focus-visible {
   display: flex;
   flex-direction: column;
 }
+.cb-agent-measure {
+  display: none;
+}
+@media (min-width: 600px) {
+  .cb-conv-new .cb-agent-row {
+    position: relative;
+    flex-wrap: nowrap;
+  }
+  .cb-conv-new .cb-agent-measure {
+    position: absolute;
+    display: flex;
+    visibility: hidden;
+    overflow: hidden;
+    width: 0;
+    height: 0;
+  }
+  .cb-agent-probe {
+    flex: none;
+  }
+  .cb-agent-probe:not([data-more])::before {
+    content: "";
+    width: 24px;
+  }
+  .cb-agent-probe::after {
+    content: attr(data-label);
+  }
+}
+.cb-agent-probe,
 .cb-agent-chip {
   display: inline-flex;
   align-items: center;
@@ -2509,6 +2537,7 @@ button.cb-file-card:focus-visible {
     border-color var(--cb-motion-hover),
     color var(--cb-motion-hover);
 }
+.cb-agent-probe[data-more],
 .cb-agent-chip[data-part="agent-more"] {
   padding: 0 var(--cb-space-3);
 }

@@ -2975,7 +2975,7 @@ States: `default`, `placeholder`, `branded`
 conversation (agent profile design §4.2); `agents` are `{ id, name, description, avatar }` in the
 page's order (most recent use, then name).
 
-- **Row**: chips `space.2` apart, wrapping (compact new conversations use `pad.default.y` gaps and `touch.hit` targets, §5.4). A chip is a button `control.prominent` high: an
+- **Row**: chips `space.2` apart, wrapping by default. On new conversations from 600px up, fit one line within the space left by the mascot, counting the width of More and keeping the selected agent visible. Compact new conversations use `pad.default.y` gaps and `touch.hit` targets (§5.4). A chip is a button `control.prominent` high: an
   `Avatar` 24 (§6.30), `space.2`, the name (`body`, one line with an ellipsis, the chip at most
   200 wide), padding `space.1` left and `space.3` right, 1px `line` border, radius `md`, `muted`;
   hover the `hover` ground and `ink`. The selected chip is `aria-pressed="true"`: `selected` ground,

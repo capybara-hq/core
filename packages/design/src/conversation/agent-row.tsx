@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -93,10 +94,53 @@ export function AgentRow({
   const [open, setOpen] = useState(false);
   // A pick in the panel leaves the focus where `onSelect` put it (the page's composer), not on 更多.
   const picked = useRef(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const measure = useRef<HTMLSpanElement>(null);
+  const [limit, setLimit] = useState<number>();
+  const candidates = useMemo(
+    () => visibleAgents(agents, Math.max(1, max), selected),
+    [agents, max, selected],
+  );
+  const selectedIndex = candidates.findIndex((a) => a.id === selected);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const probes = measure.current;
+    if (!row || !probes || typeof ResizeObserver === "undefined") return;
+    // Measure natural sizes independently of the visible subset, including the exact
+    // localized More label for each count (e.g. +9 becomes +10).
+    const fit = () => {
+      if (!probes.getClientRects().length) {
+        setLimit(undefined);
+        return;
+      }
+      const style = getComputedStyle(row);
+      const available =
+        row.getBoundingClientRect().width -
+        parseFloat(style.paddingInlineStart) -
+        parseFloat(style.paddingInlineEnd);
+      const gap = parseFloat(style.columnGap);
+      let prefix = 0;
+      let best = 1;
+      const widths = Array.from(probes.children, (el) => el.getBoundingClientRect().width);
+      for (let i = 0; i < candidates.length; i++) {
+        const last = widths[Math.max(i, selectedIndex)] ?? 0;
+        const moreWidth = i + 1 < agents.length ? (widths[candidates.length + i] ?? 0) : 0;
+        if (prefix + last + (moreWidth ? gap + moreWidth : 0) <= available) best = i + 1;
+        prefix += (widths[i] ?? 0) + gap;
+      }
+      setLimit(best);
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(row);
+    for (const chip of probes.children) observer.observe(chip);
+    return () => observer.disconnect();
+  }, [candidates, agents.length, selectedIndex]);
   if (agents.length <= 1) return null;
-  const shown = visibleAgents(agents, Math.max(1, max), selected);
+  const shown = visibleAgents(candidates, limit ?? candidates.length, selected);
   const hidden = agents.length - shown.length;
-  const more = moreLabel ?? t("agents.more").replace("{n}", String(hidden));
+  const moreText = (count: number) => moreLabel ?? t("agents.more").replace("{n}", String(count));
+  const more = moreText(hidden);
   const pick = (id: string) => {
     picked.current = true;
     setOpen(false);
@@ -145,14 +189,30 @@ export function AgentRow({
     <div
       className="cb-agent-row"
       data-part="agent-row"
+      ref={rowRef}
       role="group"
       aria-label={label ?? t("agents.label")}
     >
       {chips}
       {hidden > 0 ? trigger : null}
+      <span className="cb-agent-measure" ref={measure} aria-hidden="true">
+        {candidates.map((a) => (
+          <span className="cb-agent-probe" key={a.id} data-label={a.name} />
+        ))}
+        {candidates.map((a, i) =>
+          i + 1 < agents.length ? (
+            <span
+              key={a.id}
+              className="cb-agent-probe"
+              data-more=""
+              data-label={moreText(agents.length - i - 1)}
+            />
+          ) : null,
+        )}
+      </span>
     </div>
   );
-  if (hidden === 0) return row(null);
+  if (hidden === 0 && referenceOpen) return row(null);
   if (referenceOpen) {
     return (
       <div className="cb-agent-row-stage" data-part="agent-row-stage">
@@ -174,9 +234,18 @@ export function AgentRow({
           sideOffset={4}
           collisionPadding={COLLISION_PADDING}
           onCloseAutoFocus={(e) => {
-            if (!picked.current) return;
-            picked.current = false;
-            e.preventDefault();
+            if (picked.current) {
+              picked.current = false;
+              e.preventDefault();
+            } else if (hidden === 0) {
+              // Widening the window can remove the trigger while the panel is open.
+              e.preventDefault();
+              const row = rowRef.current;
+              (
+                row?.querySelector<HTMLButtonElement>('[aria-pressed="true"]') ??
+                row?.querySelector("button")
+              )?.focus();
+            }
           }}
         >
           {panel}
