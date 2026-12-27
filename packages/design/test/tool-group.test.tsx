@@ -176,11 +176,11 @@ describe("summarizeTools: background task reads (§7 task row)", () => {
 });
 
 describe("ToolRow (§6.16.9)", () => {
-  it("tool name is muted 600 and the key argument faint (the lighter process tier)", () => {
+  it("the tool name uses weight 600 to distinguish it from the readable key argument", () => {
     const name = rule(css, ".cb-tool-name");
     expect(name).toContain("color: var(--cb-muted)");
     expect(name).toContain("font-weight: 600");
-    expect(rule(css, '.cb-tool-row [data-part="key-arg"]')).toContain("color: var(--cb-faint)");
+    expect(rule(css, '.cb-tool-row [data-part="key-arg"]')).toContain("color: var(--cb-muted)");
   });
 
   it("a connector row: bold display name and [tool], the title as tooltip, then the key argument", () => {

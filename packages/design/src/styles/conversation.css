@@ -101,7 +101,7 @@ button.cb-tool-line:hover {
 }
 button.cb-tool-line:focus-visible {
   outline: 1px solid var(--cb-accent);
-  outline-offset: 2px;
+  outline-offset: -1px;
 }
 .cb-tool-label {
   flex: 0 1 auto;
@@ -959,6 +959,122 @@ span.cb-bubble-conv {
   gap: var(--cb-space-2);
 }
 
+/* The virtualized entry clips paint to its own box. Let the hover and focus edges
+   extend past the reading axis without moving its children or changing their measure. */
+.cb-conv-thread .cb-stack > :has(> .cb-process:only-child) {
+  margin-inline-start: calc(-1 * var(--cb-space-3));
+  padding-inline-start: var(--cb-space-3);
+}
+.cb-run-total,
+.cb-run-trajectory {
+  flex: none;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  border-radius: var(--cb-radius-sm);
+}
+button.cb-run-total,
+.cb-run-trajectory,
+.cb-run-usage header button {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  min-height: var(--cb-row-dense);
+  cursor: pointer;
+  text-decoration: none;
+}
+button.cb-run-total {
+  padding-inline: var(--cb-space-1);
+}
+.cb-process-completed {
+  color: var(--cb-ink);
+}
+.cb-run-usage {
+  width: min(232px, calc(100vw - 36px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  padding: var(--cb-space-2) var(--cb-space-3);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.cb-run-usage header,
+.cb-run-usage dl > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--cb-space-2);
+  min-height: 24px;
+}
+.cb-run-usage header {
+  color: var(--cb-ink);
+}
+.cb-run-usage header button {
+  justify-content: center;
+  width: var(--cb-row-dense);
+  margin-inline-end: calc(-1 * var(--cb-space-2));
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: var(--cb-muted);
+}
+.cb-run-usage dl,
+.cb-run-usage dd {
+  margin: 0;
+}
+.cb-run-usage dd {
+  font-family: var(--cb-font-mono);
+  color: var(--cb-ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.cb-run-sum {
+  margin-top: var(--cb-space-1);
+  border-top: 1px solid var(--cb-line);
+  padding-top: var(--cb-space-1);
+  color: var(--cb-ink);
+}
+.cb-run-usage .cb-run-trajectory {
+  margin-top: var(--cb-space-1);
+}
+.cb-run-total:focus-visible,
+.cb-run-trajectory:focus-visible,
+.cb-run-usage header button:focus-visible {
+  outline: 1px solid var(--cb-accent);
+  outline-offset: -1px;
+}
+/* The usage pill paints its open state inside the larger popover trigger. */
+button.cb-run-total[data-cb-trigger][data-state="open"][aria-expanded="true"] {
+  background: transparent;
+}
+button.cb-run-total {
+  position: relative;
+  &:is([aria-expanded="true"], :hover) {
+    color: var(--cb-ink);
+    &::after {
+      content: "";
+      position: absolute;
+      inset: 50% 0 auto;
+      height: 22px;
+      transform: translateY(-50%);
+      background: var(--cb-hover);
+      border-radius: inherit;
+      pointer-events: none;
+    }
+  }
+}
+
+.cb-run-usage header button:hover {
+  background: var(--cb-hover);
+  color: var(--cb-ink);
+}
+.cb-run-trajectory:hover {
+  text-decoration: underline;
+}
+
 /* ── Tool group, tool box, tool row (§6.16.8, §6.16.9) ── */
 
 .cb-tool-group {
@@ -1011,7 +1127,7 @@ button.cb-tool-row {
 }
 .cb-tool-row [data-part="key-arg"],
 .cb-tool-line [data-part="key-arg"]:not(.cb-ink) {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
 .cb-tool-row[data-status="running"] .cb-tool-label,
 .cb-tool-row[data-status="pending"] .cb-tool-label,
@@ -2843,7 +2959,7 @@ button.cb-file-card:focus-visible {
 .cb-rail-body {
   min-width: 0;
 }
-/* Process rows inside the rail are the lighter tier: the name stays muted, arguments faint. A
+/* Process names and arguments use muted text, with weight distinguishing the name. A
    step's tool group may sit in a plain wrapper (the thread marks a step's calls on it). */
 .cb-rail-body .cb-tool-group > .cb-tool-line,
 .cb-rail-body > .cb-thinking-row > .cb-tool-line {
@@ -2890,7 +3006,7 @@ button.cb-file-card:focus-visible {
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font: inherit;
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
@@ -2898,7 +3014,7 @@ button.cb-file-card:focus-visible {
   cursor: pointer;
 }
 .cb-process-fold:hover {
-  color: var(--cb-muted);
+  color: var(--cb-ink);
 }
 .cb-process-fold:focus-visible {
   outline: 1px solid var(--cb-accent);
@@ -3076,14 +3192,34 @@ button.cb-file-card:focus-visible {
   outline-offset: 2px;
 }
 
-/* Mobile sizes (MOBILE_SIZE_QUERY): the head is a touch row, still one line (the label yields). */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Paint a dense feedback surface inside the full hit target. */
+  .cb-process-head > button.cb-tool-line,
+  .cb-rail-body .cb-tool-group > button.cb-tool-line {
+    position: relative;
+    &:is(:hover, :focus-visible, [aria-expanded="true"]) {
+      background: transparent;
+      outline: none;
+    }
+    &::after {
+      content: "";
+      position: absolute;
+      inset: max(2px, calc((var(--cb-row-dense) - 34px) / 2)) 0;
+      pointer-events: none;
+      border-radius: inherit;
+    }
+    &:focus-visible::after {
+      outline: 1px solid var(--cb-accent);
+      outline-offset: -1px;
+    }
+    @media (hover: hover) {
+      &:hover::after {
+        background: var(--cb-hover);
+      }
+    }
+  }
   .cb-run-divider {
     column-gap: var(--cb-space-1);
-  }
-  .cb-process-chip {
-    width: var(--cb-space-6);
-    height: var(--cb-space-6);
   }
   .cb-process-chip .cb-icon,
   .cb-process-chip .cb-process-img {
@@ -3098,11 +3234,8 @@ button.cb-file-card:focus-visible {
   }
   .cb-process-head > button.cb-tool-line,
   .cb-rail-body .cb-tool-group > button.cb-tool-line {
-    width: 100%;
-  }
-  .cb-process-head .cb-tool-line {
-    width: 100%;
-    min-height: var(--cb-touch-hit);
+    width: calc(100% + var(--cb-space-2));
+    max-width: none;
   }
   .cb-process-head .cb-tool-label {
     flex: 1 1 auto;
@@ -3166,6 +3299,27 @@ button.cb-file-card:focus-visible {
   .cb-result-fact > dd {
     margin-bottom: var(--cb-space-1);
   }
+  .cb-stack[data-gap="12"] > :has(> .cb-process:only-child) + :has(> .cb-reply) {
+    margin-top: 0;
+  }
+  .cb-run-row[data-status="ok"] > .cb-tool-line {
+    gap: var(--cb-space-1);
+  }
+  .cb-run-prefix {
+    display: none;
+  }
+}
+
+/* Leave the check next to the token count on the narrowest conversation columns. */
+@container (max-width: 359px) {
+  .cb-run-row[data-status="ok"]:has(.cb-run-total) .cb-run-status-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 /* ── Reply actions (§6.16.4): copy and the time under an answer, on hover or focus ── */
@@ -3192,35 +3346,36 @@ button.cb-file-card:focus-visible {
 }
 /* Adjacent successful runs share a footer with the reply. Keep the detail body full width
    and reserve the end of the summary for the copy target, five clock digits and their gaps. */
-@media (min-width: 600px) and (hover: hover) and (pointer: fine) {
-  .cb-stack[data-gap="12"] {
-    & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
-      align-self: flex-end;
-      flex-direction: row-reverse;
-      height: var(--cb-row-dense);
-      margin-left: 0;
+.cb-stack[data-gap="12"] {
+  & > :has(+ [data-run-status="ok"] > .cb-run-row) > .cb-reply > .cb-reply-actions {
+    align-self: flex-end;
+    flex-direction: row-reverse;
+    height: var(--cb-row-dense);
+    margin-left: 0;
+  }
+  & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
+    margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
+    /* Pass the unused end of the summary through to the reply controls. */
+    pointer-events: none;
+    & > .cb-run-row > * {
+      pointer-events: auto;
     }
-    & > :has(> .cb-reply) + [data-run-status="ok"]:has(> .cb-run-row) {
-      margin-top: calc(-1 * (var(--cb-row-dense) + var(--cb-space-3)));
-      /* Pass the unused end of the summary through to the reply controls. */
-      pointer-events: none;
-      & > .cb-run-row > * {
-        pointer-events: auto;
+    & > .cb-run-row > .cb-tool-line {
+      max-width: calc(100% - 6rem);
+      @container (max-width: 359px) {
+        max-width: calc(100% - 2 * var(--cb-touch-hit));
       }
-      & > .cb-run-row > .cb-tool-line {
-        max-width: calc(100% - 6rem);
-      }
     }
-    &
-      > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
-      > .cb-reply
-      > .cb-reply-actions {
-      opacity: 1;
-    }
+  }
+  &
+    > :has(+ [data-run-status="ok"] > .cb-run-row > .cb-tool-line:hover)
+    > .cb-reply
+    > .cb-reply-actions {
+    opacity: 1;
   }
 }
 .cb-reply-time {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   font-variant-numeric: tabular-nums;
 }

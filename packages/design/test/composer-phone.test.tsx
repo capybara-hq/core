@@ -341,6 +341,28 @@ describe("the composer's options button (phones, §6.16.2)", () => {
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   });
 
+  it("keeps the effort radio focused and blocks repeat picks during a pending selection", async () => {
+    const user = userEvent.setup();
+    const pick = vi.fn();
+    function Harness() {
+      const [pending, setPending] = useState(false);
+      const effort = effortPicker((id) => {
+        pick(id);
+        setPending(true);
+      });
+      return box({ pickers: { model: modelPicker(), effort: { ...effort, disabled: pending } } });
+    }
+    wrap(<Harness />);
+    await user.click(screen.getByRole("button", { name: /^会话选项/ }));
+    const low = screen.getByRole("radio", { name: "低" });
+    await user.click(low);
+    expect(document.activeElement).toBe(low);
+    expect(low.closest('[role="radiogroup"]')?.getAttribute("aria-disabled")).toBe("true");
+    await user.keyboard("{ArrowRight}{Enter}");
+    expect(document.activeElement).toBe(low);
+    expect(pick).toHaveBeenCalledTimes(1);
+  });
+
   it("choosing in the sheet changes the value and keeps the sheet open", async () => {
     const user = userEvent.setup();
     function Harness() {

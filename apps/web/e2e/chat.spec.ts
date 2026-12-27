@@ -253,10 +253,7 @@ test("image viewer: a thumbnail click opens it in the page and Escape returns th
   await expect(thumb).toBeFocused();
 });
 
-test("completed reply shares a stable footer with its expandable run", async ({
-  page,
-  context,
-}) => {
+test("completed reply shares a stable footer with its usage popover", async ({ page, context }) => {
   await signIn(page);
   const org = await currentOrg(page);
   const agent = await createAgent(page, org, "Reply footer");
@@ -282,20 +279,104 @@ test("completed reply shares a stable footer with its expandable run", async ({
   expect(row.x + row.width).toBeLessThanOrEqual(time.x);
   expect(button.x - time.x - time.width).toBeCloseTo(4, 0);
   await context.grantPermissions(["clipboard-write"], { origin: new URL(page.url()).origin });
-  for (const expanded of [true, false]) {
-    await run.click();
-    await expect(run).toHaveAttribute("aria-expanded", String(expanded));
-    if (expanded) {
-      const detail = page.locator('[data-run-status="ok"] [data-part="run-detail"]');
-      await expect(detail).toBeVisible();
-      expect(await detail.evaluate((el) => el.getBoundingClientRect().width)).toBe(
-        await reply.evaluate((el) => el.getBoundingClientRect().width),
-      );
-      await expect(detail).toHaveCSS("pointer-events", "auto");
-    }
-    await copy.hover();
-    await expect(actions).toHaveCSS("opacity", "1");
-  }
+  const usage = run.getByRole("button");
+  await usage.click();
+  const detail = page.locator('[data-part="run-usage"]');
+  await expect(detail).toBeVisible();
+  await expect(usage).toHaveAttribute("aria-expanded", "true");
+  expect(await run.boundingBox()).toEqual(before);
+  await page.keyboard.press("Escape");
+  await expect(detail).toHaveCount(0);
+  await expect(usage).toBeFocused();
+  await copy.hover();
+  await expect(actions).toHaveCSS("opacity", "1");
   await copy.click();
   await expect(copy).toHaveAccessibleName(designZh("copy.copied"));
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect
+      .poll(async () => {
+        const clock = await actions.locator("time").boundingBox();
+        const target = await usage.boundingBox();
+        const summary = await run.boundingBox();
+        const action = await copy.boundingBox();
+        if (!clock || !target || !summary || !action) return false;
+        return (
+          action.height === button.height &&
+          target.height === row.height &&
+          Math.abs(target.y + target.height / 2 - action.y - action.height / 2) < 1 &&
+          summary.x + summary.width <= clock.x
+        );
+      })
+      .toBe(true);
+    await usage.click();
+    await expect(detail).toBeInViewport({ ratio: 1 });
+    await expect(usage).toHaveCSS("height", "28px");
+    await expect(usage).toHaveAttribute("data-state", "open");
+    await usage.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((animation) => animation.finished));
+    });
+    await expect(usage).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    expect(await usage.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("22px");
+    await page.keyboard.press("Escape");
+    await expect(usage).toBeFocused();
+  }
 });
+
+for (const touch of [false, true]) {
+  test.describe(touch ? "touch" : "mouse", () => {
+    test.use({ hasTouch: touch });
+    test("a virtualized process keeps its left hover inset on the reading axis", async ({
+      page,
+    }) => {
+      await signIn(page);
+      const org = await currentOrg(page);
+      const agent = await createAgent(page, org, "Process inset");
+      await openConversation(page, org, agent);
+      if (touch) {
+        await composer(page).fill("tool:TaskList:{}");
+        await page.locator('[data-part="send"]').tap();
+      } else {
+        await send(page, "tool:TaskList:{}");
+      }
+      const entry = page.locator('[data-entry="process"]');
+      await expect(entry).toHaveCSS("content-visibility", "auto");
+      const head = entry.locator(".cb-process-head button.cb-tool-line");
+      await expect(head).toBeVisible();
+      await head.hover({ position: { x: 2, y: 12 } });
+      await expect
+        .poll(() =>
+          head.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(r.left + 2, r.top + 12));
+          }),
+        )
+        .toBe(true);
+      const chips = head.locator(".cb-process-chips");
+      const before = await chips.boundingBox();
+      await head.click();
+      expect(await chips.boundingBox()).toEqual(before);
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      const mark = entry.locator('[data-part="rail-gutter"]').first();
+      const step = entry.locator(".cb-rail-body button.cb-tool-line").first();
+      await expect(step).toBeVisible();
+      const usage = page.locator("button.cb-run-total").last();
+      await expect(usage).toHaveCSS("height", touch ? "44px" : "28px");
+      await expect(head).toHaveCSS("height", touch ? "44px" : "28px");
+      const icon = await mark.boundingBox();
+      const line = await step.boundingBox();
+      const parent = await chips.locator(".cb-process-chip").first().boundingBox();
+      if (!icon || !line || !parent) throw new Error("Missing process geometry");
+      expect(icon.y + icon.height / 2).toBeCloseTo(line.y + line.height / 2, 0);
+      expect(icon.x + icon.width / 2).toBeCloseTo(parent.x + parent.width / 2, 0);
+      if (touch) {
+        expect(await head.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("34px");
+      } else {
+        await head.focus();
+        await page.keyboard.press("Enter");
+        await expect(head).toHaveCSS("outline-offset", "-1px");
+      }
+    });
+  });
+}
