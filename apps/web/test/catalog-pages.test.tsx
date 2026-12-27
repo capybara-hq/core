@@ -4036,6 +4036,24 @@ describe("/admin/plugins and marketplace entries", () => {
     importedAt: "2026-10-22T00:00:00.000Z",
   });
 
+  it("lets the plugin owner badge wrap long organization names", async () => {
+    const name = "ResearchAndDevelopmentInternationalWorkspace";
+    params.current = { itemId: ID };
+    stubApi({
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
+        json(200, {
+          item: item({ owner: { kind: "org", orgId: "o1", name }, deletedAt: null }),
+          versions: [version("1.0.0")],
+          hasIcon: false,
+        }),
+      "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
+      "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
+    const badge = await screen.findByText(new RegExp(name), { selector: ".cb-badge" });
+    expect(badge.getAttribute("data-wrap")).toBe("true");
+  });
+
   it.each(LOCALES)(
     "the item detail shows the description in the UI language (%s)",
     async (locale) => {

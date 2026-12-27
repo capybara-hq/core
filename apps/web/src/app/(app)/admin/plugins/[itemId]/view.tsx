@@ -449,7 +449,7 @@ function PluginDetail({
           status: (
             <Stack direction="row" gap={8} align="center" wrap>
               {item.builtin && <Badge>{t("chips.builtin")}</Badge>}
-              {owner !== null && <Badge>{t("chips.owner", { org: owner.name })}</Badge>}
+              {owner !== null && <Badge wrap>{t("chips.owner", { org: owner.name })}</Badge>}
               {claudeCode && <Badge>{t("chips.claudeCode")}</Badge>}
               <ScopeBadge item={item} />
             </Stack>
