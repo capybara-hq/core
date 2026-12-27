@@ -453,6 +453,9 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
         [`GET ${ORG}/extensions`]: () =>
           json(200, {
             extensions: [
+              // Same rank, opposite orders in pinyin and default English collation.
+              ext({ plugin: "zhong", displayName: { zh: "中", en: "中" }, catalogItem: null }),
+              ext({ plugin: "an", displayName: { zh: "安", en: "安" }, catalogItem: null }),
               // declared in the startup configuration: no catalog item
               ext({ plugin: "sso", catalogItem: null, pluginUsable: null }),
               // required, no plugin of its own: managed in the deployment's settings
@@ -478,7 +481,13 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
       });
       await renderRouteWithCache("/plugins/extensions", lastStubRoutes(), { locale });
       const list = await screen.findByRole("list", { name: p.title });
-      expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+      expect(within(list).getAllByRole("listitem")).toHaveLength(6);
+      const labels = within(list)
+        .getAllByRole("link")
+        .map((link) => link.textContent);
+      expect(labels.filter((label) => label === "安" || label === "中")).toEqual(
+        locale === "zh" ? ["安", "中"] : ["中", "安"],
+      );
       expect(
         within(cardOf(list, "vault")).getByText(msgs[locale].extensions.needsConfig),
       ).toBeTruthy();
