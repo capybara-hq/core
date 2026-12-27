@@ -59,7 +59,8 @@ function same(a: Launch, b: Launch) {
   return a.generation === b.generation && a.incarnation === b.incarnation;
 }
 
-type Job = { frame: LocalObservationMachineFrame; cancelled: boolean };
+type Tick = { type: "heartbeat"; run: () => Promise<void> };
+type Job = { frame: LocalObservationMachineFrame | Tick; cancelled: boolean };
 type Validate = (frame: LocalObservationMachineFrame, current: () => boolean) => Promise<void>;
 
 /** One per authenticated socket after bilateral negotiation. This disposable queue
@@ -94,13 +95,25 @@ export class ObservationLane {
     return !this.latest || f.generation > this.latest.generation || same(f, this.latest);
   }
 
+  /** A heartbeat may be in flight before this launch's first window. */
+  permits(f: Launch) {
+    return !this.closed && this.eligible(f) && f.generation > this.retiredThrough;
+  }
+
+  /** Do not overtake already offered reports while preparing a scheduled window.
+   * At most one additional heartbeat is pending behind a slow check. */
+  heartbeat(run: Tick["run"]) {
+    if (this.closed || this.queue.some((j) => j.frame.type === "heartbeat")) return;
+    this.queue.push({ frame: { type: "heartbeat", run }, cancelled: false });
+    this.schedule();
+  }
+
   /** Called only by the gateway on fresh issuance, before sending the challenge.
    * The shared per-device budget for early issuance is enforced by the issuer. */
   rotate(window: Window | undefined) {
     if (this.closed) return;
     if (window) {
-      if (!this.eligible(window) || this.latest?.challenge === window.challenge) return;
-      if (window.generation <= this.retiredThrough) return;
+      if (!this.permits(window) || this.latest?.challenge === window.challenge) return;
       this.latest = this.window = { ...window };
     } else delete this.window;
     this.frames = this.bytes = this.rows = 0;
@@ -132,8 +145,9 @@ export class ObservationLane {
     this.controls = this.controls.filter((t) => now - t < CONTROL_INTERVAL_MS);
     // Also bound the backlog if validation outlives the interval. Losing a
     // retire could preserve stale evidence, so abandon only observation traffic.
-    const waiting = this.queue.filter((j) => j.frame.type !== "report").length;
-    const active = this.active && this.active.frame.type !== "report" ? 1 : 0;
+    const control = (j: Job) => j.frame.type === "register" || j.frame.type === "retire";
+    const waiting = this.queue.filter(control).length;
+    const active = this.active && control(this.active) ? 1 : 0;
     if (this.controls.length >= FRAMES || waiting + active >= FRAMES) {
       void this.disable();
       return false;
@@ -191,6 +205,7 @@ export class ObservationLane {
     this.active = job;
     const current = () => {
       if (this.closed || this.active !== job || job.cancelled) return false;
+      if (job.frame.type === "heartbeat") return true;
       // Retiring a newer launch must not prevent exact cleanup of an older
       // active registration. Redis still checks the generation and incarnation.
       return (
@@ -199,7 +214,9 @@ export class ObservationLane {
       );
     };
     try {
-      if (current()) await this.validate(job.frame, current);
+      if (!current()) return;
+      if (job.frame.type === "heartbeat") await job.frame.run();
+      else await this.validate(job.frame, current);
     } catch {
       // Never retry uncertain receipts or propagate errors into normal traffic.
     } finally {

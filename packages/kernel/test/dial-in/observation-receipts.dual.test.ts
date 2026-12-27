@@ -311,3 +311,28 @@ it("rejects a restored active generation even with an intact lease, service and 
   expect(await lifecycle.reserve(c)).toBeUndefined();
   expect(await lifecycle.shutdown(c)).toBe(true);
 });
+
+it("shares the early issue budget across replicas and lease changes without charging heartbeats", async () => {
+  const { c, s, f, picks, lease } = await fixture();
+  const attempts = await Promise.all([
+    a.issue(c, s, f, picks, "early"),
+    b.issue(c, s, f, picks, "early"),
+  ]);
+  expect(attempts.filter(Boolean)).toHaveLength(1);
+  expect(await a.issue(c, s, f, picks)).toBeTruthy();
+  const next = { ...c, token: randomUUID(), connectionId: randomUUID() };
+  await redis.set(lease, next.token, "PX", 120_000);
+  expect(await (await lifecycle.reserve(next))?.(() => true)).toBe(true);
+  expect(await lifecycle.register(next, s, f)).toBe(true);
+  expect(await b.issue(next, s, f, picks, "early")).toBeUndefined();
+  expect(await b.issue(next, s, f, picks)).toBeTruthy();
+  const key = `capk:observation-early:${c.deviceId}`;
+  const ttl = await redis.pttl(key);
+  expect(ttl).toBeGreaterThan(0);
+  expect(ttl).toBeLessThanOrEqual(20_000);
+  await redis.pexpire(key, 10_000);
+  expect(await a.issue(next, s, f, picks, "early")).toBeUndefined();
+  expect(await redis.pttl(key)).toBeLessThanOrEqual(10_000);
+  await redis.pexpireat(key, 1);
+  expect(await b.issue(next, s, f, picks, "early")).toBeTruthy();
+});
