@@ -489,7 +489,7 @@ it("reports pending only for the exact committed inventory on the original boot"
   expect(await verify()).toBe(false);
   expect(pending).toBe(2);
   claim.evidence = proof().evidence;
-  writePrivate(file + ".rollback", JSON.stringify({ version: 1, entries: [] }));
+  writePrivate(`${file}.rollback`, JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);
   writePrivate(file, JSON.stringify({ version: 1, entries: [] }));
   expect(await verify()).toBe(false);

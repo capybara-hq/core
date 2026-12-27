@@ -111,7 +111,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId)
         .executeTakeFirst();
-      if (!current?.policy?.startsWith(readyPrefix + incarnation + ":")) refuse();
+      if (!current?.policy?.startsWith(`${readyPrefix + incarnation}:`)) refuse();
     }
     if (
       !live ||
@@ -126,7 +126,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
     )
       refuse();
   };
-  const path = "/sandboxes/" + id;
+  const path = `/sandboxes/${id}`;
   async function api(
     method: "GET" | "PUT" | "POST" | "DELETE",
     target: string,
@@ -171,7 +171,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       await check();
     }
   }
-  const readyPrefix = "ready:" + bound.generation + ":";
+  const readyPrefix = `ready:${bound.generation}:`;
   // Stops authenticate the sandbox by ID and markers even if its template is gone.
   let workTemplateID: string | undefined;
   async function verifyWorkTemplate() {
@@ -222,7 +222,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
   }
   async function network(policy: E2bNetworkPolicy) {
     try {
-      if ((await api("PUT", path + "/network", policy)) !== null) refuse();
+      if ((await api("PUT", `${path}/network`, policy)) !== null) refuse();
     } catch (error) {
       // Hosted E2B returns 404 for a paused sandbox. Other versions return 409.
       // Neither proves absence. Only an independent sandbox lookup can establish that.
@@ -235,7 +235,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
   async function pause() {
     if ((await inspect()).state === "paused") return false;
     await network({ allow_internet_access: false });
-    if ((await api("POST", path + "/pause", { memory: false })) !== null) refuse();
+    if ((await api("POST", `${path}/pause`, { memory: false })) !== null) refuse();
     if ((await inspect()).state !== "paused") refuse();
     return true;
   }
@@ -308,10 +308,10 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
   }
   async function upload(staging: string, bytes: Uint8Array) {
     const access = await token();
-    const target = "/var/lib/capybara/root/staging/" + staging;
+    const target = `/var/lib/capybara/root/staging/${staging}`;
     const response = await route.send(
       JSON.stringify({
-        origin: "https://49983-" + id + "." + route.domain,
+        origin: `https://49983-${id}.${route.domain}`,
         method: "POST",
         path: "/files",
         headers: { "X-Access-Token": access, "Content-Type": "multipart/form-data" },
@@ -351,7 +351,7 @@ export async function e2bInstance(deps: E2bRowDeps, bound: BoundDeviceCall, atte
       timeout = seconds;
     },
     async renew(signal: AbortSignal) {
-      if (!incarnation || (await api("POST", path + "/timeout", { timeout }, signal)) !== null)
+      if (!incarnation || (await api("POST", `${path}/timeout`, { timeout }, signal)) !== null)
         refuse();
     },
     readyPrefix,

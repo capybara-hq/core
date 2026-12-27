@@ -317,7 +317,7 @@ describe("multipart Web API fields", () => {
   });
   it("rejects a stringified FormData even on a method with no required fields", async () => {
     slack = await startFakeSlack();
-    const response = await fetch(slack.apiUrl + "auth.test", {
+    const response = await fetch(`${slack.apiUrl}auth.test`, {
       method: "POST",
       headers: { authorization: `Bearer ${slack.botToken}` },
       body: "[object FormData]",

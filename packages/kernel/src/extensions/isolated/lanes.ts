@@ -1600,7 +1600,7 @@ export class IsolatedLanes {
     const target = this.groups.get(this.groupKey("deployment", undefined));
     if (!target || group !== target) return;
     const seed = this.warming.get(target);
-    if (!seed || seed.reason !== "cutover" || seed.owner !== owner) return;
+    if (seed?.reason !== "cutover" || seed.owner !== owner) return;
     const current = () =>
       !this.draining && !seed.signal.aborted && this.warming.get(target) === seed;
     return {

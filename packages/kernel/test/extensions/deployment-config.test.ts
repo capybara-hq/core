@@ -941,7 +941,7 @@ describe("部署级插件配置入 PG（审查重点 5）", () => {
     const token = "file-token-123456";
     const dir = await mkdtemp(join(tmpdir(), "deployment-files-"));
     try {
-      await writeFile(join(dir, "token"), token + "\n");
+      await writeFile(join(dir, "token"), `${token}\n`);
       k = await boot(
         { endpoint: "https://file.example" },
         {

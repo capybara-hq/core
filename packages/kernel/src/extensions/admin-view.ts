@@ -154,7 +154,7 @@ export class ExtensionAdmin {
     /** The plugin scope sync an approval of an enabled extension owes. */
     @Inject(OutboxService) readonly _outbox: Pick<OutboxService, "add" | "addMany">,
     /** An approval wants the extension's login active; the view reads its state. */
-    @Inject(ExtensionDbLogins) private readonly dbLogins: ExtensionDbLogins,
+    @Inject(ExtensionDbLogins) readonly _dbLogins: ExtensionDbLogins,
     /** Whether each extension's revision is admitted by its own grant (`pending_approval`). */
     @Inject(ExtensionRevisionApprovals)
     private readonly revisionApprovals: Pick<ExtensionRevisionApprovals, "decideRevisions">,

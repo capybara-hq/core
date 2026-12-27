@@ -8,6 +8,7 @@
       "!**/dist",
       "!**/coverage",
       "!.superpowers",
+      "!.worktrees",
       "!pnpm-lock.yaml",
       "!docs",
       "!tools/checks/fixtures",
@@ -16,11 +17,57 @@
     ]
   },
   "formatter": { "enabled": true, "indentStyle": "space", "indentWidth": 2, "lineWidth": 100 },
-  "linter": { "enabled": true, "rules": { "recommended": true } },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "correctness": {
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error",
+        "noUnusedFunctionParameters": "error",
+        "noUnusedPrivateClassMembers": "error"
+      },
+      "suspicious": {
+        "noExplicitAny": "error",
+        "noConfusingVoidType": "error",
+        "noTemplateCurlyInString": "error"
+      },
+      "style": {
+        "noNonNullAssertion": "error",
+        "useTemplate": "error"
+      },
+      "complexity": {
+        "useOptionalChain": "error",
+        "noCommaOperator": "error",
+        "noStaticOnlyClass": "error",
+        "noUselessFragments": "error",
+        "useLiteralKeys": "error"
+      }
+    }
+  },
   "overrides": [
     {
-      "includes": ["packages/kernel/**"],
-      "linter": { "rules": { "correctness": { "noUnusedVariables": "error" } } }
+      "includes": ["**/*.css"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noDescendingSpecificity": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["**/test/**", "**/visual/**", "**/e2e/**"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noTemplateCurlyInString": "off"
+          },
+          "complexity": {
+            "useLiteralKeys": "off"
+          }
+        }
+      }
     }
   ],
   "javascript": {

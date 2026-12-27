@@ -472,7 +472,7 @@ export class RevisionReviews {
     const live = approved ? await this.grants.live(approved) : undefined;
     const same = (r: RevisionIdentity) =>
       reviewed !== undefined && r.version === reviewed.version && r.sha512 === reviewed.sha512;
-    if (!live || live.authority !== "auto" || !same(live.revision)) return live;
+    if (live?.authority !== "auto" || !same(live.revision)) return live;
     return bound !== undefined && !same(bound) ? this.grants.live({ ...bound, plugin }) : undefined;
   }
 

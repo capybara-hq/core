@@ -352,7 +352,8 @@ it.each(["Write", "Edit"])(
         () => k.app.get(ToolPipeline).runStep(f.ctx),
       ),
     );
-    const approval = (await commandForCall(f))!;
+    const approval = await commandForCall(f);
+    if (!approval) throw new Error("expected command approval");
     await withOrgScope(f.orgId, () =>
       k.app.get(ApprovalsService).decide(f.orgId, approval.id, sessionPrincipal(f.accountId), {
         decision: "approve",
@@ -482,7 +483,8 @@ it("root change atomically supersedes pending discretionary cards and owes reche
       () => k.app.get(ToolPipeline).runStep(f.ctx),
     ),
   );
-  const approval = (await commandForCall(f))!;
+  const approval = await commandForCall(f);
+  if (!approval) throw new Error("expected command approval");
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "approve-for-me",
@@ -551,11 +553,13 @@ it("legacy production route cannot skip review", async () => {
   const preview = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
+  if (!preview.scopeRevision) throw new Error("expected preview scopeRevision");
+  const previewScopeRevision = preview.scopeRevision;
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
       deviceGrant: f.deviceGrant,
-      consentScopeRevision: preview.scopeRevision!,
+      consentScopeRevision: previewScopeRevision,
       expectedRevision: 0,
     }),
   );
@@ -613,7 +617,8 @@ it.each(["allow", "ask", "deny"] as const)(
     } else {
       expect(f.effects()).toBe(0);
       if (decision === "ask") {
-        const ask = (await commandForCall(f))!;
+        const ask = await commandForCall(f);
+        if (!ask) throw new Error("expected command approval");
         expect(ask.command?.permissionCandidate).toEqual(candidate);
         await withOrgScope(f.orgId, () =>
           k.app.get(ApprovalsService).decide(f.orgId, ask.id, sessionPrincipal(f.accountId), {
@@ -721,7 +726,8 @@ it("owner refuses a directory proposal for file-only intent without lending pare
       ),
     );
   await run();
-  const ask = (await commandForCall(f))!;
+  const ask = await commandForCall(f);
+  if (!ask) throw new Error("expected command approval");
   expect(ask.command?.permissionScope?.writeDirectories).toEqual(["/outside/reports"]);
   // An enrolled owner sees the same conversation-wide directory scope on both surfaces.
   expect(ask.command?.directoryScope).toBe("conversation");
@@ -1284,12 +1290,14 @@ it("Full access: an outside directory is auto-granted once, recorded, audited an
   const view = await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).get(f.orgId, f.conversationId, f.accountId),
   );
+  if (!view.scopeRevision) throw new Error("expected view scopeRevision");
+  const viewScopeRevision = view.scopeRevision;
   await withOrgScope(f.orgId, () =>
     k.app.get(PermissionProfilesService).set(f.orgId, f.conversationId, f.accountId, {
       profile: "full-access",
       deviceGrant: f.deviceGrant,
       expectedRevision: 0,
-      consentScopeRevision: view.scopeRevision!,
+      consentScopeRevision: viewScopeRevision,
     }),
   );
   const review = vi.spyOn(k.app.get(CommandReviewService), "review");

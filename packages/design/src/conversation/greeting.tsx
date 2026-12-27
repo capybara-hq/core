@@ -72,7 +72,6 @@ export function Greeting({ text, sub, still }: GreetingProps): JSX.Element {
         {mark && !mark.failed ? (
           // A theme's mark (theme brand coverage §3); a failed load (also before hydration: the
           // ref) falls back to the bitmap for this mount.
-          // biome-ignore lint/performance/noImgElement: the mark is a theme asset of any size
           <img
             key={mark.src}
             className="cb-greeting-mark-img"

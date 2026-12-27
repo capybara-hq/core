@@ -36,7 +36,7 @@ export function boundary(h) {
   assert.deepEqual(h.env, []);
   assert.equal(h.socket, false);
   for (const k of ["Inh", "Prm", "Eff", "Bnd", "Amb"])
-    assert.match(h.status, new RegExp("^Cap" + k + ":\\s+0+$", "m"));
+    assert.match(h.status, new RegExp(`^Cap${k}:\\s+0+$`, "m"));
   assert.match(h.status, /^NoNewPrivs:\s+1$/m);
   assert.match(h.status, /^Seccomp:\s+2$/m);
 }
@@ -46,7 +46,7 @@ const files = new Set([
   "identity.json",
   "controls.jsonl",
   "raw/index.json",
-  ...schedule.map((_, i) => "raw/" + i + ".jsonl"),
+  ...schedule.map((_, i) => `raw/${i}.jsonl`),
 ]);
 export function manifest(root, id) {
   assert.equal(realpathSync(root), root);
@@ -57,7 +57,7 @@ export function manifest(root, id) {
     const stat = lstatSync(path);
     if (key === "raw") {
       assert(stat.isDirectory());
-      for (const name of readdirSync(path).sort()) visit("raw/" + name);
+      for (const name of readdirSync(path).sort()) visit(`raw/${name}`);
       return;
     }
     assert(files.has(key) && stat.isFile() && stat.nlink === 1 && stat.size <= 16 * 1024 ** 2);
@@ -111,10 +111,7 @@ export function supervise(start = fork, arm = timer, observe = () => {}) {
   }
   function spawn(role, args = []) {
     assert(!closed && ["preflight", "client", "upstream"].includes(role));
-    const script = new URL(
-      role === "preflight" ? "./run.mjs" : "./" + role + ".mjs",
-      import.meta.url,
-    );
+    const script = new URL(role === "preflight" ? "./run.mjs" : `./${role}.mjs`, import.meta.url);
     const child = start(script, args, {
       env: {},
       execArgv: [],
@@ -240,7 +237,7 @@ const build = "/inputs/build";
 const metadata = "/inputs/identity.json";
 const out = "/out/evidence";
 const raw = join(out, "raw");
-const text = (x) => JSON.stringify(x) + "\n";
+const text = (x) => `${JSON.stringify(x)}\n`;
 const save = (file, data) => writeFileSync(file, text(data), { flag: "wx" });
 const read = (file) => JSON.parse(readFileSync(file, "utf8"));
 function checkedInput(expected) {
@@ -518,8 +515,8 @@ export function inspect(root, id, sealed) {
   assert.equal(readdirSync(dir).length, hashes.length + 1);
   for (const [i, hash] of hashes.entries()) {
     assert.match(hash, /^[a-f0-9]{64}$/);
-    assert.equal(hash, artifacts["raw/" + i + ".jsonl"]);
-    checkRaw(readFileSync(join(dir, i + ".jsonl"), "utf8"), i);
+    assert.equal(hash, artifacts[`raw/${i}.jsonl`]);
+    checkRaw(readFileSync(join(dir, `${i}.jsonl`), "utf8"), i);
   }
   const result = replay(dir, identity);
   assert(success || result.exitCode === 2);
@@ -656,7 +653,7 @@ export function buildEvidence(input, id, rawInput) {
 }
 export function outerVerdict(id, status, code, verdict) {
   return code === "0\n" &&
-    status === [id.runId, id.attempt, id.revision, "complete", "clean", verdict].join(" ") + "\n"
+    status === `${[id.runId, id.attempt, id.revision, "complete", "clean", verdict].join(" ")}\n`
     ? verdict
     : 2;
 }
@@ -667,7 +664,7 @@ export function checkpoint(parent, id, identity) {
   const hashes = [];
   return (phases, bytes, count) => {
     while (hashes.length < count)
-      hashes.push(hashFile(join(parent, "evidence/raw", hashes.length + ".jsonl")));
+      hashes.push(hashFile(join(parent, "evidence/raw", `${hashes.length}.jsonl`)));
     const draft = join(parent, "pending.json");
     save(draft, { id, identity, phases, bytes, hashes });
     renameSync(draft, join(parent, "checkpoint.json"));
@@ -699,7 +696,7 @@ export function recover(parent, dest, id) {
     write("controls.jsonl", data.subarray(0, bytes));
   }
   for (const [i, hash] of hashes.entries()) {
-    const key = "raw/" + i + ".jsonl";
+    const key = `raw/${i}.jsonl`;
     const block = bounded(join(source, key), 512 * 1024);
     assert.equal(sha(block), hash);
     write(key, block);

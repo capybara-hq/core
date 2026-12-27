@@ -17,7 +17,7 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { startLink } from "../../../../lib/auth-sources";
 import { navigateBrowser } from "../../../../lib/browser";

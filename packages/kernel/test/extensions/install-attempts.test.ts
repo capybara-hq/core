@@ -204,7 +204,7 @@ it("binds migration, warm-only authority and the freeze to one reviewed attempt 
     ]) {
       await writeFile(
         join(dir, "0001_contract.sql"),
-        "-- capybara:allow-destructive fixture\n" + statement + ";",
+        `-- capybara:allow-destructive fixture\n${statement};`,
       );
       await expect
         .soft(
@@ -661,7 +661,7 @@ it("allows staged indexes only on tables created earlier in the pending batch", 
   const dir = await mkdtemp(join(tmpdir(), "staged-index-"));
   const owner = { schema: "plugin_batch", dir };
   const expand = () => migrate(postgres.url, owner, { expandOnly: true });
-  const file = (n: number, body: string) => writeFile(join(dir, "000" + n + "_expand.sql"), body);
+  const file = (n: number, body: string) => writeFile(join(dir, `000${n}_expand.sql`), body);
   try {
     await file(1, "CREATE TABLE IF NOT EXISTS old_table (id int)");
     await expand();

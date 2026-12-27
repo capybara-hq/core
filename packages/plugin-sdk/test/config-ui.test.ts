@@ -11,7 +11,6 @@ import {
   type JsonSchema,
   type LocalizedName,
   missingInboundModeFields,
-  type PluginManifest,
   parsePluginManifest,
   platformOnly,
   type StaticExtensionManifest,

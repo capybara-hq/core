@@ -17,7 +17,7 @@ const ruleOf = (selector: string) =>
 const COMMAND = "capybara-device ceiling set --outside-sandbox off";
 
 /** A KeycapCommand in the design's provider (zh: the labels are the design's own). */
-const capybara = (ui: React.ReactElement) =>
+const _capybara = (ui: React.ReactElement) =>
   render(<DesignProvider locale="zh">{ui}</DesignProvider>);
 
 describe("KeycapCommand", () => {

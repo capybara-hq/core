@@ -18,7 +18,7 @@ const host = {
   pid: 1,
   socket: false,
   status:
-    ["Inh", "Prm", "Eff", "Bnd", "Amb"].map((k) => "Cap" + k + ":\t0000000000000000").join("\n") +
+    ["Inh", "Prm", "Eff", "Bnd", "Amb"].map((k) => `Cap${k}:\t0000000000000000`).join("\n") +
     "\nNoNewPrivs:\t1\nSeccomp:\t2\n",
 };
 test("rejects stale or ambiguous job identities and extra arguments", () => {
@@ -178,14 +178,14 @@ test("a fresh supervisor rejects contaminated environment, incomplete cleanup an
 test("artifact recheck validates every row even for incomplete runs", async () => {
   const { checkRaw } = await import("./run.mjs");
   const header = { header: "0".repeat(64), index: 0 };
-  const block = JSON.stringify(header) + "\n";
+  const block = `${JSON.stringify(header)}\n`;
   const row = { row: { provider: "bailian", outcome: "failed" } };
-  assert.doesNotThrow(() => checkRaw(block + JSON.stringify(row) + "\n", 0));
+  assert.doesNotThrow(() => checkRaw(`${block + JSON.stringify(row)}\n`, 0));
   for (const data of [
-    block + "{}\n",
-    block + JSON.stringify({ row: { message: "private" } }) + "\n",
-    block + "{",
-    block + JSON.stringify({ close: { stopReason: "private" } }) + "\n",
+    `${block}{}\n`,
+    `${block + JSON.stringify({ row: { message: "private" } })}\n`,
+    `${block}{`,
+    `${block + JSON.stringify({ close: { stopReason: "private" } })}\n`,
   ]) {
     assert.throws(() => checkRaw(data, 0));
   }
@@ -261,7 +261,7 @@ test("partial collection is replayable but never eligible, even with a clean shu
   };
   createRecorder(join(root, "raw"), identity).finish("collection-incomplete");
   const status = { id, identity, success: false, clean: true, empty: true, phases: [], bytes: 0 };
-  const set = (x) => writeFileSync(join(root, "status.json"), JSON.stringify(x) + "\n");
+  const set = (x) => writeFileSync(join(root, "status.json"), `${JSON.stringify(x)}\n`);
   set(status);
   assert.equal(inspect(root, id, manifest(root, id)).exitCode, 2);
   for (const patch of [
@@ -354,7 +354,7 @@ test("untrusted build metadata cannot escape on either path", async () => {
 test("download verdict requires the collector and external cleanup", async () => {
   const { outerVerdict } = await import("./run.mjs");
   const id = job(args);
-  const normal = "123 1 " + args[2] + " complete clean 0\n";
+  const normal = `123 1 ${args[2]} complete clean 0\n`;
   assert.equal(outerVerdict(id, normal, "0\n", 0), 0);
   for (const failure of ["forced", "unknown"])
     assert.equal(outerVerdict(id, normal.replace("clean", failure), "0\n", 0), 2);

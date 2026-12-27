@@ -50,7 +50,7 @@ describe("parseExternalEvents", () => {
       "settings_not_applied",
       "output_limit",
       "binary_changed",
-    ].map((code, i) => ({ type: "external_notice", payload: { code, noticeId: "n" + i } }));
+    ].map((code, i) => ({ type: "external_notice", payload: { code, noticeId: `n${i}` } }));
     const turns = [
       "mode_rejected",
       "invalid_config",
@@ -95,10 +95,10 @@ describe("parseExternalEvents", () => {
     const parse = (diagnostic: string) =>
       parseExternalEvents([{ type: "external_turn", payload: { ...payload, diagnostic } }])[0]
         ?.payload;
-    const exact = "界".repeat(341) + "!";
+    const exact = `${"界".repeat(341)}!`;
     expect(parse(exact)).toEqual({ ...payload, diagnostic: exact });
-    expect(parse(exact + "a")).toEqual(payload);
-    expect(parse("x".repeat(1018) + " sk-a")).toEqual(payload);
+    expect(parse(`${exact}a`)).toEqual(payload);
+    expect(parse(`${"x".repeat(1018)} sk-a`)).toEqual(payload);
     for (const sample of [
       "Bearer opaque-example",
       "sk-live-example",
@@ -112,7 +112,7 @@ describe("parseExternalEvents", () => {
       "Cookie: first=opaque; second=example",
       String.raw`"password":"a\"example"`,
     ]) {
-      const result = parse("Vendor error: " + sample + "\u202e");
+      const result = parse(`Vendor error: ${sample}\u202e`);
       expect(result).toMatchObject({
         code: "network",
         diagnostic: expect.stringContaining("[REDACTED]"),

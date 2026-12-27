@@ -54,7 +54,7 @@ async function orphan(
     truncated: false,
   };
   if (spillSize) {
-    const text = result.stdout + "\n[exit code: 1]";
+    const text = `${result.stdout}\n[exit code: 1]`;
     await sql`INSERT INTO capybara.tool_outputs (id,org_id,conversation_id,call_id,content,size_chars,line_count,expires_at)
       VALUES (${outputId},${orgId},${conversationId},${callId},${text},${text.length},2,now()+interval '1 day')`.execute(
       raw,

@@ -734,7 +734,6 @@ describe("Skill handler", () => {
     const s = await seedSkill({
       name: "dev",
       files: {
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: the Claude Code variable
         "SKILL.md": skillMd("dev", "Run sh ${CLAUDE_SKILL_DIR}/run.sh."),
         "run.sh": "echo hi",
       },
@@ -1061,7 +1060,6 @@ describe("phase D: Skill for invoked and forked skills", () => {
     const manual = await seedSkill({
       name: "scan",
       files: {
-        // biome-ignore lint/suspicious/noTemplateCurlyInString: the Claude Code variable
         "SKILL.md": skillMd("scan", "Scan body: sh ${CLAUDE_SKILL_DIR}/run.sh"),
         "run.sh": "echo scan",
       },

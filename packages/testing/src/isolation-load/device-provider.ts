@@ -28,7 +28,7 @@ export class DeviceLoad {
     assert(count >= 0);
     this.active.set(work, count);
     this.sample(work, count);
-    this.event(work + "." + event);
+    this.event(`${work}.${event}`);
   }
   obligation(id: string, cohort: DeviceCohort, method: StopMethod) {
     assert(!this.stops.has(id));
@@ -123,5 +123,5 @@ export function writeDeviceReport(out: string, replicas: ReturnType<DeviceLoad["
       2,
     ),
   );
-  writeFileSync(join(out, "device.md"), lines.join("\n") + "\n");
+  writeFileSync(join(out, "device.md"), `${lines.join("\n")}\n`);
 }

@@ -72,7 +72,6 @@ import {
 import { oldStateDirs } from "../rules/fixed.js";
 import { hasLoginService } from "../service/installed.js";
 import {
-  type Credential,
   DEFAULT_MAX_FRAME_BYTES,
   deviceDir,
   deviceWorkspace,

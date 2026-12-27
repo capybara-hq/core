@@ -55,7 +55,7 @@ async function fixture() {
     superAdmin: true,
   });
   const member = await k.app.get(AccountsService).createLocal({
-    login: "other" + randomUUID().slice(0, 8),
+    login: `other${randomUUID().slice(0, 8)}`,
     displayName: "Other",
     password: PW,
   });

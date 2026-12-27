@@ -1443,7 +1443,6 @@ describe("the mirror", () => {
         events: [{ type: "external_message", payload: { messageId: "", role: "assistant" } }],
       } as never),
     );
-    // biome-ignore lint/complexity/useLiteralKeys: deliver the replica's real settle deadline.
     k.app.get(ExtensionHost)["revisionLeases"].fenceStale();
     await expect(malformed).rejects.toMatchObject({ code: "invalid_args" });
     expect(await echoes(foreign)).toEqual([]);
@@ -1511,10 +1510,10 @@ describe("the mirror", () => {
     const warn = vi.spyOn(logger, "warn");
     const payload = { state: "failed", code: "network" } as const;
     const details = [
-      "Vendor " + secret + " Bearer hidden-value",
-      "private-body" + "界".repeat(342),
-      "x".repeat(1018) + " zz99",
-      "x".repeat(1018) + " sk-a",
+      `Vendor ${secret} Bearer hidden-value`,
+      `private-body${"界".repeat(342)}`,
+      `${"x".repeat(1018)} zz99`,
+      `${"x".repeat(1018)} sk-a`,
     ];
     try {
       await withOrgScope(orgId, () =>

@@ -1,5 +1,4 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
-import { z } from "zod";
 import { OutboxDeadListQuery, OutboxDeadParams } from "../../admin/outbox-dead.schemas.js";
 import { OutboxDeadService } from "../../admin/outbox-dead.service.js";
 import { KernelDb } from "../../infra/database/kernel-db.js";

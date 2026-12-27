@@ -131,7 +131,7 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
             .where("provider", "=", E2B_PLUGIN)
             .where(sql<boolean>`id::text = ANY(${ids}::text[])`)
             .execute();
-          return new Set(rows.map((row) => "cap-device-" + row.id));
+          return new Set(rows.map((row) => `cap-device-${row.id}`));
         };
         const candidates = new Map<string, string>();
         const tokens = new Set<string>();
@@ -175,14 +175,14 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
         opts.print(`${candidates.size} deletable legacy sandbox(es) in this deployment.`);
         if (opts.confirm === undefined) {
           opts.print(
-            "Dry run. Review deletable sandboxes before rerunning with --confirm " + digest,
+            `Dry run. Review deletable sandboxes before rerunning with --confirm ${digest}`,
           );
           return;
         }
         if (opts.confirm !== digest) refuse();
         for (const [id, name] of candidates) {
           stage = "inspect";
-          const path = "/sandboxes/" + id;
+          const path = `/sandboxes/${id}`;
           const checked = await send("GET", path);
           if (absent(checked)) continue;
           if (checked.status !== 200) refuse();
@@ -200,7 +200,7 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
           if (removed.status !== 204) refuse();
           stage = "audit-deleted";
           await audit(db, { ...event, action: "device.cloud_legacy_deleted" });
-          opts.print("Deleted " + id);
+          opts.print(`Deleted ${id}`);
         }
       });
       stage = "shutdown";

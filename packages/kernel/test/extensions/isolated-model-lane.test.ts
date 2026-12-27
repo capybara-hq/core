@@ -504,7 +504,7 @@ it("binds a reused provider to each host account at preflight, serving and callb
         account,
       );
     for (const principal of principals)
-      expect(callback.mock.calls.some((c) => c[0] === "a\0" + principal)).toBe(true);
+      expect(callback.mock.calls.some((c) => c[0] === `a\0${principal}`)).toBe(true);
     for (const [, args] of serving.mock.calls)
       expect(JSON.stringify(args)).not.toMatch(/"one"|"two"|"root"/);
   } finally {

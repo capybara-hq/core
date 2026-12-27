@@ -238,7 +238,7 @@ const LONG =
   "Use when a meeting ends.\nIt writes the minutes, lists the decisions and the follow-ups, and names who owns each one, so nothing said in the room is lost on the way out of it.";
 
 /** The plugin table's row of `name` (its Package cell's title). */
-const tableRow = (table: HTMLElement, name: string) =>
+const _tableRow = (table: HTMLElement, name: string) =>
   within(table).getByText(name, { exact: true }).closest("tr") as HTMLElement;
 /** The card of `name` in a card list (its title). */
 const cardOf = (list: HTMLElement, name: string) =>
@@ -2500,7 +2500,7 @@ describe("/admin/plugins/import: install a new plugin, update an installed one (
   });
 
   it("an upgrade adding nothing sensitive asks for no ack: the installed extension's sensitive items were seen before", async () => {
-    const u = en.catalog.update;
+    const _u = en.catalog.update;
     window.history.replaceState(null, "", "/admin/plugins/import?staging=st7");
     stubApi(
       updateRoutes({

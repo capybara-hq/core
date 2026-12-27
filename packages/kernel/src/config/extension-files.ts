@@ -20,7 +20,7 @@ export function resolvedExtensionFiles(config: Extensions): readonly string[] | 
  * is known. Never treat a file input as public, even when the path is misconfigured. */
 export function publicEndpointInputs(config: Extensions, plugin: string): Record<string, unknown> {
   const value = (config[plugin] ?? {}) as Record<string, unknown>;
-  const paths = resolvedExtensionFiles(config)?.filter((p) => p.startsWith(plugin + "."));
+  const paths = resolvedExtensionFiles(config)?.filter((p) => p.startsWith(`${plugin}.`));
   if (!paths?.length) return value;
   const copy = structuredClone(value);
   for (const path of paths) setPath(copy, path.slice(plugin.length + 1), undefined);

@@ -668,7 +668,7 @@ it.each(Array.from({ length: 8 }, (_, i) => i))(
       expect(seen.at(-1)?.callback).toBe("same-org");
       expect(peers.at(-1)).toBe(child);
       const held = await Promise.all(
-        Array.from({ length: 32 }, (_, i) => shared.servingCallback("T16-" + i)),
+        Array.from({ length: 32 }, (_, i) => shared.servingCallback(`T16-${i}`)),
       );
       expect(shared.hasCall("unary", "standard")).toBe(false);
       const cancel = observe(control(lanes, "cancel", { execPin: pin }));
@@ -709,7 +709,7 @@ it.each(Array.from({ length: 8 }, (_, i) => i))(
       if (out)
         appendFileSync(
           `${out}/pin.jsonl`,
-          JSON.stringify({
+          `${JSON.stringify({
             sample,
             backoff,
             elapsed,
@@ -718,7 +718,7 @@ it.each(Array.from({ length: 8 }, (_, i) => i))(
             sameLane: collateral,
             termination: "grace",
             recovery: "new lane on demand without crash backoff",
-          }) + "\n",
+          })}\n`,
         );
     } finally {
       stuck.open();

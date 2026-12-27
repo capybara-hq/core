@@ -843,7 +843,6 @@ describe.skipIf(isolationSkip !== null)(
               if (!expire || action !== "timeout") return expire !== undefined;
               const candidate = internals.isolatedCutovers.get(plugin)?.candidate;
               const lanes = candidate && internals.isolatedLanes.get(candidate);
-              // biome-ignore lint/complexity/useLiteralKeys: verify that the candidate is waiting on serving capacity.
               return (lanes?.["warming"].size ?? 0) > 0;
             },
             10_000,
@@ -1015,7 +1014,6 @@ describe.skipIf(isolationSkip !== null)(
 
             // The hint can close lanes before the epoch poll observes the switch. Prove withdrawal
             // first, then settle that epoch before the replacement's final grant read.
-            // biome-ignore lint/complexity/useLiteralKeys: drive the host's private epoch poll.
             expect(await replica.host["grantEpoch"].refreshAfterCommit()).toBeDefined();
             await waitFor(
               async () => previous?.confirmedForCutover() === true,

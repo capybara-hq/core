@@ -118,7 +118,7 @@ async function work(
       const { path, bytes, rules } = call.args;
       if (
         rules.writeRoots !== "instance" &&
-        !rules.writeRoots.some((root) => path.startsWith(root + "/"))
+        !rules.writeRoots.some((root) => path.startsWith(`${root}/`))
       )
         refuse();
       const staging = randomUUID();
@@ -209,7 +209,7 @@ export async function e2bDispatch(
     refuse();
   const args = call.args;
   const name = sandboxNameOf(call);
-  if (name !== undefined && name !== "cap-device-" + bound.deviceId) refuse();
+  if (name !== undefined && name !== `cap-device-${bound.deviceId}`) refuse();
   const service =
     call.method === "ensureService"
       ? call.args.spec.name
@@ -286,7 +286,7 @@ export async function e2bDispatch(
       const reservation = await backend.reserveNetwork(bound, fence);
       vm.setWriter(reservation.writer);
       try {
-        const closed = "closed:" + bound.generation;
+        const closed = `closed:${bound.generation}`;
         const proven = (await vm.pause()) || reservation.previous === closed;
         await backend.publishNetwork(bound, reservation.writer, proven ? closed : null);
       } catch (error) {
@@ -333,7 +333,7 @@ export async function e2bDispatch(
       let settledAt: number | undefined;
       if (boot) {
         await backend.guardVerification(bound, writer);
-        const result = await vm.api("POST", "/v2" + vm.path + "/connect", {
+        const result = await vm.api("POST", `/v2${vm.path}/connect`, {
           timeout,
           ...(state.state === "paused" && { memory: false }),
         });
@@ -361,7 +361,7 @@ export async function e2bDispatch(
         // No change to the verified policy or fence on transient wire errors.
         confirmed = previous;
         const refresh = e2bTimeoutSeconds(deps, config, command ? call.args.req.timeoutMs : 0);
-        if ((await vm.api("POST", vm.path + "/timeout", { timeout: refresh })) !== null) refuse();
+        if ((await vm.api("POST", `${vm.path}/timeout`, { timeout: refresh })) !== null) refuse();
       }
       if (!version.safeParse(await vm.agent("version")).success) {
         confirmed = null;
@@ -374,8 +374,8 @@ export async function e2bDispatch(
         for (let i = 0; i < stops.length; i += 1000)
           await verifiedKill(vm, stops.slice(i, i + 1000));
       }
-      const prefix = ready + incarnationSchema.parse(incarnation) + ":";
-      const next = desired ? prefix + JSON.stringify(desired) : boot ? prefix + "closed" : previous;
+      const prefix = `${ready + incarnationSchema.parse(incarnation)}:`;
+      const next = desired ? prefix + JSON.stringify(desired) : boot ? `${prefix}closed` : previous;
       if (desired && (boot || previous !== next)) {
         const changing = uncertain || (previous?.startsWith(ready) && previous !== next);
         if (changing) await killAll(vm);

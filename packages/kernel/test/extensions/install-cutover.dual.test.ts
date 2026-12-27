@@ -265,7 +265,7 @@ async function cutover(
       if (mode === "file") {
         // Introduce a bad startup input after the old revision has started serving.
         const settings = app.get(KernelConfigService);
-        Object.assign(settings, { extensionFiles: [name + ".unknown"] });
+        Object.assign(settings, { extensionFiles: [`${name}.unknown`] });
         settings.get().extensionConfig[name] = { unknown: "file-canary" };
         const host = app.get(ExtensionHost);
         const stage = host.stageInstall.bind(host);

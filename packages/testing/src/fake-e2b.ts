@@ -724,7 +724,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
       const msg = JSON.parse(raw.subarray(5, 5 + raw.readUInt32BE(1)).toString("utf8"));
       call.body = msg;
       if (opts.supervisor && msg.process?.cmd === "/opt/cap/supervisor") {
-        const key = id + "/" + msg.tag;
+        const key = `${id}/${msg.tag}`;
         if (call.user !== "root" || msg.stdin !== true || !msg.tag || supervisors.has(key))
           return sendJson(res, 400, { code: 400, message: "Invalid supervisor start" });
         supervisors.set(key, { args: msg.process.args, reply: res });
@@ -743,7 +743,7 @@ export async function startFakeE2B(opts: FakeE2BOptions = {}): Promise<FakeE2BSe
         const n = raw.readUInt32BE(i + 1);
         if (raw[i] !== 0 || i + 5 + n > raw.length) throw new Error("Invalid input stream");
         const msg = JSON.parse(raw.subarray(i + 5, i + 5 + n).toString());
-        if (i === 0) key = id + "/" + msg.start.process.tag;
+        if (i === 0) key = `${id}/${msg.start.process.tag}`;
         else input.push(Buffer.from(msg.data.input.stdin, "base64"));
         i += 5 + n;
       }

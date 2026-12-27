@@ -50,7 +50,6 @@ async function run({ url, incarnation, point, prior, port, ca, key, config }: In
       for (const owner of [incarnation, prior.incarnation]) {
         const old = { ...p, incarnation: owner, operation: prior.operation };
         for (const claim of [false, true]) {
-          // biome-ignore lint/complexity/useLiteralKeys: exercise the private verifier without exporting a production entry point.
           await rejects(store["verify"](old, claim), CleanupFenceError);
         }
       }

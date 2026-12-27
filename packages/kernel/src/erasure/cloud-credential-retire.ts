@@ -20,7 +20,7 @@ type Reply = { status: number; body: unknown };
 /** An E2B-format refusal of the key itself: HTTP 401 with E2B's `{ code: 401, message }` body.
  * A bare 401 (a proxy, a captive portal) proves nothing about the key. */
 export function isE2bUnauthorized(reply: Reply | undefined): boolean {
-  if (!reply || reply.status !== 401) return false;
+  if (reply?.status !== 401) return false;
   const body = reply.body as { code?: unknown; message?: unknown } | null;
   return (
     typeof body === "object" &&

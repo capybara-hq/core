@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { RouteCaller, RouteInput } from "@capybara-hq/plugin-sdk";
 import { fakeExtensionDir, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Redis } from "ioredis";

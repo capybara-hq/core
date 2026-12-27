@@ -5,6 +5,7 @@ import { checkAgentDocs } from "../agent-docs.js";
 import { checkAgentDocsBudget } from "../agent-docs-budget.js";
 import { BOOTSTRAP_COMPOSE_FILES, checkBootstrap } from "../bootstrap.js";
 import { checkBootstrapPreseed } from "../bootstrap-preseed.js";
+import { checkCodeQuality } from "../code-quality.js";
 import { checkComposeEnv } from "../compose-env.js";
 import { checkComposeHaproxyRepo } from "../compose-haproxy.js";
 import { checkComposeSandbox } from "../compose-sandbox.js";
@@ -91,6 +92,7 @@ export const RUNNERS: Record<string, NamedCheck> = {
   },
   "agent-docs": { name: "Agent docs", run: () => checkAgentDocs(root) },
   "agent-docs-budget": { name: "Agent docs budget", run: () => checkAgentDocsBudget(root) },
+  "code-quality": { name: "Code quality", run: () => checkCodeQuality(root) },
   "workspace-deps": { name: "Workspace dependencies", run: () => checkWorkspaceDeps(root) },
   "conflict-markers": { name: "Conflict markers", run: () => checkConflictMarkers(root) },
   terms: { name: "Terms", run: () => checkTerms(root) },

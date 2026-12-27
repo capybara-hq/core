@@ -18,7 +18,7 @@ import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { FormError } from "../../../../components/form-error";
-import { ACCOUNT_HOME, useAccountNav } from "../../../../components/settings-nav";
+import { useAccountNav } from "../../../../components/settings-nav";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { ApiClientError } from "../../../../lib/api";
 import type { AuthSource } from "../../../../lib/auth-sources";

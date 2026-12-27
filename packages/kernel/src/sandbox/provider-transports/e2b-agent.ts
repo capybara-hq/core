@@ -9,14 +9,14 @@ function invalid(): never {
 }
 
 function canonical(data: unknown): string {
-  if (Array.isArray(data)) return "[" + data.map(canonical).join(",") + "]";
+  if (Array.isArray(data)) return `[${data.map(canonical).join(",")}]`;
   if (data !== null && typeof data === "object") {
     const obj = data as Record<string, unknown>;
     return (
       "{" +
       Object.keys(obj)
         .sort()
-        .map((k) => JSON.stringify(k) + ":" + canonical(obj[k]))
+        .map((k) => `${JSON.stringify(k)}:${canonical(obj[k])}`)
         .join(",") +
       "}"
     );

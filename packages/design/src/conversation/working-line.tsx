@@ -80,7 +80,6 @@ function WorkingMark({ still }: { still: boolean }): JSX.Element {
     // A theme's mark (theme brand coverage §3): it pulses instead of walking; a failed load
     // (also before hydration: the ref) falls back to the walking capybara for this mount.
     return (
-      // biome-ignore lint/performance/noImgElement: the mark is a theme asset of any size
       <img
         key={mark.src}
         className="cb-working-mark-img"

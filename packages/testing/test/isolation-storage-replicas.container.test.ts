@@ -401,7 +401,6 @@ describe.skipIf(skip !== null)(
       expect(await bucketKeys(s3, "")).toEqual(before);
 
       // a key with a POST policy variable never reaches the store
-      // biome-ignore lint/suspicious/noTemplateCurlyInString: the S3 POST policy variable
       const variable = "${filename}";
       for (const replica of [a, b]) {
         await expect(

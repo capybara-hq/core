@@ -15,7 +15,7 @@ const marked = z.object({
 });
 
 export async function removeOwned(request: Request, sandbox: string, marker: string) {
-  const path = "/sandboxes/" + sandboxID.parse(sandbox);
+  const path = `/sandboxes/${sandboxID.parse(sandbox)}`;
   const read = await request("GET", path);
   if (read.status === 404 && isE2bError(read)) return;
   const match = marked.safeParse(read.body);

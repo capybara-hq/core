@@ -144,7 +144,7 @@ const sidebar = {
   activeNav: "agents",
   account: { name: "grant", menu: [] },
 };
-const status = { context: "grant@acme:/", version: "0.1.0" };
+const _status = { context: "grant@acme:/", version: "0.1.0" };
 const noop = () => {};
 const drawer: DrawerNavData = {
   sections: [{ id: "agents", label: "智能体", href: "/agents", icon: "agent" }],
@@ -681,7 +681,7 @@ describe("the rail's top row inside the desktop shell (desktop client spec §7.3
       ':root[data-shell="desktop"] .cb-shell-main .cb-template-head:not(:has(.cb-pageheader-path))';
     expect(
       rules()
-        .filter((r) => r.at !== null && r.at.startsWith("not style(") && r.selector === HEAD)
+        .filter((r) => r.at?.startsWith("not style(") && r.selector === HEAD)
         .map((r) => [r.at, r.decls["padding-top"]]),
     ).toEqual([[Q, "calc(var(--cb-shell-row) + var(--cb-space-5))"]]);
     // no rule sizes a first-level head's title row to the band

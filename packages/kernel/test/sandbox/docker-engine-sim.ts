@@ -132,7 +132,7 @@ export function startDockerSim(engine: FakeEngine, agentDigest: string) {
      */
     egressPath(name: string, egressImage: string): boolean {
       const c = containers.get(name);
-      if (!c || c.status !== "running") return false;
+      if (c?.status !== "running") return false;
       const external = (n: string) =>
         n !== "none" && engine.networks.get(n)?.Internal !== true && engine.networks.has(n);
       const own = networksOf(c);

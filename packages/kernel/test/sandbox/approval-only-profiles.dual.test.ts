@@ -1089,7 +1089,7 @@ describe("Bash result recovery across worker claims", () => {
                 lowered: "",
                 clamped: false,
                 projectRefusal,
-                hint: "\n[sandbox] " + projectRefusal,
+                hint: `\n[sandbox] ${projectRefusal}`,
               },
             }),
           })

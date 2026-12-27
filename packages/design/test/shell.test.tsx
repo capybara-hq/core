@@ -72,7 +72,7 @@ const sidebar = {
   account: { name: "grant", menu: [] },
 };
 const commands = [{ label: "跳转", items: [{ id: "go", label: "前往概览", onSelect: () => {} }] }];
-const status = { context: "grant@acme:/agents", version: "0.1.0", timeZone: "UTC+8" };
+const _status = { context: "grant@acme:/agents", version: "0.1.0", timeZone: "UTC+8" };
 
 const shell = (children: React.ReactNode = <div>内容区</div>) => (
   <AppShell sidebar={sidebar} commands={commands}>

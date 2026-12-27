@@ -601,7 +601,6 @@ it("serves warm policy requests through real child processes across an install b
     // after admission. Observe the commit on both serving replicas before load.
     for (const app of apps) {
       const host = app.get(ExtensionHost);
-      // biome-ignore lint/complexity/useLiteralKeys: drive the same real poll as the joining replica below.
       expect(await host["grantEpoch"].refreshAfterCommit()).toBeDefined();
     }
     const report = await runRollingLoad({
@@ -655,7 +654,6 @@ it("serves warm policy requests through real child processes across an install b
           .mockImplementation(async (...args) => {
             const host = joining.getStore();
             if (host && ++checks === 2) {
-              // biome-ignore lint/complexity/useLiteralKeys: drive the real replica poll.
               await host["grantEpoch"].refresh();
             }
             return read(...args);

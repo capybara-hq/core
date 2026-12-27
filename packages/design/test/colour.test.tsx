@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import { Badge, ConversationPage, DesignProvider, Dither, ListPage, ObjectRow } from "../src/index";
+import { Badge, DesignProvider, Dither, ListPage, ObjectRow } from "../src/index";
 
 // The colour roles (spec §2.3, unslop audit 2026-11-03): orange is the primary action, focus and
 // the current location; yellow needs attention; red is failure; selection is neutral.

@@ -160,6 +160,6 @@ test("the traffic guard requires exactly one additional valid request per approv
     assert.equal(traffic(turn, exact), 0);
     assert.equal(traffic(turn, request.repeat(turn - 1)), 1);
     assert.equal(traffic(turn, exact + request), 1);
-    assert.equal(traffic(turn, exact + "invalid\n400\n"), 1);
+    assert.equal(traffic(turn, `${exact}invalid\n400\n`), 1);
   }
 });

@@ -179,7 +179,7 @@ it("requires the owner in the current org, including when the caller administers
   const mixed = await owner({
     method: "POST",
     url: url(path),
-    headers: { authorization: "Bearer " + token },
+    headers: { authorization: `Bearer ${token}` },
     payload: consent,
   });
   expect(mixed.json().error.code).toBe("auth.session_required");
@@ -209,7 +209,7 @@ it.each(["root", "task"] as const)(
       expect(await decisionState(db, orgId, deviceId)).toEqual(before);
       const revoke = await owner({
         method: "DELETE",
-        url: url("delegations/" + id),
+        url: url(`delegations/${id}`),
         payload: { expectedRevision: 1, ...(target === "root" && { expectedProfileRevision: 0 }) },
       });
       expect(revoke.statusCode, revoke.body).toBe(204);
@@ -521,7 +521,7 @@ it("invalidates a stale scope edit when the conversation switches back to asking
     .execute();
   const patch = await owner({
     method: "PATCH",
-    url: "/api/v1/orgs/" + orgId + "/conversations/" + conversationId + "/permissions",
+    url: `/api/v1/orgs/${orgId}/conversations/${conversationId}/permissions`,
     payload: {
       profile: "request-approval",
       expectedRevision: 1,
@@ -694,7 +694,7 @@ it("revokes the live remembered host and refuses repeated revocation", async () 
     .insertInto("device_private_hosts")
     .values({ id, org_id: orgId, device_id: deviceId, host: "db.test:5432", granted_by: accountId })
     .execute();
-  const revoke = () => owner({ method: "DELETE", url: url("private-hosts/" + id) });
+  const revoke = () => owner({ method: "DELETE", url: url(`private-hosts/${id}`) });
   const first = await revoke();
   expect(first.statusCode, first.body).toBe(204);
   expect((await revoke()).statusCode).toBe(404);
@@ -734,12 +734,12 @@ it("only an interactive owner can approve the Browser's private host for this ex
   );
   expect(req.detail?.sessionConfirmed).toBeUndefined();
   const payload = { decision: "approve" as const, scope: "once" as const };
-  const route = "/api/v1/orgs/" + orgId + "/approvals/" + req.id + "/decision";
+  const route = `/api/v1/orgs/${orgId}/approvals/${req.id}/decision`;
   const { token } = await apiTokensFor(db).createPersonal(accountId, { name: "browser-test" });
   const denied = await kernel.http.inject({
     method: "POST",
     url: route,
-    headers: { authorization: "Bearer " + token },
+    headers: { authorization: `Bearer ${token}` },
     payload,
   });
   expect(denied.json().error.code).toBe("auth.session_required");

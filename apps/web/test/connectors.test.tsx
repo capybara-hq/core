@@ -310,7 +310,7 @@ describe("/connectors: a card per connector and per template of a plugin on in t
   it.each([
     ["admin", true],
     ["member", false],
-  ] as const)("a needs_config connector card for an org %s", async (role, admin) => {
+  ] as const)("a needs_config connector card for an org %s", async (_role, admin) => {
     stubApi({
       "GET /api/v1/orgs/o1/connectors": () =>
         json(200, {

@@ -294,7 +294,7 @@ async function outsideFixture() {
   const first = (deviceGrant = grant, clientMessageId = randomUUID()) =>
     req({
       method: "POST",
-      url: base + "/conversations/first-message",
+      url: `${base}/conversations/first-message`,
       payload: {
         agentId,
         deviceId,
@@ -323,7 +323,7 @@ async function outsideFixture() {
       payload: { profile: "approve-for-me", expectedRevision: 0, deviceGrant: body },
     });
   const post = (body: object) =>
-    req({ method: "POST", url: device + "/delegations", payload: body });
+    req({ method: "POST", url: `${device}/delegations`, payload: body });
   const newTask = async () => {
     const { scope, ...flat } = grant;
     const taskId = randomUUID();
@@ -447,7 +447,7 @@ describe("outside consent with auto mode", () => {
         expect(root.statusCode, root.body).toBe(200);
         const revoked = await f.req({
           method: "DELETE",
-          url: f.device + "/machine-consents",
+          url: `${f.device}/machine-consents`,
           payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision: 1 },
         });
         expect(revoked.statusCode, revoked.body).toBe(204);
@@ -501,7 +501,7 @@ describe("outside consent with auto mode", () => {
         await k.http.inject({
           method: "PATCH",
           url: f.url,
-          headers: { authorization: "Bearer " + token },
+          headers: { authorization: `Bearer ${token}` },
           payload: patch,
         })
       ).statusCode,
@@ -682,7 +682,7 @@ describe("outside consent with auto mode", () => {
       expect(owed).toMatchObject([{ job_id: ensureRunJobId(conversation.id, event.seq) }]);
       const off = await f.req({
         method: "DELETE",
-        url: f.device + "/machine-consents",
+        url: `${f.device}/machine-consents`,
         payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision: 1 },
       });
       expect(off.statusCode, off.body).toBe(204);
@@ -723,7 +723,7 @@ describe("outside consent with auto mode", () => {
     ] as const) {
       const res = await f.req({
         method,
-        url: f.device + "/machine-consents",
+        url: `${f.device}/machine-consents`,
         payload: { ...f.enrollment, kind: "outsideSandbox", expectedRevision },
       });
       expect(res.statusCode, res.body).toBe(method === "POST" ? 201 : 204);

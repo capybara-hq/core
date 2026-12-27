@@ -61,7 +61,7 @@ function runEntry(procFiles: Record<string, string>, args = standard) {
     new URL("../../../docker/extension-sandbox-entry.mjs", import.meta.url),
   );
   // Provide synthetic proc files to the real entry. The subprocess uses the entry's exit code.
-  const script = String.raw`
+  const script = `
     import { readFileSync } from "node:fs";
     import { runInNewContext } from "node:vm";
     const files = JSON.parse(process.argv[2]);
@@ -177,7 +177,7 @@ it.each([
 
 it("exits 78 on a malformed mountinfo record even when the required mounts are present", async () => {
   await expect(
-    runEntry({ "/proc/self/mountinfo": mountinfo + "\n4 1 0:4 / /incomplete" }),
+    runEntry({ "/proc/self/mountinfo": `${mountinfo}\n4 1 0:4 / /incomplete` }),
   ).rejects.toMatchObject({
     code: 78,
     stderr: expect.stringContaining("read_only_mounts (malformed mountinfo)"),

@@ -203,7 +203,7 @@ describe("trusted service controls", () => {
   it("rejects pre-digest admissions and malformed mode digests", () => {
     const { modeDigest, ...legacy } = admission;
     expect(() => parseServiceAdmission(legacy)).toThrow(/modeDigest/);
-    for (const bad of [modeDigest.slice(1), modeDigest + "a", "x".repeat(64), [modeDigest], null])
+    for (const bad of [modeDigest.slice(1), `${modeDigest}a`, "x".repeat(64), [modeDigest], null])
       expect(() => parseServiceAdmission({ ...admission, modeDigest: bad })).toThrow(/modeDigest/);
     expect(parseServiceAdmission(admission)).toEqual(admission);
   });

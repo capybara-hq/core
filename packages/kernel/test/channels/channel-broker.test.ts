@@ -312,7 +312,7 @@ describe("Telegram webhook identity", () => {
     "bounds the bot ID at schema and broker entry (%i digits)",
     async (digits) => {
       const id = "9".repeat(digits);
-      const botToken = id + ":secret_SENTINEL-x";
+      const botToken = `${id}:secret_SENTINEL-x`;
       const schema = channelSchema(
         { type: "object", properties: { botToken: secret }, required: ["botToken"] },
         [{ scheme: "telegram-bot", operation: "channel.verify", purpose }],
@@ -349,7 +349,7 @@ describe("Telegram webhook identity", () => {
   });
   it("refuses a secret suffix reflected by the API or webhook", async () => {
     const suffix = "secret_SENTINEL-x";
-    const a = fixture("channel.webhook", undefined, "42:" + suffix);
+    const a = fixture("channel.webhook", undefined, `42:${suffix}`);
     try {
       expect(
         await a.webhook({ ...incoming, body: Buffer.from(JSON.stringify({ text: suffix })) }),
@@ -407,7 +407,7 @@ describe("Telegram webhook identity", () => {
       const logs = (["debug", "info", "log", "warn", "error"] as const).map((level) =>
         vi.spyOn(console, level).mockImplementation(() => {}),
       );
-      const a = fixture("channel.webhook", undefined, "42:" + sentinel);
+      const a = fixture("channel.webhook", undefined, `42:${sentinel}`);
       try {
         if (outcome !== "refused") await a.webhook(incoming);
         if (outcome === "transport failure")
@@ -823,17 +823,17 @@ describe("Slack inbound slash commands", () => {
     );
     expect(fixture).toBeDefined();
     for (const [url, pin, allowed] of [
-      [origin + "/api/", undefined, false],
-      [origin + "/other/", fixture, false],
+      [`${origin}/api/`, undefined, false],
+      [`${origin}/other/`, fixture, false],
       ["http://127.0.0.1:35124/api/", fixture, false],
-      [origin + "/api/", fixture, true],
+      [`${origin}/api/`, fixture, true],
     ] as const) {
       const { request, verify, calls, a } = harness("channel.webhook", url, pin);
       try {
         await verify(cmd);
         if (allowed) {
           await request(echo, ref);
-          expect(calls).toMatchObject([{ url: origin + "/api/chat.postMessage" }]);
+          expect(calls).toMatchObject([{ url: `${origin}/api/chat.postMessage` }]);
         } else {
           await expect(request(echo, ref)).rejects.toThrow();
           expect(calls).toHaveLength(0);
@@ -1097,11 +1097,9 @@ describe("kernel Lark discovery", () => {
     ["private", "socket_dial_failed"],
   ])("refuses %s without exposing ticket", async (mode, code) => {
     const { authority, fetch, websocket } = setup(mode);
-    await expect(authority.longConnection(async () => {})).rejects.toThrow(
-      new RegExp("^" + code + "$"),
-    );
+    await expect(authority.longConnection(async () => {})).rejects.toThrow(new RegExp(`^${code}$`));
     expect(fetch).toHaveBeenCalledWith(
-      root + "/callback/ws/endpoint",
+      `${root}/callback/ws/endpoint`,
       expect.objectContaining({
         redirect: "error",
         method: "POST",

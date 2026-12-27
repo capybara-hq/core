@@ -14,7 +14,7 @@ it("seals the last slot including unseen stops, preserves debt across restart an
   const service = "local-agents.agents",
     p = { placementId: "p", generation: 1 };
   const tree = { service, placementId: "p", treeId: "last" };
-  const file = join(dir, "placements", service + ".json");
+  const file = join(dir, "placements", `${service}.json`);
   let store = new Placements(dir);
   store.install(service, p, "digest", "entry");
   const b = store.read(service);
@@ -22,7 +22,7 @@ it("seals the last slot including unseen stops, preserves debt across restart an
     file,
     JSON.stringify({
       ...b,
-      stopped: Array.from({ length: LOCAL_AGENT_PLACEMENT_TREE_LIMIT - 1 }, (_, i) => "old-" + i),
+      stopped: Array.from({ length: LOCAL_AGENT_PLACEMENT_TREE_LIMIT - 1 }, (_, i) => `old-${i}`),
     }),
   );
   expect(store.fence(tree)).toBe(false);

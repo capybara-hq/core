@@ -34,7 +34,7 @@ export default function PlatformPageView({ plugin, id }: { plugin: string; id: s
 
 function PlatformPageData({ plugin, id }: { plugin: string; id: string }) {
   const scope = usePagePath("admin");
-  const t = useTranslations();
+  const _t = useTranslations();
   const read = usePageQuery(adminUiContributionsQuery());
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;

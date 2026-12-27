@@ -664,7 +664,6 @@ describe("ExtensionHost.migrateOnly", () => {
       const h = host();
       const writeStatus = vi.fn();
       const setup = vi.fn();
-      // biome-ignore lint/complexity/useLiteralKeys: supply only the migration settings to this host fixture.
       const base = h["config"].get();
       Object.assign(h, {
         config: {
@@ -679,7 +678,6 @@ describe("ExtensionHost.migrateOnly", () => {
         setup,
       });
       login.mockImplementationOnce(withdraw);
-      // biome-ignore lint/complexity/useLiteralKeys: exercise startup after initial permission admission without starting a sandbox.
       await h["activate"]({
         manifest: declared.manifest,
         source: "config",

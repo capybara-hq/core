@@ -293,7 +293,7 @@ describe("the channels page is a card list (maintainer decision 2026-11-08)", ()
 
 describe("新建渠道连接（FormPage）", () => {
   it("只列已启用的渠道插件：the form page offers the enabled channel plugins only", async () => {
-    const calls = stubApi({
+    const _calls = stubApi({
       [`GET ${BASE}/extensions`]: () => json(200, { extensions: PLUGINS }),
       [`GET ${BASE}/agents`]: () => json(200, { agents: AGENTS }),
       [`GET ${BASE}/channels/schema/fake-im`]: () =>
@@ -838,7 +838,7 @@ describe("渠道连接详情（DetailPage）", () => {
 });
 
 describe("the channel pages read from the query cache (web query cache spec §3)", () => {
-  const MEMBER = {
+  const _MEMBER = {
     ...ME,
     account: { ...ME.account, id: "m1", isSuperAdmin: false },
     memberships: [{ orgId: "o1", slug: "acme", name: "Acme", role: "member" }],

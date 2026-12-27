@@ -25,6 +25,7 @@ export function registeredZodDtos(): readonly ZodDtoClass[] {
  * the schema's output type.
  */
 export function createZodDto<S extends z.ZodType>(schema: S, name?: string): ZodDtoClass<S> {
+  // biome-ignore lint/complexity/noStaticOnlyClass: NestJS DTO metatype requires a constructor class
   class ZodDto {
     static readonly schema = schema;
     static readonly dtoName = name;

@@ -42,7 +42,7 @@ afterEach(() => {
   document.documentElement.removeAttribute("data-native-nav");
 });
 
-const status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
+const _status = { context: "demo", version: "0.1.0", timeZone: "UTC" };
 const conversations = { state: "ready" as const, items: [], onRetry() {} };
 
 function drawerData(over: Partial<DrawerNavData> = {}): DrawerNavData {

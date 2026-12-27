@@ -27,7 +27,7 @@ const ids: Record<string, string> = {
 };
 const digest = (...ids: string[]) =>
   createHash("sha256").update(JSON.stringify(ids.sort())).digest("hex");
-const item = (id: string, state = "running", name = "cap-device-" + (ids[id] ?? id)) => ({
+const item = (id: string, state = "running", name = `cap-device-${ids[id] ?? id}`) => ({
   sandboxID: id,
   state,
   metadata: { [marker]: name },
@@ -108,7 +108,7 @@ beforeEach(async () => {
     },
   });
   api.mockReset().mockImplementation(async (req) => {
-    sent.push(req.method + " " + req.path);
+    sent.push(`${req.method} ${req.path}`);
     if (req.path === "/v2/sandboxes") {
       expect(req.query.state).toBe("running,paused");
       const rest = req.query.nextToken === "next";
@@ -137,8 +137,8 @@ async function events() {
 it("lists every page by default and emits only safe fields", async () => {
   await run();
   expect(sent).toEqual(["GET /v2/sandboxes", "GET /v2/sandboxes"]);
-  expect(messages.join(" ")).toContain("cap-device-" + ids.a);
-  expect(messages.join(" ")).toContain("cap-device-" + ids.b);
+  expect(messages.join(" ")).toContain(`cap-device-${ids.a}`);
+  expect(messages.join(" ")).toContain(`cap-device-${ids.b}`);
   expect(messages.join(" ")).not.toMatch(/canary|cap-device-[de]\b/);
   expect(await events()).toEqual([]);
 });
@@ -170,7 +170,7 @@ it.each(["marked", "other", "id", "bare404", "failure"])(
                 kind === "marked"
                   ? {
                       ...item("a"),
-                      metadata: { [marker]: "cap-device-" + ids.a, [deployment]: "new" },
+                      metadata: { [marker]: `cap-device-${ids.a}`, [deployment]: "new" },
                     }
                   : kind === "other"
                     ? item("a", "paused", "cap-device-other")
@@ -227,12 +227,12 @@ it("never deletes unattributed names, foreign devices or devices of another prov
   await run(digest("a", "b"));
   expect([...gone]).toEqual(["a", "b"]);
   for (const id of ["x", "wrong", "foreign"])
-    expect(messages).toContain(id + " running cap-device-" + (ids[id] ?? id) + " unattributed");
+    expect(messages).toContain(`${id} running cap-device-${ids[id] ?? id} unattributed`);
 });
 it("prints the digest in sorted order and refuses a changed rescan before deletion", async () => {
   api.mockResolvedValueOnce({ status: 200, body: [item("b"), item("a")] });
   await run();
-  expect(messages.join(" ")).toContain("--confirm " + digest("a", "b"));
+  expect(messages.join(" ")).toContain(`--confirm ${digest("a", "b")}`);
   gone.add("b");
   await expect(run(digest("a", "b"))).rejects.toThrow(/E2B/);
   expect([...gone]).toEqual(["b"]);
@@ -271,7 +271,7 @@ it.each(["ungranted", "revoked"])("refuses a private alias (%s) before dispatch"
       signal,
     ),
   );
-  const key = PRIVATE_ENDPOINT_KEY_PREFIX + "e2b";
+  const key = `${PRIVATE_ENDPOINT_KEY_PREFIX}e2b`;
   const grant = vi.spyOn(host, "deployedE2bGrant").mockResolvedValue(
     kind === "ungranted"
       ? undefined

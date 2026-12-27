@@ -19,7 +19,7 @@ export type DesktopOnlyProps = {
  */
 export function DesktopOnly({ children, fallback }: DesktopOnlyProps) {
   const touch = useTouch();
-  if (touch === true) return fallback === undefined ? null : <>{fallback}</>;
+  if (touch === true) return fallback === undefined ? null : fallback;
   if (touch === false) return <>{children}</>;
   return (
     <span className="cb-desktop-only" data-desktop-only="">

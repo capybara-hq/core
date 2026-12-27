@@ -15,11 +15,7 @@ import {
   preseedReviewReport,
 } from "../../src/extensions/bootstrap-review.js";
 import type { DesiredExtension } from "../../src/extensions/installs.js";
-import {
-  GrantReadError,
-  installedExtensionTier,
-  keepsServingAdmission,
-} from "../../src/extensions/isolated/tier.js";
+import { GrantReadError, installedExtensionTier } from "../../src/extensions/isolated/tier.js";
 import { readExtensionPackage } from "../../src/extensions/package.js";
 import type { RevisionGrant } from "../../src/extensions/revision-grants.js";
 import { createLogger } from "../../src/log.js";

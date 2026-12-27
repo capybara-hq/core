@@ -521,7 +521,7 @@ describe("model credential scope", () => {
     };
     try {
       const request = (options: unknown) =>
-        call("net.fetch", url + "/chat", { method: "POST", headers: [] }, options);
+        call("net.fetch", `${url}/chat`, { method: "POST", headers: [] }, options);
       await expect(request({ publicOnly: false })).rejects.toThrow();
       expect(sent).not.toHaveBeenCalled();
       sent.mockResolvedValueOnce(new Response("ok"));
@@ -1179,7 +1179,7 @@ describe("private model callback binding", () => {
           if (!approved.has(key)) throw new Error(origin);
           return grant.signal;
         },
-        warn: (orgId, reason) => reasons.push(orgId + " " + reason),
+        warn: (orgId, reason) => reasons.push(`${orgId} ${reason}`),
         send: async (request, current) => {
           if (!current() || !request.model) throw new Error("missing model");
           const value = await request.model.credential.resolve();
@@ -1245,11 +1245,11 @@ describe("private model callback binding", () => {
           message: "Isolated RPC call refused",
         });
         scope.credentialConfig = base;
-        await expect(run(requested + "?x=1")).rejects.toMatchObject({
+        await expect(run(`${requested}?x=1`)).rejects.toMatchObject({
           code: "refused",
           message: "Isolated RPC call refused",
         });
-        await expect(run(url + "/chat/completions")).rejects.toMatchObject({
+        await expect(run(`${url}/chat/completions`)).rejects.toMatchObject({
           code: "refused",
           message: "Isolated RPC call refused",
         });
@@ -1320,7 +1320,7 @@ describe("anthropic model retrieval", () => {
         const secretRef = await call("secrets.configReference", "model");
         return call(
           "net.fetch",
-          snapshot.baseUrl + "/v1/models" + tail,
+          `${snapshot.baseUrl}/v1/models${tail}`,
           { method: "GET", headers: [] },
           { secretRef },
         );
@@ -1361,7 +1361,7 @@ describe("anthropic model retrieval", () => {
     const post = async (tail: string) =>
       call(
         "net.fetch",
-        snapshot.baseUrl + "/v1/messages" + tail,
+        `${snapshot.baseUrl}/v1/messages${tail}`,
         { method: "POST", headers: [] },
         { secretRef: await call("secrets.configReference", "chat") },
       );
@@ -1369,7 +1369,7 @@ describe("anthropic model retrieval", () => {
       await post("");
       if (suffix === "?beta=true") {
         await post(suffix);
-        expect(sent.mock.calls[1]?.[0]).toBe(snapshot.baseUrl + "/v1/messages?beta=true");
+        expect(sent.mock.calls[1]?.[0]).toBe(`${snapshot.baseUrl}/v1/messages?beta=true`);
       } else {
         await expect(post(suffix)).rejects.toThrow();
         expect(sent).toHaveBeenCalledOnce();
@@ -1520,7 +1520,7 @@ describe("vendor-region credential placements", () => {
   const generation = "/services/aigc/text-generation/generation";
   const query = "page_no=1&page_size=200&supports=inference&language=zh-CN";
   const workspace = "https://ws-1.cn-hongkong.maas.aliyuncs.com";
-  const target = workspace + "/api/v1" + generation;
+  const target = `${workspace}/api/v1${generation}`;
   function workspaceCall() {
     const fixture = setup(
       false,
@@ -1611,7 +1611,7 @@ describe("vendor-region credential placements", () => {
         config: { apiKey: "fixture", region: "cn-beijing" },
       };
       await expect(
-        f.fetch("https://dashscope.aliyuncs.com/api/v1" + generation, await f.issue()),
+        f.fetch(`https://dashscope.aliyuncs.com/api/v1${generation}`, await f.issue()),
       ).rejects.toThrow();
       expect(f.network).toHaveBeenCalledOnce();
       expect(f.sent).not.toHaveBeenCalled();

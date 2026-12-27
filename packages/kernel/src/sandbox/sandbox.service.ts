@@ -1633,7 +1633,7 @@ export class SandboxService {
       if (
         !posix.isAbsolute(path) ||
         posix.normalize(path) !== path ||
-        !roots.some((root) => path === root || path.startsWith(root + "/")) ||
+        !roots.some((root) => path === root || path.startsWith(`${root}/`)) ||
         roots.length === 0 ||
         roots.some(
           (root) =>

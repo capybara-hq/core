@@ -130,11 +130,8 @@ export async function exerciseWarmWindow(input: {
   start: () => Promise<void>;
 }) {
   const { host, sibling, change, name } = input;
-  // biome-ignore lint/complexity/useLiteralKeys: observe the actual candidate's epoch cache.
   const epochs = host["grantEpoch"];
-  // biome-ignore lint/complexity/useLiteralKeys: bind the exact instance before registry publication.
   const laneMap = host["isolatedLanes"];
-  // biome-ignore lint/complexity/useLiteralKeys: require the candidate's own readiness gate.
   const gates = host["storageGates"];
   const bindings = vi.spyOn(laneMap, "set");
   const context = new AsyncLocalStorage<"initial" | "warm" | "final">();
@@ -199,7 +196,6 @@ export async function exerciseWarmWindow(input: {
       instance.source === "config" &&
       !instance.personalStorage &&
       revision?.deploymentOnly === false &&
-      // biome-ignore lint/complexity/useLiteralKeys: the startup worker gate must still be closed.
       !host["workersOpen"] &&
       bindings.mock.calls.length === 1 &&
       laneMap.get(instance) === lanes &&
@@ -207,9 +203,7 @@ export async function exerciseWarmWindow(input: {
       !instance.signal.aborted &&
       revision?.signal.aborted === false &&
       signal?.aborted === false &&
-      // biome-ignore lint/complexity/useLiteralKeys: distinguish shutdown from a warm denial.
       !host["closed"] &&
-      // biome-ignore lint/complexity/useLiteralKeys: distinguish shutdown from a warm denial.
       !host["stopping"] &&
       !host.current(name)
     );
@@ -537,7 +531,6 @@ export async function exerciseWarmWindow(input: {
       expect(budgets).not.toHaveBeenCalled();
       if (change === "occupied slot") {
         // Simulate publication only where the warm continuation checks the slot.
-        // biome-ignore lint/complexity/useLiteralKeys: observe candidate ownership at handoff.
         const registry = host["registry"];
         const current = registry.current.bind(registry);
         vi.spyOn(registry, "current").mockImplementation((plugin) => {

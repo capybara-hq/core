@@ -171,7 +171,9 @@ Each line is a rule you must not miss; a linked `Rules from AGENTS.md` skill sec
 - **When a rule can be checked automatically, the check is the authority.** Every check has a test
   where a violating fixture makes it fail; a new check is proven red first, and its PR names the
   rule or incident it guards. `AGENTS.md` and skill entrypoints stay within their budgets
-  (`check:agent-docs-budget`: put detailed skill topics in `references/<topic>.md`). [tools/checks/README.md](tools/checks/README.md)
+  (`check:agent-docs-budget`: put detailed skill topics in `references/<topic>.md`). New production
+  files stay ≤ 800 lines, functions ≤ cognitive complexity 25, with zero nested ternaries
+  (`check:code-quality`, shrinking baseline for legacy files); `pnpm lint` fails on warnings. [tools/checks/README.md](tools/checks/README.md)
 
 ## Common commands
 

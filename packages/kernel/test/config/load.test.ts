@@ -393,7 +393,7 @@ it("gives mounted secrets precedence over YAML and refuses non-secret file alias
 
 describe("extension deployment file overrides", () => {
   const key = "CAPYBARA_EXTENSION_CONFIG__OBJECT_STORE_S3__SECRET_ACCESS_KEY";
-  const fileKey = key + "_FILE";
+  const fileKey = `${key}_FILE`;
   const raw = {
     extensionConfig: { "object-store-s3": { secretAccessKey: "base", bucket: "keep" } },
   };
@@ -403,7 +403,7 @@ describe("extension deployment file overrides", () => {
       const dir = mkdtempSync(join(tmpdir(), "extension-files-"));
       try {
         const path = join(dir, "secret");
-        writeFileSync(path, value + "\r\n");
+        writeFileSync(path, `${value}\r\n`);
         const env = baseEnv({ [fileKey]: path });
         expect(resolveConfig(raw, env).extensionConfig).toEqual({
           "object-store-s3": { secretAccessKey: value, bucket: "keep" },

@@ -15,7 +15,6 @@ import {
   E2bEndpoint,
   e2bEndpointDigest,
   e2bEndpointNet,
-  isE2bError,
 } from "../../src/sandbox/provider-transports/e2b-endpoint.js";
 import {
   e2bProfile,
@@ -45,7 +44,7 @@ function controlPlane(live: boolean) {
         fake = await startFakeE2B({
           templates: [template],
           supervisor: async ([verb]) => {
-            const incarnation = "boot-" + (fake?.reboots.get(sandbox ?? "") ?? 0);
+            const incarnation = `boot-${fake?.reboots.get(sandbox ?? "") ?? 0}`;
             const replies: Record<string, unknown> = {
               settle: { incarnation, swept: 0 },
               harden: { hardened: true, incarnation },
@@ -175,7 +174,7 @@ function controlPlane(live: boolean) {
       let attempted = false;
       let lastBoot: string | undefined;
       async function inspect(current: string) {
-        const reply = await request("GET", "/sandboxes/" + current);
+        const reply = await request("GET", `/sandboxes/${current}`);
         const result = owned
           .extend({
             sandboxID: z.literal(current),
@@ -255,7 +254,7 @@ function controlPlane(live: boolean) {
             lifetime.signal,
           );
         } catch {
-          throw Error("Supervisor failed at " + verb);
+          throw Error(`Supervisor failed at ${verb}`);
         }
       }
       const rules = { writeRoots: "instance" as const, privateHosts: [] };
@@ -263,8 +262,8 @@ function controlPlane(live: boolean) {
       const open = policy({ ...rules, publicNetwork: "open" }, true);
       const allowlist = policy({ ...rules, publicNetwork: { allowlist: ["example.com"] } }, true);
       async function apply(current: string, policy: E2bNetworkPolicy) {
-        const path = "/sandboxes/" + current;
-        const update = await request("PUT", path + "/network", policy);
+        const path = `/sandboxes/${current}`;
+        const update = await request("PUT", `${path}/network`, policy);
         expect(update.status).toBe(204);
         const read = await request("GET", path);
         const detail = owned
@@ -338,7 +337,7 @@ function controlPlane(live: boolean) {
       async function pausedPut(current: string) {
         // A close is the only update allowed here. Never issue work on an
         // incarnation that might have resumed implicitly.
-        const reply = await request("PUT", "/sandboxes/" + current + "/network", closed);
+        const reply = await request("PUT", `/sandboxes/${current}/network`, closed);
         const { state } = await inspect(current);
         expect(state).toBe("paused");
         expect(reply.status).toBe(404);
@@ -408,22 +407,22 @@ function controlPlane(live: boolean) {
         if (!verified || !sandbox) return ctx.skip("No sandbox");
         const current = await profile();
         expect(current.templateID === verified.templateID).toBe(true);
-        const read = await request("GET", "/sandboxes/" + sandbox);
+        const read = await request("GET", `/sandboxes/${sandbox}`);
         expect(read.status).toBe(200);
         expect(createdEvidence?.templateMatches, "created template").toBe(true);
         expect(evidence(read.body).templateMatches, "inspected template").toBe(true);
       });
       it("checks the kernel domain and secure envd contract on create and inspection", async (ctx) => {
         if (!sandbox || !createdEvidence) return ctx.skip("No sandbox");
-        const read = await request("GET", "/sandboxes/" + sandbox);
+        const read = await request("GET", `/sandboxes/${sandbox}`);
         expect(read.status).toBe(200);
         for (const [stage, proof] of [
           ["create", createdEvidence],
           ["inspect", evidence(read.body)],
         ] as const) {
-          expect.soft(proof.omitted, stage + " omitted").toBe(true);
-          expect.soft(proof.domainMatches, stage + " domain").toBe(true);
-          expect.soft(proof.tokenPresent, stage + " token").toBe(true);
+          expect.soft(proof.omitted, `${stage} omitted`).toBe(true);
+          expect.soft(proof.domainMatches, `${stage} domain`).toBe(true);
+          expect.soft(proof.tokenPresent, `${stage} token`).toBe(true);
         }
       });
       it("refuses a tokenless envd file request", async (ctx) => {
@@ -481,17 +480,17 @@ function controlPlane(live: boolean) {
         ["allowlist", allowlist],
       ] as const) {
         let resumed = false;
-        it("connects without memory for " + mode + " and observes a new boot id", async (ctx) => {
+        it(`connects without memory for ${mode} and observes a new boot id`, async (ctx) => {
           if (!sandbox || !verified) return ctx.skip("No sandbox");
           const current = sandbox;
-          const path = "/sandboxes/" + current;
+          const path = `/sandboxes/${current}`;
           if (mode === "allowlist" && (await inspect(current)).state === "running") {
             await apply(current, closed);
             priorId = await bootId(current);
-            expect((await request("POST", path + "/pause", { memory: false })).status).toBe(204);
+            expect((await request("POST", `${path}/pause`, { memory: false })).status).toBe(204);
           }
           expect((await inspect(current)).state).toBe("paused");
-          const connected = await request("POST", "/v2" + path + "/connect", {
+          const connected = await request("POST", `/v2${path}/connect`, {
             timeout: verified.timeout,
             memory: false,
           });
@@ -512,7 +511,7 @@ function controlPlane(live: boolean) {
           expect((await bootId(current)) !== priorId).toBe(true);
           resumed = true;
         });
-        it("verifies a fresh incarnation then reads back " + mode + " on resume", async (ctx) => {
+        it(`verifies a fresh incarnation then reads back ${mode} on resume`, async (ctx) => {
           if (!sandbox || !resumed) return ctx.skip("No verified connect");
           const incarnation = await boot(sandbox);
           expect(incarnation !== lastBoot).toBe(true);
@@ -530,7 +529,7 @@ function controlPlane(live: boolean) {
 controlPlane(false);
 controlPlane(true);
 describe("w2312 cleanup", () => {
-  const marker = "w2312-" + randomUUID();
+  const marker = `w2312-${randomUUID()}`;
   const row = { sandboxID: "mine", metadata: { "capybara-sandbox-name": marker } };
   const absent = { status: 404, body: { code: 404, message: "gone" } };
   it("lists only generated markers across pages and sends no deletes by default", async () => {
@@ -553,7 +552,7 @@ describe("w2312 cleanup", () => {
   it("refuses marker drift between listing and delete", async () => {
     const methods: string[] = [];
     await expect(
-      sweep("delete:" + marker, async (method, path) => {
+      sweep(`delete:${marker}`, async (method, path) => {
         methods.push(method);
         return { status: 200, body: path === "/v2/sandboxes" ? [row] : { ...row, metadata: {} } };
       }),
@@ -562,8 +561,8 @@ describe("w2312 cleanup", () => {
   });
   it("deletes only an exact confirmed marker and verifies absence", async () => {
     const methods: string[] = [];
-    await sweep("delete:" + marker, async (method, path) => {
-      methods.push(method + " " + path);
+    await sweep(`delete:${marker}`, async (method, path) => {
+      methods.push(`${method} ${path}`);
       if (path === "/v2/sandboxes")
         return {
           status: 200,
@@ -572,7 +571,7 @@ describe("w2312 cleanup", () => {
             {
               ...row,
               sandboxID: "other",
-              metadata: { "capybara-sandbox-name": "w2312-" + randomUUID() },
+              metadata: { "capybara-sandbox-name": `w2312-${randomUUID()}` },
             },
           ],
         };

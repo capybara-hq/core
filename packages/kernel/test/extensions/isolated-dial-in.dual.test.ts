@@ -451,9 +451,7 @@ it("commits a burst once and acknowledges every host event without stalling repl
 });
 it("recovers a committed event on the same socket after confirm crosses an epoch", async () => {
   const host = appB().get(ExtensionHost);
-  // biome-ignore lint/complexity/useLiteralKeys: drive the gateway's real grant checks.
   const grants = host["isolatedGrants"];
-  // biome-ignore lint/complexity/useLiteralKeys: observe the gateway's real poll.
   const epoch = host["grantEpoch"];
   const issue = vi.spyOn(grants, "issue");
   const m = await connect();
@@ -560,7 +558,6 @@ function gateway() {
   return appB().get(DialInGateway);
 }
 function connection(id: string) {
-  // biome-ignore lint/complexity/useLiteralKeys: observe the server queue without socket timing assumptions.
   const conn = [...gateway()["connections"]].find((c) => c.deviceId === id);
   if (!conn) throw new Error("Missing connection");
   return conn as unknown as {
@@ -643,9 +640,7 @@ it.each([true, false])(
     const m = await connect(),
       conn = connection(m.deviceId);
     await conn.handled;
-    // biome-ignore lint/complexity/useLiteralKeys: drive the actual epoch observer and its deadline independently.
     const grants = appB().get(ExtensionHost)["isolatedGrants"];
-    // biome-ignore lint/complexity/useLiteralKeys: exercise the production settle callback.
     const epoch = appB().get(ExtensionHost)["grantEpoch"];
     const previous = await epoch.ensureFresh();
     if (!previous) throw Error("Expected confirmed epoch");
@@ -683,7 +678,6 @@ it.each([true, false])(
       } else {
         const settle = vi.spyOn(grants, "fenceStale");
         try {
-          // biome-ignore lint/complexity/useLiteralKeys: invoke the timer callback without waiting for a wall clock deadline.
           epoch["options"].onSettleDeadline(previous);
           expect(settle).toHaveBeenCalledWith(previous);
         } finally {
@@ -703,7 +697,6 @@ it("redelivers interrupted in-flight consent after a failed recheck", async () =
     conn = connection(m.deviceId);
   await conn.handled;
   reports.mockClear();
-  // biome-ignore lint/complexity/useLiteralKeys: trigger a real recheck while the pipe child is in onFrame.
   const grants = appB().get(ExtensionHost)["isolatedGrants"];
   const entered = gate();
   let resume = () => {};
@@ -753,7 +746,6 @@ it("reconfirms outside the transaction on an epoch crossing under the writer loc
     conn = connection(m.deviceId);
   await conn.handled;
   reports.mockClear();
-  // biome-ignore lint/complexity/useLiteralKeys: model one different current epoch under the lock.
   const epoch = appB().get(ExtensionHost)["grantEpoch"];
   let crossing: ReturnType<typeof currentStore>;
   const actual = epoch.fresh.bind(epoch);
@@ -1120,7 +1112,6 @@ it("fences an idle socket when its grant epoch expires", async () => {
       await sql`ROLLBACK`.execute(conn);
     }
   });
-  // biome-ignore lint/complexity/useLiteralKeys: restore the epoch after the outage.
   await appB().get(ExtensionHost)["grantEpoch"].refreshAfterCommit();
 });
 it("keeps the gateway on unrelated grants and fences a live connection on revocation", async () => {
@@ -1138,7 +1129,6 @@ it("keeps the gateway on unrelated grants and fences a live connection on revoca
     await pluginTgz({ manifest: { name: "unrelated-fixture" }, extension: {} }),
     { host: "available" },
   );
-  // biome-ignore lint/complexity/useLiteralKeys: observe the unrelated commit on the gateway.
   await appB().get(ExtensionHost)["grantEpoch"].refreshAfterCommit();
   m.ws.send(
     JSON.stringify({

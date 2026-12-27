@@ -187,7 +187,7 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
         const { frame } = JSON.parse(wire);
         const { op, args, name } = frame.body;
         frames.push(op);
-        load.event("device." + op);
+        load.event(`device.${op}`);
         if (op === "stat") {
           statStarted.resolve();
           await statReply.promise;
@@ -405,7 +405,7 @@ async function workload(kernel: IsolatedTestKernel, load: DeviceLoad) {
           while (quota.hasCall("stream", "standard"))
             permits.push(quota.call("stream", "standard"));
           while (snapshot().callbacks < 32) {
-            const slot = await quota.servingCallback("load-" + permits.length);
+            const slot = await quota.servingCallback(`load-${permits.length}`);
             permits.push(() => slot.release());
           }
           expect(snapshot()).toEqual({ unary: 1, stream: 2, callbacks: 32 });

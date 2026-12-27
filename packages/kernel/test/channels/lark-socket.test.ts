@@ -17,17 +17,17 @@ it.each([
   ["host", url.replace(host, "foreign.example"), "socket_host_unrecognized"],
   ["region", url.replace("larksuite.com", "feishu.cn"), "socket_host_unrecognized"],
   ["scheme", url.replace("wss:", "ws:")],
-  ["port", url.replace(host, host + ":444")],
+  ["port", url.replace(host, `${host}:444`)],
   ["path", url.replace("/ws/", "/other/")],
-  ["userinfo", url.replace(host, "abc@" + host)],
-  ["fragment", url + "#"],
+  ["userinfo", url.replace(host, `abc@${host}`)],
+  ["fragment", `${url}#`],
   ["ip", url.replace(host, "127.0.0.1")],
   ["missing service", url.replace("service_id", "other")],
   ["overflow", url.replace("id=1", "id=2147483648")],
   ["fraction", url.replace("id=1", "id=1.2")],
 ])("refuses %s with a fixed code", (...[_, URL, reason]) => {
   expect(() => discover(root, { ...response, data: { URL, ClientConfig } })).toThrow(
-    new RegExp("^" + (reason ?? "socket_destination_invalid") + "$"),
+    new RegExp(`^${reason ?? "socket_destination_invalid"}$`),
   );
 });
 it.each([
@@ -46,7 +46,7 @@ it.each([
   [12345678, "other"],
 ] as const)("classifies vendor error %i without the message", (code, kind) => {
   expect(() => discover(root, { code, msg: url })).toThrow(
-    new RegExp("^socket_vendor_error_" + kind + "$"),
+    new RegExp(`^socket_vendor_error_${kind}$`),
   );
 });
 it("accepts only matching regional hosts", () => {
@@ -236,7 +236,7 @@ it.each([
       new AbortController().signal,
       refused,
     );
-    expect(refused.mock.calls).toEqual([[{ messageId: "id", reason: "event_refused_" + kind }]]);
+    expect(refused.mock.calls).toEqual([[{ messageId: "id", reason: `event_refused_${kind}` }]]);
     expect(deliver).toHaveBeenCalledOnce();
     expect(JSON.parse(Buffer.from(deliver.mock.calls[0]?.[0] ?? []).toString())).toEqual({
       header: {},

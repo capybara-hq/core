@@ -5,7 +5,7 @@ import { DeliveryProofs } from "../src/deadlines.js";
 afterEach(() => {
   vi.useRealTimers();
 });
-const ping = (id: string) => Buffer.from("cp10:" + createHash("sha256").update(id).digest("hex"));
+const ping = (id: string) => Buffer.from(`cp10:${createHash("sha256").update(id).digest("hex")}`);
 it("keeps a single-use delivery sample on its own socket for network leases", () => {
   vi.useFakeTimers();
   const socket = new DeliveryProofs();

@@ -1927,7 +1927,7 @@ it("bounds retained private origins and requires matching reboot evidence and fi
     prior = randomUUID();
   const ids: string[] = [];
   for (let i = 0; i < 18; i++) {
-    const cred = credential({ credential: "old" + i });
+    const cred = credential({ credential: `old${i}` });
     writeCredential(state, cred);
     const id = randomUUID();
     ids.push(id);
@@ -2003,7 +2003,7 @@ it("fits exact exits to the frame and refuses changed credentials during verific
   writeCredential(state, cred);
   const conn = new DebtKeys(state, cred, () => boot).open(boot);
   if (!conn) throw Error("Missing connection");
-  const work = Array.from({ length: 16 }, (_, i) => ({ tag: commandTag("cap-" + i) }));
+  const work = Array.from({ length: 16 }, (_, i) => ({ tag: commandTag(`cap-${i}`) }));
   const frame = {
     type: "debt.settle" as const,
     attempt: randomUUID(),

@@ -24,12 +24,12 @@ export function browserDestination(report: ServiceBlockedHost) {
   const literal = isIP(address);
   if (literal && !["private", "cgnat", "ula"].includes(classifyAddress(address))) return;
   if (name === "localhost" || name.endsWith(".localhost")) return;
-  const hostname = literal === 6 ? "[" + address + "]" : name;
-  const destination = hostname + ":" + port;
+  const hostname = literal === 6 ? `[${address}]` : name;
+  const destination = `${hostname}:${port}`;
   if (
     validatePrivateHost(destination).length ||
-    !URL.canParse("http://" + destination) ||
-    new URL("http://" + destination).hostname !== hostname
+    !URL.canParse(`http://${destination}`) ||
+    new URL(`http://${destination}`).hostname !== hostname
   )
     return;
   return { host: name, port, destination };

@@ -8,7 +8,6 @@ import { EvalBudget } from "../evals/budget.js";
 import { LifecycleHooks } from "../extensions/lifecycle-hooks.js";
 import { audit } from "../identity/audit.js";
 import type { WriteActor } from "../identity/write-actor.js";
-import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";

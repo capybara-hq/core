@@ -106,7 +106,6 @@ async function runStartup(phase: string | { change: WarmChange }) {
         });
         cleanups.unshift(() => closeKernelApp(app));
         const host = app.get(ExtensionHost);
-        // biome-ignore lint/complexity/useLiteralKeys: observe the committed sibling status before returning the first grant read.
         const epochs = host["grantEpoch"];
         return {
           app,

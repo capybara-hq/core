@@ -5,7 +5,6 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_MAP_FIXTURE } from "../src/fixtures/index";
 import {
-  type AgentCallState,
   AgentDetail,
   type AgentMapBackground,
   AgentMapDialog,

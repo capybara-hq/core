@@ -111,7 +111,7 @@ export class ConsentStore {
   binding(key: Switch) {
     const record = this.load();
     if (!record?.consent[key]) return undefined;
-    return record.consent.epoch + "." + record.withdrawals[key];
+    return `${record.consent.epoch}.${record.withdrawals[key]}`;
   }
   set(key: Switch, value: boolean) {
     return withStateLock(this.dir, () => {
