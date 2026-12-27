@@ -275,7 +275,7 @@ Every page (except auth pages, §5 T10) is **navigation | content area**, drawn 
 | Navigation | The **drawer** from the floating menu button on a chat surface (§4.6, §6.54) | **Navigation rail**: the icon rail (`layout.sidebar-rail`), the conversations behind a rail button (§4.1) | **The full sidebar**, collapsible to the rail by the person (§4.1) |
 | Ground and paper | None: the page is full-bleed paper | The rail on the ground, one paper | The sidebar on the ground, one paper (two on a conversation with the right panel inline, from 1280) |
 | Page | Full screen; every page but a chat surface is **pushed** (back in the floating row, §4.6, §6.56) | One pane, or two panes when both fit (§6.47) | Today's layouts (§4.3) |
-| Sidebar content (org switcher, 更多, account, admin entry) | The drawer (§6.54) and its account sheet (§6.55); the management pages are not in touch navigation | Rail popovers | The sidebar |
+| Sidebar content (org switcher, 更多, account, admin entry) | Web uses the workspace sidebar in a drawer (§4.6) with all role-permitted management entries. The native mobile touch shell uses §6.54 and §6.55 | Rail popovers | The sidebar |
 | Right area (conversation) | A full-screen page pushed over the conversation (§5.4) | A side sheet with a follow-finger dismiss (§6.7) | Inline paper from 1280, a side sheet below (§5.4) |
 | Floating row | The **floating row** (§6.56): menu or back, the page's centre and trailing controls | None | None |
 | ActionRow | Sticky at the bottom, above the safe area and the keyboard | As today | As today |
