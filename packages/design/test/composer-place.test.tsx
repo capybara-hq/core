@@ -505,6 +505,7 @@ describe("review fixes", () => {
 describe("the place tray and the even inset", () => {
   const rules = [
     ...parseCss(stylesheet("conversation.css")),
+    ...parseCss(stylesheet("composer-editor.css")),
     ...parseCss(stylesheet("conversation-page.css")),
     ...parseCss(stylesheet("composer-menu.css")),
   ];
@@ -521,6 +522,13 @@ describe("the place tray and the even inset", () => {
     if (hits.length === 0) throw new Error(`no rule for ${selector} under ${at}`);
     return Object.assign({}, ...hits.map((r) => r.decls));
   };
+  it.each([".cb-composer-editor-placeholder", ".cb-composer-editor-ghost", ".cb-picker-detail"])(
+    "uses the readable secondary text token for %s",
+    (selector) => {
+      expect(decl(selector).color).toBe("var(--cb-muted)");
+    },
+  );
+
   const field = () => document.querySelector('[data-part="composer-field"]') as HTMLElement;
   const frame = () => document.querySelector('[data-part="composer"]') as HTMLElement;
 
