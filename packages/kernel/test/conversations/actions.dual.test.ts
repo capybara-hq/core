@@ -7,13 +7,16 @@ import {
   type TestContainer,
 } from "@capybara-hq/testing";
 import { sql } from "kysely";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { ConversationLocations } from "../../src/conversations/conversation-locations.js";
 import { TARGET_POINT } from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { KERNEL_BUS, REDIS } from "../../src/infra/tokens.js";
 import { QuestionsService } from "../../src/tools/questions.service.js";
 import {
   createAgent,
@@ -28,12 +31,14 @@ import {
   type TestKernel,
   waitFor,
 } from "../helpers/runs.js";
+import { TestHolder } from "../helpers/test-holder.js";
+import { localHost } from "./action-fixture.js";
 
 const extension = "fake-conversation-target";
 let pg: TestContainer, redis: TestContainer;
 let a: TestKernel, b: TestKernel;
 let readA: Req, readB: Req;
-let orgId: string;
+let orgId: string, accountId: string;
 const chat = randomUUID();
 const external = randomUUID();
 const runId = randomUUID();
@@ -54,6 +59,7 @@ beforeAll(async () => {
     displayName: "Owner",
     password: PW,
   });
+  accountId = account.id;
   readA = await session(a, "owner");
   readB = await session(b, "owner");
   orgId = await createOrgWithProviders(a, readA);
@@ -172,4 +178,86 @@ it("reflects a racing answer, external closure and duplicate replay on both repl
   await expectActions([], []);
   await append(b, request);
   await expectActions([], []);
+});
+
+// Core does not install official plugins. Supply only the serving target name, keeping
+// authentication, visibility, decision authority and both HTTP responses real.
+function serveLocal(k: TestKernel) {
+  const locations = k.app.get(ConversationLocations);
+  const scope = locations.scope.bind(locations);
+  return vi.spyOn(locations, "scope").mockImplementation(async (org, viewer) => {
+    const result = await scope(org, viewer);
+    if (org === orgId) result.serving.push("local-agents");
+    return result;
+  });
+}
+
+async function expectLocal(id: string, deviceId: string, held: boolean, pending: boolean) {
+  await Promise.all(
+    (
+      [
+        [a, readA],
+        [b, readB],
+      ] as const
+    ).map(async ([k, read]) => {
+      expect(await k.app.get(DeviceTargets).deliveryHeld(deviceId)).toBe(held);
+      const res = await read({ method: "GET", url: `/api/v1/orgs/${orgId}/conversations/groups` });
+      expect(res.statusCode, res.body).toBe(200);
+      const { groups } = res.json() as { groups: Group[] };
+      const group = groups.find((g) => g.conversations.some((c) => c.id === id));
+      const row = group?.conversations.find((c) => c.id === id);
+      if (!group || !row) throw new Error("Missing local conversation");
+      for (const item of [group, row]) {
+        if (pending) expect(item.pendingActions).toEqual(["approval"]);
+        else expect(item).not.toHaveProperty("pendingActions");
+      }
+    }),
+  );
+}
+
+it("keeps live approvals across disconnect but drops expired and revoked ones on both replicas", async () => {
+  const db = a.app.get(KernelDb);
+  const { id, who, ask, modeId } = await withOrgScope(orgId, () => localHost(db, orgId, accountId));
+  const holder = new TestHolder(a.app.get(REDIS), a.app.get(KERNEL_BUS), who.deviceId);
+  const inspect = (held: boolean, pending: boolean) => expectLocal(id, who.deviceId, held, pending);
+  const spies = [serveLocal(a), serveLocal(b)];
+  try {
+    await withOrgScope(orgId, () => ask("expires", "approval", "allow"));
+    await holder.connect();
+    try {
+      await inspect(false, true);
+    } finally {
+      await holder.disconnect();
+    }
+    await inspect(true, true);
+    await withOrgScope(orgId, () =>
+      b.app
+        .get(KernelDb)
+        .updateTable("device_host_decisions")
+        .set({ expires_at: new Date(0) })
+        .where("conversation_id", "=", id)
+        .where("kind", "=", "request")
+        .execute(),
+    );
+    await inspect(true, false);
+    await withOrgScope(orgId, () => ask("revoked", "approval", "allow"));
+    await inspect(true, true);
+    await withOrgScope(orgId, () =>
+      db
+        .updateTable("device_person_modes")
+        .set({ revoked_at: new Date(), revoked_reason: "delegated" })
+        .where("id", "=", modeId)
+        .execute(),
+    );
+    await inspect(true, false);
+    await holder.connect();
+    try {
+      await inspect(false, false);
+      expect(holder.frames).toEqual([]);
+    } finally {
+      await holder.disconnect();
+    }
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });
