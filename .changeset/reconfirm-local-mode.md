@@ -2,4 +2,4 @@
 "@capybara-hq/capybara": patch
 ---
 
-Guide users to reselect and confirm their local agent mode when a revoked mode prevents sending a message.
+After unarchiving a local agent conversation, review the previous mode and send the draft in one confirmation. Other revoked modes still require explicit reselection.

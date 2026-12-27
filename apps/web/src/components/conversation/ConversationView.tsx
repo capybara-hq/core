@@ -500,7 +500,7 @@ export function useConversationPage(
           () => void send(m, pick, true),
           r.unconfirmed
             ? undefined
-            : { reason: errorMessage(r.error), dismiss: () => pending.drop(id) },
+            : { reason: r.reason ?? errorMessage(r.error), dismiss: () => pending.drop(id) },
         );
       } else {
         pending.drop(id);
@@ -804,6 +804,7 @@ export function useConversationPage(
           waiting={waitHint}
           stop={{ onStop: conv.stop, stopping: conv.stopping }}
           onSend={send}
+          confirmLocalMode={local.confirmSend}
           // no agent here: the title bar's path names it (issue U)
           {...(devicePicker
             ? {

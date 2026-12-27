@@ -70,6 +70,8 @@
     "none": "None",
     "unconfirmedMode": "{mode} (unconfirmed)",
     "modeUnavailable": "Unavailable in this conversation",
+    "resumeMode": "Confirm the mode used before archiving",
+    "confirmSend": "Confirm and send",
     "switchMode": "Switch mode",
     "launch": "Start a local agent session",
     "confirm": "Confirm",

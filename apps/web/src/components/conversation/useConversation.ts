@@ -169,7 +169,9 @@ function deliveryUnknown(error: unknown) {
 }
 
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
-export type SendResult = { ok: true } | { ok: false; error: unknown; unconfirmed?: boolean };
+export type SendResult =
+  | { ok: true }
+  | { ok: false; error: unknown; unconfirmed?: boolean; reason?: string };
 
 export type ConversationState = {
   state: ChatState;
@@ -234,6 +236,7 @@ const reduceProgress = (
  */
 export function useConversation(orgId: string, conversationId: string): ConversationState {
   const t = useTranslations("chat");
+  const owner = useTranslations("owner");
   const router = useRouter();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
@@ -563,12 +566,19 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           m.retryOf === undefined && (unconfirmed || unresolved.current.has(m.clientMessageId));
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
+        const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
+        if (closed && m.expectedLocalModeRevision !== undefined) {
+          void qc.invalidateQueries({
+            queryKey: keys.org(orgId).conversation(conversationId).row(),
+          });
+          const reason = owner("stale");
+          if (!inline) setFailure(reason);
+          return { ok: false, error: e, reason };
+        }
+        // Delegated sends can succeed even with a revoked personal mode.
         if (!inline) {
-          // Delegated sends can succeed even with a revoked personal mode.
           setFailure(
-            unconfirmedRevision !== undefined &&
-              e instanceof ApiClientError &&
-              e.code === "conversation.request_closed"
+            closed && unconfirmedRevision !== undefined
               ? { revision: unconfirmedRevision }
               : errorMessage(e),
           );
@@ -576,7 +586,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
         return { ok: false, error: e, unconfirmed };
       }
     },
-    [sendMutation.mutateAsync, errorMessage, unconfirmedRevision],
+    [sendMutation.mutateAsync, errorMessage, unconfirmedRevision, owner, qc, orgId, conversationId],
   );
 
   // A stop under way ends when the run's end reaches the log (not at the HTTP answer), when the

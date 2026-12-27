@@ -458,7 +458,7 @@ function useDebounced<T>(value: T, ms: number): T {
 /** What the composer sends: the message without the switch (the caller adds model / effort). */
 export type ComposerMessage = Pick<
   MessageInput,
-  "text" | "clientMessageId" | "tokens" | "files" | "skill"
+  "text" | "clientMessageId" | "tokens" | "files" | "skill" | "expectedLocalModeRevision"
 > & {
   /**
    * What a pending bubble shows until the log has the message (never sent): the skill's chip
@@ -601,6 +601,7 @@ export function ComposerBar({
   waiting,
   stop,
   onSend,
+  confirmLocalMode,
   selection,
   place,
   quickActions,
@@ -638,6 +639,8 @@ export function ComposerBar({
   waiting?: "skip" | "hold" | null | undefined;
   stop?: { onStop(): void; stopping: boolean };
   onSend(m: ComposerMessage): Promise<SendResult>;
+  /** Review an archived mode before taking the draft. Cancellation leaves it untouched. */
+  confirmLocalMode?: (() => Promise<number | undefined>) | undefined;
   selection: ComposerSelection;
   /**
    * The top strip (composer menus spec §6, §7): the device, then its project (absent when the
@@ -755,7 +758,7 @@ export function ComposerBar({
   const [args, setArgs] = useState<Record<string, string>>({});
   const [rendering, setRendering] = useState(false);
   const draft = useRef<{ key: string; id: string } | undefined>(initialDraft?.id);
-  /** A typed `/name` is being resolved (the skills read): a second ↵ waits for it. */
+  /** Ignore a second submission during a skill lookup or owner review. */
   const resolving = useRef<typeof menuScope | null>(null);
 
   /** The draft's skill token (at most one counts), and the skill it names as listed. */
@@ -903,6 +906,21 @@ export function ComposerBar({
         }
       }
     }
+    let expectedLocalModeRevision: number | undefined;
+    if (confirmLocalMode) {
+      resolving.current = menuScope;
+      try {
+        expectedLocalModeRevision = await confirmLocalMode();
+      } finally {
+        if (resolving.current === menuScope) resolving.current = null;
+      }
+      if (
+        expectedLocalModeRevision === undefined ||
+        liveScope.current !== menuScope ||
+        draftKey(segmentsNow.current, [], undefined) !== draftKey(sentSegments, [], undefined)
+      )
+        return;
+    }
     // The composer clears now, with the pending bubble in the same render (conversation send
     // spec §2.1; a typed `/name` first resolves, review fix 4): the message shows where it was
     // sent and comes back here if the kernel refuses it. Only the draft that was sent is cleared
@@ -935,6 +953,7 @@ export function ComposerBar({
       return {
         text,
         clientMessageId: draft.current.id,
+        ...(expectedLocalModeRevision !== undefined && { expectedLocalModeRevision }),
         ...(tokens.length > 0 ? { tokens } : {}),
         files: fileIds,
         ...(name !== undefined ? { skill: { name } } : {}),
