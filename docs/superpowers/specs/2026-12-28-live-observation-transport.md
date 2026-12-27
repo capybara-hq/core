@@ -99,7 +99,7 @@ slots and a probe. It resends after 5 s. It cannot establish current liveness.
 - Create an observation generation only during authenticated ready for a fresh
   connection. Keep it distinct from the lease. At shutdown entry, invalidate the
   exact generation before waiting for consent writes. Terminate local dispatch
-  synchronously and compare-and-delete the shared generation without blocking
+  synchronously and compare-and-retire the shared generation without blocking
   consent or stop handling. Never let late callbacks recreate it or delete a successor.
   Require a positive generation match when issuing, accepting and projecting. Losing
   this key disables observations until a new authenticated connection. A service
@@ -115,11 +115,16 @@ slots and a probe. It resends after 5 s. It cannot establish current liveness.
   holds the lease and is ready before submitting activation. Never retry reservation
   after acknowledgement. Activation must atomically match both the lease and the
   exact pending value, replacing it with the live generation only if still present.
-  Cleanup removes either matching phase. Closing before reservation completes can
-  leave only an inert pending value until expiry. Closing after it completes fences
-  a delayed activation. Heartbeat can renew only an existing live generation.
-  Test key loss, command retries and reconnect during each transition using the
-  actual gateway. The isolated Redis exercise covers ordering, not socket delivery.
+  Replaying both writes after deletion can still recreate the active generation.
+  At shutdown replace either matching phase, or an absent key under the same
+  lease, with a closed value scoped to this lease. Retain it longer than the
+  maximum reservation age (60 s and 5 s respectively in the isolated test).
+  Bind both commands to the original Redis time and reject expired or future
+  samples. Never reissue either write automatically after an uncertain result.
+  Heartbeats can renew only an existing live generation. Key loss requires a new
+  connection. Verify these rules on the real client, including offline queues,
+  retries, eviction and disconnect during each phase. The isolated Redis exercise
+  covers ordered commands, not socket delivery or client retry settings.
 - Use the authoritative latest admitted tree and its exact grants from PostgreSQL.
   Require the same running binding ID and revision without retirement or pending
   stop at validation and projection. Recheck accepted delivery, current enrollment,
