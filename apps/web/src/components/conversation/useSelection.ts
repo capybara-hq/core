@@ -22,6 +22,7 @@ import {
   type TargetDeviceOptions,
   type TargetIcon,
   targetEfforts,
+  targetRowId,
 } from "../../lib/conversation-targets";
 import type { ExternalConversationView, ModelRef, Selection } from "../../lib/conversations";
 import {
@@ -276,75 +277,87 @@ export function useSelection(
 }
 
 /** Keep the hydrated first paint. A return from setup may precede the first service report. */
-export function useDraftDiscovery(orgId: string, local: boolean) {
+export function useDraftDiscovery(
+  orgId: string,
+  requested: string | null,
+  preferredDevice: string | null,
+) {
   const qc = useQueryClient();
   const targetsQ = conversationTargetsQuery(orgId);
   const devicesQ = devicesQuery(orgId);
-  const [followUp, setFollowUp] = useState(() => {
-    const state = qc.getQueryState(targetsQ.queryKey);
-    return state?.isInvalidated ? state.dataUpdateCount + 1 : null;
-  });
-  useEffect(() => {
-    const targetKey = keys.org(orgId).conversationTargets();
-    const deviceKey = keys.org(orgId).devices();
-    const off = onForeground((event) => {
-      if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
-      setFollowUp((qc.getQueryState(targetKey)?.dataUpdateCount ?? 0) + 1);
-      for (const queryKey of [targetKey, deviceKey])
-        void qc.invalidateQueries({ queryKey, exact: true });
-    });
-    return () => {
-      off();
-      // On client navigation, make the next visit refresh even inside the freshness window.
-      for (const queryKey of [targetKey, deviceKey])
-        void qc.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+  // Hydration restores the answer without the query function. A browser observer (including
+  // LocalMode) installs the function, so a later visit must refresh even a fresh cache.
+  const [entry] = useState(() => {
+    const cached = qc.getQueryCache().find(targetsQ);
+    const client = !cached || cached.options.queryFn !== undefined;
+    const reads = cached?.state.dataUpdateCount ?? 0;
+    return {
+      client,
+      reads: reads + Number(client),
+      devices: qc.getQueryState(devicesQ.queryKey)?.dataUpdateCount,
     };
-  }, [orgId, qc]);
-  const devicesRead = useQuery({ ...devicesQ, retryOnMount: retryOnMountOf(devicesQ.queryKey) });
-  const targetsRead = useQuery({
-    ...targetsQ,
-    retryOnMount: retryOnMountOf(targetsQ.queryKey),
+  });
+  const [followUp, setFollowUp] = useState(entry.reads);
+  useEffect(
+    () =>
+      onForeground((event) => {
+        if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+        const targetKey = keys.org(orgId).conversationTargets();
+        setFollowUp((qc.getQueryState(targetKey)?.dataUpdateCount ?? 0) + 1);
+        for (const queryKey of [targetKey, keys.org(orgId).devices()])
+          void qc.invalidateQueries({ queryKey, exact: true });
+      }),
+    [orgId, qc],
+  );
+  const refetchOnMount = entry.client ? ("always" as const) : true;
+  const wanted = (id: string) => preferredDevice === null || id === preferredDevice;
+  const devicesRead = useQuery({
+    ...devicesQ,
+    refetchOnMount,
+    retryOnMount: retryOnMountOf(devicesQ.queryKey),
     refetchInterval: ({ state }) =>
+      !entry.client &&
+      requested !== null &&
       state.status === "success" &&
-      state.dataUpdateCount === followUp &&
-      (local || devicesRead.data?.items.some(deviceHasOwner))
+      state.dataUpdateCount === entry.devices &&
+      !state.data?.items.some((d) => wanted(d.id) && devicePickable(d))
         ? 3000
         : false,
+  });
+  const targetsRead = useQuery({
+    ...targetsQ,
+    refetchOnMount,
+    retryOnMount: retryOnMountOf(targetsQ.queryKey),
+    refetchInterval: ({ state }) => {
+      if (state.status !== "success" || state.dataUpdateCount !== followUp) return false;
+      if (requested === null) {
+        if (!devicesRead.data?.items.some(deviceHasOwner)) return false;
+        if (!entry.client && followUp === entry.reads && state.data?.targets.length) return false;
+      } else {
+        const tool = state.data?.targets.find((t) => targetRowId(t) === requested);
+        if (
+          tool?.target.devices.some((d) => wanted(d.deviceId) && d.ready !== false && !d.restarting)
+        )
+          return false;
+      }
+      return 3000;
+    },
   });
   return { targetsQ, targetsRead, devicesRead };
 }
 
 export type DeviceChoice = {
+  draftProject?: { deviceId: string; name: string };
+  onNative?: () => void;
   blocked?: boolean;
   isCurrent?: () => boolean;
-  /**
-   * The device the first message binds the conversation to (none: no provider, or none
-   * usable).
-   */
   deviceId: string | undefined;
-  /**
-   * The device's project the first message binds the conversation to (project root §4.3);
-   * undefined: 自由模式.
-   */
   project: string | undefined;
   projectPath?: string | undefined;
   /** Why the chosen location is blocked, or why an unbound cloud draft has no device. */
   unavailable?: string;
-  /**
-   * Disabled while devices load. Undefined if the read fails or the person has no device and
-   * cannot create one: the composer then has no top strip. With no device but a provider, the
-   * picker reads "No device" and offers only "New device".
-   */
   picker: PickerProps | undefined;
-  /**
-   * The chosen device's project picker (project root §4.3, composer menus spec §6): free mode and
-   * the projects its current mode can read; undefined when the device offers none.
-   */
   projectPicker?: PickerProps;
-  /**
-   * The new-device dialog the picker's "New device" opened (the Devices page's, `DeviceCreateDialog`):
-   * the composer draws it while set.
-   */
   create?: { onClose(): void };
 };
 
@@ -352,25 +365,9 @@ export type DeviceChoice = {
 const PROJECT_ITEM = "project:";
 
 /**
- * The new conversation's device picker (environments design §4.1 item 2, §9): the person's
- * devices; the ones whose provider is gone (hint 不可用), whose files are lost (hint 文件已丢失;
- * 重建文件 on its page first) or whose machine is offline (hint 离线) shown but not selectable; a
- * connected one that is online says 在线. It starts on the last used device, else the
- * default, else the first usable one ({@link chosenDeviceId}). It shows when the platform has a
- * cloud sandbox or the person has a local device. Without a cloud sandbox and with every local
- * device offline, nothing is chosen and `unavailable` holds the reason the composer shows; the
- * first send then goes without a device.
- *
- * A second picker after it binds the conversation to a project (project root §4.3, composer menus
- * spec §6: the top strip reads device / project): free mode (the default) and the chosen device's
- * projects its current mode can read. A device without projects, or one that does not support
- * them, offers no project picker (while its projects are read the picker stands disabled on
- * free mode, with a loading notice); another device drops the pick.
- *
- * With no device at all but a device provider on in the org ({@link canCreateDevice}), there is
- * nothing to pick: the button leads with the device icon and says "No device" (the first send goes
- * without one), and the menu holds only "New device" (the Devices page's new-device dialog, which
- * `create` asks the composer to draw) and the note.
+ * The last used, default or first usable device starts the draft. Picking a device or project,
+ * or resolving a local target, pins the location. A refresh can block it but cannot move it.
+ * Only a deliberate change of location releases the draft's project references.
  */
 export function useDeviceChoice(
   orgId: string,
@@ -406,6 +403,12 @@ export function useDeviceChoice(
   const id = missing ? undefined : candidate;
   // Bind the first resolved local device, including when it was the sole option.
   if (target !== undefined && id !== undefined && picked === null) setPicked(id);
+  const noDevice = fullList !== undefined && chosenDeviceId(fullList) === undefined;
+  const draft = {
+    ...(pickedProject &&
+      picked && { draftProject: { deviceId: picked, name: pickedProject.name } }),
+    ...(noDevice && !pickedProject && { onNative: () => setPicked(null) }),
+  };
   const unavailable =
     missing || (target !== undefined && !id)
       ? { blocked: true, unavailable: t("targetNotReady") }
@@ -419,11 +422,11 @@ export function useDeviceChoice(
     retryOnMount: retryOnMountOf(projectsQ.queryKey),
   });
   const projects = projectsRead.data;
-  // while the device's projects are read the project picker stands disabled on free mode, so it
-  // does not pop in later; it is absent only once the read found none (or failed)
+  // Keep the project picker in place while its choices load.
   const projectsLoading = id !== undefined && projectsRead.isPending;
   if (isPending) {
     return {
+      ...draft,
       blocked: picked !== null,
       deviceId: undefined,
       project: undefined,
@@ -438,15 +441,16 @@ export function useDeviceChoice(
   }
   if (
     list === undefined ||
-    !deviceChoiceShown(list) ||
+    (!pickedProject && !deviceChoiceShown(list)) ||
     (target !== undefined && !list.items.length)
   ) {
-    return { ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
+    return { ...draft, ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
   }
-  if (list.items.length === 0) {
+  if (!pickedProject && list.items.length === 0) {
     // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a
     // provider is on, so a device can be created)
     return {
+      ...draft,
       ...unavailable,
       deviceId: undefined,
       project: undefined,
@@ -469,17 +473,16 @@ export function useDeviceChoice(
     data?.supported &&
     data.projects.some((p) => p.name === pickedProject.name && p.path === pickedProject.path);
   const project = matches(projects) ? pickedProject : null;
-  const lost = id !== undefined && pickedProject !== null && (!project || projectsRead.isError);
+  const lost = pickedProject !== null && (!project || projectsRead.isError);
   const isCurrent = () => {
     if (!id) return !missing;
     const device = qc
       .getQueryData<DeviceList>(keys.org(orgId).devices())
       ?.items.find((d) => d.id === id);
-    return (
-      !!device &&
-      devicePickable(device) &&
-      (!pickedProject || !!matches(qc.getQueryData<DeviceProjectList>(projectsQ.queryKey)))
-    );
+    if (!device || !devicePickable(device)) return false;
+    if (!pickedProject) return true;
+    const latest = qc.getQueryState<DeviceProjectList>(projectsQ.queryKey);
+    return latest?.status === "success" && !!matches(latest.data);
   };
   const tagOf = (e: Device) => {
     const state = deviceState(e);
@@ -502,18 +505,20 @@ export function useDeviceChoice(
         )
       : undefined;
   return {
+    ...draft,
     deviceId: id,
     project: project?.name,
     projectPath: project?.path,
     isCurrent,
-    ...(lost
+    ...(lost && id !== undefined
       ? { blocked: true, unavailable: t("external.failures.invalid_cwd") }
       : !missing && target === undefined && id === undefined && list.providers.length === 0
         ? { unavailable: t("deviceOffline") }
         : unavailable),
     picker: locked ?? {
       label: t("pickDevice"),
-      value: name,
+      value: list.items.length ? name : t("noDevice"),
+      disabled: !list.items.length,
       groups: [
         {
           items: list.items.map((e) => ({
@@ -543,7 +548,7 @@ export function useDeviceChoice(
             onPick: () => {},
           },
         }
-      : id !== undefined && (offered.length > 0 || lost)
+      : (id !== undefined && offered.length > 0) || lost
         ? {
             projectPicker: {
               label: t("projectGroup"),
@@ -564,7 +569,8 @@ export function useDeviceChoice(
                 const name = choice.slice(PROJECT_ITEM.length);
                 const choiceProject = offered.find((p) => p.name === name);
                 if (name && !choiceProject) return;
-                setPicked(id);
+                if (id !== undefined) setPicked(id);
+                else if (noDevice && target === undefined) setPicked(null);
                 setPickedProject(choiceProject ?? null);
               },
             },

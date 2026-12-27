@@ -15,6 +15,7 @@ import { useConversationGroups } from "../src/components/shell/conversations";
 import type { AgentProfile } from "../src/lib/agents";
 import type { LibraryFileView } from "../src/lib/library-files";
 import { agentsQuery } from "../src/lib/query/agents";
+import { devicesQuery } from "../src/lib/query/devices";
 import { keys } from "../src/lib/query/keys";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { conversationTargetsQuery } from "../src/lib/query/targets";
@@ -1823,6 +1824,131 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     });
   });
 
+  it.each(["cold", "cached", "hydrated", "partial"])(
+    "follows up delayed first discovery on a %s entry",
+    async (entry) => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+      const empty = { ...DEVICES, items: [] };
+      const target = codex(deviceOptions("e2", true));
+      const loaded = {
+        ...DEVICES,
+        items: [envView("e2", "Laptop", { dialIn: true, online: true })],
+      };
+      const direct = entry === "hydrated" || entry === "partial";
+      const path = direct ? `${codexPath}&deviceId=e2` : "/";
+      let reads = 0;
+      const api = {
+        ...routes(),
+        [`GET ${ORG}/devices`]: () => json(200, loaded),
+        [`GET ${ORG}/conversation-targets`]: () =>
+          json(200, { targets: ++reads === 1 && !direct ? [] : [target] }),
+      };
+      if (direct) {
+        stubApi(api);
+        const other =
+          entry === "partial" ? [envView("e1", "Other", { dialIn: true, online: true })] : [];
+        await renderRouteWithCache(path, {
+          ...withTargets(other.length ? [codex(deviceOptions("e1", true))] : []),
+          [`GET ${ORG}/devices`]: () => json(200, { ...empty, items: other }),
+        });
+        expect(reads).toBe(0);
+      } else {
+        const client = testQueryClient();
+        if (entry === "cached") {
+          stubApi({ ...routes(), [`GET ${ORG}/devices`]: () => json(200, empty) });
+          await client.fetchQuery(conversationTargetsQuery("o1"));
+          await client.fetchQuery(devicesQuery("o1"));
+        }
+        await renderRouteEmptyCache(path, api, { client });
+        await vi.waitFor(() => expect(reads).toBe(1));
+      }
+      await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+      typeComposer("hold");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      if (direct)
+        await vi.waitFor(() => expect(screen.queryByText(en.chat.targetDeviceOnly)).toBeTruthy());
+      else await vi.waitFor(() => expect(row()?.textContent).toContain("More +3"));
+      expect(reads).toBe(direct ? 1 : 2);
+      expect(draftText()).toBe("hold");
+    },
+  );
+
+  it("allows an explicit native switch when the sole local device disappears", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(
+      codexPath,
+      withTargets([codex(deviceOptions("e1", true))]),
+    );
+    typeComposer("keep");
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), { ...DEVICES, items: [], providers: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    sendComposer();
+    expect(draftText()).toBe("keep");
+    await userEvent.setup().click(_chip("Alpha"));
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ agentId: "ag1", message: { text: "keep" } });
+    expect(body).not.toHaveProperty("deviceId");
+  });
+
+  it("keeps project file tokens while a selected directory or device is unavailable", async () => {
+    const { client } = await renderRouteWithCache("/", {
+      ...routes(),
+      [`GET ${ORG}/devices/e1/projects`]: () => json(200, projects("/src/core")),
+    });
+    await choose(en.chat.projectGroup, /core/);
+    appendTokens([{ kind: "projectFile", id: "file", label: "file" }]);
+    const before = draftSegments();
+    act(() => {
+      client.setQueryData(keys.org("o1").deviceProjects("e1"), projects(""));
+    });
+    await screen.findByText(en.chat.external.failures.invalid_cwd);
+    expect(draftSegments()).toEqual(before);
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), { ...DEVICES, items: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    expect(draftSegments()).toEqual(before);
+    act(() => {
+      client.setQueryData(keys.org("o1").deviceProjects("e1"), projects("/src/core"));
+      client.setQueryData(keys.org("o1").devices(), DEVICES);
+    });
+    await vi.waitFor(() => expect(picker(en.chat.projectGroup)?.textContent).toContain("core"));
+    expect(draftSegments()).toEqual(before);
+    await choose(en.chat.projectGroup, new RegExp(en.chat.freeMode));
+    await vi.waitFor(() => expect(draftSegments()).toEqual([]));
+  });
+
+  it("requires explicit free mode to leave a lost project after choosing a native agent", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const { client } = await renderRouteWithCache(codexPath, {
+      ...withTargets([codex(deviceOptions("e1", true))]),
+      [`GET ${ORG}/devices/e1/projects`]: () => json(200, projects("/src/core")),
+    });
+    await choose(en.chat.projectGroup, /core/);
+    typeComposer("keep");
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), { ...DEVICES, items: [], providers: [] });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    await userEvent.setup().click(_chip("Alpha"));
+    sendComposer();
+    expect(draftText()).toBe("keep");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+    await choose(en.chat.projectGroup, new RegExp(en.chat.freeMode));
+    sendComposer();
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    const body = bodyOf(calls.find((c) => c.method === "POST"));
+    expect(body).toMatchObject({ agentId: "ag1", message: { text: "keep" } });
+    expect(body).not.toHaveProperty("deviceId");
+    expect(body).not.toHaveProperty("project");
+  });
+
   it("lists targets after agents", async () => {
     const item = targetItem("codex", "Codex CLI", [deviceOptions("e1", true)]);
     await renderRouteWithCache(
@@ -2257,6 +2383,41 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
         else client.setQueryData(keys.org("o1").deviceProjects("e2"), projects("/other"));
         confirm.click();
       });
+      await vi.waitFor(() => expect(draftText()).toBe("keep"));
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    },
+  );
+
+  it.each(["before render", "after render"])(
+    "rejects retained project data on a failed review refresh %s",
+    async (timing) => {
+      const route = `GET ${ORG}/devices/e2/projects`;
+      let denied = false;
+      const calls = stubApi({
+        [FIRST]: created,
+        [route]: () =>
+          denied
+            ? json(403, { code: "device.denied", message: "Denied" })
+            : json(200, projects("/src/core")),
+      });
+      const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+      await choose(en.chat.projectGroup, /core/);
+      sendComposer("keep");
+      const confirm = within(await screen.findByRole("dialog")).getByRole("button", {
+        name: en.owner.confirm,
+      });
+      denied = true;
+      const queryKey = keys.org("o1").deviceProjects("e2");
+      await act(async () => {
+        await client.invalidateQueries({ queryKey });
+        expect(client.getQueryState(queryKey)).toMatchObject({
+          status: "error",
+          data: projects("/src/core"),
+        });
+        if (timing === "before render") confirm.click();
+      });
+      await screen.findByText(en.chat.external.failures.invalid_cwd);
+      expect(screen.queryByRole("dialog")).toBeNull();
       await vi.waitFor(() => expect(draftText()).toBe("keep"));
       expect(calls.some((c) => c.method === "POST")).toBe(false);
     },

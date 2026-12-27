@@ -173,11 +173,14 @@ export function useNewConversationPage(
     groups.data?.groups ?? [],
     locale,
   );
-  // A local agent picked in the row (its id never equals an agent's): no agent then.
-  // (`/?agent=target:<extension>:<key>` starts with one picked, as a sidebar group's plus button does)
+  // A local row or sidebar link stays local even while its target is missing.
   const requested = picked ?? preferredAgent;
   const local = requested?.startsWith("target:") === true;
-  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(orgId, local);
+  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(
+    orgId,
+    local ? requested : null,
+    preferredDevice,
+  );
   const targets = targetsRead.data?.targets ?? [];
   const pickedTarget = targets.find((x) => targetRowId(x) === requested);
   // Wait for the most recent agent before resolving a default.
@@ -395,6 +398,7 @@ export function useNewConversationPage(
       scopeKey,
       device.project,
       device.projectPath,
+      device.blocked,
       targetChoice.picks,
       d?.ready,
       d?.restarting,
@@ -593,6 +597,7 @@ export function useNewConversationPage(
     if (body !== undefined) composer.current?.fill(body);
   };
   const selectAgent = (id: string) => {
+    if (!id.startsWith("target:")) device.onNative?.();
     setPicked(id);
     // the composer takes the focus, except on a touch device: switching agents never pops the keyboard
     if (!isTouchPointer()) composer.current?.focus();
@@ -773,9 +778,7 @@ export function useNewConversationPage(
           }}
           onSend={send}
           control={composer}
-          {...(device.deviceId !== undefined && device.project !== undefined
-            ? { project: { deviceId: device.deviceId, name: device.project } }
-            : {})}
+          {...(device.draftProject && { project: device.draftProject })}
           {...(device.picker && (!local || pickedTarget)
             ? {
                 place: {
