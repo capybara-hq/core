@@ -6,9 +6,9 @@ import type {
   PickerProps,
   PickerUnavailableItem,
 } from "@capybara-hq/design";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type Agent,
   EFFORTS,
@@ -28,13 +28,19 @@ import {
   chosenDeviceId,
   type Device,
   type DeviceList,
+  type DeviceProjectList,
   deviceChoiceShown,
+  deviceHasOwner,
+  devicePickable,
   deviceState,
   deviceStateBlocksUse,
 } from "../../lib/devices";
 import { extensionLabel } from "../../lib/extension-label";
 import { retryOnMountOf } from "../../lib/query/client";
-import { deviceProjectsQuery } from "../../lib/query/devices";
+import { deviceProjectsQuery, devicesQuery } from "../../lib/query/devices";
+import { keys } from "../../lib/query/keys";
+import { conversationTargetsQuery } from "../../lib/query/targets";
+import { onForeground } from "../../lib/sse";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
 
@@ -269,7 +275,48 @@ export function useSelection(
   };
 }
 
+/** Keep the hydrated first paint. A return from setup may precede the first service report. */
+export function useDraftDiscovery(orgId: string, local: boolean) {
+  const qc = useQueryClient();
+  const targetsQ = conversationTargetsQuery(orgId);
+  const devicesQ = devicesQuery(orgId);
+  const [followUp, setFollowUp] = useState(() => {
+    const state = qc.getQueryState(targetsQ.queryKey);
+    return state?.isInvalidated ? state.dataUpdateCount + 1 : null;
+  });
+  useEffect(() => {
+    const targetKey = keys.org(orgId).conversationTargets();
+    const deviceKey = keys.org(orgId).devices();
+    const off = onForeground((event) => {
+      if (event.type === "pageshow" && !(event as PageTransitionEvent).persisted) return;
+      setFollowUp((qc.getQueryState(targetKey)?.dataUpdateCount ?? 0) + 1);
+      for (const queryKey of [targetKey, deviceKey])
+        void qc.invalidateQueries({ queryKey, exact: true });
+    });
+    return () => {
+      off();
+      // On client navigation, make the next visit refresh even inside the freshness window.
+      for (const queryKey of [targetKey, deviceKey])
+        void qc.invalidateQueries({ queryKey, exact: true, refetchType: "none" });
+    };
+  }, [orgId, qc]);
+  const devicesRead = useQuery({ ...devicesQ, retryOnMount: retryOnMountOf(devicesQ.queryKey) });
+  const targetsRead = useQuery({
+    ...targetsQ,
+    retryOnMount: retryOnMountOf(targetsQ.queryKey),
+    refetchInterval: ({ state }) =>
+      state.status === "success" &&
+      state.dataUpdateCount === followUp &&
+      (local || devicesRead.data?.items.some(deviceHasOwner))
+        ? 3000
+        : false,
+  });
+  return { targetsQ, targetsRead, devicesRead };
+}
+
 export type DeviceChoice = {
+  blocked?: boolean;
+  isCurrent?: () => boolean;
   /**
    * The device the first message binds the conversation to (none: no provider, or none
    * usable).
@@ -281,12 +328,7 @@ export type DeviceChoice = {
    */
   project: string | undefined;
   projectPath?: string | undefined;
-  /**
-   * Without a cloud sandbox, when none of the local devices can be used now (their
-   * machines are offline): the first send goes without a device (any permission profile), and
-   * this says why. Never set while the platform has a cloud sandbox (the kernel then makes or
-   * uses the personal device).
-   */
+  /** Why the chosen location is blocked, or why an unbound cloud draft has no device. */
   unavailable?: string;
   /**
    * Disabled while devices load. Undefined if the read fails or the person has no device and
@@ -344,9 +386,10 @@ export function useDeviceChoice(
   const te = useTranslations("devices");
   const common = useTranslations("common");
   const nameOf = useDeviceName();
-  const [picked, setPicked] = useState<string | null>(null);
-  /** The project picked, with the device it belongs to. */
-  const [pickedProject, setPickedProject] = useState<{ device: string; name: string } | null>(null);
+  const qc = useQueryClient();
+  const [picked, setPicked] = useState(preferredDevice);
+  /** Choosing a directory pins its device as well as the project name and path. */
+  const [pickedProject, setPickedProject] = useState<{ name: string; path: string } | null>(null);
   const [creating, setCreating] = useState(false);
   const list =
     fullList !== undefined && target !== undefined
@@ -358,16 +401,21 @@ export function useDeviceChoice(
   const notReady = new Set(
     target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
   );
-  // A group starts on its own device. Never send its draft to a fallback device.
-  const wanted = picked ?? preferredDevice;
-  const candidate = list === undefined ? undefined : chosenDeviceId(list, wanted, notReady);
-  const missing = preferredDevice !== null && candidate !== wanted;
+  const candidate = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
+  const missing = picked !== null && candidate !== picked;
   const id = missing ? undefined : candidate;
+  // Bind the first resolved local device, including when it was the sole option.
+  if (target !== undefined && id !== undefined && picked === null) setPicked(id);
+  const unavailable =
+    missing || (target !== undefined && !id)
+      ? { blocked: true, unavailable: t("targetNotReady") }
+      : {};
   // prefetched with the page for the device it starts on (the route's `then`)
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
     ...projectsQ,
     enabled: id !== undefined,
+    refetchOnWindowFocus: pickedProject ? "always" : false,
     retryOnMount: retryOnMountOf(projectsQ.queryKey),
   });
   const projects = projectsRead.data;
@@ -376,6 +424,7 @@ export function useDeviceChoice(
   const projectsLoading = id !== undefined && projectsRead.isPending;
   if (isPending) {
     return {
+      blocked: picked !== null,
       deviceId: undefined,
       project: undefined,
       picker: {
@@ -387,13 +436,18 @@ export function useDeviceChoice(
       },
     };
   }
-  if (list === undefined || !deviceChoiceShown(list)) {
-    return { deviceId: undefined, project: undefined, picker: undefined };
+  if (
+    list === undefined ||
+    !deviceChoiceShown(list) ||
+    (target !== undefined && !list.items.length)
+  ) {
+    return { ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
   }
   if (list.items.length === 0) {
     // nothing to pick: say what happens and offer the one next step (deviceChoiceShown: a
     // provider is on, so a device can be created)
     return {
+      ...unavailable,
       deviceId: undefined,
       project: undefined,
       picker: {
@@ -410,12 +464,23 @@ export function useDeviceChoice(
   }
   const current = list.items.find((e) => e.id === id);
   const offered = projects?.supported === true ? projects.projects : [];
-  const project =
+  const matches = (data: DeviceProjectList | undefined) =>
     pickedProject !== null &&
-    pickedProject.device === id &&
-    offered.some((p) => p.name === pickedProject.name)
-      ? pickedProject.name
-      : undefined;
+    data?.supported &&
+    data.projects.some((p) => p.name === pickedProject.name && p.path === pickedProject.path);
+  const project = matches(projects) ? pickedProject : null;
+  const lost = id !== undefined && pickedProject !== null && (!project || projectsRead.isError);
+  const isCurrent = () => {
+    if (!id) return !missing;
+    const device = qc
+      .getQueryData<DeviceList>(keys.org(orgId).devices())
+      ?.items.find((d) => d.id === id);
+    return (
+      !!device &&
+      devicePickable(device) &&
+      (!pickedProject || !!matches(qc.getQueryData<DeviceProjectList>(projectsQ.queryKey)))
+    );
+  };
   const tagOf = (e: Device) => {
     const state = deviceState(e);
     if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
@@ -438,13 +503,14 @@ export function useDeviceChoice(
       : undefined;
   return {
     deviceId: id,
-    project,
-    projectPath: offered.find((p) => p.name === project)?.path,
-    ...(missing
-      ? { unavailable: t("targetNotReady") }
-      : id === undefined && list.providers.length === 0
+    project: project?.name,
+    projectPath: project?.path,
+    isCurrent,
+    ...(lost
+      ? { blocked: true, unavailable: t("external.failures.invalid_cwd") }
+      : !missing && target === undefined && id === undefined && list.providers.length === 0
         ? { unavailable: t("deviceOffline") }
-        : {}),
+        : unavailable),
     picker: locked ?? {
       label: t("pickDevice"),
       value: name,
@@ -470,33 +536,36 @@ export function useDeviceChoice(
       ? {
           projectPicker: {
             label: t("projectGroup"),
-            value: t("freeMode"),
+            value: pickedProject?.name ?? t("freeMode"),
             disabled: true,
             notice: t("projectsLoading"),
             groups: [],
             onPick: () => {},
           },
         }
-      : id !== undefined && offered.length > 0
+      : id !== undefined && (offered.length > 0 || lost)
         ? {
             projectPicker: {
               label: t("projectGroup"),
-              value: project ?? t("freeMode"),
+              value: pickedProject?.name ?? t("freeMode"),
               groups: [
                 {
                   items: [
-                    { id: PROJECT_ITEM, label: t("freeMode"), checked: project === undefined },
+                    { id: PROJECT_ITEM, label: t("freeMode"), checked: pickedProject === null },
                     ...offered.map((p) => ({
                       id: `${PROJECT_ITEM}${p.name}`,
                       label: p.name,
-                      checked: p.name === project,
+                      checked: p.name === project?.name,
                     })),
                   ],
                 },
               ],
               onPick: (choice: string) => {
                 const name = choice.slice(PROJECT_ITEM.length);
-                setPickedProject(name === "" ? null : { device: id, name });
+                const choiceProject = offered.find((p) => p.name === name);
+                if (name && !choiceProject) return;
+                setPicked(id);
+                setPickedProject(choiceProject ?? null);
               },
             },
           }

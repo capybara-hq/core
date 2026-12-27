@@ -1619,6 +1619,210 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
   const picker = (label: string) =>
     screen.queryByRole("button", { name: new RegExp(`^${label}: `) });
 
+  const codexPath = "/?agent=target%3Aagent-codex%3Acodex";
+  const codex = (...devices: unknown[]) => targetItem("codex", "Codex CLI", devices);
+  const projects = (path: string) => ({
+    supported: true,
+    base: null,
+    projects: path ? [{ name: "core", path }] : [],
+  });
+  const choose = async (label: string, name: RegExp) => {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: new RegExp(`^${label}: `) }));
+    await user.click(await screen.findByRole("menuitemradio", { name }));
+  };
+
+  it("keeps a picked device across tool switches and never sends on the other machine", async () => {
+    const calls = stubApi({ [FIRST]: created });
+    const first = deviceOptions("e1", true);
+    const second = deviceOptions("e2", true, {
+      defaults: { model: "m2", effort: "high", mode: "build" },
+    });
+    const { client } = await renderRouteWithCache("/", {
+      ...withTargets([codex(first), targetItem("other", "Other", [first, second])]),
+      [`GET ${ORG}/agents`]: () => json(200, { agents: AGENTS.agents.slice(0, 1) }),
+    });
+    const user = userEvent.setup();
+    await choose(en.chat.pickDevice, /Build box/);
+    await user.click(_chip("Other"));
+    typeComposer("local draft");
+    await user.click(_chip("Codex CLI"));
+    await screen.findByText(en.chat.targetNotReady);
+    sendComposer();
+    expect(draftText()).toBe("local draft");
+    act(() => {
+      client.setQueryData(conversationTargetsQuery("o1").queryKey, {
+        targets: [codex(second, first)],
+      });
+    });
+    await screen.findByRole("button", { name: /Switch model: Model Two/ });
+    expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box");
+    act(() => {
+      client.setQueryData(keys.org("o1").devices(), {
+        ...DEVICES,
+        items: DEVICES.items.slice(0, 1),
+      });
+    });
+    await screen.findByText(en.chat.targetNotReady);
+    sendComposer();
+    expect(draftText()).toBe("local draft");
+    expect(calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
+  it.each(["", "/replacement"])(
+    "requires a new choice when a selected directory becomes %j",
+    async (path) => {
+      const calls = stubApi({ [FIRST]: created });
+      const { client } = await renderRouteWithCache(codexPath, {
+        ...withTargets([codex(deviceOptions("e1", true), deviceOptions("e2", true))]),
+        [`GET ${ORG}/devices/e1/projects`]: () => json(200, projects("/src/core")),
+      });
+      await choose(en.chat.projectGroup, /core/);
+      typeComposer("stay here");
+      act(() => {
+        client.setQueryData(keys.org("o1").deviceProjects("e1"), projects(path));
+      });
+      await screen.findByText(en.chat.external.failures.invalid_cwd);
+      sendComposer();
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      expect(draftText()).toBe("stay here");
+      await choose(en.chat.projectGroup, new RegExp(en.chat.freeMode));
+      sendComposer();
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+      expect(bodyOf(calls.find((c) => c.method === "POST"))).not.toHaveProperty("project");
+    },
+  );
+
+  it("starts a detected tool on the chosen machine with its own options and restores a denied draft", async () => {
+    const first = deviceOptions("e1", true);
+    const second = deviceOptions("e2", true, {
+      models: [opt("m3", "Model Three")],
+      efforts: ["max"],
+      modes: [opt("inspect", "Inspect")],
+      defaults: { model: "m3", effort: "max", mode: "inspect" },
+    });
+    const calls = stubApi({
+      [FIRST]: () => json(403, { code: "conversation.target_unavailable", message: "Denied" }),
+      [`GET ${ORG}/devices/e2/projects`]: () => json(200, projects("/repo")),
+    });
+    await renderRouteWithCache(codexPath, withTargets([codex(second, first)]));
+    await choose(en.chat.pickDevice, /Build box/);
+    await choose(en.chat.projectGroup, /core/);
+    sendComposer("keep this");
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "POST")).toBe(true));
+    await vi.waitFor(() => expect(draftText()).toBe("keep this"));
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      deviceId: "e2",
+      project: "core",
+      model: "m3",
+      effort: "max",
+      mode: "inspect",
+      target: { extension: "agent-codex", targetKey: "codex" },
+      message: { text: "keep this" },
+    });
+    expect(picker(en.chat.projectGroup)?.textContent).toContain("core");
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
+  it.each(["hidden", "missing device", "pending"])(
+    "keeps the draft for a %s local choice",
+    async (state) => {
+      const calls = stubApi({ [FIRST]: created });
+      await renderRouteWithCache(codexPath, {
+        ...withTargets(state === "hidden" ? [] : [codex(deviceOptions("e1", state !== "pending"))]),
+        [`GET ${ORG}/devices`]: () =>
+          json(200, state === "missing device" ? { ...DEVICES, items: [] } : DEVICES),
+      });
+      await screen.findByText(en.chat.targetNotReady);
+      sendComposer("wait");
+      expect(draftText()).toBe("wait");
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      expect(screen.queryByRole("button", { name: en.devices.new })).toBeNull();
+    },
+  );
+
+  it.each(["devices", "targets"])(
+    "waits for delayed %s before resolving the group device",
+    async (late) => {
+      let finish!: (value: Response) => void;
+      const delayed = new Promise<Response>((resolve) => {
+        finish = resolve;
+      });
+      const targets = [codex(deviceOptions("e1", true), deviceOptions("e2", true))];
+      const { calls, client } = await renderRouteEmptyCache(`${codexPath}&deviceId=e2`, {
+        ...withTargets(targets),
+        [`GET ${ORG}/${late === "devices" ? "devices" : "conversation-targets"}`]: () => delayed,
+        [FIRST]: created,
+      });
+      const ready =
+        late === "devices" ? keys.org("o1").conversationTargets() : keys.org("o1").devices();
+      await vi.waitFor(() => expect(client.getQueryData(ready)).toBeDefined());
+      await screen.findByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+      sendComposer("wait");
+      expect(draftText()).toBe("wait");
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+      finish(json(200, late === "devices" ? DEVICES : { targets }));
+      await vi.waitFor(() =>
+        expect(picker(en.chat.pickDevice)?.textContent).toContain("Build box"),
+      );
+      expect(draftText()).toBe("wait");
+    },
+  );
+
+  it("refreshes scoped choices on return with a bounded follow-up for delayed discovery", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const item = codex(deviceOptions("e2", true));
+    let reads = 0;
+    const calls = stubApi({
+      ...routes(),
+      [`GET ${ORG}/conversation-targets`]: () =>
+        json(200, { targets: ++reads === 1 ? [] : [item] }),
+    });
+    await renderRouteWithCache(`${codexPath}&deviceId=e2`, withTargets([]));
+    typeComposer("hold");
+    expect(reads).toBe(0);
+    act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await vi.waitFor(() => expect(reads).toBe(1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await vi.waitFor(() => expect(screen.queryByText(en.chat.targetDeviceOnly)).toBeTruthy());
+    expect(draftText()).toBe("hold");
+    expect(reads).toBe(2);
+    expect(calls.some((c) => c.url === `${ORG}/devices`)).toBe(true);
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("re-reads a fresh cache on client return and starts a managed tool without setup", async () => {
+    const detected = {
+      ...codex(
+        deviceOptions("e1", true, {
+          modes: [{ ...opt("plan", "Plan"), launch: { agent: "codex", mode: "plan" } }],
+        }),
+      ),
+      extension: "local-agents",
+    };
+    const calls = stubApi({ ...withTargets([detected]), [FIRST]: created });
+    const { navigate } = await renderRouteWithCache("/", withTargets([]));
+    await navigate("/agents");
+    await navigate("/");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "More +3" }));
+    await user.click(await screen.findByRole("option", { name: /Codex CLI/ }));
+    sendComposer("go");
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith("/chat/c9"));
+    expect(calls.filter((c) => c.method !== "GET").map((c) => c.url)).toEqual([
+      `${ORG}/conversations/first-message`,
+    ]);
+    expect(bodyOf(calls.find((c) => c.method === "POST"))).toMatchObject({
+      deviceId: "e1",
+      model: "m1",
+      effort: "low",
+      mode: "plan",
+      target: { extension: "local-agents", targetKey: "codex" },
+    });
+  });
+
   it("lists targets after agents", async () => {
     const item = targetItem("codex", "Codex CLI", [deviceOptions("e1", true)]);
     await renderRouteWithCache(
@@ -1766,6 +1970,9 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     await vi.waitFor(() => expect(draftText()).toBe("go"));
     expect(picker(en.chat.pickModel)).toBeNull();
     expect(picker(en.chat.pickEffort)).toBeNull();
+    await screen.findByText(en.chat.targetNotReady);
+    await user.click(picker(en.chat.pickDevice) as HTMLElement);
+    await user.click(await screen.findByRole("menuitemradio", { name: /Build box/ }));
     expect(picker(en.chat.pickMode)?.textContent).toContain(en.chat.effortDefault);
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     await user.click(picker(en.chat.pickMode) as HTMLElement);
@@ -2030,6 +2237,30 @@ describe("local agents on the new conversation page (local agents spec Part 2)",
     expect(calls.some((c) => c.method === "POST")).toBe(false);
     await vi.waitFor(() => expect(draftText()).toBe("go"));
   });
+
+  it.each(["device", "directory"])(
+    "rechecks the %s before accepting a pending launch",
+    async (changed) => {
+      const calls = stubApi({
+        [FIRST]: created,
+        [`GET ${ORG}/devices/e2/projects`]: () => json(200, projects("/src/core")),
+      });
+      const { client } = await renderRouteWithCache(localPath, withTargets([managed(elevated)]));
+      await choose(en.chat.projectGroup, /core/);
+      sendComposer("keep");
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog.textContent).toContain("/src/core");
+      const confirm = within(dialog).getByRole("button", { name: en.owner.confirm });
+      await act(async () => {
+        if (changed === "device")
+          client.setQueryData(keys.org("o1").devices(), { ...DEVICES, items: [] });
+        else client.setQueryData(keys.org("o1").deviceProjects("e2"), projects("/other"));
+        confirm.click();
+      });
+      await vi.waitFor(() => expect(draftText()).toBe("keep"));
+      expect(calls.some((c) => c.method === "POST")).toBe(false);
+    },
+  );
 
   it("rejects confirmation when the cache changes before React renders the new launch", async () => {
     const calls = stubApi({ [FIRST]: created });
