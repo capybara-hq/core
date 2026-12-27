@@ -6,8 +6,8 @@ Paths are under plugins/local-agents in capybara-hq/plugins. One integration bra
 1. Wave 1, plugin authority owner, high risk. In src/target.ts, src/refresh.ts and a focused
    shared selector, combine PersonalDeviceView, DeviceState and stored preferences into eligible
    devices and effective options. Replace the added-row gate on list and start. Keep the bound
-   device, launch policy and recorded retry identity. Use a passive detection path that cannot
-   initiate service consent. Test in test/target.test.ts and test/page.test.ts with no rows, two
+   device, launch policy and recorded retry identity. Use inventory from the existing startup event. Never scan tools or
+   initiate service consent from a picker read. Test in test/target.test.ts and test/page.test.ts with no rows, two
    devices, hidden preferences, stale discovery, owner loss, offline, waiting, denied, rotation,
    unknown and negative login, invalid model/effort, duplicate start and a concurrent refresh.
    Assert no cross-device calls or writes on discovery and no extra launch after retry.
@@ -20,6 +20,13 @@ Paths are under plugins/local-agents in capybara-hq/plugins. One integration bra
    Exercise setupStatus and setup with two devices. Reject malformed inputs, assert that
    the status query cannot start a service and check that only an explicit setup action
    can request startup on the selected device. Use running-only calls for passive reads.
+   Before the client wave, a high-risk launch task owns src/target.ts, src/selection.ts,
+   src/refresh.ts, src/page.ts and any required daemon launch checks. In target, page and
+   daemon tests, advance past the old freshness interval. Repeated listing, a usage read
+   and an existing conversation must issue zero inventory probes. Keep first startup and
+   manual scan, verify only the chosen tool on launch, and preserve the same message id
+   on retry. Cover removed tools, changed options, owner loss, startup refusal and safe
+   recovery. Review independently before consumption.
 3. Wave 3 after page shapes and visual confirmation, plugin UI owner, normal risk. In src/client/
    and test/client.test.ts remove the mandatory add path. Keep settings, device setup, visibility,
    refresh, usage age and a direct chat action. Check both locales and narrow and wide layouts.
