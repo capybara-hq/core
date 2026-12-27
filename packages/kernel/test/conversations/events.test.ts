@@ -423,6 +423,22 @@ describe("external conversation events", () => {
     },
   ];
 
+  it("keeps an external request purpose optional and rejects unsupported values", () => {
+    const request = EXTERNAL.find((event) => event.type === "external_request");
+    if (!request) throw new Error("Missing request fixture");
+    const withPurpose = (purpose: unknown) => ({
+      type: request.type,
+      payload: { ...request.payload, purpose },
+    });
+    expect(ConversationEventSchema.parse(request)).toStrictEqual(request);
+    for (const purpose of ["approval", "question"]) {
+      const event = withPurpose(purpose);
+      expect(ConversationEventSchema.parse(event)).toStrictEqual(event);
+    }
+    for (const purpose of ["allow", "unknown", null, true])
+      expect(ConversationEventSchema.safeParse(withPurpose(purpose)).success).toBe(false);
+  });
+
   it.each(["restarted", "stopped", "turn_ended"])("records request closure on %s", (reason) => {
     const event = { type: "external_request_closed", payload: { requestId: "r1", reason } };
     expect(ConversationEventSchema.parse(event)).toEqual(event);
