@@ -202,3 +202,21 @@ it("ignores stale requests after the run ends or a request references another co
     WHERE id = ${run.runId}`.execute(writer);
   expect(await actions()).toEqual([]);
 });
+
+it("uses only active statuses even when a terminal run lacks a finish timestamp", async () => {
+  const run = await start();
+  await question(run);
+  await approval(run);
+  for (const status of ["queued", "running", "waiting"]) {
+    await sql`UPDATE capybara.runs SET status = ${status} WHERE id = ${run.runId}`.execute(writer);
+    expect(await actions()).toEqual([root("approval"), root("question")]);
+  }
+  for (const status of ["completed", "failed", "aborted"]) {
+    await sql`UPDATE capybara.runs SET status = ${status} WHERE id = ${run.runId}`.execute(writer);
+    expect(await actions()).toEqual([]);
+  }
+  await sql`UPDATE capybara.runs SET status = 'waiting', finished_at = now() WHERE id = ${run.runId}`.execute(
+    writer,
+  );
+  expect(await actions()).toEqual([]);
+});

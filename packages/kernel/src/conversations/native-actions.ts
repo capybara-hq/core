@@ -26,7 +26,8 @@ export function nativeActionsSql(orgId: string, accountId: string) {
       FROM capybara.questions q
       JOIN capybara.runs r ON r.id=q.run_id AND r.conversation_id=q.conversation_id
       WHERE q.org_id=${orgId} AND q.status='pending' AND q.expires_at>now()
-        AND r.trigger_account_id=${accountId} AND r.finished_at IS NULL
+        AND r.trigger_account_id=${accountId}
+        AND r.status IN ('queued', 'running', 'waiting') AND r.finished_at IS NULL
         AND q.spec->>'watch' IS DISTINCT FROM 'true'
       UNION
       SELECT a.conversation_id, 'approval'::text AS action
@@ -34,7 +35,7 @@ export function nativeActionsSql(orgId: string, accountId: string) {
       JOIN capybara.runs r ON r.id=a.run_id AND r.conversation_id=a.conversation_id
       JOIN capybara.memberships m ON m.org_id=a.org_id AND m.account_id=${accountId}
       WHERE a.org_id=${orgId} AND a.status='pending' AND a.expires_at>now()
-        AND r.finished_at IS NULL AND (
+        AND r.status IN ('queued', 'running', 'waiting') AND r.finished_at IS NULL AND (
           a.requested_for=${accountId} OR (
             a.requested_for IS NULL AND a.kind<>'secure_input'
             AND r.trigger_account_id<>${accountId}
