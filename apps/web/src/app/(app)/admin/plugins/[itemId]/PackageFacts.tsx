@@ -4,7 +4,11 @@ import { useOrigin } from "../../../../../components/CatalogParts";
 import { useScopeLabel } from "../../../../../components/PluginsHead";
 import { licenseOf } from "../../../../../components/plugin-contents/from-manifest";
 import { LicenseFact } from "../../../../../components/plugin-contents/PluginContents";
-import { type CatalogItem, type CatalogItemVersion, ownerOrgOf } from "../../../../../lib/catalog";
+import {
+  type CatalogItemDetail,
+  type CatalogItemVersion,
+  ownerOrgOf,
+} from "../../../../../lib/catalog";
 
 export function PackageFacts({
   item,
@@ -12,7 +16,7 @@ export function PackageFacts({
   release,
   source,
 }: {
-  item: CatalogItem;
+  item: CatalogItemDetail["item"];
   latest: CatalogItemVersion | undefined;
   release: CatalogItemVersion | undefined;
   source: string;
