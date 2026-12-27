@@ -4,6 +4,7 @@ import { type Selectable, sql } from "kysely";
 import type { DeviceWorkBindingsTable, KernelSchemaDb } from "../db/kernel-schema.js";
 import { closeTreeRequests } from "../device-access/host-decisions.js";
 import { coversLocalAgent } from "../device-access/host-scope.js";
+import { replaceLocalLaunch } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -394,6 +395,7 @@ export async function reserveTree(
     grant,
     extra,
   );
+  await replaceLocalLaunch(db, k, result.bindingId, p, consents, extra);
   if (initiator === "agent") await supersedePersonMode(db, outbox, k);
   await db
     .updateTable("device_service_placements")

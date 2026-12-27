@@ -427,6 +427,36 @@ describe("terminal tree handoff", () => {
     }
   });
 
+  it("keeps each resume hint on its own terminal receipt in mixed and repeated batches", () => {
+    for (const resume of ["attempt", "new_conversation", "unknown"] as const) {
+      const event: ExternalEvent = { ...ended, payload: { ...ended.payload, resume } };
+      const batch = [turn, event, event, ended];
+      expect(parseExternalEvents(batch)).toStrictEqual(batch);
+    }
+  });
+
+  it("drops malformed hints without losing the receipt or coercing the value", () => {
+    const receipt = { ...ended, payload: { ...ended.payload, error: "driver exited" } };
+    for (const resume of [
+      undefined,
+      null,
+      false,
+      1,
+      "",
+      "Attempt",
+      "attempt ",
+      "resume",
+      ["attempt"],
+      { toString: () => "attempt" },
+    ]) {
+      const event = { ...receipt, payload: { ...receipt.payload, resume } };
+      expect(parseExternalEvents([turn, event])).toStrictEqual([turn, receipt]);
+    }
+    expect(() =>
+      parseExternalEvents([{ ...ended, payload: { ...ended.payload, resume: null, tag: "tag" } }]),
+    ).toThrow(/tag/);
+  });
+
   it("refuses partial, malformed or over-specified terminal identities", () => {
     for (const bad of [
       { service: "agents" },

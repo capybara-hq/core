@@ -11,6 +11,15 @@ import { ApiClientError } from "../api";
  * read instead of restarting it. Leave imperative continuation reads alone; the new
  * first page's generation discards their result without reporting a user error. */
 export function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
+  // A disabled drawer observer can keep an inactive first page in flight. Its
+  // late success would undo this invalidation without a fresh read on return.
+  if (queryKey.at(-1) === "conversationGroups") {
+    void qc.cancelQueries({
+      queryKey,
+      type: "inactive",
+      predicate: (q) => q.queryKey.length === queryKey.length + 1,
+    });
+  }
   const first: QueryFilters = {
     type: "active",
     predicate: (q) => q.state.data === undefined,

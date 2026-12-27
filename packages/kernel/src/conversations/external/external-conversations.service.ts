@@ -62,6 +62,8 @@ import { LockService } from "../../infra/lock/lock.service.js";
 import { OutboxService } from "../../infra/outbox/outbox.service.js";
 import { QueueModule } from "../../infra/queue/queue.module.js";
 import { KERNEL_LOGGER } from "../../infra/tokens.js";
+import { InvalidationHints } from "../../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../../invalidation/invalidation-hints.module.js";
 import { linkSignals } from "../../linked-signal.js";
 import type { KernelLogger } from "../../log.js";
 import {
@@ -400,6 +402,7 @@ export class ExternalConversationsService {
     private readonly inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">,
     @Inject(DeviceTargets) private readonly targetsByDevice: DeviceTargets,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
     @Inject(ConversationLocations) private readonly locations: ConversationLocations,
   ) {}
 
@@ -1973,6 +1976,7 @@ export class ExternalConversationsService {
           this.outbox,
           { orgId, accountId, deviceId, conversationId },
           event.payload,
+          this.hints,
         );
         if (ended) terminal.add(event.payload.treeId);
       }
@@ -2301,6 +2305,7 @@ const EXTERNAL_CALLS_QUEUE_MODULE = QueueModule.registerQueue(EXTERNAL_CALLS_QUE
  */
 @Module({
   imports: [
+    InvalidationHintsModule,
     ConversationLocationsModule,
     ExtensionsModule,
     DialInRelayModule,

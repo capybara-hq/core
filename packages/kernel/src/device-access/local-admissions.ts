@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   DeviceAccessError,
+  type ExternalEvent,
   localAgentModeDigest,
   localAgentModePolicy,
   parseServiceAdmission,
@@ -26,6 +27,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import {
   closed,
@@ -40,6 +43,7 @@ import {
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
 import { firstConsent, missing, restarting } from "./host-intents.js";
+import { currentLaunch, invalidateReplacedLaunch } from "./local-launches.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -113,7 +117,8 @@ export async function mirrorTreeEnd(
   db: KernelSchemaDb,
   outbox: Owed,
   who: LocalOwner,
-  tree: TreeStop,
+  tree: Extract<ExternalEvent, { type: "tree_ended" }>["payload"],
+  hints: HintPublisher,
 ) {
   if (tree.service !== LOCAL_SERVICE) return false;
   const { orgId, deviceId, accountId, conversationId } = who;
@@ -142,6 +147,19 @@ export async function mirrorTreeEnd(
     .executeTakeFirst();
   if (seen) return true;
   if (!(await endLocalTree(db, outbox, who, tree))) return false;
+  const resume = tree.resume ?? "unknown";
+  const launch = await currentLaunch(db, {
+    ...who,
+    service: tree.service,
+    placementId: tree.placementId,
+    treeId: tree.treeId,
+  })
+    .set({ death_reported: true, resume })
+    .where("death_reported", "=", false)
+    .returning(["outcome", "stop_acknowledged"])
+    .executeTakeFirst();
+  if (launch?.outcome === "accepted" && (!launch.stop_acknowledged || resume !== "unknown"))
+    publishConversationState(hints, accountId);
   await db
     .insertInto("device_host_decisions")
     .values({
@@ -253,6 +271,7 @@ export class LocalAdmissions {
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
   ) {}
   private get db() {
@@ -574,6 +593,7 @@ export class LocalAdmissions {
         if (!retry) throw reject();
       }
     }
+    if (!b) await invalidateReplacedLaunch(this.db, key, this.hints);
     const { bindingId } = b
       ? { bindingId: b.id }
       : await reserveTree(this.db, this.outbox, {
@@ -696,6 +716,16 @@ export class LocalAdmissions {
         .execute();
       return;
     }
+    // Mirror delivery holds the conversation while it locks the binding and
+    // closes message claims. Serialize before taking those locks in reverse.
+    if (a.action.kind === "launch")
+      await this.db
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", a.conversationId)
+        .forNoKeyUpdate()
+        .executeTakeFirst();
     const outcome = unsent ? "unsent" : dispatchReceipt(raw);
     if (a.action.kind !== "answer") {
       const recorded = await this.db
@@ -716,11 +746,29 @@ export class LocalAdmissions {
         .executeTakeFirst();
       if (!recorded) return;
     }
-    if (
+    const accepted =
       outcome === "accepted" &&
-      (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)))
-    )
-      return;
+      (a.action.kind !== "launch" || (await confirmTree(this.db, a, p.revision)));
+    if (!accepted) await this.closeUnconfirmed(p, outcome);
+    // A committed death can precede the correlated launch reply. Keep that
+    // reply even when the stopped binding cannot transition back to running.
+    if (a.action.kind === "launch") {
+      const launch = await currentLaunch(this.db, a)
+        .set({ outcome })
+        .where("binding_id", "=", p.bindingId)
+        .where("outcome", "is", null)
+        .returning(["death_reported", "stop_acknowledged"])
+        .executeTakeFirst();
+      if (outcome === "accepted" && (launch?.death_reported || launch?.stop_acknowledged))
+        publishConversationState(this.hints, a.accountId);
+    }
+  }
+  private async closeUnconfirmed(
+    p: Prepared,
+    outcome: ReturnType<typeof dispatchReceipt> | "unsent",
+  ) {
+    const a = p.admission;
+    const { orgId, deviceId } = a;
     if (outcome === "placement_sealed")
       await sealPlacement(this.db, this.outbox, {
         orgId,

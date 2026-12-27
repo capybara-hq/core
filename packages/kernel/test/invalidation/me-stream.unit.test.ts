@@ -113,6 +113,23 @@ function setup(o: { max?: number; recheckMs?: number } = {}) {
   return { runtime, bus, state, streams, open };
 }
 
+it("forwards conversation state only from the signed-in account topic", async () => {
+  const t = setup();
+  const s = await t.open();
+  s.h.begin();
+  try {
+    const hint = { kind: "conversation-state" };
+    t.bus.publish("acct.a2", hint);
+    t.bus.publish(orgRoleTopic("o1", "member"), hint);
+    t.bus.publish("acct.a1", { ...hint, conversationId: "c1" });
+    expect(s.chunks).toEqual([]);
+    t.bus.publish("acct.a1", hint);
+    expect(s.chunks).toEqual(['event: hint\ndata: {"kind":"conversation-state"}\n\n']);
+  } finally {
+    s.h.close();
+  }
+});
+
 describe("MeStreams per-account cap", () => {
   it("at limit 1, ten opens leave exactly one stream", async () => {
     const t = setup({ max: 1 });

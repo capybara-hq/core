@@ -400,6 +400,27 @@ it.each(["exec", "background", "legacy"] as const)(
   },
 );
 
+it("blocks a late foreign launch before the conversation cascade", async () => {
+  await sql`INSERT INTO capybara.device_local_launches
+    (org_id,conversation_id,account_id,device_id,machine_id,epoch,instance_id,service,digest,
+     placement_id,tree_id,binding_id,mode_id,mode_revision,host_consent_id,host_consent_revision,
+     service_consent_id,service_consent_revision,death_reported,stop_acknowledged)
+    VALUES (${target.orgId},${target.conversationId},'other','device',gen_random_uuid(),'epoch',
+      'instance','local-agents.agents','digest','placement','tree','binding','mode',1,'host',1,'service',1,true,true)`.execute(
+    raw,
+  );
+  expect(await batch(true)).toBe("blocked");
+  const repaired = await db
+    .updateTable("device_local_launches")
+    .set({ account_id: "owner" })
+    .where("org_id", "=", target.orgId)
+    .where("conversation_id", "=", target.conversationId)
+    .executeTakeFirst();
+  expect(repaired.numUpdatedRows).toBe(1n);
+  expect(await batch(true)).toBe("done");
+  expect(await db.selectFrom("device_local_launches").select("account_id").execute()).toEqual([]);
+});
+
 it("closes pending consent but holds approved starts until dispatch or expiry", async () => {
   await sql`INSERT INTO capybara.device_host_decisions
     (id,org_id,device_id,account_id,conversation_id,kind,turn_id,scope,expires_at)

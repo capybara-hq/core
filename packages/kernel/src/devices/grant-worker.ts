@@ -8,6 +8,7 @@ import {
 import { Inject, Injectable } from "@nestjs/common";
 import { sql } from "kysely";
 import { HostPlacements } from "../device-access/host-placements.js";
+import { acknowledgeLocalStop } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -15,6 +16,7 @@ import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import type { KernelLogger } from "../log.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
 import { ProviderEmergencyStop } from "../sandbox/provider-emergency-stop.js";
@@ -48,6 +50,7 @@ export class GrantWorker {
     @Inject(HostPlacements) private readonly placements: HostPlacements,
     @Inject(ProviderEmergencyStop) private readonly emergency?: ProviderEmergencyStop,
     @Inject(KERNEL_LOGGER) private readonly log?: Pick<KernelLogger, "warn">,
+    @Inject(InvalidationHints) private readonly hints?: InvalidationHints,
   ) {}
   private async lock({ orgId, deviceId }: Device) {
     const d = await this.db
@@ -403,7 +406,10 @@ export class GrantWorker {
           });
         }
       }
-    } else await settleStop(this.db.db, treeStopTarget(b));
+    } else {
+      await settleStop(this.db.db, treeStopTarget(b));
+      await acknowledgeLocalStop(this.db.db, b, this.hints);
+    }
     await this.db
       .deleteFrom("device_work_dependencies")
       .where("org_id", "=", job.orgId)

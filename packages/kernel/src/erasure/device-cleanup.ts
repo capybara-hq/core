@@ -71,6 +71,7 @@ const scopedDeviceReferences = [
   "device_service_event_cursors",
   "device_service_events",
   "device_host_decisions",
+  "device_local_launches",
   "device_docker_service_tags",
   "device_provider_stop_evidence",
   "device_provider_allocations",
@@ -185,6 +186,7 @@ export class AccountDeviceCleanup {
         AND (i.org_id<>${orgId} OR i.account_id<>${accountId} OR EXISTS (
           SELECT FROM capybara.conversations c WHERE c.id IN (i.conversation_id,i.root_conversation_id)))
       UNION ALL SELECT FROM capybara.device_conversation_notices WHERE device_id=${device.id}
+      UNION ALL SELECT FROM capybara.device_local_launches WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.device_instances WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_host_services WHERE device_id=${device.id} AND org_id<>${orgId}
       UNION ALL SELECT FROM capybara.device_host_service_starts WHERE device_id=${device.id} AND org_id<>${orgId}

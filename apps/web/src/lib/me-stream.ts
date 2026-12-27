@@ -6,7 +6,7 @@ import { onForeground } from "./sse";
  * one org. The kernel's frames:
  *
  * - `event: hint`, data exactly `{"kind": …}` (no other field): something the inbox, the requests,
- *   the capabilities or the platform inbox show changed;
+ *   the capabilities, the platform inbox or the conversation groups show changed;
  * - `event: error`, data `{"code"}`: the stream ended for good (membership, account or
  *   credential); no automatic reconnect;
  * - `event: closed`, data `{"reason":"superseded"}`: a newer stream of the account replaced this
@@ -20,7 +20,13 @@ import { onForeground } from "./sse";
  */
 
 /** The hint kinds (the kernel's `HINT_KINDS`, `invalidation/hints.ts`; the web never imports it). */
-export const HINT_KINDS = ["inbox", "requests", "capabilities", "platform-inbox"] as const;
+export const HINT_KINDS = [
+  "inbox",
+  "requests",
+  "capabilities",
+  "platform-inbox",
+  "conversation-state",
+] as const;
 export type HintKind = (typeof HINT_KINDS)[number];
 
 const isHintKind = (v: unknown): v is HintKind =>

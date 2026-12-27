@@ -64,7 +64,7 @@ export function groupsViewKey(s: ConversationSearch = {}): string {
 export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) =>
   defineQuery({
     key: keys.org(orgId).conversationGroups(groupsViewKey(search)),
-    fn: () => listConversationGroups(orgId, search),
+    fn: ({ signal }) => listConversationGroups(orgId, search, signal),
     freshness: "live",
   });
 

@@ -129,6 +129,8 @@ const ICONS = {
   globe: "globe",
   // The composer's + menu (§6.16.30): Project files, a file of the device's project.
   folder: "folder",
+  // The conversation sidebar marks a confirmed local process stop.
+  power: "power",
 };
 
 const entries = Object.entries(ICONS).map(([name, file]) => {

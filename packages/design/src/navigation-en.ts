@@ -31,6 +31,10 @@ export const navigationEnglish = {
   "sidebar.needsApproval": "Needs approval",
   "sidebar.needsReply": "Needs reply",
   "sidebar.pending": "Pending",
+  "sidebar.stoppedAttempt": "Local process stopped. Send a message to try to resume the session.",
+  "sidebar.stoppedNew": "Local process stopped. Start a new conversation to continue.",
+  "sidebar.stoppedUnknown":
+    "Local process stopped. It’s unclear if the session can resume on your next message.",
   "sidebar.noMatch": "No matching conversations",
   "sidebar.archived": "Archived · {n}",
   "sidebar.archivedBack": "Back to conversations: Archived · {n}",

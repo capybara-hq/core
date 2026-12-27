@@ -228,6 +228,66 @@ it("erases an account's device delegations while preserving other accounts' rows
   ).toEqual([{ id: "owner-grant-kept" }]);
 });
 
+it("erases only the subject's local launch and protects foreign evidence before cascade", async () => {
+  const db = kernelDb(pool);
+  const orgId = "launch-org";
+  const subject = "launch-subject";
+  const other = "launch-other";
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('launch-org','launch-org','Launch');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('launch-subject','Erased','disabled',true),('launch-other','Preserved','active',false);
+    INSERT INTO capybara.conversations(id,org_id,account_id,kind,external)
+      VALUES ('launch-one','launch-org','launch-other','external','{}'),
+             ('launch-two','launch-org','launch-other','external','{}');
+  `.execute(db);
+  const launch = (conversation_id: string, account_id: string) => ({
+    org_id: orgId,
+    conversation_id,
+    account_id,
+    device_id: account_id,
+    machine_id: randomUUID(),
+    epoch: "epoch",
+    instance_id: "instance",
+    service: "local-agents.agents",
+    digest: "digest",
+    placement_id: randomUUID(),
+    tree_id: randomUUID(),
+    binding_id: randomUUID(),
+    mode_id: randomUUID(),
+    mode_revision: 1,
+    host_consent_id: randomUUID(),
+    host_consent_revision: 1,
+    service_consent_id: randomUUID(),
+    service_consent_revision: 1,
+    outcome: "accepted",
+    death_reported: true,
+    stop_acknowledged: true,
+    resume: null,
+  });
+  const kept = launch("launch-two", other);
+  await db
+    .insertInto("device_local_launches")
+    .values([launch("launch-one", subject), kept])
+    .execute();
+  const residual = () =>
+    asPlatform("verify local launch cleanup", () => accountResidual(db, subject));
+  expect(await residual()).toBe("account-reference-device_local_launches");
+  await withOrgScope(orgId, async () => {
+    expect(await accountRootBlocker(db, orgId, other)).toBe("shared-conversation-tree");
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId))).toEqual(
+      { removed: 1 },
+    );
+    expect(await accountRootBlocker(db, orgId, other)).toBeUndefined();
+  });
+  expect(await residual()).toBeUndefined();
+  const rows = () =>
+    db.selectFrom("device_local_launches").selectAll().where("org_id", "=", orgId).execute();
+  expect(await rows()).toEqual([kept]);
+  await db.deleteFrom("conversations").where("org_id", "=", orgId).execute();
+  expect(await rows()).toEqual([]);
+});
+
 it("clears an erased account's decision on a directory of another person's conversation", async () => {
   const db = kernelDb(pool);
   await sql`INSERT INTO capybara.orgs(id,slug,name) VALUES('dirs','dirs','Dirs');

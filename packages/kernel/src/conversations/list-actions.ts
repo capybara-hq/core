@@ -9,6 +9,7 @@ import {
   visibleConversations,
 } from "./conversation-lists.js";
 import { externalActions } from "./external/external-actions.js";
+import { attachLocalProcesses } from "./external/local-processes.js";
 import { nativeActionsSql } from "./native-actions.js";
 import type { ConversationListRow } from "./service/types.js";
 
@@ -35,7 +36,7 @@ function add(map: Map<string, Set<PendingAction>>, key: string, action: PendingA
  * returned locations, never the extra location used to detect a next page. On overflow
  * only the returned rows need labels. A pending category never grants decision authority.
  */
-export async function attachPendingActions(
+export async function attachSidebarHints(
   db: KernelDb,
   scope: Scope,
   opts: Filters & { interactive?: boolean },
@@ -87,4 +88,11 @@ export async function attachPendingActions(
   }
   for (const group of groups) assign(group, byGroup.get(group.key));
   for (const conversation of conversations) assign(conversation, byId.get(conversation.id));
+  // A replacement can commit between snapshots. Keep a pending decision visible
+  // and never pair it with an end from a different launch.
+  await attachLocalProcesses(
+    db,
+    scope,
+    conversations.filter((c) => !c.pendingActions?.length),
+  );
 }
