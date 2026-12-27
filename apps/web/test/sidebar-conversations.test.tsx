@@ -4,7 +4,7 @@ import {
   Sidebar,
   type SidebarProps,
 } from "@capybara-hq/design";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
@@ -179,6 +179,68 @@ describe("confirmed local process stops", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([true, false])(
+    "does not revive an expired stop when returning to a filter (online %s)",
+    async (online) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const page = (title: string, resume?: string) =>
+          json(200, {
+            groups: [
+              {
+                ...mac,
+                conversations: [{ ...local("Recent", resume), title, activity: "waiting" }],
+              },
+            ],
+            next: null,
+          });
+        let confirmed = true;
+        let release: (response: Response) => void = () => {};
+        const waitingUrl = `${url}?state=waiting`;
+        const calls = stubApi({
+          [url]: () => page("All", confirmed ? "attempt" : undefined),
+          [waitingUrl]: () =>
+            confirmed
+              ? page("Filtered", "attempt")
+              : new Promise<Response>((resolve) => {
+                  release = resolve;
+                }),
+        });
+        show("o1");
+        await screen.findByRole("link", { name: "All" });
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        await user.click(screen.getByRole("button", { name: "筛选会话" }));
+        const select = (name: string) => user.click(screen.getByRole("radio", { name }));
+        await select("等待中");
+        await screen.findByRole("link", { name: "Filtered" });
+        expect(marks()).toHaveLength(1);
+        await select("全部");
+        await screen.findByRole("link", { name: "All" });
+        confirmed = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_100);
+        });
+        expect(marks()).toHaveLength(0);
+        onlineManager.setOnline(online);
+        await select("等待中");
+        await screen.findByRole("link", { name: "Filtered" });
+        expect(marks()).toHaveLength(0);
+        if (!online) {
+          expect(calls).toHaveLength(3);
+          await act(async () => onlineManager.setOnline(true));
+        }
+        await vi.waitFor(() => expect(calls).toHaveLength(4));
+        expect(marks()).toHaveLength(0);
+        await act(async () => release(page("Fresh", "new_conversation")));
+        await screen.findByRole("link", { name: "Fresh", description: /请新建会话/ });
+        expect(marks()).toHaveLength(1);
+      } finally {
+        onlineManager.setOnline(true);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("keeps unverified local turns filterable without announcing them as running", async () => {
     const running = { ...local("Local"), activity: "running" };

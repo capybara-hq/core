@@ -107,6 +107,15 @@ export type ConversationGroupsOptions = {
 /** The periodic reload of the groups (state dots of background conversations). */
 const GROUPS_POLL_MS = 30_000;
 
+/** Only a page seen fresh in this uninterrupted view may retain stops as it ages
+ * through a poll. Reopening a stale cached filter must wait for its own answer. */
+function useObservedStops(version: string | undefined, stale: boolean) {
+  const [observed, setObserved] = useState<string>();
+  const current = stale && observed !== version ? undefined : version;
+  if (current !== observed) setObserved(current);
+  return current !== undefined;
+}
+
 /** The archived flag of a view key (`groupsViewKey`). */
 const archivedOfKey = (k: unknown): boolean =>
   typeof k === "string" && k !== "default" && (JSON.parse(k) as [boolean])[0] === true;
@@ -300,9 +309,14 @@ export function useConversationGroups(
   const state = first ? "ready" : pending;
   // A previous filter can supply placeholder titles, never current actions or process state.
   const currentView = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
+  const showStops = useObservedStops(
+    currentView && first && !invalidated && !q.isPaused
+      ? `${owner}.${key}.${q.dataUpdatedAt}`
+      : undefined,
+    q.isStale,
+  );
   const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => ({
-    ...(currentView &&
-      !invalidated &&
+    ...(showStops &&
       c.kind === "external" &&
       c.external?.extension === "local-agents" &&
       location.kind !== "unbound" &&
