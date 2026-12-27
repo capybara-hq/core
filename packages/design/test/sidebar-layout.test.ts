@@ -82,6 +82,10 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
     expect(declsOf(selector).color).toBe("var(--cb-muted)");
   });
 
+  it("retains the primary text color on the back action in the archive", () => {
+    expect(declsOf('.cb-sidebar-archived[data-part="archived-back"]').color).toBe("var(--cb-ink)");
+  });
+
   it(".cb-sidebar-foot draws no line above the account row", () => {
     for (const r of rules.filter((x) => x.selector.includes(".cb-sidebar-foot")))
       expect(r.decls["border-top"]).toBeUndefined();
