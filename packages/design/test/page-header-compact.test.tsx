@@ -367,6 +367,17 @@ describe("compact queries (one complement of min-width 600)", () => {
 });
 
 describe("the compact detail title (spec §5.2 Classes)", () => {
+  it("wraps detail metadata before a version and status can squeeze the title to zero", async () => {
+    const { css, parseCss } = await import("./css-rules");
+    const rules = parseCss(css("shell.css"));
+    const line = rules.find(
+      (r) =>
+        r.at === "not all and (min-width: 600px)" &&
+        r.selector === '[data-template="DetailPage"] .cb-pageheader-titleline',
+    )?.decls;
+    expect(line?.["flex-wrap"]).toBe("wrap");
+  });
+
   it("a DetailPage's title may take two lines below 600; other heads keep one", async () => {
     const { css, parseCss } = await import("./css-rules");
     const rules = parseCss(css("shell.css"));
