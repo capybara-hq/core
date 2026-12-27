@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.157
+
+### Patch Changes
+
+- 7e70b27: Keep the selected segment's shadow visible when long labels are clipped on desktop. Match the selected surface to the warm dark palette and prevent borders from flashing when changing schemes.
+
 ## 0.1.0-rc.156
 
 ### Patch Changes

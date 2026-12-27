@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.264
+
+### Patch Changes
+
+- d60c3f8: Keep the selected agent and More together on desktop new conversations when names are long.
+- 4d9ecbb: Improve agent and device summaries, audit details and plugin information across screen sizes.
+- 7e70b27: Keep the selected segment's shadow visible when long labels are clipped on desktop. Match the selected surface to the warm dark palette and prevent borders from flashing when changing schemes.
+
 ## 0.1.0-rc.263
 
 ### Patch Changes
