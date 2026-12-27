@@ -1054,7 +1054,32 @@
 
 /* Align grouped conversation titles with their agent name. Keep the activity dot in the avatar column. */
 @media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-sidebar[data-mode="full"] {
+    gap: var(--cb-space-1);
+    padding-top: 6px;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-org-initial {
+    width: 28px;
+    height: 28px;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-nav {
+    gap: 0;
+  }
+  /* Inset only the paint. The navigation link still owns the entire touch row. */
+  .cb-sidebar[data-mode="full"] .cb-sidebar-item {
+    gap: 6px;
+    border-block: 5px solid transparent;
+    border-radius: 6px / 11px;
+    background-clip: padding-box;
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-item .cb-icon {
+    width: 14px;
+    height: 14px;
+  }
   .cb-sidebar-convs {
+    gap: 0;
+    padding-top: 2px;
     min-block-size: clamp(69px, 24%, 164px);
     padding-block-end: 16px;
     scroll-padding-block-end: 16px;
@@ -1087,17 +1112,10 @@
     width: 44px;
     height: 44px;
   }
-  .cb-sidebar-convs-body {
-    gap: var(--cb-space-2);
-  }
   /* In short landscape windows reserve one complete target in each scroll area. */
-  @media (max-height: 399px) {
-    .cb-sidebar[data-mode="full"] {
-      gap: 4px;
-      padding-top: 4px;
-    }
+  @media (max-height: 479px) {
     .cb-sidebar .cb-sidebar-convs {
-      min-block-size: 53px;
+      min-block-size: clamp(53px, 50% - 100px, 96px);
       padding-block-end: 0;
       scroll-padding-block-end: 0;
       mask-image: none;

@@ -381,6 +381,10 @@ test.describe("touch conversation groups", () => {
       await sidebar.evaluate((el, height) => {
         el.style.height = `${height}px`;
       }, height);
+      const current = sidebar.locator('.cb-sidebar-item[aria-current="page"]');
+      await expect(current).toHaveCSS("height", "44px");
+      await expect(current).toHaveCSS("background-clip", "padding-box");
+      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "28px");
       const list = sidebar.locator(".cb-sidebar-convs");
       const last = list.locator('[data-part="conversation"]').last();
       await last.focus();
@@ -395,7 +399,7 @@ test.describe("touch conversation groups", () => {
             return (
               !!area &&
               row.top >= area.top &&
-              row.bottom <= area.bottom - (innerHeight < 400 ? 0 : 16)
+              row.bottom <= area.bottom - (innerHeight < 480 ? 0 : 16)
             );
           }),
         )
