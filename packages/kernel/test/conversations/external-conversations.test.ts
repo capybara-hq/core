@@ -828,6 +828,67 @@ describe("later calls", () => {
     }
   });
 
+  it("only shows open external categories to the session owner and refreshes on answer and close", async () => {
+    const id = await startConversation("external categories");
+    const request = (requestId: string, purpose?: "question" | "approval"): ExternalEvent => ({
+      type: "external_request",
+      payload: {
+        treeId: "tree",
+        turnId: "turn",
+        requestId,
+        ...(purpose && { purpose }),
+        title: "Secret approval prompt",
+        options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
+      },
+    });
+    const append = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
+      );
+    await append([request("legacy"), request("q", "question"), request("a", "approval")]);
+    const tag = randomUUID();
+    await db.updateTable("conversations").set({ title: tag }).where("id", "=", id).execute();
+    const path = `/api/v1/orgs/${orgId}/conversations`;
+    const url = `${path}/groups?q=${tag}`;
+    const read = async () => {
+      const r = await owner({ method: "GET", url });
+      expect(r.statusCode, r.body).toBe(200);
+      expect(r.body).not.toContain("Secret approval prompt");
+      return r.json() as { groups: { key: string; conversations: { id: string }[] }[] };
+    };
+    const initial = await read();
+    const pendingActions = ["approval", "question", "unknown"];
+    expect(initial.groups).toMatchObject([
+      { pendingActions, conversations: [{ id, pendingActions }] },
+    ]);
+    const { token } = await apiTokensFor(db).createPersonal(ownerId, { name: "list" });
+    const res = await k.http.inject({
+      method: "GET",
+      url,
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.body).toContain(id);
+    expect(res.body).not.toContain("pendingActions");
+    expect((await other({ method: "GET", url })).json()).toMatchObject({ groups: [] });
+    const answer = await owner({
+      method: "POST",
+      url: `${path}/${id}/external-requests/a`,
+      payload: { optionId: "yes" },
+    });
+    expect(answer.statusCode, answer.body).toBe(202);
+    expect((await read()).groups).toMatchObject([{ pendingActions: ["question", "unknown"] }]);
+    await append(
+      ["legacy", "q"].map((requestId) => ({
+        type: "external_request_closed",
+        payload: { requestId, reason: "cancelled" },
+      })),
+    );
+    const resolved = await read();
+    expect(resolved.groups).toMatchObject([{ conversations: [{ id }] }]);
+    expect(JSON.stringify(resolved)).not.toContain("pendingActions");
+  });
+
   it("answer is accepted once and reaches the target", async () => {
     const id = await startConversation("ask me");
     await withOrgScope(orgId, () =>

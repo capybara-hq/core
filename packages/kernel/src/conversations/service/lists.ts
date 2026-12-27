@@ -17,6 +17,7 @@ import {
   visibleConversations,
 } from "../conversation-lists.js";
 import { TARGET_POINT } from "../external/external-calls.js";
+import { attachPendingActions } from "../list-actions.js";
 import { toUsage, toView, usageSums } from "./sql-helpers.js";
 import {
   COLUMNS,
@@ -104,6 +105,9 @@ export async function listMineConversations(
   if (cursor && rows.length === 0 && !(await cursor.anchor.executeTakeFirst())) return missing;
   const page = rows.slice(0, opts.limit);
   const conversations = await listRows(host, orgId, accountId, page);
+  if (opts.locationKey) {
+    await attachPendingActions(host.db, scope, opts, { conversations });
+  }
   const last = page.at(-1);
   const next = rows.length > opts.limit ? (last?.row_cursor ?? last?.id ?? null) : null;
   return {
@@ -150,9 +154,13 @@ export async function listConversationGroups(
   const views = await listRows(host, orgId, accountId, rows);
   let current: ConversationGroup | undefined;
   let cursor: string | null = null;
+  let next: string | null = null;
   for (const [i, row] of rows.entries()) {
     if (current?.key !== row.group_key) {
-      if (groups.length === opts.limit) return { ...summary, groups, next: cursor };
+      if (groups.length === opts.limit) {
+        next = cursor;
+        break;
+      }
       current = {
         key: row.group_key,
         location: locationOf(row),
@@ -178,7 +186,8 @@ export async function listConversationGroups(
       .executeTakeFirst();
     if (!anchor) return { ...summary, groups, next: null, cursorMissing: true };
   }
-  return { ...summary, groups, next: null };
+  await attachPendingActions(host.db, scope, opts, { groups });
+  return { ...summary, groups, next };
 }
 
 export async function listConversationSubagents(

@@ -458,10 +458,8 @@ export class ConversationsController {
   }
 
   /**
-   * My conversations, most recently updated first, each with its agent (null for an external
-   * conversation; `target` keeps one target's, local agents spec Part 2): `next` is the next page's
-   * cursor (passed back as `after`), null when there are no more; `total` counts every match of
-   * the filters and comes only when asked (`withTotal=true`) on the first page (no `after`).
+   * My conversations by recency, with each agent (null for external targets). Pass next as after.
+   * Only the first page with withTotal=true includes the total count of all matching rows.
    */
   @Get()
   @OrgAction("agents.use")
@@ -472,6 +470,7 @@ export class ConversationsController {
   ): Promise<HistoryPage> {
     const p = requireUser(principal);
     return this.conversations.listMine(org.orgId, p.account.id, {
+      interactive: p.via === "session" && !!p.sessionId,
       limit: q.limit,
       total: q.withTotal === "true" && q.after === undefined,
       facets: q.withFacets === "true",
@@ -496,6 +495,7 @@ export class ConversationsController {
   ): Promise<GroupsPage> {
     const p = requireUser(principal);
     return this.conversations.listGroups(org.orgId, p.account.id, {
+      interactive: p.via === "session" && !!p.sessionId,
       perGroup: q.perGroup,
       limit: q.limit,
       ...(q.after !== undefined && { after: q.after }),

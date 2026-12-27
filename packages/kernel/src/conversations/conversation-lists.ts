@@ -66,12 +66,12 @@ function targetIs(t: ConversationTargetRef, ref: string) {
     AND ${ext}->>'extension' = ${t.extension} AND ${ext}->>'targetKey' = ${t.targetKey})`;
 }
 
-interface Scope {
+export interface Scope {
   orgId: string;
   accountId: string;
   serving: string[];
 }
-interface Filters {
+export interface Filters {
   conversationId?: string;
   agentId?: string;
   deviceId?: string;
@@ -83,6 +83,7 @@ interface Filters {
 }
 
 export interface GroupOptions {
+  interactive?: boolean;
   perGroup: number;
   limit: number;
   after?: string;
@@ -102,7 +103,11 @@ type Location =
   | (DeviceLabel & { kind: "device" })
   | (DeviceLabel & { kind: "project"; project: { name: string; path: string } });
 
+export type PendingAction = "approval" | "question" | "unknown";
+
 export interface ConversationGroup {
+  /** Includes matching conversations beyond the current row page. */
+  pendingActions?: PendingAction[];
   key: string;
   location: Location;
   total: number;
@@ -124,7 +129,7 @@ export interface GroupsPage {
 
 // JSON framing preserves exact path bytes and distinguishes a device-only binding from a
 // directory. This is a scoped identifier only. It never substitutes for the visibility predicate.
-const locationKey = sql<string>`encode(sha256(convert_to(jsonb_build_array(
+export const locationKey = sql<string>`encode(sha256(convert_to(jsonb_build_array(
   conversations.org_id, conversations.account_id, conversations.device_id,
   CASE WHEN conversations.device_id IS NOT NULL THEN conversations.project_path END
 )::text, 'UTF8')), 'hex') COLLATE "C"`;
