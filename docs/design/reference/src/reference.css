@@ -948,6 +948,11 @@ div.r-textarea textarea {
   line-height: var(--cb-type-small-line);
   text-align: left;
 }
+.r-sb-archived:not([data-back]) {
+  border-top: 1px solid var(--cb-line-soft);
+  height: var(--cb-row-roomy);
+  font-size: var(--cb-type-body-size);
+}
 .r-sb-archived[data-back="true"] {
   color: var(--cb-ink);
   font-weight: 600;
@@ -955,7 +960,7 @@ div.r-textarea textarea {
 .r-group-head {
   display: flex;
   align-items: center;
-  height: var(--cb-row-dense);
+  height: var(--cb-row-default);
   padding-right: var(--cb-space-1);
   border-radius: var(--cb-radius-sm);
 }
@@ -969,11 +974,11 @@ div.r-textarea textarea {
   gap: var(--cb-space-1);
   min-width: 0;
   height: 100%;
-  padding: 0 var(--cb-pad-dense-x);
+  padding: 0 var(--cb-space-1);
   border: 0;
   background: transparent;
-  color: var(--cb-ink);
-  font-size: var(--cb-type-small-size);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-body-size);
   font-weight: 500;
   line-height: var(--cb-type-small-line);
   text-align: left;
@@ -985,7 +990,7 @@ div.r-textarea textarea {
   gap: var(--cb-space-1);
   height: var(--cb-space-8);
   padding: 0 var(--cb-space-1) 0 var(--cb-space-4);
-  border-radius: var(--cb-radius-sm);
+  border-radius: var(--cb-radius-md);
 }
 .r-conv-row[data-current="true"] {
   background: var(--cb-sidebar-active);
@@ -1001,16 +1006,16 @@ div.r-textarea textarea {
   display: grid;
   flex: none;
   place-items: center;
-  width: 16px;
-  height: 16px;
+  width: var(--cb-space-5);
+  height: var(--cb-space-5);
   border-radius: 50%;
   background: var(--cb-hover);
   font-size: var(--cb-type-micro-size);
 }
 .r-conv-dot {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
+  right: -2px;
+  bottom: -2px;
   flex: none;
   width: 6px;
   height: 6px;
