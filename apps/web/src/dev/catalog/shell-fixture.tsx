@@ -95,20 +95,24 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
       ? {}
       : { inbox: { href: href(n.id), ...(n.count !== undefined ? { count: n.count } : {}) } };
   const toGroup = (g: FixtureGroup): SidebarGroup => ({
-    agentId: g.agentId,
-    agentName: g.agentName,
+    key: g.key,
+    title: g.title,
+    kind: g.kind,
+    count: g.count,
     conversations: g.conversations.map((c) => ({
       id: c.id,
       title: o.activeTitle !== undefined && c.id === o.activeConversation ? o.activeTitle : c.title,
       startedAt: wallClock(c.startedAt),
+      updatedAt: wallClock(c.updatedAt),
+      agentName: c.agentName,
       href: href(c.id),
       activity: c.activity ?? null,
     })),
     more: g.more,
     onMore: noop,
-    onNew: noop,
+    ...(g.kind !== "unbound" ? { onNew: noop } : {}),
   });
-  const groups = o.archived
+  const groups: FixtureGroup[] = o.archived
     ? GROUPS_FIXTURE.slice(1).map((g) => ({
         ...g,
         conversations: g.conversations.map(({ activity: _, ...c }) => c),
@@ -119,6 +123,17 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
         ? MANY_GROUPS_FIXTURE
         : GROUPS_FIXTURE;
   const filter = o.filter ?? { q: "", state: "all" as const };
+  const visibleGroups = groups.flatMap((group) => {
+    if (filter.state === "all" && !filter.q) return [toGroup(group)];
+    const conversations = group.conversations.filter(
+      (row) =>
+        (filter.state === "all" || row.activity === filter.state) &&
+        (!filter.q || row.title?.toLocaleLowerCase().includes(filter.q.toLocaleLowerCase())),
+    );
+    return conversations.length
+      ? [toGroup({ ...group, conversations, count: conversations.length, more: false })]
+      : [];
+  });
   if (o.context === "setup") return setupSidebarProps(o, href);
   return {
     context:
@@ -149,7 +164,7 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
     activeNav: o.active ?? "",
     conversations: {
       state: o.state === "loading" || o.state === "error" ? o.state : "ready",
-      groups: o.state === undefined ? groups.map(toGroup) : [],
+      groups: o.state === undefined ? visibleGroups : [],
       ...(o.activeConversation ? { activeId: o.activeConversation } : {}),
       moreGroups: o.groups === "many" && MANY_GROUPS_MORE,
       onMoreGroups: noop,

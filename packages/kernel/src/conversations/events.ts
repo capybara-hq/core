@@ -2452,16 +2452,14 @@ export const ConversationEventSchema = z.discriminatedUnion("type", [
       status: z.enum(["running", "done", "failed"]),
     }),
   ),
-  /**
-   * A choice the target asks the person to make. Not model-visible; external conversations have
-   * no runs, no DriftReason.
-   */
+  /** A request to the person. Its purpose is for display only. No model input or DriftReason. */
   ev(
     "external_request",
     z.object({
       treeId: externalId,
       turnId: externalId,
       requestId: externalId,
+      purpose: z.enum(["question", "approval"]).optional(),
       title: externalTitle,
       detail: externalText.optional(),
       options: z

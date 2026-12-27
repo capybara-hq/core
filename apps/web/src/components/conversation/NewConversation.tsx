@@ -29,6 +29,7 @@ import {
 import {
   type FirstMessageRequest,
   type LocalLaunch,
+  type LocationRef,
   submitFirstMessage,
 } from "../../lib/conversations";
 import { deviceHasOwner } from "../../lib/devices";
@@ -69,10 +70,14 @@ import {
   type FirstMessageAttempt,
   firstMessageControls,
   firstMessageIntent,
+  firstMessagePlace,
   isRecoverable,
   recoverableFor,
+  refusedProject,
   retryFirstMessage,
+  reviewScope,
   settleFirstMessage,
+  shouldRefreshDevice,
   startFirstMessage,
 } from "./first-message-attempt";
 import { LaunchReview } from "./LocalMode";
@@ -80,6 +85,7 @@ import { PendingBubbles, usePendingSends } from "./PendingBubbles";
 import { PROFILE_KEY, usePermissionChoice } from "./PermissionPicker";
 import { PlanningBlock } from "./Thread";
 import type { SendResult } from "./useConversation";
+import { useDraftLocation } from "./useDraftLocation";
 import {
   cloudSelection,
   useDeviceChoice,
@@ -115,17 +121,7 @@ function ReadyConversation({
 const SUMMARY_CHARS = 40;
 
 /**
- * A new conversation (`/`, the home, spec §5.2, agent profile design §4): the greeting, the agents row,
- * the selected agent's quick actions (the composer's zap menu; on a phone also listed on the page)
- * and the composer (no agent picker: the row picks). The agent
- * is `?agent=` when usable, else the one most recently talked to, else the first in the row's
- * order. The greeting is picked after mount (the server draws its same-height placeholder, so the
- * first paint matches). A quick action fills the composer (one ⌘Z step brings the text back).
- * Nothing is created before the first send: it posts `POST /conversations/first-message` with the
- * message, any model / effort pick and the permission profile chosen in the composer (created
- * with it atomically, never created and then changed), then replaces the URL with the new
- * conversation's. The agents, the most recent agent (the sidebar's first group) and the models
- * come from the query cache.
+ * Sidebar drafts pin the location and retain agent choice, permissions and launch review.
  *
  * Each first send is an attempt this page owns above the composer's remount
  * (`first-message-attempt.ts`): its id and request bytes are frozen once. No answer leaves its
@@ -150,6 +146,7 @@ export function useNewConversationPage(
   fileIds: readonly string[],
   draftSource: "onboarding" | null,
   preferredDevice: string | null = null,
+  locationRef: LocationRef | null = null,
 ): ConversationPageProps {
   const t = useTranslations("chat");
   const theme = useResolvedTheme();
@@ -170,22 +167,20 @@ export function useNewConversationPage(
   const [error, setError] = useState<string>();
   const { ordered: usable, recent: recentIds } = orderAgents(
     agents ?? [],
-    groups.data?.groups ?? [],
+    groups.data?.recentAgentIds ?? [],
     locale,
   );
   // A local row or sidebar link stays local even while its target is missing.
   const requested = picked ?? preferredAgent;
   const local = requested?.startsWith("target:") === true;
-  const pin = useState(preferredDevice);
+  const location = useDraftLocation(orgId, preferredDevice, locationRef);
   const targetId = local ? requested : null;
-  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(orgId, targetId, pin[0]);
+  const { picked: pin } = location;
+  const { targetsQ, targetsRead, devicesRead } = useDraftDiscovery(orgId, targetId, pin);
   const targets = targetsRead.data?.targets ?? [];
   const pickedTarget = targets.find((x) => targetRowId(x) === requested);
-  const agent = local
-    ? undefined
-    : (usable.find((a) => a.id === picked) ??
-      usable.find((a) => a.id === preferredAgent) ??
-      (recentKnown ? usable[0] : undefined));
+  const fallbackAgent = recentKnown && !picked ? usable[0] : undefined;
+  const agent = local ? undefined : (usable.find((a) => a.id === requested) ?? fallbackAgent);
   const composer = useRef<ComposerControl>(null);
   const pending = usePendingSends(undefined);
   // Sent: the conversation layout, the pending bubble then the working line (spec §2.1).
@@ -258,8 +253,10 @@ export function useNewConversationPage(
     ],
   });
   const devices = devicesRead.data;
-  const targetDevices = local ? (pickedTarget?.target.devices ?? []) : undefined;
-  const device = useDeviceChoice(orgId, devicesRead, pin, targetDevices);
+  const target = local ? (pickedTarget ?? null) : undefined;
+  const device = useDeviceChoice(orgId, devicesRead, location, target);
+  const place = firstMessagePlace(device, location.ref);
+  const unavailable = location.unavailable || device.blocked === true;
   const nameOf = useDeviceName();
   const chosenDevice = devices?.items.find((e) => e.id === device.deviceId);
   const ask = useEnableAsk(orgId);
@@ -290,6 +287,7 @@ export function useNewConversationPage(
     project: device.project,
     deviceLabel: chosenDevice ? nameOf(chosenDevice) : "—",
     context: "new",
+    ...(locationRef && { initial: "request-approval" as const }),
     ...(chosenDevice &&
       deviceHasOwner(chosenDevice) && { ownerDevice: true, initial: "request-approval" as const }),
   });
@@ -354,7 +352,8 @@ export function useNewConversationPage(
       const settled = settleFirstMessage(attempt, { error: e });
       put(settled);
       setError(errorMessage(e));
-      if (settled.conflict || (settled.state === "rejected" && attempt.hasDeviceGrant)) {
+      if (settled.state === "rejected") location.refresh(refusedProject(settled, e));
+      if (shouldRefreshDevice(settled, e)) {
         // the displayed scope may be stale: read it again (the refused request's own device and
         // the one on display) and ask for consent again
         permission.clearFullAccess();
@@ -388,6 +387,10 @@ export function useNewConversationPage(
   const selectedMode = (d: TargetDeviceOptions | undefined) =>
     d?.modes.find((m) => m.id === targetChoice.picks.mode);
   const option = selectedMode(targetDevice);
+  const scope = reviewScope(
+    device,
+    option?.policy?.requiresOwnerReview ? option.launch : undefined,
+  );
   // Resolve the label and launch together. An unchanged mode id need not mean unchanged consent.
   const reviewKeyFor = (d: TargetDeviceOptions | undefined) => {
     const mode = selectedMode(d);
@@ -395,7 +398,8 @@ export function useNewConversationPage(
       scopeKey,
       device.project,
       device.projectPath,
-      device.blocked,
+      unavailable,
+      location.ref,
       targetChoice.picks,
       d?.ready,
       d?.restarting,
@@ -432,7 +436,7 @@ export function useNewConversationPage(
     }
   }, [review, reviewKey]);
   const send = async (m: ComposerMessage): Promise<SendResult> => {
-    if (device.blocked || (!local && device.isCurrent?.() === false))
+    if (unavailable || (!local && device.isCurrent?.() === false))
       return { ok: false, error: new Error("Location unavailable") };
     if (!agent && !pickedTarget) return { ok: false, error: new Error("no agent") };
     if (inFlight.current) return { ok: false, error: new Error("a first message is on its way") };
@@ -463,17 +467,11 @@ export function useNewConversationPage(
       request = {
         target: { extension: pickedTarget.extension, targetKey: pickedTarget.target.key },
         message: { text: m.text },
-        deviceId: device.deviceId,
-        ...(device.project !== undefined ? { project: device.project } : {}),
+        ...place,
         ...targetChoice.picks,
       };
-      if (option?.policy?.requiresOwnerReview && launch) {
-        const confirmedLaunch = {
-          deviceId: device.deviceId,
-          agent: launch.agent,
-          mode: launch.mode,
-          root: device.projectPath ?? `~/.capybara/workspace/${device.deviceId}`,
-        };
+      if (scope && option) {
+        const confirmedLaunch = scope;
         inFlight.current = true;
         const accepted = await new Promise<boolean>((answer) =>
           setReview({
@@ -505,8 +503,7 @@ export function useNewConversationPage(
           ...selection.pending,
         },
         permission: permission.selection,
-        ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-        ...(device.project !== undefined ? { project: device.project } : {}),
+        ...place,
       };
     }
     // The same request again is the original's retry (same id, same bytes); anything changed is
@@ -526,8 +523,8 @@ export function useNewConversationPage(
       ? firstMessageControls(orgId, {
           target: { extension: pickedTarget.extension, targetKey: pickedTarget.target.key },
           message: { text: "" },
-          ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-          ...(device.project !== undefined ? { project: device.project } : {}),
+          ...(scope && { confirmedLaunch: scope }),
+          ...place,
           ...targetChoice.picks,
         })
       : agent && permission.selection !== null
@@ -535,8 +532,7 @@ export function useNewConversationPage(
             agentId: agent.id,
             message: { text: "", ...selection.pending },
             permission: permission.selection,
-            ...(device.deviceId !== undefined ? { deviceId: device.deviceId } : {}),
-            ...(device.project !== undefined ? { project: device.project } : {}),
+            ...place,
           })
         : undefined;
   /** A recovery line names its attempt: the start of its text, its profile and its device. */
@@ -582,10 +578,10 @@ export function useNewConversationPage(
       avatar: targetAvatar(x.target.icon),
     })),
   ];
-  const alternative =
-    local && !pickedTarget && !targetsRead.isPending && rowItems.length === 1
-      ? rowItems[0]
-      : undefined;
+  const missingAgent = local
+    ? !pickedTarget && !targetsRead.isPending
+    : !!picked && !agent && !agentsRead.isPending;
+  const alternative = missingAgent && rowItems.length === 1 ? rowItems[0] : undefined;
   const quickActions = agent?.profile.quickActions ?? [];
   const quickItems = quickActions.map((q, i) => ({ id: String(i), title: q.title }));
   // the zap menu and, on a phone, the list on the page: a pick fills the composer
@@ -697,11 +693,17 @@ export function useNewConversationPage(
             )
           : null}
         {agents !== undefined && usable.length === 0 ? <FormError message={t("noAgents")} /> : null}
-        {!sent && (!local || pickedTarget) && device.unavailable !== undefined ? (
-          <Text variant="small" tone="muted">
-            {device.unavailable}
-          </Text>
-        ) : null}
+        {!sent && location.unavailable && !location.pending && (
+          <Text tone="warn">{t("draftLocationUnavailable")}</Text>
+        )}
+        {!sent &&
+          !location.unavailable &&
+          (!local || pickedTarget) &&
+          device.unavailable !== undefined && (
+            <Text variant="small" tone="muted">
+              {device.unavailable}
+            </Text>
+          )}
         {review && review.key === reviewKey && (
           <LaunchReview
             launch={review.launch}
@@ -721,7 +723,7 @@ export function useNewConversationPage(
         {pickedTarget?.target.devices.some((d) => d.restarting) && !device.deviceId && (
           <Text tone="warn">{t("restarting")}</Text>
         )}
-        {local && !pickedTarget && !targetsRead.isPending && (
+        {missingAgent && (
           <Stack direction="row" align="center" gap={8} wrap>
             <Text tone="warn">{t("targetNotReady")}</Text>
             {alternative && (
@@ -765,7 +767,7 @@ export function useNewConversationPage(
           // every local device offline the first send goes without one (Auto needs a device)
           sendDisabled={
             (!agent && (pickedTarget === undefined || device.deviceId === undefined)) ||
-            device.blocked === true ||
+            unavailable ||
             sent ||
             sending ||
             waitingForFiles
@@ -776,7 +778,7 @@ export function useNewConversationPage(
           onSend={send}
           control={composer}
           project={device.draftProject}
-          projectBlocked={device.blocked === true}
+          projectBlocked={unavailable}
           {...(device.picker && (!local || pickedTarget)
             ? {
                 place: {

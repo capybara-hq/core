@@ -32,12 +32,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 const GROUP: ConversationGroup = {
   key: "ag 1",
-  target: null,
-  agent: {
-    id: "ag 1",
-    name: "研究助手",
-    profile: { avatar: null, updatedAt: "2026-10-20T06:32:00.000Z" },
-  },
+  location: { kind: "unbound" },
+  total: 2,
+  next: "c1.100",
+  canNew: false,
   latestAt: "2026-10-26T12:20:00.000Z",
   conversations: [
     {
@@ -45,6 +43,11 @@ const GROUP: ConversationGroup = {
       orgId: "o/1",
       kind: "chat",
       external: null,
+      agent: {
+        id: "ag 1",
+        name: "研究助手",
+        profile: { avatar: null, updatedAt: "2026-10-20T06:32:00.000Z" },
+      },
       agentId: "ag 1",
       title: null,
       titleSource: null,
@@ -125,8 +128,10 @@ describe("search, state and the archived list", () => {
 
   it("the list (a group's More) passes the same options", async () => {
     const urls = stubFetch({ conversations: [], next: null });
-    await listConversations("o1", { agentId: "a1", after: "c1", q: "x", archived: true });
-    expect(urls).toEqual(["GET /api/v1/orgs/o1/conversations?agentId=a1&after=c1&q=x&archived=1"]);
+    await listConversations("o1", { locationKey: "a1", after: "c1.100", q: "x", archived: true });
+    expect(urls).toEqual([
+      "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.100&q=x&archived=1",
+    ]);
   });
 });
 

@@ -21,7 +21,7 @@ import { renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { fieldOptionLabels } from "./support/select";
 import { expectNoFirstPaintFetch, renderRoute } from "./support/server";
-import { frameElement, renderFrame, shellOf } from "./support/shell";
+import { frameElement, locationHistory, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -461,30 +461,16 @@ describe("AppFrame（(app) 布局的 App Shell）", () => {
     expect(await screen.findByRole("dialog", { name: zh.home.createOrg.title })).toBeTruthy();
   });
 
-  it("the group ＋ opens a new conversation with that agent picked", async () => {
+  it("the group ＋ opens a draft at the location", async () => {
     renderFrame(
       shellOf(ME, {
-        groups: {
-          groups: [
-            {
-              key: "a1",
-              target: null,
-              agent: {
-                id: "a1",
-                name: "研究助手",
-                profile: { avatar: null, updatedAt: "2026-10-20T06:32:00.000Z" },
-              },
-              latestAt: "2026-10-20T06:32:00.000Z",
-              conversations: [],
-              more: false,
-            },
-          ],
-          next: null,
-        },
+        groups: locationHistory(),
       }),
     );
-    await userEvent.click(screen.getByRole("button", { name: "与 研究助手 新建会话" }));
-    await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith("/?agent=a1"));
+    await userEvent.click(screen.getByRole("button", { name: "在 Mac 新建会话" }));
+    await vi.waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/?locationKey=abc&conversationId=c1"),
+    );
   });
 
   it("非超级管理员看不到一级导航「管理」（组织 owner 也不行）", async () => {

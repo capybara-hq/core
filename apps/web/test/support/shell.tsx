@@ -41,7 +41,7 @@ export function shellOf(me: Me = ME, o: Partial<ShellData> = {}): ShellData {
     me,
     org,
     readiness: org === null ? null : READY,
-    groups: org === null ? null : { groups: [], next: null, archivedCount: 0 },
+    groups: org === null ? null : { groups: [], next: null, archivedCount: 0, recentAgentIds: [] },
     pending: org === null ? null : { count: 0, more: false },
     extensions: org === null ? null : [],
     theme: null,
@@ -203,5 +203,42 @@ export function renderFrame(
       act(() => hydrate(client, reviveDehydrated(shellState(next))));
       view.rerender(frameElement(next, nextChildren, opts, client));
     },
+  };
+}
+
+export function locationHistory(): NonNullable<ShellData["groups"]> {
+  const updatedAt = "2026-10-20T06:32:00.000Z";
+  return {
+    groups: [
+      {
+        key: "abc",
+        location: { kind: "device", deviceId: "d1", deviceName: "Mac", deviceAvailable: true },
+        canNew: true,
+        total: 1,
+        latestAt: updatedAt,
+        more: false,
+        next: null,
+        conversations: [
+          {
+            id: "c1",
+            orgId: "o1",
+            kind: "chat",
+            agentId: "a1",
+            agent: { id: "a1", name: "Researcher", profile: { avatar: null, updatedAt } },
+            external: null,
+            title: "Report",
+            titleSource: null,
+            deviceId: "d1",
+            activity: null,
+            lastSeq: 1,
+            createdAt: updatedAt,
+            updatedAt,
+          },
+        ],
+      },
+    ],
+    next: null,
+    archivedCount: 0,
+    recentAgentIds: ["a1"],
   };
 }

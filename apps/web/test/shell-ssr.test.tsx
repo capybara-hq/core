@@ -24,6 +24,7 @@ import { ME } from "./support/render";
 import { expectNoFirstPaintFetch } from "./support/server";
 import {
   frameElement,
+  locationHistory,
   NOT_READY,
   PROVIDER_ONLY,
   READY,
@@ -64,30 +65,13 @@ describe("first paint from the layout's props", () => {
     const calls = expectNoFirstPaintFetch();
     renderFrame(
       shellOf(ME, {
-        groups: {
-          groups: [
-            {
-              key: "a1",
-              target: null,
-              agent: {
-                id: "a1",
-                name: "研究助手",
-                profile: { avatar: null, updatedAt: "2026-10-20T06:32:00.000Z" },
-              },
-              latestAt: "2026-10-20T06:32:00.000Z",
-              conversations: [],
-              more: false,
-            },
-          ],
-          next: null,
-          archivedCount: 0,
-        },
+        groups: locationHistory(),
         pending: { count: 2, more: false },
       }),
     );
     expect(screen.getByText("page body")).toBeTruthy();
     expect(workSidebar()).not.toBeNull();
-    expect(screen.getByRole("button", { name: "研究助手" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mac" })).toBeTruthy();
     expect(screen.getByRole("link", { name: `${zh.nav.inbox}，2 项待处理` })).toBeTruthy();
     expect(document.querySelector('[data-part="pending-state"]')).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 20)));

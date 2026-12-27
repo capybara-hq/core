@@ -381,6 +381,16 @@
   letter-spacing: 0.06em;
   line-height: var(--cb-type-micro-line);
 }
+a.cb-sidebar-section-label {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  text-decoration: none;
+}
+a.cb-sidebar-section-label:is(:hover, :focus-visible) {
+  color: var(--cb-ink);
+  text-decoration: underline;
+}
 .cb-sidebar .cb-icon-btn[data-active="true"] {
   color: var(--cb-accent);
 }
@@ -391,7 +401,7 @@
   gap: var(--cb-space-1);
   padding: 0 var(--cb-space-1);
 }
-/* The list: agent groups at the section's gap (space.1), so collapsed groups, the filter row, the
+/* The list: location groups at the section's gap (space.1), so collapsed groups, the filter row, the
    list and the archived back row share one rhythm; a group's rows stay contiguous. */
 .cb-sidebar-convs-body {
   display: flex;
@@ -416,6 +426,12 @@
   text-align: left;
   cursor: pointer;
 }
+.cb-sidebar-archived[data-part="archived-entry"] {
+  border-top: 1px solid var(--cb-line-soft);
+  border-radius: 0;
+  height: var(--cb-row-roomy);
+  font-size: var(--cb-type-body-size);
+}
 .cb-sidebar-archived[data-part="archived-back"] {
   color: var(--cb-ink);
   font-weight: 600;
@@ -430,7 +446,7 @@
 .cb-sidebar-group-head {
   display: flex;
   align-items: center;
-  height: var(--cb-row-dense);
+  height: var(--cb-row-default);
   padding-right: var(--cb-space-1);
   border-radius: var(--cb-radius-sm);
 }
@@ -441,13 +457,13 @@
   gap: var(--cb-space-1);
   min-width: 0;
   height: 100%;
-  padding: 0 var(--cb-pad-dense-x);
+  padding: 0 var(--cb-space-1);
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
-  color: var(--cb-ink);
+  color: var(--cb-muted);
   font: inherit;
-  font-size: var(--cb-type-small-size);
+  font-size: var(--cb-type-body-size);
   font-weight: 500;
   line-height: var(--cb-type-small-line);
   text-align: left;
@@ -455,9 +471,18 @@
 }
 .cb-sidebar-group-toggle .cb-sidebar-label {
   flex: 0 1 auto;
+  margin-inline-start: var(--cb-space-1);
 }
 .cb-sidebar-group-toggle .cb-icon {
-  color: var(--cb-muted);
+  flex: none;
+}
+.cb-sidebar-group-toggle:hover {
+  background: var(--cb-hover);
+  color: var(--cb-ink);
+}
+.cb-sidebar-count {
+  flex: none;
+  font-size: var(--cb-type-micro-size);
 }
 /*
  * Collapse animates the height over motion.expand (spec §6.11) once the viewer toggles a group
@@ -479,16 +504,35 @@
   min-height: 0;
   overflow: hidden;
 }
-/* A row: the state dot, the title link and the ⋯ menu (on hover, focus and the current row). */
+/* The link owns the agent icon, activity and title. The time shares its space with actions. */
 .cb-sidebar-row {
   display: flex;
   flex: none;
   align-items: center;
   gap: var(--cb-space-1);
-  height: var(--cb-row-dense);
-  padding: 0 var(--cb-space-1) 0 var(--cb-pad-dense-x);
-  border-radius: var(--cb-radius-sm);
+  height: var(--cb-space-8);
+  padding: 0 var(--cb-space-1) 0 var(--cb-space-4);
+  border-radius: var(--cb-radius-md);
   transition: background-color var(--cb-motion-hover);
+}
+.cb-sidebar-agent {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+.cb-sidebar-agent > .cb-avatar {
+  width: var(--cb-space-5);
+  height: var(--cb-space-5);
+}
+.cb-sidebar-agent > .cb-avatar > :is(svg, img) {
+  width: 100%;
+  height: 100%;
+}
+.cb-sidebar-agent .cb-sidebar-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  box-shadow: 0 0 0 2px var(--cb-sidebar);
 }
 .cb-sidebar-row[data-current="true"] {
   background: var(--cb-sidebar-active);
@@ -514,6 +558,8 @@
 }
 .cb-sidebar-conv {
   flex: 1;
+  -webkit-touch-callout: none;
+  user-select: none;
   height: 100%;
   padding: 0;
   background: transparent;
@@ -536,31 +582,35 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
+  min-width: var(--cb-row-default);
+  height: var(--cb-control-default);
+  padding: 0 var(--cb-space-1);
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
   color: var(--cb-muted);
+  font: inherit;
+  font-size: var(--cb-type-micro-size);
   cursor: pointer;
-  opacity: 0;
 }
 .cb-sidebar-row-menu:hover {
   background: var(--cb-selected);
   color: var(--cb-ink);
 }
-.cb-sidebar-row:hover .cb-sidebar-row-menu,
-.cb-sidebar-row:focus-within .cb-sidebar-row-menu,
-.cb-sidebar-row[data-current="true"] .cb-sidebar-row-menu,
-.cb-sidebar-row-menu[data-state="open"] {
-  opacity: 1;
+/* Overlap the two labels so focus and hover never change the title width. */
+.cb-sidebar-row-menu > * {
+  grid-area: 1 / 1;
 }
-/* Touch screens have no hover: the row menu is always shown. */
-@media (hover: none) {
-  .cb-sidebar-row-menu {
-    opacity: 1;
-  }
+.cb-sidebar-row-menu .cb-icon {
+  visibility: hidden;
+}
+.cb-sidebar-row:is(:hover, :focus-within) .cb-sidebar-row-menu .cb-icon,
+.cb-sidebar-row-menu[data-state="open"] .cb-icon {
+  visibility: visible;
+}
+.cb-sidebar-row:is(:hover, :focus-within) .cb-sidebar-time,
+.cb-sidebar-row-menu[data-state="open"] .cb-sidebar-time {
+  visibility: hidden;
 }
 .cb-sidebar-rename {
   flex: 1;
@@ -1093,28 +1143,13 @@
   .cb-sidebar-group-toggle {
     font-weight: 600;
   }
-  .cb-sidebar-group-toggle .cb-sidebar-label:first-child {
-    margin-inline-start: 20px;
-  }
-  .cb-sidebar-group-rows .cb-sidebar-row {
-    position: relative;
-  }
   .cb-sidebar-group-rows .cb-sidebar-row,
   .cb-sidebar-group-rows .cb-sidebar-more {
-    padding-inline-start: calc(var(--cb-pad-dense-x) + 20px);
-  }
-  .cb-sidebar-group-rows .cb-sidebar-dot {
-    position: absolute;
-    left: calc(var(--cb-pad-dense-x) + 5px);
-  }
-  .cb-sidebar-row .cb-sidebar-conv {
-    font-size: var(--cb-type-small-size);
-  }
-  .cb-sidebar-conv:not([aria-current="page"]) {
-    color: var(--cb-muted);
+    padding-inline-start: var(--cb-space-5);
   }
   .cb-sidebar-row .cb-sidebar-row-menu {
-    width: 44px;
+    min-width: 44px;
+    padding: 0;
   }
   /* Only the continuous list uses compact touch rows. Adjacent targets never overlap. */
   .cb-sidebar

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -874,6 +874,27 @@ describe("project skills before a conversation's first run (design 2026-11-28)",
     // another person naming the same device and project learns nothing of it
     const other = await member();
     expect(await listed(other.req, pick)).toEqual([]);
+  });
+
+  it("rejects a stale project skill binding instead of listing the replacement", async () => {
+    const m = await member();
+    const device = await localDevice(m.id, { projects: [CORE] });
+    await earlier(m.id, device, SNAPSHOT);
+    const pin = createHash("sha256")
+      .update(JSON.stringify([device, "core", CORE.path]))
+      .digest("hex");
+    const query = `deviceId=${device}&project=core&projectBinding=${pin}`;
+    expect(await listed(m.req, query)).toEqual(["project:fix-issue"]);
+    await db
+      .updateTable("device_projects")
+      .set({ path: `${CORE.path}-new` })
+      .where("device_id", "=", device)
+      .execute();
+    const result = await m.req({
+      method: "GET",
+      url: `/api/v1/orgs/${orgId}/agents/${agentId}/invocable-skills?${query}`,
+    });
+    expect(result.statusCode, result.body).toBe(409);
   });
 
   it("a newer unavailable snapshot is skipped for the last usable one", async () => {

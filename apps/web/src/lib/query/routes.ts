@@ -28,9 +28,9 @@ import {
   usableRows,
 } from "../components";
 import { type ConnectorSummary, canManageConnectors, personalConnectors } from "../connectors";
-import type { Conversation } from "../conversations";
+import type { Conversation, LocationRef } from "../conversations";
 import { codeParam, defaultDeviceOrg } from "../device-sign-in";
-import { chosenDeviceId, type Device, type DeviceList, deviceHasOwner } from "../devices";
+import { type Device, deviceHasOwner } from "../devices";
 import { EVAL_RUNS_PREFIX, type EvalSetDetail } from "../evals";
 import { pointsOf } from "../extension-capabilities";
 import { labelLocale } from "../extension-label";
@@ -167,6 +167,7 @@ import {
 import { deviceProvidersQuery, pendingDeviceQuery } from "./device-sign-in";
 import { devicePrivateHostsQuery, deviceProjectsQuery, deviceQuery, devicesQuery } from "./devices";
 import { directoryStateQuery, platformDirectoryOrgsQuery } from "./directory";
+import { draftReference, prefetchDraftDevice } from "./draft-location";
 import {
   type EvalRunState,
   evalCaseQuery,
@@ -189,7 +190,6 @@ import {
   type Machine,
   machineQuery,
 } from "./owner";
-import { permissionPreviewQuery } from "./permissions";
 import { pushPreferencesQuery, pushRegistrationsQuery } from "./push";
 import {
   extensionPointDefaultsQuery,
@@ -298,6 +298,7 @@ async function prefetchNewConversation(
   qc: QueryClient,
   orgId: string | null,
   fileIds: readonly string[],
+  ref: LocationRef | null = null,
 ): Promise<void> {
   if (orgId === null) return;
   const readiness = await qc.fetchQuery({ ...readinessQuery(orgId), retry: false });
@@ -312,16 +313,7 @@ async function prefetchNewConversation(
       ...fileIds.map((id) => q(libraryFileQuery(orgId, id))),
     ].map((o) => qc.prefetchQuery({ ...o, retry: false })),
   );
-  // the projects of the device the composer starts on (its device picker binds one)
-  const devices = qc.getQueryData<DeviceList>(devicesQuery(orgId).queryKey);
-  const deviceId = devices === undefined ? undefined : chosenDeviceId(devices);
-  if (deviceId === undefined) {
-    await qc.prefetchQuery({ ...q(orgSettingsQuery(orgId)), retry: false });
-    return;
-  }
-  await qc.prefetchQuery({ ...q(deviceProjectsQuery(orgId, deviceId)), retry: false });
-  // The initial project is free mode, exactly as the composer starts; no device is provisioned.
-  await qc.prefetchQuery({ ...q(permissionPreviewQuery(orgId, deviceId)), retry: false });
+  await prefetchDraftDevice(qc, orgId, ref);
 }
 
 /**
@@ -1129,7 +1121,12 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
     queries: newConversationQueries,
     // biome-ignore lint/suspicious/noThenProperty: RouteEntry's `then` step (controller ruling)
     then: ({ orgId, search }, qc) =>
-      prefetchNewConversation(qc, orgId, libraryDraftFileIds(search.getAll("files"))),
+      prefetchNewConversation(
+        qc,
+        orgId,
+        libraryDraftFileIds(search.getAll("files")),
+        draftReference(search.get("locationKey"), search.get("conversationId")),
+      ),
   },
   {
     pattern: "/onboarding/[step]",

@@ -875,8 +875,10 @@ describe("workspace drawer interactions", () => {
               state: "ready",
               groups: [
                 {
-                  agentId: "a",
-                  agentName: "Assistant",
+                  key: "a",
+                  kind: "device",
+                  title: "Test Mac",
+                  count: 0,
                   conversations: [],
                   more: false,
                   onMore: vi.fn(),

@@ -419,14 +419,14 @@ export const listInvocableSkills = (
   agentId: string,
   conversationId?: string,
   /** Without a conversation: the new conversation's picked device project (its skills, as last read). */
-  project?: { deviceId: string; name: string },
+  project?: { deviceId: string; name: string; binding: string },
 ) =>
   apiFetch<{ skills: InvocableSkill[] }>(
     `${org(orgId)}/agents/${enc(agentId)}/invocable-skills${
       conversationId !== undefined
         ? `?conversationId=${enc(conversationId)}`
         : project !== undefined
-          ? `?deviceId=${enc(project.deviceId)}&project=${enc(project.name)}`
+          ? `?deviceId=${enc(project.deviceId)}&project=${enc(project.name)}&projectBinding=${enc(project.binding)}`
           : ""
     }`,
   );

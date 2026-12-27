@@ -57,6 +57,10 @@ export const newConversationPath = (agentId?: string, deviceId?: string): string
     ? HOME_PATH
     : `${HOME_PATH}?agent=${encodeURIComponent(agentId)}${deviceId ? `&deviceId=${encodeURIComponent(deviceId)}` : ""}`;
 
+/** Draft at a working location. The kernel rechecks the representative on submission. */
+export const locationConversationPath = (locationKey: string, conversationId: string): string =>
+  `${HOME_PATH}?${new URLSearchParams({ locationKey, conversationId })}`;
+
 /** The new conversation with an existing library file in its composer. */
 export const fileConversationPath = (fileId: string): string =>
   `${HOME_PATH}?${new URLSearchParams({ files: fileId })}`;

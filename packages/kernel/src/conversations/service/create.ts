@@ -4,6 +4,7 @@ import { ApiError } from "../../errors.js";
 import { projectSkillOf } from "../../runtime/context/project-root.js";
 import { permissionScopeHash } from "../../sandbox/permission-facts.js";
 import type { RenderedInvocation } from "../../skills/invoke.js";
+import type { LocationRef } from "../conversation-locations.js";
 import type { ConversationEvent } from "../events.js";
 import { userMessageIdemKey } from "../idem-keys.js";
 import { NO_SELECTION, type Selection } from "../selection.js";
@@ -71,12 +72,13 @@ async function findCreated(
     .where("account_id", "=", accountId)
     .select("create_request_hash")
     .where("create_request_id", "=", clientMessageId)
-    .where("kind", "=", "chat")
     .executeTakeFirst();
   if (!row) return null;
+  // Both conversation kinds share the request ID. Reject a collision before any project reads.
   if (
+    row.kind !== "chat" ||
     row.agent_id !== agentId ||
-    (requestHash !== undefined && row.create_request_hash !== requestHash)
+    row.create_request_hash !== (requestHash ?? null)
   ) {
     throw new ApiError(
       "conflict",
@@ -153,7 +155,7 @@ export async function createWithMessageFlow(
   accountId: string,
   agentId: string,
   input: UserMessageInput & { clientMessageId: string },
-  pick: NewConversationDevice,
+  pick: NewConversationDevice & { locationRef?: LocationRef; projectBinding?: string },
   internal: InternalMessageOptions & NewConversationOptions,
 ): Promise<{
   conversation: ConversationView;
@@ -177,15 +179,27 @@ export async function createWithMessageFlow(
     requestHash,
   );
   if (prior) return prior;
-  const deviceId = await host.devices.forNew(orgId, accountId, pick);
-  const next = await host.planSwitch(orgId, agent.definition, NO_SELECTION, input);
-  // the project its files are checked in, or its project skill is rendered from, read before the
-  // write (the binding inside it decides)
-  const project =
-    input.tokens?.some((t) => t.type === "projectFile") === true ||
-    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined)
-      ? await bindingFor(host, orgId, accountId, deviceId, pick.project)
+  const location =
+    pick.locationRef || pick.projectBinding
+      ? await host.locations.validatePick(orgId, accountId, pick)
       : undefined;
+  const deviceId = location?.deviceId ?? (await host.devices.forNew(orgId, accountId, pick));
+  const next = await host.planSwitch(orgId, agent.definition, NO_SELECTION, input);
+  const readsProject =
+    input.tokens?.some((t) => t.type === "projectFile") ||
+    (input.skill !== undefined && projectSkillOf(input.skill.name) !== undefined);
+  const project = readsProject
+    ? (location?.project ?? (await bindingFor(host, orgId, accountId, deviceId, pick.project)))
+    : undefined;
+  if (project && effectiveInternal.initialPermission)
+    await host.permissions.preflightInitial(
+      orgId,
+      accountId,
+      deviceId,
+      project.path,
+      project.name,
+      effectiveInternal.initialPermission,
+    );
   const extra = await host.resolveExtra(
     orgId,
     accountId,
@@ -208,7 +222,16 @@ export async function createWithMessageFlow(
   let all: ConversationEvent[] | undefined;
   try {
     all = await host.createIn(
-      { id, orgId, accountId, agentId, deviceId, project: pick.project },
+      {
+        id,
+        orgId,
+        accountId,
+        agentId,
+        deviceId,
+        project: pick.project,
+        locationRef: pick.locationRef,
+        projectBinding: pick.projectBinding,
+      },
       input,
       next,
       extra,
@@ -272,7 +295,10 @@ export async function createConversationInTx(
     internal.initialPermission?.deviceGrant?.outsideConsent?.enabled === false,
   );
   const profile = await host.permissions.defaultProfile(orgId, conv.deviceId);
-  const project = await bindingFor(host, orgId, accountId, conv.deviceId, conv.project);
+  const project =
+    conv.locationRef || conv.projectBinding
+      ? (await host.locations.validatePick(orgId, accountId, conv)).project
+      : await bindingFor(host, orgId, accountId, conv.deviceId, conv.project);
   // the project changed since its files were checked: the blocks would name another root
   if (extra.projectRoot !== undefined && extra.projectRoot !== project?.path) {
     throw new ApiError("conflict", "The project changed while the message was sent; retry");
