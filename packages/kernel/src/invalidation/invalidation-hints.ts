@@ -3,7 +3,14 @@ import { Inject, Injectable, Optional } from "@nestjs/common";
 import { afterCommit } from "../infra/database/after-commit.js";
 import { currentStore } from "../infra/database/transaction-host.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
-import { Hint, type HintKind, type InvalidationTopic } from "./hints.js";
+import { allowsHint, Hint, type HintKind, type InvalidationTopic } from "./hints.js";
+
+function validateHint(topics: readonly InvalidationTopic[], hint: Hint): Hint {
+  const parsed = Hint.parse(hint);
+  if (topics.some((topic) => !allowsHint(topic, parsed)))
+    throw new Error("Conversation state requires an account topic");
+  return parsed;
+}
 
 /**
  * Publishes account invalidation hints on the kernel bus (account invalidation stream spec §4).
@@ -37,7 +44,7 @@ export class InvalidationHints {
    * throws, a programming error); bus failures are logged and never thrown.
    */
   async publish(topics: readonly InvalidationTopic[], hint: Hint): Promise<void> {
-    const h = Hint.parse(hint);
+    const h = validateHint(topics, hint);
     const bus = this.bus;
     if (bus === undefined) return;
     const unique = [...new Set(topics)];
@@ -59,7 +66,7 @@ export class InvalidationHints {
    * of its topics, so a bulk writer (a loop of rows) sends one hint per topic, not one per row.
    */
   publishAfterCommit(topics: readonly InvalidationTopic[], hint: Hint): void {
-    const h = Hint.parse(hint);
+    const h = validateHint(topics, hint);
     const store = currentStore();
     if (store === undefined) {
       const list = [...topics];

@@ -15,7 +15,14 @@ import {
   type StreamHandle,
 } from "../runtime/stream.js";
 import { PerAccountStreamLimit, SUPERSEDED_FRAME } from "../runtime/stream-limit.js";
-import { type Hint, hintFrame, type InvalidationTopic, parseHint, streamTopics } from "./hints.js";
+import {
+  allowsHint,
+  type Hint,
+  hintFrame,
+  type InvalidationTopic,
+  parseHint,
+  streamTopics,
+} from "./hints.js";
 
 /** What the recheck reads about the stream's account in its org (one query). */
 export interface MeStreamAccessState {
@@ -237,7 +244,7 @@ class MeConnection implements StreamHandle {
       // only while this subscription is the topic's current one (a downgrade drops it at once)
       if (!current()) return;
       const h = parseHint(m);
-      if (h === undefined) {
+      if (h === undefined || !allowsHint(topic, h)) {
         this.d.log.warn("me stream dropped a malformed hint", { topic });
         return;
       }

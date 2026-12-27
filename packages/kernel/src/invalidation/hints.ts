@@ -4,10 +4,17 @@ import { ORG_ROLES, type OrgRole, roleAtLeast } from "../orgs/roles.js";
 /**
  * Account invalidation hints (account invalidation stream spec §3): a content-free "refetch now"
  * nudge. A hint is its kind only: no ids, counts, names or org ids, so it can reveal nothing about
- * an entry or another org. The org is implied by the bus topic and by the stream's own `:orgId`.
+ * an entry or another org. Account topics reach every org stream of the same account.
+ * Each stream refreshes its own org.
  * Extra fields are rejected when the kernel publishes and when a frame is parsed.
  */
-export const HINT_KINDS = ["inbox", "requests", "capabilities", "platform-inbox"] as const;
+export const HINT_KINDS = [
+  "inbox",
+  "requests",
+  "capabilities",
+  "platform-inbox",
+  "conversation-state",
+] as const;
 export type HintKind = (typeof HINT_KINDS)[number];
 
 export const Hint = z.strictObject({ kind: z.enum(HINT_KINDS) });
@@ -40,6 +47,11 @@ function assertId(what: string, id: string): void {
 export function acctTopic(accountId: string): InvalidationTopic {
   assertId("account id", accountId);
   return `acct.${accountId}` as InvalidationTopic;
+}
+
+/** Conversation state may travel only on an account topic, never a shared topic. */
+export function allowsHint(topic: InvalidationTopic, hint: Hint): boolean {
+  return hint.kind !== "conversation-state" || topic.startsWith("acct.");
 }
 
 /**

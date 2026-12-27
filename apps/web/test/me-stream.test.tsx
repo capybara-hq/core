@@ -163,15 +163,25 @@ afterEach(() => {
   Reflect.deleteProperty(navigator, "locks");
 });
 
+const kinds: HintKind[] = [
+  "inbox",
+  "requests",
+  "capabilities",
+  "platform-inbox",
+  "conversation-state",
+];
+
 describe("parseHint", () => {
   it("accepts exactly a kind-only hint", () => {
-    for (const kind of ["inbox", "requests", "capabilities", "platform-inbox"])
-      expect(parseHint(JSON.stringify({ kind }))).toBe(kind);
+    for (const kind of kinds) expect(parseHint(JSON.stringify({ kind }))).toBe(kind);
   });
 
   it("drops a frame with an extra field, a wrong kind or no JSON", () => {
     expect(parseHint(JSON.stringify({ kind: "inbox", orgId: "o2" }))).toBeUndefined();
     expect(parseHint(JSON.stringify({ kind: "inbox", count: 3 }))).toBeUndefined();
+    expect(
+      parseHint(JSON.stringify({ kind: "conversation-state", conversationId: "c" })),
+    ).toBeUndefined();
     expect(parseHint(JSON.stringify({ kind: "everything" }))).toBeUndefined();
     expect(parseHint(JSON.stringify({}))).toBeUndefined();
     expect(parseHint(JSON.stringify([{ kind: "inbox" }]))).toBeUndefined();
@@ -184,6 +194,7 @@ describe("hintKeys", () => {
   const k = keys.org("o1");
   const d = keys.deployment();
   it("maps each kind to the spec §3 key set", () => {
+    expect(hintKeys("o1", "conversation-state")).toEqual([k.conversationGroupsAll()]);
     expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount(), k.conversationGroupsAll()]);
     expect(new Set(hintKeys("o1", "requests"))).toEqual(
       new Set([
@@ -236,8 +247,10 @@ function mount<T>(hook: () => T) {
 function invalidated(spy: { mock: { calls: unknown[][] } }): string[] {
   return spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey)).sort();
 }
-const keysJson = (kinds: HintKind[]) =>
-  [...new Set(kinds.flatMap((kind) => hintKeys("o1", kind).map((x) => JSON.stringify(x))))].sort();
+const keysJson = (selected: HintKind[]) =>
+  [
+    ...new Set(selected.flatMap((kind) => hintKeys("o1", kind).map((x) => JSON.stringify(x)))),
+  ].sort();
 
 function spyInvalidate(qc: QueryClient) {
   return vi.spyOn(qc, "invalidateQueries");
@@ -261,6 +274,7 @@ describe("useInvalidationStream", () => {
     act(() => {
       last().emit("hint", { kind: "inbox" });
       last().emit("hint", { kind: "inbox" });
+      last().emit("hint", { kind: "conversation-state" });
       last().emit("hint", { kind: "capabilities" });
     });
     expect(spy).not.toHaveBeenCalled();
@@ -274,7 +288,7 @@ describe("useInvalidationStream", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { qc } = mount(() => useInvalidationStream("o1"));
     act(() => last().emit("open"));
-    for (const kind of ["inbox", "requests", "capabilities", "platform-inbox"] as const) {
+    for (const kind of kinds) {
       const spy = spyInvalidate(qc);
       act(() => last().emit("hint", { kind }));
       act(() => vi.advanceTimersByTime(HINT_COALESCE_MS));
@@ -340,39 +354,73 @@ describe("useInvalidationStream", () => {
     expect(live()).toHaveLength(1);
     act(() => last().emit("open"));
     expect(result.current.connected).toBe(true);
-    expect(invalidated(spy)).toEqual(
-      keysJson(["inbox", "requests", "capabilities", "platform-inbox"]),
-    );
+    expect(invalidated(spy)).toEqual(keysJson(kinds));
   });
 
-  it("rechecks only the active filtered groups on reconnect, even during the first read", async () => {
-    const replies: ((response: Response) => void)[] = [];
+  it("a conversation hint refreshes only the stream org's groups", async () => {
     const calls = stubApi({
-      "GET /api/v1/orgs/o1/conversations/groups": () =>
-        new Promise<Response>((resolve) => replies.push(resolve)),
+      "GET /api/v1/orgs/o1/conversations/groups": () => json(200, { groups: [] }),
+      "GET /api/v1/orgs/o2/conversations/groups": () => json(200, { groups: [] }),
+      "GET /api/v1/orgs/o2/inbox/count": () => json(200, { count: 0, more: false }),
     });
-    const query = conversationGroupsQuery("o1", { q: "Mac" });
     const { qc } = mount(() => {
-      useInvalidationStream("o1");
-      return useQuery(query);
+      useInvalidationStream("o2");
+      useQuery(conversationGroupsQuery("o1", { q: "Mac" }));
+      useQuery(conversationGroupsQuery("o2", { q: "Mac" }));
+      usePendingApprovals("o2", true);
     });
-    qc.setQueryData(keys.org("o1").conversationGroups("default"), { groups: [] });
     act(() => last().emit("open"));
-    await vi.waitFor(() => expect(replies).toHaveLength(1));
-    act(() => last().drop());
-    act(() => last().emit("open"));
-    await vi.waitFor(() => expect(replies).toHaveLength(2));
-    const current = { groups: [{ key: "mac", pendingActions: ["question"] }] };
-    await act(async () => replies[1]?.(json(200, current)));
-    await vi.waitFor(() => expect(qc.getQueryData(query.queryKey)).toEqual(current));
-    await act(async () =>
-      replies[0]?.(json(200, { groups: [{ key: "mac", pendingActions: ["approval"] }] })),
-    );
-    expect(qc.getQueryData(query.queryKey)).toEqual(current);
-    expect(calls.map((c) => c.url)).toEqual(
-      Array(2).fill("/api/v1/orgs/o1/conversations/groups?q=Mac"),
-    );
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    calls.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      last().emit("hint", { kind: "conversation-state" });
+      await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+    });
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/orgs/o2/conversations/groups?q=Mac"]);
   });
+
+  it.each(["reconnect", "conversation-state"])(
+    "rechecks only active filtered groups on %s during the first read",
+    async (trigger) => {
+      const replies: ((response: Response) => void)[] = [];
+      const calls = stubApi({
+        "GET /api/v1/orgs/o1/conversations/groups": () =>
+          new Promise<Response>((resolve) => replies.push(resolve)),
+      });
+      const query = conversationGroupsQuery("o1", { q: "Mac" });
+      const { qc } = mount(() => {
+        useInvalidationStream("o1");
+        return useQuery(query);
+      });
+      qc.setQueryData(keys.org("o1").conversationGroups("default"), { groups: [] });
+      act(() => last().emit("open"));
+      await vi.waitFor(() => expect(replies).toHaveLength(1));
+      if (trigger === "reconnect") {
+        act(() => last().drop());
+        act(() => last().emit("open"));
+      } else {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        act(() => {
+          last().emit("hint", { kind: trigger });
+          last().emit("hint", { kind: trigger });
+          vi.advanceTimersByTime(HINT_COALESCE_MS);
+        });
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(replies).toHaveLength(2));
+      const current = { groups: [{ key: "mac", pendingActions: ["question"] }] };
+      await act(async () => replies[1]?.(json(200, current)));
+      await vi.waitFor(() => expect(qc.getQueryData(query.queryKey)).toEqual(current));
+      await act(async () =>
+        replies[0]?.(json(200, { groups: [{ key: "mac", pendingActions: ["approval"] }] })),
+      );
+      expect(qc.getQueryData(query.queryKey)).toEqual(current);
+      expect(calls.map((c) => c.url)).toEqual(
+        Array(2).fill("/api/v1/orgs/o1/conversations/groups?q=Mac"),
+      );
+    },
+  );
 
   it("a superseded stream stays down until the next foreground, then reopens and refetches", () => {
     const { qc, result } = mount(() => useInvalidationStream("o1"));
@@ -388,9 +436,7 @@ describe("useInvalidationStream", () => {
     expect(last()).not.toBe(first);
     act(() => last().emit("open"));
     expect(result.current.connected).toBe(true);
-    expect(invalidated(spy)).toEqual(
-      keysJson(["inbox", "requests", "capabilities", "platform-inbox"]),
-    );
+    expect(invalidated(spy)).toEqual(keysJson(kinds));
   });
 
   it("a foreground leaves an open stream as it is", () => {
