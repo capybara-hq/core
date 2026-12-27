@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DesignProvider,
   LinkPendingMark,
+  MOBILE_SIZE_QUERY,
   type SetupStep,
   Sidebar,
   type SidebarConversations,
@@ -16,6 +17,8 @@ import {
   type SidebarProps,
   untitledLabel,
 } from "../src/index";
+import { css, parseCss } from "./css-rules";
+import { matchMediaFor } from "./width";
 
 const zh = (ui: ReactElement) => render(<DesignProvider locale="zh">{ui}</DesignProvider>);
 
@@ -1221,6 +1224,36 @@ describe("Sidebar rail", () => {
     expect(screen.getByRole("button", { name: "会话" })).toBeTruthy();
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+
+  it.each([840, 841])(
+    "at %ipx only the wordmark gives way to three 44px brand actions at mobile sizes",
+    (width) => {
+      const hidden = parseCss(css("sidebar.css")).filter(
+        (rule) => rule.selector.includes(".cb-logo-word") && rule.decls.display === "none",
+      );
+      expect(hidden.map((rule) => rule.at)).toEqual([MOBILE_SIZE_QUERY]);
+      const selector = hidden[0]?.selector ?? "";
+      const original = window.matchMedia;
+      window.matchMedia = matchMediaFor(width).matchMedia;
+      try {
+        const { unmount } = zh(
+          <Sidebar {...props()} drawerOpen={width === 840} onCollapsedChange={vi.fn()} />,
+        );
+        expect([...document.querySelectorAll(selector)]).toEqual([
+          document.querySelector(".cb-logo-word"),
+        ]);
+        const word = document.querySelector(".cb-logo-word") as HTMLElement;
+        const shell = word.closest(".cb-sidebar") as HTMLElement;
+        shell.setAttribute("data-native-nav", "");
+        expect(word.matches(selector)).toBe(false);
+        unmount();
+        zh(<Sidebar {...props()} mode="full" />);
+        expect(document.querySelector(selector)).toBeNull();
+      } finally {
+        window.matchMedia = original;
+      }
+    },
+  );
 
   it("the full sidebar's collapse toggle ends the brand row, unpressed, and collapses it", async () => {
     const onCollapsedChange = vi.fn();

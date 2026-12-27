@@ -349,3 +349,89 @@ test.describe("first paint without JavaScript", () => {
     });
   }
 });
+
+test.describe("touch conversation groups", () => {
+  test.use({ hasTouch: true, viewport: { width: 1440, height: 900 } });
+
+  test("aligns titles with their group name and gives the row menu the same target as New", async ({
+    page,
+  }) => {
+    await open(page);
+    const group = block(page, "sidebar-default").locator(".cb-sidebar-group").first();
+    const create = await group.locator(".cb-sidebar-group-head .cb-icon-btn").boundingBox();
+    const label = await group.locator(".cb-sidebar-group-toggle .cb-sidebar-label").boundingBox();
+    if (!create || !label) throw new Error("Missing group actions");
+    expect(create).toMatchObject({ width: 44, height: 36 });
+    const rows = group.locator('[data-part="conversation-row"]');
+    await expect(rows.first()).toBeVisible();
+    for (const row of await rows.all()) {
+      const menu = await row.locator('[data-part="row-menu"]').boundingBox();
+      const title = await row.locator('[data-part="conversation"] .cb-sidebar-label').boundingBox();
+      expect(menu).toMatchObject({ width: 44, height: 36, x: create.x });
+      const link = row.locator('[data-part="conversation"]');
+      await expect(link).toHaveCSS("height", "36px");
+      const box = await row.boundingBox();
+      expect(menu?.y).toBe(box?.y);
+      expect(title?.x).toBe(label.x);
+    }
+  });
+
+  test("renaming the last touch row keeps the field and focus inside the row", async ({ page }) => {
+    await open(page);
+    const row = block(page, "sidebar-default").locator('[data-part="conversation-row"]').last();
+    await row.locator('[data-part="row-menu"]').tap();
+    await page.getByRole("menuitem", { name: "重命名", exact: true }).tap();
+    const field = row.locator(".cb-sidebar-rename .cb-input");
+    await expect(field.locator("input")).toBeFocused();
+    await expect(field).toHaveCSS("box-shadow", /0px 0px 0px 3px/);
+    const box = await row.boundingBox();
+    const input = await field.boundingBox();
+    if (!box || !input) throw new Error("Missing rename field");
+    expect(box.height).toBe(36);
+    expect(input.y).toBeGreaterThanOrEqual(box.y + 3);
+    expect(input.y + input.height).toBeLessThanOrEqual(box.y + box.height - 3);
+    await page.keyboard.press("Escape");
+    await expect(row.locator('[data-part="conversation"]')).toBeFocused();
+  });
+
+  for (const height of [320, 420, 600]) {
+    test(`keeps navigation and the final conversation reachable at ${height}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1024, height });
+      await open(page);
+      const sidebar = block(page, "sidebar-default").locator('.cb-sidebar[data-mode="full"]');
+      await sidebar.evaluate((el, height) => {
+        el.style.height = `${height}px`;
+      }, height);
+      const org = sidebar.locator(".cb-sidebar-org").first();
+      await expect(org).toHaveCSS("height", "44px");
+      const orgBox = await org.boundingBox();
+      const navBox = await sidebar.locator(".cb-sidebar-nav").boundingBox();
+      if (!orgBox || !navBox) throw new Error("Missing sidebar geometry");
+      expect(navBox.y).toBeGreaterThanOrEqual(orgBox.y + orgBox.height);
+      const current = sidebar.locator('.cb-sidebar-item[aria-current="page"]');
+      await expect(current).toHaveCSS("height", "44px");
+      await expect(current).toHaveCSS("background-clip", "padding-box");
+      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "28px");
+      const list = sidebar.locator(".cb-sidebar-convs");
+      const last = list.locator('[data-part="conversation"]').last();
+      await last.focus();
+      await expect(last).toBeFocused();
+      expect(navBox.height).toBeGreaterThanOrEqual(44);
+      await expect
+        .poll(() =>
+          last.evaluate((el) => {
+            const area = el.closest(".cb-sidebar-convs")?.getBoundingClientRect();
+            const row = el.getBoundingClientRect();
+            return (
+              !!area &&
+              row.top >= area.top &&
+              row.bottom <= area.bottom + 0.5 - (innerHeight < 480 ? 0 : 16)
+            );
+          }),
+        )
+        .toBe(true);
+    });
+  }
+});

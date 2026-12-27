@@ -48,8 +48,29 @@
 /* Search and the inbox: icon buttons at the brand row's right end (web order §2.1). */
 .cb-sidebar-top-tools {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 2px;
+}
+.cb-sidebar-top .cb-logo {
+  min-width: 0;
+}
+.cb-sidebar-top .cb-logo-mark {
+  min-width: 0;
+  max-width: 100%;
+  object-fit: contain;
+}
+.cb-sidebar-top .cb-logo-word {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Three 44px actions leave room for the mark alone in the full sidebar and its drawer. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-sidebar-top:has(> .cb-sidebar-top-tools > :nth-child(3))
+    .cb-logo-word:not([data-native-nav] *) {
+    display: none;
+  }
 }
 .cb-sidebar-inbox {
   position: relative;
@@ -278,7 +299,7 @@
 }
 .cb-sidebar-kbd {
   margin-left: auto;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-family: var(--cb-font);
   font-size: var(--cb-type-micro-size);
   line-height: var(--cb-type-micro-line);
@@ -354,7 +375,7 @@
 }
 .cb-sidebar-section-label {
   flex: 1;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-family: var(--cb-font);
   font-size: var(--cb-type-micro-size);
   letter-spacing: 0.06em;
@@ -388,7 +409,7 @@
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font: inherit;
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
@@ -553,7 +574,6 @@
   width: 100%;
   height: 26px;
   padding: 0 var(--cb-pad-dense-x);
-  color: var(--cb-faint);
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
@@ -716,7 +736,7 @@
   height: var(--cb-row-dense);
   padding: 0 var(--cb-pad-dense-x) var(--cb-space-1);
   box-sizing: border-box;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-family: var(--cb-font);
   font-size: var(--cb-type-micro-size);
   letter-spacing: 0.06em;
@@ -1030,4 +1050,96 @@
 }
 [data-native-nav] .cb-sidebar-fill[data-native-fill] {
   display: block;
+}
+
+/* Align grouped conversation titles with their agent name. Keep the activity dot in the avatar column. */
+@media (max-width: 599px), (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-sidebar[data-mode="full"] {
+    gap: var(--cb-space-1);
+    padding-top: 6px;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-org {
+    height: 44px;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-org-initial {
+    width: 28px;
+    height: 28px;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-nav {
+    gap: 0;
+    margin-block: calc(-1 * var(--cb-space-1));
+    padding-block: var(--cb-space-1);
+  }
+  /* Inset only the paint. The navigation link still owns the entire touch row. */
+  .cb-sidebar[data-mode="full"] .cb-sidebar-item {
+    gap: 6px;
+    border-block: 5px solid transparent;
+    border-radius: 6px / 11px;
+    background-clip: padding-box;
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-item .cb-icon {
+    width: 14px;
+    height: 14px;
+  }
+  .cb-sidebar-convs {
+    gap: 0;
+    padding-top: 2px;
+    min-block-size: clamp(69px, 24%, 164px);
+    padding-block-end: 16px;
+    scroll-padding-block-end: 16px;
+    mask-image: linear-gradient(black calc(100% - 16px), transparent calc(100% - 8px));
+  }
+  .cb-sidebar-group-toggle {
+    font-weight: 600;
+  }
+  .cb-sidebar-group-toggle .cb-sidebar-label:first-child {
+    margin-inline-start: 20px;
+  }
+  .cb-sidebar-group-rows .cb-sidebar-row {
+    position: relative;
+  }
+  .cb-sidebar-group-rows .cb-sidebar-row,
+  .cb-sidebar-group-rows .cb-sidebar-more {
+    padding-inline-start: calc(var(--cb-pad-dense-x) + 20px);
+  }
+  .cb-sidebar-group-rows .cb-sidebar-dot {
+    position: absolute;
+    left: calc(var(--cb-pad-dense-x) + 5px);
+  }
+  .cb-sidebar-row .cb-sidebar-conv {
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-sidebar-conv:not([aria-current="page"]) {
+    color: var(--cb-muted);
+  }
+  .cb-sidebar-row .cb-sidebar-row-menu {
+    width: 44px;
+  }
+  /* Only the continuous list uses compact touch rows. Adjacent targets never overlap. */
+  .cb-sidebar
+    .cb-sidebar-convs
+    :is(
+      .cb-sidebar-row,
+      .cb-sidebar-more,
+      .cb-sidebar-row-menu,
+      .cb-sidebar-group-head,
+      .cb-sidebar-group-head .cb-icon-btn
+    ) {
+    min-height: 0;
+    height: 36px;
+  }
+  /* Reserve three pixels on each side of the field for its focus ring. */
+  .cb-sidebar .cb-sidebar-convs .cb-sidebar-rename .cb-input {
+    --cb-field-height: 30px;
+  }
+  /* In short landscape windows reserve one complete target in each scroll area. */
+  @media (max-height: 479px) {
+    .cb-sidebar .cb-sidebar-convs {
+      min-block-size: clamp(53px, 50% - 100px, 96px);
+      padding-block-end: 0;
+      scroll-padding-block-end: 0;
+      mask-image: none;
+    }
+  }
 }
