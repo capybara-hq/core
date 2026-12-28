@@ -203,3 +203,17 @@ it("marks the selected segment independently of the hover fill without changing 
   expect(active).toContain("font-weight: 600");
   expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });
+
+it("distinguishes composer menu focus from the selected effort in forced colors", () => {
+  const forced = style("conversation-page.css")
+    .split("@media (forced-colors: active) {")
+    .slice(1)
+    .map((block) => block.split("\n}")[0])
+    .join("\n");
+  expect(forced).toMatch(
+    /\.cb-cmenu-item\[data-highlighted\],\s*\.cb-cmenu-segment\[data-highlighted\] \{[^}]*outline: 2px solid Highlight;[^}]*outline-offset: -2px;/,
+  );
+  expect(forced).toMatch(
+    /\.cb-cmenu-segment\[aria-checked="true"\] \{[^}]*text-decoration: underline;/,
+  );
+});

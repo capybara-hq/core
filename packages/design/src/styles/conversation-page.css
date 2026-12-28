@@ -879,6 +879,23 @@ span.cb-title-btn {
   color: var(--cb-disabled);
   cursor: not-allowed;
 }
+/* Forced colors remove the menu fills and shadows. Keep focus distinct from selection. */
+@media (forced-colors: active) {
+  .cb-cmenu-item[data-highlighted],
+  .cb-cmenu-segment[data-highlighted] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .cb-cmenu-segment[aria-checked="true"] {
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .cb-cmenu-item[data-disabled],
+  .cb-cmenu-item[data-disabled] .cb-cmenu-desc,
+  .cb-cmenu-segment[data-disabled] {
+    color: GrayText;
+  }
+}
 
 /* ── Composer control row and pickers (§6.16.2) ── */
 
