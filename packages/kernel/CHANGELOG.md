@@ -1,5 +1,17 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.238
+
+### Patch Changes
+
+- 44e7f7b: Keep the original first message queued while the local agent service rotates to the files the owner approved.
+- 2550624: Track private first-exchange identifiers for new local conversations. Clear eligibility on
+  conflicting delivery or a manual edit. This does not send conversation text to a model.
+- 5b6be44: Distinguish local title calls in model hooks and usage reports by `conversationKind: "local"`.
+  These calls identify the owner and conversation without assigning a native agent or run.
+- Updated dependencies [5b6be44]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.163
+
 ## 0.1.0-rc.237
 
 ### Patch Changes

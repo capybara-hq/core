@@ -1,5 +1,13 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.82
+
+### Patch Changes
+
+- abf8b1d: Connect the staged device's host supervisor and negotiated observation transport through a
+  credential-scoped broker. This wiring remains disabled by default and requires a known daemon
+  digest. Reconnecting never restores an outstanding observation challenge.
+
 ## 0.1.0-rc.81
 
 ### Patch Changes

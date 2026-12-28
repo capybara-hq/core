@@ -1,5 +1,15 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.78
+
+### Patch Changes
+
+- 53077a3: Keep the sticky section navigation opaque as rows scroll underneath. Reveal keyboard focus
+  clear of the fading edges in narrow settings and list pages.
+- b6e8199: Keep a selected option's keyboard focus ring quiet when a click or tap opens a select.
+  Keyboard navigation still shows focus, and opening the menu keeps its scroll position.
+  Use 36px single-line touch options in floating Web selects.
+
 ## 0.2.0-rc.77
 
 ### Patch Changes
