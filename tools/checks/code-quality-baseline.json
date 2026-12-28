@@ -2397,10 +2397,6 @@
   "packages/kernel/src/tools/connector-account-policies.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/connectors.service.ts": {
-    "lines": 2896,
-    "complexFunctions": 6
-  },
   "packages/kernel/src/tools/credentials.ts": {
     "lines": 1042,
     "complexFunctions": 1,
