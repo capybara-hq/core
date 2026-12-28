@@ -700,6 +700,7 @@ describe("isolationLoadPlan", () => {
     "docker/extension-engine-proxy/haproxy.cfg",
     "packages/kernel/src/net/upgrade.ts",
     "packages/kernel/src/ctx/net.ts",
+    "packages/kernel/src/ctx/net/fetch.ts",
     "packages/kernel/src/config/capacity-presets.ts",
   ])("counts %s as a performance path", (file) => {
     expect(pr([file])).toMatchObject({ tier: "full" });
