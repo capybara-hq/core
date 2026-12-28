@@ -42,9 +42,15 @@ export const SKILL_TEXTS = Object.freeze({
 /** 目录开头的说明（system 缓存段里的第一份目录）。 */
 export const SKILLS_CATALOG_HEADER = SKILL_TEXTS.skillsCatalogHeader;
 
-/** 按码点比较名字（与区域设置无关，结果确定）。 */
-const byName = (a: CatalogSkill, b: CatalogSkill) =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+/** Compare strings by code point (locale-independent, deterministic). */
+function compareCodePoints(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+/** Compare skills by name in code point order. */
+const byName = (a: CatalogSkill, b: CatalogSkill) => compareCodePoints(a.name, b.name);
 
 /** 目录里每个技能描述最多的码点数（超出确定地截断；`Skill` 仍返回完整正文）。 */
 export const CATALOG_DESCRIPTION_MAX_CHARS = 300;
@@ -204,7 +210,7 @@ export function invokedSkillNames(events: readonly ConversationEvent[], upToSeq:
     const s = e.payload.skill;
     if (s?.mode === "inline") names.add(s.name);
   }
-  return [...names].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return [...names].sort(compareCodePoints);
 }
 
 /** A skill a person invoked: the version recorded in their message. */

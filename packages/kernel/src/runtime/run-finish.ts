@@ -205,10 +205,7 @@ export class RunFinish {
           accountId: run.trigger_account_id,
           subject: conv.subject,
         },
-        {
-          phase:
-            a.status === "completed" ? "finished" : a.status === "aborted" ? "aborted" : "failed",
-        },
+        { phase: lifecyclePhase(a.status) },
       );
     }
     // the terminal status is committed first, then the tickets go (the one place runs end)
@@ -226,14 +223,21 @@ export class RunFinish {
       await pauseQueueIn(t, a.conversationId);
     }
     const seq = (ev as ConversationEvent).seq;
+    if (conv) await this.owePostFinishJobs(a, conv, seq);
+    return seq;
+  }
+
+  private async owePostFinishJobs(
+    a: FinishRunArgs,
+    conv: { kind: string; org_id: string; deleted_at: Date | null; org_live: unknown },
+    seq: number,
+  ): Promise<void> {
+    if (!conv.org_live) return;
+    const live = isLive(conv.deleted_at);
     // what arrived during the run starts the next one after the commit (the run worker's post-job
     // ensureRun); owed here too, for when that never happens (an eval's hidden conversation never
     // starts runs)
-    if (
-      conv?.org_live &&
-      isLive(conv.deleted_at) &&
-      (conv.kind === "chat" || conv.kind === "subagent")
-    ) {
+    if (live && (conv.kind === "chat" || conv.kind === "subagent")) {
       await oweEnsureRun(this.outbox, a.conversationId, seq, conv.org_id);
     }
     // the idle compaction job armed for this run's end (idle compaction spec §4.2, S4): due before
@@ -241,8 +245,7 @@ export class RunFinish {
     // mode), stale as soon as anything but a run-less side-call usage follows
     if (
       a.idleCompaction !== undefined &&
-      conv?.org_live &&
-      isLive(conv.deleted_at) &&
+      live &&
       conv.kind === "chat" &&
       a.idleCompaction.orgId === conv.org_id
     ) {
@@ -266,8 +269,7 @@ export class RunFinish {
         intent.runAt,
       );
     }
-    if (conv?.org_live) await this.oweTreeWork(a, conv.kind, conv.org_id);
-    return seq;
+    await this.oweTreeWork(a, conv.kind, conv.org_id);
   }
 
   /** Under both terminal locks, pair each started Bash call once, including repeated attempts. */
@@ -359,6 +361,12 @@ export class RunFinish {
   private finishOwn(a: FinishRunArgs): Promise<number | null> {
     return this.finishIn(a);
   }
+}
+
+function lifecyclePhase(status: TerminalStatus): "finished" | "aborted" | "failed" {
+  if (status === "completed") return "finished";
+  if (status === "aborted") return "aborted";
+  return "failed";
 }
 
 /**

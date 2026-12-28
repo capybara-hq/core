@@ -268,7 +268,11 @@ export class PluginContextService {
         const prev = latest.get(plugin);
         return prev === undefined ? text !== "" : prev.hash !== sha256(text);
       })
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      .sort(([a], [b]) => {
+        if (a < b) return -1;
+        if (a > b) return 1;
+        return 0;
+      });
     if (changed.length === 0) return null;
     const written = await this.eventLog.appendIn(
       input.conversationId,

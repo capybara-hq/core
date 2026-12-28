@@ -330,22 +330,45 @@ export function runContextFullText(ctx: RunContext): string {
   ].join("\n");
 }
 
+function agentUpdateLines(
+  before: RunContext["agent"],
+  next: NonNullable<RunContext["agent"]>,
+): string[] {
+  const lines: string[] = [];
+  if (next.name !== before?.name) {
+    const was = before !== undefined ? ` (it was ${q(before.name)})` : "";
+    lines.push(`- Your name is now ${q(next.name)}${was}.`);
+  }
+  if (next.description !== before?.description) {
+    lines.push(
+      next.description !== undefined
+        ? `- Your description is now: ${next.description}`
+        : "- You no longer have a description.",
+    );
+  }
+  return lines;
+}
+
+function attributionUpdateLines(
+  prev: RunContext["attribution"],
+  next: NonNullable<RunContext["attribution"]>,
+): string[] {
+  const attribution = attributionLines(next);
+  // the run had an instruction before and now has none: one line covers every surface, or the
+  // model would keep using it
+  if (attribution.length === 0 && prev !== undefined) {
+    return [ATTRIBUTION_OFF_TEXT];
+  }
+  // a surface that was on and is now off must be retracted by name; the header replaces the
+  // earlier values, but a field left unmentioned reads as unchanged
+  return [...attributionRetractions(prev, next), ...attribution];
+}
+
 /** A later snapshot's text: one line per changed field, with the previous value where it helps. */
 export function runContextUpdateText(prev: RunContext, change: RunContext): string {
   const lines: string[] = [];
   if (change.agent !== undefined) {
-    const before = prev.agent;
-    if (change.agent.name !== before?.name) {
-      const was = before !== undefined ? ` (it was ${q(before.name)})` : "";
-      lines.push(`- Your name is now ${q(change.agent.name)}${was}.`);
-    }
-    if (change.agent.description !== before?.description) {
-      lines.push(
-        change.agent.description !== undefined
-          ? `- Your description is now: ${change.agent.description}`
-          : "- You no longer have a description.",
-      );
-    }
+    lines.push(...agentUpdateLines(prev.agent, change.agent));
   }
   if (change.org !== undefined) {
     const was = prev.org !== undefined ? ` (it was ${q(prev.org.name)})` : "";
@@ -369,17 +392,7 @@ export function runContextUpdateText(prev: RunContext, change: RunContext): stri
     );
   }
   if (change.attribution !== undefined) {
-    const attribution = attributionLines(change.attribution);
-    // the run had an instruction before and now has none: one line covers every surface, or the
-    // model would keep using it
-    if (attribution.length === 0 && prev.attribution !== undefined) {
-      lines.push(ATTRIBUTION_OFF_TEXT);
-    } else {
-      // a surface that was on and is now off must be retracted by name; the header replaces the
-      // earlier values, but a field left unmentioned reads as unchanged
-      lines.push(...attributionRetractions(prev.attribution, change.attribution));
-      lines.push(...attribution);
-    }
+    lines.push(...attributionUpdateLines(prev.attribution, change.attribution));
   }
   return ["Context update (replaces the earlier values):", ...lines].join("\n");
 }

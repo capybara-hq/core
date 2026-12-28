@@ -111,6 +111,18 @@ function outerLine(outer: NonNullable<PermissionContextV2["scope"]>["outerNetwor
 const instanceHostsLine = (box: PermissionContextSandbox): string =>
   `${box.network.kind === "none" ? "Network hosts" : "Hosts outside the network allowlist"}: not approvable per call on this device; the device's host list must include them.`;
 
+function nonOpenPublicNetworkLine(
+  box: PermissionContextSandbox,
+  instance: boolean,
+  approver: string,
+): string {
+  if (instance || box.perCallHosts === false) return instanceHostsLine(box);
+  if (box.network.kind === "none") {
+    return `Network hosts (none authorized yet): ${approver}, where this device allows network access.`;
+  }
+  return `Hosts outside the network allowlist: ${approver}.`;
+}
+
 /**
  * Who approves each crossing kind under the recorded sandbox (approval-only profiles design,
  * "Profiles"). The escalation clause appears only where running outside the sandbox is available:
@@ -151,14 +163,9 @@ function approverLines(p: PermissionContextV2, box: PermissionContextSandbox): s
   if (!instance) lines.push(`Directories outside the writable directories: ${approver}.`);
   // `none` is both an allowlist without hosts and the kill switch, which the block does not tell
   // apart: the line names the approver and leaves the device's network switch to the device
-  if (box.network.kind !== "open-public")
-    lines.push(
-      instance || box.perCallHosts === false
-        ? instanceHostsLine(box)
-        : box.network.kind === "none"
-          ? `Network hosts (none authorized yet): ${approver}, where this device allows network access.`
-          : `Hosts outside the network allowlist: ${approver}.`,
-    );
+  if (box.network.kind !== "open-public") {
+    lines.push(nonOpenPublicNetworkLine(box, instance, approver));
+  }
   if (escalation) lines.push(`Running a command outside the sandbox: ${approver}; ${ESCALATE}.`);
   lines.push(`Sensitive commands: ${approver}.`);
   return lines;
@@ -168,11 +175,11 @@ function approverLines(p: PermissionContextV2, box: PermissionContextSandbox): s
  * The approver of a crossing on a device with an owner, in the words of the approver lines.
  */
 function ownerApprover(p: PermissionContextV2): string {
-  return p.effectiveProfile === "request-approval"
-    ? "the person approves"
-    : p.effectiveProfile === "approve-for-me"
-      ? "a separate reviewer approves; uncertainty asks the person"
-      : "approved automatically";
+  if (p.effectiveProfile === "request-approval") return "the person approves";
+  if (p.effectiveProfile === "approve-for-me") {
+    return "a separate reviewer approves; uncertainty asks the person";
+  }
+  return "approved automatically";
 }
 
 /**
@@ -223,13 +230,53 @@ function ownerLines(
  * context rendered as version 1, so replaying a stored log never drifts.
  */
 function unsandboxedPolicyLine(p: PermissionContextV2): string {
-  return p.execution === "scheduled"
-    ? "Scheduled run: only the unattended policy and explicit task grants apply; interactive approvals and chat Full access do not apply."
-    : p.effectiveProfile === "request-approval"
-      ? "Extra filesystem or network scope requires the person's approval."
-      : p.effectiveProfile === "approve-for-me"
-        ? "A separate reviewer may approve eligible extra scope; uncertainty asks the person."
-        : "No discretionary command approval; explicit policy, device-owner limits and OS permissions still apply.";
+  if (p.execution === "scheduled") {
+    return "Scheduled run: only the unattended policy and explicit task grants apply; interactive approvals and chat Full access do not apply.";
+  }
+  if (p.effectiveProfile === "request-approval") {
+    return "Extra filesystem or network scope requires the person's approval.";
+  }
+  if (p.effectiveProfile === "approve-for-me") {
+    return "A separate reviewer may approve eligible extra scope; uncertainty asks the person.";
+  }
+  return "No discretionary command approval; explicit policy, device-owner limits and OS permissions still apply.";
+}
+
+function scopedPermissionLines(
+  p: PermissionContextV2,
+  s: NonNullable<PermissionContextV2["scope"]>,
+  box: PermissionContextSandbox | null,
+): string[] {
+  const lines: string[] = [];
+  if (box !== null)
+    lines.push(
+      box.boundary === "instance"
+        ? "Sandbox: the same under every profile; the provisioned device instance is the sandbox, its whole filesystem is in scope and its outer network applies."
+        : "Sandbox: the same under every profile; new commands run in the device's OS sandbox, limited to the directories and network below.",
+    );
+  lines.push(`Working directory: ${permissionQuote(s.workingRoot)}.`);
+  if (box?.projectReach !== undefined)
+    lines.push(
+      box.projectReach === "workspace"
+        ? "Project reach is capped at the device workspace."
+        : "Project reach is capped at the device owner's approved paths.",
+    );
+  if (s.filesystem.kind === "scoped") {
+    lines.push(
+      "Readable files: set by this device's provider, not by the permission profile.",
+      `Writable directories: ${arrayText(s.filesystem.writeDirectories)}.`,
+    );
+  } else
+    lines.push(
+      s.boundary === "operation"
+        ? "Filesystem: this device as the existing OS user; no additional OS privileges."
+        : "Filesystem: the provisioned device environment as its existing OS user; no additional OS privileges.",
+    );
+  lines.push(networkLine(s), outerLine(s.outerNetwork));
+  if (box?.bashNetworkHintVersion === 1) lines.push(bashNetworkHint(box));
+  if (box !== null) lines.push(...approverLines(p, box));
+  else lines.push(unsandboxedPolicyLine(p));
+  return lines;
 }
 
 /**
@@ -251,36 +298,8 @@ export function permissionContextText(payload: PermissionContextV2): string {
       `Permission profiles available in this organization: ${p.allowedProfiles.map((profile) => labels[profile]).join(", ")}.`,
     );
   if (s !== null && box?.owner === true) lines.push(...ownerLines(p, s, box));
-  else if (s !== null) {
-    if (box !== null)
-      lines.push(
-        box.boundary === "instance"
-          ? "Sandbox: the same under every profile; the provisioned device instance is the sandbox, its whole filesystem is in scope and its outer network applies."
-          : "Sandbox: the same under every profile; new commands run in the device's OS sandbox, limited to the directories and network below.",
-      );
-    lines.push(`Working directory: ${permissionQuote(s.workingRoot)}.`);
-    if (box?.projectReach !== undefined)
-      lines.push(
-        box.projectReach === "workspace"
-          ? "Project reach is capped at the device workspace."
-          : "Project reach is capped at the device owner's approved paths.",
-      );
-    if (s.filesystem.kind === "scoped") {
-      lines.push(
-        "Readable files: set by this device's provider, not by the permission profile.",
-        `Writable directories: ${arrayText(s.filesystem.writeDirectories)}.`,
-      );
-    } else
-      lines.push(
-        s.boundary === "operation"
-          ? "Filesystem: this device as the existing OS user; no additional OS privileges."
-          : "Filesystem: the provisioned device environment as its existing OS user; no additional OS privileges.",
-      );
-    lines.push(networkLine(s), outerLine(s.outerNetwork));
-    if (box?.bashNetworkHintVersion === 1) lines.push(bashNetworkHint(box));
-    if (box !== null) lines.push(...approverLines(p, box));
-    else lines.push(unsandboxedPolicyLine(p));
-  } else if (p.availability.state !== "supported") {
+  else if (s !== null) lines.push(...scopedPermissionLines(p, s, box));
+  else if (p.availability.state !== "supported") {
     lines.push(
       `Device operations are ${p.availability.state === "unprobed" ? "unverified" : "unavailable"}: ${permissionQuote(p.availability.reason)}.`,
     );

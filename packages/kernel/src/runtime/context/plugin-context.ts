@@ -34,6 +34,12 @@ export function latestPluginContexts(
   return new Map([...latest].map(([plugin, v]) => [plugin, v.payload]));
 }
 
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 /**
  * The system messages that follow a summary covering up to `after`: the latest non-empty
  * `plugin_context` of each plugin, in plugin-name order.
@@ -43,7 +49,7 @@ export function pluginContextsAfterSummary(
   after: number,
 ): string[] {
   return [...latestPluginContexts(events, after)]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a], [b]) => compareStrings(a, b))
     .map(([, p]) => pluginContextText(p))
     .filter((text) => text !== "");
 }

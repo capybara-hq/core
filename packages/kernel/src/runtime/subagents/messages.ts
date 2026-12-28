@@ -188,40 +188,99 @@ export class SubagentMessages {
 
     // the sub-agent's type stays available to the sender (§4.1, checked at every message): an org
     // agent passes its gates, any other type is still in the sender's roster
-    let current = ctx.agent;
-    if (template.source === "agent") {
-      const gates = await this.preflight.check({ ctx, callId }, template.id ?? "", agentType, true);
-      if ("refused" in gates)
-        return refused(SEND_MESSAGE_REFUSALS.notAvailable(child.id, agentType));
-      current = gates.checked.definition;
-    } else {
-      const roster = await resolveRoster(this.db, ctx.orgId, ctx.agent, this.deps.log);
-      // a plugin template by its template id: an org template's, a linked copy's own or a
-      // platform template's, or an alias of the entry
-      const entry =
-        template.source === "plugin"
-          ? roster.find(
-              (e) =>
-                e.source === "plugin" &&
-                template.id !== undefined &&
-                (e.templateId === template.id || e.aliasTemplateIds?.includes(template.id)),
-            )
-          : findType(roster, agentType);
-      if (entry?.source !== template.source) {
-        return refused(SEND_MESSAGE_REFUSALS.notAvailable(child.id, agentType));
-      }
-    }
+    const available = await this.verifyTargetAvailable(ctx, callId, child.id, agentType, template);
+    if (!available.ok) return available.outcome;
     const frozen = normalizeStoredDefinition(started.payload.definition);
 
+    return this.deliverToChild(
+      ctx,
+      callId,
+      text,
+      target,
+      {
+        childConversationId: child.id,
+        agentType,
+        source: template.source,
+        agentId: template.source === "agent" ? (template.id ?? "") : ctx.agentId,
+        agentVersion:
+          template.source === "agent" ? (template.version ?? ctx.agentVersion) : ctx.agentVersion,
+        resumed: true,
+        model: started.payload.definition.model,
+        tierFallback: false,
+      },
+      prior !== undefined,
+      frozen,
+      available.current,
+      opts,
+    );
+  }
+
+  private async verifyTargetAvailable(
+    ctx: ToolStepContext,
+    callId: string,
+    childId: string,
+    agentType: string,
+    template: { source: "general" | "inline" | "plugin" | "agent"; id?: string | undefined },
+  ): Promise<
+    { ok: true; current: ToolStepContext["agent"] } | { ok: false; outcome: MessageOutcome }
+  > {
+    if (template.source === "agent") {
+      const gates = await this.preflight.check({ ctx, callId }, template.id ?? "", agentType, true);
+      if ("refused" in gates) {
+        return {
+          ok: false,
+          outcome: refused(SEND_MESSAGE_REFUSALS.notAvailable(childId, agentType)),
+        };
+      }
+      return { ok: true, current: gates.checked.definition };
+    }
+    const roster = await resolveRoster(this.db, ctx.orgId, ctx.agent, this.deps.log);
+    // a plugin template by its template id: an org template's, a linked copy's own or a
+    // platform template's, or an alias of the entry
+    const entry =
+      template.source === "plugin"
+        ? roster.find(
+            (e) =>
+              e.source === "plugin" &&
+              template.id !== undefined &&
+              (e.templateId === template.id || e.aliasTemplateIds?.includes(template.id)),
+          )
+        : findType(roster, agentType);
+    if (entry?.source !== template.source) {
+      return {
+        ok: false,
+        outcome: refused(SEND_MESSAGE_REFUSALS.notAvailable(childId, agentType)),
+      };
+    }
+    return { ok: true, current: ctx.agent };
+  }
+
+  private async deliverToChild(
+    ctx: ToolStepContext,
+    callId: string,
+    text: string,
+    target: SendTarget,
+    plan: DispatchPlan,
+    hasPrior: boolean,
+    frozen: ReturnType<typeof normalizeStoredDefinition>,
+    current: ToolStepContext["agent"],
+    opts: { authorization?: Record<string, unknown>; admit?: DispatchAdmission },
+  ): Promise<MessageOutcome> {
     for (let attempt = 0; attempt < SEND_ATTEMPTS; attempt++) {
-      const active = prior === undefined && (await this.activeRunOf(child.id)) !== undefined;
-      await this.hooks?.afterStatusRead?.(child.id);
+      const active = !hasPrior && (await this.activeRunOf(plan.childConversationId)) !== undefined;
+      await this.hooks?.afterStatusRead?.(plan.childConversationId);
       if (active) {
         const write = () =>
-          this.appendToRunning(ctx, callId, child.id, text, narrowFollowUp(frozen, current));
+          this.appendToRunning(
+            ctx,
+            callId,
+            plan.childConversationId,
+            text,
+            narrowFollowUp(frozen, current),
+          );
         const seq = await (opts.admit === undefined ? write() : opts.admit(write));
         if (seq !== null) {
-          await this.eventLog.notify(child.id, seq);
+          await this.eventLog.notify(plan.childConversationId, seq);
           return { content: sentToRunningText(target), isError: false };
         }
         continue;
@@ -232,17 +291,7 @@ export class SubagentMessages {
         text,
         target,
         opts.authorization,
-        {
-          childConversationId: child.id,
-          agentType,
-          source: template.source,
-          agentId: template.source === "agent" ? (template.id ?? "") : ctx.agentId,
-          agentVersion:
-            template.source === "agent" ? (template.version ?? ctx.agentVersion) : ctx.agentVersion,
-          resumed: true,
-          model: started.payload.definition.model,
-          tierFallback: false,
-        },
+        plan,
         frozen,
         opts.admit,
       );
