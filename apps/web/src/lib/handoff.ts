@@ -113,12 +113,14 @@ export function parseHandoffDone(search: string): HandoffDone | null {
     const connectorId = one("connector");
     if (orgId === undefined || connectorId === undefined) return null;
     const r = parseConnectResult(search).result;
-    const result: HandoffResult =
-      r === null
-        ? { kind: "error", code: "unknown" }
-        : r.kind === "connected"
-          ? { kind: "ok" }
-          : { kind: "error", code: r.code };
+    let result: HandoffResult;
+    if (r === null) {
+      result = { kind: "error", code: "unknown" };
+    } else if (r.kind === "connected") {
+      result = { kind: "ok" };
+    } else {
+      result = { kind: "error", code: r.code };
+    }
     return { kind, orgId, connectorId, ...common, result };
   }
   if (kind === "identity-link") {

@@ -218,24 +218,15 @@ export type AgentsSummary = {
  * the tree read last may be older than a deep agent's end, which reaches no event of the root's
  * log.
  */
-export function agentsSummary(input: {
-  events: readonly ConversationEvent[];
-  views: readonly SubagentView[] | undefined;
-  progress: Readonly<Record<string, unknown>>;
-  tree: AgentTreeNode | undefined;
-}): AgentsSummary {
-  const ids = new Set<string>();
-  /** The conversation's own children: their status, and whether they wait for a person. */
-  const direct = new Map<string, { status: string; person: boolean }>();
-  /**
-   * Open waits of deeper agents by the branch's top child. The root's log holds no event for a
-   * deep wait's answer or for a deep agent's end, so a wait stays open until the branch's top
-   * child finishes (the same rule as `hasUnresolvedNestedWait`, which `useTreeLookup` masks with
-   * the tree's statuses). Here too the tree's statuses win once the page has the branch in it:
-   * the tree is read again on every `subagent_*` event, so it is never older than the wait.
-   */
-  const deepWaits = new Map<string, Set<string>>();
-  for (const e of input.events) {
+type DirectAgentState = { status: string; person: boolean };
+
+function collectEventAgents(
+  events: readonly ConversationEvent[],
+  ids: Set<string>,
+  direct: Map<string, DirectAgentState>,
+  deepWaits: Map<string, Set<string>>,
+): void {
+  for (const e of events) {
     if (e.type === "subagent_dispatched") {
       ids.add(e.payload.subagentId);
       direct.set(e.payload.subagentId, { status: "running", person: false });
@@ -251,15 +242,13 @@ export function agentsSummary(input: {
       deepWaits.delete(e.payload.subagentId);
     }
   }
-  for (const v of input.views ?? []) {
-    ids.add(v.id);
-    direct.set(v.id, {
-      status: v.status,
-      person: v.pendingApprovalIds.length + v.pendingQuestionIds.length > 0,
-    });
-  }
-  for (const id of Object.keys(input.progress)) ids.add(id);
-  /** The tree's agents below each of the root's children. */
+}
+
+function collectTreeDescendants(
+  tree: AgentTreeNode | undefined,
+  ids: Set<string>,
+  direct: Map<string, DirectAgentState>,
+): Map<string, AgentTreeNode[]> {
   const below = new Map<string, AgentTreeNode[]>();
   const collect = (n: AgentTreeNode, into: AgentTreeNode[]) => {
     for (const c of n.children) {
@@ -268,14 +257,44 @@ export function agentsSummary(input: {
       collect(c, into);
     }
   };
-  for (const child of input.tree?.children ?? []) {
+  for (const child of tree?.children ?? []) {
     ids.add(child.id);
     if (!direct.has(child.id)) direct.set(child.id, { status: child.status, person: false });
     const nodes: AgentTreeNode[] = [];
     collect(child, nodes);
     below.set(child.id, nodes);
   }
-  ids.delete(input.tree?.id ?? "");
+  ids.delete(tree?.id ?? "");
+  return below;
+}
+
+export function agentsSummary(input: {
+  events: readonly ConversationEvent[];
+  views: readonly SubagentView[] | undefined;
+  progress: Readonly<Record<string, unknown>>;
+  tree: AgentTreeNode | undefined;
+}): AgentsSummary {
+  const ids = new Set<string>();
+  /** The conversation's own children: their status, and whether they wait for a person. */
+  const direct = new Map<string, DirectAgentState>();
+  /**
+   * Open waits of deeper agents by the branch's top child. The root's log holds no event for a
+   * deep wait's answer or for a deep agent's end, so a wait stays open until the branch's top
+   * child finishes (the same rule as `hasUnresolvedNestedWait`, which `useTreeLookup` masks with
+   * the tree's statuses). Here too the tree's statuses win once the page has the branch in it:
+   * the tree is read again on every `subagent_*` event, so it is never older than the wait.
+   */
+  const deepWaits = new Map<string, Set<string>>();
+  collectEventAgents(input.events, ids, direct, deepWaits);
+  for (const v of input.views ?? []) {
+    ids.add(v.id);
+    direct.set(v.id, {
+      status: v.status,
+      person: v.pendingApprovalIds.length + v.pendingQuestionIds.length > 0,
+    });
+  }
+  for (const id of Object.keys(input.progress)) ids.add(id);
+  const below = collectTreeDescendants(input.tree, ids, direct);
 
   const runs = (s: string) => s === "running" || s === "queued";
   let running = 0;
@@ -459,8 +478,9 @@ export function useAgentTree(
       let ask = false;
       for (const id of moved) {
         const n = nodes.get(id);
-        const reason =
-          n === undefined ? id : n.status === "waiting" ? `${id}@${dataUpdatedAt}` : null;
+        let reason: string | null = null;
+        if (n === undefined) reason = id;
+        else if (n.status === "waiting") reason = `${id}@${dataUpdatedAt}`;
         if (reason === null || asked.current.has(reason)) continue;
         asked.current.add(reason);
         ask = true;

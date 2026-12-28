@@ -29,11 +29,14 @@ async function platformName(): Promise<string | null> {
  */
 export default getRequestConfig(async ({ locale: explicit }) => {
   const cookie = (await cookies()).get(LOCALE_COOKIE)?.value;
-  const locale = isAppLocale(explicit)
-    ? explicit
-    : isAppLocale(cookie)
-      ? cookie
-      : (negotiateLocale((await headers()).get("accept-language")) ?? routing.defaultLocale);
+  let locale: (typeof routing.locales)[number] = routing.defaultLocale;
+  if (isAppLocale(explicit)) {
+    locale = explicit;
+  } else if (isAppLocale(cookie)) {
+    locale = cookie;
+  } else {
+    locale = negotiateLocale((await headers()).get("accept-language")) ?? routing.defaultLocale;
+  }
   const [catalog, name] = await Promise.all([
     import(`../../messages/${locale}.json`).then((m) => m.default),
     platformName(),

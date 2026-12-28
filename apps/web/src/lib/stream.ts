@@ -528,6 +528,33 @@ function appendAt(have: string, text: string, offset: number | undefined): strin
   return offset + text.length <= have.length ? have : have + text.slice(have.length - offset);
 }
 
+function pickMergedChannel(
+  have: string,
+  got: string | undefined,
+  d: Pick<StreamDelta, "resync" | "replace">,
+): string {
+  if (got === undefined) return have;
+  if (d.resync) return have.startsWith(got) ? have : got;
+  return !d.replace && got.length < have.length ? have : got;
+}
+
+function mergeOneTool(prev: DraftTool, t: DraftTool, d: StreamDelta): DraftTool | null {
+  const input = pickMergedChannel(prev.input, t.input, d);
+  const merged: DraftTool = { ...prev, input, name: prev.name === "" ? t.name : prev.name };
+  const base = mergeBase(prev.base, t.base);
+  if (base !== undefined) merged.base = base;
+  if (t.inputTruncated === true) merged.inputTruncated = true;
+  if (
+    merged.input === prev.input &&
+    merged.name === prev.name &&
+    merged.base === prev.base &&
+    merged.inputTruncated === prev.inputTruncated
+  ) {
+    return null;
+  }
+  return merged;
+}
+
 /**
  * The tools after a `draft` update: per call the merge rules of the text channels apply. A resync
  * (an `event: draft` frame at a (re)open) drops the step's calls it does not list: they are what
@@ -555,26 +582,8 @@ function mergeTools(
       out = [...out, t];
       continue;
     }
-    const prev = out[at] as DraftTool;
-    const input = d.resync
-      ? prev.input.startsWith(t.input)
-        ? prev.input
-        : t.input
-      : !d.replace && t.input.length < prev.input.length
-        ? prev.input
-        : t.input;
-    const merged: DraftTool = { ...prev, input, name: prev.name === "" ? t.name : prev.name };
-    const base = mergeBase(prev.base, t.base);
-    if (base !== undefined) merged.base = base;
-    if (t.inputTruncated === true) merged.inputTruncated = true;
-    if (
-      merged.input === prev.input &&
-      merged.name === prev.name &&
-      merged.base === prev.base &&
-      merged.inputTruncated === prev.inputTruncated
-    )
-      continue;
-    out = out.map((x, j) => (j === at ? merged : x));
+    const merged = mergeOneTool(out[at] as DraftTool, t, d);
+    if (merged !== null) out = out.map((x, j) => (j === at ? merged : x));
   }
   return out;
 }
@@ -586,6 +595,34 @@ const TOOL_DELTAS = new Set<StreamDelta["delta"]>([
   "tool_base_verdict",
 ]);
 
+function nextToolForDelta(
+  prev: DraftTool | undefined,
+  callId: string,
+  d: StreamDelta,
+): DraftTool | null {
+  const empty = (): DraftTool => ({ id: callId, name: d.name ?? "", input: "" });
+  if (d.delta === "tool_start") {
+    if (prev === undefined) return empty();
+    return prev.name === "" && d.name !== undefined ? { ...prev, name: d.name } : null;
+  }
+  if (d.delta === "tool_base") {
+    const base = mergeBase(prev?.base, baseOfDelta(d));
+    if (base === undefined || base === prev?.base) return null;
+    return { ...(prev ?? empty()), base };
+  }
+  if (d.delta === "tool_base_verdict") {
+    // a verdict without a base is dropped (a draft carries both to a viewer that missed the base)
+    if (prev?.base === undefined || typeof d.confirmed !== "boolean") return null;
+    const base = applyBaseVerdict(prev.base, d.confirmed);
+    return base === prev.base || base === undefined ? null : { ...prev, base };
+  }
+  const text = d.text ?? "";
+  if (text === "") return null;
+  const input = appendAt(prev?.input ?? "", text, d.offset);
+  if (prev !== undefined && input === prev.input) return null;
+  return { ...(prev ?? empty()), input };
+}
+
 /**
  * The tools after one `tool_start` / `tool_input` / `tool_base` / `tool_base_verdict` delta (same
  * array: no change).
@@ -594,92 +631,84 @@ function applyToolDelta(have: DraftTool[], d: StreamDelta): DraftTool[] {
   if (d.callId === undefined) return have;
   const at = have.findIndex((x) => x.id === d.callId);
   const prev = at >= 0 ? (have[at] as DraftTool) : undefined;
-  let next: DraftTool;
-  if (d.delta === "tool_start") {
-    if (prev !== undefined) {
-      if (prev.name !== "" || d.name === undefined) return have;
-      next = { ...prev, name: d.name };
-    } else next = { id: d.callId, name: d.name ?? "", input: "" };
-  } else if (d.delta === "tool_base") {
-    const base = mergeBase(prev?.base, baseOfDelta(d));
-    if (base === undefined || base === prev?.base) return have;
-    next = { ...(prev ?? { id: d.callId, name: d.name ?? "", input: "" }), base };
-  } else if (d.delta === "tool_base_verdict") {
-    // a verdict without a base is dropped (a draft carries both to a viewer that missed the base)
-    if (prev?.base === undefined || typeof d.confirmed !== "boolean") return have;
-    const base = applyBaseVerdict(prev.base, d.confirmed);
-    if (base === prev.base || base === undefined) return have;
-    next = { ...prev, base };
-  } else {
-    const text = d.text ?? "";
-    if (text === "") return have;
-    const input = appendAt(prev?.input ?? "", text, d.offset);
-    if (prev !== undefined && input === prev.input) return have;
-    next = { ...(prev ?? { id: d.callId, name: d.name ?? "", input: "" }), input };
-  }
+  const next = nextToolForDelta(prev, d.callId, d);
+  if (next === null) return have;
   return at >= 0 ? have.map((x, j) => (j === at ? next : x)) : [...have, next];
+}
+
+function nextDraftForToolDelta(prev: Draft | undefined, d: StreamDelta): Draft | null {
+  const tools = applyToolDelta(prev?.tools ?? [], d);
+  if (prev !== undefined && tools === prev.tools) return null;
+  if (prev === undefined && tools.length === 0) return null;
+  return {
+    runId: d.runId,
+    step: d.step,
+    text: prev?.text ?? "",
+    thinking: prev?.thinking ?? "",
+    tools,
+  };
+}
+
+function nextDraftForSnapshot(
+  prev: Draft | undefined,
+  d: StreamDelta,
+): Draft | "remove" | "unchanged" {
+  // a channel left out is kept; a merge never shrinks what is shown; a resync keeps what is
+  // shown when the stored draft is only behind it (a prefix), and replaces anything else
+  const next: Draft = {
+    runId: d.runId,
+    step: d.step,
+    text: pickMergedChannel(prev?.text ?? "", d.text, d),
+    thinking: pickMergedChannel(prev?.thinking ?? "", d.thinking, d),
+    tools: mergeTools(prev?.tools ?? [], d.tools, d),
+  };
+  if (next.text === "" && next.thinking === "" && next.tools.length === 0) return "remove";
+  if (
+    prev !== undefined &&
+    next.text === prev.text &&
+    next.thinking === prev.thinking &&
+    next.tools === prev.tools
+  ) {
+    return "unchanged";
+  }
+  return next;
+}
+
+function nextDraftForTextDelta(prev: Draft | undefined, d: StreamDelta): Draft | null {
+  const text = d.text ?? "";
+  if (text === "") return null;
+  const base: Draft = prev ?? { runId: d.runId, step: d.step, text: "", thinking: "", tools: [] };
+  const next: Draft = {
+    runId: d.runId,
+    step: d.step,
+    tools: base.tools,
+    text: d.delta === "text" ? appendAt(base.text, text, d.offset) : base.text,
+    thinking: d.delta === "thinking" ? appendAt(base.thinking, text, d.offset) : base.thinking,
+  };
+  if (prev !== undefined && next.text === base.text && next.thinking === base.thinking) return null;
+  return next;
 }
 
 function applyDelta(state: ChatState, d: StreamDelta): ChatState {
   const key = stepKey(d.runId, d.step);
   if (state.finalized[key] || state.closedRuns[d.runId]) return state;
   const i = state.drafts.findIndex((x) => x.runId === d.runId && x.step === d.step);
+  const prev = i >= 0 ? (state.drafts[i] as Draft) : undefined;
   const without = () =>
     i < 0 ? state : { ...state, drafts: state.drafts.filter((_, j) => j !== i) };
   if (d.delta === "step_reset") return without();
-  let next: Draft;
+
+  let next: Draft | null;
   if (TOOL_DELTAS.has(d.delta)) {
-    const prev = i >= 0 ? (state.drafts[i] as Draft) : undefined;
-    const tools = applyToolDelta(prev?.tools ?? [], d);
-    if (prev !== undefined && tools === prev.tools) return state;
-    if (prev === undefined && tools.length === 0) return state;
-    next = {
-      runId: d.runId,
-      step: d.step,
-      text: prev?.text ?? "",
-      thinking: prev?.thinking ?? "",
-      tools,
-    };
+    next = nextDraftForToolDelta(prev, d);
   } else if (d.delta === "draft") {
-    const prev = i >= 0 ? (state.drafts[i] as Draft) : undefined;
-    // a channel left out is kept; a merge never shrinks what is shown; a resync keeps what is
-    // shown when the stored draft is only behind it (a prefix), and replaces anything else
-    const pick = (have: string, got: string | undefined) => {
-      if (got === undefined) return have;
-      if (d.resync) return have.startsWith(got) ? have : got;
-      return !d.replace && got.length < have.length ? have : got;
-    };
-    next = {
-      runId: d.runId,
-      step: d.step,
-      text: pick(prev?.text ?? "", d.text),
-      thinking: pick(prev?.thinking ?? "", d.thinking),
-      tools: mergeTools(prev?.tools ?? [], d.tools, d),
-    };
-    if (next.text === "" && next.thinking === "" && next.tools.length === 0) return without();
-    if (
-      prev !== undefined &&
-      next.text === prev.text &&
-      next.thinking === prev.thinking &&
-      next.tools === prev.tools
-    )
-      return state;
+    const res = nextDraftForSnapshot(prev, d);
+    if (res === "remove") return without();
+    next = res === "unchanged" ? null : res;
   } else {
-    const text = d.text ?? "";
-    if (text === "") return state;
-    const prev: Draft =
-      i >= 0
-        ? (state.drafts[i] as Draft)
-        : { runId: d.runId, step: d.step, text: "", thinking: "", tools: [] };
-    next = {
-      runId: d.runId,
-      step: d.step,
-      tools: prev.tools,
-      text: d.delta === "text" ? appendAt(prev.text, text, d.offset) : prev.text,
-      thinking: d.delta === "thinking" ? appendAt(prev.thinking, text, d.offset) : prev.thinking,
-    };
-    if (i >= 0 && next.text === prev.text && next.thinking === prev.thinking) return state;
+    next = nextDraftForTextDelta(prev, d);
   }
+  if (next === null) return state;
   const drafts =
     i >= 0 ? state.drafts.map((x, j) => (j === i ? next : x)) : [...state.drafts, next];
   return { ...state, drafts };

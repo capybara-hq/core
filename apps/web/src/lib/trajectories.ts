@@ -144,8 +144,11 @@ export type RunStatus = (typeof RUN_STATUSES)[number];
 type MarkStatus = Parameters<typeof StatusMark>[0]["status"];
 
 /** 运行状态在 `StatusMark` 上的编码（spec §2.4：中止按已取消显示）。 */
-export const runStatusMark = (s: RunStatus): MarkStatus =>
-  s === "completed" ? "success" : s === "aborted" ? "cancelled" : s;
+export const runStatusMark = (s: RunStatus): MarkStatus => {
+  if (s === "completed") return "success";
+  if (s === "aborted") return "cancelled";
+  return s;
+};
 
 export interface TrajectoryListItem {
   conversationId: string;
@@ -227,6 +230,186 @@ export interface SpanLabels {
  * `startMs` 相对最早一次运行的开始。未结束的为 pending、时长 null；失败 / 中止的运行、出错或没有结果就结束的工具、
  * 运行已结束却仍为 pending 的模型调用为 error。
  */
+type SpanStatus = Span["status"];
+
+function runSpanStatus(end: TrajectoryRun["end"]): SpanStatus {
+  if (end === null) return "pending";
+  return end.kind === "finished" ? "ok" : "error";
+}
+
+function modelSpanStatus(outcome: TrajectoryModelCall["outcome"], ended: boolean): SpanStatus {
+  if (outcome === "ok") return "ok";
+  if (outcome === "failed" || ended) return "error";
+  return "pending";
+}
+
+function toolSpanStatus(result: TrajectoryToolCall["result"], ended: boolean): SpanStatus {
+  if (result === null) return ended ? "error" : "pending";
+  return result.isError ? "error" : "ok";
+}
+
+function approvalSpanStatus(
+  decision: NonNullable<TrajectoryToolCall["approval"]>["decision"],
+  ended: boolean,
+): SpanStatus {
+  if (decision === null) return ended ? "error" : "pending";
+  return decision === "approved" ? "ok" : "error";
+}
+
+function questionSpanStatus(
+  outcome: NonNullable<TrajectoryToolCall["question"]>["outcome"],
+  ended: boolean,
+): SpanStatus {
+  if (outcome === null) return ended ? "error" : "pending";
+  return outcome === "answered" || outcome === "skipped" ? "ok" : "error";
+}
+
+function stepSpanStatus(pending: boolean, last: TrajectoryModelCall | undefined): SpanStatus {
+  if (pending) return "pending";
+  return last === undefined || last.outcome !== "ok" ? "error" : "ok";
+}
+
+type SpanBuilder = {
+  add: (span: Span, source: SpanSource) => Span;
+  off: (iso: string) => number;
+  diff: (from: string, to: string) => number;
+  labels: SpanLabels;
+};
+
+function indexModelCalls(
+  run: TrajectoryRun,
+  step: TrajectoryStep,
+  stepId: string,
+  ended: boolean,
+  builder: SpanBuilder,
+  children: Span[],
+): void {
+  for (const call of step.modelCalls) {
+    const meta =
+      call.usage === null
+        ? undefined
+        : `↑${grouped.format(inputTotal(call.usage))} ↓${grouped.format(call.usage.outputTokens)}`;
+    children.push(
+      builder.add(
+        {
+          id: `model:${run.runId}:${call.seq}`,
+          parentId: stepId,
+          kind: "model",
+          // A recorded call carries no providers list: the provider id stands in.
+          label: `${extensionLabel({ name: call.provider }, "en")}/${call.model}`,
+          startMs: builder.off(call.startedAt),
+          durationMs: call.latencyMs,
+          // A call that never recorded a result after the run ended is treated as failed.
+          status: modelSpanStatus(call.outcome, ended),
+          ...(meta !== undefined && { meta }),
+        },
+        { kind: "model", run, call },
+      ),
+    );
+  }
+}
+
+function indexToolCalls(
+  run: TrajectoryRun,
+  step: TrajectoryStep,
+  stepId: string,
+  ended: boolean,
+  builder: SpanBuilder,
+  children: Span[],
+): void {
+  for (const call of step.toolCalls) {
+    const toolId = `tool:${run.runId}:${call.callId}`;
+    const start =
+      call.startedAt ??
+      call.approval?.requestedAt ??
+      call.question?.askedAt ??
+      step.modelCalls.at(-1)?.startedAt ??
+      run.startedAt;
+    children.push(
+      builder.add(
+        {
+          id: toolId,
+          parentId: stepId,
+          kind: "tool",
+          label: toolLabelText(toolLabelOfKey(call.toolKey)),
+          startMs: builder.off(start),
+          durationMs: call.durationMs,
+          status: toolSpanStatus(call.result, ended),
+        },
+        { kind: "tool", run, call },
+      ),
+    );
+    const ap = call.approval;
+    if (ap !== null) {
+      children.push(
+        builder.add(
+          {
+            id: `approval:${run.runId}:${ap.approvalId}`,
+            parentId: toolId,
+            kind: "wait",
+            label: builder.labels.approval,
+            startMs: builder.off(ap.requestedAt),
+            durationMs: ap.decidedAt === null ? null : builder.diff(ap.requestedAt, ap.decidedAt),
+            status: approvalSpanStatus(ap.decision, ended),
+          },
+          { kind: "approval", run, call },
+        ),
+      );
+    }
+    const q = call.question;
+    if (q !== null) {
+      children.push(
+        builder.add(
+          {
+            id: `question:${run.runId}:${q.questionId}`,
+            parentId: toolId,
+            kind: "wait",
+            label: builder.labels.question,
+            startMs: builder.off(q.askedAt),
+            durationMs: null,
+            status: questionSpanStatus(q.outcome, ended),
+          },
+          { kind: "question", run, call },
+        ),
+      );
+    }
+  }
+}
+
+function indexRunStep(
+  run: TrajectoryRun,
+  step: TrajectoryStep,
+  runId: string,
+  ended: boolean,
+  builder: SpanBuilder,
+): void {
+  const stepId = `step:${run.runId}:${step.step}`;
+  const stepSpan = builder.add(
+    {
+      id: stepId,
+      parentId: runId,
+      kind: "step",
+      label: builder.labels.step(step.step),
+      startMs: 0,
+      durationMs: null,
+      status: "ok",
+    },
+    { kind: "step", run, step },
+  );
+  const children: Span[] = [];
+  indexModelCalls(run, step, stepId, ended, builder, children);
+  indexToolCalls(run, step, stepId, ended, builder, children);
+  const start =
+    children.length === 0
+      ? builder.off(run.startedAt)
+      : Math.min(...children.map((c) => c.startMs));
+  const pending = children.some((c) => c.status === "pending");
+  const end = Math.max(start, ...children.map((c) => c.startMs + (c.durationMs ?? 0)));
+  stepSpan.startMs = start;
+  stepSpan.durationMs = pending ? null : end - start;
+  stepSpan.status = stepSpanStatus(pending, step.modelCalls.at(-1));
+}
+
 export function indexTrajectory(
   runs: readonly TrajectoryRun[],
   labels: SpanLabels,
@@ -238,163 +421,32 @@ export function indexTrajectory(
   const sources = new Map<string, SpanSource>();
   if (runs.length === 0) return { spans, sources };
   const base = Math.min(...runs.map((r) => Date.parse(r.startedAt)));
-  const off = (iso: string) => Date.parse(iso) - base;
-  const diff = (from: string, to: string) => Date.parse(to) - Date.parse(from);
-  const add = (span: Span, source: SpanSource) => {
-    spans.push(span);
-    sources.set(span.id, source);
-    return span;
+  const builder: SpanBuilder = {
+    off: (iso: string) => Date.parse(iso) - base,
+    diff: (from: string, to: string) => Date.parse(to) - Date.parse(from),
+    add: (span: Span, source: SpanSource) => {
+      spans.push(span);
+      sources.set(span.id, source);
+      return span;
+    },
+    labels,
   };
 
   for (const run of runs) {
     const ended = run.end !== null;
     const runId = `run:${run.runId}`;
-    add(
+    builder.add(
       {
         id: runId,
         kind: "run",
         label: labels.run(run.agentVersion),
-        startMs: off(run.startedAt),
+        startMs: builder.off(run.startedAt),
         durationMs: run.totals.durationMs,
-        status: run.end === null ? "pending" : run.end.kind === "finished" ? "ok" : "error",
+        status: runSpanStatus(run.end),
       },
       { kind: "run", run },
     );
-    for (const step of run.steps) {
-      const stepId = `step:${run.runId}:${step.step}`;
-      const stepSpan = add(
-        {
-          id: stepId,
-          parentId: runId,
-          kind: "step",
-          label: labels.step(step.step),
-          startMs: 0,
-          durationMs: null,
-          status: "ok",
-        },
-        { kind: "step", run, step },
-      );
-      const children: Span[] = [];
-      for (const call of step.modelCalls) {
-        const meta =
-          call.usage === null
-            ? undefined
-            : `↑${grouped.format(inputTotal(call.usage))} ↓${grouped.format(call.usage.outputTokens)}`;
-        children.push(
-          add(
-            {
-              id: `model:${run.runId}:${call.seq}`,
-              parentId: stepId,
-              kind: "model",
-              // A recorded call carries no providers list: the provider id stands in.
-              label: `${extensionLabel({ name: call.provider }, "en")}/${call.model}`,
-              startMs: off(call.startedAt),
-              durationMs: call.latencyMs,
-              // 运行已结束仍没有结果的调用（没写 usage 就停了）算失败
-              status:
-                call.outcome === "ok"
-                  ? "ok"
-                  : call.outcome === "failed" || ended
-                    ? "error"
-                    : "pending",
-              ...(meta !== undefined && { meta }),
-            },
-            { kind: "model", run, call },
-          ),
-        );
-      }
-      for (const call of step.toolCalls) {
-        const toolId = `tool:${run.runId}:${call.callId}`;
-        const start =
-          call.startedAt ??
-          call.approval?.requestedAt ??
-          call.question?.askedAt ??
-          step.modelCalls.at(-1)?.startedAt ??
-          run.startedAt;
-        children.push(
-          add(
-            {
-              id: toolId,
-              parentId: stepId,
-              kind: "tool",
-              label: toolLabelText(toolLabelOfKey(call.toolKey)),
-              startMs: off(start),
-              durationMs: call.durationMs,
-              status:
-                call.result === null
-                  ? ended
-                    ? "error"
-                    : "pending"
-                  : call.result.isError
-                    ? "error"
-                    : "ok",
-            },
-            { kind: "tool", run, call },
-          ),
-        );
-        const ap = call.approval;
-        if (ap !== null) {
-          children.push(
-            add(
-              {
-                id: `approval:${run.runId}:${ap.approvalId}`,
-                parentId: toolId,
-                kind: "wait",
-                label: labels.approval,
-                startMs: off(ap.requestedAt),
-                durationMs: ap.decidedAt === null ? null : diff(ap.requestedAt, ap.decidedAt),
-                status:
-                  ap.decision === null
-                    ? ended
-                      ? "error"
-                      : "pending"
-                    : ap.decision === "approved"
-                      ? "ok"
-                      : "error",
-              },
-              { kind: "approval", run, call },
-            ),
-          );
-        }
-        const q = call.question;
-        if (q !== null) {
-          children.push(
-            add(
-              {
-                id: `question:${run.runId}:${q.questionId}`,
-                parentId: toolId,
-                kind: "wait",
-                label: labels.question,
-                startMs: off(q.askedAt),
-                durationMs: null,
-                status:
-                  q.outcome === null
-                    ? ended
-                      ? "error"
-                      : "pending"
-                    : q.outcome === "answered" || q.outcome === "skipped"
-                      ? "ok"
-                      : "error",
-              },
-              { kind: "question", run, call },
-            ),
-          );
-        }
-      }
-      // 步骤：从最早的子 span 开始，到最晚结束的子 span；有子 span 未结束则时长未知、为 pending
-      const start =
-        children.length === 0 ? off(run.startedAt) : Math.min(...children.map((c) => c.startMs));
-      const pending = children.some((c) => c.status === "pending");
-      const end = Math.max(start, ...children.map((c) => c.startMs + (c.durationMs ?? 0)));
-      const last = step.modelCalls.at(-1);
-      stepSpan.startMs = start;
-      stepSpan.durationMs = pending ? null : end - start;
-      stepSpan.status = pending
-        ? "pending"
-        : last === undefined || last.outcome !== "ok"
-          ? "error"
-          : "ok";
-    }
+    for (const step of run.steps) indexRunStep(run, step, runId, ended, builder);
   }
   return { spans, sources };
 }

@@ -30,9 +30,18 @@ export type OrderViolation = {
 type Step = { runId: string; step: number };
 const label = (s: Step) => `${s.runId}:${s.step}`;
 
-/** The violations of the ordering invariant in a thread (empty when it holds). */
-export function threadOrderViolations(thread: readonly ThreadEntry[]): OrderViolation[] {
-  // every call's step and group, wherever it is drawn
+type OrderState = {
+  callStep: Map<string, Step>;
+  groupCalls: Map<string, string[]>;
+  highest: Map<string, number>;
+  drawn: Set<string>;
+  out: OrderViolation[];
+};
+
+function collectCallSteps(thread: readonly ThreadEntry[]): {
+  callStep: Map<string, Step>;
+  groupCalls: Map<string, string[]>;
+} {
   const callStep = new Map<string, Step>();
   const groupCalls = new Map<string, string[]>();
   for (const e of thread) {
@@ -43,87 +52,114 @@ export function threadOrderViolations(thread: readonly ThreadEntry[]): OrderViol
         s.key,
         s.rows.map((r) => r.callId),
       );
-      for (const r of s.rows) if (r.step !== undefined) callStep.set(r.callId, r.step);
+      for (const r of s.rows) {
+        if (r.step !== undefined) callStep.set(r.callId, r.step);
+      }
     }
   }
+  return { callStep, groupCalls };
+}
 
-  const out: OrderViolation[] = [];
-  /** The highest step drawn so far, per run. */
-  const highest = new Map<string, number>();
-  const drawn = new Set<string>();
-  const see = (s: Step | undefined) => {
-    if (s === undefined) return;
-    if ((highest.get(s.runId) ?? -1) < s.step) highest.set(s.runId, s.step);
-  };
-  const checkAt = (
-    rule: "step-above-event" | "step-above-message",
-    kind: string,
-    key: string,
-    at: Step,
-  ) => {
-    const top = highest.get(at.runId);
-    if (top !== undefined && top > at.step)
-      out.push({ rule, kind, key, at: label(at), above: `${at.runId}:${top}` });
-  };
-  const checkEvent = (kind: string, key: string, calls: readonly string[]) => {
-    let at: Step | undefined;
-    for (const c of calls) {
-      if (!drawn.has(c)) {
-        out.push({ rule: "event-before-call", kind, key, at: "-", above: c });
-        return;
-      }
-      const s = callStep.get(c);
-      if (s !== undefined && (at === undefined || s.step > at.step)) at = s;
+function seeStep(highest: Map<string, number>, s: Step | undefined): void {
+  if (s === undefined) return;
+  if ((highest.get(s.runId) ?? -1) < s.step) highest.set(s.runId, s.step);
+}
+
+function checkAt(
+  state: OrderState,
+  rule: "step-above-event" | "step-above-message",
+  kind: string,
+  key: string,
+  at: Step,
+): void {
+  const top = state.highest.get(at.runId);
+  if (top !== undefined && top > at.step) {
+    state.out.push({ rule, kind, key, at: label(at), above: `${at.runId}:${top}` });
+  }
+}
+
+function checkEvent(state: OrderState, kind: string, key: string, calls: readonly string[]): void {
+  let at: Step | undefined;
+  for (const c of calls) {
+    if (!state.drawn.has(c)) {
+      state.out.push({ rule: "event-before-call", kind, key, at: "-", above: c });
+      return;
     }
-    if (at !== undefined) checkAt("step-above-event", kind, key, at);
-  };
+    const s = state.callStep.get(c);
+    if (s !== undefined && (at === undefined || s.step > at.step)) at = s;
+  }
+  if (at !== undefined) checkAt(state, "step-above-event", kind, key, at);
+}
 
-  for (const e of thread) {
-    switch (e.kind) {
-      case "process":
-        for (const s of e.steps) {
-          if (s.kind === "thinking") see(s.step);
-          else if (s.kind === "tools")
-            for (const r of s.rows) {
-              see(r.step);
-              drawn.add(r.callId);
-            }
-        }
-        break;
-      case "files": {
-        // a group's files (`<group key>:files`): after the group's calls
-        const calls = e.key.endsWith(":files")
-          ? groupCalls.get(e.key.slice(0, -":files".length))
-          : undefined;
-        if (calls !== undefined) checkEvent(e.kind, e.key, calls);
-        break;
+function recordProcessSteps(
+  state: OrderState,
+  entry: Extract<ThreadEntry, { kind: "process" }>,
+): void {
+  for (const s of entry.steps) {
+    if (s.kind === "thinking") {
+      seeStep(state.highest, s.step);
+    } else if (s.kind === "tools") {
+      for (const r of s.rows) {
+        seeStep(state.highest, r.step);
+        state.drawn.add(r.callId);
       }
-      case "card":
-        if (e.placement === "output" && callStep.has(e.callId))
-          checkEvent(e.kind, e.key, [e.callId]);
-        break;
-      case "pending":
-        for (const it of e.items)
-          if (callStep.has(it.callId)) checkEvent(it.kind, it.key, [it.callId]);
-        break;
-      case "prose":
-        // a run's answer drawn again from its last narration (`:answer`) sums the run up: not checked
-        if (e.step !== undefined && !e.key.endsWith(":answer")) {
-          checkAt("step-above-message", e.kind, e.key, e.step);
-          see(e.step);
-        }
-        break;
-      case "subagents":
-        if (e.step !== undefined) {
-          checkAt("step-above-message", e.kind, e.key, e.step);
-          see(e.step);
-        }
-        break;
-      default:
-        break;
     }
   }
-  return out;
+}
+
+function checkThreadEntry(state: OrderState, e: ThreadEntry): void {
+  switch (e.kind) {
+    case "process":
+      recordProcessSteps(state, e);
+      return;
+    case "files": {
+      // a group's files (`<group key>:files`): after the group's calls
+      const calls = e.key.endsWith(":files")
+        ? state.groupCalls.get(e.key.slice(0, -":files".length))
+        : undefined;
+      if (calls !== undefined) checkEvent(state, e.kind, e.key, calls);
+      return;
+    }
+    case "card":
+      if (e.placement === "output" && state.callStep.has(e.callId)) {
+        checkEvent(state, e.kind, e.key, [e.callId]);
+      }
+      return;
+    case "pending":
+      for (const it of e.items) {
+        if (state.callStep.has(it.callId)) checkEvent(state, it.kind, it.key, [it.callId]);
+      }
+      return;
+    case "prose":
+      // a run's answer drawn again from its last narration (`:answer`) sums the run up: not checked
+      if (e.step !== undefined && !e.key.endsWith(":answer")) {
+        checkAt(state, "step-above-message", e.kind, e.key, e.step);
+        seeStep(state.highest, e.step);
+      }
+      return;
+    case "subagents":
+      if (e.step !== undefined) {
+        checkAt(state, "step-above-message", e.kind, e.key, e.step);
+        seeStep(state.highest, e.step);
+      }
+      return;
+    default:
+      return;
+  }
+}
+
+/** The violations of the ordering invariant in a thread (empty when it holds). */
+export function threadOrderViolations(thread: readonly ThreadEntry[]): OrderViolation[] {
+  const { callStep, groupCalls } = collectCallSteps(thread);
+  const state: OrderState = {
+    callStep,
+    groupCalls,
+    highest: new Map<string, number>(),
+    drawn: new Set<string>(),
+    out: [],
+  };
+  for (const e of thread) checkThreadEntry(state, e);
+  return state.out;
 }
 
 /**

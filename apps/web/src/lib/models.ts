@@ -296,9 +296,11 @@ export function pickerOptions(
   return providers.flatMap((p) => {
     const models = p.models.filter((m) => m.disabled !== true);
     const publishers = new Set(models.map((m) => m.publisher ?? ""));
-    const rank = [...publishers].sort((a, b) =>
-      a === "" ? 1 : b === "" ? -1 : a.localeCompare(b),
-    );
+    const rank = [...publishers].sort((a, b) => {
+      if (a === "") return 1;
+      if (b === "") return -1;
+      return a.localeCompare(b);
+    });
     return rank.flatMap((pub) =>
       models
         .filter((m) => (m.publisher ?? "") === pub)

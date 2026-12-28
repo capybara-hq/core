@@ -13,6 +13,25 @@ import { budgetFailure, isBudgetError } from "./model-budgets";
  * the error's first detail `reason`, else its `default`.
  * 返回的函数在语言不变时引用稳定，可放进 effect 的依赖。
  */
+function wildcardHost(error: ApiClientError): string | null {
+  for (const detail of error.rawDetails) {
+    const host = (detail as { publicSuffixWildcard?: unknown } | null)?.publicSuffixWildcard;
+    if (typeof host === "string") return host;
+  }
+  return null;
+}
+
+function resolveObjectCopyKey(
+  code: string,
+  entries: Record<string, unknown>,
+  error: unknown,
+): string | null {
+  const reason = error instanceof ApiClientError ? reasonOf(error) : undefined;
+  if (reason !== undefined && typeof entries[reason] === "string") return `${code}.${reason}`;
+  if (typeof entries.default === "string") return `${code}.default`;
+  return null;
+}
+
 export function useErrorMessage(): (error: unknown) => string {
   const t = useTranslations("errors");
   const zone = useTimeZone();
@@ -21,10 +40,8 @@ export function useErrorMessage(): (error: unknown) => string {
       const code = error instanceof ApiClientError ? error.code : "unknown";
       if (!t.has(code)) return t("unknown");
       if (code === "validation_failed" && error instanceof ApiClientError) {
-        for (const detail of error.rawDetails) {
-          const host = (detail as { publicSuffixWildcard?: unknown } | null)?.publicSuffixWildcard;
-          if (typeof host === "string") return t("publicSuffixWildcard", { host });
-        }
+        const host = wildcardHost(error);
+        if (host !== null) return t("publicSuffixWildcard", { host });
       }
       if (isBudgetError(code) && error instanceof ApiClientError) {
         const d = budgetFailure(error.rawDetails[0]);
@@ -44,12 +61,8 @@ export function useErrorMessage(): (error: unknown) => string {
           : t(code);
       }
       if (copy !== null && typeof copy === "object") {
-        const entries = copy as Record<string, unknown>;
-        const reason = error instanceof ApiClientError ? reasonOf(error) : undefined;
-        if (reason !== undefined && typeof entries[reason] === "string") {
-          return t(`${code}.${reason}`);
-        }
-        if (typeof entries.default === "string") return t(`${code}.default`);
+        const key = resolveObjectCopyKey(code, copy as Record<string, unknown>, error);
+        if (key !== null) return t(key);
       }
       return t("unknown");
     },

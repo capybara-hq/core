@@ -78,6 +78,43 @@ export function initialDraft(form: InputForm): FormDraft {
  * 由草稿生成答案：未填的字段不出现；「其他」换成用户填写的文本。
  * `missing` 为必填却没填（或选了「其他」但没写文本）的字段 key。
  */
+function resolveFieldAnswer(
+  f: FormField,
+  v: DraftValue,
+  other: string,
+): { out: FormAnswer[string] | undefined; incomplete: boolean } {
+  switch (fieldKind(f)) {
+    case "multi": {
+      const picked = Array.isArray(v) ? v : [];
+      const hasOther = picked.includes(OTHER);
+      const items = picked.filter((x) => x !== OTHER);
+      if (hasOther && other !== "") items.push(other);
+      const incomplete = (hasOther && other === "") || (Boolean(f.required) && items.length === 0);
+      return { out: items, incomplete };
+    }
+    case "enum": {
+      if (v === OTHER) {
+        return other === ""
+          ? { out: undefined, incomplete: true }
+          : { out: other, incomplete: false };
+      }
+      return { out: typeof v === "string" && v !== "" ? v : undefined, incomplete: false };
+    }
+    case "boolean":
+      return { out: v === true, incomplete: false };
+    case "number":
+      return {
+        out: typeof v === "number" && Number.isFinite(v) ? v : undefined,
+        incomplete: false,
+      };
+    default:
+      return {
+        out: typeof v === "string" && v.trim() !== "" ? v : undefined,
+        incomplete: false,
+      };
+  }
+}
+
 export function buildAnswer(
   form: InputForm,
   draft: FormDraft,
@@ -85,36 +122,11 @@ export function buildAnswer(
   const answer: FormAnswer = {};
   const missing: string[] = [];
   for (const f of form.fields) {
-    const v = draft.values[f.key];
-    const other = (draft.other[f.key] ?? "").trim();
-    let out: FormAnswer[string] | undefined;
-    let incomplete = false;
-    switch (fieldKind(f)) {
-      case "multi": {
-        const picked = Array.isArray(v) ? v : [];
-        const hasOther = picked.includes(OTHER);
-        if (hasOther && other === "") incomplete = true;
-        const items = picked.filter((x) => x !== OTHER);
-        if (hasOther && other !== "") items.push(other);
-        out = items;
-        if (f.required && items.length === 0) incomplete = true;
-        break;
-      }
-      case "enum":
-        if (v === OTHER) {
-          if (other === "") incomplete = true;
-          else out = other;
-        } else if (typeof v === "string" && v !== "") out = v;
-        break;
-      case "boolean":
-        out = v === true;
-        break;
-      case "number":
-        if (typeof v === "number" && Number.isFinite(v)) out = v;
-        break;
-      default:
-        if (typeof v === "string" && v.trim() !== "") out = v;
-    }
+    const { out, incomplete } = resolveFieldAnswer(
+      f,
+      draft.values[f.key],
+      (draft.other[f.key] ?? "").trim(),
+    );
     if (out !== undefined) answer[f.key] = out;
     if (incomplete || (f.required && out === undefined)) missing.push(f.key);
   }
