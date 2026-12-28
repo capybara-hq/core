@@ -259,6 +259,56 @@ it("erases a former owner's read position without erasing the current owner's po
   expect(await residual()).toBeUndefined();
 });
 
+it("clears a former owner's entire title candidate and preserves the new owner's conversations", async () => {
+  const db = kernelDb(pool);
+  const orgId = "title-org";
+  const subject = "title-subject";
+  const other = "title-other";
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('title-org','title-org','Title');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('title-subject','Erased','disabled',true),('title-other','Preserved','active',false);
+  `.execute(db);
+  const candidate = (accountId: string) => ({
+    accountId,
+    deviceId: "device",
+    modeId: "mode",
+    turnId: "turn",
+    binding: {
+      decisionId: "decision",
+      bindingId: "binding",
+      treeId: "tree",
+      placementId: "placement",
+    },
+    completion: { terminalSeq: 3, messageIds: ["message"] },
+  });
+  for (const id of [subject, other]) {
+    await sql`INSERT INTO capybara.conversations(id,org_id,account_id,kind,external,local_title_candidate)
+      VALUES (${id},${orgId},${other},'external','{}',${JSON.stringify(candidate(id))}::jsonb)`.execute(
+      db,
+    );
+  }
+  const residual = () => asPlatform("verify candidate cleanup", () => accountResidual(db, subject));
+  expect(await residual()).toBe("account-reference-conversations");
+  await withOrgScope(orgId, async () => {
+    const batch = () => db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId));
+    expect(await batch()).toEqual({ removed: 1 });
+    expect(await batch()).toEqual({ removed: 0 });
+    expect(
+      await db
+        .selectFrom("conversations")
+        .select(["id", "local_title_candidate"])
+        .where("org_id", "=", orgId)
+        .orderBy("id")
+        .execute(),
+    ).toEqual([
+      { id: other, local_title_candidate: candidate(other) },
+      { id: subject, local_title_candidate: null },
+    ]);
+  });
+  expect(await residual()).toBeUndefined();
+});
+
 it("erases only the subject's local launch and protects foreign evidence before cascade", async () => {
   const db = kernelDb(pool);
   const orgId = "launch-org";

@@ -35,7 +35,7 @@ export async function renameConversation(
   await host.owned(orgId, conversationId, accountId);
   const row = await host.db
     .updateTable("conversations")
-    .set({ title, title_source: "manual" })
+    .set({ title, title_source: "manual", local_title_candidate: null })
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .returning(viewColumns())
@@ -90,7 +90,10 @@ export async function writeArchiveTx(
 ): Promise<ConversationView> {
   const row = await host.db
     .updateTable("conversations")
-    .set({ archived_at: archived ? sql<Date>`now()` : null })
+    .set({
+      archived_at: archived ? sql<Date>`now()` : null,
+      ...(archived && { local_title_candidate: null }),
+    })
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("account_id", "=", accountId)
@@ -355,7 +358,7 @@ export async function markDeletedTx(
   );
   await host.db
     .updateTable("conversations")
-    .set({ deleted_at: erasedAt ?? sql<Date>`now()` })
+    .set({ deleted_at: erasedAt ?? sql<Date>`now()`, local_title_candidate: null })
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .execute();

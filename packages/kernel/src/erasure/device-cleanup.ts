@@ -98,6 +98,10 @@ async function foreignDeviceReference(db: KernelSchemaDb, orgId: string) {
       WHERE (d.org_id=${orgId} OR r.org_id=${orgId}) AND d.org_id<>r.org_id
     )`,
     );
+    checks.push(sql`EXISTS (
+      SELECT FROM capybara.conversations r JOIN capybara.devices d ON d.id=r.local_title_candidate->>'deviceId'
+      WHERE (d.org_id=${orgId} OR r.org_id=${orgId}) AND d.org_id<>r.org_id
+    )`);
     const result = await sql<{
       survivor: boolean;
     }>`SELECT ${sql.join(checks, sql` OR `)} AS survivor`.execute(db);
@@ -179,6 +183,7 @@ export class AccountDeviceCleanup {
       "check incoming references before retiring a personal device",
       () =>
         sql`SELECT FROM capybara.conversations WHERE device_id=${device.id}
+        OR local_title_candidate->>'deviceId'=${device.id}
       UNION ALL SELECT FROM capybara.automations WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.permission_call_grants WHERE device_id=${device.id}
       UNION ALL SELECT FROM capybara.background_tasks WHERE device_id=${device.id}

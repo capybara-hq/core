@@ -366,6 +366,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
   ],
   devices: [
     ["conversations", "child.device_id = parent.id"],
+    ["conversations", "child.local_title_candidate->>'deviceId' = parent.id"],
     ["automations", "child.device_id = parent.id"],
     ["device_conversation_notices", "child.device_id = parent.id"],
     ["device_defaults", "child.device_id = parent.id"],

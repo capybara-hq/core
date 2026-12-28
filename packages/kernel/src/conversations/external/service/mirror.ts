@@ -7,6 +7,7 @@ import {
   parseExternalEvents,
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
+import type { LocalTitleCandidate } from "../../../db/kernel-schema.js";
 import { mirrorDecision } from "../../../device-access/host-decisions.js";
 import { mirrorTreeEnd } from "../../../device-access/local-admissions.js";
 import type { ExtensionPointDefaults } from "../../../extensions/point-defaults.js";
@@ -20,6 +21,7 @@ import type { ConversationEvent } from "../../events.js";
 import { requestItemKey, TARGET_POINT } from "../external-calls.js";
 import { mirrorScope } from "../mirror-scope.js";
 import { errMsg, requestResolvedKey, START_DROPPED_SEQ } from "./shared.js";
+import { settleTitleBatch } from "./title-settlement.js";
 
 /** The fixed title of a request's inbox item (an empty title, or the item's shortest form). */
 const REQUEST_ITEM_TITLE = {
@@ -169,10 +171,15 @@ export async function ownExternalRow(
   orgId: string,
   conversationId: string,
   lock: boolean,
-): Promise<{ state: ExternalConversationState; accountId: string; deviceId: string | null }> {
+): Promise<{
+  state: ExternalConversationState;
+  accountId: string;
+  deviceId: string | null;
+  candidate: LocalTitleCandidate | null;
+}> {
   let q = db
     .selectFrom("conversations")
-    .select(["external_state", "account_id", "device_id"])
+    .select(["external_state", "account_id", "device_id", "local_title_candidate"])
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("kind", "=", "external")
@@ -186,12 +193,19 @@ export async function ownExternalRow(
       "invalid_args",
       "conversationId is not a live external conversation of this extension in the organization",
     );
-  return { state: row.external_state, accountId: row.account_id, deviceId: row.device_id };
+  return {
+    state: row.external_state,
+    accountId: row.account_id,
+    deviceId: row.device_id,
+    candidate: extension === "local-agents" ? row.local_title_candidate : null,
+  };
 }
+
+type TitleBatchReport = Awaited<ReturnType<EventLog["appendInReport"]>>;
 
 export interface MirrorTxDeps {
   db: KernelDb;
-  eventLog: Pick<EventLog, "appendInReport">;
+  eventLog: Pick<EventLog, "appendInReport" | "readAfter">;
   outbox: Pick<OutboxService, "add">;
   inbox: Pick<InboxItemsService, "post" | "resolveKernelItem">;
   hints: InvalidationHints;
@@ -206,7 +220,7 @@ export async function appendExternalTx(
   incoming: ExternalEvent[],
   fence: () => void,
 ): Promise<{ toSeq: number | null; limited: boolean }> {
-  const { accountId, deviceId } = await ownExternalRow(
+  const { accountId, deviceId, candidate } = await ownExternalRow(
     deps.db,
     extension,
     orgId,
@@ -219,16 +233,37 @@ export async function appendExternalTx(
       ? await processLocalTreeEnds(deps, { orgId, accountId, deviceId, conversationId }, incoming)
       : incoming;
   const known = await knownRequests(deps.db, orgId, conversationId, events);
-  const initialAppends: AppendEvent[] = events
+  const projected = events
     .filter((e) => e.type !== "tree_ended")
     // closing a request the conversation never had is a no-op (one answered already shares the
     // resolution key with its answer, so it is not written either)
     .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
     .map((e) => {
       const idemKey = externalIdemKey(e);
-      return { ...projectExternal(e), ...(idemKey !== undefined && { idemKey }) };
+      const append: AppendEvent = {
+        ...projectExternal(e),
+        ...(idemKey !== undefined && { idemKey }),
+      };
+      return { event: e, append };
     });
-  if (initialAppends.length === 0) return { toSeq: null, limited: false };
+  const initialAppends = projected.map((p) => p.append);
+  const settle = (appends: AppendEvent[], limited: boolean, report: TitleBatchReport) =>
+    candidate &&
+    settleTitleBatch(deps, orgId, candidate, {
+      conversationId,
+      incoming,
+      events,
+      known,
+      projected,
+      appends,
+      limited,
+      report,
+    });
+  if (initialAppends.length === 0) {
+    await settle([], false, { events: [], fresh: [] });
+    fence();
+    return { toSeq: null, limited: false };
+  }
 
   const { appends, limited, used, day } = await applyDailyEventBudget(
     deps.db,
@@ -254,6 +289,7 @@ export async function appendExternalTx(
       .where("id", "=", conversationId)
       .execute();
 
+  await settle(appends, limited, r);
   await syncMirroredRequestsAndEvidence(
     deps,
     extension,
