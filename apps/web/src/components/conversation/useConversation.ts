@@ -186,6 +186,26 @@ function deliveryUnknown(error: unknown) {
   return error.status === 0 || error.status === 408 || error.status >= 500;
 }
 
+type ConversationFailure = string | { revision: number } | { draftError: string } | undefined;
+
+function failureText(
+  failure: ConversationFailure,
+  revision: number | undefined,
+  reconfirm: string,
+) {
+  if (typeof failure !== "object") return failure;
+  if ("draftError" in failure) return failure.draftError;
+  return failure.revision === revision ? reconfirm : undefined;
+}
+
+function isDraftError(failure: ConversationFailure) {
+  return typeof failure === "object" && "draftError" in failure;
+}
+
+function draftFailure(fromDraft: boolean, reason: string) {
+  return fromDraft ? { draftError: reason } : reason;
+}
+
 /** `onSend`'s outcome: on failure the error (to mark the files it names). */
 export type SendResult =
   | { ok: true }
@@ -221,7 +241,7 @@ export type ConversationState = {
   stopping: boolean;
   stop(): void;
   /** Sends (interjects while running). */
-  send(m: MessageInput): Promise<SendResult>;
+  send(m: MessageInput, source?: "composer" | "pending"): Promise<SendResult>;
   /** Merges events a route returned (a queued message sent at once, …). */
   merge(events: ConversationEvent[]): void;
   error: string | undefined;
@@ -309,13 +329,8 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     external?.extension === "local-agents" && external.unconfirmedMode !== undefined
       ? external.modeRevision
       : undefined;
-  const [failure, setFailure] = useState<string | { revision: number }>();
-  const error =
-    typeof failure === "string" || failure === undefined
-      ? failure
-      : failure.revision === unconfirmedRevision
-        ? t("reconfirmMode")
-        : undefined;
+  const [failure, setFailure] = useState<ConversationFailure>();
+  const error = failureText(failure, unconfirmedRevision, t("reconfirmMode"));
   const setError = useCallback((e: unknown) => setFailure(errorMessage(e)), [errorMessage]);
   const loaded = events !== undefined;
   /**
@@ -572,18 +587,25 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     ],
   });
   const send = useCallback(
-    async (m: MessageInput): Promise<SendResult> => {
+    async (m: MessageInput, source: "composer" | "pending" = "composer"): Promise<SendResult> => {
+      // A new draft supersedes its previous rejection. Pending bubbles own their
+      // feedback separately and must not dismiss a newer draft's error.
+      const fromDraft = source === "composer" && m.retryOf === undefined;
+      if (fromDraft) {
+        setFailure((cur) => (isDraftError(cur) ? undefined : cur));
+      }
       try {
         await sendMutation.mutateAsync(m);
         unresolved.current.delete(m.clientMessageId);
-        setFailure(undefined);
+        if (source !== "pending") {
+          setFailure((cur) => (isDraftError(cur) ? cur : undefined));
+        }
         return { ok: true };
       } catch (e) {
         // A transport failure gives no evidence that the kernel refused the message.
         // Keep the original submission apart from subsequent edits.
         const unconfirmed = deliveryUnknown(e);
-        const inline =
-          m.retryOf === undefined && (unconfirmed || unresolved.current.has(m.clientMessageId));
+        const inline = source === "pending" || (m.retryOf === undefined && unconfirmed);
         if (unconfirmed) unresolved.current.add(m.clientMessageId);
         else unresolved.current.delete(m.clientMessageId);
         const closed = e instanceof ApiClientError && e.code === "conversation.request_closed";
@@ -594,7 +616,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
         }
         if (closed && m.expectedLocalModeRevision !== undefined) {
           const reason = owner("stale");
-          if (!inline) setFailure(reason);
+          if (!inline) setFailure(draftFailure(fromDraft, reason));
           return { ok: false, error: e, reason };
         }
         // Delegated sends can succeed even with a revoked personal mode.
@@ -602,7 +624,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
           setFailure(
             closed && unconfirmedRevision !== undefined
               ? { revision: unconfirmedRevision }
-              : errorMessage(e),
+              : draftFailure(fromDraft, errorMessage(e)),
           );
         }
         return { ok: false, error: e, unconfirmed };

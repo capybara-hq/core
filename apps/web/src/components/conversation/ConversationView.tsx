@@ -493,7 +493,7 @@ export function useConversationPage(
     sentHere.set(id, Date.now());
     pending.add(m);
     try {
-      const r = await conv.send({ ...m, ...pick });
+      const r = await conv.send({ ...m, ...pick }, again ? "pending" : "composer");
       if (!r.ok) sentHere.delete(id);
       if (!r.ok && (r.unconfirmed || again)) {
         pending.add(
