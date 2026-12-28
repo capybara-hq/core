@@ -145,7 +145,7 @@ differently on mobile, makes `@` mentions and search reach into the device).
    local agents page.
 7. **The kernel log mirrors the session.** Completed user and assistant messages, tool activity
    summaries, permission requests and their answers, and turn ends are written as `external_*`
-   events (not model-visible: no Capybara model reads an external conversation's log); partial
+   events. Only the title excerpts in §10a may enter an automatic model request. Partial
    text streams over the conversation's live channel without being stored. The device keeps the
    full detail. Replay and evals skip external conversations.
 8. **Permission requests go to the person in v1**: an approval card in the thread plus an inbox
@@ -171,10 +171,12 @@ differently on mobile, makes `@` mentions and search reach into the device).
     a running run's queue holds it), the marker is model-visible with a new `DriftReason` and the
     zero-drift fixtures run before and after; chain depth and rate guards apply. The kernel refuses
     a delivery into a conversation outside the extension's peer links.
-10a. **Titles and model exposure.** External conversations take the first prompt (cut to 80
-    characters) or the local agent's own session title as their title; no Capybara model reads an
-    external conversation for titling. Text reaches a Capybara model only when the person or a peer
-    in the network explicitly reads or `@` mentions it, as with any conversation.
+10a. **Titles and model exposure.** Keep the first prompt (up to 80 characters) as a
+    placeholder. Preserve manual names and titles supplied by the local tool. For new local
+    conversations missing a title, the [title fallback](2026-12-28-local-title-fallback.md)
+    permits only short excerpts of the first message and first visible reply for the title
+    purpose. Otherwise text reaches a Capybara model only when the person or a peer in the
+    network explicitly reads or `@` mentions it, as with any conversation.
 10b. **Orgs.** Peer networks, limits, data and permission requests are per org. A personal device is
     registered per org, so the host service, its consent and its sessions are per device
     registration; one machine serving two orgs runs two independent instances.
@@ -319,8 +321,8 @@ login environment is captured.
   on-machine consent, which unattended runs may use; org admins restrict them through the org tool
   policy.
 - **The conversation event log is the single source of truth for the model**: external
-  conversations have no Capybara model; their `external_*` events are a mirror, not model-visible,
-  and skipped by replay and evals.
+  conversations have no Capybara chat run. Replay and evals skip their mirrored events.
+  The separate title purpose may use the two excerpts defined in §10a.
 - **Extensions cannot post into conversations**: `ctx.conversations.deliver` into the extension's
   peer links only, with cause handles (chain depth, rate); its `peerMessage` marker is new
   model-visible input with a `DriftReason`.
