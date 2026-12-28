@@ -70,6 +70,7 @@
     "none": "无",
     "unconfirmedMode": "{mode}（待确认）",
     "modeUnavailable": "当前会话不可切换",
+    "modeUnavailableTag": "当前会话不可切换",
     "resumeMode": "确认归档前的模式",
     "confirmSend": "确认并发送",
     "switchMode": "切换模式",

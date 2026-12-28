@@ -521,7 +521,31 @@ test("the shared picker gates a local mode change on owner review and restart (l
   await send(page, "echo:mode");
   await expect(picker).toHaveAccessibleName(`模式: ${recorded}`);
   await expect(page.getByRole("button", { name: zh.owner.switchMode })).toHaveCount(0);
+  async function expectRecordedMode() {
+    const current = page.getByRole("menuitemradio", { checked: true });
+    await expect(current).toBeDisabled();
+    await expect(current).toHaveAccessibleName(`${recorded} ${zh.owner.modeUnavailableTag}`);
+    await expect(current).toHaveAccessibleDescription(zh.chat.modeTier["read-only"]);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    for (const text of [recorded, zh.owner.modeUnavailableTag, zh.chat.modeTier["read-only"]]) {
+      const part = current.getByText(text, { exact: true });
+      await expect(part).toBeInViewport();
+      const overflow = await part.evaluate((el) => {
+        const row = el.closest('[role="menuitemradio"]')?.getBoundingClientRect();
+        if (!row) throw new Error("Missing mode row");
+        const box = el.getBoundingClientRect();
+        return Math.max(
+          el.scrollWidth - el.clientWidth,
+          row.left - box.left,
+          box.right - row.right,
+        );
+      });
+      expect(overflow).toBeLessThanOrEqual(1);
+    }
+  }
+
   await picker.click();
+  await expectRecordedMode();
   await expect(page.getByText(zh.chat.modeTier.full, { exact: true })).toBeVisible();
   await page.getByText("允许写入", { exact: true }).click();
   const review = page.getByRole("dialog");
@@ -548,14 +572,5 @@ test("the shared picker gates a local mode change on owner review and restart (l
   await page.setViewportSize({ width: 320, height: 560 });
   await expect(page.locator(".cb-shell")).toHaveAttribute("data-cap-state", /\bsize=compact\b/);
   await picker.click();
-  const current = page.getByRole("menuitemradio", { checked: true });
-  await expect(current).toBeDisabled();
-  await expect(current).toHaveAccessibleName(`${recorded} ${zh.owner.modeUnavailable}`);
-  await expect(current).toHaveAccessibleDescription(zh.chat.modeTier["read-only"]);
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
-  for (const text of [recorded, zh.owner.modeUnavailable]) {
-    const part = current.getByText(text, { exact: true });
-    await expect(part).toBeInViewport();
-    expect(await part.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-  }
+  await expectRecordedMode();
 });
