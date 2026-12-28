@@ -136,18 +136,17 @@ describe("goBack settles on the new route, not on a frame", () => {
   };
 
   // Wait for jsdom to traverse history, then run only the zero-delay task after popstate.
-  const backBeforeFallback = async () => {
+  const backThroughPopstate = async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let settled = false;
-    const popped = new Promise<boolean>((resolve) => {
-      window.addEventListener("popstate", () => resolve(settled), { once: true });
+    const settled = vi.fn();
+    const popped = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
     });
-    void goBack().then(() => {
-      settled = true;
-    });
-    expect(await popped).toBe(false);
+    void goBack().then(settled);
+    await popped;
+    expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(0);
-    expect(settled).toBe(true);
+    return settled;
   };
 
   it("resolves once the shell commits the route the back landed on", async () => {
@@ -157,11 +156,12 @@ describe("goBack settles on the new route, not on a frame", () => {
     const { rerender } = render(shell("/"));
     window.history.pushState(null, "", "/inbox");
     rerender(shell("/inbox"));
-    // the router: a popstate renders the page the history now points at
-    const onPop = () => act(() => rerender(shell(window.location.pathname)));
-    window.addEventListener("popstate", onPop, { once: true });
-    await backBeforeFallback();
+    const settled = await backThroughPopstate();
     expect(window.location.pathname).toBe("/");
+    expect(settled).not.toHaveBeenCalled();
+    rerender(shell(window.location.pathname));
+    await Promise.resolve();
+    expect(settled).toHaveBeenCalledOnce();
   });
 
   it("resolves after the popstate when the back changed no route", async () => {
@@ -170,7 +170,8 @@ describe("goBack settles on the new route, not on a frame", () => {
     window.history.replaceState(null, "", "/agents");
     render(shell("/agents"));
     window.history.pushState(null, "", "/agents#x");
-    await backBeforeFallback();
+    const settled = await backThroughPopstate();
+    expect(settled).toHaveBeenCalledOnce();
     expect(window.location.hash).toBe("");
   });
 
