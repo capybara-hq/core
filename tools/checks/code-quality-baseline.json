@@ -2564,11 +2564,6 @@
   "packages/plugin-tools/src/check/deps.ts": {
     "complexFunctions": 2
   },
-  "packages/plugin-tools/src/check/egress-routing.ts": {
-    "lines": 2099,
-    "complexFunctions": 9,
-    "nestedTernaries": 19
-  },
   "packages/plugin-tools/src/check/egress.ts": {
     "complexFunctions": 3,
     "nestedTernaries": 1
