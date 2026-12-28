@@ -1,5 +1,12 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.274
+
+### Patch Changes
+
+- Updated dependencies [486a1f6]
+  - @capybara-hq/design@0.2.0-rc.79
+
 ## 0.1.0-rc.273
 
 ### Patch Changes

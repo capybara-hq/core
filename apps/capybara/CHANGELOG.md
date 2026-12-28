@@ -1,5 +1,14 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.274
+
+### Patch Changes
+
+- 8f432c1: Remove the stale device approval prompt after a local agent answers and completes the original first turn.
+- 486a1f6: Tighten the tool summary hover highlight without moving the icons or reducing the click target.
+- Updated dependencies [7f7736d]
+  - @capybara-hq/kernel@0.1.0-rc.239
+
 ## 0.1.0-rc.273
 
 ### Patch Changes

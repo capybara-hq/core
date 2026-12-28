@@ -1,5 +1,12 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.239
+
+### Patch Changes
+
+- 7f7736d: Require an explicitly mapped model and current owner access for local title requests.
+  Count a local title attempt only when the provider is called.
+
 ## 0.1.0-rc.238
 
 ### Patch Changes

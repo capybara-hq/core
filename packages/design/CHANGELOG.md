@@ -1,5 +1,11 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.79
+
+### Patch Changes
+
+- 486a1f6: Tighten the tool summary hover highlight without moving the icons or reducing the click target.
+
 ## 0.2.0-rc.78
 
 ### Patch Changes
