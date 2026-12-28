@@ -20,6 +20,7 @@ import { personAvatarSrc, personInitial } from "./support/person";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -133,6 +134,30 @@ describe("成员页（SettingsPage）", () => {
       expect(within(bob).getByRole("button", { name: ROW_ACTIONS[locale] })).toBeTruthy();
     },
   );
+
+  it("groups the email with its name action only when the separate email column is absent", async () => {
+    const win = stubWindowWidth(390);
+    stubApi({
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
+    });
+    await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: asRole("admin") });
+    const email = "bob@corp.example";
+    const button = await screen.findByRole("button", { name: "Bob" });
+    const address = screen.getByText(email);
+    expect(button.contains(address)).toBe(true);
+    expect(button.getAttribute("aria-describedby")).toBe(address.id);
+    const user = userEvent.setup();
+    await user.click(address);
+    const dialog = await screen.findByRole("dialog", { name: "Bob" });
+    expect(within(dialog).getByText(email)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement === button).toBe(true));
+    win.setWidth(600);
+    const cell = await screen.findByText(email);
+    expect(cell.closest("td")).toBeTruthy();
+    expect(cell.closest("button")).toBeNull();
+  });
 
   it("each member row leads with the avatar image, or the initial without one", async () => {
     stubApi({

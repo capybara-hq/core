@@ -174,23 +174,31 @@ function Members({
   const editable = (m: Member) =>
     manage && !m.anonymous && m.account.id !== me.account.id && (owner || m.role !== "owner");
 
+  const identity = (m: Member, showEmail: boolean) => (
+    <Stack direction="row" gap={8}>
+      <PersonName
+        name={m.account.displayName}
+        details={{ email: m.account.email ?? null, showEmail }}
+        avatarUrl={m.account.avatarUrl}
+        size={24}
+        {...(m.account.id === me.account.id ? { secondary: `(${t("you")})` } : {})}
+      />
+      {m.anonymous && <Badge>{t("anonymous")}</Badge>}
+    </Stack>
+  );
   const columns: Column<Member>[] = [
     {
       key: "name",
       header: t("columns.name"),
+      compact: "hidden",
+      cell: (m) => identity(m, false),
+    },
+    {
+      key: "identity",
+      header: t("columns.name"),
       compact: "title",
-      cell: (m) => (
-        <Stack direction="row" gap={8}>
-          <PersonName
-            name={m.account.displayName}
-            details={{ email: m.account.email ?? null }}
-            avatarUrl={m.account.avatarUrl}
-            size={24}
-            {...(m.account.id === me.account.id ? { secondary: `(${t("you")})` } : {})}
-          />
-          {m.anonymous && <Badge>{t("anonymous")}</Badge>}
-        </Stack>
-      ),
+      compactOnly: true,
+      cell: (m) => identity(m, true),
     },
     {
       key: "email",
@@ -198,13 +206,6 @@ function Members({
       compact: "hidden",
       tone: "muted",
       cell: (m) => m.account.email ?? "—",
-    },
-    {
-      key: "emailSubtitle",
-      header: t("columns.email"),
-      compact: "subtitle",
-      compactOnly: true,
-      cell: (m) => m.account.email,
     },
     {
       key: "role",

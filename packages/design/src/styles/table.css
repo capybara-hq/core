@@ -784,12 +784,12 @@
 
 /* Move the viewer marker below the name when the role consumes most of the row. */
 .cb-table-compact[data-labels="columns"] .cb-person-trigger .cb-person-name {
-  gap: var(--cb-space-1);
+  column-gap: var(--cb-space-1);
 }
 @container cb-body (max-width: 359px) {
   .cb-table-compact[data-labels="columns"]
     .cb-person-trigger
-    .cb-person-name:has(.cb-person-name-secondary) {
+    .cb-person-name:has(.cb-person-name-secondary):not(:has(.cb-person-address)) {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     row-gap: 0;
