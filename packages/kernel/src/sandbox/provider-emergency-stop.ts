@@ -6,9 +6,7 @@ import { attemptStopControl } from "../devices/stop-control.js";
 import { DialInRelay } from "../dial-in/relay.js";
 import { DeviceTargets } from "../dial-in/targets.js";
 import { DeviceCleanupAllowance } from "../extensions/isolated/lanes.js";
-import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { currentScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
@@ -19,14 +17,24 @@ import { DockerAllocations } from "./docker-allocations.js";
 import { E2bMaintenance } from "./e2b-maintenance.js";
 import { type OperationIntent, SandboxOperationIntents } from "./operation-intents.js";
 import { OPERATION_REVOKE, verifiedTag } from "./operation-revoke.js";
-import { assertDockerStopIdentity, readCommandStop } from "./provider-dispatch.js";
-import type {
-  DockerStopIdentity,
-  StopEvidence,
-  StopTarget,
-  StopTransport,
-  TrackStop,
-} from "./provider-transports/contracts.js";
+import {
+  buildStopTarget,
+  type CommandStopBinding,
+  classifyControlFailure,
+  type HostKey,
+  isE2bAllocationDestroyed,
+  queryOpenOperationEvidence,
+  requireStop,
+  type StopCause,
+  type StopEvent,
+  type StopRoute,
+  verifiedDockerExit,
+  verifyAllocationRoute,
+  verifyOperationSource,
+  verifyStopProof,
+} from "./provider-emergency-stop-helpers.js";
+import { executeDockerTreeStop, executeE2bTreeStop } from "./provider-emergency-stop-trees.js";
+import type { TrackStop } from "./provider-transports/contracts.js";
 import {
   type LocalDebt,
   type LocalStopWait,
@@ -34,35 +42,8 @@ import {
 } from "./provider-transports/local-stop.js";
 import { DeviceProviders, LOCAL_DEVICE_PROVIDER } from "./providers.js";
 
-type HostKey = {
-  orgId: string;
-  deviceId: string;
-  extension: string;
-  service: string;
-  placementId: string;
-};
-type Route = DockerStopIdentity & { profileDigest: string; cleanupCredentialRef: string };
-type Cause = "unavailable" | "disabled" | "revoked" | "deadline" | "capacity" | "refused" | "crash";
-type Event =
-  | { kind: "direct"; cause: Cause; overdueMs: number }
-  | { kind: "busy" | "overdue" | "late" | "settled" | "unverified" };
-type Control = {
-  withdrawn: AbortSignal;
-  // A child receipt alone is insufficient. The host must also verify the effect.
-  deliver(
-    target: StopTarget,
-    deadline: number,
-    signal: AbortSignal,
-  ): Promise<{ reply: unknown; proof: StopEvidence }>;
-};
-export interface CommandStopBinding {
-  readonly transport: StopTransport;
-  readonly local?: NonNullable<Parameters<typeof readCommandStop>[3]>;
-  readonly cloud?: Route;
-  readonly control?: Control;
-  readonly unavailable?: "disabled" | "revoked";
-  readonly exited?: DockerExitVerifier;
-}
+export type { CommandStopBinding };
+export { verifiedDockerExit };
 
 // Only the kernel can resolve an existing cleanup route. The isolated provider
 // overrides below remain confined to the test harness.
@@ -85,71 +66,7 @@ export class DeviceStopHost {
 
   isolated?: (provider: string) => boolean;
   operation?: (operationId: string) => CommandStopBinding | undefined;
-  observe?: (event: Event) => void;
-}
-
-function requireStop(value: unknown): asserts value {
-  if (!value) throw new Error("Unverified device stop");
-}
-
-type DockerExitVerifier = (
-  target: StopTarget,
-  signal: AbortSignal,
-) => Promise<{
-  inspection: Parameters<typeof assertDockerStopIdentity>[2] & {
-    State: { Status: string; Running: boolean };
-  };
-  proof: StopEvidence;
-} | null>;
-
-function verify(target: StopTarget, proof: StopEvidence) {
-  requireStop(
-    proof.target === target && proof.admissionFenced === true && proof.descendantsExited === true,
-  );
-}
-
-/** An exited container has no supervisor to answer. Only a separate authenticated
- * inspection plus host proof for this lifecycle can discharge a scoped stop. */
-export async function verifiedDockerExit(
-  target: StopTarget,
-  route: Route,
-  exited: DockerExitVerifier,
-  signal: AbortSignal,
-) {
-  const t = target.transport;
-  requireStop(
-    t.kind === "docker" &&
-      target.provider === "device-docker" &&
-      route.role === "instance" &&
-      (target.obligation.kind === "kill" || target.obligation.kind === "stopService"),
-  );
-  await target.check();
-  signal.throwIfAborted();
-  const result = await exited(target, signal);
-  signal.throwIfAborted();
-  if (result === null) return false;
-  const { inspection, proof } = result;
-  requireStop(
-    inspection.State.Status === "exited" &&
-      inspection.State.Running === false &&
-      target.instanceId === t.resourceId &&
-      t.cleanupCredentialRef === route.cleanupCredentialRef,
-  );
-  assertDockerStopIdentity(
-    route,
-    {
-      ...route,
-      ...t,
-      orgId: target.orgId,
-      provider: target.provider,
-      deviceId: target.deviceId,
-      generation: target.generation,
-    },
-    inspection,
-  );
-  verify(target, proof);
-  await target.check();
-  return true;
+  observe?: (event: StopEvent) => void;
 }
 
 type Debt = NonNullable<Awaited<ReturnType<ProviderEmergencyStop["clock"]>>>;
@@ -166,7 +83,7 @@ export class ProviderEmergencyStop {
     @Inject(DeviceStopHost) private readonly host: DeviceStopHost,
   ) {}
 
-  private emit(event: Event) {
+  private emit(event: StopEvent) {
     try {
       this.host.observe?.(event);
     } catch {
@@ -174,27 +91,12 @@ export class ProviderEmergencyStop {
     }
   }
 
-  private open(row: OperationIntent) {
-    const scope = currentScope();
-    requireStop(scope?.kind === "org" && scope.orgId === row.org_id);
-    return this.db
-      .selectFrom("device_provider_stop_evidence")
-      .where("org_id", "=", row.org_id)
-      .where("device_id", "=", row.device_id)
-      .where("source_kind", "=", "operation")
-      .where("source_id", "=", row.operation_id)
-      .where("target_kind", "=", "tag")
-      .where("target_id", "=", row.tag)
-      .where("settled_at", "is", null)
-      .where("retired_at", "is", null);
-  }
-
   // Commit the independent wake before attempting lane admission. The job has
   // no retry counter so a concurrent defer cannot invalidate the watchdog.
   @Transactional({ propagation: "requires_new" })
   async clock(row: OperationIntent) {
     const startedAt = performance.now();
-    const debt = await this.open(row)
+    const debt = await queryOpenOperationEvidence(this.db, row)
       .selectAll()
       .select(sql<Date>`clock_timestamp()`.as("sampled_at"))
       .executeTakeFirstOrThrow();
@@ -211,151 +113,22 @@ export class ProviderEmergencyStop {
     return { ...debt, startedAt };
   }
 
-  private async allocation(row: OperationIntent, debt: Debt, route: Route, lock: boolean) {
-    // StopTarget and the authenticated transport require a versioned
-    // credential reference. Keyless Docker is not enabled on this seam.
-    requireStop(
-      debt.allocation_id &&
-        !row.instance_machine_id &&
-        route.cleanupCredentialRef &&
-        (row.provider === "device-docker" || row.provider === "device-e2b"),
-    );
-    const q = this.db
-      .selectFrom("device_provider_allocations")
-      .selectAll()
-      .where("org_id", "=", row.org_id)
-      .where("device_id", "=", row.device_id)
-      .where("provider", "=", row.provider)
-      .where("allocation_id", "=", debt.allocation_id)
-      .where("resource_role", "=", "instance")
-      .where("state", "in", ["bound", "retiring"]);
-    const a = await (lock ? q.forShare() : q).executeTakeFirstOrThrow();
-    requireStop(
-      a.engine_resource_id === row.instance_id &&
-        isDeepStrictEqual(route, {
-          orgId: a.org_id,
-          deviceId: a.device_id,
-          provider: a.provider,
-          allocationId: a.allocation_id,
-          resourceId: a.engine_resource_id,
-          generation: a.instance_generation,
-          role: a.resource_role,
-          engineId: a.engine_id,
-          deploymentId: a.deployment_id,
-          fence: a.fence,
-          cleanupCredentialRef: a.cleanup_credential_ref,
-          profileDigest: a.profile_digest,
-        }),
-    );
-  }
-
-  private async source(row: OperationIntent, debt: Debt) {
-    await this.open(row)
-      .where("obligation_id", "=", debt.obligation_id)
-      .select("obligation_id")
-      .executeTakeFirstOrThrow();
-    const live = await this.intents.read(row.operation_id);
-    requireStop(
-      live.state === "revoked" &&
-        !live.revoke_acknowledged &&
-        !live.owner_acknowledged_uncertain &&
-        !live.legacy &&
-        live.org_id === row.org_id &&
-        live.device_id === row.device_id &&
-        live.account_id === row.account_id &&
-        live.provider === row.provider &&
-        live.execution_id === row.execution_id &&
-        live.tag === row.tag &&
-        live.method === row.method &&
-        live.instance_machine_id === row.instance_machine_id &&
-        live.instance_id === row.instance_id &&
-        live.instance_created_at?.getTime() === row.instance_created_at?.getTime() &&
-        live.instance_handle?.id === row.instance_id,
-    );
-  }
-
-  private async target(
-    row: OperationIntent,
-    debt: Debt,
-    host: CommandStopBinding,
-    active: () => void,
-  ) {
-    const { instance_id: instanceId } = row;
-    requireStop(
-      instanceId &&
-        row.instance_created_at &&
-        row.instance_handle?.id === instanceId &&
-        (row.method === "exec" || row.method === "background") &&
-        deviceExecTagTime(row.tag) !== null,
-    );
-    active();
-    await this.source(row, debt);
-    active();
-    const local = debt.machine_id
-      ? await readCommandStop(this.db, this.intents, row.operation_id, host.local)
-      : undefined;
-    const cloud = host.cloud;
-    let transport: StopTarget["transport"], generation: string;
-    if (local) {
-      requireStop(local.machineId === debt.machine_id && local.epoch === debt.epoch && !cloud);
-      const { machineId, epoch, connectionId, processIdentity } = local;
-      transport = { kind: "local", machineId, epoch, connectionId, processIdentity };
-      generation = local.generation;
-    } else {
-      requireStop(cloud);
-      const { allocationId, engineId, deploymentId, resourceId, cleanupCredentialRef } = cloud;
-      transport = {
-        kind: row.provider === "device-docker" ? "docker" : "e2b",
-        allocationId,
-        engineId,
-        deploymentId,
-        resourceId,
-        cleanupCredentialRef,
-      };
-      generation = cloud.generation;
-    }
-    const target: StopTarget = Object.freeze({
-      orgId: row.org_id,
-      deviceId: row.device_id,
-      provider: row.provider,
-      instanceId,
-      generation,
-      transport: Object.freeze(transport),
-      owedAtMs: debt.stop_owed_at.getTime(),
-      obligation: Object.freeze({
-        kind: "kill" as const,
-        operationId: row.operation_id,
-        executionId: row.execution_id,
-        tag: row.tag,
-      }),
-      check: async () => {
-        active();
-        if (local) await local.check();
-        if (cloud) await this.allocation(row, debt, cloud, false);
-        await this.source(row, debt);
-        active();
-      },
-    });
-    await target.check();
-    return { target, bindingId: local?.bindingId };
-  }
-
   // Called after the exact journal update in acknowledgeRevocation and before
   // trackExec. Local settlement remains exclusively owned by that receipt.
   @Transactional({ propagation: "mandatory" })
   private async confirm(
     row: OperationIntent,
     debt: Debt,
-    cloud: Route | undefined,
+    cloud: StopRoute | undefined,
     bindingId: string | undefined,
   ) {
-    await this.open(row)
+    await queryOpenOperationEvidence(this.db, row)
       .where("obligation_id", "=", debt.obligation_id)
       .select("obligation_id")
       .forUpdate()
       .executeTakeFirstOrThrow();
     if (cloud) {
-      await this.allocation(row, debt, cloud, true);
+      await verifyAllocationRoute(this.db, row, debt.allocation_id, cloud, true);
       await this.db
         .updateTable("device_provider_stop_evidence")
         .set({ settled_at: sql<Date>`clock_timestamp()` })
@@ -475,7 +248,7 @@ export class ProviderEmergencyStop {
       debt,
       debt.obligation_id,
       async () => {
-        await this.source(row, debt);
+        await verifyOperationSource(this.db, this.intents, row, debt.obligation_id);
         await this.intents.originalHandle(row);
         requireStop((await binding()).id === original.id);
         return {
@@ -516,7 +289,8 @@ export class ProviderEmergencyStop {
     const production =
       !isolated &&
       row.provider === "device-e2b" &&
-      !!(await this.open(row).select("allocation_id").executeTakeFirst())?.allocation_id;
+      !!(await queryOpenOperationEvidence(this.db, row).select("allocation_id").executeTakeFirst())
+        ?.allocation_id;
     if (!production && !isolated) {
       if (!this.host.missingLocal(row.provider)) return false;
       await this.localCommand(row, finish);
@@ -554,7 +328,7 @@ export class ProviderEmergencyStop {
       if (changed) this.emit({ kind: "settled" });
     };
     const control = host.control;
-    let cause: Cause = host.unavailable ?? "unavailable";
+    let cause: StopCause = host.unavailable ?? "unavailable";
     const cutoff =
       debt.startedAt + 5000 - (debt.sampled_at.getTime() - debt.stop_owed_at.getTime());
     if (control && !host.unavailable) {
@@ -570,9 +344,16 @@ export class ProviderEmergencyStop {
           };
           try {
             const normal = async () => {
-              const { target, bindingId } = await this.target(row, debt, host, active);
+              const { target, bindingId } = await buildStopTarget(
+                this.db,
+                this.intents,
+                row,
+                debt,
+                host,
+                active,
+              );
               const { reply, proof } = await control.deliver(target, deadline, signal);
-              verify(target, proof);
+              verifyStopProof(target, proof);
               verifiedTag(row.tag, reply);
               await target.check();
               return bindingId;
@@ -580,17 +361,11 @@ export class ProviderEmergencyStop {
             const bindingId = await untilAborted(normal(), signal);
             await settle(bindingId, active);
           } catch (error) {
-            cause = control.withdrawn.aborted
-              ? "revoked"
-              : signal.aborted || performance.now() >= deadline
-                ? "deadline"
-                : error instanceof IsolatedRpcError
-                  ? error.code === "overloaded"
-                    ? "capacity"
-                    : error.code === "deadline"
-                      ? "deadline"
-                      : "crash"
-                  : "refused";
+            cause = classifyControlFailure(
+              control.withdrawn.aborted,
+              signal.aborted || performance.now() >= deadline,
+              error,
+            );
             throw error;
           } finally {
             linked.abort();
@@ -605,7 +380,14 @@ export class ProviderEmergencyStop {
     await this.direct(
       debt.obligation_id,
       async (signal, active, track) => {
-        const { target, bindingId } = await this.target(row, debt, host, active);
+        const { target, bindingId } = await buildStopTarget(
+          this.db,
+          this.intents,
+          row,
+          debt,
+          host,
+          active,
+        );
         const exited =
           target.transport.kind === "docker" &&
           host.cloud &&
@@ -613,7 +395,7 @@ export class ProviderEmergencyStop {
           (await verifiedDockerExit(target, host.cloud, host.exited, signal));
         if (!exited) {
           await target.check();
-          verify(target, await host.transport.stop(target, signal, track));
+          verifyStopProof(target, await host.transport.stop(target, signal, track));
         }
         await target.check();
         return bindingId;
@@ -679,7 +461,13 @@ export class ProviderEmergencyStop {
       .forShare()
       .executeTakeFirstOrThrow();
     requireStop(a.engine_resource_id);
-    const gone = await this.destroyed(k.orgId, k.deviceId, id, a.engine_resource_id);
+    const gone = await isE2bAllocationDestroyed(
+      this.db,
+      k.orgId,
+      k.deviceId,
+      id,
+      a.engine_resource_id,
+    );
     if (!gone) {
       requireStop(a.state === "bound" || a.state === "retiring");
       const { rows } = await sql`SELECT p.placement_id FROM capybara.device_service_placements p
@@ -723,99 +511,15 @@ export class ProviderEmergencyStop {
     b: import("../devices/grant-lifecycle.js").Binding,
     settle: (active: () => void, delivered: boolean) => Promise<void>,
   ) {
-    const worker = this.host.docker;
-    const allocationId = b.docker_allocation_id;
-    requireStop(worker && allocationId && b.tree_id && b.placement_id && b.service);
-    const evidence = () =>
-      this.db
-        .selectFrom("device_provider_stop_evidence")
-        .select("obligation_id")
-        .where("org_id", "=", b.org_id)
-        .where("device_id", "=", b.device_id)
-        .where("source_kind", "=", "binding")
-        .where("source_id", "=", b.id)
-        .where("target_kind", "=", "tree")
-        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
-        .where("allocation_id", "=", allocationId)
-        .where("retired_at", "is", null)
-        .where("settled_at", "is", null)
-        .executeTakeFirstOrThrow();
-    const { obligation_id } = await evidence();
-    // Serialize with ensure through receipt, without holding a database transaction.
-    await this.locks.run(`docker-service:${allocationId}`, { ttlMs: 15000 }, async (writer) =>
-      this.direct(
-        obligation_id,
-        async (signal, active, track) => {
-          const check = async () => {
-            writer.lost.throwIfAborted();
-            active();
-            requireStop((await evidence()).obligation_id === obligation_id);
-            const source = await this.db
-              .selectFrom("device_work_bindings")
-              .selectAll()
-              .where("org_id", "=", b.org_id)
-              .where("device_id", "=", b.device_id)
-              .where("id", "=", b.id)
-              .where("status", "=", "stopping")
-              .executeTakeFirstOrThrow();
-            requireStop(isDeepStrictEqual(source, b));
-            writer.lost.throwIfAborted();
-            active();
-          };
-          await check();
-          // Lifecycle destroy retires the exact bound instance. Erasure also
-          // retires its evidence, so cannot settle here. An Engine 404 is no proof.
-          const destroyed = await this.db
-            .selectFrom("device_provider_allocations")
-            .select("allocation_id")
-            .where("org_id", "=", b.org_id)
-            .where("device_id", "=", b.device_id)
-            .where("provider", "=", "device-docker")
-            .where("resource_role", "=", "instance")
-            .where("allocation_id", "=", allocationId)
-            .where("engine_resource_id", "=", b.instance_id)
-            .where("state", "=", "retired")
-            .executeTakeFirst();
-          if (destroyed) {
-            await check();
-            return false;
-          }
-          // The stopping binding fences further inserts. Include every replaced launch.
-          let after: string | undefined;
-          for (;;) {
-            await check();
-            const query = this.db
-              .selectFrom("device_docker_service_tags")
-              .select("tag")
-              .where("org_id", "=", b.org_id)
-              .where("device_id", "=", b.device_id)
-              .where("binding_id", "=", b.id);
-            const tags: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
-              .orderBy("tag")
-              .limit(1000)
-              .execute();
-            if (!tags.length) {
-              requireStop(after);
-              return true;
-            }
-            const send = worker.stopLaunches(
-              b,
-              tags.map((t) => t.tag),
-              signal,
-              check,
-            );
-            track(send);
-            await send;
-            if (tags.length < 1000) return true;
-            after = tags.at(-1)?.tag;
-          }
-        },
-        (delivered, active) =>
-          settle(() => {
-            writer.lost.throwIfAborted();
-            active();
-          }, delivered),
-      ),
+    await executeDockerTreeStop(
+      {
+        db: this.db,
+        locks: this.locks,
+        worker: this.host.docker,
+        direct: this.direct.bind(this),
+      },
+      b,
+      settle,
     );
   }
 
@@ -823,95 +527,15 @@ export class ProviderEmergencyStop {
     b: import("../devices/grant-lifecycle.js").Binding,
     settle: (active: () => void) => Promise<void>,
   ) {
-    const worker = this.host.e2b;
-    const allocationId = b.e2b_allocation_id;
-    requireStop(worker && allocationId && b.tree_id && b.placement_id && b.service);
-    const key = { orgId: b.org_id, deviceId: b.device_id, instanceId: b.instance_id, allocationId };
-    const evidence = () =>
-      this.db
-        .selectFrom("device_provider_stop_evidence")
-        .select("obligation_id")
-        .where("org_id", "=", b.org_id)
-        .where("device_id", "=", b.device_id)
-        .where("source_kind", "=", "binding")
-        .where("source_id", "=", b.id)
-        .where("target_kind", "=", "tree")
-        .where("target_id", "=", JSON.stringify([b.placement_id, b.tree_id]))
-        .where("allocation_id", "=", allocationId)
-        .where("retired_at", "is", null)
-        .where("settled_at", "is", null)
-        .executeTakeFirstOrThrow();
-    const { obligation_id } = await evidence();
-    await this.direct(
-      obligation_id,
-      async (signal, active, track) => {
-        const check = async () => {
-          active();
-          requireStop((await evidence()).obligation_id === obligation_id);
-          const source = await this.db
-            .selectFrom("device_work_bindings")
-            .selectAll()
-            .where("org_id", "=", b.org_id)
-            .where("device_id", "=", b.device_id)
-            .where("id", "=", b.id)
-            .where("status", "=", "stopping")
-            .executeTakeFirstOrThrow();
-          requireStop(isDeepStrictEqual(source, b));
-          active();
-        };
-        await check();
-        if (await this.destroyed(key.orgId, key.deviceId, allocationId, key.instanceId)) return;
-        // stopBinding has fenced new admissions under the same row lock taken
-        // FOR SHARE by admitTag. The set is now stable, including an empty set.
-        await worker.route(key);
-        let after: string | undefined;
-        for (;;) {
-          await check();
-          const query = this.db
-            .selectFrom("device_e2b_tags")
-            .select("tag")
-            .where("org_id", "=", b.org_id)
-            .where("device_id", "=", b.device_id)
-            .where("tree_binding_id", "=", b.id);
-          const page: { tag: string }[] = await (after ? query.where("tag", ">", after) : query)
-            .orderBy("tag")
-            .limit(1000)
-            .execute();
-          if (!page.length) return;
-          const send = worker.kill(
-            key,
-            page.map((t) => t.tag),
-            signal,
-            async () => {
-              await check();
-              await worker.route(key);
-            },
-          );
-          track(send);
-          await send;
-          if (page.length < 1000) return;
-          after = page.at(-1)?.tag;
-        }
+    await executeE2bTreeStop(
+      {
+        db: this.db,
+        worker: this.host.e2b,
+        direct: this.direct.bind(this),
       },
-      (_, active) => settle(active),
+      b,
+      settle,
     );
-  }
-
-  private async destroyed(org: string, device: string, id: string, instance: string) {
-    return !!(await this.db
-      .selectFrom("device_create_intents as i")
-      .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
-      .select("a.allocation_id")
-      .where("i.org_id", "=", org)
-      .where("a.org_id", "=", org)
-      .where("a.device_id", "=", device)
-      .where("a.provider", "=", "device-e2b")
-      .where("a.state", "=", "retired")
-      .where("i.phase", "=", "deleted")
-      .where("i.allocation_id", "=", id)
-      .where("i.engine_resource_id", "=", instance)
-      .where("a.engine_resource_id", "=", instance)
-      .executeTakeFirst());
   }
 
   /** Shared attempt boundary for existing stop owners. The id only serializes

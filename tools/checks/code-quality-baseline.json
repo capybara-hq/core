@@ -1616,16 +1616,8 @@
   "packages/kernel/src/sandbox/device-engine-guard/engine-wire.ts": {
     "complexFunctions": 2
   },
-  "packages/kernel/src/sandbox/device-engine-guard/guard.ts": {
-    "lines": 865,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/sandbox/device-engine-guard/strict-json.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/sandbox/device-engine-pairing/routes.ts": {
-    "lines": 858,
-    "complexFunctions": 3
   },
   "packages/kernel/src/sandbox/device-reports.ts": {
     "complexFunctions": 1
@@ -1681,19 +1673,11 @@
   "packages/kernel/src/sandbox/permission-transitions.ts": {
     "nestedTernaries": 2
   },
-  "packages/kernel/src/sandbox/provider-emergency-stop.ts": {
-    "lines": 966,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/sandbox/provider-transports/e2b-endpoint.ts": {
     "complexFunctions": 2
   },
   "packages/kernel/src/sandbox/provider-transports/e2b.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/sandbox/provider-transports/local.ts": {
-    "lines": 934,
-    "complexFunctions": 2
   },
   "packages/kernel/src/sandbox/review/permission-candidate.ts": {
     "complexFunctions": 1,
