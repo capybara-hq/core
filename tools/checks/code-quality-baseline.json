@@ -2015,11 +2015,6 @@
   "packages/kernel/src/tools/builtins/ask-user.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/builtins/platform.ts": {
-    "lines": 949,
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/tools/builtins/sandbox/bash.ts": {
     "lines": 833,
     "complexFunctions": 1,
@@ -2047,9 +2042,6 @@
   },
   "packages/kernel/src/tools/builtins/sandbox/task-stop.ts": {
     "nestedTernaries": 7
-  },
-  "packages/kernel/src/tools/builtins/skill-load.ts": {
-    "lines": 967
   },
   "packages/kernel/src/tools/builtins/tool-search.ts": {
     "nestedTernaries": 3
