@@ -194,16 +194,23 @@ function Members({
     {
       key: "email",
       header: t("columns.email"),
-      compact: "subtitle",
+      compact: "hidden",
       tone: "muted",
       cell: (m) => m.account.email ?? "—",
+    },
+    {
+      key: "emailSubtitle",
+      header: t("columns.email"),
+      compact: "subtitle",
+      compactOnly: true,
+      cell: (m) => m.account.email,
     },
     {
       key: "role",
       header: t("columns.role"),
       // The role select is a control: the grouped rows carry it as their trailing cell
       compact: "trailing",
-      ...(manage ? { interactive: true } : {}),
+      ...(manage ? { interactive: true, width: 152 } : {}),
       cell: (m) =>
         manage ? (
           <Select

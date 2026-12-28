@@ -677,6 +677,25 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* When the identity and a select no longer fit side by side, put the control and
+   its menu together below the identity. Keep the DOM and keyboard order intact. */
+@container cb-body (max-width: 375px) {
+  .cb-table-compact-row:not([data-lead], [data-open]):has(> .cb-table-compact-menu):has(
+    > .cb-table-compact-trailing > .cb-select-root
+  ) {
+    row-gap: var(--cb-space-1);
+
+    & > .cb-table-compact-text {
+      flex-basis: 100%;
+    }
+
+    & > .cb-table-compact-trailing {
+      margin-inline-end: auto;
+      max-width: calc(100% - var(--cb-touch-hit) - var(--cb-space-3));
+      overflow: visible;
+    }
+  }
+}
 /* The actions cell: a ⋯ button on a row that opens nothing, else empty. */
 .cb-table-compact-menu {
   display: inline-flex;

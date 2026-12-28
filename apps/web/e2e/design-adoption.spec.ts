@@ -28,6 +28,41 @@ test("an unavailable invitation retains the public layout and a route back to lo
   await expect(page).toHaveURL(/\/login$/);
 });
 
+test.describe("Member role readability", () => {
+  test.use({ hasTouch: true });
+
+  test("the role selector fits every option in grouped rows and the table", async ({ page }) => {
+    await signIn(page);
+    await surface(page, "/settings/members", "SettingsPage");
+    for (const width of [320, 390, 600, 720]) {
+      await page.setViewportSize({ width, height: 800 });
+      const row = page
+        .locator(width < 600 ? '[data-part="compact-row"]:visible' : "tbody tr:visible")
+        .filter({ has: page.locator('[data-part="select"]') })
+        .first();
+      const select = row.locator('[data-part="select"]');
+      await expect(select).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      // Select measures every option in one grid cell, even on the owner's disabled row.
+      await expect
+        .poll(() =>
+          select.evaluate((field) => {
+            const labels = field.querySelectorAll('[data-part="select-label"]');
+            return (
+              labels.length > 0 &&
+              Array.from(labels).every(
+                (label) => label.clientWidth > 0 && label.scrollWidth <= label.clientWidth,
+              )
+            );
+          }),
+        )
+        .toBe(true);
+      await expect(select).toBeInViewport({ ratio: 1 });
+      await expect(row.locator(".cb-icon-btn")).toBeInViewport({ ratio: 1 });
+    }
+  });
+});
+
 test.describe("Management with a fine pointer", () => {
   test.use({ hasTouch: false });
 
