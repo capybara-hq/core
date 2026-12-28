@@ -720,7 +720,7 @@
   overflow-wrap: anywhere;
 }
 /* Let the keyboard ring clear the value box without changing the row height. */
-.cb-kv[data-wrap="true"] .cb-kv-value:has(> .cb-text-link:focus-visible) {
+.cb-kv[data-wrap="true"] .cb-kv-value:has(:focus-visible) {
   overflow: visible;
 }
 /* An open item's facts in a list-detail region (spec §6.47): small type, mono keys, prose values

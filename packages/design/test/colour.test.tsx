@@ -216,10 +216,10 @@ it("keeps organization counts visible in wrapping detail rows", () => {
   expect(rule(css, ".cb-status")).toContain("white-space: nowrap");
 });
 
-it("lets a focused package link paint outside its wrapping value without changing clipped rows", () => {
+it("lets focused controls paint outside its wrapping value without changing clipped rows", () => {
   const css = style("display.css");
-  expect(
-    rule(css, '.cb-kv[data-wrap="true"] .cb-kv-value:has(> .cb-text-link:focus-visible)'),
-  ).toContain("overflow: visible");
+  expect(rule(css, '.cb-kv[data-wrap="true"] .cb-kv-value:has(:focus-visible)')).toContain(
+    "overflow: visible",
+  );
   expect(rule(css, ".cb-kv-value")).toContain("overflow: hidden");
 });
