@@ -1977,11 +1977,6 @@
   "packages/plugin-tools/src/check/migrations.ts": {
     "complexFunctions": 1
   },
-  "packages/plugin-tools/src/check/plugin-permissions.ts": {
-    "lines": 881,
-    "complexFunctions": 3,
-    "nestedTernaries": 6
-  },
   "packages/plugin-tools/src/check/plugin-state.ts": {
     "complexFunctions": 2
   },
@@ -2005,11 +2000,6 @@
   },
   "packages/plugin-tools/src/pack/client.ts": {
     "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/pack/pack.ts": {
-    "lines": 1027,
-    "complexFunctions": 2,
-    "nestedTernaries": 1
   },
   "packages/plugin-tools/src/release/cli.ts": {
     "nestedTernaries": 1
