@@ -2244,11 +2244,6 @@
     "lines": 966,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/sandbox/provider-transports/docker.ts": {
-    "lines": 2502,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/sandbox/provider-transports/e2b-endpoint.ts": {
     "complexFunctions": 2
   },
