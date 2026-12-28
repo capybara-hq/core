@@ -827,6 +827,8 @@ it("holds the first start across a delayed placement_sealed rotation and binding
     );
     expect(received.at(-1)?.action).toMatchObject({ kind: "launch", messageId });
     expect(received.at(-1)?.placementId).not.toBe(old.placement_id);
+    // Recovering the first message on a fresh placement must not transfer eligibility.
+    expect(await titleCandidate(conversationId)).toBeNull();
     expect(received).toHaveLength(2);
   } finally {
     held.mockRestore();
@@ -980,6 +982,16 @@ it.each(["deny", "expire"])("closes the first start without dispatch on %s", asy
   await checkState("ended");
 });
 
+async function titleCandidate(conversationId: string) {
+  const row = await db
+    .selectFrom("conversations")
+    .select("local_title_candidate")
+    .where("org_id", "=", orgId)
+    .where("id", "=", conversationId)
+    .executeTakeFirstOrThrow();
+  return row.local_title_candidate;
+}
+
 function latestLaunch(conversationId: string) {
   return db
     .selectFrom("device_local_launches")
@@ -1047,6 +1059,26 @@ it("keeps death before acceptance and ignores a late death during a replacement 
     });
     expect(approved.statusCode, approved.body).toBe(201);
     const launch = await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
+    const decision = await db
+      .selectFrom("device_host_decisions")
+      .select(["id", "turn_id"])
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "message")
+      .executeTakeFirstOrThrow();
+    const current = await latestLaunch(conversationId);
+    expect(await titleCandidate(conversationId)).toEqual({
+      accountId: launch.accountId,
+      deviceId: launch.deviceId,
+      modeId: current?.mode_id,
+      turnId: decision.turn_id,
+      binding: {
+        decisionId: decision.id,
+        bindingId: current?.binding_id,
+        treeId: launch.treeId,
+        placementId: launch.placementId,
+      },
+    });
     await reportDeath(launch);
     await reportDeath(launch, "attempt");
     expect(hints()).toEqual([]);
@@ -1077,6 +1109,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
     expect(sent.statusCode, sent.body).toBe(202);
     const next = await waitFor(async () => received[1] ?? null, 30000, "replacement dispatch");
     expect(next.treeId).not.toBe(launch.treeId);
+    expect(await titleCandidate(conversationId)).toBeNull();
     await reportDeath(launch);
     const pendingLaunch = {
       tree_id: next.treeId,

@@ -43,7 +43,7 @@ import {
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
 import { firstConsent, missing, restarting } from "./host-intents.js";
-import { currentLaunch, invalidateReplacedLaunch } from "./local-launches.js";
+import { bindTitleLaunch, currentLaunch, invalidateReplacedLaunch } from "./local-launches.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -336,7 +336,7 @@ export class LocalAdmissions {
     await lockHostDevice(this.db, this.authority, { orgId, deviceId });
     const conv = await this.db
       .selectFrom("conversations")
-      .select(["external", "project_path", "project_name"])
+      .select(["external", "project_path", "project_name", "local_title_candidate"])
       .where("org_id", "=", orgId)
       .where("id", "=", conversationId)
       .where("account_id", "=", accountId)
@@ -425,6 +425,7 @@ export class LocalAdmissions {
       placementId,
       treeId: b?.tree_id ?? randomUUID(),
     };
+    let initialMode: string | undefined;
     let action: ServiceAdmission["action"];
     let id = randomUUID() as string;
     if (req.op === "answer") {
@@ -536,6 +537,7 @@ export class LocalAdmissions {
         .onConflict((oc) => oc.doNothing())
         .returning("id")
         .executeTakeFirst();
+      if (inserted && invocation.call === "start" && req.op === "start") initialMode = person?.id;
       if (!inserted) {
         // An immutable claim survives arbitrary redelivery. Only the exact prior refusal can be reclaimed.
         const old = await this.db
@@ -623,7 +625,9 @@ export class LocalAdmissions {
       target: conversationId,
       detail: { bindingId, initiator, treeId: key.treeId, placementId, revision: b?.revision ?? 1 },
     });
-    return { id, bindingId, admission, revision: b?.revision ?? 1 };
+    const prepared = { id, bindingId, admission, revision: b?.revision ?? 1 };
+    await bindTitleLaunch(this.db, conv.local_title_candidate, prepared, initialMode);
+    return prepared;
   }
   async validate(w: Owner, service: string, placementId: string, p?: Prepared) {
     if (w.call) throw reject();

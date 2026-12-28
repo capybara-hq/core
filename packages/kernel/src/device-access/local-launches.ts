@@ -1,4 +1,5 @@
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import type { ServiceAdmission } from "@capybara-hq/plugin-sdk";
+import type { KernelSchemaDb, LocalTitleCandidate } from "../db/kernel-schema.js";
 import type { Binding, Dependency, TreeKey } from "../devices/grant-lifecycle.js";
 import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
 import { LOCAL_SERVICE } from "./host-decisions.js";
@@ -121,4 +122,36 @@ export async function acknowledgeLocalStop(
     .executeTakeFirst();
   if (hints && launch?.outcome === "accepted" && !launch.death_reported)
     publishConversationState(hints, b.account_id);
+}
+
+/** The caller holds the conversation lock and has just reserved this exact tree.
+ * Recovery can replace a decision while reusing the first message ID. Only a
+ * fresh claim for the original start can bind the title to a provider turn. */
+export async function bindTitleLaunch(
+  db: KernelSchemaDb,
+  candidate: LocalTitleCandidate | null,
+  prepared: { id: string; bindingId: string; admission: ServiceAdmission },
+  initialMode: string | undefined,
+) {
+  const { id: decisionId, bindingId, admission } = prepared;
+  const { action, accountId, deviceId, orgId, conversationId, treeId, placementId } = admission;
+  if (!candidate || action.kind === "answer") return;
+  const eligible =
+    !candidate.binding &&
+    action.kind === "launch" &&
+    admission.initiator === "person" &&
+    initialMode !== undefined &&
+    candidate.modeId === initialMode &&
+    candidate.accountId === accountId &&
+    candidate.deviceId === deviceId &&
+    candidate.turnId === action.messageId;
+  const binding = { decisionId, bindingId, treeId, placementId };
+  await db
+    .updateTable("conversations")
+    .set({ local_title_candidate: eligible ? JSON.stringify({ ...candidate, binding }) : null })
+    .where("org_id", "=", orgId)
+    .where("id", "=", conversationId)
+    .where("account_id", "=", accountId)
+    .where("device_id", "=", deviceId)
+    .execute();
 }
