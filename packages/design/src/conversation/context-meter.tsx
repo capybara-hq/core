@@ -190,7 +190,7 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
                   </small>
                 ) : null}
               </span>
-              {usage.onCompact ? (
+              {usage.onCompact || pending ? (
                 <Button
                   density="dense"
                   variant="secondary"

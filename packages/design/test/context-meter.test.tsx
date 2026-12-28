@@ -171,6 +171,36 @@ describe("ComposerUsageButton", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("keeps the in-flight button when the host withdraws the busy action", async () => {
+    let reject!: () => void;
+    const request = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    const onCompact = vi.fn(() => request);
+    const view = (available: boolean) => (
+      <DesignProvider locale="zh">
+        <ComposerUsageButton
+          usage={{ context: { pct: 43 }, ...(available ? { onCompact } : {}) }}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByRole("button"));
+    const action = await screen.findByRole("button", { name: "立即压缩" });
+    fireEvent.click(action);
+    rerender(view(false));
+    expect(action.isConnected).toBe(true);
+    expect(action.hasAttribute("disabled")).toBe(true);
+    expect(action.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(action);
+    expect(onCompact).toHaveBeenCalledTimes(1);
+    reject();
+    await screen.findByRole("alert");
+    expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
+    rerender(view(true));
+    expect(screen.getByRole("button", { name: "立即压缩" }).hasAttribute("disabled")).toBe(false);
+  });
+
   it("keeps an unsuccessful compression actionable without exposing host error details", async () => {
     const onCompact = vi
       .fn()
