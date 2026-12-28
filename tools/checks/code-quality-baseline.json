@@ -1390,11 +1390,6 @@
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/conversations/external/external-conversations.service.ts": {
-    "lines": 2353,
-    "complexFunctions": 3,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/conversations/files.ts": {
     "nestedTernaries": 5
   },
