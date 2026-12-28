@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { getEventListeners } from "node:events";
 import type { ExtensionPointRef, FilePreviewArgs } from "@capybara-hq/plugin-sdk";
 import { secret, ToolError, WebProviderError } from "@capybara-hq/plugin-sdk";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { HookRegistry, type HookSource } from "../../src/extensions/hooks.js";
 import { InflightTracker } from "../../src/extensions/inflight.js";
@@ -1234,6 +1234,9 @@ describe("policy decisions", () => {
     const budget = new CodecSinkBudget(size);
     // Assert shared byte accounting independently of the invocation deadline.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const first = invocation();
     const other = invocation({}, { ...scope, revision: "other" });
     try {
@@ -1252,7 +1255,6 @@ describe("policy decisions", () => {
     } finally {
       first.close();
       other.close();
-      vi.useRealTimers();
     }
   });
   it("refuses oversized decisions and a closed input handle", () => {
