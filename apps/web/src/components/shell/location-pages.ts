@@ -152,15 +152,20 @@ export function useLocationPages(
         s?.receipt && s.rechecking ? { ...s, rechecking: false, wanted: s.depth } : s,
       );
     };
+    // On a visible return the foreground invalidation already retires this
+    // read and must retain the requested depth for its authoritative refresh.
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") drop();
+    };
     const timer = setTimeout(drop, 5000);
     window.addEventListener("offline", drop);
     window.addEventListener("pagehide", drop);
-    document.addEventListener("visibilitychange", drop);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("offline", drop);
       window.removeEventListener("pagehide", drop);
-      document.removeEventListener("visibilitychange", drop);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [checkingReceipt]);
   const callbacks = useRef({ retry, onError });

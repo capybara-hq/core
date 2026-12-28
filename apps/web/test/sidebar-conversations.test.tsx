@@ -1807,14 +1807,35 @@ describe("owner read refresh of an expanded location", () => {
     expect(await screen.findByRole("link", { name: "Fresh" })).toBeTruthy();
   });
 
+  it("rechecks the expanded depth on a visible return and ignores a deleted row arriving late", async () => {
+    const { item, more, list } = await expanded();
+    expect(document.visibilityState).toBe("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(item.isConnected).toBe(false);
+    await act(async () => more[1]?.(json(200, { conversations: [], next: null })));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
   it.each(["offline", "pagehide", "visibilitychange"])(
     "retires the previous request on %s and accepts a new expansion",
     async (event) => {
       const { item, more, list } = await expanded();
-      act(() => {
-        const target = event === "visibilitychange" ? document : window;
-        target.dispatchEvent(new Event(event));
-      });
+      const hidden =
+        event === "visibilitychange"
+          ? vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+          : undefined;
+      try {
+        act(() => {
+          const target = event === "visibilitychange" ? document : window;
+          target.dispatchEvent(new Event(event));
+        });
+      } finally {
+        hidden?.mockRestore();
+      }
       expect(item.isConnected).toBe(false);
       if (event === "offline")
         act(() => {
