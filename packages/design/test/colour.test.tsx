@@ -220,3 +220,23 @@ it("marks the selected segment independently of the hover fill without changing 
   expect(active).toContain("font-weight: 600");
   expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });
+
+it("breaks arbitrary argument strings only in conversation grids", () => {
+  const css = style("conversation.css");
+  expect(css).not.toMatch(/\n\.cb-kv-value\s*\{[^}]*word-break:\s*break-all/);
+  expect(rule(css, '.cb-kv[data-part="kv"] .cb-kv-value')).toContain("word-break: break-all");
+});
+
+it("keeps organization counts visible in wrapping detail rows", () => {
+  const css = style("display.css");
+  expect(rule(css, '.cb-kv[data-wrap="true"] .cb-status')).toContain("white-space: normal");
+  expect(rule(css, ".cb-status")).toContain("white-space: nowrap");
+});
+
+it("lets focused controls paint outside its wrapping value without changing clipped rows", () => {
+  const css = style("display.css");
+  expect(rule(css, '.cb-kv[data-wrap="true"] .cb-kv-value:has(:focus-visible)')).toContain(
+    "overflow: visible",
+  );
+  expect(rule(css, ".cb-kv-value")).toContain("overflow: hidden");
+});

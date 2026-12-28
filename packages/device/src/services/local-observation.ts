@@ -9,6 +9,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 
 const MAX_FRAME = 8192;
+const RECEIPT_MS = 25_000;
 const MAX_FRAGMENTS = 8;
 const MAX_ROWS = 512;
 const MAX_BYTES = 64 * 1024;
@@ -30,6 +31,7 @@ type Launch = Service & {
   registration: Buffer;
   retirement: Buffer;
   recent: Map<string, number>;
+  retired: Selection | undefined;
   echoed: boolean;
 };
 type Connection = Transport & {
@@ -105,6 +107,9 @@ function reader(accept: (bytes: Buffer) => void, stop: () => void) {
  * connection sends fragments in order and the service may report any subset. */
 class Selection {
   private readonly trees = new Set<string>();
+  private readonly received = performance.now();
+  private readonly wall = Date.now();
+  private readonly key: Buffer;
   private index = -1;
   private seq = 0;
   private frames = 0;
@@ -113,7 +118,23 @@ class Selection {
   constructor(
     readonly challenge: string,
     readonly total: number,
-  ) {}
+    private readonly maxBytes: number,
+    raw: Uint8Array,
+  ) {
+    // Generation, incarnation and challenge are at the same offsets in both
+    // directions. Copy from the validated challenge, never retain its buffer.
+    this.key = Buffer.from(raw.subarray(3, 39));
+  }
+
+  matches(raw: Buffer) {
+    return this.key.equals(raw.subarray(3, 39));
+  }
+
+  expired() {
+    const elapsed = performance.now() - this.received;
+    const wall = Date.now() - this.wall;
+    return elapsed < 0 || elapsed >= RECEIPT_MS || wall < 0 || wall >= RECEIPT_MS;
+  }
 
   select(frame: LocalObservationKernelFrame) {
     if (
@@ -127,14 +148,23 @@ class Selection {
     return true;
   }
 
-  report(raw: Buffer, launch: Register, maxBytes: number) {
+  charge(raw: Buffer) {
     if (this.frames >= MAX_FRAGMENTS) return false;
     this.frames++;
     this.bytes += raw.length;
     // Charge both claimed and physically present rows, even on a malformed body.
     this.rows += Math.max(raw[43] ?? 0, Math.ceil((raw.length - 44) / 17));
-    if (this.rows > MAX_ROWS || this.bytes > MAX_BYTES) return false;
-    const frame = decodeLocalObservationMachineFrame(raw, maxBytes);
+    return this.rows <= MAX_ROWS && this.bytes <= MAX_BYTES;
+  }
+
+  report(raw: Buffer, launch: Register) {
+    if (!this.charge(raw)) return false;
+    let frame: LocalObservationMachineFrame;
+    try {
+      frame = decodeLocalObservationMachineFrame(raw, this.maxBytes);
+    } catch {
+      return false;
+    }
     if (
       frame.type !== "report" ||
       frame.generation !== launch.generation ||
@@ -157,10 +187,33 @@ function freshChallenge(launch: Launch, challenge: string) {
   const { recent } = launch;
   if (recent.has(challenge)) return false;
   if (recent.size >= 8) {
-    for (const [id, start] of recent) if (now - start >= 25_000) recent.delete(id);
+    for (const [id, start] of recent) if (now - start >= RECEIPT_MS) recent.delete(id);
     if (recent.size >= 8) return false;
   }
   recent.set(challenge, now);
+  return true;
+}
+
+/** Retain only the last selection and its remaining budget on the same launch.
+ * No retired report can reach a transport, even while the new lane is empty. */
+function retireSelection(connection: Connection) {
+  if (connection.window && connection.registered) {
+    connection.registered.retired = connection.window;
+    connection.window = undefined;
+  }
+}
+
+function discardLate(launch: Launch, raw: Buffer, active: Selection | undefined) {
+  const previous = launch.retired;
+  if (!previous) return false;
+  if (previous.expired()) {
+    launch.retired = undefined;
+    return false;
+  }
+  if (!previous.matches(raw)) return false;
+  // The fixed prefix only routes accounting. A forged, repeated or over-budget
+  // frame still spends an active slot. Never decode the same frame twice.
+  if (!previous.report(raw, launch.identity)) active?.charge(raw);
   return true;
 }
 
@@ -170,6 +223,8 @@ export class LocalObservationBroker {
   private generation = 0;
   private launch: Launch | undefined;
   private connection: Connection | undefined;
+
+  constructor(readonly daemonDigest?: string) {}
 
   attachService(service: Service): () => void {
     const { socket, placementId, digest } = service;
@@ -206,6 +261,7 @@ export class LocalObservationBroker {
       registration,
       retirement,
       recent: new Map(),
+      retired: undefined,
       echoed: false,
     };
     this.launch = launch;
@@ -233,12 +289,16 @@ export class LocalObservationBroker {
       registered: undefined,
       window: undefined,
     };
+    if (this.connection) retireSelection(this.connection);
     this.connection = connection;
     if (this.launch) this.advertise(this.launch);
     return {
       challenge: (raw: Uint8Array) => this.challenge(connection, raw),
       close: () => {
-        if (this.connection === connection) this.connection = undefined;
+        if (this.connection === connection) {
+          retireSelection(connection);
+          this.connection = undefined;
+        }
         connection.registered = undefined;
         connection.window = undefined;
       },
@@ -269,6 +329,7 @@ export class LocalObservationBroker {
   private retire(launch: Launch) {
     if (this.launch !== launch) return;
     this.launch = undefined;
+    launch.retired = undefined;
     const connection = this.connection;
     if (connection?.registered === launch) {
       connection.registered = undefined;
@@ -294,7 +355,8 @@ export class LocalObservationBroker {
       return;
     if (connection.window?.challenge !== frame.challenge) {
       if (frame.index !== 0 || !freshChallenge(launch, frame.challenge)) return;
-      connection.window = new Selection(frame.challenge, frame.total);
+      retireSelection(connection);
+      connection.window = new Selection(frame.challenge, frame.total, connection.maxBytes, raw);
     }
     if (launch.socket.writableNeedDrain || !connection.window.select(frame)) return;
     try {
@@ -314,12 +376,10 @@ export class LocalObservationBroker {
     }
     if (raw.equals(launch.retirement)) return this.retire(launch);
     const connection = this.connection;
+    if (discardLate(launch, raw, connection?.window)) return;
     if (!connection || connection.registered !== launch || !connection.window) return;
     try {
-      if (
-        connection.window.report(raw, launch.identity, connection.maxBytes) &&
-        this.live(launch)
-      ) {
+      if (connection.window.report(raw, launch.identity) && this.live(launch)) {
         // The reassembly buffer is reused immediately. The socket may retain this copy.
         send(connection, Buffer.from(raw));
       }

@@ -582,7 +582,10 @@ export function useConversationPage(
     isRoot &&
     conv.conversation?.kind === "chat" &&
     conv.conversation.accountId === session.me.account.id;
-  const compactBusy = active || conv.compaction !== null || compactMutation.isPending;
+  // Settle with the same promise as the usage panel. A later mutation observer notification
+  // would briefly remove the retry button after rejection, losing its keyboard focus.
+  const [compactPending, setCompactPending] = useState(false);
+  const compactBusy = active || conv.compaction !== null || compactPending;
   // One synchronous guard across the title menu, usage panel and slash command.
   const compactInFlight = useRef(false);
   const compact = async () => {
@@ -591,10 +594,12 @@ export function useConversationPage(
       return;
     }
     compactInFlight.current = true;
+    setCompactPending(true);
     try {
       await compactMutation.mutateAsync();
     } finally {
       compactInFlight.current = false;
+      setCompactPending(false);
     }
   };
   const compactItem: TitleBarMenuItem[] = canCompact

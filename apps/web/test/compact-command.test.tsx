@@ -1,3 +1,4 @@
+import { notifyManager } from "@tanstack/react-query";
 import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -111,6 +112,56 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
+});
+
+it("keeps the same retry action focused when the mutation notification follows rejection", async () => {
+  let finish!: (res: Response) => void;
+  const request = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const calls = api({
+    [`GET ${BASE}/events`]: () =>
+      json(200, {
+        events: [
+          userMsg(1, "hi"),
+          ev(2, "usage", {
+            provider: "model-fake",
+            model: "fake-1",
+            inputTokens: 200,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          }),
+        ],
+      }),
+    [`POST ${COMPACT}`]: () => request,
+  });
+  await renderChatRoute();
+  const user = userEvent.setup();
+  await screen.findByText("hi");
+  await vi.waitFor(() => expect(document.querySelector(".cb-composer-usage")).toBeTruthy());
+  await user.click(document.querySelector(".cb-composer-usage") as HTMLElement);
+  const action = await screen.findByRole("button", { name: "Compact now" });
+  action.focus();
+  await user.keyboard("{Enter}");
+  await vi.waitFor(() => expect(compactPosts(calls)).toHaveLength(1));
+  expect(action.hasAttribute("disabled")).toBe(true);
+  // Native buttons lose focus when disabled. Hold the observer update until the alert paints.
+  action.blur();
+  const queue: (() => void)[] = [];
+  notifyManager.setScheduler((cb) => queue.push(cb));
+  try {
+    finish(json(500, { code: "internal" }));
+    await screen.findByRole("alert");
+  } finally {
+    notifyManager.setScheduler((cb) => cb());
+    await act(async () => {
+      for (const notify of queue) notify();
+    });
+  }
+  expect(action.isConnected).toBe(true);
+  expect(action.hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement === action).toBe(true);
 });
 
 describe("/compact", () => {

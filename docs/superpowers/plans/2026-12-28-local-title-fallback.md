@@ -50,3 +50,24 @@ and release verification. On an approved test account confirm that a new
 conversation gets a useful title, a manual name survives delayed completion,
 and history is untouched. Record provider and driver coverage without storing
 message text. Require separate review of any new provider-facing disclosure.
+
+## Completion evidence rollout for step 1
+
+1. Prove selection as an isolated pure function over committed ConversationEvent
+   records and separate completion evidence. No runtime caller in this wave.
+2. Review the optional completedReply contract independently. SDK owner tests
+   typed and untyped producers, bounded dense arrays, inherited properties,
+   malformed elements, duplicate IDs, extra fields, old terminals and preserved
+   context readings. Regenerate the public report and add an SDK changeset.
+3. Kernel owner consumes the parsed field privately at appendExternalTx, before
+   syncMirroredRequestsAndEvidence. Bind to an admitted message before cleanup.
+   Exercise same-batch tree death, revoked authority, synthetic closures, same
+   and cross-batch ID conflicts, identical replays, an exhausted budget with
+   zero fresh writes, a later valid terminal and transaction rollback. Keep
+   event history, streaming payloads and authority unchanged. Integrate with
+   step 2 storage before letting the first producer emit.
+4. After the SDK and host ship, pin the released artifacts. Pilot Codex with
+   a verified thread, acknowledged provider turn and explicit successful result.
+   Test out-of-order and duplicate completions, partial fragments, ambiguous
+   inputs and canceled turns in a built daemon. Verify other drivers separately.
+   Keep worker dispatch gated on steps 2 and 3 of the delivery plan.

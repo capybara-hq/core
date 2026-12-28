@@ -1,5 +1,11 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.81
+
+### Patch Changes
+
+- 64b6964: Keep late status reports from using the new connection's reporting budget after a reconnect.
+
 ## 0.1.0-rc.80
 
 ### Patch Changes

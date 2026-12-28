@@ -339,6 +339,9 @@ describe("planFromFiles: by diff", () => {
       // and the kernel readers it unpacks and reads a pin with
       "packages/kernel/src/extensions/package.ts",
       "packages/kernel/src/extensions/bootstrap-packages.ts",
+      "packages/kernel/src/extensions/bootstrap-review.ts",
+      "packages/kernel/src/extensions/bootstrap-review/hash.ts",
+      "packages/kernel/src/extensions/bootstrap-review/approve.ts",
       "packages/kernel/src/catalog/plugin-package.ts",
       "packages/kernel/src/packages/tgz.ts",
     ]) {
@@ -690,6 +693,7 @@ describe("isolationLoadPlan", () => {
     "codecs/framing.ts",
     "pg-upstream.ts",
     "pg-multiplexer.ts",
+    "pg-multiplexer/backend-pool.ts",
   ])("counts the isolated host's %s as a performance path", (file) => {
     expect(pr([`packages/kernel/src/extensions/isolated/${file}`])).toMatchObject({ tier: "full" });
   });
@@ -699,6 +703,7 @@ describe("isolationLoadPlan", () => {
     "docker/extension-engine-proxy/haproxy.cfg",
     "packages/kernel/src/net/upgrade.ts",
     "packages/kernel/src/ctx/net.ts",
+    "packages/kernel/src/ctx/net/fetch.ts",
     "packages/kernel/src/config/capacity-presets.ts",
   ])("counts %s as a performance path", (file) => {
     expect(pr([file])).toMatchObject({ tier: "full" });

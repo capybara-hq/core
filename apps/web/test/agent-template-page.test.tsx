@@ -930,49 +930,44 @@ describe("/agents/templates/[id]: the editor's sections save their part (ruling 
     expect(within(first).getByText("0 / 3")).toBeTruthy();
   });
 
-  it("子智能体: inline sub-agents with all, no and listed tools round-trip; an empty list is refused", async () => {
+  it("inline sub-agents with all, no and listed tools round-trip; an empty list is refused", async () => {
     const r = live();
     const calls = stubApi(r);
     await renderRouteWithCache("/agents/templates/t9?s=subagents", r);
     const user = userEvent.setup();
     const fill = async (row: HTMLElement, name: string, mode?: string) => {
-      await enter(user, within(row).getByRole("textbox", { name: SA.inlineName }), name);
-      await enter(
-        user,
-        within(row).getByRole("textbox", { name: SA.inlineDescription }),
-        `${name} it`,
-      );
-      await enter(
-        user,
-        within(row).getByRole("textbox", { name: SA.inlineInstructions }),
-        "Do it.",
-      );
+      const fields = within(row);
+      await enter(user, fields.getByLabelText(SA.inlineName), name);
+      await enter(user, fields.getByLabelText(SA.inlineDescription), `${name} it`);
+      await enter(user, fields.getByLabelText(SA.inlineInstructions), "Do it.");
       if (mode !== undefined) {
         await pickOption(
-          within(row).getByRole("combobox", { name: P.subagents.tools }),
+          fields.getByLabelText(P.subagents.tools, { selector: '[role="combobox"]' }),
           mode,
           user,
         );
       }
     };
-    const rows = () =>
-      within(screen.getByRole("list", { name: SA.inlineLabel })).getAllByRole("listitem");
     await screen.findByText(SA.addInline);
     for (let i = 0; i < 3; i++) await user.click(buttonByText(SA.addInline));
-    await fill(rows()[0] as HTMLElement, "all-tools");
-    await fill(rows()[1] as HTMLElement, "no-tools", P.subagents.toolsMode.none);
-    await fill(rows()[2] as HTMLElement, "some-tools", P.subagents.toolsMode.list);
-    await save(user);
+    // Keep both saves on this editor. A late continuation must never find another test's button.
+    const submit = buttonByText(TF.submit);
+    // The rows are stable while editing. Avoid repeating the list's accessibility queries.
+    const rows = within(screen.getByRole("list", { name: SA.inlineLabel })).getAllByRole(
+      "listitem",
+    );
+    await fill(rows[0] as HTMLElement, "all-tools");
+    await fill(rows[1] as HTMLElement, "no-tools", P.subagents.toolsMode.none);
+    await fill(rows[2] as HTMLElement, "some-tools", P.subagents.toolsMode.list);
+    await user.click(submit);
     expect(await screen.findByText(P.subagents.toolsListEmpty)).toBeTruthy();
     expect(calls.some((c) => c.method === "PUT")).toBe(false);
     await enter(
       user,
-      within(rows()[2] as HTMLElement).getByRole("textbox", {
-        name: new RegExp(`^${P.subagents.toolKeys}`),
-      }),
+      within(rows[2] as HTMLElement).getByLabelText(P.subagents.toolKeys, { selector: "textarea" }),
       "Read",
     );
-    await save(user);
+    await user.click(submit);
     await vi.waitFor(() => expect(calls.some((c) => c.method === "PUT")).toBe(true));
     const base = { instructions: "Do it.", model: "inherit", skills: [] };
     expect(lastPut(calls).definition.subagents).toEqual({

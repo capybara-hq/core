@@ -40,8 +40,6 @@ import { fieldsSchema } from "../config-form/deployment";
 import { useCapabilityLabel } from "../ExtensionTabs";
 import { FormError } from "../form-error";
 import { OrgOverrideSection } from "../OrgOverrideSection";
-import { PermissionReview } from "../PermissionReview";
-import { PermissionSummary } from "../PermissionSummary";
 import { type OrgExtensionRow, useOrgExtensionActions } from "../useOrgExtensionActions";
 import { CapabilityFrame, useDirtySections } from "./capability-frame";
 import { CAPABILITY_PANELS, type OrgCapabilityParts } from "./capability-panels";
@@ -50,6 +48,7 @@ import {
   useCapabilityTitle,
   useOrgCapabilityDescription,
 } from "./ExtensionCapabilitySection";
+import { ExtensionDetailsFacts } from "./ExtensionDetailsFacts";
 
 /**
  * The extension page of the Plugins surface (org usability spec "One Plugins management surface",
@@ -157,83 +156,6 @@ export function ExtensionConfigSection({
   return (
     <FormSection id={id} title={title ?? t("config.title")} description={description}>
       {children}
-    </FormSection>
-  );
-}
-
-/**
- * The extension's facts under its controls, a `FormSection` like the tab's other sections (one
- * section kind per tab, multi-capability extension pages spec §5): capabilities in the reader's
- * words, the permissions folded into one line that opens the full blocks, and where it is available.
- */
-export function ExtensionDetailsFacts({
-  capabilities,
-  availability,
-  version,
-  name,
-  permissions,
-  permissionsView,
-  facts = [],
-  children,
-}: {
-  capabilities: string[];
-  /** Where it is available (the org's view; the platform's facts say where it comes from). */
-  availability?: string;
-  /** The version (the org's view; the platform's 运行状态 says it). (english-comments-ok: zh UI label) */
-  version?: string;
-  /** The extension's id (mono), when its display name is shown elsewhere. */
-  name: string;
-  /** Left out where the viewer may not read them. */
-  permissions?: Pick<OrgExtension, "plugin" | "permissions" | "client">;
-  /** The permissions fact drawn by the caller (the platform's, with its approval). */
-  permissionsView?: ReactNode;
-  /** More facts after the permissions (the platform's source, desired state, package digest). */
-  facts?: { k: string; v: ReactNode; mono?: boolean }[];
-  /** Blocks under the facts, unboxed (the platform's UI left out and client code lists). */
-  children?: ReactNode;
-}) {
-  const t = useTranslations("plugins.extensionTab.details");
-  const groups = permissions?.permissions ?? [];
-  return (
-    <FormSection id="extension-details" title={t("title")}>
-      <Stack gap={16}>
-        <KeyValue
-          keyWidth="10ch"
-          rows={[
-            {
-              k: t("capabilities"),
-              v: capabilities.length > 0 ? capabilities.join(" · ") : "—",
-            },
-            ...(permissions !== undefined
-              ? [
-                  {
-                    k: t("permissions"),
-                    v:
-                      groups.length === 0 ? (
-                        t("permissionsNone")
-                      ) : (
-                        <PermissionSummary groups={groups}>
-                          <PermissionReview
-                            plugin={permissions.plugin}
-                            groups={groups}
-                            {...(permissions.client != null && {
-                              clientFiles: permissions.client.files,
-                            })}
-                          />
-                        </PermissionSummary>
-                      ),
-                  },
-                ]
-              : []),
-            ...(permissionsView !== undefined ? [{ k: t("permissions"), v: permissionsView }] : []),
-            ...facts,
-            ...(availability !== undefined ? [{ k: t("availability"), v: availability }] : []),
-            { k: t("name"), v: name, mono: true },
-            ...(version !== undefined ? [{ k: t("version"), v: version, mono: true }] : []),
-          ]}
-        />
-        {children}
-      </Stack>
     </FormSection>
   );
 }

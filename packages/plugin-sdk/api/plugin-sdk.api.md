@@ -3309,6 +3309,7 @@ export type ExternalEvent = {
         diagnostic?: never;
     } & ({
         contextWindow?: never;
+        completedReply?: never;
     } | {
         treeId: string;
         turnId: string;
@@ -3316,10 +3317,14 @@ export type ExternalEvent = {
             used: number;
             total: number;
         };
+        completedReply?: {
+            messageIds: string[];
+        };
     })) | {
         state: "failed";
         code: ExternalTurnFailureCode;
         contextWindow?: never;
+        completedReply?: never;
         diagnostic?: string;
     });
 };
@@ -6495,7 +6500,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.161";
+export const SDK_VERSION = "0.1.0-rc.162";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

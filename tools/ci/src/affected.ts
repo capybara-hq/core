@@ -232,7 +232,7 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
   (f) =>
     /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|permission-view|isolated\/admission|package|bootstrap-packages|bootstrap-review|review-hash|revision-approvals)\.ts$/.test(
       f,
-    ),
+    ) || f.startsWith("packages/kernel/src/extensions/bootstrap-review/"),
   (f) =>
     f === "packages/kernel/src/packages/tgz.ts" ||
     f === "packages/kernel/src/catalog/plugin-package.ts",
@@ -560,11 +560,13 @@ export const FULL_LOAD_INPUTS: readonly string[] = [
     "child-request-bus",
     "child-streams",
   ].map((name) => `${ISOLATED}/${name}.ts`),
+  `${ISOLATED}/pg-multiplexer/**`,
   `${ISOLATED}/capacity-overrides*.ts`,
   `${ISOLATED}/codecs/framing.ts`,
   "packages/kernel/src/config/capacity-presets.ts",
   "packages/kernel/src/net/**",
   "packages/kernel/src/ctx/net.ts",
+  "packages/kernel/src/ctx/net/**",
   "packages/testing/src/isolation-load/**",
   "packages/testing/fixtures/extensions/isolation-load-*/**",
   "docker/extension-engine-proxy/**",

@@ -22,6 +22,16 @@ function decls(sel: string, css = sidebar): string {
 }
 
 describe("the conversation section", () => {
+  it("lets short device names and paths give unused space back to the directory", () => {
+    expect(decls(".cb-sidebar-folder")).toContain("display: flex;");
+    const device = decls(".cb-sidebar-folder > :first-child");
+    const path = decls(".cb-sidebar-directory > :last-child:not(:only-child)");
+    expect(device).toContain("flex: 1 0 28%;");
+    expect(path).toContain("flex: 1 0 40%;");
+    for (const part of [device, path]) expect(part).toContain("max-width: max-content;");
+    expect(decls(".cb-sidebar-folder span")).toContain("text-overflow: ellipsis;");
+  });
+
   it("scrolls in a box that runs to the sidebar's edges, so its scrollbar sits on the border; the rows keep their inset", () => {
     const convs = decls(".cb-sidebar-convs");
     expect(convs).toContain("overflow-y: auto;");
@@ -42,6 +52,13 @@ describe("the conversation section", () => {
     expect(decls(".cb-sidebar-convs-body")).toContain("gap: var(--cb-space-1);");
     expect(decls(".cb-sidebar-group + .cb-sidebar-group")).toBe("");
     expect(decls(".cb-sidebar-group")).not.toMatch(/margin/);
+  });
+
+  it("uses one icon slot and reveals create on hover or keyboard focus for a mouse", () => {
+    expect(decls(".cb-sidebar-group-icon")).toContain("display: inline-grid;");
+    expect(decls(".cb-sidebar-group-icon > .cb-icon")).toContain("grid-area: 1 / 1;");
+    expect(sidebar).toContain("@media (hover: hover) and (pointer: fine)");
+    expect(sidebar).toContain(".cb-sidebar-group-head:is(:hover, :focus-within) > .cb-icon-btn");
   });
 
   it("reserves the unread dot beside truncated titles and distinguishes idle from running", () => {
