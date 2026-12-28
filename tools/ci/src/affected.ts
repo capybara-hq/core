@@ -561,6 +561,7 @@ export const FULL_LOAD_INPUTS: readonly string[] = [
     "child-streams",
   ].map((name) => `${ISOLATED}/${name}.ts`),
   `${ISOLATED}/pg-multiplexer/**`,
+  `${ISOLATED}/rpc/**`,
   `${ISOLATED}/capacity-overrides*.ts`,
   `${ISOLATED}/codecs/framing.ts`,
   "packages/kernel/src/config/capacity-presets.ts",
