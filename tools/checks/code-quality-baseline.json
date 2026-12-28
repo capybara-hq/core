@@ -2143,11 +2143,6 @@
   "packages/kernel/src/skills/package.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/skills/skills.service.ts": {
-    "lines": 1452,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
-  },
   "packages/kernel/src/skills/usable.ts": {
     "nestedTernaries": 6
   },
