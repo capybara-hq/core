@@ -2839,11 +2839,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "tools/checks/src/kernel-conventions.ts": {
-    "lines": 2774,
-    "complexFunctions": 11,
-    "nestedTernaries": 4
-  },
   "tools/checks/src/org-filter.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 2
