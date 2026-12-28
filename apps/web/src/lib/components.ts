@@ -171,7 +171,10 @@ export interface UploadedComponentVersion {
 export const componentLabel = (
   c: { name: string; displayName?: LocalizedName | null },
   locale: string,
-): string => (c.displayName ? (locale === "zh" ? c.displayName.zh : c.displayName.en) : c.name);
+): string => {
+  if (!c.displayName) return c.name;
+  return locale === "zh" ? c.displayName.zh : c.displayName.en;
+};
 
 /**
  * A component's description in the reader's language (browser review F08): its Chinese text in the
@@ -391,7 +394,13 @@ export function usableRows<T extends { id: string; name: string; origin?: "org" 
   }
   const nameOf = (r: UsableRow<T>) =>
     r.item?.name ?? (r.kind === "platform" ? (r.component?.name ?? "") : "");
-  return rows.sort((a, b) => (nameOf(a) < nameOf(b) ? -1 : nameOf(a) > nameOf(b) ? 1 : 0));
+  return rows.sort((a, b) => {
+    const nameA = nameOf(a);
+    const nameB = nameOf(b);
+    if (nameA < nameB) return -1;
+    if (nameA > nameB) return 1;
+    return 0;
+  });
 }
 
 /**

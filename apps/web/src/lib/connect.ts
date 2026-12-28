@@ -36,12 +36,12 @@ export function parseConnectResult(search: string): {
   const params = new URLSearchParams(search);
   const error = params.get("oauth_error");
   const connected = params.get("connected");
-  const result: ConnectResult | null =
-    error !== null
-      ? { kind: "error", code: OAUTH_ERROR_CODES.has(error) ? error : "unknown" }
-      : connected !== null
-        ? { kind: "connected" }
-        : null;
+  let result: ConnectResult | null = null;
+  if (error !== null) {
+    result = { kind: "error", code: OAUTH_ERROR_CODES.has(error) ? error : "unknown" };
+  } else if (connected !== null) {
+    result = { kind: "connected" };
+  }
   for (const k of RESULT_PARAMS) params.delete(k);
   const rest = params.toString();
   return { result, cleanedSearch: rest === "" ? "" : `?${rest}` };

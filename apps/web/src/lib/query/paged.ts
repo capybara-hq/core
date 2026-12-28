@@ -107,6 +107,73 @@ function writeAddress<F extends PagedFilters>(u: PagedUrl<F>, prefix: string): v
 const blankOf = <F extends PagedFilters>(f: F): F =>
   Object.fromEntries(Object.keys(f).map((k) => [k, ""])) as F;
 
+function resolvePagedView<T, A extends PagedAnswer<unknown>>(
+  shown: A | undefined,
+  earlier: readonly Pick<UseQueryResult<A, ApiClientError>, "data">[],
+  currentData: A | undefined,
+  lastAnswer: A | undefined,
+  first: number,
+  last: number,
+): { rows: T[]; page: number; rowsFirst: number; answer: A | undefined } {
+  const earlierRows = earlier.flatMap((q) => (q.data?.items ?? []) as T[]);
+  if (shown !== undefined) {
+    return {
+      rows: [...earlierRows, ...(shown.items as T[])],
+      page: last,
+      rowsFirst: first,
+      answer: shown,
+    };
+  }
+  if (last > first) {
+    // An appended page in flight (or failed): the pages read so far, the end shows the rest.
+    return {
+      rows: earlierRows,
+      page: last - 1,
+      rowsFirst: first,
+      answer: earlier.at(-1)?.data ?? lastAnswer,
+    };
+  }
+  // Another page in flight (or failed): the rows shown before stay, under the new page number.
+  const answer = currentData ?? lastAnswer;
+  return {
+    rows: (answer?.items ?? []) as T[],
+    page: last,
+    rowsFirst: last,
+    answer,
+  };
+}
+
+function resolvePagedState<A>(
+  error: ApiClientError | null,
+  answer: A | undefined,
+  failed: ApiClientError | null,
+): "loading" | "ready" | "error" | "notFound" {
+  if (error?.status === 404) return "notFound";
+  if (answer !== undefined) return "ready";
+  if (failed !== null) return "error";
+  return "loading";
+}
+
+function isEmptyPagePastEnd<A extends PagedAnswer<unknown>>(
+  shown: A,
+  page: number,
+  size: number,
+): boolean {
+  return !shown.totalCapped && shown.items.length === 0 && (page - 1) * size >= shown.total;
+}
+
+function adoptedAsOf<A extends PagedAnswer<unknown>, F extends PagedFilters>(
+  shown: A | undefined,
+  url: PagedUrl<F>,
+  first: number,
+  last: number,
+): string | undefined {
+  if (shown === undefined || url.asOf !== undefined || url.page <= 1 || last !== first) {
+    return undefined;
+  }
+  return shown.asOf;
+}
+
 /**
  * A table read by page number (table pagination spec §2.3, §2.5, §2.6): its page, size, snapshot
  * and filters live in the address (`initial` is what the page's server props read with
@@ -179,29 +246,14 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
   const [lastAnswer, setLastAnswer] = useState<A | undefined>(undefined);
   if (shown !== undefined && shown !== lastAnswer) setLastAnswer(shown);
 
-  const earlierRows = earlier.flatMap((q) => (q.data?.items ?? []) as T[]);
-  let rows: T[];
-  let page: number;
-  let rowsFirst: number;
-  let answer: A | undefined;
-  if (shown !== undefined) {
-    rows = [...earlierRows, ...(shown.items as T[])];
-    page = last;
-    rowsFirst = first;
-    answer = shown;
-  } else if (last > first) {
-    // An appended page in flight (or failed): the pages read so far, the end shows the rest.
-    rows = earlierRows;
-    page = last - 1;
-    rowsFirst = first;
-    answer = earlier.at(-1)?.data ?? lastAnswer;
-  } else {
-    // Another page in flight (or failed): the rows shown before stay, under the new page number.
-    answer = current.data ?? lastAnswer;
-    rows = (answer?.items ?? []) as T[];
-    page = last;
-    rowsFirst = last;
-  }
+  const { rows, page, rowsFirst, answer } = resolvePagedView<T, A>(
+    shown,
+    earlier,
+    current.data,
+    lastAnswer,
+    first,
+    last,
+  );
 
   const total = answer?.total ?? 0;
   const hasNext = hasNextPage(page, url.size, total);
@@ -255,15 +307,13 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
 
   // A shared page past 1 without a snapshot: its answer's snapshot goes into the address (the
   // answer cached under it, so nothing is read again) and later pages keep it.
-  const adopt = shown !== undefined && url.asOf === undefined && url.page > 1 && last === first;
-  const adoptAsOf = adopt ? shown.asOf : undefined;
+  const adoptAsOf = adoptedAsOf(shown, url, first, last);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the snapshot names the change
   useEffect(() => {
     if (adoptAsOf === undefined || shown === undefined) return;
     // An empty page past the end is redirected by DataTable under this snapshot.
     // Adopting the old page here would overwrite the child's navigation.
-    if (!shown.totalCapped && shown.items.length === 0 && (url.page - 1) * url.size >= shown.total)
-      return;
+    if (isEmptyPagePastEnd(shown, url.page, url.size)) return;
     const next = { ...url, asOf: adoptAsOf };
     qc.setQueryData(def(pagedArgsOf(next)).queryKey, shown);
     write(next);
@@ -287,14 +337,7 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
         ? { retry, code: failed.code, message: errorMessage(failed) }
         : null,
   };
-  const state =
-    current.error?.status === 404
-      ? "notFound"
-      : answer !== undefined
-        ? "ready"
-        : failed !== null
-          ? "error"
-          : "loading";
+  const state = resolvePagedState(current.error, answer, failed);
   return {
     state,
     code: failed?.code ?? "",

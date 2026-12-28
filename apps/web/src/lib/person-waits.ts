@@ -17,7 +17,8 @@ export class PersonWaits {
   /** What the latest open wait waits for, or null when none is open. */
   get kind(): "approval" | "input" | null {
     const last = [...this.open].at(-1);
-    return last === undefined ? null : last.startsWith("a:") ? "approval" : "input";
+    if (last === undefined) return null;
+    return last.startsWith("a:") ? "approval" : "input";
   }
 
   /**
@@ -26,12 +27,12 @@ export class PersonWaits {
    */
   apply(e: ConversationEvent): "start" | "end" | null {
     const p = e.payload as { approvalId?: string; questionId?: string };
-    const id =
-      e.type === "approval_requested" || e.type === "approval_decided"
-        ? p.approvalId
-        : e.type === "question_asked" || e.type === "question_answered"
-          ? p.questionId
-          : undefined;
+    let id: string | undefined;
+    if (e.type === "approval_requested" || e.type === "approval_decided") {
+      id = p.approvalId;
+    } else if (e.type === "question_asked" || e.type === "question_answered") {
+      id = p.questionId;
+    }
     if (id === undefined) return null;
     const key = `${e.type.startsWith("approval") ? "a" : "q"}:${id}`;
     if (e.type === "approval_requested" || e.type === "question_asked") {

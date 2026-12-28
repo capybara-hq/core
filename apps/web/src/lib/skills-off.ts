@@ -128,13 +128,11 @@ export function disallowedToOff(disallowed: readonly string[]): DisabledSkillRef
 
 /** Off entries as a template's `disallowedSkills` (see {@link disallowedToOff}). */
 export function offToDisallowed(off: readonly DisabledSkillRef[]): string[] {
-  return off.flatMap((r) =>
-    r.kind === "skill"
-      ? [r.skillId]
-      : r.skills === "all"
-        ? [`${r.plugin}:*`]
-        : r.skills.map((n) => `${r.plugin}:${n}`),
-  );
+  return off.flatMap((r) => {
+    if (r.kind === "skill") return [r.skillId];
+    if (r.skills === "all") return [`${r.plugin}:*`];
+    return r.skills.map((n) => `${r.plugin}:${n}`);
+  });
 }
 
 /**
@@ -157,7 +155,11 @@ export function canonicalOff(off: readonly DisabledSkillRef[]): DisabledSkillRef
   return [
     ...[...plugins.entries()]
       .filter(([, v]) => v === "all" || v.size > 0)
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .sort(([a], [b]) => {
+        if (a < b) return -1;
+        if (a > b) return 1;
+        return 0;
+      })
       .map(
         ([plugin, v]): DisabledSkillRef => ({
           kind: "plugin",

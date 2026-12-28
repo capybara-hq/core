@@ -363,8 +363,10 @@ const adminExtensionNeedsAttention = (p: AdminExtension): boolean =>
   p.status !== "enabled" && p.status !== "disabled";
 
 export function sortedAdminExtensions(all: AdminExtension[], locale: string): AdminExtension[] {
-  const rank = (p: AdminExtension) =>
-    adminExtensionNeedsAttention(p) ? 0 : p.status === "enabled" ? 1 : 2;
+  const rank = (p: AdminExtension) => {
+    if (adminExtensionNeedsAttention(p)) return 0;
+    return p.status === "enabled" ? 1 : 2;
+  };
   return sortExtensions(all, rank, (p) => extensionLabel(p, labelLocale(locale)), locale);
 }
 

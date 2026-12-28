@@ -119,12 +119,9 @@ export function platformInboxHref(item: PlatformInboxItem): string {
       return adminExtensionHref({ name: item.notice.detail.plugin });
     case "ownership_transferred": {
       const ref = item.notice.detail.ref;
-      const base =
-        ref.kind === "plugin"
-          ? "/admin/plugins"
-          : ref.kind === "skill"
-            ? "/admin/skills"
-            : "/admin/agents/templates";
+      let base = "/admin/agents/templates";
+      if (ref.kind === "plugin") base = "/admin/plugins";
+      else if (ref.kind === "skill") base = "/admin/skills";
       return `${base}/${encodeURIComponent(ref.id)}`;
     }
   }

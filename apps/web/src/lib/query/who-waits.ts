@@ -23,12 +23,11 @@ export function useWaitTarget(people: PeopleMap): (w: Waiter) => WaitTarget | un
   const t = useTranslations("chat.waitingFor");
   const me = useSession().me.account.id;
   return useCallback(
-    (w: Waiter): WaitTarget | undefined =>
-      w.kind === "role"
-        ? { kind: "role", words: t(`role.${w.role}`) }
-        : w.accountId === me
-          ? undefined
-          : { kind: "person", person: people[w.accountId] ?? null },
+    (w: Waiter): WaitTarget | undefined => {
+      if (w.kind === "role") return { kind: "role", words: t(`role.${w.role}`) };
+      if (w.accountId === me) return undefined;
+      return { kind: "person", person: people[w.accountId] ?? null };
+    },
     [t, me, people],
   );
 }
