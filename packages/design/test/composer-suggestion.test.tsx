@@ -347,6 +347,33 @@ describe("ComposerBox suggestion: typing dismisses", () => {
 });
 
 describe("ComposerBox suggestion: the touch button", () => {
+  it.each(["tap", "cancel", "no click"])(
+    "keeps the usage control in place through a touch with a late suggestion (%s)",
+    async (gesture) => {
+      touchPointer();
+      const usage = { context: { pct: 2, over: false } };
+      const { rerender } = wrap(<ComposerBox {...props({ usage })} />);
+      const trigger = screen.getByRole("button", { name: /2%/ });
+      fireEvent.touchStart(trigger);
+      rerender(
+        <DesignProvider locale="en">
+          <ComposerBox {...props({ usage, suggestion: { text: TEXT, onDismiss: noop } })} />
+        </DesignProvider>,
+      );
+      expect(screen.queryByRole("button", { name: /Use suggestion/ })).toBeNull();
+      if (gesture === "cancel") {
+        fireEvent.touchCancel(trigger);
+      } else {
+        fireEvent.touchEnd(trigger);
+        expect(screen.queryByRole("button", { name: /Use suggestion/ })).toBeNull();
+        if (gesture === "tap") fireEvent.click(trigger);
+      }
+      expect(await screen.findByRole("button", { name: /Use suggestion/ })).toBeTruthy();
+      expect(trigger.getAttribute("aria-expanded")).toBe(String(gesture === "tap"));
+      expect(draftText()).toBe("");
+    },
+  );
+
   it("is absent with a fine pointer", () => {
     wrap(<ComposerBox {...props({ suggestion: { text: TEXT, onDismiss: noop } })} />);
     expect(document.querySelector('[data-part="composer-suggestion-use"]')).toBeNull();

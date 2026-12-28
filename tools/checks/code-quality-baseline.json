@@ -747,7 +747,7 @@
     "nestedTernaries": 1
   },
   "packages/design/src/conversation/composer.tsx": {
-    "lines": 973,
+    "lines": 967,
     "complexFunctions": 2,
     "nestedTernaries": 4
   },
