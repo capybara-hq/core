@@ -167,7 +167,7 @@ describe("the extension page: Database login not ready", () => {
       expect(await screen.findByText(d.notReady)).toBeTruthy();
       expect(screen.getByText(fill(d.cause, { cause: d.causes.isolated_auth }))).toBeTruthy();
       // the login fact says it failed
-      expect(screen.getByText(d.fact)).toBeTruthy();
+      expect(screen.getByText(d.fact).style.width).toBe(locale === "zh" ? "10ch" : "14ch");
       expect(screen.getAllByText(d.state.failed).length).toBeGreaterThan(0);
       await userEvent.setup().click(screen.getByRole("button", { name: d.retry }));
       await vi.waitFor(() =>

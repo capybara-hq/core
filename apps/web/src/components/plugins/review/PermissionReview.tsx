@@ -208,6 +208,38 @@ export function PermissionReviewSections(props: ReviewProps) {
   );
 }
 
+function ReviewSourceFacts({
+  review: { display },
+  clientFiles,
+  version,
+}: Pick<ReviewProps, "review" | "clientFiles" | "version">) {
+  const t = useTranslations("catalog.admin.permissionReview");
+  const zh = useLocale().startsWith("zh");
+  const clientBytes = (clientFiles ?? []).reduce((n, f) => n + f.size, 0);
+  return (
+    <KeyValue
+      wrap
+      keyWidth={zh ? "10ch" : "12ch"}
+      rows={[
+        { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
+        { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },
+        ...(clientFiles !== undefined && clientFiles.length > 0
+          ? [
+              {
+                k: t("clientKey"),
+                v: t("clientValue", {
+                  files: clientFiles.length,
+                  kb: Math.max(1, Math.round(clientBytes / 1024)),
+                }),
+              },
+            ]
+          : []),
+        ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
+      ]}
+    />
+  );
+}
+
 /** The review's parts, built once for both frames from the one view model. */
 function usePermissionReviewParts({
   platformConsent,
@@ -243,7 +275,6 @@ function usePermissionReviewParts({
         ? t(`family.${familyMessageKey(family)}`)
         : family;
   const tierTitle = (tier: RiskTier) => t(`risk.${tier.risk}`);
-  const clientBytes = (clientFiles ?? []).reduce((n, f) => n + f.size, 0);
 
   const blocked =
     review.blocked !== undefined ? (
@@ -434,28 +465,7 @@ function usePermissionReviewParts({
   parts.push({
     id: "source",
     title: t("sourceTitle"),
-    body: (
-      <KeyValue
-        wrap
-        keyWidth={zh ? "10ch" : "12ch"}
-        rows={[
-          { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
-          { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },
-          ...(clientFiles !== undefined && clientFiles.length > 0
-            ? [
-                {
-                  k: t("clientKey"),
-                  v: t("clientValue", {
-                    files: clientFiles.length,
-                    kb: Math.max(1, Math.round(clientBytes / 1024)),
-                  }),
-                },
-              ]
-            : []),
-          ...(version !== undefined ? [{ k: t("versionKey"), v: versionLabel(version) }] : []),
-        ]}
-      />
-    ),
+    body: <ReviewSourceFacts review={review} clientFiles={clientFiles} version={version} />,
   });
   return { blocked, parts };
 }

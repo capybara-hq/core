@@ -79,12 +79,8 @@ import {
   dbLoginNotReady,
   dbLoginWord,
 } from "./ExtensionDbLogin";
-import {
-  ExtensionConfigSection,
-  ExtensionDetailsFacts,
-  ExtensionStatusSection,
-  type StatusLine,
-} from "./ExtensionTab";
+import { ExtensionDetailsFacts } from "./ExtensionDetailsFacts";
+import { ExtensionConfigSection, ExtensionStatusSection, type StatusLine } from "./ExtensionTab";
 import { type RealmMode, realmsOfEntry, revisionGrants } from "./PackagePermissions";
 import { PendingRevisionCallout } from "./review/PendingRevision";
 
