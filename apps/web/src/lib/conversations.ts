@@ -869,6 +869,8 @@ type EventBody =
         state: "ended" | "failed";
         turnId?: string;
         treeId?: string;
+        /** Context tokens reported at the end of a successful, bound turn. */
+        contextWindow?: { used: number; total: number };
         code?: ExternalTurnFailureCode;
         diagnostic?: string;
         error?: string;
@@ -1379,7 +1381,9 @@ export interface ConversationAgent {
  */
 export type ConversationListRow = Conversation & {
   /** Confirmed by the kernel independently of the target's reported activity. */
-  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
+  localProcess?:
+    | { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" }
+    | { state: "running" | "idle"; remainingMs: number };
   agent: ConversationAgent | null;
   unread?: boolean;
   pendingActions?: ("approval" | "question" | "unknown")[];
@@ -1443,6 +1447,7 @@ export const listConversations = (
     withTotal?: boolean;
     withFacets?: boolean;
   } & ConversationSearch = {},
+  signal?: AbortSignal,
 ) =>
   apiFetch<ConversationListPage>(
     `${base(orgId)}${query({
@@ -1456,6 +1461,7 @@ export const listConversations = (
       withFacets: opts.withFacets && opts.after === undefined ? "true" : undefined,
       ...searchQuery(opts),
     })}`,
+    signal ? { signal } : {},
   );
 
 export const getConversation = (orgId: string, id: string, signal?: AbortSignal) =>

@@ -25,7 +25,7 @@ export function composerBox(): HTMLElement {
 
 /** The text box once it is drawn. */
 export async function findComposerBox(): Promise<HTMLElement> {
-  return (await screen.findByRole("combobox", { name: NAME, hidden: true })) as HTMLElement;
+  return (await screen.findByLabelText(NAME, { selector: "[contenteditable]" })) as HTMLElement;
 }
 
 /** Types `text` at the caret (focusing the text box at its end first when it has no focus). */

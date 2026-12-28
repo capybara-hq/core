@@ -7,9 +7,17 @@ import {
   type SidebarGroup,
   useSizeClass,
 } from "@capybara-hq/design";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { targetAvatar } from "../../lib/conversation-targets";
@@ -21,11 +29,17 @@ import {
   type ConversationSearch,
   deleteConversation,
 } from "../../lib/conversations";
+import { ObservationClock } from "../../lib/observation-clock";
 import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import { renameWithRow } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
-import { conversationGroupsQuery, drawerRecentQuery, groupsViewKey } from "../../lib/query/shell";
+import {
+  conversationGroupsQuery,
+  drawerRecentQuery,
+  groupsViewKey,
+  observeGroups,
+} from "../../lib/query/shell";
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
@@ -33,6 +47,7 @@ import { isVisibleReturn, onForeground } from "../../lib/sse";
 import { useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
+import { useLocalActivity } from "./use-local-activity";
 
 /** The conversation id of a `/chat/<id>` route. */
 export function activeIdFrom(pathname: string): string | undefined {
@@ -97,6 +112,8 @@ function useLocationTitles(groups: ConversationGroup[]) {
 }
 
 export type ConversationGroupsOptions = {
+  /** The shared sidebar is on screen, including an open compact drawer. */
+  visible?: boolean;
   /**
    * A failed action the viewer started (group ＋, More, More groups, rename, archive, delete):
    * AppFrame shows a toast.
@@ -114,6 +131,29 @@ function useObservedStops(version: string | undefined, stale: boolean) {
   const current = stale && observed !== version ? undefined : version;
   if (current !== observed) setObserved(current);
   return current !== undefined;
+}
+
+function localAt(row: ConversationListRow, location: ConversationGroup["location"]) {
+  return (
+    row.kind === "external" &&
+    row.external?.extension === "local-agents" &&
+    location.kind !== "unbound" &&
+    location.deviceAvailable &&
+    row.deviceId === location.deviceId
+  );
+}
+
+function observableRows(groups: ConversationGroup[]) {
+  return groups.flatMap(({ conversations, location }) =>
+    conversations.filter(
+      (row) =>
+        localAt(row, location) &&
+        !row.pendingActions?.length &&
+        row.activity !== "waiting" &&
+        row.localProcess &&
+        row.localProcess.state !== "stopped",
+    ),
+  );
 }
 
 /** The archived flag of a view key (`groupsViewKey`). */
@@ -197,6 +237,12 @@ export function useConversationGroups(
   const key = viewKey(view);
   const search = useMemo(() => searchOf(view), [view]);
   const query = conversationGroupsQuery(orgId, search);
+  const hash = hashKey(query.queryKey);
+  const { clock, viewId } = useMemo(
+    () => ({ clock: new ObservationClock(), viewId: `${owner}.${key}` }),
+    [owner, key],
+  );
+  useLayoutEffect(() => observeGroups(qc, hash, clock), [qc, hash, clock]);
   const q = useQuery({
     ...query,
     retryOnMount: retryOnMountOf(query.queryKey),
@@ -211,18 +257,27 @@ export function useConversationGroups(
         : undefined,
   });
   // A suspended tab can miss a hint even if the account stream stays open.
-  useEffect(
-    () =>
-      onForeground((event) => {
-        if (
-          !isVisibleReturn(event) ||
-          (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)
-        )
-          return;
-        invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
-      }),
-    [qc, orgId],
-  );
+  useEffect(() => {
+    const recheck = (event: Event) => {
+      if (event.type === "online" || event.type === "resume") {
+        if (document.visibilityState === "visible")
+          invalidateLive(qc, keys.org(orgId).conversationGroups(key));
+        return;
+      }
+      if (
+        !isVisibleReturn(event) ||
+        (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)
+      )
+        return;
+      invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+    };
+    const disconnect = onForeground(recheck);
+    document.addEventListener("resume", recheck);
+    return () => {
+      disconnect();
+      document.removeEventListener("resume", recheck);
+    };
+  }, [qc, orgId, key]);
   // A routine poll leaves confirmed stops intact. Invalidation can arrive mid-poll,
   // when neither isStale nor isFetching changes, so observe that flag directly.
   const subscribe = useCallback((notify: () => void) => qc.getQueryCache().subscribe(notify), [qc]);
@@ -233,13 +288,14 @@ export function useConversationGroups(
   );
   const first = q.isError ? undefined : q.data;
   const { page, more, rechecking } = useLocationPages(
+    clock,
     orgId,
-    `${owner}.${key}`,
+    viewId,
     search,
     first,
     `${q.dataUpdatedAt}.${qc.getQueryState(query.queryKey)?.dataUpdateCount}`,
     !q.isPlaceholderData && filter.q === settledQ,
-    !invalidated && !q.isPaused && !q.failureCount,
+    options.visible !== false && !invalidated && !q.isPaused && !q.failureCount,
     () => void q.refetch(),
     options.onError,
   );
@@ -310,35 +366,38 @@ export function useConversationGroups(
   const state = first ? "ready" : pending;
   // A previous filter can supply placeholder titles, never current actions or process state.
   const currentView = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
+  const confirmed = currentView && first && !invalidated && !q.isPaused;
   const showStops = useObservedStops(
-    currentView && first && !invalidated && !q.isPaused
-      ? `${owner}.${key}.${q.dataUpdatedAt}`
-      : undefined,
+    confirmed ? `${viewId}.${q.dataUpdatedAt}` : undefined,
     q.isStale,
   );
-  const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => ({
-    ...(showStops &&
-      c.kind === "external" &&
-      c.external?.extension === "local-agents" &&
-      location.kind !== "unbound" &&
-      location.deviceAvailable &&
-      c.deviceId === location.deviceId &&
-      c.localProcess?.state === "stopped" && { localProcess: c.localProcess }),
-    ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
-    ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
-    agentName: c.agent?.name ?? c.external?.label ?? "",
-    agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
-    updatedAt: new Date(c.updatedAt),
-    id: c.id,
-    title: c.title,
-    startedAt: new Date(c.createdAt),
-    href: `/chat/${encodeURIComponent(c.id)}`,
-    activity: c.activity,
-    suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
-    // a touch device's row warms its conversation when it first scrolls into view (mobile spec
-    // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
-    onVisible: warmOnTouch,
-  });
+  const activity = useLocalActivity(
+    clock,
+    confirmed ? observableRows(page.groups) : [],
+    () => q.refetch({ cancelRefetch: false }),
+    options.visible,
+  );
+  const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => {
+    const stop = showStops && c.localProcess?.state === "stopped";
+    const process = stop ? c.localProcess : activity(c);
+    return {
+      ...(confirmed && process && localAt(c, location) && { localProcess: process }),
+      ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
+      ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
+      agentName: c.agent?.name ?? c.external?.label ?? "",
+      agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
+      updatedAt: new Date(c.updatedAt),
+      id: c.id,
+      title: c.title,
+      startedAt: new Date(c.createdAt),
+      href: `/chat/${encodeURIComponent(c.id)}`,
+      activity: c.activity,
+      suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
+      // a touch device's row warms its conversation when it first scrolls into view (mobile spec
+      // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
+      onVisible: warmOnTouch,
+    };
+  };
   const titles = useLocationTitles(page.groups);
   const groups: SidebarGroup[] = page.groups.map((g, i) => {
     const representative = g.conversations[0]?.id;

@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 export type KeyValueProps = {
   /** `mono`: the value in the UI's mono face (a tool key) where the variant draws values in prose. */
   rows: { k: ReactNode; v: ReactNode; mono?: boolean }[];
-  /** 键列宽，默认 8ch（spec §5.2）；`columns={2}` 时不用（键取自然宽度）。 */
+  /** In a single column, show long labels and values in full. */
+  wrap?: boolean;
+  /** Key width for a single column. Two-column grids size keys intrinsically. */
   keyWidth?: `${number}ch`;
   /**
    * `2`: the pairs flow into two columns (an overview card's figures, an extension's facts): each
@@ -17,8 +19,8 @@ export type KeyValueProps = {
   variant?: "facts";
 };
 
-/** 属性列表：键定宽 muted，值单行省略（spec §5.2 Inspector）。 */
-export function KeyValue({ rows, keyWidth = "8ch", columns = 1, variant }: KeyValueProps) {
+/** A compact list of facts. Keep inspector values on one line by default. */
+export function KeyValue({ rows, keyWidth = "8ch", columns = 1, variant, wrap }: KeyValueProps) {
   const grid = columns === 2;
   return (
     <dl
@@ -26,6 +28,7 @@ export function KeyValue({ rows, keyWidth = "8ch", columns = 1, variant }: KeyVa
       data-part="key-value"
       data-columns={grid ? "2" : undefined}
       data-variant={variant}
+      data-wrap={!grid && wrap ? "true" : undefined}
     >
       {rows.map((r, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 行顺序由调用方给定

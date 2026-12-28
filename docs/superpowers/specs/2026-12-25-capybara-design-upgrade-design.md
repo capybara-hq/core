@@ -64,6 +64,12 @@ search band and native insets through the shell environment. A narrow browser al
 activates desktop chrome. Web and plugin WebViews reflow from the same templates. Keep touch
 targets, safe areas, visible dismiss controls and keyboard clearance. Suppress sticky touch hover.
 
+Browser management access follows the signed-in role at every width, including setup steps,
+sidebar destinations, keyboard commands and inline actions. Test the same routes with coarse
+and fine pointers. Reflow the shared controls when space runs out and use a sheet when an
+anchored popup cannot fit. Keep the existing handoff scoped to the native mobile touch shell
+(§6.57 and §6.72 of the design spec). No changes to route authorization or prefetch scope.
+
 - Keep title, identity, scope, state and primary action together. Put secondary navigation above
   tab-specific help. Clamp long identity summaries to one desktop line or two narrow lines with
   keyboard-accessible full disclosure. Preserve the action even with unbroken names.

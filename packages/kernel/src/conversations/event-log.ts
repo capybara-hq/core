@@ -19,6 +19,7 @@ import { PushOwed, PushOwedModule } from "../push/push-owed.js";
 import { currentExecutionClaim } from "../runtime/run-execution.js";
 import { runPrincipalAccount } from "../runtime/run-principal.js";
 import type { DeliveryScope, ScopeArtifact } from "./delivery-scope.js";
+import { readStoredExternalTurn } from "./events/external.js";
 import {
   type ConversationEvent,
   type ConversationEventBody,
@@ -180,6 +181,7 @@ interface EventRow {
 
 function toEvent(r: EventRow, withUsagePricing = false): ConversationEvent {
   let payload = r.payload;
+  if (r.type === "external_turn") payload = readStoredExternalTurn(payload);
   if (r.type === "usage" && !withUsagePricing && payload && typeof payload === "object") {
     const { priceSnapshot: _priceSnapshot, ...usage } = payload as Record<string, unknown>;
     payload = usage;

@@ -27,7 +27,7 @@ import { json, stubApi } from "./support/api";
 import { resetNavigation, router } from "./support/navigation";
 import { ME, testQueryClient } from "./support/render";
 import { NOT_READY, READY, renderFrame as renderShell, shellOf } from "./support/shell";
-import { stubPointer } from "./support/width";
+import { stubMobileTouch, stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -597,16 +597,26 @@ describe("AppFrame: the desktop-only notice on touch for Customize management pa
     "/plugins/extensions/web-search",
     "/plugins/i1/enable",
     "/capabilities/file-previews",
-  ])("an org admin on touch gets the notice on %s", (path) => {
-    stubPointer(true, 390);
+  ])("an org admin in the mobile shell gets the notice on %s", (path) => {
+    stubMobileTouch(390);
     resetNavigation(path);
     renderShell(shellOf(as("admin")));
     expect(notice()).toBe(true);
     expect(screen.queryByText("page body")).toBeNull();
   });
 
-  it("enabling a plugin stays desktop-only for a member on touch", () => {
-    stubPointer(true, 390);
+  it.each(["/plugins/i1", "/plugins/extensions/web-search", "/capabilities/file-previews"])(
+    "shows the permitted page on touch Web at %s",
+    (path) => {
+      stubPointer(true, 390);
+      resetNavigation(path);
+      renderShell(shellOf(as("admin")));
+      expect(notice()).toBe(false);
+      expect(screen.getByText("page body")).toBeTruthy();
+    },
+  );
+  it("enabling a plugin stays desktop-only for a member in the mobile shell", () => {
+    stubMobileTouch(390);
     resetNavigation("/plugins/i1/enable");
     renderShell(shellOf(as("member")));
     expect(notice()).toBe(true);

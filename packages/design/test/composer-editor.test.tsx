@@ -405,7 +405,7 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
     expect(box.getAttribute("aria-multiline")).toBe("true");
   });
 
-  it("combobox attributes pass through", () => {
+  it("uses only attributes allowed on an expanded combobox", () => {
     const { box } = mount({
       over: {
         combobox: {
@@ -418,7 +418,8 @@ describe("ComposerEditor (composer inline tokens spec §2)", () => {
       },
     });
     expect(box.getAttribute("role")).toBe("combobox");
-    expect(box.getAttribute("aria-multiline")).toBe("true");
+    expect(box.hasAttribute("aria-multiline")).toBe(false);
+    expect(box.hasAttribute("aria-placeholder")).toBe(false);
     expect(box.getAttribute("aria-expanded")).toBe("true");
     expect(box.getAttribute("aria-controls")).toBe("menu-list");
     expect(box.getAttribute("aria-activedescendant")).toBe("menu-row-2");

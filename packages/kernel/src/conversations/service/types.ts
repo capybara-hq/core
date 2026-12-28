@@ -32,7 +32,11 @@ import type { ConnectorContent } from "../../tools/connector-content.js";
 import type { MentionableConnectorsService } from "../../tools/mentionable-connectors.js";
 import type { QuestionRecord, QuestionsService } from "../../tools/questions.service.js";
 import type { ConversationAccess } from "../access.js";
-import type { ConversationTargetRef, PendingAction } from "../conversation-lists.js";
+import type {
+  ConversationTargetRef,
+  PendingAction,
+  SidebarOptions,
+} from "../conversation-lists.js";
 import type { ConversationLocations, LocationRef } from "../conversation-locations.js";
 import type { EventLog } from "../event-log.js";
 import type { ConversationEvent, LogContentBlock } from "../events.js";
@@ -143,7 +147,9 @@ export interface ConversationListRow extends ConversationView {
   unread?: boolean;
   pendingActions?: PendingAction[];
   /** Display only, on interactive location pages. Absence conveys no process state. */
-  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
+  localProcess?:
+    | { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" }
+    | { state: "running" | "idle"; remainingMs: number };
   /** Null only when the agent stopped being visible between the page read and the agent read. */
   agent: ConversationAgent | null;
 }
@@ -469,8 +475,7 @@ export interface CreateInConv {
   projectBinding: string | undefined;
 }
 
-export interface ListMineOptions {
-  interactive?: boolean;
+export interface ListMineOptions extends SidebarOptions {
   locationKey?: string;
   facets?: boolean;
   after?: string;

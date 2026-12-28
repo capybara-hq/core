@@ -6,6 +6,7 @@ import type {
   ConversationListPage,
   ConversationSearch,
 } from "../../lib/conversations";
+import type { ObservationClock } from "../../lib/observation-clock";
 import { isReceiptPage } from "../../lib/query/read-refresh";
 import { moreConversationsQuery, moreGroupsQuery } from "../../lib/query/shell";
 
@@ -36,9 +37,10 @@ function unique(page: Page): Page {
 
 // Compare the exact pages that supplied the expanded rows. A changed cursor,
 // membership, device, authority or pending decision rules out holding the old
-// tree. Only the unread marker may change independently.
+// tree. Read marks and short-lived evidence do not affect authority.
 function shape(page: Page | ConversationListPage) {
   return JSON.stringify(page, (key, value) => {
+    if (key === "localProcess" && value?.state !== "stopped") return undefined;
     if (key === "unread") return undefined;
     return value;
   });
@@ -47,6 +49,7 @@ function shape(page: Page | ConversationListPage) {
 type Loaded = { page: Page; depth: Depth; shapes: Map<string, string> };
 async function load(
   qc: QueryClient,
+  clock: ObservationClock,
   orgId: string,
   search: ConversationSearch,
   from: State,
@@ -56,7 +59,10 @@ async function load(
 ): Promise<Loaded | null> {
   // A failed receipt must remove the old menu immediately, even if the client
   // normally retries a transient read before reporting a failure.
-  const options = { gcTime: 0, ...(from.receipt && from.rechecking && { retry: false }) };
+  const options = {
+    gcTime: 0,
+    ...((from.receipt || from.renewal) && from.rechecking && { retry: false }),
+  };
   const shapes = new Map(from.shapes);
   const verify = (key: string, page: Page | ConversationListPage) => {
     const signature = shape(page);
@@ -68,7 +74,7 @@ async function load(
   let count = from.depth.groups;
   while (count < wanted.groups && next !== null && current()) {
     const page = await qc.fetchQuery({
-      ...moreGroupsQuery(orgId, from.version, { after: next, ...search }),
+      ...moreGroupsQuery(clock, orgId, from.version, { after: next, ...search }),
       ...options,
     });
     if (page.cursorMissing || next === page.next) return null;
@@ -85,7 +91,7 @@ async function load(
     let group = g;
     while (loaded < target && group.next !== null && current()) {
       const page = await qc.fetchQuery({
-        ...moreConversationsQuery(orgId, from.version, {
+        ...moreConversationsQuery(clock, orgId, from.version, {
           locationKey: g.key,
           after: group.next,
           ...search,
@@ -116,6 +122,7 @@ type State = Loaded & {
   resumeDepth?: Depth | undefined;
   rechecking: boolean;
   receipt: boolean;
+  renewal: boolean;
 };
 
 /**
@@ -125,6 +132,7 @@ type State = Loaded & {
  * first pages. A missing anchor resets depth before one same-view refresh.
  */
 export function useLocationPages(
+  clock: ObservationClock,
   orgId: string,
   view: string,
   search: ConversationSearch,
@@ -139,11 +147,12 @@ export function useLocationPages(
   const [state, setState] = useState<State | null>(null);
   const [held, setHeld] = useState<State>();
   const generation = useRef(0);
-  // Bound the entire receipt check, even after a changed intermediate page
+  // Bound the entire recheck, even after a changed intermediate page
   // releases the held rows. A newer receipt must not extend the deadline.
-  const checkingReceipt = state?.receipt && state.rechecking && preserve && ready;
+  const checkingRetainedPages =
+    (state?.receipt || state?.renewal) && state.rechecking && preserve && ready;
   useEffect(() => {
-    if (!checkingReceipt) return;
+    if (!checkingRetainedPages) return;
     const drop = (event?: Event) => {
       // A visible return invalidates the entire view. Keep only expansion
       // counts and location keys on hide for that next authoritative read.
@@ -154,7 +163,7 @@ export function useLocationPages(
       generation.current++;
       setHeld(undefined);
       setState((s) => {
-        if (!s?.receipt || !s.rechecking) return s;
+        if (!(s?.receipt || s?.renewal) || !s.rechecking) return s;
         const resumeDepth = visibility ? s.wanted : undefined;
         return { ...s, rechecking: false, wanted: s.depth, resumeDepth };
       });
@@ -169,16 +178,17 @@ export function useLocationPages(
       window.removeEventListener("pagehide", drop);
       document.removeEventListener("visibilitychange", drop);
     };
-  }, [checkingReceipt]);
+  }, [checkingRetainedPages]);
   const callbacks = useRef({ retry, onError });
   callbacks.current = { retry, onError };
   let shown = state;
   if (!shown || shown.view !== view || shown.first !== first || shown.version !== version) {
     const wanted = first && shown?.view === view ? (shown.resumeDepth ?? shown.wanted) : empty;
     const receipt = !!first && isReceiptPage(first);
+    const renewal = !!first && clock.isRenewal(first);
     const previous = held ?? shown;
     const retain =
-      receipt &&
+      (receipt || renewal) &&
       preserve &&
       ready &&
       previous &&
@@ -195,6 +205,7 @@ export function useLocationPages(
       version,
       page: first ?? { groups: [], next: null },
       receipt,
+      renewal,
       shapes: new Map(),
       depth: empty,
       wanted,
@@ -202,21 +213,33 @@ export function useLocationPages(
     };
     setState(shown);
   }
-  if (held && (!preserve || !ready || !shown.rechecking || !first || !isReceiptPage(first)))
+  if (
+    held &&
+    (!preserve ||
+      !ready ||
+      !shown.rechecking ||
+      !first ||
+      (!isReceiptPage(first) && !clock.isRenewal(first)))
+  )
     setHeld(undefined);
   const snapshot = shown;
-  const retired = snapshot.receipt && snapshot.rechecking && !preserve;
+  const retired =
+    snapshot.rechecking &&
+    ((snapshot.receipt && !preserve) || (snapshot.renewal && !clock.isRenewal(snapshot.page)));
   useEffect(() => {
     if (!ready || retired || snapshot.wanted === snapshot.depth) return;
     let current = true;
     const attempt = generation.current;
-    const valid = () => current && attempt === generation.current;
+    const valid = () =>
+      current &&
+      attempt === generation.current &&
+      (!snapshot.renewal || !snapshot.rechecking || clock.isRenewal(snapshot.page));
     const checked = (key: string, signature: string) => {
       if (valid())
         setHeld((previous) => (previous?.shapes.get(key) === signature ? previous : undefined));
     };
     const version = `${snapshot.version}/${attempt}`;
-    void load(qc, orgId, search, { ...snapshot, version }, snapshot.wanted, valid, checked)
+    void load(qc, clock, orgId, search, { ...snapshot, version }, snapshot.wanted, valid, checked)
       .then((result) => {
         if (!valid()) return;
         if (!result) {
@@ -234,7 +257,7 @@ export function useLocationPages(
     return () => {
       current = false;
     };
-  }, [snapshot, ready, retired, qc, orgId, search]);
+  }, [snapshot, ready, retired, qc, clock, orgId, search]);
   const more = (key?: string) => {
     if (!ready) return;
     setState((s) =>

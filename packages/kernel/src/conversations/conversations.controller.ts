@@ -48,11 +48,11 @@ import {
   DOWNLOAD_AS,
   EventsQuery,
   FilesQuery,
+  GroupsQuery,
   IdParams,
   ListQuery,
   PatchBody,
   SubagentsQuery,
-  searchFields,
   targetRefOf,
 } from "./conversations.schemas.js";
 import {
@@ -77,16 +77,7 @@ import {
 import { ConversationOutputs, OUTPUT_PAGE_MAX_CHARS, type OutputPage } from "./outputs-read.js";
 import type { QueueItem, QueuePauseReason } from "./queue.js";
 import { ConversationQueue } from "./queue.service.js";
-
-const GroupsQuery = z.object({
-  perGroup: z.coerce.number().int().min(1).max(20).default(5),
-  limit: z.coerce.number().int().min(1).max(50).default(20),
-  after: z
-    .string()
-    .regex(/^[a-f0-9]{64}\.-?\d{1,19}$/)
-    .optional(),
-  ...searchFields,
-});
+import { SidebarObservations } from "./sidebar-observations.js";
 
 /** `?keys=a,b`: 1–100 comma-separated tool keys of 1–200 characters each. */
 const ToolsQuery = z.object({
@@ -344,6 +335,7 @@ class ExternalAnswerBodyDto extends createZodDto(
 @Controller("api/v1/orgs/:orgId/conversations")
 export class ConversationsController {
   constructor(
+    @Inject(SidebarObservations) private readonly observations: SidebarObservations,
     @Inject(ConversationsService) private readonly conversations: ConversationsService,
     @Inject(ConversationOutputs) private readonly outputs: ConversationOutputs,
     @Inject(ConversationArtifacts) private readonly artifacts: ConversationArtifacts,
@@ -469,8 +461,12 @@ export class ConversationsController {
     @ZQuery(ConversationListQueryDto) q: z.infer<typeof ListQuery>,
   ): Promise<HistoryPage> {
     const p = requireUser(principal);
+    const interactive = p.via === "session" && !!p.sessionId;
     return this.conversations.listMine(org.orgId, p.account.id, {
-      interactive: p.via === "session" && !!p.sessionId,
+      interactive,
+      ...(interactive &&
+        q.locationKey &&
+        !q.archived && { observations: this.observations.projection }),
       limit: q.limit,
       total: q.withTotal === "true" && q.after === undefined,
       facets: q.withFacets === "true",
@@ -494,8 +490,10 @@ export class ConversationsController {
     @ZQuery(ConversationGroupsQueryDto) q: z.infer<typeof GroupsQuery>,
   ): Promise<GroupsPage> {
     const p = requireUser(principal);
+    const interactive = p.via === "session" && !!p.sessionId;
     return this.conversations.listGroups(org.orgId, p.account.id, {
-      interactive: p.via === "session" && !!p.sessionId,
+      interactive,
+      ...(interactive && !q.archived && { observations: this.observations.projection }),
       perGroup: q.perGroup,
       limit: q.limit,
       ...(q.after !== undefined && { after: q.after }),

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AppShell, type AppShellProps } from "../shell/app-shell";
 import type { SetupStep, SidebarOrg, SidebarProps } from "../shell/sidebar";
 
-export type SetupPageProps = {
+export type SetupPageProps = Pick<AppShellProps, "desktopOnly"> & {
   /** The setup sidebar (`context.kind: "setup"`): the org, the steps, the account. */
   sidebar: {
     /** The current org's switcher, as in the work context (null: none shown). */
@@ -33,11 +33,19 @@ export type SetupPageProps = {
  * below 600 the steps button leads the floating row) with the setup sidebar: the setup home and the steps are its navigation; no search, no
  * inbox, no conversations, no command palette. The page brings its own template and page head.
  */
-export function SetupPage({ sidebar, reference, banner, singleScheme, children }: SetupPageProps) {
+export function SetupPage({
+  desktopOnly,
+  sidebar,
+  reference,
+  banner,
+  singleScheme,
+  children,
+}: SetupPageProps) {
   const { org, home, steps, adminHref, ...rest } = sidebar;
   return (
     <div className="cb-setup" data-template="SetupPage">
       <AppShell
+        {...(desktopOnly ? { desktopOnly } : {})}
         sidebar={{
           ...rest,
           context: {

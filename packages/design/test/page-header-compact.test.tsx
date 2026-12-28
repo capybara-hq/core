@@ -367,6 +367,16 @@ describe("compact queries (one complement of min-width 600)", () => {
 });
 
 describe("the compact detail title (spec §5.2 Classes)", () => {
+  it("wraps detail metadata before a version and status can squeeze the title to zero", async () => {
+    const { css, parseCss } = await import("./css-rules");
+    const rules = parseCss(css("shell.css"));
+    const line = rules.find(
+      (r) =>
+        r.at === null && r.selector === '[data-template="DetailPage"] .cb-pageheader-titleline',
+    )?.decls;
+    expect(line?.["flex-wrap"]).toBe("wrap");
+  });
+
   it("a DetailPage's title may take two lines below 600; other heads keep one", async () => {
     const { css, parseCss } = await import("./css-rules");
     const rules = parseCss(css("shell.css"));
@@ -390,4 +400,13 @@ it("keeps an inline header control in the compact actions row", () => {
   const control = screen.getByRole("button", { name: "Enable provider" });
   expect(control.closest('[data-part="page-header-controls"]')).not.toBeNull();
   expect(control.closest('[data-part="page-header-actions"]')).not.toBeNull();
+});
+
+it("keeps long extension names and their detail actions within flush headings", () => {
+  const rules = parseCss(css("display.css"));
+  const prefix = '.cb-subsection[data-variant="flush"] > .cb-subsection-head';
+  const style = (suffix: string) => rules.find((r) => r.selector === prefix + suffix)?.decls;
+  expect(style(" > .cb-subsection-heading")?.["flex-wrap"]).toBe("wrap");
+  expect(style(" .cb-subsection-title")?.["overflow-wrap"]).toBe("anywhere");
+  expect(style(" .cb-subsection-actions")?.["max-width"]).toBe("100%");
 });

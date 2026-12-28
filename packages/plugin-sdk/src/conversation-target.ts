@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
 import { parseTreeStop, type TreeStop } from "./device-controls.js";
+import { endedFields, treeResume } from "./external-display.js";
 import { findMode, selectLocalAgentMode } from "./local-agent-mode.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { sortedJson } from "./sorted-json.js";
@@ -529,10 +530,19 @@ export type ExternalEvent =
         /** @deprecated Historical log entries only. New failures require code. */
         error?: never;
       } & (
-        | { state: "ended"; code?: never; diagnostic?: never }
+        | ({ state: "ended"; code?: never; diagnostic?: never } & (
+            | { contextWindow?: never }
+            | {
+                treeId: string;
+                turnId: string;
+                /** Tokens used and effective capacity at completion. Display only. */
+                contextWindow?: { used: number; total: number };
+              }
+          ))
         | {
             state: "failed";
             code: ExternalTurnFailureCode;
+            contextWindow?: never;
             /** Optional plain text. Remove sensitive material before sending. */
             diagnostic?: string;
           }
@@ -706,13 +716,6 @@ function turnDiagnostic(
   return clean || undefined;
 }
 
-function treeResume(payload: Record<string, unknown>) {
-  const resume = Object.hasOwn(payload, "resume") ? payload.resume : undefined;
-  if (resume === "attempt" || resume === "new_conversation" || resume === "unknown")
-    return { resume } as const;
-  return {};
-}
-
 /** Rebuild one event from its known fields. Terminal reports require an exact shape. */
 function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): ExternalEvent {
   const e = obj(raw, at);
@@ -819,18 +822,15 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       if (p.error !== undefined) throw new TypeError(`${pa}.error is read-only`);
+      const eventId = (key: string) => id(p, key, pa, EXTERNAL_EVENT_ID_RE, idChars);
       const ids = {
-        ...(p.treeId !== undefined && {
-          treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-        }),
-        ...(p.turnId !== undefined && {
-          turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-        }),
+        ...(p.treeId !== undefined && { treeId: eventId("treeId") }),
+        ...(p.turnId !== undefined && { turnId: eventId("turnId") }),
       };
       if (state === "ended") {
         if (p.code !== undefined || p.diagnostic !== undefined)
           throw new TypeError(`${pa}.code and diagnostic require a failed turn`);
-        return { type: "external_turn", payload: { state, ...ids } };
+        return { type: "external_turn", payload: { state, ...endedFields(p, ids) } };
       }
       const code = oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
       const diagnostic = turnDiagnostic(p.diagnostic, pa, code, policy);

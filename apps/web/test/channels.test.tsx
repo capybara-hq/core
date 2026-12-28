@@ -12,7 +12,7 @@ import { ME } from "./support/render";
 import { fieldOptionLabels, optionValues, pickOption } from "./support/select";
 import { expectNoFirstPaintFetch } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubPointer } from "./support/width";
+import { stubMobileTouch, stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -1218,8 +1218,8 @@ describe("channels on a touch device", () => {
   };
   const d = en.channels.detail;
 
-  it("/channels: an admin has no Connect channel on touch; a member keeps theirs", async () => {
-    stubPointer(true);
+  it("/channels: an admin has no Connect channel in the mobile shell; a member keeps theirs", async () => {
+    stubMobileTouch();
     await renderRouteWithCache("/channels", routes);
     expect(screen.getByText("Acme Bot")).toBeTruthy();
     expect(screen.queryByRole("link", { name: en.channels.new })).toBeNull();
@@ -1234,8 +1234,8 @@ describe("channels on a touch device", () => {
     expect(screen.getAllByRole("link", { name: en.channels.new }).length).toBeGreaterThan(0);
   });
 
-  it("/channels/<id>: an admin reads the connection on touch without its configuration", async () => {
-    stubPointer(true);
+  it("/channels/<id>: an admin reads the connection in the mobile shell without its configuration", async () => {
+    stubMobileTouch();
     await renderRouteWithCache("/channels/ch1", routes);
     expect(await screen.findByText("connect failed with status 503")).toBeTruthy();
     expect(screen.queryByRole("button", { name: d.disable })).toBeNull();
@@ -1250,15 +1250,18 @@ describe("channels on a touch device", () => {
     expect(screen.getByText(d.onComputer)).toBeTruthy();
   });
 
-  it("/channels/<id>: an admin has the configuration with a fine pointer", async () => {
-    stubPointer(false);
-    await renderRouteWithCache("/channels/ch1", routes);
-    expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
-    expect(screen.getByText(d.inboundTitle)).toBeTruthy();
-  });
+  it.each([true, false])(
+    "/channels/<id>: an admin has the configuration on Web (touch %s)",
+    async (coarse) => {
+      stubPointer(coarse);
+      await renderRouteWithCache("/channels/ch1", routes);
+      expect(await screen.findByRole("button", { name: d.disable })).toBeTruthy();
+      expect(screen.getByText(d.inboundTitle)).toBeTruthy();
+    },
+  );
 
-  it("/channels/new: on touch an admin gets the Manage this on a computer notice, no form", async () => {
-    stubPointer(true);
+  it("/channels/new: in the mobile shell an admin gets the Manage this on a computer notice, no form", async () => {
+    stubMobileTouch();
     await renderRouteWithCache("/channels/new", routes);
     expect(screen.getAllByText(en.desktopOnly.title).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: en.desktopOnly.copy })).toBeTruthy();
@@ -1268,12 +1271,15 @@ describe("channels on a touch device", () => {
     ).toBeNull();
   });
 
-  it("/channels/new: an admin has the form with a fine pointer", async () => {
-    stubPointer(false);
-    await renderRouteWithCache("/channels/new", routes);
-    expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
-    expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
-  });
+  it.each([true, false])(
+    "/channels/new: an admin has the form on Web (touch %s)",
+    async (coarse) => {
+      stubPointer(coarse);
+      await renderRouteWithCache("/channels/new", routes);
+      expect(screen.queryByText(en.desktopOnly.title)).toBeNull();
+      expect(screen.getByRole("button", { name: en.channels.form.submit })).toBeTruthy();
+    },
+  );
 
   it("/channels/new: a member connects their own agent on touch", async () => {
     stubPointer(true);

@@ -614,9 +614,9 @@
   display: contents;
 }
 /* An entry of a desktop-only page (plan Task 29) and DesktopOnly content before hydration
-   (§6.72): not offered on touch (the pointer, not the width). */
+   (§6.72): hidden only in a native mobile shell using touch. */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
-  [data-desktop-only] {
+  html[data-shell="mobile"] [data-desktop-only] {
     display: none;
   }
 }

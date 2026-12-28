@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNow, useTimeZone } from "../clock";
 import { Button, IconButton, Input } from "../controls/index";
 import { Avatar, type AvatarValue } from "../display/avatar";
@@ -13,7 +13,8 @@ import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../
 import { ConversationHeader } from "./sidebar-conversation-header";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
-import { useSidebarStatus } from "./sidebar-status";
+import { SidebarTitle, useActionLabels, useSidebarStatus } from "./sidebar-status";
+import { useHydrated } from "./use-media-query";
 
 export { useRoving };
 
@@ -21,15 +22,6 @@ export { useRoving };
 export type SidebarActivity = "running" | "waiting" | null;
 
 type PendingActions = readonly ("approval" | "question" | "unknown")[];
-
-function useActionLabels(actions?: PendingActions) {
-  const t = useDesignT();
-  const labels: string[] = [];
-  if (actions?.includes("approval")) labels.push(t("sidebar.needsApproval"));
-  if (actions?.includes("question")) labels.push(t("sidebar.needsReply"));
-  if (actions?.includes("unknown")) labels.push(t("sidebar.pending"));
-  return labels;
-}
 
 export type SidebarConversation = {
   id: string;
@@ -43,7 +35,11 @@ export type SidebarConversation = {
   activity: SidebarActivity;
   /** Keep the reported activity for filtering when execution is unconfirmed. */
   suppressRunning?: boolean;
-  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
+  /** The caller removes expired observations. Absence does not imply a stopped process. */
+  localProcess?:
+    | { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" }
+    | { state: "running" | "idle" };
+  unread?: boolean;
   pendingActions?: PendingActions;
   /** Warm the route once per mounted row when it first becomes visible. */
   onVisible?(href: string): void;
@@ -72,6 +68,8 @@ export type SidebarGroup = {
 export type SidebarFilter = { q: string; state: "all" | "running" | "waiting" };
 
 export type SidebarConversations = {
+  /** Register a mounted list and return its cleanup. Keep this callback stable. */
+  onListMount?(): () => void;
   state: "loading" | "ready" | "error";
   /** The conversations to list: the archived ones while `archived.open`. */
   groups: SidebarGroup[];
@@ -128,6 +126,9 @@ export function Conversations({
 }) {
   const t = useDesignT();
   const locale = useDesignLocale();
+  // During hydration CSS may hide the temporary full panel behind a rail or closed drawer.
+  const register = useHydrated() ? c.onListMount : undefined;
+  useLayoutEffect(() => register?.(), [register]);
   const f = c.filter;
   const filtering = f.q.trim() !== "" || f.state !== "all";
   const known =
@@ -591,7 +592,9 @@ function Row({
         { label: t("sidebar.archive"), onSelect: () => archive(true) },
         { label: t("sidebar.delete"), danger: true, onSelect: onDelete },
       ];
-  const { description, hint, mark } = useSidebarStatus(x);
+  const { description, hint, mark } = useSidebarStatus(x, archived);
+  const timestamp = formatDateTime(x.updatedAt, "full", timeZone);
+  const unread = x.unread ? t("sidebar.unread") : undefined;
   return (
     <div
       ref={rowRef}
@@ -613,9 +616,7 @@ function Row({
       ) : (
         <>
           <span className="cb-sr-only" id={descriptionId}>
-            {[x.agentName, description, ...actions, formatDateTime(x.updatedAt, "full", timeZone)]
-              .filter(Boolean)
-              .join(" · ")}
+            {[x.agentName, description, ...actions, unread, timestamp].filter(Boolean).join(" · ")}
           </span>
           <Link
             {...press}
@@ -637,7 +638,7 @@ function Row({
               <Avatar name={x.agentName} value={x.agentAvatar ?? null} size={16} />
               {mark}
             </span>
-            <span className="cb-sidebar-label">{text}</span>
+            <SidebarTitle text={text} unread={unread} />
             {actions.length > 0 && <span className="cb-sidebar-action">{actions[0]}</span>}
             <LinkPendingMark />
           </Link>

@@ -10,6 +10,7 @@ import {
   useInvalidationStream,
 } from "../src/components/shell/use-invalidation-stream";
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
+import { ObservationClock } from "../src/lib/observation-clock";
 import { keys } from "../src/lib/query/keys";
 import { isReceiptPage } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery, moreGroupsQuery } from "../src/lib/query/shell";
@@ -473,7 +474,9 @@ describe("useInvalidationStream", () => {
     });
     const { qc } = mount(() => useInvalidationStream("o1"));
     act(() => last().emit("open"));
-    const more = qc.fetchQuery(moreGroupsQuery("o1", "1", { after: "cursor" }));
+    const more = qc.fetchQuery(
+      moreGroupsQuery(new ObservationClock(), "o1", "1", { after: "cursor" }),
+    );
     const result = expect(more).resolves.toEqual({ groups: [] });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => {

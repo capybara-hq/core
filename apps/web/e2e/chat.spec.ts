@@ -55,7 +55,7 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
   await hydrated(page);
   await page
     .getByRole("navigation", { name: "主导航" })
-    .getByRole("link", { name: zh.nav.agents })
+    .getByRole("link", { name: zh.nav.agents, exact: true })
     .click();
   await expect(page).toHaveURL(/\/agents$/);
   await expect(page.locator('[data-template="ListPage"]')).toBeVisible();
@@ -129,7 +129,7 @@ test("登录 → 新建 agent → 流式回复、停止、插话、刷新后历�
       .filter({ hasText: /.+/ })
       .first(),
   ).toBeVisible();
-  await expect(page.getByRole("combobox", { name: zh.chat.inputLabel })).toBeEnabled();
+  await expect(composer(page)).toBeEnabled();
   await interject(page, "echo:interject");
   await expect(assistants(page).filter({ hasText: SECOND_TEXT })).toHaveCount(1);
   await expect(assistants(page).filter({ hasText: /^.*interject$/ })).toHaveCount(1);
@@ -358,18 +358,30 @@ for (const touch of [false, true]) {
       expect(await chips.boundingBox()).toEqual(before);
 
       await page.setViewportSize({ width: 390, height: 844 });
-      const mark = entry.locator('[data-part="rail-gutter"]').first();
+      await expect(page.locator(".cb-shell")).toHaveAttribute(
+        "data-cap-state",
+        /(?:^|\s)size=compact(?:\s|$)/,
+      );
       const step = entry.locator(".cb-rail-body button.cb-tool-line").first();
       await expect(step).toBeVisible();
       const usage = page.locator("button.cb-run-total").last();
       await expect(usage).toHaveCSS("height", touch ? "44px" : "28px");
       await expect(head).toHaveCSS("height", touch ? "44px" : "28px");
-      const icon = await mark.boundingBox();
-      const line = await step.boundingBox();
-      const parent = await chips.locator(".cb-process-chip").first().boundingBox();
-      if (!icon || !line || !parent) throw new Error("Missing process geometry");
-      expect(icon.y + icon.height / 2).toBeCloseTo(line.y + line.height / 2, 0);
-      expect(icon.x + icon.width / 2).toBeCloseTo(parent.x + parent.width / 2, 0);
+      // A resize can shift the entire process between separate Playwright reads.
+      const { icon, line, parent } = await entry.evaluate((root) => {
+        function center(selector: string) {
+          const rect = root.querySelector(selector)?.getBoundingClientRect();
+          if (!rect?.width || !rect.height) throw new Error(`Missing geometry for ${selector}`);
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        }
+        return {
+          icon: center('[data-part="rail-gutter"]'),
+          line: center(".cb-rail-body button.cb-tool-line"),
+          parent: center(".cb-process-head button.cb-tool-line .cb-process-chips .cb-process-chip"),
+        };
+      });
+      expect(icon.y).toBeCloseTo(line.y, 0);
+      expect(icon.x).toBeCloseTo(parent.x, 0);
       if (touch) {
         expect(await head.evaluate((el) => getComputedStyle(el, "::after").height)).toBe("34px");
       } else {

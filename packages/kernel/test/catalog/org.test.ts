@@ -28,6 +28,7 @@ import {
   MCP_TOKEN,
   type OrgEnv,
   resetOrgCatalog,
+  scopeQueueIdle,
   seedPlugin,
   seedPluginItem,
   setBuiltin,
@@ -97,6 +98,18 @@ async function installOf(itemId: string): Promise<string> {
   const id = (await orgList(env.boss)).find((i) => i.id === itemId)?.installed?.pluginInstallId;
   expect(id).toBeDefined();
   return id as string;
+}
+
+/** Check a temporary policy block while keeping the existing install for explicit removal. */
+async function expectReinstallBlocked(itemId: string): Promise<void> {
+  // setPolicy writes directly. A late sync owed by the install would see the temporary
+  // disabled flag and uninstall the plugin, with no sync owed when we restore the policy.
+  await waitFor(() => scopeQueueIdle(env), 30_000, "the initial install's scope work to settle");
+  await setPolicy(env, itemId, "disabled");
+  const blocked = await install(env.boss, env, itemId);
+  expect(blocked.statusCode, blocked.body).toBe(409);
+  expect(blocked.json().error.code).toBe("plugin.disabled");
+  await setPolicy(env, itemId, "allow");
 }
 
 /** Uninstalls the item's plugin install in the org. */
@@ -214,11 +227,7 @@ describe("组织从目录安装：三档策略", () => {
       .execute();
     expect(secrets.some((s) => s.key.includes(connectorId))).toBe(true);
 
-    await setPolicy(env, itemId, "disabled");
-    const off = await install(env.boss, env, itemId);
-    expect(off.statusCode).toBe(409);
-    expect(off.json().error.code).toBe("plugin.disabled");
-    await setPolicy(env, itemId, "allow");
+    await expectReinstallBlocked(itemId);
     await uninstall(itemId);
     const again = await install(env.boss, env, itemId);
     expect(again.statusCode, again.body).toBe(201);
@@ -418,20 +427,18 @@ describe("组织从目录安装：三档策略", () => {
     });
   });
 
-  it("插件条目：在本组织启用受条目 disabled 约束", async () => {
+  it("a disabled plugin blocks reinstallation after its extension is switched off", async () => {
     const itemId = await seedPluginItem(env, "fake-tools-ui");
     const ok = await install(env.boss, env, itemId);
     expect(ok.statusCode, ok.body).toBe(201);
     expect(await isExtensionEnabled(env.db, env.orgId, "fake-tools-ui")).toBe(true);
-    // 停用后再装 = 新装，受策略约束
-    await env.root({
+    const off = await env.root({
       method: "PUT",
       url: `/api/v1/orgs/${env.orgId}/extensions/fake-tools-ui`,
       payload: { enabled: false },
     });
-    await setPolicy(env, itemId, "disabled");
-    expect((await install(env.boss, env, itemId)).json().error.code).toBe("plugin.disabled");
-    await setPolicy(env, itemId, "allow");
+    expect(off.statusCode, off.body).toBe(200);
+    await expectReinstallBlocked(itemId);
     await uninstall(itemId);
     expect((await install(env.boss, env, itemId)).statusCode).toBe(201);
     // An extension not on the deployment
