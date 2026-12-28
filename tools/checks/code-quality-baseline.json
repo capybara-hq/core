@@ -852,10 +852,6 @@
   "packages/design/src/display/pull-refresh.tsx": {
     "nestedTernaries": 1
   },
-  "packages/design/src/display/schedule-calendar.tsx": {
-    "lines": 1223,
-    "nestedTernaries": 2
-  },
   "packages/design/src/display/step-list.tsx": {
     "nestedTernaries": 1
   },
