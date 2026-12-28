@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   assertValidDeclarations,
   type EmbeddingRequestHookPayload,
@@ -1006,15 +1007,21 @@ export class ProviderRegistry {
             // Listing may wait on a vendor. Finish it before checking the owner one last time.
             const current = await this.lookup(orgId, ref, "chat");
             await checkOwner(signal);
-            const [enabled] = await Promise.all([
-              this.enablement.enabledIn(orgId),
+            const live = this.providers().find((entry) => entry.plugin === ref.provider);
+            if (!live)
+              throw new ApiError("agent.model_unavailable", "The title provider was removed");
+            const [latest] = await Promise.all([
+              this.enablement.enabledIn(orgId).then((on) => this.target(live, orgId, on)),
               assertTitleMapping(),
               this.assertProviderAvailable(ref.provider),
               this.assertModelEnabled(orgId, ref.provider, ref.model),
             ]);
             // list() wraps implementations per call, so compare the owning instance instead.
+            // Cache digests mask credentials. Compare effective config privately as well.
             if (
-              !enabled.has(ref.provider) ||
+              !latest.ok ||
+              latest.hash !== t.hash ||
+              !isDeepStrictEqual(latest.call.config, t.call.config) ||
               !instance ||
               this.host.current?.(ref.provider) !== instance ||
               current.t.hash !== t.hash

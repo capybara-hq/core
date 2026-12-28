@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import { EffectiveConfigs } from "../../src/extensions/effective-config.js";
 import type { HookOutcome } from "../../src/extensions/hooks.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -1136,6 +1137,21 @@ describe("local title requests", () => {
       return { allowed: true };
     });
     await expect(send()).rejects.toThrow("Local title access withdrawn");
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it("does not send or bill when the same provider changes config during the owner check", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, localTitleAccess } = fixture();
+    localTitleAccess.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      vi.spyOn(k.app.get(EffectiveConfigs), "get").mockResolvedValue({
+        ok: true,
+        source: "platform",
+        config: { endpoint: "https://changed.invalid" },
+      });
+      return true;
+    });
+    await expect(send()).rejects.toMatchObject({ code: "agent.model_unavailable" });
     expect(evalModelState().requests).toHaveLength(0);
   });
 
