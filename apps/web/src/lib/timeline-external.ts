@@ -48,6 +48,60 @@ function redundantStartFailure(events: readonly ConversationEvent[]) {
   return specific ? fallback : undefined;
 }
 
+// Before launch there is no turn id on a host approval failure. Only a complete first
+// delivery can prove recovery. Stop at the next turn boundary or any competing input.
+function recoveredHostApproval(events: readonly ConversationEvent[]) {
+  const [first, failure] = events;
+  if (
+    first?.type !== "external_user_message" ||
+    first.seq !== 1 ||
+    first.payload.deliverySeq !== 1 ||
+    !first.payload.messageId?.trim() ||
+    failure?.type !== "external_turn" ||
+    failure.seq !== 2 ||
+    failure.conversationId !== first.conversationId
+  )
+    return;
+  const { state, code, turnId, treeId, diagnostic } = failure.payload;
+  if (
+    state !== "failed" ||
+    code !== "host_consent_missing" ||
+    turnId !== undefined ||
+    treeId !== undefined ||
+    diagnostic !== undefined ||
+    failure.payload.error !== undefined
+  )
+    return;
+
+  let answered = false;
+  for (let i = 2; i < events.length; i++) {
+    const e = events[i];
+    if (e?.seq !== i + 1 || e.conversationId !== first.conversationId) return;
+    if (e.type === "external_notice" || e.type === "external_activity") continue;
+    if (e.type === "external_message") {
+      if (!e.payload.messageId?.trim() || e.payload.role !== "assistant") return;
+      answered ||= e.payload.text.trim() !== "";
+      continue;
+    }
+    if (e.type !== "external_turn" || !answered) return;
+    if (
+      e.payload.state === "ended" &&
+      e.payload.turnId === first.payload.messageId &&
+      e.payload.treeId?.trim() &&
+      e.payload.code === undefined &&
+      e.payload.error === undefined &&
+      e.payload.diagnostic === undefined &&
+      events[i + 1]?.seq !== e.seq &&
+      events.findLast(
+        (event) =>
+          event.type === "external_turn" && event.payload.turnId === first.payload.messageId,
+      ) === e
+    )
+      return failure;
+    return;
+  }
+}
+
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
 export function buildExternalTimeline(
   events: readonly ConversationEvent[],
@@ -59,7 +113,9 @@ export function buildExternalTimeline(
   const requests = new Map<string, ExternalRequestItem>();
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
-  const redundant = localAgent ? redundantStartFailure(ordered) : undefined;
+  const redundant = localAgent
+    ? (recoveredHostApproval(ordered) ?? redundantStartFailure(ordered))
+    : undefined;
   for (const e of ordered) {
     switch (e.type) {
       case "external_user_message":
