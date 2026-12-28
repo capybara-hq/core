@@ -1494,11 +1494,6 @@
   "packages/kernel/src/dial-in/control-callback.ts": {
     "nestedTernaries": 2
   },
-  "packages/kernel/src/dial-in/gateway.ts": {
-    "lines": 2513,
-    "complexFunctions": 3,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/dial-in/machine-consent.ts": {
     "complexFunctions": 1
   },
