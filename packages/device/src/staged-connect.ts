@@ -298,6 +298,46 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
     err(`${why} Retrying.`);
   };
 
+  const reportCloseOffline = (code: number, why: string, failure: string | undefined): void => {
+    if (stopping || exitAfterStop) return;
+    // the kernel closes 1011 while the /8 settlement is unconfirmed: say what settles it
+    const legacy =
+      code === 1011 && /legacy settlement/i.test(why) ? device.owner.legacyPending?.() : undefined;
+    setState(
+      "offline",
+      failure ?? legacy ?? `The connection closed (${code}${why === "" ? "" : ` ${why}`}).`,
+    );
+  };
+
+  const handleProviderOffClose = (): void => {
+    const message = PROVIDER_OFF_MESSAGE[lang];
+    let resumed: Promise<void> = Promise.resolve();
+    // a kernel `stop` right before this close does not end the program: it reconnects and
+    // admits work again once the provider is on (a drain the owner asked for stays)
+    if (kernelStopped) {
+      kernelStopped = false;
+      clearTimeout(kernelStopTimer);
+      if (!draining && !settleOnly) {
+        cancelling = undefined;
+        state.draining = false;
+        resumed = device.resumeAdmission();
+      }
+    }
+    setState("offline", message);
+    // said once per provider-off spell, not at every refused reconnect
+    if (!providerOffSaid) {
+      providerOffSaid = true;
+      err(message);
+      logProviderOff(message);
+    }
+    void Promise.all([
+      device.services
+        .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
+        .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`)),
+      resumed,
+    ]).finally(() => endSession({ reconnect: true }));
+  };
+
   const runSession = (cred: Credential): Promise<SessionEnd> =>
     new Promise<SessionEnd>((resolveSession) => {
       session = resolveSession;
@@ -433,18 +473,8 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         unwatchContainment?.();
         consentWatch?.close();
         if (ws === sock) ws = undefined;
-        if (!stopping && !exitAfterStop) {
-          const why = reason.toString("utf8");
-          // the kernel closes 1011 while the /8 settlement is unconfirmed: say what settles it
-          const legacy =
-            code === 1011 && /legacy settlement/i.test(why)
-              ? device.owner.legacyPending?.()
-              : undefined;
-          setState(
-            "offline",
-            failure ?? legacy ?? `The connection closed (${code}${why === "" ? "" : ` ${why}`}).`,
-          );
-        }
+        const why = reason.toString("utf8");
+        reportCloseOffline(code, why, failure);
         if (exitAfterStop) return endSession(exitAfterStop);
         if (code === 4002) return endSession({ exit: 0, message: REPLACED_MESSAGE });
         // the provider was turned off: every host service stops now (a terminal end for them,
@@ -452,37 +482,12 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         // the stops it owes once the provider is on again (answered ok: they already stopped)
         if (served?.ready()) providerOffSaid = false;
         if (code === DEVICE_CLOSE_PROVIDER_OFF) {
-          const message = PROVIDER_OFF_MESSAGE[lang];
-          let resumed: Promise<void> = Promise.resolve();
-          // a kernel `stop` right before this close does not end the program: it reconnects and
-          // admits work again once the provider is on (a drain the owner asked for stays)
-          if (kernelStopped) {
-            kernelStopped = false;
-            clearTimeout(kernelStopTimer);
-            if (!draining && !settleOnly) {
-              cancelling = undefined;
-              state.draining = false;
-              resumed = device.resumeAdmission();
-            }
-          }
-          setState("offline", message);
-          // said once per provider-off spell, not at every refused reconnect
-          if (!providerOffSaid) {
-            providerOffSaid = true;
-            err(message);
-            logProviderOff(message);
-          }
-          void Promise.all([
-            device.services
-              .stopAll({ includeHost: true, signal: AbortSignal.timeout(STOP_CANCEL_TIMEOUT_MS) })
-              .catch((error: unknown) => err(`Stopping host services failed: ${String(error)}`)),
-            resumed,
-          ]).finally(() => endSession({ reconnect: true }));
+          handleProviderOffClose();
           return;
         }
         if (code === 4003) {
           // the kernel closes a deleted device's machine with the same code as a revoked one
-          const deleted = /\bdeleted\b/i.test(reason.toString("utf8"));
+          const deleted = /\bdeleted\b/i.test(why);
           // only after the upgrade: the deployment admitted this credential, then ended it
           if (opened) revoked(deleted ? "deleted" : "revoked", cred);
           return endSession({ exit: 0, message: deleted ? DELETED_MESSAGE : DISCONNECTED_MESSAGE });
@@ -490,7 +495,6 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
         // the kernel stopped this program: whatever closes the socket now, it does not reconnect
         if (kernelStopped) return endSession({ exit: 0, message: KERNEL_STOPPED_MESSAGE });
         if (code === 4400) {
-          const why = reason.toString("utf8");
           reportFailure(`The deployment closed the connection: 4400${why ? ` ${why}` : ""}.`);
         }
         endSession({ reconnect: true });

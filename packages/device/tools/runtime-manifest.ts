@@ -87,6 +87,57 @@ interface Placed {
   location: string;
 }
 
+function assertBundleablePackage(name: string, pkg: PackageJson): void {
+  // the bundle is built on the release runner: anything platform-dependent would ship that
+  // runner's choice to every platform, so it is refused rather than guessed
+  if (Object.keys(pkg.optionalDependencies ?? {}).length) {
+    throw new Error(
+      `${name}@${pkg.version} has optional dependencies, which are platform dependent; it cannot be bundled`,
+    );
+  }
+  if (pkg.os !== undefined || pkg.cpu !== undefined || pkg.libc !== undefined) {
+    throw new Error(
+      `${name}@${pkg.version} is platform specific (os/cpu/libc); it cannot be bundled`,
+    );
+  }
+}
+
+function findPlacementLocation(
+  tree: ReadonlyMap<string, Placed>,
+  parent: string,
+  name: string,
+  version: string,
+): string | undefined {
+  const chain = lookupChain(parent, name);
+  for (let i = 0; i < chain.length; i++) {
+    const existing = tree.get(chain[i] as string);
+    if (!existing) continue;
+    if (existing.version === version) return undefined;
+    if (i === 0) throw new Error(`Conflicting ${name} under ${parent}`);
+    return chain[i - 1] as string;
+  }
+  return chain[chain.length - 1] as string;
+}
+
+async function verifyBundledTree(tree: ReadonlyMap<string, Placed>): Promise<void> {
+  // every dependent must resolve the exact version it was installed with
+  for (const placed of tree.values()) {
+    const pkg = await readJson(join(placed.source, "package.json"));
+    for (const dep of Object.keys(pkg.dependencies ?? {})) {
+      const want = await resolvePackage(dep, placed.source);
+      const wantVersion = want && (await readJson(join(want, "package.json"))).version;
+      const found = lookupChain(placed.location, dep)
+        .map((l) => tree.get(l))
+        .find((p) => p !== undefined);
+      if (found?.version !== wantVersion) {
+        throw new Error(
+          `Bundled ${placed.name} would load ${dep}@${found?.version}, not ${wantVersion}`,
+        );
+      }
+    }
+  }
+}
+
 /**
  * npm-style hoisting: each package goes as high as it can without shadowing another version a
  * nearer dependent already sees; a conflict nests it under its dependent.
@@ -104,47 +155,15 @@ async function layout(roots: readonly string[], fromDir: string): Promise<Map<st
       throw new Error(`Cannot resolve ${name} from ${from}; run pnpm install`);
     }
     const pkg = await readJson(join(source, "package.json"));
-    // the bundle is built on the release runner: anything platform-dependent would ship that
-    // runner's choice to every platform, so it is refused rather than guessed
-    if (Object.keys(pkg.optionalDependencies ?? {}).length)
-      throw new Error(
-        `${name}@${pkg.version} has optional dependencies, which are platform dependent; it cannot be bundled`,
-      );
-    if (pkg.os !== undefined || pkg.cpu !== undefined || pkg.libc !== undefined)
-      throw new Error(
-        `${name}@${pkg.version} is platform specific (os/cpu/libc); it cannot be bundled`,
-      );
-    const chain = lookupChain(parent, name);
-    let location = chain[chain.length - 1] as string;
-    let satisfied = false;
-    for (let i = 0; i < chain.length; i++) {
-      const existing = tree.get(chain[i] as string);
-      if (!existing) continue;
-      if (existing.version === pkg.version) satisfied = true;
-      else if (i === 0) throw new Error(`Conflicting ${name} under ${parent}`);
-      else location = chain[i - 1] as string;
-      break;
-    }
-    if (satisfied) continue;
+    assertBundleablePackage(name, pkg);
+    const location = findPlacementLocation(tree, parent, name, pkg.version);
+    if (location === undefined) continue;
     tree.set(location, { name, version: pkg.version, source, location });
-    for (const dep of Object.keys(pkg.dependencies ?? {}))
-      queue.push({ name: dep, from: source, parent: location, optional: false });
-  }
-  // every dependent must resolve the exact version it was installed with
-  for (const placed of tree.values()) {
-    const pkg = await readJson(join(placed.source, "package.json"));
     for (const dep of Object.keys(pkg.dependencies ?? {})) {
-      const want = await resolvePackage(dep, placed.source);
-      const wantVersion = want && (await readJson(join(want, "package.json"))).version;
-      const found = lookupChain(placed.location, dep)
-        .map((l) => tree.get(l))
-        .find((p) => p !== undefined);
-      if (found?.version !== wantVersion)
-        throw new Error(
-          `Bundled ${placed.name} would load ${dep}@${found?.version}, not ${wantVersion}`,
-        );
+      queue.push({ name: dep, from: source, parent: location, optional: false });
     }
   }
+  await verifyBundledTree(tree);
   return tree;
 }
 

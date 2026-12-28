@@ -92,142 +92,157 @@ function connectionOf(value: string | undefined): { connection?: string } {
   return { connection: value };
 }
 
+const SERVICE_ACTIONS = new Set(["install", "uninstall", "start", "stop", "restart", "status"]);
+
+function parseNoArgs(command: "start" | "stop", rest: string[]): Command {
+  const { values, positionals } = parse(rest, { ...CONNECTION_OPTION });
+  if (positionals.length > 0) throw new UsageError(`${command} takes no arguments`);
+  return { command, ...connectionOf(values.connection) };
+}
+
+function parseLogin(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    url: { type: "string" },
+    "no-browser": { type: "boolean" },
+    json: { type: "boolean" },
+  });
+  if (positionals.length > 0) throw new UsageError("login takes no positional arguments");
+  if (values.url === undefined || values.url === "") throw new UsageError("login needs --url");
+  return {
+    command: "login",
+    url: String(values.url),
+    browser: values["no-browser"] !== true && values.json !== true,
+    ...(values.json === true && { json: true as const }),
+  };
+}
+
+function parseStatus(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    json: { type: "boolean" },
+    ...CONNECTION_OPTION,
+  });
+  if (positionals.length > 0) throw new UsageError("status takes no arguments");
+  return { command: "status", json: values.json === true, ...connectionOf(values.connection) };
+}
+
+function parseLogout(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    cancel: { type: "boolean" },
+    ...CONNECTION_OPTION,
+  });
+  if (positionals.length > 0) throw new UsageError("logout takes no arguments");
+  return {
+    command: "logout",
+    ...connectionOf(values.connection),
+    ...(values.cancel === true && { cancel: true as const }),
+  };
+}
+
+function parseDrain(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    wait: { type: "boolean" },
+    timeout: { type: "string" },
+    ...CONNECTION_OPTION,
+  });
+  const connection = connectionOf(values.connection);
+  if (positionals.length > 0) throw new UsageError("drain takes no positional arguments");
+  if (values.timeout !== undefined && values.wait !== true) {
+    throw new UsageError("--timeout needs --wait");
+  }
+  if (values.wait !== true) return { command: "drain", ...connection };
+  if (values.timeout === undefined) return { command: "drain", wait: true, ...connection };
+  const seconds = Number(values.timeout);
+  if (!Number.isInteger(seconds) || seconds < 1) {
+    throw new UsageError("--timeout must be a whole number of seconds, at least 1");
+  }
+  return { command: "drain", wait: true, timeoutSeconds: seconds, ...connection };
+}
+
+function parseService(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    json: { type: "boolean" },
+    ...CONNECTION_OPTION,
+  });
+  const [action, ...extra] = positionals;
+  if (values.json === true && action !== "status") {
+    throw new UsageError("--json is only for service status");
+  }
+  if (action !== undefined && SERVICE_ACTIONS.has(action) && extra.length === 0) {
+    return {
+      command: "service",
+      action: action as Extract<Command, { command: "service" }>["action"],
+      ...(values.json === true && { json: true as const }),
+      ...connectionOf(values.connection),
+    };
+  }
+  throw new UsageError("usage: service install|uninstall|start|stop|restart|status");
+}
+
+function parseServices(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    all: { type: "boolean" },
+    ...CONNECTION_OPTION,
+  });
+  const connection = connectionOf(values.connection);
+  const usage = "usage: services list | services enable | services revoke --all";
+  const [action, key, ...extra] = positionals;
+  if (extra.length > 0 || key !== undefined) throw new UsageError(usage);
+  if ((action === "list" || action === "enable") && values.all !== true) {
+    return { command: "services", action, ...connection };
+  }
+  if (action === "revoke" && values.all === true) {
+    return { command: "services", action: "revoke", all: true, ...connection };
+  }
+  throw new UsageError(usage);
+}
+
+function parseOutsideSandbox(rest: string[]): Command {
+  const { values, positionals } = parse(rest, {
+    yes: { type: "boolean" },
+    ...CONNECTION_OPTION,
+  });
+  const connection = connectionOf(values.connection);
+  const usage = "usage: outside-sandbox status | outside-sandbox on [--yes] | outside-sandbox off";
+  const [action, ...extra] = positionals;
+  if (extra.length > 0) throw new UsageError(usage);
+  if (values.yes === true && action !== "on") {
+    throw new UsageError("--yes is only for outside-sandbox on");
+  }
+  if (action === "on" || action === "off" || action === "status") {
+    return {
+      command: "outside-sandbox",
+      action,
+      ...(values.yes === true && { yes: true as const }),
+      ...connection,
+    };
+  }
+  throw new UsageError(usage);
+}
+
 /** Parses `argv` (without the node and script entries); throws {@link UsageError}. */
 export function parseCommandLine(argv: string[]): Command {
   const [name, ...rest] = argv;
   if (name === undefined || name === "help" || name === "--help" || name === "-h") {
     return { command: "help" };
   }
-  const noArgs = (command: "start" | "stop"): Command => {
-    const { values, positionals } = parse(rest, { ...CONNECTION_OPTION });
-    if (positionals.length > 0) throw new UsageError(`${command} takes no arguments`);
-    return { command, ...connectionOf(values.connection) };
-  };
   switch (name) {
-    case "login": {
-      const { values, positionals } = parse(rest, {
-        url: { type: "string" },
-        "no-browser": { type: "boolean" },
-        json: { type: "boolean" },
-      });
-      if (positionals.length > 0) throw new UsageError("login takes no positional arguments");
-      if (values.url === undefined || values.url === "") throw new UsageError("login needs --url");
-      return {
-        command: "login",
-        url: String(values.url),
-        browser: values["no-browser"] !== true && values.json !== true,
-        ...(values.json === true && { json: true as const }),
-      };
-    }
-    case "status": {
-      const { values, positionals } = parse(rest, {
-        json: { type: "boolean" },
-        ...CONNECTION_OPTION,
-      });
-      if (positionals.length > 0) throw new UsageError("status takes no arguments");
-      return { command: "status", json: values.json === true, ...connectionOf(values.connection) };
-    }
-    case "logout": {
-      const { values, positionals } = parse(rest, {
-        cancel: { type: "boolean" },
-        ...CONNECTION_OPTION,
-      });
-      if (positionals.length > 0) throw new UsageError("logout takes no arguments");
-      return {
-        command: "logout",
-        ...connectionOf(values.connection),
-        ...(values.cancel === true && { cancel: true as const }),
-      };
-    }
+    case "login":
+      return parseLogin(rest);
+    case "status":
+      return parseStatus(rest);
+    case "logout":
+      return parseLogout(rest);
     case "start":
     case "stop":
-      return noArgs(name);
-    case "drain": {
-      const { values, positionals } = parse(rest, {
-        wait: { type: "boolean" },
-        timeout: { type: "string" },
-        ...CONNECTION_OPTION,
-      });
-      const connection = connectionOf(values.connection);
-      if (positionals.length > 0) throw new UsageError("drain takes no positional arguments");
-      if (values.timeout !== undefined && values.wait !== true) {
-        throw new UsageError("--timeout needs --wait");
-      }
-      if (values.wait !== true) return { command: "drain", ...connection };
-      if (values.timeout === undefined) return { command: "drain", wait: true, ...connection };
-      const seconds = Number(values.timeout);
-      if (!Number.isInteger(seconds) || seconds < 1) {
-        throw new UsageError("--timeout must be a whole number of seconds, at least 1");
-      }
-      return { command: "drain", wait: true, timeoutSeconds: seconds, ...connection };
-    }
-    case "service": {
-      const { values, positionals } = parse(rest, {
-        json: { type: "boolean" },
-        ...CONNECTION_OPTION,
-      });
-      const [action, ...extra] = positionals;
-      if (values.json === true && action !== "status") {
-        throw new UsageError("--json is only for service status");
-      }
-      if (
-        (action === "install" ||
-          action === "uninstall" ||
-          action === "start" ||
-          action === "stop" ||
-          action === "restart" ||
-          action === "status") &&
-        extra.length === 0
-      ) {
-        return {
-          command: "service",
-          action,
-          ...(values.json === true && { json: true as const }),
-          ...connectionOf(values.connection),
-        };
-      }
-      throw new UsageError("usage: service install|uninstall|start|stop|restart|status");
-    }
-    case "services": {
-      const { values, positionals } = parse(rest, {
-        all: { type: "boolean" },
-        ...CONNECTION_OPTION,
-      });
-      const connection = connectionOf(values.connection);
-      const usage = "usage: services list | services enable | services revoke --all";
-      const [action, key, ...extra] = positionals;
-      if (extra.length > 0) throw new UsageError(usage);
-      if ((action === "list" || action === "enable") && key === undefined && values.all !== true)
-        return { command: "services", action, ...connection };
-      if (action === "revoke") {
-        if (values.all === true) {
-          if (key !== undefined) throw new UsageError(usage);
-          return { command: "services", action: "revoke", all: true, ...connection };
-        }
-      }
-      throw new UsageError(usage);
-    }
-    case "outside-sandbox": {
-      const { values, positionals } = parse(rest, {
-        yes: { type: "boolean" },
-        ...CONNECTION_OPTION,
-      });
-      const connection = connectionOf(values.connection);
-      const usage =
-        "usage: outside-sandbox status | outside-sandbox on [--yes] | outside-sandbox off";
-      const [action, ...extra] = positionals;
-      if (extra.length > 0) throw new UsageError(usage);
-      if (values.yes === true && action !== "on")
-        throw new UsageError("--yes is only for outside-sandbox on");
-      if (action === "on" || action === "off" || action === "status")
-        return {
-          command: "outside-sandbox",
-          action,
-          ...(values.yes === true && { yes: true as const }),
-          ...connection,
-        };
-      throw new UsageError(usage);
-    }
+      return parseNoArgs(name, rest);
+    case "drain":
+      return parseDrain(rest);
+    case "service":
+      return parseService(rest);
+    case "services":
+      return parseServices(rest);
+    case "outside-sandbox":
+      return parseOutsideSandbox(rest);
     default:
       throw new UsageError(`unknown command ${name}`);
   }

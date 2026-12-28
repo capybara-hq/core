@@ -122,7 +122,8 @@ function failureText(e: unknown): string {
   const stderr = (e as { stderr?: unknown }).stderr;
   const text =
     stderr instanceof Uint8Array || typeof stderr === "string" ? String(stderr).trim() : "";
-  return text !== "" ? text : e instanceof Error ? e.message : String(e);
+  if (text !== "") return text;
+  return e instanceof Error ? e.message : String(e);
 }
 
 /**
@@ -322,124 +323,148 @@ function uninstallState(
   }
 }
 
+interface LaunchdContext {
+  action: ServiceAction;
+  file: string;
+  domain: string;
+  service: string;
+  deps: ServiceDeps;
+  run: RunSystem;
+  sleep: (ms: number) => Promise<void>;
+}
+
+/** Boots the service out and waits until launchd has let it go (bootout returns before that). */
+async function launchdBootout(ctx: LaunchdContext): Promise<void> {
+  try {
+    ctx.run("launchctl", ["bootout", ctx.service]);
+  } catch {
+    // Not loaded yet / already gone.
+  }
+  for (let waited = 0; ; waited += SERVICE_POLL_MS) {
+    const pending =
+      ctx.action === "uninstall"
+        ? uninstallState(ctx.deps, ctx.run, waited === 0) === "pending"
+        : managerState(where(ctx.deps), ctx.run).loaded;
+    if (!pending) return;
+    if (waited >= SERVICE_GONE_TIMEOUT_MS) {
+      if (ctx.action === "uninstall") throw new Error(`launchd still has ${ctx.service} loaded`);
+      return;
+    }
+    await ctx.sleep(SERVICE_POLL_MS);
+  }
+}
+
+/** Boots the plist in, retrying launchd's transient "previous instance still going" error. */
+async function launchdBootstrap(ctx: LaunchdContext): Promise<boolean> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      ctx.run("launchctl", ["bootstrap", ctx.domain, ctx.file]);
+      return true;
+    } catch (e) {
+      if (!isBootstrapIoError(e)) throw e;
+      const backoff = BOOTSTRAP_BACKOFF_MS[attempt];
+      if (backoff === undefined) {
+        ctx.deps.err(
+          `launchctl bootstrap failed ${attempt + 1} times (${failureText(e)}). ` +
+            `The previous capybara-device service may still be stopping: wait a few seconds and try again. ` +
+            `launchctl print ${ctx.service} shows what launchd knows of it.`,
+        );
+        return false;
+      }
+      await ctx.sleep(backoff);
+      await launchdBootout(ctx);
+    }
+  }
+}
+
+async function launchdStartOrRestart(
+  action: "start" | "restart",
+  ctx: LaunchdContext,
+): Promise<number> {
+  if (!hasLoginService(ctx.deps.home, "darwin", ctx.deps.deviceId)) {
+    ctx.deps.err(notInstalled(ctx.deps));
+    return 1;
+  }
+  const state = managerState(where(ctx.deps), ctx.run);
+  if (action === "start" && state.pid !== undefined) {
+    ctx.deps.out("The capybara-device login service is already running.");
+    return 0;
+  }
+  if (foregroundRunning(ctx.deps, state)) return 1;
+  if (state.loaded) {
+    // Loaded: run the program again from the plist's bin (a newer package takes effect); a
+    // loaded service whose program exited is started without a kill.
+    ctx.run(
+      "launchctl",
+      state.pid === undefined ? ["kickstart", ctx.service] : ["kickstart", "-k", ctx.service],
+    );
+  } else if (!(await launchdBootstrap(ctx))) {
+    return 1;
+  }
+  if (!(await cameUp(ctx.deps, ctx.run, ctx.sleep, state.pid))) {
+    return didNotComeBack(ctx.deps, action);
+  }
+  ctx.deps.out(
+    action === "restart"
+      ? "Restarted the capybara-device login service."
+      : "Started the capybara-device login service.",
+  );
+  return 0;
+}
+
+async function launchdStop(ctx: LaunchdContext): Promise<number> {
+  if (!hasLoginService(ctx.deps.home, "darwin", ctx.deps.deviceId)) {
+    ctx.deps.err(notInstalled(ctx.deps));
+    return 1;
+  }
+  if (!managerState(where(ctx.deps), ctx.run).loaded) {
+    ctx.deps.out("The capybara-device login service is not running.");
+    return 0;
+  }
+  // Unload, never a signal: KeepAlive would start a program that exits non-zero straight back.
+  await launchdBootout(ctx);
+  if (managerState(where(ctx.deps), ctx.run).loaded) {
+    ctx.deps.err(
+      `capybara-device service stop failed: launchd still has the service loaded. Check with: launchctl print ${ctx.service}`,
+    );
+    return 1;
+  }
+  ctx.deps.out(
+    `Stopped the capybara-device login service; running commands ended. It starts again at the next login or with: ${serviceHint(ctx.deps.deviceId, "start")}`,
+  );
+  return 0;
+}
+
 async function launchd(
   action: ServiceAction,
   spec: ServiceSpec,
   deps: ServiceDeps,
   run: RunSystem,
 ): Promise<number> {
-  const file = plistPath(deps.home, deps.deviceId);
-  const { domain, service } = launchdTarget(deps.uid, deps.deviceId);
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const tryRun = (args: string[]): void => {
-    try {
-      run("launchctl", args);
-    } catch {
-      // Not loaded yet / already gone.
-    }
-  };
-  /** Whether launchd still knows the service (`launchctl print` fails once it is gone). */
-  const loaded = (): boolean => managerState(where(deps), run).loaded;
-  /** Boots the service out and waits until launchd has let it go (bootout returns before that). */
-  const bootout = async (): Promise<void> => {
-    tryRun(["bootout", service]);
-    for (let waited = 0; ; waited += SERVICE_POLL_MS) {
-      const pending =
-        action === "uninstall" ? uninstallState(deps, run, waited === 0) === "pending" : loaded();
-      if (!pending) return;
-      if (waited >= SERVICE_GONE_TIMEOUT_MS) {
-        if (action === "uninstall") throw new Error(`launchd still has ${service} loaded`);
-        return;
-      }
-      await sleep(SERVICE_POLL_MS);
-    }
-  };
-  /** Boots the plist in, retrying launchd's transient "previous instance still going" error. */
-  const bootstrap = async (): Promise<boolean> => {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        run("launchctl", ["bootstrap", domain, file]);
-        return true;
-      } catch (e) {
-        if (!isBootstrapIoError(e)) throw e;
-        const backoff = BOOTSTRAP_BACKOFF_MS[attempt];
-        if (backoff === undefined) {
-          deps.err(
-            `launchctl bootstrap failed ${attempt + 1} times (${failureText(e)}). ` +
-              `The previous capybara-device service may still be stopping: wait a few seconds and try again. ` +
-              `launchctl print ${service} shows what launchd knows of it.`,
-          );
-          return false;
-        }
-        await sleep(backoff);
-        await bootout();
-      }
-    }
-  };
-  const installed = (): boolean => hasLoginService(deps.home, "darwin", deps.deviceId);
   if (action === "status") return reportStatus(deps, run);
-  if (action === "start" || action === "restart") {
-    if (!installed()) {
-      deps.err(notInstalled(deps));
-      return 1;
-    }
-    const state = managerState(where(deps), run);
-    if (action === "start" && state.pid !== undefined) {
-      deps.out("The capybara-device login service is already running.");
-      return 0;
-    }
-    if (foregroundRunning(deps, state)) return 1;
-    if (state.loaded) {
-      // Loaded: run the program again from the plist's bin (a newer package takes effect); a
-      // loaded service whose program exited is started without a kill.
-      run(
-        "launchctl",
-        state.pid === undefined ? ["kickstart", service] : ["kickstart", "-k", service],
-      );
-    } else if (!(await bootstrap())) {
-      return 1;
-    }
-    if (!(await cameUp(deps, run, sleep, state.pid))) return didNotComeBack(deps, action);
-    deps.out(
-      action === "restart"
-        ? "Restarted the capybara-device login service."
-        : "Started the capybara-device login service.",
-    );
-    return 0;
-  }
-  if (action === "stop") {
-    if (!installed()) {
-      deps.err(notInstalled(deps));
-      return 1;
-    }
-    if (!loaded()) {
-      deps.out("The capybara-device login service is not running.");
-      return 0;
-    }
-    // Unload, never a signal: KeepAlive would start a program that exits non-zero straight back.
-    await bootout();
-    if (loaded()) {
-      deps.err(
-        `capybara-device service stop failed: launchd still has the service loaded. Check with: launchctl print ${service}`,
-      );
-      return 1;
-    }
-    deps.out(
-      `Stopped the capybara-device login service; running commands ended. It starts again at the next login or with: ${serviceHint(deps.deviceId, "start")}`,
-    );
-    return 0;
-  }
+  const { domain, service } = launchdTarget(deps.uid, deps.deviceId);
+  const ctx: LaunchdContext = {
+    action,
+    file: plistPath(deps.home, deps.deviceId),
+    domain,
+    service,
+    deps,
+    run,
+    sleep: deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms))),
+  };
+  if (action === "start" || action === "restart") return launchdStartOrRestart(action, ctx);
+  if (action === "stop") return launchdStop(ctx);
   if (action === "install") {
-    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(dirname(ctx.file), { recursive: true });
     mkdirSync(spec.stateDir, { recursive: true });
-    if (existsSync(file) || loaded()) await bootout();
-    writeFileSync(file, plistContent(spec));
-    if (!(await bootstrap())) return 1;
-    deps.out(`Installed ${file}; capybara-device now starts at login.`);
+    if (existsSync(ctx.file) || managerState(where(deps), run).loaded) await launchdBootout(ctx);
+    writeFileSync(ctx.file, plistContent(spec));
+    if (!(await launchdBootstrap(ctx))) return 1;
+    deps.out(`Installed ${ctx.file}; capybara-device now starts at login.`);
     return 0;
   }
-  await bootout();
-  rmSync(file, { force: true });
+  await launchdBootout(ctx);
+  rmSync(ctx.file, { force: true });
   deps.out("Removed the capybara-device login service.");
   return 0;
 }
@@ -467,53 +492,88 @@ function anyInstance(home: string): boolean {
   }
 }
 
+async function systemdControl(
+  action: "start" | "stop" | "restart",
+  unit: string,
+  deps: ServiceDeps,
+  run: RunSystem,
+  sleep: (ms: number) => Promise<void>,
+): Promise<number> {
+  if (!hasLoginService(deps.home, "linux", deps.deviceId)) {
+    deps.err(notInstalled(deps));
+    return 1;
+  }
+  const state = managerState(where(deps), run);
+  if (action === "start" && state.loaded) {
+    deps.out("The capybara-device login service is already running.");
+    return 0;
+  }
+  if (action === "stop" && !state.loaded) {
+    deps.out("The capybara-device login service is not running.");
+    return 0;
+  }
+  if (action !== "stop" && !state.loaded && foregroundRunning(deps, state)) return 1;
+  run("systemctl", ["--user", action, unit]);
+  if (action === "stop") {
+    if (managerState(where(deps), run).loaded) {
+      deps.err(
+        `capybara-device service stop failed: the unit is still active. Check with: systemctl --user status ${unit}`,
+      );
+      return 1;
+    }
+    deps.out(
+      `Stopped the capybara-device login service; running commands ended. It starts again at the next login or with: ${serviceHint(deps.deviceId, "start")}`,
+    );
+    return 0;
+  }
+  if (!(await cameUp(deps, run, sleep, state.pid))) return didNotComeBack(deps, action);
+  deps.out(
+    action === "start"
+      ? "Started the capybara-device login service."
+      : "Restarted the capybara-device login service.",
+  );
+  return 0;
+}
+
+function systemdUninstall(file: string, unit: string, deps: ServiceDeps, run: RunSystem): number {
+  try {
+    run("systemctl", ["--user", "stop", unit]);
+  } catch {
+    // A retry can find the unit already gone. Require an independent state query below.
+  }
+  const state = uninstallState(deps, run, true);
+  if (state === "pending") throw new Error(`systemd did not confirm that ${unit} is inactive`);
+  const pending = pendingUninstallPath(deps.home, deps.deviceId);
+  if (state === "confirmed" && hasLoginService(deps.home, "linux", deps.deviceId)) {
+    // disable can unlink before failing. Leave a retry path that never starts the service.
+    writePrivate(pending, "");
+    run("systemctl", ["--user", "disable", unit]);
+  }
+  rmSync(unitWantsLink(deps.home, deps.deviceId), { force: true });
+  // The template is shared: it goes with the last instance.
+  if (!anyInstance(deps.home)) rmSync(file, { force: true });
+  try {
+    run("systemctl", ["--user", "daemon-reload"]);
+  } catch {
+    // No user manager: nothing is loaded.
+  }
+  rmSync(pending, { force: true });
+  deps.out("Removed the capybara-device user service.");
+  return 0;
+}
+
 async function systemd(
   action: ServiceAction,
   spec: ServiceSpec,
   deps: ServiceDeps,
   run: RunSystem,
 ): Promise<number> {
+  if (action === "status") return reportStatus(deps, run);
   const file = unitPath(deps.home);
   const unit = systemdUnit(deps.deviceId);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const active = (): boolean => managerState(where(deps), run).loaded;
-  const installed = (): boolean => hasLoginService(deps.home, "linux", deps.deviceId);
-  if (action === "status") return reportStatus(deps, run);
   if (action === "start" || action === "stop" || action === "restart") {
-    if (!installed()) {
-      deps.err(notInstalled(deps));
-      return 1;
-    }
-    const state = managerState(where(deps), run);
-    if (action === "start" && state.loaded) {
-      deps.out("The capybara-device login service is already running.");
-      return 0;
-    }
-    if (action === "stop" && !state.loaded) {
-      deps.out("The capybara-device login service is not running.");
-      return 0;
-    }
-    if (action !== "stop" && !state.loaded && foregroundRunning(deps, state)) return 1;
-    run("systemctl", ["--user", action, unit]);
-    if (action === "stop") {
-      if (active()) {
-        deps.err(
-          `capybara-device service stop failed: the unit is still active. Check with: systemctl --user status ${unit}`,
-        );
-        return 1;
-      }
-      deps.out(
-        `Stopped the capybara-device login service; running commands ended. It starts again at the next login or with: ${serviceHint(deps.deviceId, "start")}`,
-      );
-      return 0;
-    }
-    if (!(await cameUp(deps, run, sleep, state.pid))) return didNotComeBack(deps, action);
-    deps.out(
-      action === "start"
-        ? "Started the capybara-device login service."
-        : "Restarted the capybara-device login service.",
-    );
-    return 0;
+    return systemdControl(action, unit, deps, run, sleep);
   }
   if (action === "install") {
     mkdirSync(dirname(file), { recursive: true });
@@ -530,28 +590,5 @@ async function systemd(
     );
     return 0;
   }
-  try {
-    run("systemctl", ["--user", "stop", unit]);
-  } catch {
-    // A retry can find the unit already gone. Require an independent state query below.
-  }
-  const state = uninstallState(deps, run, true);
-  if (state === "pending") throw new Error(`systemd did not confirm that ${unit} is inactive`);
-  const pending = pendingUninstallPath(deps.home, deps.deviceId);
-  if (state === "confirmed" && installed()) {
-    // disable can unlink before failing. Leave a retry path that never starts the service.
-    writePrivate(pending, "");
-    run("systemctl", ["--user", "disable", unit]);
-  }
-  rmSync(unitWantsLink(deps.home, deps.deviceId), { force: true });
-  // The template is shared: it goes with the last instance.
-  if (!anyInstance(deps.home)) rmSync(file, { force: true });
-  try {
-    run("systemctl", ["--user", "daemon-reload"]);
-  } catch {
-    // No user manager: nothing is loaded.
-  }
-  rmSync(pending, { force: true });
-  deps.out("Removed the capybara-device user service.");
-  return 0;
+  return systemdUninstall(file, unit, deps, run);
 }

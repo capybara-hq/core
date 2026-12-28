@@ -127,6 +127,44 @@ export type MacOperationBackend = Awaited<ReturnType<typeof createMacOperationBa
 const PENDING = "Sandboxed execution on this machine is not proven yet; retry after the self-check";
 const MAX_TRANSFER_BYTES = 16 * 1024 * 1024;
 
+function validateExecBounds(args: { timeoutMs: number; maxOutputBytes: number }): void {
+  if (
+    !Number.isSafeInteger(args.timeoutMs) ||
+    args.timeoutMs <= 0 ||
+    !Number.isSafeInteger(args.maxOutputBytes) ||
+    args.maxOutputBytes < 0 ||
+    args.maxOutputBytes > MAX_TRANSFER_BYTES
+  ) {
+    throw new SandboxScopeDeniedError("Invalid execution bounds");
+  }
+}
+
+function assertSafeExecPath(path: string, what: string, outside: boolean, fixed: FixedRules): void {
+  if (validateSandboxPathShape(path).length > 0 || path !== resolve(path)) {
+    throw new SandboxScopeDeniedError(`Invalid ${what} ${JSON.stringify(path)}`);
+  }
+  if (
+    !outside &&
+    (coveredBy(path, fixed.denyRead) || coveredBy(resolveMachinePath(path), fixed.denyRead))
+  ) {
+    throw new SandboxScopeDeniedError(`Cannot use ${path}: the path is on the device's deny list`);
+  }
+}
+
+function validateCommandPaths(
+  cwd: string | undefined,
+  background: ExecRequest["background"],
+  outside: boolean,
+  roots: string[],
+  fixed: FixedRules,
+): MacWorkerRequest["managedOutput"] {
+  if (cwd !== undefined) assertSafeExecPath(cwd, "working directory", outside, fixed);
+  if (!background) return undefined;
+  assertSafeExecPath(background.outputPath, "output path", outside, fixed);
+  const artifactRoot = outside ? "/" : vetArtifact(background.outputPath, roots, fixed);
+  return { outputPath: background.outputPath, artifactRoot };
+}
+
 /**
  * The operation backend of a device with an owner (device model simplification design, §6.1):
  * every command carries the operation's rules, applied inside the machine's fixed rules. Commands go
@@ -208,6 +246,116 @@ export async function createMacOperationBackend(
   const now = dependencies.now ?? Date.now;
   const outsidePending = new Map<string, string | undefined>();
   const pending = new Map<string, AbortController>();
+  const startLinuxNetns = async (
+    outside: boolean,
+    signal: AbortSignal,
+  ): Promise<number | undefined> => {
+    if (platform !== "linux" || outside) return undefined;
+    if (!options.linux) {
+      throw new SandboxRuntimeError(
+        "Sandboxed commands on Linux need the connection's network namespace",
+      );
+    }
+    await options.linux.netns.start();
+    await options.linux.netns.checkEgressInvariant();
+    signal.throwIfAborted();
+    return options.linux.netns.pid;
+  };
+
+  const admitPrecheck = (tag: string, background: ExecRequest["background"]): void => {
+    if (pending.has(tag) || supervisor.has(tag)) {
+      throw new SandboxOperationOutcomeUnknownError(
+        "This command tag was already used; query its status",
+      );
+    }
+    const issuedAt = deviceExecTagTime(tag);
+    if (issuedAt === null || issuedAt > now() + CLOCK_SKEW_MS) {
+      throw new SandboxScopeDeniedError(
+        "Expected a UUIDv7 command tag within the allowed clock skew",
+      );
+    }
+    supervisor.checkWatermark(tag);
+    if (supervisor.isDraining || disposed) {
+      throw new SandboxRuntimeError("The device is draining; retry after it reconnects");
+    }
+    if (background && background.retainUntilMs <= now()) {
+      throw new SandboxScopeDeniedError("Background retention must be in the future");
+    }
+  };
+
+  const buildWorkerRequest = (params: {
+    tag: string;
+    admitBeforeMs: number;
+    rules: OperationRules;
+    fixed: FixedRules;
+    args: Omit<ExecRequest, "tag" | "actor" | "background" | "rules" | "authoritySource">;
+    outside: boolean;
+    backgroundStart: boolean;
+    binding: string | undefined;
+    managedOutput: MacWorkerRequest["managedOutput"];
+    linuxNetnsPid: number | undefined;
+    signal: AbortSignal;
+    launchSignal: AbortSignal | undefined;
+    checkBinding: () => void;
+  }): MacWorkerRequest => {
+    const {
+      tag,
+      admitBeforeMs,
+      rules,
+      fixed,
+      args,
+      outside,
+      backgroundStart,
+      binding,
+      managedOutput,
+      linuxNetnsPid,
+      signal,
+      launchSignal,
+      checkBinding,
+    } = params;
+    return {
+      kind: "exec",
+      ...(launchSignal && { launchSignal }),
+      ...(binding && { outsideBinding: binding }),
+      deviceId: options.deviceId,
+      tag,
+      admitBeforeMs,
+      rules,
+      fixed,
+      args: { ...args, cwd: args.cwd ?? options.roots.workspace },
+      stateDir: options.stateDir,
+      ...(options.runtimeHash ? { runtimeHash: options.runtimeHash } : {}),
+      ...(options.sandboxHome ? { sandboxHome: options.sandboxHome } : {}),
+      ...(options.tempDir ? { tempDir: options.tempDir } : {}),
+      ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
+      ...(managedOutput ? { managedOutput } : {}),
+      ...(backgroundStart ? { background: true } : {}),
+      ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
+      ...(options.linux
+        ? {
+            overlayDir: options.linux.overlayDir,
+            caseFolding,
+            ...(options.linux.pythonPath ? { pythonPath: options.linux.pythonPath } : {}),
+          }
+        : {}),
+      ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
+      beforeLaunch: async () => {
+        launchSignal?.throwIfAborted();
+        signal.throwIfAborted();
+        if (outside) {
+          await options.outsideSandbox({ admitBeforeMs }, signal);
+          launchSignal?.throwIfAborted();
+          checkBinding();
+        }
+      },
+      onLaunch: async () => {
+        if (outside) checkBinding();
+      },
+      // no spare for the next command once this backend is superseded
+      spareWorker: () => !disposed,
+    };
+  };
+
   // Reserve a tag before the first await, including the local ceiling check.
   // A kill during either prevents launch. Duplicate deliveries cannot remove a running command.
   const command = async (
@@ -226,20 +374,7 @@ export async function createMacOperationBackend(
       const startedAt = supervisor.priorStart(tag, hash);
       if (startedAt) return { startedAt };
     }
-    if (pending.has(tag) || supervisor.has(tag))
-      throw new SandboxOperationOutcomeUnknownError(
-        "This command tag was already used; query its status",
-      );
-    const issuedAt = deviceExecTagTime(tag);
-    if (issuedAt === null || issuedAt > now() + CLOCK_SKEW_MS)
-      throw new SandboxScopeDeniedError(
-        "Expected a UUIDv7 command tag within the allowed clock skew",
-      );
-    supervisor.checkWatermark(tag);
-    if (supervisor.isDraining || disposed)
-      throw new SandboxRuntimeError("The device is draining; retry after it reconnects");
-    if (background && background.retainUntilMs <= now())
-      throw new SandboxScopeDeniedError("Background retention must be in the future");
+    admitPrecheck(tag, background);
     const ctl = new AbortController();
     const signal = AbortSignal.any([caller, ctl.signal]);
     const admitBeforeMs = now() + deadlineMs;
@@ -247,8 +382,9 @@ export async function createMacOperationBackend(
     const binding = rules.outsideSandbox ? options.outsideBinding?.() : undefined;
     if (rules.outsideSandbox) outsidePending.set(tag, binding);
     const checkBinding = () => {
-      if (options.outsideBinding && (!binding || binding !== options.outsideBinding()))
+      if (options.outsideBinding && (!binding || binding !== options.outsideBinding())) {
         throw new SandboxScopeDeniedError("Outside execution disabled or withdrawn");
+      }
     };
     let started = false;
     try {
@@ -257,98 +393,40 @@ export async function createMacOperationBackend(
 
       const outside = rules.outsideSandbox === true;
       if (!outside) await checkSandbox();
-      if (
-        !Number.isSafeInteger(args.timeoutMs) ||
-        args.timeoutMs <= 0 ||
-        !Number.isSafeInteger(args.maxOutputBytes) ||
-        args.maxOutputBytes < 0 ||
-        args.maxOutputBytes > MAX_TRANSFER_BYTES
-      )
-        throw new SandboxScopeDeniedError("Invalid execution bounds");
+      validateExecBounds(args);
       const fixed = options.fixed();
       const { roots, refused } = effectiveWriteRoots(rules, fixed);
-      const checkPath = (path: string, what: string) => {
-        if (validateSandboxPathShape(path).length > 0 || path !== resolve(path))
-          throw new SandboxScopeDeniedError(`Invalid ${what} ${JSON.stringify(path)}`);
-        if (
-          !outside &&
-          (coveredBy(path, fixed.denyRead) || coveredBy(resolveMachinePath(path), fixed.denyRead))
-        )
-          throw new SandboxScopeDeniedError(
-            `Cannot use ${path}: the path is on the device's deny list`,
-          );
-      };
-      if (args.cwd !== undefined) checkPath(args.cwd, "working directory");
-      let managedOutput: MacWorkerRequest["managedOutput"];
-      if (background) {
-        checkPath(background.outputPath, "output path");
-        const artifactRoot = outside ? "/" : vetArtifact(background.outputPath, roots, fixed);
-        managedOutput = { outputPath: background.outputPath, artifactRoot };
-      }
+      const managedOutput = validateCommandPaths(args.cwd, background, outside, roots, fixed);
       // a call outside the sandbox runs only with the owner's consent on this machine, asked
       // (when off) before anything of the call is admitted or launched
       if (outside) {
         await options.outsideSandbox({ admitBeforeMs }, signal);
         checkBinding();
-      } else
-        for (const r of refused)
+      } else {
+        for (const r of refused) {
           options.onDiagnostic?.(`Write root ${r.root} refused on this machine (${r.reason})`);
+        }
+      }
       signal.throwIfAborted();
       launchSignal?.throwIfAborted();
       // Linux: a sandboxed command joins the connection's network namespace, whose only way out
       // is still the proxy
-      let linuxNetnsPid: number | undefined;
-      if (platform === "linux" && !outside) {
-        if (!options.linux)
-          throw new SandboxRuntimeError(
-            "Sandboxed commands on Linux need the connection's network namespace",
-          );
-        await options.linux.netns.start();
-        await options.linux.netns.checkEgressInvariant();
-        signal.throwIfAborted();
-        linuxNetnsPid = options.linux.netns.pid;
-      }
-      const request: MacWorkerRequest = {
-        kind: "exec",
-        ...(launchSignal && { launchSignal }),
-        ...(binding && { outsideBinding: binding }),
-        deviceId: options.deviceId,
+      const linuxNetnsPid = await startLinuxNetns(outside, signal);
+      const request = buildWorkerRequest({
         tag,
         admitBeforeMs,
         rules,
         fixed,
-        args: { ...args, cwd: args.cwd ?? options.roots.workspace },
-        stateDir: options.stateDir,
-        ...(options.runtimeHash ? { runtimeHash: options.runtimeHash } : {}),
-        ...(options.sandboxHome ? { sandboxHome: options.sandboxHome } : {}),
-        ...(options.tempDir ? { tempDir: options.tempDir } : {}),
-        ...(options.onDiagnostic ? { onDiagnostic: options.onDiagnostic } : {}),
-        ...(managedOutput ? { managedOutput } : {}),
-        ...(backgroundStart ? { background: true } : {}),
-        ...(linuxNetnsPid !== undefined ? { linuxNetnsPid } : {}),
-        ...(options.linux
-          ? {
-              overlayDir: options.linux.overlayDir,
-              caseFolding,
-              ...(options.linux.pythonPath ? { pythonPath: options.linux.pythonPath } : {}),
-            }
-          : {}),
-        ...(dependencies.overlaySeams ? { overlaySeams: dependencies.overlaySeams } : {}),
-        beforeLaunch: async () => {
-          launchSignal?.throwIfAborted();
-          signal.throwIfAborted();
-          if (outside) {
-            await options.outsideSandbox({ admitBeforeMs }, signal);
-            launchSignal?.throwIfAborted();
-            checkBinding();
-          }
-        },
-        onLaunch: async () => {
-          if (outside) checkBinding();
-        },
-        // no spare for the next command once this backend is superseded
-        spareWorker: () => !disposed,
-      };
+        args,
+        outside,
+        backgroundStart,
+        binding,
+        managedOutput,
+        linuxNetnsPid,
+        signal,
+        launchSignal,
+        checkBinding,
+      });
       if (!backgroundStart) return await supervisor.execute(request, hash, signal);
       await supervisor.start(
         request,
@@ -357,8 +435,9 @@ export async function createMacOperationBackend(
         signal,
       );
       const startedAt = supervisor.priorStart(tag, hash);
-      if (!startedAt)
+      if (!startedAt) {
         throw new SandboxOperationOutcomeUnknownError("The worker did not report its start");
+      }
       started = true;
       return { startedAt };
     } finally {

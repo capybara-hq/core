@@ -182,184 +182,272 @@ function uploadRef(value: unknown): DeviceServiceUploadRef {
   return { id: uploadId(ref.id), files };
 }
 
+function parseServiceUpload(o: Record<string, unknown>): UploadRange {
+  keys(o, ["op", "id", "name", "filesDigest", "offset", "total", "data"], "service.upload");
+  const { name, filesDigest, offset, total } = o;
+  if (
+    typeof name !== "string" ||
+    !DEVICE_SERVICE_ID_RE.test(name) ||
+    typeof filesDigest !== "string" ||
+    !/^sha256:[a-f0-9]{64}$/.test(filesDigest) ||
+    typeof total !== "number" ||
+    !Number.isSafeInteger(total) ||
+    total < 1 ||
+    total > DEVICE_SERVICE_FILES_MAX_BYTES ||
+    typeof offset !== "number" ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset >= total
+  ) {
+    invalid("Invalid service upload identity or range");
+  }
+  const encoded = str(o.data, "service upload bytes", 4 * Math.ceil((2 * 1024 * 1024) / 3));
+  const data = Buffer.from(encoded, "base64");
+  if (
+    !data.length ||
+    data.length > 2 * 1024 * 1024 ||
+    data.length > total - offset ||
+    data.toString("base64") !== encoded
+  ) {
+    invalid("Expected a bounded canonical base64 service upload range");
+  }
+  return { op: "service.upload", id: uploadId(o.id), name, filesDigest, total, offset, data };
+}
+
+function parseServiceSpecFiles(raw: unknown): Record<string, Uint8Array> | undefined {
+  if (raw === undefined) return undefined;
+  const files: Record<string, Uint8Array> = {};
+  for (const [k, v] of Object.entries(record(raw, "spec.files"))) {
+    files[k] = base64(v, `spec.files[${k}]`);
+  }
+  return files;
+}
+
+function parseServiceSpecEnv(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(record(raw, "spec.env"))) {
+    if (!ENV_NAME_RE.test(k)) invalid(`spec.env has an invalid variable name ${k}`);
+    env[k] = str(v, `spec.env.${k}`, 65536);
+  }
+  return env;
+}
+
+function parseServiceEnsureSpec(o: Record<string, unknown>, nameOnly: boolean): LocalServiceSpec {
+  const s = record(o.spec, "service.ensure spec");
+  keys(s, ["name", "runtime", "entry", "args", "files", "env"], "service.ensure spec");
+  if (s.runtime !== undefined && s.runtime !== "node") {
+    invalid('service.ensure spec runtime must be "node"');
+  }
+  // ifRunning reads only the name: device-local sends `{ name }` there, the kernel's fuller
+  // `{ name, entry: "", args: [], files: {} }` passes too
+  const entry = nameOnly && s.entry === undefined ? "" : s.entry;
+  const args = nameOnly && s.args === undefined ? [] : s.args;
+  if (!Array.isArray(args) || args.length > 256) invalid("spec.args must be a string array");
+  if (o.upload !== undefined && (s.files !== undefined || nameOnly || !o.filesDigest)) {
+    invalid("An upload needs a digest and cannot be combined with inline files or a status check");
+  }
+  const files = parseServiceSpecFiles(s.files);
+  const env = parseServiceSpecEnv(s.env);
+  return {
+    name: str(s.name, "spec.name", 80),
+    entry: str(entry, "spec.entry", 512),
+    args: args.map((a, i) => str(a, `spec.args[${i}]`, 65536)),
+    ...(files && { files }),
+    ...(env && { env }),
+    ...(o.host === true && { host: true as const }),
+  };
+}
+
+function parseServiceEnsure(
+  o: Record<string, unknown>,
+): Extract<ServiceOpBody, { op: "service.ensure" }> {
+  keys(
+    o,
+    ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement", "upload"],
+    "service.ensure",
+  );
+  if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
+  if (
+    o.filesDigest !== undefined &&
+    (typeof o.filesDigest !== "string" || !FILES_DIGEST_RE.test(o.filesDigest))
+  ) {
+    invalid("service.ensure filesDigest must be 1 to 128 characters of A-Z a-z 0-9 : _ -");
+  }
+  if (o.ifRunning !== undefined && typeof o.ifRunning !== "boolean") {
+    invalid("service.ensure ifRunning must be a boolean");
+  }
+  let placement: ServicePlacement | undefined;
+  try {
+    placement = parseServicePlacement(o.placement, {
+      host: o.host as true | undefined,
+      ifRunning: o.ifRunning as boolean | undefined,
+    });
+  } catch (e) {
+    invalid((e as Error).message);
+  }
+  const spec = parseServiceEnsureSpec(o, o.ifRunning === true);
+  let rules: OperationRules;
+  try {
+    rules = parseDeviceServiceRules(o.rules);
+  } catch (e) {
+    invalid((e as Error).message);
+  }
+  if (rules.privateHosts.length) invalid("A service has no private host approvals");
+  return {
+    op: "service.ensure",
+    spec,
+    rules,
+    ...(placement && { placement }),
+    ...(o.upload !== undefined && { upload: uploadRef(o.upload) }),
+    ...(o.ifRunning === true && { ifRunning: true }),
+    ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
+    ...(o.host === true && { host: true as const }),
+  };
+}
+
+function parseServiceRequest(
+  o: Record<string, unknown>,
+): Extract<ServiceOpBody, { op: "service.request" }> {
+  keys(o, ["op", "name", "body", "timeoutMs", "admission", "route"], "service.request");
+  const timeoutMs = o.timeoutMs;
+  if (
+    typeof timeoutMs !== "number" ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > MAX_SERVICE_REQUEST_TIMEOUT_MS
+  ) {
+    invalid(
+      `service.request timeoutMs must be an integer from 1 to ${MAX_SERVICE_REQUEST_TIMEOUT_MS}`,
+    );
+  }
+  const decoded = base64(o.body, "service.request body");
+  if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE) {
+    invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
+  }
+  let route: ServiceNetworkRoute | undefined;
+  if (o.route !== undefined) {
+    if (o.admission !== undefined) invalid("A sandbox route cannot carry host admission");
+    try {
+      route = parseServiceNetworkRoute(o.route);
+    } catch {
+      invalid("Invalid service network route");
+    }
+  }
+  let admission: ServiceAdmission | undefined;
+  try {
+    if (o.admission !== undefined) admission = parseServiceAdmission(o.admission);
+  } catch (e) {
+    invalid((e as Error).message);
+  }
+  if (admission && admission.service !== o.name) invalid("Wrong service admission");
+  return {
+    op: "service.request",
+    name: str(o.name, "service.request name", 80),
+    body: decoded,
+    timeoutMs,
+    ...(route && { route }),
+    ...(admission && { admission }),
+  };
+}
+
+function parseServiceEventAck(
+  o: Record<string, unknown>,
+): Extract<ServiceOpBody, { op: "service.event.ack" }> {
+  keys(o, ["op", "name", "seq"], "service.event.ack");
+  if (typeof o.seq !== "number" || !Number.isSafeInteger(o.seq) || o.seq < 0) {
+    invalid("service.event.ack seq must be a non-negative safe integer");
+  }
+  const name = str(o.name, "service.event.ack name", 80);
+  if (!DEVICE_SERVICE_ID_RE.test(name)) invalid("service.event.ack name must be a service id");
+  return { op: "service.event.ack", name, seq: o.seq };
+}
+
 /** Strictly parses a service op body; throws {@link ServiceSpecError}. */
 export function parseServiceOpBody(body: unknown): ServiceOpBody {
   const o = record(body, "A service request");
   const op = o.op;
-  if (op === "service.upload") {
-    keys(o, ["op", "id", "name", "filesDigest", "offset", "total", "data"], op);
-    const { name, filesDigest, offset, total } = o;
-    if (
-      typeof name !== "string" ||
-      !DEVICE_SERVICE_ID_RE.test(name) ||
-      typeof filesDigest !== "string" ||
-      !/^sha256:[a-f0-9]{64}$/.test(filesDigest) ||
-      typeof total !== "number" ||
-      !Number.isSafeInteger(total) ||
-      total < 1 ||
-      total > DEVICE_SERVICE_FILES_MAX_BYTES ||
-      typeof offset !== "number" ||
-      !Number.isSafeInteger(offset) ||
-      offset < 0 ||
-      offset >= total
-    )
-      invalid("Invalid service upload identity or range");
-    const encoded = str(o.data, "service upload bytes", 4 * Math.ceil((2 * 1024 * 1024) / 3));
-    const data = Buffer.from(encoded, "base64");
-    if (
-      !data.length ||
-      data.length > 2 * 1024 * 1024 ||
-      data.length > total - offset ||
-      data.toString("base64") !== encoded
-    )
-      invalid("Expected a bounded canonical base64 service upload range");
-    return { op, id: uploadId(o.id), name, filesDigest, total, offset, data };
-  }
-  if (op === "service.network") {
-    const { op: _, ...snapshot } = o;
-    try {
-      return { op, snapshot: parseServiceNetworkSnapshot(snapshot) };
-    } catch {
-      invalid("Invalid service network snapshot");
-    }
-  }
-  if (op === "service.ensure") {
-    keys(
-      o,
-      ["op", "spec", "rules", "ifRunning", "filesDigest", "host", "placement", "upload"],
-      "service.ensure",
-    );
-    if (o.host !== undefined && o.host !== true) invalid("service.ensure host must be true");
-    if (
-      o.filesDigest !== undefined &&
-      (typeof o.filesDigest !== "string" || !FILES_DIGEST_RE.test(o.filesDigest))
-    )
-      invalid("service.ensure filesDigest must be 1 to 128 characters of A-Z a-z 0-9 : _ -");
-    if (o.ifRunning !== undefined && typeof o.ifRunning !== "boolean")
-      invalid("service.ensure ifRunning must be a boolean");
-    let placement: ServicePlacement | undefined;
-    try {
-      placement = parseServicePlacement(o.placement, {
-        host: o.host as true | undefined,
-        ifRunning: o.ifRunning as boolean | undefined,
-      });
-    } catch (e) {
-      invalid((e as Error).message);
-    }
-    const s = record(o.spec, "service.ensure spec");
-    keys(s, ["name", "runtime", "entry", "args", "files", "env"], "service.ensure spec");
-    if (s.runtime !== undefined && s.runtime !== "node")
-      invalid('service.ensure spec runtime must be "node"');
-    // ifRunning reads only the name: device-local sends `{ name }` there, the kernel's fuller
-    // `{ name, entry: "", args: [], files: {} }` passes too
-    const nameOnly = o.ifRunning === true;
-    const entry = nameOnly && s.entry === undefined ? "" : s.entry;
-    const args = nameOnly && s.args === undefined ? [] : s.args;
-    if (!Array.isArray(args) || args.length > 256) invalid("spec.args must be a string array");
-    if (o.upload !== undefined && (s.files !== undefined || nameOnly || !o.filesDigest))
-      invalid(
-        "An upload needs a digest and cannot be combined with inline files or a status check",
-      );
-    let files: Record<string, Uint8Array> | undefined;
-    if (s.files !== undefined) {
-      files = {};
-      for (const [k, v] of Object.entries(record(s.files, "spec.files")))
-        files[k] = base64(v, `spec.files[${k}]`);
-    }
-    let env: Record<string, string> | undefined;
-    if (s.env !== undefined) {
-      env = {};
-      for (const [k, v] of Object.entries(record(s.env, "spec.env"))) {
-        if (!ENV_NAME_RE.test(k)) invalid(`spec.env has an invalid variable name ${k}`);
-        env[k] = str(v, `spec.env.${k}`, 65536);
-      }
-    }
-    let rules: OperationRules;
-    try {
-      rules = parseDeviceServiceRules(o.rules);
-    } catch (e) {
-      invalid((e as Error).message);
-    }
-    if (rules.privateHosts.length) invalid("A service has no private host approvals");
-    return {
-      op,
-      spec: {
-        name: str(s.name, "spec.name", 80),
-        entry: str(entry, "spec.entry", 512),
-        args: args.map((a, i) => str(a, `spec.args[${i}]`, 65536)),
-        ...(files && { files }),
-        ...(env && { env }),
-        ...(o.host === true && { host: true as const }),
-      },
-      rules,
-      ...(placement && { placement }),
-      ...(o.upload !== undefined && { upload: uploadRef(o.upload) }),
-      ...(o.ifRunning === true && { ifRunning: true }),
-      ...(typeof o.filesDigest === "string" && { filesDigest: o.filesDigest }),
-      ...(o.host === true && { host: true as const }),
-    };
-  }
-  if (op === "service.stopHost") {
-    const { op: _, ...fields } = o;
-    try {
-      return { op, stop: parseHostServiceStop(fields) };
-    } catch (error) {
-      return invalid((error as Error).message);
-    }
-  }
-  if (op === "service.stop" || op === "service.status") {
-    keys(o, ["op", "name"], op);
-    return { op, name: str(o.name, `${op} name`, 80) };
-  }
-  if (op === "service.request") {
-    keys(o, ["op", "name", "body", "timeoutMs", "admission", "route"], op);
-    const timeoutMs = o.timeoutMs;
-    if (
-      typeof timeoutMs !== "number" ||
-      !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs < 1 ||
-      timeoutMs > MAX_SERVICE_REQUEST_TIMEOUT_MS
-    )
-      invalid(
-        `service.request timeoutMs must be an integer from 1 to ${MAX_SERVICE_REQUEST_TIMEOUT_MS}`,
-      );
-    const decoded = base64(o.body, "service.request body");
-    if (decoded.byteLength > DEVICE_SERVICE_MAX_MESSAGE)
-      invalid(`service.request body exceeds ${DEVICE_SERVICE_MAX_MESSAGE} bytes`);
-    let route: ServiceNetworkRoute | undefined;
-    if (o.route !== undefined) {
-      if (o.admission !== undefined) invalid("A sandbox route cannot carry host admission");
+  switch (op) {
+    case "service.upload":
+      return parseServiceUpload(o);
+    case "service.network": {
+      const { op: _, ...snapshot } = o;
       try {
-        route = parseServiceNetworkRoute(o.route);
+        return { op, snapshot: parseServiceNetworkSnapshot(snapshot) };
       } catch {
-        invalid("Invalid service network route");
+        return invalid("Invalid service network snapshot");
       }
     }
-    let admission: ServiceAdmission | undefined;
-    try {
-      if (o.admission !== undefined) admission = parseServiceAdmission(o.admission);
-    } catch (e) {
-      invalid((e as Error).message);
+    case "service.ensure":
+      return parseServiceEnsure(o);
+    case "service.stopHost": {
+      const { op: _, ...fields } = o;
+      try {
+        return { op, stop: parseHostServiceStop(fields) };
+      } catch (error) {
+        return invalid((error as Error).message);
+      }
     }
-    if (admission && admission.service !== o.name) invalid("Wrong service admission");
-    return {
-      op,
-      name: str(o.name, "service.request name", 80),
-      body: decoded,
-      timeoutMs,
-      ...(route && { route }),
-      ...(admission && { admission }),
-    };
+    case "service.stop":
+    case "service.status":
+      keys(o, ["op", "name"], op);
+      return { op, name: str(o.name, `${op} name`, 80) };
+    case "service.request":
+      return parseServiceRequest(o);
+    case "service.event.ack":
+      return parseServiceEventAck(o);
+    default:
+      return invalid(`Unknown service operation ${String(op)}`);
   }
-  if (op === "service.event.ack") {
-    keys(o, ["op", "name", "seq"], op);
-    if (typeof o.seq !== "number" || !Number.isSafeInteger(o.seq) || o.seq < 0)
-      invalid("service.event.ack seq must be a non-negative safe integer");
-    const name = str(o.name, "service.event.ack name", 80);
-    if (!DEVICE_SERVICE_ID_RE.test(name)) invalid("service.event.ack name must be a service id");
-    return { op, name, seq: o.seq };
+}
+
+interface ServeServiceOpOptions {
+  uploads?: ServiceUploads;
+  deadlineMs?: number;
+  timing?: ReceiptTiming;
+  launchSignal?: AbortSignal;
+}
+
+async function serveServiceEnsure(
+  services: ServiceSupervisor,
+  parsed: Extract<ServiceOpBody, { op: "service.ensure" }>,
+  signal: AbortSignal,
+  opts: ServeServiceOpOptions,
+): Promise<ServiceOpAnswer> {
+  if (parsed.upload) {
+    if (!opts.uploads) invalid("Service uploads require an active device connection");
+    signal.throwIfAborted();
+    parsed.spec.files = opts.uploads.take(
+      parsed.upload,
+      parsed.spec.name,
+      parsed.filesDigest,
+      parsed.spec.entry,
+    );
   }
-  return invalid(`Unknown service operation ${String(op)}`);
+  const wait =
+    parsed.host && !parsed.ifRunning && opts.deadlineMs !== undefined
+      ? AbortSignal.any([
+          signal,
+          AbortSignal.timeout(Math.max(1, opts.deadlineMs - DEADLINE_MARGIN_MS)),
+        ])
+      : signal;
+  const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
+    ...(opts.launchSignal && { launchSignal: opts.launchSignal }),
+    ...(parsed.placement && { placement: parsed.placement }),
+    ...(parsed.ifRunning && { ifRunning: true }),
+    ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
+  });
+  return { ok: true, result };
+}
+
+function serviceErrorKind(
+  error: unknown,
+): "invalid" | "unsupported" | "denied" | "files_needed" | "error" {
+  if (error instanceof ServiceFilesNeededError) return "files_needed";
+  if (error instanceof ServiceSpecError) return "invalid";
+  if (error instanceof SandboxRuntimeError) return "unsupported";
+  if (isSandboxScopeDeniedError(error)) return "denied";
+  return "error";
 }
 
 /**
@@ -372,51 +460,23 @@ export async function serveServiceOp(
   body: unknown,
   signal: AbortSignal,
   /** Waits that can outlast the request envelope end early enough to send a response. */
-  opts: {
-    uploads?: ServiceUploads;
-    deadlineMs?: number;
-    timing?: ReceiptTiming;
-    launchSignal?: AbortSignal;
-  } = {},
+  opts: ServeServiceOpOptions = {},
 ): Promise<ServiceOpAnswer> {
   try {
     const parsed = parseServiceOpBody(body);
-    if (!services)
+    if (!services) {
       return {
         ok: false,
         error: { kind: "unsupported", message: "This device program serves no device services" },
       };
+    }
     switch (parsed.op) {
       case "service.upload":
         if (!opts.uploads) invalid("Service uploads require an active device connection");
         signal.throwIfAborted();
         return { ok: true, result: opts.uploads.append(parsed) };
-      case "service.ensure": {
-        if (parsed.upload) {
-          if (!opts.uploads) invalid("Service uploads require an active device connection");
-          signal.throwIfAborted();
-          parsed.spec.files = opts.uploads.take(
-            parsed.upload,
-            parsed.spec.name,
-            parsed.filesDigest,
-            parsed.spec.entry,
-          );
-        }
-        const wait =
-          parsed.host && !parsed.ifRunning && opts.deadlineMs !== undefined
-            ? AbortSignal.any([
-                signal,
-                AbortSignal.timeout(Math.max(1, opts.deadlineMs - DEADLINE_MARGIN_MS)),
-              ])
-            : signal;
-        const result = await services.ensure(parsed.spec, parsed.rules.publicNetwork, wait, {
-          ...(opts.launchSignal && { launchSignal: opts.launchSignal }),
-          ...(parsed.placement && { placement: parsed.placement }),
-          ...(parsed.ifRunning && { ifRunning: true }),
-          ...(parsed.filesDigest !== undefined && { filesDigest: parsed.filesDigest }),
-        });
-        return { ok: true, result };
-      }
+      case "service.ensure":
+        return await serveServiceEnsure(services, parsed, signal, opts);
       case "service.stop":
         await services.stopSandbox(parsed.name, signal);
         return { ok: true, result: null };
@@ -427,13 +487,12 @@ export async function serveServiceOp(
       case "service.event.ack":
         await services.ackEvent(parsed.name, parsed.seq);
         return { ok: true, result: null };
-      case "service.network": {
+      case "service.network":
         if (!opts.timing) invalid("Missing service network delivery proof");
         return {
           ok: true,
           result: await services.syncNetwork(parsed.snapshot, opts.timing, signal),
         };
-      }
       case "service.request": {
         const timeoutMs =
           opts.deadlineMs === undefined
@@ -451,7 +510,7 @@ export async function serveServiceOp(
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (error instanceof HostConsentNeededError)
+    if (error instanceof HostConsentNeededError) {
       return {
         ok: false,
         error: {
@@ -462,19 +521,11 @@ export async function serveServiceOp(
           reason: error.reason,
         },
       };
+    }
     return {
       ok: false,
       error: {
-        kind:
-          error instanceof ServiceFilesNeededError
-            ? "files_needed"
-            : error instanceof ServiceSpecError
-              ? "invalid"
-              : error instanceof SandboxRuntimeError
-                ? "unsupported"
-                : isSandboxScopeDeniedError(error)
-                  ? "denied"
-                  : "error",
+        kind: serviceErrorKind(error),
         message,
       },
     };

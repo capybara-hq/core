@@ -583,25 +583,15 @@ export function withStateLock<T>(
   return withLockFile(stateLockPath(dir), fn, opts);
 }
 
-/** {@link withStateLock} on an explicit lock file (its directory is created). */
-export function withLockFile<T>(
+function acquireLockFd(
   lock: string,
-  fn: () => T,
-  opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
-): T {
-  const dir = dirname(lock);
-  // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
-  // process does, so a nested lock of the same directory is already held (several stores
-  // written under one lock: a consent switch and its revocation time, a check and its apply)
-  if (heldLocks.has(lock)) return fn();
-  const now = opts.now ?? Date.now;
-  const bootTime = opts.bootTime ?? bootTimeMs;
-  const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
-  mkdirDurable(dir);
+  deadline: number,
+  now: () => number,
+  bootTime: () => number,
+): number {
   for (;;) {
-    let fd: number;
     try {
-      fd = openSync(lock, "wx", 0o600);
+      return openSync(lock, "wx", 0o600);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       let st: { ino: number; mtimeMs: number };
@@ -623,33 +613,54 @@ export function withLockFile<T>(
         );
       }
       sleepSync(STATE_LOCK_RETRY_MS);
-      continue;
     }
-    let ino: number;
-    try {
-      writeSync(fd, String(process.pid));
-      ino = fstatSync(fd).ino;
-    } catch (e) {
-      closeSync(fd);
-      rmSync(lock, { force: true });
-      throw e;
-    }
-    heldLocks.add(lock);
-    try {
-      return fn();
-    } finally {
-      heldLocks.delete(lock);
-      try {
-        // Another process may have taken the lock over meanwhile: leave its file alone.
-        if (statSync(lock).ino === ino) rmSync(lock, { force: true });
-      } catch {
-        // Already gone.
-      }
-      try {
-        closeSync(fd);
-      } catch {
-        // `fn` ran (a write may have happened): a failed close must not turn it into an error
-      }
-    }
+  }
+}
+
+function releaseLockFd(lock: string, fd: number, ino: number): void {
+  try {
+    // Another process may have taken the lock over meanwhile: leave its file alone.
+    if (statSync(lock).ino === ino) rmSync(lock, { force: true });
+  } catch {
+    // Already gone.
+  }
+  try {
+    closeSync(fd);
+  } catch {
+    // `fn` ran (a write may have happened): a failed close must not turn it into an error
+  }
+}
+
+/** {@link withStateLock} on an explicit lock file (its directory is created). */
+export function withLockFile<T>(
+  lock: string,
+  fn: () => T,
+  opts: { waitMs?: number; now?: () => number; bootTime?: () => number } = {},
+): T {
+  const dir = dirname(lock);
+  // re-entrant within one synchronous call: `fn` runs to its end before anything else in this
+  // process does, so a nested lock of the same directory is already held (several stores
+  // written under one lock: a consent switch and its revocation time, a check and its apply)
+  if (heldLocks.has(lock)) return fn();
+  const now = opts.now ?? Date.now;
+  const bootTime = opts.bootTime ?? bootTimeMs;
+  const deadline = Date.now() + (opts.waitMs ?? STATE_LOCK_WAIT_MS);
+  mkdirDurable(dir);
+  const fd = acquireLockFd(lock, deadline, now, bootTime);
+  let ino: number;
+  try {
+    writeSync(fd, String(process.pid));
+    ino = fstatSync(fd).ino;
+  } catch (e) {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+    throw e;
+  }
+  heldLocks.add(lock);
+  try {
+    return fn();
+  } finally {
+    heldLocks.delete(lock);
+    releaseLockFd(lock, fd, ino);
   }
 }
