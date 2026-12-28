@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { type RawBuilder, sql } from "kysely";
 import type { LocalTitleCandidate } from "../../../db/kernel-schema.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import { currentCeiling } from "../external-actions.js";
@@ -13,6 +13,23 @@ export async function hasTitleAuthority(
   orgId: string,
   conversationId: string,
   candidate: LocalTitleCandidate,
+): Promise<boolean> {
+  return hasTitleReceipt(
+    db,
+    orgId,
+    conversationId,
+    candidate,
+    sql<boolean>`msg.closed_at IS NULL AND c.external_delivered_seq=1`,
+  );
+}
+
+/** The two phases share all launch evidence. Each must specify its own receipt state. */
+export async function hasTitleReceipt(
+  db: KernelDb,
+  orgId: string,
+  conversationId: string,
+  candidate: LocalTitleCandidate,
+  phase: RawBuilder<boolean>,
 ): Promise<boolean> {
   const { binding, accountId, deviceId, modeId, turnId } = candidate;
   if (!binding) return false;
@@ -31,11 +48,11 @@ export async function hasTitleAuthority(
       AND l.mode_id=${modeId} AND l.mode_revision=1
       AND l.binding_id=${bindingId} AND l.placement_id=${placementId} AND l.tree_id=${treeId}
       AND msg.id=${decisionId} AND msg.kind='message' AND msg.turn_id=${turnId}
-      AND msg.dispatched_at IS NOT NULL AND msg.closed_at IS NULL
+      AND msg.dispatched_at IS NOT NULL AND (${phase})
       AND msg.decision='{"outcome":"accepted","launch":true}'::jsonb
       AND msg.scope=jsonb_build_object('initiator','person','agent',b.required_scope->'agent',
         'mode',b.required_scope->'mode','root',b.required_scope->'root')
-      AND c.external_delivered_seq=1 AND ${currentObservationBinding}
+      AND ${currentObservationBinding}
   `.execute(db.db);
   const [row] = rows;
   return rows.length === 1 && !!row && row.epoch !== null && currentCeiling(row);

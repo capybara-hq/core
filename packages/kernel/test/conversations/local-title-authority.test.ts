@@ -8,7 +8,9 @@ import { TARGET_POINT } from "../../src/conversations/external/external-calls.js
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { createConversationTx } from "../../src/conversations/external/service/create.js";
 import { hasTitleAuthority } from "../../src/conversations/external/service/title-authority.js";
+import { hasSettledTitleAuthority } from "../../src/conversations/external/service/title-postclaim.js";
 import type { LocalTitleCandidate } from "../../src/db/kernel-schema.js";
+import { mirrorDecision } from "../../src/device-access/host-decisions.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
@@ -342,5 +344,162 @@ it("rejects a dead tree, acknowledged stop, invalid machine ceiling or revoked p
       .where("id", "=", modeId)
       .execute();
     expect(await check()).toBe(false);
+  });
+});
+
+async function settledAdmission() {
+  const f = await admission();
+  const { id, who, treeId, turnId, candidate, confirm } = f;
+  await confirm();
+  const sealed = { ...candidate, completion: { terminalSeq: 3, messageIds: [randomUUID()] } };
+  const conversation = () => db.updateTable("conversations").where("id", "=", id);
+  await conversation()
+    .set({ local_title_candidate: JSON.stringify(sealed), last_seq: 3, title_source: "generated" })
+    .execute();
+  const recheck = (value: LocalTitleCandidate = sealed) =>
+    hasSettledTitleAuthority(db, orgId, id, value);
+  expect(await recheck()).toBe(false);
+  await mirrorDecision(db.db, who, {
+    type: "external_turn",
+    payload: { state: "ended", treeId, turnId },
+  });
+  expect(await f.check()).toBe(false);
+  expect(await recheck()).toBe(true);
+  return { ...f, conversation, recheck, sealed };
+}
+
+it("requires the same sealed first exchange after terminal cleanup and on later turns", async () => {
+  await withOrgScope(orgId, async () => {
+    const { id, sealed, candidate, message, conversation, recheck } = await settledAdmission();
+    expect(await recheck(candidate)).toBe(false);
+    expect(await recheck({ ...sealed, completion: { ...sealed.completion, terminalSeq: 4 } })).toBe(
+      false,
+    );
+    expect(
+      await recheck({ ...sealed, completion: { terminalSeq: 3, messageIds: [randomUUID()] } }),
+    ).toBe(false);
+    expect(await hasSettledTitleAuthority(db, randomUUID(), id, sealed)).toBe(false);
+    expect(await hasSettledTitleAuthority(db, orgId, randomUUID(), sealed)).toBe(false);
+    await conversation().set({ external_delivered_seq: 2, last_seq: 5 }).execute();
+    expect(await recheck()).toBe(true);
+    await message().set({ decision: '{"outcome":"accepted"}' }).execute();
+    expect(await recheck()).toBe(false);
+    await message().set({ decision: accepted, scope: "{}" }).execute();
+    expect(await recheck()).toBe(false);
+  });
+});
+
+it("rejects incomplete evidence even when it matches the stored marker", async () => {
+  await withOrgScope(orgId, async () => {
+    const { conversation, candidate, recheck, sealed } = await settledAdmission();
+    const messageIds = sealed.completion.messageIds;
+    for (const invalid of [
+      candidate,
+      { ...sealed, completion: { terminalSeq: 2, messageIds } },
+      { ...sealed, completion: { terminalSeq: 3, messageIds: [] } },
+      { ...sealed, completion: { terminalSeq: 4, messageIds: [...messageIds, ...messageIds] } },
+      { ...sealed, completion: { terminalSeq: 3, messageIds: ["bad id"] } },
+      { ...sealed, completion: { terminalSeq: 9, messageIds } },
+    ]) {
+      await conversation()
+        .set({ local_title_candidate: JSON.stringify(invalid), last_seq: 5 })
+        .execute();
+      expect(await recheck(invalid)).toBe(false);
+    }
+  });
+});
+
+it("rejects oversized first turns even when the log has advanced", async () => {
+  await withOrgScope(orgId, async () => {
+    const { conversation, recheck, sealed } = await settledAdmission();
+    const atLimit = { ...sealed, completion: { ...sealed.completion, terminalSeq: 128 } };
+    await conversation()
+      .set({ local_title_candidate: JSON.stringify(atLimit), last_seq: 130 })
+      .execute();
+    expect(await recheck(atLimit)).toBe(true);
+    const oversized = { ...sealed, completion: { ...sealed.completion, terminalSeq: 129 } };
+    await conversation()
+      .set({ local_title_candidate: JSON.stringify(oversized), last_seq: 130 })
+      .execute();
+    expect(await recheck(oversized)).toBe(false);
+  });
+});
+
+it("rejects stale title work after a rename, archive, deletion or marker loss", async () => {
+  await withOrgScope(orgId, async () => {
+    const { conversation, recheck } = await settledAdmission();
+    await conversation().set({ title_source: "manual" }).execute();
+    expect(await recheck()).toBe(false);
+    await conversation().set({ title_source: "generated", archived_at: new Date() }).execute();
+    expect(await recheck()).toBe(false);
+    await conversation().set({ archived_at: null, deleted_at: new Date() }).execute();
+    expect(await recheck()).toBe(false);
+    await conversation().set({ deleted_at: null }).execute();
+    expect(await recheck()).toBe(true);
+    await conversation().set({ local_title_candidate: null }).execute();
+    expect(await recheck()).toBe(false);
+  });
+});
+
+it("rechecks the active owner and live membership before releasing title inputs", async () => {
+  await withOrgScope(orgId, async () => {
+    const { recheck } = await settledAdmission();
+    const rollback = new Error("rollback membership changes");
+    await expect(
+      k.app.get(TransactionHost).run(async () => {
+        await db
+          .updateTable("accounts")
+          .set({ status: "disabled" })
+          .where("id", "=", accountId)
+          .execute();
+        expect(await recheck()).toBe(false);
+        await db
+          .updateTable("accounts")
+          .set({ status: "active" })
+          .where("id", "=", accountId)
+          .execute();
+        await db
+          .updateTable("orgs")
+          .set({ deleted_at: new Date() })
+          .where("id", "=", orgId)
+          .execute();
+        expect(await recheck()).toBe(false);
+        await db.updateTable("orgs").set({ deleted_at: null }).where("id", "=", orgId).execute();
+        expect(await recheck()).toBe(true);
+        await db
+          .deleteFrom("memberships")
+          .where("org_id", "=", orgId)
+          .where("account_id", "=", accountId)
+          .execute();
+        expect(await recheck()).toBe(false);
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+    expect(await recheck()).toBe(true);
+  });
+});
+
+it("rejects a changed binding, a closed device ceiling and a revoked original mode", async () => {
+  await withOrgScope(orgId, async () => {
+    const { sealed, modeId, machineId, recheck, conversation } = await settledAdmission();
+    const changed = { ...sealed, binding: { ...sealed.binding, bindingId: randomUUID() } };
+    await conversation()
+      .set({ local_title_candidate: JSON.stringify(changed) })
+      .execute();
+    expect(await recheck(changed)).toBe(false);
+    await conversation()
+      .set({ local_title_candidate: JSON.stringify(sealed) })
+      .execute();
+    const machine = () => db.updateTable("device_machines").where("id", "=", machineId);
+    await machine().set({ revoked_at: new Date() }).execute();
+    expect(await recheck()).toBe(false);
+    await machine().set({ revoked_at: null }).execute();
+    expect(await recheck()).toBe(true);
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "archived" })
+      .where("id", "=", modeId)
+      .execute();
+    expect(await recheck()).toBe(false);
   });
 });

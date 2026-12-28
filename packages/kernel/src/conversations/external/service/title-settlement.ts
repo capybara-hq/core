@@ -7,7 +7,7 @@ import { assessTitleBatch, type TitleBatch } from "./title-batch.js";
 
 // Bound the extra read under the conversation lock, including activity and request payloads.
 // Never truncate the evidence interval to fit. An oversized turn keeps its placeholder.
-const MAX_PREFIX_EVENTS = 128;
+export const MAX_PREFIX_EVENTS = 128;
 
 async function completedExchange(
   db: KernelDb,
