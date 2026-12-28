@@ -192,16 +192,11 @@ export async function holdRotatingStartTx(
   d: ExternalCallJobData,
   conv: LocalDeliveryConversation,
   messageId: string,
-): Promise<boolean> {
-  if (d.call !== "start" || d.seq !== 1 || !conv.device_id) return false;
+): Promise<"clear" | "expired" | "held"> {
+  if (d.call !== "start" || d.seq !== 1 || !conv.device_id) return "clear";
   const consent = await firstConsent(db.db, d.orgId, d.conversationId, messageId);
-  if (
-    consent?.state !== "approved" ||
-    !consent.live ||
-    consent.deviceId !== conv.device_id ||
-    consent.accountId !== conv.account_id
-  )
-    return false;
+  if (!consent?.live || consent.state !== "approved") return "expired";
+  if (consent.deviceId !== conv.device_id || consent.accountId !== conv.account_id) return "clear";
   const who = { orgId: d.orgId, deviceId: conv.device_id, accountId: conv.account_id };
   const current = await readEnrollment(db.db, who);
   if (
@@ -210,7 +205,7 @@ export async function holdRotatingStartTx(
     current.ceiling.revision !== consent.ceilingRevision ||
     !(await serverAllows(db.db, who, "service", LOCAL_SERVICE, consent.digest))
   )
-    return false;
+    return "clear";
 
   // Compare the approved plan in Postgres. A stopped predecessor can also lead to an
   // install advertised as restarting (generation > 1 even without rotation_from).
@@ -223,18 +218,18 @@ export async function holdRotatingStartTx(
         .onRef("c.account_id", "=", "p.account_id"),
     )
     .select(
-      sql<Date>`date_bin(interval '5 seconds', clock_timestamp(), timestamptz 'epoch')
-      + interval '10 seconds'`.as("wake"),
+      sql<Date | null>`CASE WHEN c.expires_at > clock_timestamp() THEN date_bin(interval '5 seconds', clock_timestamp(), timestamptz 'epoch')
+      + interval '10 seconds' END`.as("wake"),
     )
     .where("c.org_id", "=", d.orgId)
     .where("c.id", "=", consent.id)
-    .where("c.expires_at", ">", sql<Date>`clock_timestamp()`)
     .where("p.org_id", "=", d.orgId)
     .where("p.extension", "=", "local-agents")
     .where("p.service", "=", "agents")
     .where("p.machine_id", "=", consent.machineId)
     .where("p.epoch", "=", consent.epoch)
     .where(sql<boolean>`(p.status IN ('sealed', 'retiring', 'retired')
+      OR (p.status = 'stopped' AND p.next_spec IS NOT NULL)
       OR (p.status = 'installing' AND p.generation > 1))`)
     .where(sql<boolean>`(
       p.next_spec - 'revisions' = c.scope - 'revisions'
@@ -255,11 +250,12 @@ export async function holdRotatingStartTx(
       ),
     )
     .executeTakeFirst();
-  if (!rotation) return false;
+  if (!rotation) return "clear";
 
   // One five-second window ahead, even near expiry. The independent expiry job remains
   // owed and the wake never reuses the id of the job that is currently running.
   const wake = rotation.wake;
+  if (!wake) return "expired";
   await outbox.add({
     ...externalCallJob(
       { orgId: d.orgId, conversationId: d.conversationId, call: "start", seq: 1 },
@@ -267,7 +263,7 @@ export async function holdRotatingStartTx(
     ),
     runAt: wake,
   });
-  return true;
+  return "held";
 }
 
 export async function hasRestartingPlacement(

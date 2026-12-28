@@ -495,12 +495,14 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
-    if (
-      plan.startedApproved &&
-      plan.localMessage &&
-      (await this.holdRotatingStart(d, plan.conv, plan.localMessage))
-    )
-      return "held";
+    if (plan.startedApproved && plan.localMessage) {
+      const result = await this.holdRotatingStart(d, plan.conv, plan.localMessage);
+      if (result === "held") return "held";
+      if (result === "expired") {
+        await this.deliveryOutcomeDeps().dropAndNotify(d, plan.seq);
+        return;
+      }
+    }
     try {
       const provider = await resolveDeliveryProvider(this.points, d, plan.cursor, plan.ext);
       // the owner's own message, carried by this job: the owner acts on the conversation's device
@@ -533,7 +535,7 @@ export class ExternalConversationsService {
     d: ExternalCallJobData,
     conv: LocalDeliveryConversation,
     messageId: string,
-  ): Promise<boolean> {
+  ) {
     return holdRotatingStartTx(this.db, this.outbox, d, conv, messageId);
   }
 

@@ -31,8 +31,9 @@ import {
   type DeviceAccessCaller,
   DeviceAccessService,
 } from "../../src/device-access/device-access.service.js";
-import { hostPlan } from "../../src/device-access/host-intents.js";
+import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
+import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
@@ -647,7 +648,10 @@ it("rejects an unconfirmed local project before target discovery and again at co
   }
 });
 
-async function localStart(reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true })) {
+async function localStart(
+  reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
+  beforeEnsure?: () => Promise<void>,
+) {
   const programRunId = randomUUID();
   const m = await placed({ via: a, programRunId });
   const service = "local-agents.agents";
@@ -656,8 +660,9 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
   const handle = hostMachine(deviceId, machineId, EXT);
   const received: ServiceAdmission[] = [];
   const respond = async (raw: unknown) => {
-    const result = await handle(raw);
     const body = raw as { op: string; name: string; admission?: unknown };
+    if (body.op === "service.ensure") await beforeEnsure?.();
+    const result = await handle(raw);
     if (body.op !== "service.request" || body.name !== service || !(result as { ok?: boolean }).ok)
       return result;
     const admission = parseServiceAdmission(body.admission);
@@ -881,7 +886,7 @@ async function seedPredecessor(
   return predecessor;
 }
 
-it.each(["ready", "expired"])(
+it.each(["ready", "expired", "during ensure", "during claim"])(
   "holds an approved start before calling the target while the old digest rotates (%s)",
   async (outcome) => {
     const start = await localStart();
@@ -925,13 +930,16 @@ it.each(["ready", "expired"])(
       const data = { orgId, conversationId, call: "start" as const, seq: 1 };
       expect(delayed?.data).toEqual(data);
       expect((delayed?.runAt?.getTime() ?? -1) % 5000).toBe(0);
-      if (outcome === "expired") {
+      const expire = async () => {
         await db
           .updateTable("device_host_decisions")
           .set({ expires_at: sql<Date>`clock_timestamp() - interval '1 minute'` })
           .where("org_id", "=", orgId)
           .where("id", "=", pending.id)
           .execute();
+      };
+      if (outcome === "expired") {
+        await expire();
         await waitFor(
           async () => {
             await withOrgScope(orgId, () =>
@@ -959,9 +967,45 @@ it.each(["ready", "expired"])(
       const other = a.app.get(HostPlacements);
       expect(await withOrgScope(orgId, () => other.retire(key))).toBe(true);
       expect(await withOrgScope(orgId, () => other.replace(key))).toBe(true);
+      if (outcome === "during ensure") {
+        const intents = a.app.get(HostIntents);
+        const prepare = intents.prepare.bind(intents);
+        const spy = vi.spyOn(intents, "prepare").mockImplementationOnce(async (...args) => {
+          await expire();
+          return prepare(...args);
+        });
+        onTestFinished(() => {
+          spy.mockRestore();
+        });
+      }
+      if (outcome === "during claim") {
+        const admissions = a.app.get(LocalAdmissions);
+        const prepare = admissions.prepare.bind(admissions);
+        const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
+          await expire();
+          return prepare(...args);
+        });
+        onTestFinished(() => {
+          spy.mockRestore();
+        });
+      }
       await withOrgScope(orgId, () =>
         a.app.get(ExternalConversationsService).deliver(data, true, AbortSignal.timeout(10000)),
       );
+      if (outcome !== "ready") {
+        expect(await delivered(-1)).toBe(true);
+        expect(received).toHaveLength(0);
+        expect(
+          await db
+            .selectFrom("device_host_decisions")
+            .select("id")
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .where("kind", "=", "message")
+            .execute(),
+        ).toEqual([]);
+        return;
+      }
       expect(await delivered(1)).toBe(true);
       expect(received).toHaveLength(1);
       expect(received[0]?.action).toMatchObject({ kind: "launch", messageId });
@@ -974,11 +1018,61 @@ it.each(["ready", "expired"])(
   },
 );
 
-it("stops an unsent predecessor install on approval and launches the first start fresh", async () => {
-  const start = await localStart();
-  const { messageId, second, pending, decisions, received, delivered, redeliver } = start;
+it("holds a start across an unsent predecessor stop and the independent fresh install", async () => {
+  const installing = gate();
+  const release = gate();
+  const start = await localStart(undefined, async () => {
+    installing.open();
+    await release.promise;
+  });
+  const {
+    deviceId,
+    accountId,
+    messageId,
+    second,
+    pending,
+    decisions,
+    received,
+    delivered,
+    redeliver,
+  } = start;
   const predecessor = await seedPredecessor(start, "installing");
   const rotations = vi.spyOn(a.app.get(HostPlacements), "replace");
+  const intent = vi
+    .spyOn(b.app.get(HostServiceAccess), "retryHostIntent")
+    .mockResolvedValue(undefined);
+  const targets = await Promise.all(
+    [a, b].map(async (kernel) => {
+      const provider = await withOrgScope(orgId, () =>
+        kernel.app
+          .get(ExtensionPointDefaults)
+          .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+      );
+      if (!provider) throw Error("Missing local target");
+      const launch = provider.impl.start.bind(provider.impl);
+      return vi.spyOn(provider.impl, "start").mockImplementation(async (call) => {
+        const devices = await kernel.app
+          .get(HostServiceAccess)
+          .personalDevices(
+            {
+              ...CALLER,
+              extension: "local-agents",
+              services: ["agents"],
+              hostServices: ["agents"],
+            },
+            { orgId, accountId },
+          );
+        const device = devices.find((d) => d.deviceId === deviceId);
+        if (
+          device?.restartingHostServices?.includes("agents") ||
+          device?.hostServiceStarts?.filter((s) => s.service === "agents" && s.state === "running")
+            .length !== 1
+        )
+          return;
+        await launch(call);
+      });
+    }),
+  );
   try {
     const approved = await second({
       method: "POST",
@@ -997,7 +1091,17 @@ it("stops an unsent predecessor install on approval and launches the first start
           .executeTakeFirst()
       )?.status;
     expect(await status()).toBe("stopped");
-    // the approved decision brings its own start: the first message launches on a new placement
+    await redeliver(1, true);
+    expect(await delivered(0)).toBe(true);
+    const install = withOrgScope(orgId, () =>
+      a.app.get(HostServiceAccess).retryHostIntent({ orgId, intentId: pending.id }),
+    );
+    await Promise.race([install, installing.promise]);
+    await redeliver(1, true);
+    expect(await delivered(0)).toBe(true);
+    for (const target of targets) expect(target).not.toHaveBeenCalled();
+    release.open();
+    await install;
     await waitFor(
       async () => {
         await redeliver(1, true);
@@ -1011,6 +1115,9 @@ it("stops an unsent predecessor install on approval and launches the first start
     expect(received[0]?.placementId).not.toBe(predecessor);
     expect(rotations).not.toHaveBeenCalled();
   } finally {
+    release.open();
+    intent.mockRestore();
+    for (const target of targets) target.mockRestore();
     rotations.mockRestore();
   }
 });

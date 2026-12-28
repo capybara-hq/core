@@ -478,19 +478,6 @@ export class LocalAdmissions {
         invocation.messageId !== req.messageId
       )
         throw reject();
-      if (invocation.call === "start") {
-        const consent = await firstConsent(this.db, orgId, conversationId, req.messageId);
-        if (
-          consent &&
-          (consent.state !== "approved" ||
-            consent.accountId !== accountId ||
-            consent.deviceId !== deviceId ||
-            consent.digest !== placement.digest ||
-            consent.machineId !== placement.machine_id ||
-            consent.epoch !== placement.epoch)
-        )
-          throw reject();
-      }
       // A queued message is bound to the exact decision at ingress, never a clock comparison.
       const message = await this.db
         .selectFrom("conversation_events")
@@ -536,6 +523,22 @@ export class LocalAdmissions {
         .onConflict((oc) => oc.doNothing())
         .returning("id")
         .executeTakeFirst();
+      // Check at the claim, after any waits. A stale fresh insert rolls back with
+      // this transaction. A duplicate still needs the exact recovery proof below.
+      if (invocation.call === "start") {
+        const consent = await firstConsent(this.db, orgId, conversationId, req.messageId);
+        if (
+          consent &&
+          ((inserted && !consent.live) ||
+            consent.state !== "approved" ||
+            consent.accountId !== accountId ||
+            consent.deviceId !== deviceId ||
+            consent.digest !== placement.digest ||
+            consent.machineId !== placement.machine_id ||
+            consent.epoch !== placement.epoch)
+        )
+          throw reject();
+      }
       if (!inserted) {
         // An immutable claim survives arbitrary redelivery. Only the exact prior refusal can be reclaimed.
         const old = await this.db
