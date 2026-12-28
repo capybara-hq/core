@@ -146,6 +146,10 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
     const { pgc, rd, k, get } = await boot();
     let probePool: ReturnType<typeof createDb> | undefined;
     try {
+      const healthy = await get("/readyz");
+      expect(healthy.statusCode).toBe(200);
+      expect(healthy.json()).toEqual({ ok: true, pg: "ok", redis: "ok", storage: "ok" });
+
       // Dropping the kernel database also fences the profile lease and closes HTTP.
       // Give only the readiness query a database that PostgreSQL will reject.
       const probe = await createFreshDatabase(pgc.url);
@@ -159,8 +163,11 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
       expect(r.body).not.toContain("postgres://");
       expect((await get("/healthz")).statusCode).toBe(200);
     } finally {
-      await k.close();
-      await Promise.all([probePool?.destroy(), pgc.stop(), rd.stop()]);
+      try {
+        await k.close();
+      } finally {
+        await Promise.all([probePool?.destroy(), pgc.stop(), rd.stop()]);
+      }
     }
   });
 
