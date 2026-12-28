@@ -69,6 +69,12 @@ for (const width of [320, 600]) {
     const toast = page.locator('.cb-toast[data-kind="success"]');
     const undo = toast.getByRole("button", { name: "撤销" });
     await expect(undo).toBeVisible();
+    // A model identifier can exceed the space between the icon and the undo target.
+    const message = toast.locator(".cb-toast-msg");
+    await message.evaluate((el) => {
+      el.textContent = 'Removed "my_model_name_with_a_long_suffix".';
+    });
+    expect(await message.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     const target = await undo.boundingBox();
     const close = await toast.locator(".cb-toast-close button").boundingBox();
     if (!target || !close) throw new Error("Missing toast targets");

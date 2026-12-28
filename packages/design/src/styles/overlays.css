@@ -533,6 +533,9 @@
   cursor: pointer;
 }
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-toast-msg {
+    overflow-wrap: anywhere;
+  }
   .cb-toast-action {
     min-width: var(--cb-touch-hit);
     min-height: var(--cb-touch-hit);
