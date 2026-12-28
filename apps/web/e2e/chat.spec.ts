@@ -429,6 +429,18 @@ for (const touch of [false, true]) {
           }),
         )
         .toBe(true);
+      if (!touch) {
+        const highlight = await head.evaluate((el) => {
+          const style = getComputedStyle(el, "::before");
+          return {
+            inset: [style.marginInlineStart, style.marginInlineEnd],
+            color: style.backgroundColor,
+          };
+        });
+        expect(highlight.inset).toEqual(["4px", "4px"]);
+        expect(highlight.color).not.toBe("rgba(0, 0, 0, 0)");
+        await expect(head).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      }
       const chips = head.locator(".cb-process-chips");
       const before = await chips.boundingBox();
       await head.click();

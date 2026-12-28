@@ -2976,7 +2976,23 @@ button.cb-file-card:focus-visible {
   border-radius: var(--cb-radius-sm);
 }
 @media (hover: hover) {
-  .cb-process-head > button.cb-tool-line:hover,
+  /* Keep the outer hit area and chip axis while tightening only the summary highlight. */
+  .cb-process-head > button.cb-tool-line {
+    position: relative;
+    isolation: isolate;
+    &::before {
+      content: "";
+      position: absolute;
+      inset: var(--cb-process-inset, 0) 0;
+      margin-inline: var(--cb-space-1);
+      border-radius: inherit;
+      pointer-events: none;
+      z-index: -1;
+    }
+    &:hover::before {
+      background: var(--cb-hover);
+    }
+  }
   .cb-rail-body .cb-tool-group > button.cb-tool-line:hover {
     background: var(--cb-hover);
   }
@@ -3198,6 +3214,7 @@ button.cb-file-card:focus-visible {
   /* Paint a dense feedback surface inside the full hit target. */
   .cb-process-head > button.cb-tool-line,
   .cb-rail-body .cb-tool-group > button.cb-tool-line {
+    --cb-process-inset: max(2px, calc((var(--cb-row-dense) - 34px) / 2));
     position: relative;
     &:is(:hover, :focus-visible, [aria-expanded="true"]) {
       background: transparent;
@@ -3206,7 +3223,7 @@ button.cb-file-card:focus-visible {
     &::after {
       content: "";
       position: absolute;
-      inset: max(2px, calc((var(--cb-row-dense) - 34px) / 2)) 0;
+      inset: var(--cb-process-inset) 0;
       pointer-events: none;
       border-radius: inherit;
     }
@@ -3214,10 +3231,10 @@ button.cb-file-card:focus-visible {
       outline: 1px solid var(--cb-accent);
       outline-offset: -1px;
     }
-    @media (hover: hover) {
-      &:hover::after {
-        background: var(--cb-hover);
-      }
+  }
+  @media (hover: hover) {
+    .cb-rail-body .cb-tool-group > button.cb-tool-line:hover::after {
+      background: var(--cb-hover);
     }
   }
   .cb-run-divider {
