@@ -869,6 +869,8 @@ type EventBody =
         state: "ended" | "failed";
         turnId?: string;
         treeId?: string;
+        /** Context tokens reported at the end of a successful, bound turn. */
+        contextWindow?: { used: number; total: number };
         code?: ExternalTurnFailureCode;
         diagnostic?: string;
         error?: string;
