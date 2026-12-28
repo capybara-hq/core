@@ -404,6 +404,27 @@
   font-weight: 400;
   color: var(--cb-faint);
 }
+/* Fade only the links. Masking the sticky row would also expose the content scrolling behind
+   it. Each overlay cancels its own width and the extra flex gap so the links never move. */
+.cb-settings-nav[data-fade-start="true"]::before,
+.cb-settings-nav[data-fade-end="true"]::after {
+  content: var(--cb-nav-fade, none);
+  position: sticky;
+  z-index: 1;
+  pointer-events: none;
+  flex: 0 0 var(--cb-space-6);
+  align-self: stretch;
+}
+.cb-settings-nav[data-fade-start="true"]::before {
+  left: 0;
+  margin-right: calc(-1 * (var(--cb-space-6) + var(--cb-space-1)));
+  background: linear-gradient(to right, var(--cb-bg), transparent);
+}
+.cb-settings-nav[data-fade-end="true"]::after {
+  right: 0;
+  margin-left: calc(-1 * (var(--cb-space-6) + var(--cb-space-1)));
+  background: linear-gradient(to left, var(--cb-bg), transparent);
+}
 /* Stacked above the content (medium, or a frame too narrow for the column) the sub-nav stays in
    view as the phones' row below, at the desktop sizes (#1772): one sideways-scrolling row of its
    items (no group labels, 30 px items, the scroll hint on a clipped edge) sticky at the top of the
@@ -413,6 +434,7 @@
    items. The phones' rules below take the same properties at the touch sizes. */
 @media (max-width: 840px) {
   .cb-settings-nav {
+    --cb-nav-fade: "";
     position: sticky;
     top: calc(-1 * var(--cb-space-1));
     margin-top: calc(-1 * var(--cb-space-1));
@@ -431,34 +453,6 @@
   }
   .cb-settings-nav-group {
     display: none;
-  }
-  .cb-settings-nav[data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(to right, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"] {
-    -webkit-mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-    mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"][data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
   }
   .cb-settings-nav-item {
     flex: none;
@@ -480,6 +474,7 @@
 }
 @container cb-body (max-width: 751px) {
   .cb-settings-nav {
+    --cb-nav-fade: "";
     position: sticky;
     top: calc(-1 * var(--cb-space-1));
     margin-top: calc(-1 * var(--cb-space-1));
@@ -498,34 +493,6 @@
   }
   .cb-settings-nav-group {
     display: none;
-  }
-  .cb-settings-nav[data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(to right, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"] {
-    -webkit-mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-    mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"][data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
   }
   .cb-settings-nav-item {
     flex: none;
@@ -570,35 +537,6 @@
   }
   .cb-settings-nav-group {
     display: none;
-  }
-  /* The scroll hint of tab rows (spec §6.4): an edge with items scrolled out of view fades. */
-  .cb-settings-nav[data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(to right, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"] {
-    -webkit-mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-    mask-image: linear-gradient(to left, black calc(100% - var(--cb-space-6)), transparent);
-  }
-  .cb-settings-nav[data-fade-start="true"][data-fade-end="true"] {
-    -webkit-mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
-    mask-image: linear-gradient(
-      to right,
-      transparent,
-      black var(--cb-space-6),
-      black calc(100% - var(--cb-space-6)),
-      transparent
-    );
   }
   /* A tab of the row (spec §2.5 "Mobile sizes"): touch.hit high, padded wider than tall. */
   .cb-settings-nav-item {
