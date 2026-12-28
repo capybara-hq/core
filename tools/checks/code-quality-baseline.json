@@ -1206,11 +1206,6 @@
   "packages/kernel/src/catalog/component-scope.controller.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/catalog/component-scope.service.ts": {
-    "lines": 1573,
-    "complexFunctions": 2,
-    "nestedTernaries": 9
-  },
   "packages/kernel/src/catalog/component-state.ts": {
     "nestedTernaries": 1
   },
@@ -1258,10 +1253,6 @@
   "packages/kernel/src/channels/cards.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 4
-  },
-  "packages/kernel/src/channels/connections.service.ts": {
-    "lines": 1489,
-    "complexFunctions": 1
   },
   "packages/kernel/src/channels/inbound.ts": {
     "complexFunctions": 1
@@ -1365,10 +1356,6 @@
   "packages/kernel/src/db/sql-statements.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/device-access/device-access.service.ts": {
-    "lines": 1693,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/device-access/host-intents.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
@@ -1386,9 +1373,6 @@
   },
   "packages/kernel/src/devices/device-project-files.service.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/devices/devices.service.ts": {
-    "lines": 1625
   },
   "packages/kernel/src/devices/grant-worker.ts": {
     "complexFunctions": 1
@@ -1482,11 +1466,6 @@
     "lines": 1234,
     "complexFunctions": 3
   },
-  "packages/kernel/src/extensions/admin-ops.ts": {
-    "lines": 1742,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/extensions/admin-view.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
@@ -1539,10 +1518,6 @@
   },
   "packages/kernel/src/extensions/isolated/authorization.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/extensions/isolated/broker.ts": {
-    "lines": 1633,
-    "complexFunctions": 3
   },
   "packages/kernel/src/extensions/isolated/callback-scheduler.ts": {
     "complexFunctions": 1,
@@ -1747,11 +1722,6 @@
   },
   "packages/kernel/src/extensions/revision-approvals.ts": {
     "lines": 1070,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/extensions/revision-grants.ts": {
-    "lines": 1507,
-    "complexFunctions": 2,
     "nestedTernaries": 2
   },
   "packages/kernel/src/extensions/revision-review.ts": {
@@ -1973,11 +1943,6 @@
   "packages/kernel/src/retention/purge-batch.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/context/build.ts": {
-    "lines": 1555,
-    "complexFunctions": 4,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/runtime/context/compaction.ts": {
     "lines": 857,
     "complexFunctions": 1,
@@ -2043,11 +2008,6 @@
   "packages/kernel/src/runtime/run-queue.ts": {
     "lines": 1146,
     "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/run-worker.ts": {
-    "lines": 1564,
-    "complexFunctions": 3,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/runtime/subagents/definition.ts": {
     "complexFunctions": 1,
@@ -2132,11 +2092,6 @@
     "lines": 1275,
     "complexFunctions": 3,
     "nestedTernaries": 6
-  },
-  "packages/kernel/src/sandbox/operation-intents.ts": {
-    "lines": 1480,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/sandbox/permission-authority-lock.ts": {
     "complexFunctions": 1
@@ -2636,18 +2591,8 @@
   "packages/testing/src/isolation-load/replica-worker.ts": {
     "complexFunctions": 1
   },
-  "packages/testing/src/isolation-load/report.ts": {
-    "lines": 1646,
-    "complexFunctions": 4,
-    "nestedTernaries": 1
-  },
   "packages/testing/src/isolation-load/rolling.ts": {
     "complexFunctions": 1
-  },
-  "packages/testing/src/isolation-load/run.ts": {
-    "lines": 1603,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
   },
   "packages/testing/src/isolation-load/scale-worker.ts": {
     "complexFunctions": 2,
