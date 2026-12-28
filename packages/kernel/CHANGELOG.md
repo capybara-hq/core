@@ -1,5 +1,23 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.237
+
+### Patch Changes
+
+- 08f9067: Check the current service placement, enrollment and revision grant before accepting local observation identities. This does not enable device traffic.
+- 4b951c8: Preserve context usage and capacity on completed external turns with both tree and turn IDs. Ignore malformed readings without losing the turn.
+- ca65184: Add read-only validation of current local conversation bindings for process observations. This does not enable new device traffic.
+- a657fd9: Prepare authenticated local status scheduling and limit early challenges across reconnects. No gateway or device traffic is enabled.
+- 82b724d: Add lease-bound connection and service generation checks for local process observations. The gateway does not enable observation traffic yet.
+- c9bd1f6: Prepare a bounded validation queue and fragment local status challenges to fit the negotiated reply budget. No gateway traffic is enabled.
+- 66c0a7b: Negotiate local activity observations on authenticated device connections that explicitly offer support. Keep observation traffic separate from stream data and stop requests.
+- e5a888d: Mark new replies as unread in the location sidebar until the owner sees the end of the latest reply. Keep existing history clear and protect newer replies when an older tab catches up.
+- 4409e4a: Show running and idle indicators in the grouped sidebar when a connected device has supplied fresh evidence for the current user. Clear expired indicators without inferring that the process stopped. This release does not enable device reporting.
+- Updated dependencies [6551543]
+- Updated dependencies [d232373]
+- Updated dependencies [274fb04]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.161
+
 ## 0.1.0-rc.236
 
 ### Patch Changes

@@ -183,6 +183,7 @@ function SectionFrame({
 }
 
 export function PlatformLoginMethodsView() {
+  const zh = useLocale() === "zh";
   const t = useTranslations("platformCapability");
   const gate = useAdmin();
   if (gate.kind === "pending") return null;
@@ -191,7 +192,11 @@ export function PlatformLoginMethodsView() {
     <SectionFrame section="loginMethods">
       <LoginMethodsSection />
       <FormSection id="builtin-login" title={t("builtinLogin")}>
-        <KeyValue rows={[{ k: t("passwordLogin"), v: t("passwordPolicy") }]} />
+        <KeyValue
+          wrap
+          keyWidth={zh ? "10ch" : "20ch"}
+          rows={[{ k: t("passwordLogin"), v: t("passwordPolicy") }]}
+        />
       </FormSection>
     </SectionFrame>
   );

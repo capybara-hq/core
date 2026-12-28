@@ -58,6 +58,7 @@
   "conversations/event-people.test.ts",
   "conversations/events.test.ts",
   "conversations/external-options.unit.test.ts",
+  "conversations/external-title-input.unit.test.ts",
   "conversations/inline-tokens.unit.test.ts",
   "conversations/prompt-suggestion-request.test.ts",
   "ctx/device-provider-check.test.ts",

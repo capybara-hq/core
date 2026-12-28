@@ -110,7 +110,9 @@ export type ComposerSelection = {
 
 /** Context and account limits are independent. A zero remaining ratio means depleted. */
 export type ComposerUsage = {
-  context?: { pct: number; over: boolean } | { used: number; total: number; over?: boolean };
+  context?:
+    | { pct: number; over: boolean }
+    | { used: number; total: number; over?: boolean; lastResponse?: true };
   onCompact?(): Promise<void>;
   accountWindows?: readonly {
     id: string;

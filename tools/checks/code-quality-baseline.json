@@ -576,7 +576,6 @@
     "nestedTernaries": 1
   },
   "apps/web/src/components/plugins/ExtensionTab.tsx": {
-    "lines": 845,
     "nestedTernaries": 6
   },
   "apps/web/src/components/plugins/PackagePermissions.tsx": {
@@ -1117,10 +1116,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 3
   },
-  "packages/device/src/services/supervisor.ts": {
-    "lines": 2483,
-    "complexFunctions": 5
-  },
   "packages/device/src/staged-connect.ts": {
     "complexFunctions": 1
   },
@@ -1288,11 +1283,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/catalog/plugin-upgrade.ts": {
-    "lines": 2473,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/requests.service.ts": {
     "lines": 1647,
     "complexFunctions": 2,
@@ -1389,11 +1379,6 @@
   },
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/external/external-conversations.service.ts": {
-    "lines": 2353,
-    "complexFunctions": 3,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/conversations/files.ts": {
     "nestedTernaries": 5
@@ -2243,11 +2228,6 @@
   "packages/kernel/src/sandbox/provider-emergency-stop.ts": {
     "lines": 966,
     "nestedTernaries": 4
-  },
-  "packages/kernel/src/sandbox/provider-transports/docker.ts": {
-    "lines": 2502,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
   },
   "packages/kernel/src/sandbox/provider-transports/e2b-endpoint.ts": {
     "complexFunctions": 2

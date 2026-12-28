@@ -63,3 +63,77 @@ intact. Never trigger a fresh suggestion on archive restoration or later turns.
   No synthetic local run or general chat prompt change.
 - Tests. Cover deterministic races and policy boundaries on two replicas.
 - A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
+
+## Completion evidence
+
+The kernel cannot infer success from an ended turn. In particular, interrupted
+Codex turns and truncated ACP prompts can end normally from the transport's
+perspective. A context sample is optional display data. Neither the next idle
+state nor the presence of a message proves which input completed.
+
+For a future bound, successful `external_turn`, reserve the optional payload
+`completedReply: { messageIds: string[] }`. Its presence asserts that the
+admitted turn succeeded and the IDs cover every fragment of its first completed
+visible assistant response, in order. Use the existing terminal's `treeId` and
+`turnId`. Carry no text, provider IDs, permissions or extra metadata in the
+assertion. Require 1 to 50 distinct external IDs, each within the existing
+128-character limit, and keep the event and batch byte limits. A malformed
+optional assertion is discarded without changing the terminal or its diagnostic.
+Reject ambiguous or repeated IDs. Do not infer boundaries from an ID suffix.
+
+The producer must verify an unambiguous successful result from the exact live
+session and provider turn. Capture IDs after splitting and sanitizing the
+visible message. Suppress the assertion on an ID collision, missing fragment,
+ambiguous grouping, input steering, cancellation, truncation, driver restart,
+or an incomplete or conflicting result. Each driver needs positive evidence
+and negative controls before emitting. Previously queued or replayed events
+must not manufacture the assertion.
+
+At the mirror boundary, check the owner, organization, device, original local
+placement, tree and dispatched first input under the conversation lock before
+terminal cleanup. The assertion alone grants no access. Match the new terminal
+to the committed event sequence including fresh events in the same transaction.
+Suppress eligibility on missing or ambiguous linkage, a paused event budget,
+a gap, a prior terminal or further input before completion. Replaying an event
+must not reopen eligibility. Project only the existing display fields to the
+timeline. Do not copy the assertion into Web events or the title job. Persist
+only the private identifiers required to verify the selected range again.
+
+Pin the original launch identity on the first dispatch attempt under the
+owner's initial person mode. Require both the message decision for that launch
+and its matching launch receipt to be accepted, with a confirmed running
+binding for that placement and tree. A dispatch timestamp can precede delivery.
+Recovery can reuse a message ID on a different tree. Suppress selection on a
+rebind or if confirmation arrives after the terminal. Never use a later receipt
+to requalify the candidate.
+
+For Codex bind each candidate item and completion to the same confirmed thread
+and acknowledged provider turn. Invalidate eligibility before sending a steer,
+even if its response is still pending. Check for collisions after both ID
+normalizations and fragment suffixing. A missing or foreign item identity
+cannot be attributed by whichever turn is currently active.
+
+Process tree ends in the existing order. If the same tree ends in this batch,
+or its current authority cannot be established, abandon title selection.
+Treat a failed title-specific eligibility check as a negative result. Preserve
+the original transaction's authorization checks, terminal settlement and
+request closure. Do not swallow database failures.
+
+Retain an explicit in-memory association from each parsed input through tree
+processing, filtering and projection to its append index. Use that index in
+both the events and freshness arrays from appendInReport. Never zip incoming
+events with the filtered list of new writes. Synthetic closures and budget
+notices cannot supply evidence. Compare repeated message IDs to the committed
+role and exact text, even within a single batch. An identical replay contributes
+no new fragment. A conflict, missing association or dropped batch permanently
+invalidates a pending candidate in the same transaction, including when no
+event was written. Apply these checks to the entire batch before recording
+eligibility. A later terminal cannot undo invalidation or authorize a new job.
+
+Select the first reply from the contiguous committed prefix. The first listed
+ID must match the first assistant message and all listed fragments must be
+adjacent in order. A preceding blank message can be an omitted leading fragment.
+Decline that exchange if it is outside the assertion. Never skip leading
+whitespace to reach beyond either 256-code-point excerpt. Decline a blank
+excerpt. Activities, requests and their answers cannot supply either excerpt.
+No other message may complete a short excerpt.

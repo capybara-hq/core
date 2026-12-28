@@ -1,5 +1,39 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.271
+
+### Patch Changes
+
+- 7b2741f: Keep the focused menu item and selected reasoning effort distinguishable in forced colors.
+- 2d3c7cd: Clear a stale draft rejection when sending again and keep retries of older pending messages from dismissing a newer draft error.
+- 0f5625d: Keep detail titles visible as metadata wraps. Group platform plugin facts and simplify extension navigation.
+- b06d3d6: Show full device capability labels and network access values on narrow screens.
+- 08f9067: Check the current service placement, enrollment and revision grant before accepting local observation identities. This does not enable device traffic.
+- ca65184: Add read-only validation of current local conversation bindings for process observations. This does not enable new device traffic.
+- 00a841a: Keep mode names and disabled reasons readable in narrow conversation menus.
+- a657fd9: Prepare authenticated local status scheduling and limit early challenges across reconnects. No gateway or device traffic is enabled.
+- 82b724d: Add lease-bound connection and service generation checks for local process observations. The gateway does not enable observation traffic yet.
+- c9bd1f6: Prepare a bounded validation queue and fragment local status challenges to fit the negotiated reply budget. No gateway traffic is enabled.
+- 66c0a7b: Negotiate local activity observations on authenticated device connections that explicitly offer support. Keep observation traffic separate from stream data and stop requests.
+- e5a888d: Mark new replies as unread in the location sidebar until the owner sees the end of the latest reply. Keep existing history clear and protect newer replies when an older tab catches up.
+- e771a07: Show the standard missing-page screen for unknown plugin pages and offer retry when the page lookup fails.
+- 95b0ce6: Improve contrast for composer placeholders, skill hints and the selected reasoning effort.
+  Expose the multiline editor as a combobox only while its suggestion list is open.
+- 2d708bf: Keep authorized management pages and actions available in touch browsers. Wrap narrow table labels and platform health values.
+- 4409e4a: Show running and idle indicators in the grouped sidebar when a connected device has supplied fresh evidence for the current user. Clear expired indicators without inferring that the process stopped. This release does not enable device reporting.
+- a30a38d: Keep short touch notifications clear of compact detail actions on the next line while preserving 44px tap targets.
+- 3175c7f: Keep the manual compaction button visible and disabled while its request is pending in the usage panel.
+- Updated dependencies [08f9067]
+- Updated dependencies [4b951c8]
+- Updated dependencies [ca65184]
+- Updated dependencies [a657fd9]
+- Updated dependencies [82b724d]
+- Updated dependencies [c9bd1f6]
+- Updated dependencies [66c0a7b]
+- Updated dependencies [e5a888d]
+- Updated dependencies [4409e4a]
+  - @capybara-hq/kernel@0.1.0-rc.237
+
 ## 0.1.0-rc.270
 
 ### Patch Changes
