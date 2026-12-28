@@ -131,6 +131,7 @@ it("pins only the original person mode and input and never exposes them as title
       title: req.text,
       title_source: "generated",
       local_title_candidate: {
+        rollout: "first_exchange",
         accountId,
         deviceId,
         modeId: mode.id,
@@ -143,7 +144,9 @@ it("pins only the original person mode and input and never exposes them as title
       .get(ExternalConversationsService)
       .createWithMessage(orgId, accountId, req);
     expect(retry).toMatchObject({ created: false, conversation: { id, title: req.text } });
-    expect(JSON.stringify(retry)).not.toMatch(/local_title_candidate|localTitleCandidate/);
+    expect(JSON.stringify(retry)).not.toMatch(
+      /local_title_candidate|localTitleCandidate|first_exchange/,
+    );
     expect(await row(id)).toEqual(initial);
     await Promise.all([conversations.rename(orgId, id, accountId, req.text), start(req)]);
     expect(await row(id)).toEqual({
