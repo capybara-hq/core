@@ -201,6 +201,28 @@ describe("ComposerUsageButton", () => {
     expect(screen.getByRole("button", { name: "立即压缩" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it.each([false, true])("restores lost retry focus unless moved (moved: %s)", async (moved) => {
+    let fail!: () => void;
+    const request = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error("failed"));
+    });
+    wrap(<ComposerUsageButton usage={{ context: { pct: 43 }, onCompact: () => request }} />);
+    const trigger = screen.getByRole("button");
+    fireEvent.click(trigger);
+    const action = await screen.findByRole("button", { name: "立即压缩" });
+    action.focus();
+    fireEvent.click(action);
+    // Chromium blurs a native button when it becomes disabled. jsdom does not.
+    const panel = screen.getByRole("dialog");
+    panel.tabIndex = -1;
+    panel.focus();
+    if (!moved) panel.blur();
+    expect(document.activeElement).toBe(moved ? panel : document.body);
+    fail();
+    await screen.findByRole("alert");
+    await waitFor(() => expect(document.activeElement === (moved ? panel : action)).toBe(true));
+  });
+
   it("keeps an unsuccessful compression actionable without exposing host error details", async () => {
     const onCompact = vi
       .fn()

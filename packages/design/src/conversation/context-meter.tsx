@@ -1,4 +1,4 @@
-import { type ComponentPropsWithRef, type JSX, useId, useRef, useState } from "react";
+import { type ComponentPropsWithRef, type JSX, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../controls/button";
 import { DateTime } from "../display/date-time";
 import { Tooltip } from "../display/tooltip";
@@ -115,6 +115,16 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const busy = useRef(false);
+  const retryFocus = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (pending) return;
+    const action = retryFocus.current;
+    retryFocus.current = null;
+    // Disabling the focused button can drop keyboard focus to the document.
+    if (failed && action?.isConnected && document.activeElement === document.body) {
+      action.focus({ preventScroll: true });
+    }
+  }, [pending, failed]);
   const context = reading(usage.context);
   const windows =
     usage.accountWindows?.filter(
@@ -139,8 +149,9 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
   const summary = [used, ...windows.map((w) => `${w.label} ${left(w.remainingRatio)}`)]
     .filter(Boolean)
     .join(" · ");
-  async function compact() {
+  async function compact(action: HTMLButtonElement) {
     if (!usage.onCompact || busy.current) return;
+    retryFocus.current = document.activeElement === action ? action : null;
     busy.current = true;
     setPending(true);
     setFailed(false);
@@ -196,7 +207,7 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
                   variant="secondary"
                   disabled={pending}
                   loading={pending}
-                  onClick={compact}
+                  onClick={(event) => compact(event.currentTarget)}
                 >
                   {t("composer.compactNow")}
                 </Button>
