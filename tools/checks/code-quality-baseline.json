@@ -2150,11 +2150,6 @@
   "packages/plugin-sdk/src/model-params.ts": {
     "complexFunctions": 1
   },
-  "packages/plugin-sdk/src/model.ts": {
-    "lines": 808,
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
   "packages/plugin-sdk/src/network-rules.ts": {
     "nestedTernaries": 2
   },
@@ -2162,15 +2157,6 @@
     "complexFunctions": 2
   },
   "packages/plugin-sdk/src/permission-declarations.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/plugin-sdk/src/permissions.ts": {
-    "lines": 973,
-    "complexFunctions": 2
-  },
-  "packages/plugin-sdk/src/plugin-manifest.ts": {
-    "lines": 1057,
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
@@ -2210,10 +2196,6 @@
   },
   "packages/plugin-sdk/src/ui-resolve.ts": {
     "nestedTernaries": 1
-  },
-  "packages/plugin-sdk/src/ui.ts": {
-    "lines": 833,
-    "complexFunctions": 1
   },
   "packages/plugin-tools/src/bootstrap/check.ts": {
     "complexFunctions": 1,
