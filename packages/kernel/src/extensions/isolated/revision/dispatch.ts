@@ -104,7 +104,10 @@ async function executeFunctionInvocation<T>(params: {
       ),
     );
   const result = (await pending) as T;
-  if ((scope.target || scope.channel) && (!(await admitted.confirm?.()) || signal.aborted))
+  if (
+    (scope.target || scope.channel || scope.localRead) &&
+    (!(await admitted.confirm?.()) || signal.aborted || admitted.signal.aborted)
+  )
     throw new IsolatedRpcError("refused");
   if (descriptorKind === "hook.policy") {
     if (codec.referenceCount !== 0 || signal.aborted) throw new IsolatedRpcError("refused");

@@ -97,6 +97,11 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
   });
 
   const brokerCall: BrokerCall = async (method, args, scope, signal, requester) => {
+    if (scope.localRead) {
+      if (method !== "broker.codec.write" || !requester || !scope.codec?.accepts(requester))
+        return refuse();
+      scope.localRead();
+    }
     if (deviceCallback(method, scope)) {
       return dispatchDeviceStep(method, args, scope, signal, requester, options);
     }
