@@ -3,7 +3,14 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Column, DataTable, DesignProvider, type NativeHandlers, Select } from "../src/index";
+import {
+  type Column,
+  DataTable,
+  DesignProvider,
+  type NativeHandlers,
+  PersonName,
+  Select,
+} from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
@@ -88,6 +95,43 @@ describe("DataTable grouped rows", () => {
     expect(labels[0]?.getAttribute("aria-hidden")).toBe("true");
     expect(container.querySelector('[data-part="compact-meta"]')?.textContent).toBe("");
   });
+
+  it.each(["contextmenu", "touch"])(
+    "leaves %s on a portalled email to the browser",
+    async (gesture) => {
+      const user = userEvent.setup();
+      const columns: Column<Row>[] = [
+        {
+          ...col("name", "Name", "title"),
+          cell: (row) => (
+            <PersonName name={row.name} size={24} avatarUrl={null} details={{ email: row.email }} />
+          ),
+        },
+      ];
+      renderAtClass(
+        320,
+        <DataTable
+          {...base}
+          columns={columns}
+          rowMenu={() => [{ label: "Remove", onSelect: vi.fn() }]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Ada" }));
+      const email = screen.getByText("ada@x.io");
+      if (gesture === "contextmenu") {
+        expect(fireEvent.contextMenu(email)).toBe(true);
+      } else {
+        vi.useFakeTimers();
+        fireEvent(
+          email,
+          Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" }),
+        );
+        act(() => vi.advanceTimersByTime(500));
+        fireEvent.pointerUp(email);
+      }
+      expect(screen.queryByText("Remove")).toBeNull();
+    },
+  );
 
   it("declared columns map to title subtitle trailing at 390", () => {
     const { container } = renderAtClass(

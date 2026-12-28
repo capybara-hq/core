@@ -767,6 +767,21 @@
   }
 }
 
+/* Keep badges out of the name's width budget in a compact identity cell. */
+.cb-table-compact[data-labels="columns"]
+  .cb-table-compact-title
+  > .cb-stack:has(> .cb-person-trigger):has(> .cb-badge) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--cb-space-1);
+
+  & > .cb-badge {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* Move the viewer marker below the name when the role consumes most of the row. */
 .cb-table-compact[data-labels="columns"] .cb-person-trigger .cb-person-name {
   gap: var(--cb-space-1);
