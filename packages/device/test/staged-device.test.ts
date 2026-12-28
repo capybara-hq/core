@@ -898,7 +898,13 @@ process.on("SIGTERM", () => process.exit(0));
         current = { ...cred, credential: "replacement" };
         writeCredential(state, current);
       };
-      return { k, device, ended, hello, accept, launch, replace };
+      // Change only the next dial, leaving the stored enrollment valid. This isolates
+      // the reconnect guard from the independent credential check in DebtKeys.open.
+      const changeDial = (field: "endpoint" | "protocol") => {
+        if (field === "endpoint") current = { ...cred, connectUrl: `${k.url}?alternate` };
+        else current = { ...cred, protocol: 8 };
+      };
+      return { k, device, ended, hello, accept, launch, replace, changeDial };
     }
 
     it("bridges a private host registration only on agreed sockets and stops on credential change", async () => {
@@ -968,6 +974,22 @@ process.on("SIGTERM", () => process.exit(0));
       expect(k.sockets).toHaveLength(3);
       expect(device.services.status(name).state).toBe("stopped");
     });
+
+    it.each(["endpoint", "protocol"] as const)(
+      "does not offer the active broker when only the reconnect %s changes",
+      async (field) => {
+        const { k, hello, accept, launch, changeDial } = await fixture();
+        expect((await hello(0)).body.features).toContain("localObservationV1");
+        await accept(0, true);
+        await launch(true);
+        await k.waitFor("registration", () => k.binary[0]);
+        changeDial(field);
+        k.sockets[0]?.terminate();
+        expect((await hello(1)).body.features).not.toContain("localObservationV1");
+        await accept(1, true);
+        expect(k.binary.filter((f) => f.conn === 1)).toEqual([]);
+      },
+    );
 
     it("does not offer a former enrollment if the stored credential changes during reporting", async () => {
       const { k, device, hello, accept, launch, replace } = await fixture();
