@@ -4,6 +4,7 @@ import type { Placements } from "./placements.js";
 import type { ServiceSupervisorOptions } from "./supervisor.js";
 
 export interface LocalObservationSink {
+  readonly daemonDigest?: string | undefined;
   attachService(input: {
     socket: Socket;
     placementId: string;
@@ -37,6 +38,8 @@ export class SupervisedHost {
     this.machineId = current.machineId;
     if (
       options.localObservation &&
+      (options.localObservation.daemonDigest === undefined ||
+        options.localObservation.daemonDigest === current.digest) &&
       name === "local-agents.agents" &&
       PLACEMENT.test(this.placementId) &&
       this.machineId &&

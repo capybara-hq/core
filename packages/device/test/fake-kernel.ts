@@ -13,7 +13,8 @@ export class FakeKernel {
   readonly wss = new WebSocketServer({ noServer: true });
   readonly sockets: WebSocket[] = [];
   readonly headers: IncomingMessage["headers"][] = [];
-  /** Every frame received, tagged with the connection index. */
+  readonly binary: Array<{ conn: number; frame: Buffer }> = [];
+  /** Every JSON frame received, tagged with the connection index. */
   // biome-ignore lint/suspicious/noExplicitAny: untyped wire JSON frames inspected dynamically in tests
   readonly frames: Array<{ conn: number; frame: any }> = [];
   /** When set, the next upgrade is answered with this HTTP status. */
@@ -38,7 +39,10 @@ export class FakeKernel {
       }
       this.wss.handleUpgrade(req, socket, head, (ws) => {
         const conn = this.sockets.push(ws) - 1;
-        ws.on("message", (d) => this.frames.push({ conn, frame: JSON.parse(String(d)) }));
+        ws.on("message", (d, binary) => {
+          if (binary && Buffer.isBuffer(d)) this.binary.push({ conn, frame: d });
+          else this.frames.push({ conn, frame: JSON.parse(String(d)) });
+        });
       });
     });
     await new Promise<void>((r) => this.http.listen(0, "127.0.0.1", r));
