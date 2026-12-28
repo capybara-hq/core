@@ -1,0 +1,169 @@
+"use client";
+
+import { AgentsChip, type PickerProps, QuickActions, Stack } from "@capybara-hq/design";
+import { useTranslations } from "next-intl";
+import type { ReactNode, RefObject } from "react";
+import type { Agent } from "../../../lib/agents";
+import type { Conversation } from "../../../lib/conversations";
+import { canEditAgent } from "../../../lib/org-settings";
+import type { composerWait } from "../../../lib/timeline";
+import { FormError } from "../../form-error";
+import { useSession } from "../../shell/session";
+import { ComposerBar, type ComposerControl, type ComposerMessage } from "../ComposerBar";
+import type { useLocalMode } from "../LocalMode";
+import type { useComposerUsage } from "../useComposerUsage";
+import type { SendResult, useConversation } from "../useConversation";
+import { cloudSelection, type useRecordedSelection, type useSelection } from "../useSelection";
+import type { RightAreaSlot } from "./types";
+
+export function ConversationComposer({
+  orgId,
+  conversationId,
+  sendDisabled,
+  conversation,
+  agent,
+  ownerDevice,
+  isExternal,
+  isRoot,
+  active,
+  waitHint,
+  error,
+  permissionNotice,
+  stop,
+  stopping,
+  onSend,
+  local,
+  devicePicker,
+  projectPicker,
+  scopeKey,
+  selection,
+  recorded,
+  permissionPicker,
+  composerUsage,
+  composer,
+  canCompact,
+  compact,
+  compactBusy,
+  suggestion,
+  quickActions,
+  agents,
+}: {
+  orgId: string;
+  conversationId: string;
+  sendDisabled: boolean;
+  conversation: Conversation | undefined;
+  agent: Agent | undefined;
+  ownerDevice: string | null;
+  isExternal: boolean;
+  isRoot: boolean;
+  active: boolean;
+  waitHint: ReturnType<typeof composerWait>;
+  error: string | undefined;
+  permissionNotice: ReactNode;
+  stop: () => void;
+  stopping: boolean;
+  onSend: (m: ComposerMessage) => Promise<SendResult>;
+  local: ReturnType<typeof useLocalMode>;
+  devicePicker: PickerProps | undefined;
+  projectPicker: PickerProps | undefined;
+  scopeKey: string;
+  selection: ReturnType<typeof useSelection>;
+  recorded: ReturnType<typeof useRecordedSelection>;
+  permissionPicker: PickerProps | undefined;
+  composerUsage: ReturnType<typeof useComposerUsage>["composerUsage"];
+  composer: RefObject<ComposerControl | null>;
+  canCompact: boolean;
+  compact: () => Promise<void>;
+  compactBusy: boolean;
+  suggestion: ReturnType<typeof useConversation>["suggestion"];
+  quickActions: readonly { title: string; body: string }[];
+  agents: RightAreaSlot["agents"];
+}) {
+  const t = useTranslations("chat");
+  const session = useSession();
+
+  const isForeignOwner =
+    conversation === undefined ||
+    (conversation.accountId !== undefined && conversation.accountId !== session.me.account.id);
+  const composerConversationId = isForeignOwner ? undefined : conversationId;
+
+  let composerSelection = cloudSelection(
+    scopeKey,
+    selection,
+    permissionPicker,
+    t("permission.modeSwitch"),
+  );
+  if (isExternal) {
+    composerSelection = local.mode ? { ...recorded, mode: local.mode } : recorded;
+  }
+
+  return (
+    <Stack gap={8}>
+      {error !== undefined && <FormError message={error} />}
+      {permissionNotice}
+      <ComposerBar
+        orgId={orgId}
+        sendDisabled={sendDisabled}
+        agentId={conversation?.agentId ?? undefined}
+        {...(agent !== undefined && canEditAgent(session.me, agent)
+          ? { skillsHref: `/agents/${encodeURIComponent(agent.id)}?s=skills` }
+          : {})}
+        conversationId={composerConversationId}
+        // the project's files can be referenced by its owner (the listing is the owner's)
+        {...(conversation?.project && ownerDevice
+          ? { project: { deviceId: ownerDevice, ...conversation.project } }
+          : {})}
+        running={active}
+        textOnly={isExternal}
+        waiting={waitHint}
+        stop={{ onStop: stop, stopping }}
+        onSend={onSend}
+        confirmLocalMode={local.confirmSend}
+        // no agent here: the title bar's path names it (issue U)
+        {...(devicePicker
+          ? {
+              place: {
+                device: devicePicker,
+                ...(projectPicker ? { project: projectPicker } : {}),
+              },
+            }
+          : {})}
+        selection={composerSelection}
+        placeholder={t("placeholder")}
+        {...(composerUsage ? { usage: composerUsage } : {})}
+        control={composer}
+        {...(canCompact ? { onCompact: compact, compactBusy } : {})}
+        // a prompt suggestion: a root conversation's composer only, hidden while a send is
+        // pending or a run is going (the reader's rule, prompt suggestions spec §4)
+        {...(isRoot && !active && suggestion !== null ? { suggestion } : {})}
+        // the agent's quick actions, as on a new conversation: a zap menu that fills the composer
+        {...(quickActions.length > 0
+          ? {
+              quickActions: (
+                <QuickActions
+                  items={quickActions.map((q, i) => ({ id: String(i), title: q.title }))}
+                  onPick={(id) => {
+                    const body = quickActions[Number(id)]?.body;
+                    if (body !== undefined) composer.current?.fill(body);
+                  }}
+                />
+              ),
+            }
+          : {})}
+        {...(agents
+          ? {
+              agents: (
+                <AgentsChip
+                  count={agents.count}
+                  taskCount={agents.taskCount}
+                  running={agents.running}
+                  waiting={agents.waiting}
+                  onOpen={agents.onOpen}
+                />
+              ),
+            }
+          : {})}
+      />
+    </Stack>
+  );
+}
