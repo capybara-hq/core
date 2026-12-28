@@ -10,7 +10,15 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { renderToString } from "react-dom/server";
@@ -21,6 +29,7 @@ import { hintKeys } from "../src/components/shell/use-invalidation-stream";
 import { sidebarProps } from "../src/dev/catalog/shell-fixture";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
+import { interruptReadRefresh, refreshReadPositions } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { Link, router } from "./support/navigation";
@@ -201,6 +210,55 @@ describe("local process evidence", () => {
       });
       expect(calls).toHaveLength(2);
       expect(observedStates()).toEqual(["running"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the overflow menu when a read receipt supersedes an in-flight renewal", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const pending: ((r: Response) => void)[] = [];
+      const older = () => json(200, { conversations: [observed("Older", "idle")], next: null });
+      let initial = true;
+      stubApi({
+        [url]: () => json(200, livePage()),
+        [overflow]: () =>
+          initial ? older() : new Promise<Response>((resolve) => pending.push(resolve)),
+      });
+      show("o1");
+      const tick = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await tick(5);
+      fireEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+      await tick(5);
+      const region = section();
+      const states = () =>
+        Array.from(region.querySelectorAll("[data-observation]"), (e) =>
+          e.getAttribute("data-observation"),
+        );
+      region.scrollTop = 325;
+      fireEvent.keyDown(screen.getByRole("button", { name: "会话操作：Older" }), { key: "Enter" });
+      await tick(10);
+      const item = screen.getByRole("menuitem", { name: "重命名" });
+      item.focus();
+      initial = false;
+      await tick(1000);
+      expect(pending).toHaveLength(1);
+      expect(document.activeElement).toBe(item);
+      await act(async () => refreshReadPositions(client, "o1"));
+      await tick(5);
+      expect(pending).toHaveLength(2);
+      expect(document.activeElement).toBe(item);
+      expect(states()).toEqual([]);
+      await act(async () => pending[0]?.(json(200, { conversations: [], next: null })));
+      expect(document.activeElement).toBe(item);
+      await act(async () => pending[1]?.(older()));
+      expect(document.activeElement).toBe(item);
+      expect(region.scrollTop).toBe(325);
+      expect(states()).toEqual(["running", "idle"]);
     } finally {
       vi.useRealTimers();
     }
@@ -1934,5 +1992,280 @@ describe("useConversationGroups filter races (review r1)", () => {
       releaseMore(json(200, { conversations: [conv("c0", "a1", "迟到的")], next: null }));
     });
     expect(screen.queryByRole("link", { name: "迟到的" })).toBeNull();
+  });
+});
+
+it("rechecks unread replies across the first and expanded pages on foreground return", async () => {
+  let fresh = false;
+  const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/groups": () =>
+      json(200, {
+        groups: [group("a1", "Mac", [Object.assign(conv("c1", "a1"), { unread: !fresh })], true)],
+        next: null,
+      }),
+    "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
+      json(200, {
+        conversations: [
+          {
+            ...conv("c0", "a1"),
+            kind: "external",
+            agent: null,
+            agentId: null,
+            external: { extension: "local-agents", targetKey: "codex", label: "Codex" },
+            unread: fresh,
+          },
+        ],
+        next: null,
+      }),
+  });
+  client = testQueryClient();
+  const { result } = renderHook(() => useConversationGroups("o1", "/", "viewer"), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
+          <DesignProvider locale="zh" link={Link as LinkComponent}>
+            {children}
+          </DesignProvider>
+        </NextIntlClientProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const unread = () =>
+    result.current.groups.flatMap((g) =>
+      g.conversations.filter((c) => "unread" in c && c.unread).map((c) => c.id),
+    );
+  await vi.waitFor(() => expect(unread()).toEqual(["c1"]));
+  act(() => result.current.groups[0]?.onMore());
+  await vi.waitFor(() => expect(result.current.groups[0]?.conversations).toHaveLength(2));
+  expect(unread()).toEqual(["c1"]);
+  fresh = true;
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await vi.waitFor(() => expect(unread()).toEqual(["c0"]));
+  expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+});
+
+describe("owner read refresh of an expanded location", () => {
+  async function expanded(useClock = false) {
+    let read = false;
+    const more: ((r: Response) => void)[] = [];
+    const list = () =>
+      json(200, {
+        conversations: [{ ...conv("earlier", "a", "Earlier"), unread: !read }],
+        next: null,
+      });
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [
+            group("abc", "Mac", [Object.assign(conv("c", "a", "First"), { unread: !read })], true),
+          ],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        read ? new Promise<Response>((resolve) => more.push(resolve)) : list(),
+    });
+    show("o1");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
+    const item = await screen.findByRole("menuitem", { name: "重命名" });
+    item.focus();
+    if (useClock) vi.useFakeTimers({ shouldAdvanceTime: true });
+    read = true;
+    const refresh = () => act(() => refreshReadPositions(client, "o1"));
+    refresh();
+    await vi.waitFor(() => expect(more).toHaveLength(1));
+    return { item, more, list, refresh };
+  }
+
+  it("keeps the same focused menu during overlapping receipt checks", async () => {
+    const { item, more, list, refresh } = await expanded();
+    expect(document.activeElement).toBe(item);
+    refresh();
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(document.activeElement).toBe(item);
+    await act(async () => more[1]?.(list()));
+    await act(async () => more[0]?.(json(200, { conversations: [], next: null })));
+    expect(document.activeElement).toBe(item);
+  });
+
+  it("retires held rows on a stronger invalidation before a late receipt can restore them", async () => {
+    const { item, more, list } = await expanded();
+    expect(item.isConnected).toBe(true);
+    await invalidate();
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(item.isConnected).toBe(false);
+    await act(async () => more[1]?.(json(200, { conversations: [], next: null })));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
+  it("discards the held continuation and ignores a late reply when its stream disconnects", async () => {
+    const { item, more, list } = await expanded();
+    expect(item.isConnected).toBe(true);
+    act(() => interruptReadRefresh(client, "o1"));
+    await vi.waitFor(() => expect(item.isConnected).toBe(false));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
+  it("bounds a delayed continuation even if another receipt arrives", async () => {
+    try {
+      const { item, more, refresh, list } = await expanded(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(item.isConnected).toBe(true);
+      refresh();
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      expect(item.isConnected).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(item.isConnected).toBe(false);
+      await act(async () => more[1]?.(list()));
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      expect(screen.getByRole("button", { name: "再显示 1 个" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the original receipt deadline after a changed intermediate page drops the held tree", async () => {
+    const more: ((r: Response) => void)[] = [];
+    const middle = (title: string) =>
+      json(200, { conversations: [conv("middle", "a", title)], next: "middle.123" });
+    const last = (title: string) =>
+      json(200, { conversations: [conv("last", "a", title)], next: null });
+    let checking = false;
+    const pending = () => new Promise<Response>((resolve) => more.push(resolve));
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [{ ...group("abc", "Mac", [conv("c", "a", "First")], true), total: 3 }],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        checking ? pending() : middle("Middle"),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=middle.123": () =>
+        checking ? pending() : last("Last"),
+    });
+    show("o1");
+    const expand = (n: number) =>
+      userEvent.click(screen.getByRole("button", { name: `再显示 ${n} 个` }));
+    await screen.findByRole("link", { name: "First" });
+    await expand(2);
+    await screen.findByRole("link", { name: "Middle" });
+    await expand(1);
+    const old = await screen.findByRole("link", { name: "Last" });
+    checking = true;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      act(() => refreshReadPositions(client, "o1"));
+      await vi.waitFor(() => expect(more).toHaveLength(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(old.isConnected).toBe(true);
+      await act(async () => more[0]?.(middle("Changed")));
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      expect(old.isConnected).toBe(false);
+      expect(screen.queryByText("Middle")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await expand(2);
+    await vi.waitFor(() => expect(more).toHaveLength(3));
+    await act(async () => more[2]?.(middle("Current")));
+    await screen.findByRole("link", { name: "Current" });
+    await expand(1);
+    await vi.waitFor(() => expect(more).toHaveLength(4));
+    await act(async () => more[1]?.(last("Obsolete")));
+    expect(screen.queryByText("Obsolete")).toBeNull();
+    await act(async () => more[3]?.(last("Fresh")));
+    expect(await screen.findByRole("link", { name: "Fresh" })).toBeTruthy();
+  });
+
+  it("rechecks the expanded depth on a visible return and ignores a deleted row arriving late", async () => {
+    const { item, more, list } = await expanded();
+    expect(document.visibilityState).toBe("visible");
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(item.isConnected).toBe(false);
+    await act(async () => more[1]?.(json(200, { conversations: [], next: null })));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
+  it("restores the requested depth with a fresh read after a hidden and visible cycle", async () => {
+    const { item, more, list } = await expanded();
+    const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(item.isConnected).toBe(false);
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      expect(more).toHaveLength(1);
+    } finally {
+      hidden.mockRestore();
+    }
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+    await act(async () =>
+      more[1]?.(json(200, { conversations: [conv("new", "a", "Current")], next: null })),
+    );
+    expect(await screen.findByRole("link", { name: "Current" })).toBeTruthy();
+  });
+
+  it.each(["offline", "pagehide", "visibilitychange"])(
+    "retires the previous request on %s and accepts a new expansion",
+    async (event) => {
+      const { item, more, list } = await expanded();
+      const hidden =
+        event === "visibilitychange"
+          ? vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+          : undefined;
+      try {
+        act(() => {
+          const target = event === "visibilitychange" ? document : window;
+          target.dispatchEvent(new Event(event));
+        });
+      } finally {
+        hidden?.mockRestore();
+      }
+      expect(item.isConnected).toBe(false);
+      if (event === "offline")
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+      await userEvent.setup().click(await screen.findByRole("button", { name: "再显示 1 个" }));
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      await act(async () => more[0]?.(list()));
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      await act(async () => more[1]?.(list()));
+      expect(await screen.findByRole("link", { name: "Earlier" })).toBeTruthy();
+    },
+  );
+
+  it("drops held rows on a failed continuation", async () => {
+    const { item, more } = await expanded();
+    expect(item.isConnected).toBe(true);
+    await act(async () => more[0]?.(json(403, {})));
+    await vi.waitFor(() => expect(item.isConnected).toBe(false));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
   });
 });

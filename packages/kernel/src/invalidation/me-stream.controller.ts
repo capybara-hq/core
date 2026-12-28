@@ -12,7 +12,7 @@ import { MeStreams } from "./me-stream.js";
  * The account invalidation stream (account invalidation stream spec §5):
  * - `GET /api/v1/orgs/:orgId/me/stream`: SSE of content-free hints (`event: hint`,
  *   `data: {"kind"}` with kind `inbox` | `requests` | `capabilities` | `platform-inbox` |
- *   `conversation-state`) addressed to the caller. Guests receive account hints too.
+ *   `conversation-state` | `conversation-read`) addressed to the caller. Guests also get account hints.
  *   User principals only (session cookie or personal token). Heartbeat and recheck follow
  *   `runtime.sseHeartbeatMs` / `runtime.sseRecheckMs`; a lost membership, a disabled account or a
  *   revoked credential ends it with `event: error` (`data: {"code"}`); over

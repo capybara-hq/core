@@ -9,6 +9,9 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { recordRun } from "../infra/metrics/kernel-metrics.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
 import { KERNEL_BUS, KERNEL_LOGGER } from "../infra/tokens.js";
+import type { HintPublisher } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import type { KernelLogger } from "../log.js";
 import { recordSettledModelUsage, settledUsageBucket } from "../models/budget-counters.js";
 import { readPriceSnapshots } from "../models/price-snapshot.js";
@@ -24,6 +27,7 @@ import {
   type ConversationEventType,
   type EventPayload,
 } from "./events.js";
+import { projectOutputReads } from "./output-reads.js";
 
 /** 事件日志依赖的总线：内核 bus（命名空间 `kernel`）。 */
 export interface EventBus {
@@ -208,7 +212,7 @@ const EVENT_COLUMNS = [
  *
  * An append to a conversation with a channel target (`channel_deliveries`, read with the row lock)
  * owes the conversation's IM delivery in the append's transaction (transactional outbox spec
- * §8.1); a conversation without one writes nothing more. A push trigger event (an approval, a
+ * §8.1). Replies advance the owner's read projection in that transaction. A push trigger (approval, a
  * run's end, ...: `push/triggers.ts`) owes its push fanout in the same transaction (`PushOwed`).
  */
 // org-filter: EventLog is keyed by conversation id; callers resolve the conversation in its org
@@ -224,6 +228,7 @@ export class EventLog {
     @Inject(TransactionHost) readonly txHost: TransactionHost,
     /** Owes the push fanout of a trigger event in the append's transaction. */
     @Inject(PushOwed) private readonly push: Pick<PushOwed, "oweIn">,
+    @Inject(InvalidationHints) private readonly hints?: HintPublisher,
   ) {}
 
   /**
@@ -581,7 +586,11 @@ export class EventLog {
     const conv = await t
       .selectFrom("conversations")
       .select((eb) => [
+        "id",
         "org_id",
+        "account_id",
+        "parent_conversation_id",
+        "deleted_at",
         "kind",
         eb
           .exists(
@@ -707,19 +716,10 @@ export class EventLog {
     // before taking locks so appends acquire buckets and member rows in a stable order.
     const settlements = [];
     const claim = currentExecutionClaim();
-    let conversationAccount: string | undefined;
     for (const { event, sourceRunId } of freshUsage) {
       let accountId: string | null;
       if (sourceRunId === undefined) {
-        conversationAccount ??= (
-          await t
-            .selectFrom("conversations")
-            .select("account_id")
-            .where("id", "=", conversationId)
-            .where("org_id", "=", conv.org_id)
-            .executeTakeFirstOrThrow()
-        ).account_id;
-        accountId = conversationAccount;
+        accountId = conv.account_id;
       } else {
         // Device review can surface its usage on the root log while a child owns the run.
         const owningConversation =
@@ -770,6 +770,7 @@ export class EventLog {
     for (const entry of settlements) await recordSettledModelUsage(t.db, entry);
     if (conv.im) await oweDelivery(this.outbox, { conversationId, orgId: conv.org_id, seq: toSeq });
     const bySeq = new Map(inserted.map((r) => [Number(r.seq), toEvent(r)]));
+    await projectOutputReads(t, this.hints, conv, bySeq.values());
     await this.push.oweIn(conversationId, conv.org_id, conv.kind, [...bySeq.values()]);
     return {
       events: plan.map((p) =>
@@ -785,5 +786,9 @@ export class EventLog {
  * The one {@link EventLog} (infra dependencies and the push owed module, which needs only the
  * extension registry, so every domain can import it).
  */
-@Module({ imports: [PushOwedModule], providers: [EventLog], exports: [EventLog] })
+@Module({
+  imports: [PushOwedModule, InvalidationHintsModule],
+  providers: [EventLog],
+  exports: [EventLog],
+})
 export class EventLogModule {}

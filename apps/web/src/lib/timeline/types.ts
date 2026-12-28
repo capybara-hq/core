@@ -401,6 +401,8 @@ export type TimelineEntry =
        * folds it into the run's process block.
        */
       narration: boolean;
+      /** Original event sequence for a committed, nonblank answer only. */
+      responseSeq?: number;
       /**
        * Epoch ms the answer was logged (`assistant_message` / `external_message`): the reply
        * actions' time (spec §6.16.4). Absent for a streaming draft, which has no actions.

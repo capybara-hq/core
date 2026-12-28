@@ -6,6 +6,7 @@ import { HINT_KINDS, type HintKind, openMeStream } from "../../lib/me-stream";
 import { invalidateLive } from "../../lib/query/client";
 import { inboxChangeKeys } from "../../lib/query/inbox";
 import { keys } from "../../lib/query/keys";
+import { interruptReadRefresh, refreshReadPositions } from "../../lib/query/read-refresh";
 import { enableAskKeys } from "../use-enable-ask";
 
 /** Hints arriving within this window are applied together (a scope change can emit many). */
@@ -21,6 +22,7 @@ export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] 
   switch (kind) {
     case "inbox":
       return [...inboxChangeKeys(orgId), k.conversationGroupsAll()];
+    case "conversation-read":
     case "conversation-state":
       return [k.conversationGroupsAll()];
     case "requests":
@@ -82,7 +84,10 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
       timer = undefined;
       const kinds = pending;
       pending = new Set();
-      if (!stopped) invalidate(qc, keysOf(orgId, kinds));
+      if (stopped) return;
+      if (open && kinds.size === 1 && kinds.has("conversation-read"))
+        refreshReadPositions(qc, orgId);
+      else invalidate(qc, keysOf(orgId, kinds));
     };
     const close = openMeStream(orgId, {
       onHint(kind) {
@@ -94,7 +99,11 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
         if (stopped || next === open) return;
         open = next;
         setConnected(next);
-        if (!next) return;
+        if (!next) {
+          pending.delete("conversation-read");
+          interruptReadRefresh(qc, orgId);
+          return;
+        }
         const all = keysOf(orgId, HINT_KINDS);
         if (opened) invalidate(qc, all);
         else

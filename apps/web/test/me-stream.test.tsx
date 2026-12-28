@@ -12,6 +12,7 @@ import {
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
 import { ObservationClock } from "../src/lib/observation-clock";
 import { keys } from "../src/lib/query/keys";
+import { isReceiptPage } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery, moreGroupsQuery } from "../src/lib/query/shell";
 import { useShellNotifications } from "../src/lib/use-shell-notifications";
 import { json, stubApi } from "./support/api";
@@ -170,6 +171,7 @@ const kinds: HintKind[] = [
   "capabilities",
   "platform-inbox",
   "conversation-state",
+  "conversation-read",
 ];
 
 describe("parseHint", () => {
@@ -183,6 +185,7 @@ describe("parseHint", () => {
     expect(
       parseHint(JSON.stringify({ kind: "conversation-state", conversationId: "c" })),
     ).toBeUndefined();
+    expect(parseHint(JSON.stringify({ kind: "conversation-read", seq: 1 }))).toBeUndefined();
     expect(parseHint(JSON.stringify({ kind: "everything" }))).toBeUndefined();
     expect(parseHint(JSON.stringify({}))).toBeUndefined();
     expect(parseHint(JSON.stringify([{ kind: "inbox" }]))).toBeUndefined();
@@ -195,6 +198,7 @@ describe("hintKeys", () => {
   const k = keys.org("o1");
   const d = keys.deployment();
   it("maps each kind to the spec §3 key set", () => {
+    expect(hintKeys("o1", "conversation-read")).toEqual([k.conversationGroupsAll()]);
     expect(hintKeys("o1", "conversation-state")).toEqual([k.conversationGroupsAll()]);
     expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount(), k.conversationGroupsAll()]);
     expect(new Set(hintKeys("o1", "requests"))).toEqual(
@@ -358,6 +362,42 @@ describe("useInvalidationStream", () => {
     expect(invalidated(spy)).toEqual(keysJson(kinds));
   });
 
+  it("only marks a pure receipt batch, and a stream drop interrupts retention", async () => {
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () => json(200, { groups: [], next: null }),
+    });
+    const query = conversationGroupsQuery("o1");
+    const { qc } = mount(() => {
+      useInvalidationStream("o1");
+      return useQuery(query);
+    });
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    const check = async (batch: HintKind[], soft: boolean) => {
+      calls.length = 0;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await act(async () => {
+        for (const kind of batch) last().emit("hint", { kind });
+        await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+      });
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+      expect(calls).toHaveLength(1);
+      const data = qc.getQueryData<object>(query.queryKey);
+      expect(data).toBeDefined();
+      expect(data && isReceiptPage(data)).toBe(soft);
+    };
+    await check(["conversation-read", "conversation-state"], false);
+    await check(["conversation-state", "conversation-read"], false);
+    await check(["conversation-read", "conversation-read"], true);
+    act(() => last().drop());
+    expect(qc.getQueryState(query.queryKey)?.isInvalidated).toBe(true);
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    const data = qc.getQueryData<object>(query.queryKey);
+    expect(data && isReceiptPage(data)).toBe(false);
+  });
+
   it("a conversation hint refreshes only the stream org's groups", async () => {
     const calls = stubApi({
       "GET /api/v1/orgs/o1/conversations/groups": () => json(200, { groups: [] }),
@@ -448,7 +488,7 @@ describe("useInvalidationStream", () => {
     await result;
   });
 
-  it.each(["reconnect", "conversation-state"])(
+  it.each(["reconnect", "conversation-state", "conversation-read"])(
     "rechecks only active filtered groups on %s during the first read",
     async (trigger) => {
       const replies: ((response: Response) => void)[] = [];

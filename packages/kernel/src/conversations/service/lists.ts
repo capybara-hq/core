@@ -18,6 +18,7 @@ import {
 } from "../conversation-lists.js";
 import { TARGET_POINT } from "../external/external-calls.js";
 import { attachSidebarHints } from "../list-actions.js";
+import { attachUnread } from "../read-positions.js";
 import { toUsage, toView, usageSums } from "./sql-helpers.js";
 import {
   COLUMNS,
@@ -105,6 +106,7 @@ export async function listMineConversations(
   if (cursor && rows.length === 0 && !(await cursor.anchor.executeTakeFirst())) return missing;
   const page = rows.slice(0, opts.limit);
   const conversations = await listRows(host, orgId, accountId, page);
+  if (opts.interactive) await attachUnread(host.db, orgId, accountId, conversations);
   const last = page.at(-1);
   const next = rows.length > opts.limit ? (last?.row_cursor ?? last?.id ?? null) : null;
   const result = {
@@ -186,6 +188,13 @@ export async function listConversationGroups(
       .executeTakeFirst();
     if (!anchor) return { ...summary, groups, next: null, cursorMissing: true };
   }
+  if (opts.interactive)
+    await attachUnread(
+      host.db,
+      orgId,
+      accountId,
+      groups.flatMap((g) => g.conversations),
+    );
   await attachSidebarHints(host.db, scope, opts, { groups });
   return { ...summary, groups, next };
 }

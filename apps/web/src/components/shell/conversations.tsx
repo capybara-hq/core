@@ -382,6 +382,7 @@ export function useConversationGroups(
     const process = stop ? c.localProcess : activity(c);
     return {
       ...(confirmed && process && localAt(c, location) && { localProcess: process }),
+      ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
       ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
       agentName: c.agent?.name ?? c.external?.label ?? "",
       agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),

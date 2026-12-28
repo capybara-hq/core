@@ -143,6 +143,8 @@ export interface ConversationAgent {
 
 /** One row of `ConversationsService.listMine`: the conversation and its agent. */
 export interface ConversationListRow extends ConversationView {
+  /** Only on interactive owner lists. */
+  unread?: boolean;
   pendingActions?: PendingAction[];
   /** Display only, on interactive location pages. Absence conveys no process state. */
   localProcess?:

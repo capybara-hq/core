@@ -5,6 +5,7 @@ import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { LibraryReadModule } from "../files/library-read.module.js";
 import { InboxItemsModule } from "../inbox/inbox-items.service.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { ProvidersModule } from "../runtime/providers.js";
 import { RuntimeModule } from "../runtime/runtime.module.js";
 import { OperationAuthorityModule } from "../sandbox/operation-authority.module.js";
@@ -28,6 +29,7 @@ import { ConversationOutputs } from "./outputs-read.js";
 import { PermissionProfileStoreModule } from "./permission-profile-store.module.js";
 import { PermissionProfilesService } from "./permission-profiles.service.js";
 import { ConversationQueue } from "./queue.service.js";
+import { ReadPositions } from "./read-positions.js";
 
 /**
  * Conversations: the one {@link ConversationsService} (messages, model switches, skill
@@ -37,6 +39,7 @@ import { ConversationQueue } from "./queue.service.js";
  */
 @Module({
   imports: [
+    InvalidationHintsModule,
     ConversationLocationsModule,
     ServiceNetworksModule,
     OperationAuthorityModule,
@@ -76,6 +79,7 @@ import { ConversationQueue } from "./queue.service.js";
     ConversationArtifacts,
     ConversationFiles,
     ConversationDeviceStatus,
+    ReadPositions,
   ],
   exports: [
     ConversationLocationsModule,
@@ -91,6 +95,7 @@ import { ConversationQueue } from "./queue.service.js";
     ConversationArtifacts,
     ConversationFiles,
     ConversationDeviceStatus,
+    ReadPositions,
     ConversationLeakCheckModule,
     ExternalConversationsModule,
   ],

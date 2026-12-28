@@ -93,6 +93,43 @@ const tools = (entries: TimelineEntry[]) =>
   entries.filter((e): e is Extract<TimelineEntry, { kind: "tools" }> => e.kind === "tools");
 
 describe("buildTimeline", () => {
+  it("carries only committed nonblank answer sequences through the native fold", () => {
+    const thinking = { type: "thinking", text: "considering" };
+    const answer = (seq: number, content: unknown[]) =>
+      ev(seq, "assistant_message", { step: seq, stopReason: "end_turn", content });
+    const entries = buildTimeline(
+      [
+        user(1, "check"),
+        calls(2, [{ id: "a", name: "Read", input: {} }], "Checking"),
+        answer(3, [thinking]),
+        answer(4, [{ type: "text", text: " \n" }]),
+        answer(5, []),
+        ev(
+          6,
+          "subagent_delivery",
+          {
+            subagentId: "ch1",
+            childRunId: "run-ch1",
+            description: "Check",
+            kind: "report",
+            text: "Child output",
+            triggerAccountId: "a1",
+          },
+          null,
+        ),
+        answer(8, [thinking, { type: "text", text: " " }, { type: "text", text: "done" }]),
+        answer(13, [{ type: "text", text: "more" }]),
+      ],
+      [{ runId: "r1", step: 14, text: "draft", thinking: "", tools: [] }],
+      new Map(),
+      "en",
+    );
+    expect(entries.filter((entry) => "responseSeq" in entry)).toMatchObject([
+      { kind: "prose", key: "e8", text: " done", responseSeq: 8 },
+      { kind: "prose", key: "e13", text: "more", responseSeq: 13 },
+    ]);
+  });
+
   it("a log without tool metadata uses the tool key and keeps inputs behind explicit detail", () => {
     const events = [
       user(1, "list files"),

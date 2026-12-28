@@ -190,9 +190,28 @@ describe("withExternalDrafts", () => {
       text: "Hel",
       streaming: true,
     });
+    expect(shown.at(-1)).not.toHaveProperty("responseSeq");
     // the stored message takes the draft's place with the same key
     const stored = buildExternalTimeline([user(1, "u1", "hi"), msg(2, "m1", "Hello")]);
-    expect(stored.at(-1)?.key).toBe("ext-msg:m1");
+    expect(stored.at(-1)).toMatchObject({
+      key: shown.at(-1)?.key,
+      streaming: false,
+      responseSeq: 2,
+    });
+  });
+
+  it("keeps the committed answer position across blank output, notices and a later failure", () => {
+    const entries = buildExternalTimeline([
+      user(1, "u", "check"),
+      act(2, "a", "Read", "done"),
+      msg(7, "m", "answer"),
+      msg(8, "blank", "  \n"),
+      ev(9, "external_notice", { noticeId: "n1", code: "mode_change_required" }),
+      ev(10, "external_turn", { state: "failed", message: "failed" }),
+    ]);
+    expect(entries.filter((entry) => "responseSeq" in entry)).toMatchObject([
+      { kind: "prose", text: "answer", responseSeq: 7 },
+    ]);
   });
 });
 

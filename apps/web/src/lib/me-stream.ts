@@ -26,6 +26,7 @@ export const HINT_KINDS = [
   "capabilities",
   "platform-inbox",
   "conversation-state",
+  "conversation-read",
 ] as const;
 export type HintKind = (typeof HINT_KINDS)[number];
 

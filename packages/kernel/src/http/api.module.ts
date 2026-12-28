@@ -64,6 +64,7 @@ import { AttachmentsController } from "../conversations/attachments.controller.j
 import { ConversationsController } from "../conversations/conversations.controller.js";
 import { ConversationsModule } from "../conversations/conversations.module.js";
 import { PermissionProfilesController } from "../conversations/permission-profiles.controller.js";
+import { ReadPositionController } from "../conversations/read-position.controller.js";
 import { SidebarObservations } from "../conversations/sidebar-observations.js";
 import { ExtensionDeviceAccessModule } from "../device-access/device-access.module.js";
 import { HostDecisionsController } from "../device-access/host-decisions.controller.js";
@@ -216,6 +217,7 @@ const CONTROLLERS: Type[] = [
   ModelEnablementController,
   ReadinessController,
   ConversationsController,
+  ReadPositionController,
   PermissionProfilesController,
   BackgroundController,
   DevicesController,

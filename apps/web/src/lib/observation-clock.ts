@@ -80,6 +80,11 @@ export class ObservationClock {
   private shown = true;
   private renewing = false;
   private renewal: object | undefined;
+  private handoff: WeakSet<object> | undefined;
+
+  canHoldRenewal(page: object) {
+    return this.isRenewal(page) || this.handoff?.has(page) === true;
+  }
 
   isRenewal(page: object) {
     return this.renewal === page;
@@ -88,10 +93,11 @@ export class ObservationClock {
   async read<T extends Page>(
     load: () => Promise<T>,
     signal?: AbortSignal,
-    continuation = false,
+    kind: "first" | "receipt" | "more" = "first",
   ): Promise<T> {
     const epoch = this.epoch;
     if (!this.active()) return load();
+    const continuation = kind === "more";
     if (!continuation) this.first++;
     const first = this.first;
     const renewal = this.renewing && !continuation;
@@ -102,12 +108,14 @@ export class ObservationClock {
     const duration = elapsed(start, now());
     // A first page replaces every overflow cursor. Retire prior evidence even if
     // the fresh answer has no marks, and reject any old continuation in flight.
-    if (!continuation || !Number.isFinite(duration)) this.invalidate();
-    if (Number.isFinite(duration)) {
-      if (renewal && this.shown) this.renewal = page;
-      for (const group of pageGroups(page)) {
-        for (const row of group.conversations) this.record(row, start, duration);
-      }
+    if (!Number.isFinite(duration)) {
+      this.invalidate();
+      return page;
+    }
+    if (!continuation) this.retire(kind === "receipt");
+    if (renewal && this.shown) this.renewal = page;
+    for (const group of pageGroups(page)) {
+      for (const row of group.conversations) this.record(row, start, duration);
     }
     return page;
   }
@@ -134,16 +142,23 @@ export class ObservationClock {
     return !this.detached && !this.offline && !this.suspended && foreground();
   }
 
-  invalidate = () => {
+  invalidate = () => this.retire(false);
+
+  private retire(receipt: boolean) {
+    // The clock notifies before the query publishes its replacement first page.
+    // Keep only the old menu's eligibility through that gap. Its outstanding
+    // reads and evidence must retire immediately, even for a receipt.
+    const renewingPages = this.renewal !== undefined || (!receipt && !!this.handoff);
+    if (!receipt) this.handoff = undefined;
+    else if (this.renewal) this.handoff = new WeakSet([this.renewal]);
     this.epoch++;
-    const renewingPages = this.renewal !== undefined;
     this.renewal = undefined;
     this.stamps = new WeakMap();
     this.cancelTimer();
     this.due = false;
     // A delayed continuation may still hold its menu after the last mark expired.
     this.publish(new Map(), renewingPages);
-  };
+  }
 
   private cancelTimer() {
     if (this.timer !== undefined) window.clearTimeout(this.timer);

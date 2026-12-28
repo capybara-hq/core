@@ -481,11 +481,7 @@ type Int8 = ColumnType<string, number | string | undefined, number | string>;
 export interface ConversationsTable {
   external_event_day: Generated<number>;
   external_event_count: Generated<number>;
-  permission_profile: ColumnType<
-    "request-approval" | "approve-for-me" | "full-access",
-    "request-approval" | "approve-for-me" | "full-access" | undefined,
-    "request-approval" | "approve-for-me" | "full-access"
-  >;
+  permission_profile: Generated<"request-approval" | "approve-for-me" | "full-access">;
   permission_revision: ColumnType<number, number | undefined, number>;
   permission_consent: ColumnType<unknown | null, string | null | undefined, string | null>;
   create_request_hash: ColumnType<string | null, string | null | undefined, string | null>;
@@ -551,11 +547,7 @@ export interface ConversationsTable {
   /** 0227: the target an external conversation is held with (set once); null for other kinds. */
   external: ColumnType<ExternalRef | null, string | null | undefined, never>;
   /** 0227: what the target last reported (external conversations; 'idle' for the others). */
-  external_state: ColumnType<
-    ExternalConversationState,
-    ExternalConversationState | undefined,
-    ExternalConversationState
-  >;
+  external_state: Generated<ExternalConversationState>;
   /**
    * 0227: the highest `external_user_message.deliverySeq` handed to the target; -1 (written only
    * by the kernel) once the conversation's `start` was dropped after its retries.
@@ -668,6 +660,15 @@ export interface ConversationSubject {
  * external (0227: mirrored from a `conversation-target@1` target; no agent, never a run).
  */
 export type ConversationKind = "chat" | "eval" | "subagent" | "external";
+
+/** 0312: sparse positions in the owner's committed conversation output. */
+export interface ConversationOutputReadsTable {
+  org_id: string;
+  conversation_id: string;
+  account_id: string;
+  latest_seq: Int8;
+  read_seq: Int8;
+}
 
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
@@ -3049,6 +3050,7 @@ export interface KernelDatabase {
   agent_members: AgentMembersTable;
   conversations: ConversationsTable;
   conversation_events: ConversationEventsTable;
+  conversation_output_reads: ConversationOutputReadsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;
   platform_capability_denials: PlatformCapabilityDenialsTable;

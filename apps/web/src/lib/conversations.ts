@@ -1362,6 +1362,12 @@ export const archiveConversation = (orgId: string, id: string, archived: boolean
 export const deleteConversation = (orgId: string, id: string) =>
   apiFetch<void>(one(orgId, id), { method: "DELETE" });
 
+export const postReadPosition = (orgId: string, id: string, seq: number) =>
+  apiFetch<void>(`${one(orgId, id)}/read-position`, {
+    method: "POST",
+    body: JSON.stringify({ seq }),
+  });
+
 /** The agent's name and the avatar half of its profile, as the agents API returns them. */
 export interface ConversationAgent {
   id: string;
@@ -1379,6 +1385,7 @@ export type ConversationListRow = Conversation & {
     | { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" }
     | { state: "running" | "idle"; remainingMs: number };
   agent: ConversationAgent | null;
+  unread?: boolean;
   pendingActions?: ("approval" | "question" | "unknown")[];
 };
 

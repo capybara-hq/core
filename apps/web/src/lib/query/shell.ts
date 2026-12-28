@@ -13,6 +13,7 @@ import { getMe, type Me } from "../session";
 import { listUiContributions } from "../ui";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
+import { readGroupPage } from "./read-refresh";
 
 /** The pending count the sidebar's inbox entry shows. */
 export interface PendingCount {
@@ -94,7 +95,9 @@ export const conversationGroupsQuery = (orgId: string, search: ConversationSearc
     fn: ({ client, signal }) => {
       const clock = mounted.get(client)?.get(hashKey(key));
       const load = () => listConversationGroups(orgId, search, signal);
-      return clock ? clock.read(load, signal) : load();
+      return readGroupPage(client, key, signal, (kind) =>
+        clock ? clock.read(load, signal, kind) : load(),
+      );
     },
     keep: keepObservationPage,
     freshness: "live",
@@ -114,7 +117,7 @@ export const moreConversationsQuery = (
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify([version, opts])),
-    fn: ({ signal }) => clock.read(() => listConversations(orgId, opts, signal), signal, true),
+    fn: ({ signal }) => clock.read(() => listConversations(orgId, opts, signal), signal, "more"),
     keep: keepObservationPage,
     freshness: "live",
   });
@@ -128,7 +131,8 @@ export const moreGroupsQuery = (
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("groups", JSON.stringify([version, opts])),
-    fn: ({ signal }) => clock.read(() => listConversationGroups(orgId, opts, signal), signal, true),
+    fn: ({ signal }) =>
+      clock.read(() => listConversationGroups(orgId, opts, signal), signal, "more"),
     keep: keepObservationPage,
     freshness: "live",
   });

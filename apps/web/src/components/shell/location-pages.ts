@@ -7,6 +7,7 @@ import type {
   ConversationSearch,
 } from "../../lib/conversations";
 import type { ObservationClock } from "../../lib/observation-clock";
+import { isReceiptPage } from "../../lib/query/read-refresh";
 import { moreConversationsQuery, moreGroupsQuery } from "../../lib/query/shell";
 
 type Page = Pick<ConversationGroupsPage, "groups" | "next">;
@@ -36,10 +37,11 @@ function unique(page: Page): Page {
 
 // Compare the exact pages that supplied the expanded rows. A changed cursor,
 // membership, device, authority or pending decision rules out holding the old
-// tree. The short-lived positive itself is never carried over by the clock.
+// tree. Read marks and short-lived evidence do not affect authority.
 function shape(page: Page | ConversationListPage) {
   return JSON.stringify(page, (key, value) => {
     if (key === "localProcess" && value?.state !== "stopped") return undefined;
+    if (key === "unread") return undefined;
     return value;
   });
 }
@@ -55,9 +57,12 @@ async function load(
   current: () => boolean,
   checked: (key: string, shape: string) => void,
 ): Promise<Loaded | null> {
-  // A failed renewal must remove the old menu immediately, even if the client
+  // A failed receipt must remove the old menu immediately, even if the client
   // normally retries a transient read before reporting a failure.
-  const options = { gcTime: 0, ...(from.renewal && from.rechecking && { retry: false }) };
+  const options = {
+    gcTime: 0,
+    ...((from.receipt || from.renewal) && from.rechecking && { retry: false }),
+  };
   const shapes = new Map(from.shapes);
   const verify = (key: string, page: Page | ConversationListPage) => {
     const signature = shape(page);
@@ -114,12 +119,53 @@ type State = Loaded & {
   first: Page | undefined;
   version: string;
   wanted: Depth;
+  resumeDepth?: Depth | undefined;
   rechecking: boolean;
+  receipt: boolean;
   renewal: boolean;
 };
 
+function replaceFirstPage(
+  clock: ObservationClock,
+  shown: State | null,
+  held: State | undefined,
+  first: Page | undefined,
+  view: string,
+  version: string,
+  canPreserve: boolean,
+) {
+  const wanted = first && shown?.view === view ? (shown.resumeDepth ?? shown.wanted) : empty;
+  const receipt = !!first && isReceiptPage(first);
+  const renewal = !!first && clock.isRenewal(first);
+  const previous = held ?? shown;
+  const retain =
+    (receipt || renewal) &&
+    canPreserve &&
+    previous &&
+    previous.view === view &&
+    previous.first &&
+    !previous.rechecking &&
+    previous.wanted === previous.depth &&
+    previous.shapes.size &&
+    shape(previous.first) === shape(first);
+
+  const next: State = {
+    view,
+    first,
+    version,
+    page: first ?? { groups: [], next: null },
+    receipt,
+    renewal,
+    shapes: new Map(),
+    depth: empty,
+    wanted,
+    rechecking: wanted.groups > 0 || wanted.rows.size > 0,
+  };
+  return { state: next, held: retain && previous ? previous : undefined };
+}
+
 /**
- * Retain expansion depth across a refresh. For passive expiry only, keep the
+ * Retain expansion depth across a refresh. For a receipt or renewal, keep the
  * same mounted rows until their replacements are ready. Re-read only pages the
  * viewer opened, following the new cursors and checking visibility even for unchanged
  * first pages. A missing anchor resets depth before one same-view refresh.
@@ -138,51 +184,76 @@ export function useLocationPages(
 ) {
   const qc = useQueryClient();
   const [state, setState] = useState<State | null>(null);
-  const [held, setHeld] = useState<Loaded>();
+  const [held, setHeld] = useState<State>();
+  const generation = useRef(0);
+  // Bound the entire recheck, even after a changed intermediate page
+  // releases the held rows. A newer receipt must not extend the deadline.
+  const checkingRetainedPages =
+    (state?.receipt || state?.renewal) && state.rechecking && preserve && ready;
+  useEffect(() => {
+    if (!checkingRetainedPages) return;
+    const drop = (event?: Event) => {
+      // A visible return invalidates the entire view. Keep only expansion
+      // counts and location keys on hide for that next authoritative read.
+      const visibility = event?.type === "visibilitychange";
+      if (visibility && document.visibilityState === "visible") return;
+      // Reject even replies delivered before React cleans up the effect. A
+      // manual retry must never join the abandoned continuation's promise.
+      generation.current++;
+      setHeld(undefined);
+      setState((s) => {
+        if (!(s?.receipt || s?.renewal) || !s.rechecking) return s;
+        const resumeDepth = visibility ? s.wanted : undefined;
+        return { ...s, rechecking: false, wanted: s.depth, resumeDepth };
+      });
+    };
+    const timer = setTimeout(drop, 5000);
+    window.addEventListener("offline", drop);
+    window.addEventListener("pagehide", drop);
+    document.addEventListener("visibilitychange", drop);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("offline", drop);
+      window.removeEventListener("pagehide", drop);
+      document.removeEventListener("visibilitychange", drop);
+    };
+  }, [checkingRetainedPages]);
   const callbacks = useRef({ retry, onError });
   callbacks.current = { retry, onError };
   let shown = state;
   if (!shown || shown.view !== view || shown.first !== first || shown.version !== version) {
-    const wanted = first && shown?.view === view ? shown.wanted : empty;
-    const renewal = !!first && clock.isRenewal(first);
-    const retain =
-      renewal &&
-      first &&
-      shown &&
-      shown.view === view &&
-      shown.first &&
-      !shown.rechecking &&
-      shown.wanted === shown.depth &&
-      shown.shapes.size &&
-      shape(shown.first) === shape(first);
-    setHeld(retain && shown ? shown : undefined);
-    shown = {
-      view,
-      first,
-      version,
-      page: first ?? { groups: [], next: null },
-      renewal,
-      shapes: new Map(),
-      depth: empty,
-      wanted,
-      rechecking: wanted.groups > 0 || wanted.rows.size > 0,
-    };
+    const next = replaceFirstPage(clock, shown, held, first, view, version, preserve && ready);
+    setHeld(next.held);
+    shown = next.state;
     setState(shown);
   }
-  if (held && (!preserve || !ready || !shown.rechecking || !first || !clock.isRenewal(first)))
+  if (
+    held &&
+    (!preserve ||
+      !ready ||
+      !shown.rechecking ||
+      !first ||
+      (!isReceiptPage(first) && !clock.canHoldRenewal(first)))
+  )
     setHeld(undefined);
   const snapshot = shown;
-  const retired = snapshot.renewal && snapshot.rechecking && !clock.isRenewal(snapshot.page);
+  const retired =
+    snapshot.rechecking &&
+    ((snapshot.receipt && !preserve) || (snapshot.renewal && !clock.isRenewal(snapshot.page)));
   useEffect(() => {
     if (!ready || retired || snapshot.wanted === snapshot.depth) return;
     let current = true;
+    const attempt = generation.current;
     const valid = () =>
-      current && (!snapshot.renewal || !snapshot.rechecking || clock.isRenewal(snapshot.page));
+      current &&
+      attempt === generation.current &&
+      (!snapshot.renewal || !snapshot.rechecking || clock.isRenewal(snapshot.page));
     const checked = (key: string, signature: string) => {
-      if (current)
+      if (valid())
         setHeld((previous) => (previous?.shapes.get(key) === signature ? previous : undefined));
     };
-    void load(qc, clock, orgId, search, snapshot, snapshot.wanted, valid, checked)
+    const version = `${snapshot.version}/${attempt}`;
+    void load(qc, clock, orgId, search, { ...snapshot, version }, snapshot.wanted, valid, checked)
       .then((result) => {
         if (!valid()) return;
         if (!result) {
@@ -204,7 +275,9 @@ export function useLocationPages(
   const more = (key?: string) => {
     if (!ready) return;
     setState((s) =>
-      s && s.view === view && s.wanted === s.depth ? { ...s, wanted: extend(s.depth, key) } : s,
+      s && s.view === view && s.wanted === s.depth
+        ? { ...s, resumeDepth: undefined, wanted: extend(s.depth, key) }
+        : s,
     );
   };
   const rechecking = ready && !retired && shown.rechecking;

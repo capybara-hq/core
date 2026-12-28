@@ -10,7 +10,11 @@ import { ApiClientError } from "../api";
 /** A stream hint can overtake an active first read. TanStack would join that stale
  * read instead of restarting it. Leave imperative continuation reads alone; the new
  * first page's generation discards their result without reporting a user error. */
-export function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
+export function invalidateLive(
+  qc: QueryClient,
+  queryKey: readonly unknown[],
+  refreshing?: ReadonlySet<string>,
+) {
   // A disabled drawer observer can keep an inactive first page in flight. Its
   // late success would undo this invalidation without a fresh read on return.
   if (queryKey.at(-1) === "conversationGroups") {
@@ -24,8 +28,10 @@ export function invalidateLive(qc: QueryClient, queryKey: readonly unknown[]) {
     type: "active",
     predicate: (q) => q.state.data === undefined,
   };
-  if (!qc.isFetching({ ...first, queryKey })) void qc.invalidateQueries({ queryKey });
-  else void qc.cancelQueries({ ...first, queryKey }).then(() => qc.invalidateQueries({ queryKey }));
+  const filter: QueryFilters = refreshing ? { predicate: (q) => !refreshing.has(q.queryHash) } : {};
+  const invalidate = () => qc.invalidateQueries({ ...filter, queryKey });
+  if (!qc.isFetching({ ...first, queryKey })) void invalidate();
+  else void qc.cancelQueries({ ...first, queryKey }).then(invalidate);
 }
 
 /** A kernel error as it crosses the server -> client boundary (plain, serializable). */

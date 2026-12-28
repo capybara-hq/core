@@ -59,6 +59,11 @@ export function publishConversationState(hints: HintPublisher, accountId: string
   hints.publishAfterCommit([acctTopic(accountId)], { kind: "conversation-state" });
 }
 
+/** A receipt changes only unread marks. Keep it distinct from access and new-output hints. */
+export function publishConversationRead(hints: HintPublisher, accountId: string): void {
+  hints.publishAfterCommit([acctTopic(accountId)], { kind: "conversation-read" });
+}
+
 /** Publishes `inbox` to the streams of each account in `accountIds` (one call). */
 export function publishAccountInbox(hints: HintPublisher, accountIds: Iterable<string>): void {
   const topics = [...new Set(accountIds)].map((a) => acctTopic(a));
