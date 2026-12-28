@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { UsageReportPayload } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
@@ -7,6 +8,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { TitleGenerator } from "../../src/conversations/titles.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { HookNeedsConfigError } from "../../src/extensions/hooks.js";
@@ -70,6 +72,7 @@ let k: TestKernel;
 let owner: Req;
 let orgId: string;
 let agentId: string;
+let ownerId: string;
 let queueConn: Redis;
 let queue: Queue;
 /** A second Valkey: standalone reporters there do not compete with the kernel's worker. */
@@ -87,7 +90,8 @@ beforeAll(async () => {
       { roles: ["api", "worker"], extensions: [MODEL_FAKE, fx("hooks-probe"), fx("usage-b")] },
     ),
   );
-  await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" });
+  ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
+    .id;
   owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
   await enable("hooks-probe", true);
@@ -254,6 +258,9 @@ describe("usage.report delivery", () => {
     expect(got[id]?.last).toMatchObject({
       eventId: id,
       purpose: "title",
+      conversationKind: "chat",
+      accountId: ownerId,
+      agentId,
       conversationId: conv,
       runId: "",
       provider: "model-fake",
@@ -444,6 +451,116 @@ describe("usage.report delivery", () => {
       await enable("usage-b", true);
     }
   });
+});
+
+describe("usage.report for external conversations", () => {
+  const cost = {
+    provider: "model-fake",
+    model: "fake-1",
+    usage: {
+      inputTokens: 17,
+      outputTokens: 4,
+      cacheReadTokens: 2,
+      cacheWriteTokens: 3,
+      cacheWriteByTtl: [{ ttl: 300, tokens: 3 }],
+    },
+  };
+
+  async function external(extension: string) {
+    const id = randomUUID();
+    await db
+      .insertInto("conversations")
+      .values({
+        id,
+        org_id: orgId,
+        account_id: ownerId,
+        kind: "external",
+        agent_id: null,
+        source: "web",
+        title: "Private manual title",
+        title_source: "manual",
+        archived_at: new Date(),
+        external: JSON.stringify({
+          extension,
+          targetKey: "codex",
+          label: "Private label",
+          options: { mode: "private mode" },
+        }),
+      })
+      .execute();
+    return id;
+  }
+
+  it("bills a sent local title once even after manual rename and archive", async () => {
+    await probe({});
+    const conversationId = await external("local-agents");
+    const writer = k.app.get(TitleGenerator);
+    const saved = await withOrgScope(orgId, () =>
+      writer.writeResult(conversationId, 0, cost, "Stale suggestion"),
+    );
+    expect(saved.written).toBe(false);
+    if (!saved.usage) throw new Error("Expected title usage");
+    const { seq, createdAt } = saved.usage;
+    const eventId = idOf(saved.usage);
+    const jobId = usageReportJobId(conversationId, seq);
+    await waitFor(
+      async () => (await queue.getJobState(jobId)) === "completed",
+      10000,
+      "local title",
+    );
+    const duplicate = await withOrgScope(orgId, () => writer.writeUsage(conversationId, 0, cost));
+    expect(duplicate?.seq).toBe(seq);
+    expect(await eventsOf(db, conversationId)).toHaveLength(1);
+    await addJob({ conversationId, seq }, jobId);
+    const delivered = (await probeUsage([eventId]))[eventId];
+    expect(delivered?.calls).toBe(1);
+    expect(delivered?.last).toStrictEqual({
+      ...cost,
+      eventId,
+      purpose: "title",
+      orgId,
+      accountId: ownerId,
+      conversationId,
+      conversationKind: "local",
+      runId: "",
+      occurredAt: createdAt.toISOString(),
+    });
+    expect(await seenB(eventId)).toBe(1);
+  });
+
+  it.each([
+    ["another target", "elsewhere", "title", 0, "usage_title:0", false],
+    ["another purpose", "local-agents", "suggestion", 0, "usage_title:0", false],
+    ["another step", "local-agents", "title", 1, "usage_title:0", false],
+    ["another key", "local-agents", "title", 0, "usage_title:1", false],
+    ["a run", "local-agents", "title", 0, "usage_title:0", true],
+  ] as const)(
+    "does not report external usage from %s as a local title or chat",
+    async (_, extension, purpose, step, idemKey, hasRun) => {
+      const conversationId = await external(extension);
+      const [event] = await withOrgScope(orgId, () =>
+        k.app.get(EventLog).append(conversationId, [
+          {
+            type: "usage",
+            idemKey,
+            ...(hasRun && { runId: randomUUID() }),
+            payload: { purpose, step, provider: cost.provider, model: cost.model, ...cost.usage },
+          },
+        ]),
+      );
+      if (!event) throw new Error("Expected seeded event");
+      const jobId = usageReportJobId(conversationId, event.seq);
+      await addJob({ conversationId, seq: event.seq }, jobId);
+      await waitFor(
+        async () => (await queue.getJobState(jobId)) === "completed",
+        10000,
+        "ignored usage",
+      );
+      const id = idOf(event);
+      expect((await probeUsage([id]))[id]?.calls).toBe(0);
+      expect(await seenB(id)).toBe(0);
+    },
+  );
 });
 
 describe("UsageReporter (standalone, own Valkey)", () => {
