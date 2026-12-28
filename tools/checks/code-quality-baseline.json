@@ -2122,15 +2122,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/testing/src/isolation-load/expectation.ts": {
-    "lines": 1110,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
-  "packages/testing/src/isolation-load/host-metrics.ts": {
-    "lines": 890,
-    "complexFunctions": 2
-  },
   "packages/testing/src/isolation-load/placement.ts": {
     "nestedTernaries": 2
   },
