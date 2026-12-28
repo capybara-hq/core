@@ -688,7 +688,7 @@
     flex: none;
     gap: var(--cb-space-2);
     height: var(--cb-touch-hit);
-    padding: 0 var(--cb-space-4);
+    padding-inline: var(--cb-space-4);
     white-space: nowrap;
   }
   /* In the row a disabled item keeps the row's height: its reason beside the label. */
