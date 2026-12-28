@@ -19,15 +19,17 @@ import {
 } from "@capybara-hq/kernel";
 import { extensionPointRefs } from "@capybara-hq/plugin-sdk";
 import { createFreshDatabase, startTestRedis, type TestS3 } from "../containers.js";
-import { assertOfflineOfficialMarketplace, type TestKernel } from "../kernel-helpers.js";
+import {
+  assertOfflineOfficialMarketplace,
+  type TestKernel,
+  testKernelConfig,
+  testKernelConfigInput,
+} from "../kernel-helpers.js";
 import { prepareRlsTestDb, registerTestExtensionNames } from "../rls-test-db.js";
 import { grantIsolatedRevisions } from "./kernel/grants.js";
 import {
   assertArchivePaths,
-  type IsolatedKernelConfigOptions,
   type IsolationSeamsInput,
-  isolatedKernelConfig,
-  isolatedKernelConfigInput,
   isolationTestSeams,
 } from "./kernel/seams.js";
 import {
@@ -38,7 +40,7 @@ import {
   type SuppliedStore,
   stageDeclarations,
 } from "./kernel/storage.js";
-import type { IsolationStack } from "./stack.js";
+import type { IsolationConfig, IsolationStack } from "./stack.js";
 
 export {
   admissionPoints,
@@ -48,15 +50,89 @@ export {
 } from "./kernel/grants.js";
 export {
   assertArchivePaths,
-  type IsolatedKernelConfigOptions,
   type IsolationNetTarget,
   type IsolationSeamsInput,
   type IsolationTestAdmission,
-  isolatedKernelConfig,
-  isolatedKernelConfigInput,
   isolationTestSeams,
 } from "./kernel/seams.js";
 export { ISOLATION_STORAGE_PLUGIN, type RequiredStoreArchive } from "./kernel/storage.js";
+
+/** What {@link isolatedKernelConfig} builds a config from. */
+export interface IsolatedKernelConfigOptions {
+  redisUrl: string;
+  db: KernelConfig["db"];
+  isolation: Required<IsolationConfig>;
+  extensions: readonly string[];
+  cacheDir: string;
+  overrides?: Record<string, unknown>;
+}
+
+/**
+ * The kernel config of an isolated test kernel: {@link testKernelConfig}'s defaults (fixed master
+ * key, the official marketplace off) with the prepared split-mode `db`, the archives as
+ * config-declared extensions and `extensionHost.isolation` from the stack, and two of its test
+ * defaults turned off: `extensionPermissions.autoApprove` and `net.allowInsecureLoopback`.
+ */
+export function isolatedKernelConfig(input: IsolatedKernelConfigOptions): KernelConfig {
+  return testKernelConfig(...isolatedConfigArgs(input));
+}
+
+/**
+ * The raw (unparsed, JSON-safe) input of {@link isolatedKernelConfig}, for an isolated replica
+ * child that parses it itself.
+ */
+export function isolatedKernelConfigInput(
+  input: IsolatedKernelConfigOptions,
+): Record<string, unknown> {
+  return testKernelConfigInput(...isolatedConfigArgs(input));
+}
+
+/** The arguments of `testKernelConfig` / `testKernelConfigInput` for an isolated test kernel. */
+function isolatedConfigArgs(
+  input: IsolatedKernelConfigOptions,
+): Parameters<typeof testKernelConfigInput> {
+  assertArchivePaths(input.extensions);
+  const {
+    extensionHost,
+    extensions: _,
+    extensionPermissions,
+    net,
+    ...rest
+  } = input.overrides ?? {};
+  const host = (extensionHost ?? {}) as Record<string, unknown>;
+  const permissions = (extensionPermissions ?? {}) as Record<string, unknown>;
+  const netOverrides = (net ?? {}) as Record<string, unknown>;
+  if (permissions.autoApprove === true) {
+    throw new Error(
+      "an isolated test kernel never auto-approves (it would grant full access): the harness records the isolated grants itself",
+    );
+  }
+  if (netOverrides.allowInsecureLoopback === true) {
+    throw new Error(
+      "an isolated test kernel keeps net.allowInsecureLoopback off: map the fake's hostname with the net seam (hosts and ca) instead",
+    );
+  }
+  return [
+    { pg: input.db.url, redis: input.redisUrl },
+    {
+      db: input.db,
+      ...rest,
+      extensions: [...input.extensions],
+      extensionPermissions: { ...permissions, autoApprove: false },
+      net: { ...netOverrides, allowInsecureLoopback: false },
+      extensionHost: {
+        dir: input.cacheDir,
+        ...host,
+        isolation: {
+          engineUrl: input.isolation.engineUrl,
+          image: input.isolation.image,
+          socketDir: input.isolation.socketDir,
+          postgresSocket: input.isolation.postgresSocket,
+        },
+      },
+    },
+  ];
+}
 
 /** A running isolated test kernel ({@link startIsolatedTestKernel}). */
 export interface IsolatedTestKernel extends TestKernel {
