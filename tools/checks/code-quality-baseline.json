@@ -1361,14 +1361,6 @@
   "packages/kernel/src/extensions/isolated/child-net-handle.ts": {
     "nestedTernaries": 2
   },
-  "packages/kernel/src/extensions/isolated/child-registration.ts": {
-    "lines": 822,
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/extensions/isolated/child-session.ts": {
-    "lines": 936,
-    "complexFunctions": 2
-  },
   "packages/kernel/src/extensions/isolated/codecs/channel.ts": {
     "nestedTernaries": 1
   },
@@ -1402,9 +1394,6 @@
   },
   "packages/kernel/src/extensions/isolated/credential-broker.ts": {
     "complexFunctions": 2
-  },
-  "packages/kernel/src/extensions/isolated/device-access-broker.ts": {
-    "lines": 1044
   },
   "packages/kernel/src/extensions/isolated/device-docker-host.ts": {
     "nestedTernaries": 1
