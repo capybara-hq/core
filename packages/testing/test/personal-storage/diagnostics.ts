@@ -16,6 +16,9 @@ const stages = {
   "kernel-lifecycle.js": "kernel lifecycle",
   "app.js": "application",
 };
+const stageDirs = {
+  "bootstrap-review": "bootstrap review",
+};
 const reasons: [RegExp, string][] = [
   [/Cannot find (module|package)|ERR_MODULE_NOT_FOUND/, "missing module"],
   [/EACCES|permission denied/i, "permission denied"],
@@ -83,7 +86,9 @@ export function roleFailure(
     }
     if (typeof stack === "string") {
       for (const frame of stack.split("\n", 12).slice(1)) {
-        const match = Object.entries(stages).find(([file]) => frame.includes(`/${file}:`));
+        const match =
+          Object.entries(stages).find(([file]) => frame.includes(`/${file}:`)) ??
+          Object.entries(stageDirs).find(([dir]) => frame.includes(`/${dir}/`));
         if (match) {
           phase = match[1];
           break;

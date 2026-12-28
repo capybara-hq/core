@@ -232,7 +232,7 @@ const BOOTSTRAP_NETWORK_INPUTS: ((f: string) => boolean)[] = [
   (f) =>
     /^packages\/kernel\/src\/extensions\/(execution-realm|permission-set|permission-view|isolated\/admission|package|bootstrap-packages|bootstrap-review|review-hash|revision-approvals)\.ts$/.test(
       f,
-    ),
+    ) || f.startsWith("packages/kernel/src/extensions/bootstrap-review/"),
   (f) =>
     f === "packages/kernel/src/packages/tgz.ts" ||
     f === "packages/kernel/src/catalog/plugin-package.ts",

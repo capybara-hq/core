@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import {
   composer,
+  designZh,
   expectToolStatus,
   newAgent,
   openAgentSection,
@@ -16,20 +17,6 @@ import { signIn } from "./support/sign-in";
 const zh = JSON.parse(
   readFileSync(new URL("../messages/zh.json", import.meta.url), "utf8"),
 ) as typeof import("../messages/zh.json");
-
-/**
- * design 包里的 zh 文案（`packages/design/src/i18n.ts`，如 ActionRow 区域名 `shell.pending`）：按键从源码读出，
- * 不在用例里重复硬编码。
- */
-const designZh = (key: string): string => {
-  const src = readFileSync(
-    new URL("../../../packages/design/src/i18n.ts", import.meta.url),
-    "utf8",
-  );
-  const m = new RegExp(`"${key.replace(/\./g, "\\.")}":\\s*"([^"]*)"`).exec(src);
-  if (!m?.[1]) throw new Error(`design message ${key} not found`);
-  return m[1];
-};
 
 /** 内核要求非安全方法带的 CSRF 头。 */
 const CSRF = { "X-Capybara-Csrf": "1" };
