@@ -177,6 +177,12 @@ export interface CallbackPressure {
     | "admitted";
 }
 
+function callbackPressureMethod(method: string): CallbackPressure["method"] {
+  if (method === "broker.net.fetch") return "net.fetch";
+  if (method === "broker.net.read") return "net.read";
+  return "other";
+}
+
 /** Never publish untrusted frame names or arguments, including before envelope validation. */
 export function callbackPressure(
   plugin: string,
@@ -186,12 +192,7 @@ export function callbackPressure(
   if (pressure.hasSubscribers)
     pressure.publish({
       plugin,
-      method:
-        method === "broker.net.fetch"
-          ? "net.fetch"
-          : method === "broker.net.read"
-            ? "net.read"
-            : "other",
+      method: callbackPressureMethod(method),
       source,
     } satisfies CallbackPressure);
 }

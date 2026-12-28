@@ -129,18 +129,20 @@ export async function writeModelResult(
     await writer.append(encode(modelFailure(error)));
     return;
   }
-  if (
-    call.method === "listModels"
-      ? !Array.isArray(result)
-      : Array.isArray(result) ||
-        !(call.method === "embed" ? "vectors" in result : "images" in result)
-  )
-    invalid();
-  const items = Array.isArray(result)
-    ? result
-    : "vectors" in result
-      ? result.vectors
-      : result.images;
+  let items: unknown;
+  if (call.method === "listModels") {
+    if (!Array.isArray(result)) invalid();
+    items = result;
+  } else {
+    if (Array.isArray(result)) invalid();
+    if (call.method === "embed") {
+      if (!("vectors" in result)) invalid();
+      items = result.vectors;
+    } else {
+      if (!("images" in result)) invalid();
+      items = result.images;
+    }
+  }
   if (!Array.isArray(items)) invalid();
   for (const [index, value] of items.entries())
     await writer.append(encode({ type: "item", index, value }));
@@ -276,12 +278,10 @@ export async function readModelResult(
             if (index !== 0) invalid();
             candidate = error.data;
           } else {
-            const schema =
-              call.method === "listModels"
-                ? complete
-                : call.method === "embed"
-                  ? embeddingEnd
-                  : imageEnd;
+            let schema: typeof complete | typeof embeddingEnd | typeof imageEnd;
+            if (call.method === "listModels") schema = complete;
+            else if (call.method === "embed") schema = embeddingEnd;
+            else schema = imageEnd;
             const end = schema.parse(raw);
             if (end.count !== index) invalid();
             candidate = end;

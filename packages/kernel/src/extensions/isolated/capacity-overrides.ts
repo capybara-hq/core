@@ -97,7 +97,8 @@ export class CapacityOverrides {
         (changes.mode !== "dedicated" || !OrgCapacityOverride.required().safeParse(changes).success)
       )
         throw org;
-      const before = orgId === null ? extension : invalid ? null : org;
+      const orgRow = org instanceof ApiError ? null : org;
+      const before = orgId === null ? extension : orgRow;
       const values: Record<string, unknown> = { ...before };
       for (const [field, value] of Object.entries(changes)) {
         if (value === null) delete values[field];

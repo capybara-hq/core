@@ -187,24 +187,10 @@ export class ChildSocket implements ExtensionWebSocket {
   }
   send(value: string | ArrayBuffer | ArrayBufferView | Blob) {
     if (this.readyState !== 1) throw new Error("Socket is not open");
-    const size =
-      value instanceof Blob
-        ? value.size
-        : typeof value === "string"
-          ? Buffer.byteLength(value)
-          : value.byteLength;
+    const size = wsPayloadSize(value);
     if (size + this.bufferedAmount > limit || this.pending >= 1024)
       throw new Error("Await drain before sending more");
-    const bytes =
-      value instanceof Blob
-        ? value
-        : typeof value === "string"
-          ? Buffer.from(value)
-          : Buffer.from(
-              value instanceof ArrayBuffer
-                ? new Uint8Array(value)
-                : new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
-            );
+    const bytes = wsPayloadBytes(value);
     this.pending++;
     this.bufferedAmount += size;
     this.writes = this.writes
@@ -237,6 +223,19 @@ export class ChildSocket implements ExtensionWebSocket {
       .then(() => this.port.call("net", "disconnect", [this.port.id, code, reason]))
       .catch(() => this.port.link.abort());
   }
+}
+
+function wsPayloadSize(value: string | ArrayBuffer | ArrayBufferView | Blob): number {
+  if (value instanceof Blob) return value.size;
+  if (typeof value === "string") return Buffer.byteLength(value);
+  return value.byteLength;
+}
+
+function wsPayloadBytes(value: string | ArrayBuffer | ArrayBufferView | Blob): Blob | Buffer {
+  if (value instanceof Blob) return value;
+  if (typeof value === "string") return Buffer.from(value);
+  if (value instanceof ArrayBuffer) return Buffer.from(new Uint8Array(value));
+  return Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength));
 }
 export type Opened = { id: string; url: string; protocol: string };
 export function childSocket(call: InvokeBroker, opened: Opened, link: LinkedSignal) {

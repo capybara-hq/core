@@ -24,18 +24,18 @@ export function refuseStore(): never {
   throw new IsolatedRpcError("refused");
 }
 
+function keyBase(root: string | undefined, name: string | undefined, org: string | undefined) {
+  if (root === "deployment") return "deployment/";
+  if (root === "kernel" && name) return kernelPrefix(name);
+  if (root === "plugins" && name && org) return pluginPrefix(name, org);
+  return undefined;
+}
+
 /** A transport can only receive a complete kernel key. Empty suffixes are for scoped prefixes. */
 function validKey(full: string, prefix: boolean) {
   try {
     const [root, name, org] = full.split("/");
-    const base =
-      root === "deployment"
-        ? "deployment/"
-        : root === "kernel" && name
-          ? kernelPrefix(name)
-          : root === "plugins" && name && org
-            ? pluginPrefix(name, org)
-            : undefined;
+    const base = keyBase(root, name, org);
     if (!base || !full.startsWith(base) || Buffer.from(full).toString() !== full) return false;
     const space = new KeySpace(base);
     const suffix = full.slice(base.length);

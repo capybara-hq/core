@@ -168,37 +168,42 @@ export async function serviceRelay(
     read++;
     return { bytes, end: reply.chunk.end };
   }
+  async function readNextMessage(): Promise<Uint8Array | undefined> {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    for (;;) {
+      if (reading) {
+        await idle;
+        continue;
+      }
+      reading = true;
+      let next: Awaited<ReturnType<typeof poll>>;
+      try {
+        next = await poll(1000);
+      } catch (error) {
+        if (ended) return undefined;
+        throw error;
+      } finally {
+        reading = false;
+      }
+      if (next === undefined) {
+        if (chunks.length) refuse();
+        return undefined;
+      }
+      if (next === null) continue;
+      size += next.bytes.length;
+      if (size > DEVICE_SERVICE_MAX_MESSAGE) refuse();
+      chunks.push(next.bytes);
+      if (next.end) break;
+    }
+    return Uint8Array.from(Buffer.concat(chunks, size));
+  }
   async function* messages() {
     try {
       while (!ended) {
-        let size = 0;
-        const chunks: Buffer[] = [];
-        for (;;) {
-          if (reading) {
-            await idle;
-            continue;
-          }
-          reading = true;
-          let next: Awaited<ReturnType<typeof poll>>;
-          try {
-            next = await poll(1000);
-          } catch (error) {
-            if (ended) return;
-            throw error;
-          } finally {
-            reading = false;
-          }
-          if (next === undefined) {
-            if (chunks.length) refuse();
-            return;
-          }
-          if (next === null) continue;
-          size += next.bytes.length;
-          if (size > DEVICE_SERVICE_MAX_MESSAGE) refuse();
-          chunks.push(next.bytes);
-          if (next.end) break;
-        }
-        yield Uint8Array.from(Buffer.concat(chunks, size));
+        const message = await readNextMessage();
+        if (!message) return;
+        yield message;
       }
     } finally {
       close();

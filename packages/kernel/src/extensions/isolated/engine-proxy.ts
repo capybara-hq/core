@@ -500,6 +500,108 @@ async function reconcileDeparted(
   );
 }
 
+async function handleCreateContainer(
+  options: EngineProxyOptions,
+  launching: Set<string>,
+  removing: Set<string>,
+  node: Node,
+  owner: string,
+  name: string,
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  const { vaults, launches, capacity } = node;
+  if (launching.has(name) || removing.has(name)) {
+    res.writeHead(409).end();
+    return;
+  }
+  const body = await launchBody(req);
+  if (launching.has(name) || removing.has(name)) {
+    res.writeHead(409).end();
+    return;
+  }
+  const vault = vaults.path(owner, name);
+  let admission = vaults.reserve(vault, owner, body.class);
+  if (admission === "budget" || admission === "sandboxes") {
+    node.reconciling ??= reconcileDeparted(options, node, launching, removing).finally(() => {
+      delete node.reconciling;
+    });
+    await node.reconciling;
+    if (res.destroyed) return;
+    if (launching.has(name) || removing.has(name)) {
+      res.writeHead(409).end();
+      return;
+    }
+    admission = vaults.reserve(vault, owner, body.class);
+  }
+  if (admission === "held") {
+    res.writeHead(409).end();
+    return;
+  }
+  if (admission === "sandboxes") {
+    writeCapacity(res, "sandboxes", capacity.maxSandboxes);
+    return;
+  }
+  if (admission === "budget") {
+    writeCapacity(res, "budget", capacity.budgetBytes);
+    return;
+  }
+  // In the launch pipeline from here: a removal of the name waits for it (409).
+  launching.add(name);
+  const state = { createdVault: false, attempted: false };
+  // the caller gave up (its request closed before the response): stop waiting, skip a launch
+  // not yet created, and remove a container created after it left
+  const gone = new AbortController();
+  res.once("close", () => {
+    if (!res.writableFinished) gone.abort();
+  });
+  let releaseSlot: (() => void) | undefined;
+  try {
+    releaseSlot = await launches.acquire(owner, body.priority, gone.signal);
+    if (gone.signal.aborted) return;
+    if (!releaseSlot) {
+      writeCapacity(res, "launches", capacity.maxLaunches);
+      return;
+    }
+    try {
+      const created = await launch(options, capacity, body, owner, name, state, gone.signal);
+      vaults.admission.confirm(vault, created.id, body.incarnation);
+      finish(res, created);
+    } catch (error) {
+      if (!(error instanceof Abandoned)) throw error;
+    }
+  } finally {
+    try {
+      if (!state.attempted) {
+        if (state.createdVault) await vaults.remove(vault);
+        else vaults.release(vault);
+      }
+    } finally {
+      releaseSlot?.();
+      launching.delete(name);
+    }
+  }
+}
+
+async function handleInfoRequest(
+  options: EngineProxyOptions,
+  method: string,
+  path: string,
+  res: ServerResponse,
+) {
+  const result = await docker(options, method, path);
+  // Only a projected 200 response may carry Engine metadata, even on redirects.
+  if (result.status !== 200) {
+    res.writeHead(result.status, { "Content-Type": "application/json" }).end();
+    return;
+  }
+  const info = JSON.parse(result.data.toString("utf8"));
+  const data = Buffer.from(
+    JSON.stringify(Object.fromEntries(INFO_FIELDS.map((key) => [key, info[key]]))),
+  );
+  finish(res, { status: 200, data });
+}
+
 async function dispatch(
   options: EngineProxyOptions,
   launching: Set<string>,
@@ -508,7 +610,7 @@ async function dispatch(
   req: IncomingMessage,
   res: ServerResponse,
 ) {
-  const { vaults, launches, capacity } = node;
+  const { vaults, launches } = node;
   const owner = ownerHash(req);
   const path = requestPath(req);
   const method = req.method;
@@ -518,77 +620,16 @@ async function dispatch(
     path.startsWith(createPrefix) &&
     SANDBOX_NAME.test(path.slice(createPrefix.length))
   ) {
-    const name = path.slice(createPrefix.length);
-    if (launching.has(name) || removing.has(name)) {
-      res.writeHead(409).end();
-      return;
-    }
-    const body = await launchBody(req);
-    if (launching.has(name) || removing.has(name)) {
-      res.writeHead(409).end();
-      return;
-    }
-    const vault = vaults.path(owner, name);
-    let admission = vaults.reserve(vault, owner, body.class);
-    if (admission === "budget" || admission === "sandboxes") {
-      node.reconciling ??= reconcileDeparted(options, node, launching, removing).finally(() => {
-        delete node.reconciling;
-      });
-      await node.reconciling;
-      if (res.destroyed) return;
-      if (launching.has(name) || removing.has(name)) {
-        res.writeHead(409).end();
-        return;
-      }
-      admission = vaults.reserve(vault, owner, body.class);
-    }
-    if (admission === "held") {
-      res.writeHead(409).end();
-      return;
-    }
-    if (admission === "sandboxes") {
-      writeCapacity(res, "sandboxes", capacity.maxSandboxes);
-      return;
-    }
-    if (admission === "budget") {
-      writeCapacity(res, "budget", capacity.budgetBytes);
-      return;
-    }
-    // In the launch pipeline from here: a removal of the name waits for it (409).
-    launching.add(name);
-    const state = { createdVault: false, attempted: false };
-    // the caller gave up (its request closed before the response): stop waiting, skip a launch
-    // not yet created, and remove a container created after it left
-    const gone = new AbortController();
-    res.once("close", () => {
-      if (!res.writableFinished) gone.abort();
-    });
-    let releaseSlot: (() => void) | undefined;
-    try {
-      releaseSlot = await launches.acquire(owner, body.priority, gone.signal);
-      if (gone.signal.aborted) return;
-      if (!releaseSlot) {
-        writeCapacity(res, "launches", capacity.maxLaunches);
-        return;
-      }
-      try {
-        const created = await launch(options, capacity, body, owner, name, state, gone.signal);
-        vaults.admission.confirm(vault, created.id, body.incarnation);
-        finish(res, created);
-      } catch (error) {
-        if (!(error instanceof Abandoned)) throw error;
-      }
-    } finally {
-      try {
-        if (!state.attempted) {
-          if (state.createdVault) await vaults.remove(vault);
-          else vaults.release(vault);
-        }
-      } finally {
-        releaseSlot?.();
-        launching.delete(name);
-      }
-    }
+    await handleCreateContainer(
+      options,
+      launching,
+      removing,
+      node,
+      owner,
+      path.slice(createPrefix.length),
+      req,
+      res,
+    );
     return;
   }
   if (hasBody(req)) refuse();
@@ -604,17 +645,7 @@ async function dispatch(
     return;
   }
   if (method === "GET" && path === "/info") {
-    const result = await docker(options, method, path);
-    // Only a projected 200 response may carry Engine metadata, even on redirects.
-    if (result.status !== 200)
-      res.writeHead(result.status, { "Content-Type": "application/json" }).end();
-    else {
-      const info = JSON.parse(result.data.toString("utf8"));
-      const data = Buffer.from(
-        JSON.stringify(Object.fromEntries(INFO_FIELDS.map((key) => [key, info[key]]))),
-      );
-      finish(res, { status: 200, data });
-    }
+    await handleInfoRequest(options, method, path, res);
     return;
   }
   if (method === "GET" && path === `/images/${encodeURIComponent(options.image)}/json`) {

@@ -145,37 +145,47 @@ export class ModelSequence {
         tool.parts.push(item.input);
         break;
       }
-      case "message_complete": {
-        const seen = new Set<string>();
-        const finalText: string[] = [];
-        for (const block of item.content) {
-          if (block.type === "text") finalText.push(block.text);
-          if (block.type !== "tool_call") continue;
-          if (seen.has(block.id)) invalid();
-          seen.add(block.id);
-          if (!block.input || typeof block.input !== "object" || Array.isArray(block.input))
-            badInput();
-          const streamed = this.tools.get(block.id);
-          if (!streamed) continue;
-          if (streamed.name !== block.name) invalid();
-          let input: unknown;
-          try {
-            input = JSON.parse(streamed.parts.join(""));
-          } catch {
-            badInput();
-          }
-          if (!input || typeof input !== "object" || Array.isArray(input)) badInput();
-          if (!isDeepStrictEqual(input, block.input)) invalid();
-          this.tools.delete(block.id);
-        }
-        // Display-only starts can be abandoned, even mid-argument. Only final calls execute.
-        this.tools.clear();
-        if (this.text.join("") !== finalText.join("")) invalid();
-        this.terminal = true;
+      case "message_complete":
+        this.verifyComplete(item.content);
         break;
-      }
     }
     return item as ModelStreamEvent;
+  }
+
+  private verifyComplete(
+    content: Extract<z.infer<typeof event>, { type: "message_complete" }>["content"],
+  ): void {
+    const seen = new Set<string>();
+    const finalText: string[] = [];
+    for (const block of content) {
+      if (block.type === "text") finalText.push(block.text);
+      else if (block.type === "tool_call") this.verifyToolCallBlock(block, seen);
+    }
+    // Display-only starts can be abandoned, even mid-argument. Only final calls execute.
+    this.tools.clear();
+    if (this.text.join("") !== finalText.join("")) invalid();
+    this.terminal = true;
+  }
+
+  private verifyToolCallBlock(
+    block: { id: string; name: string; input: unknown },
+    seen: Set<string>,
+  ): void {
+    if (seen.has(block.id)) invalid();
+    seen.add(block.id);
+    if (!block.input || typeof block.input !== "object" || Array.isArray(block.input)) badInput();
+    const streamed = this.tools.get(block.id);
+    if (!streamed) return;
+    if (streamed.name !== block.name) invalid();
+    let input: unknown;
+    try {
+      input = JSON.parse(streamed.parts.join(""));
+    } catch {
+      badInput();
+    }
+    if (!input || typeof input !== "object" || Array.isArray(input)) badInput();
+    if (!isDeepStrictEqual(input, block.input)) invalid();
+    this.tools.delete(block.id);
   }
 }
 

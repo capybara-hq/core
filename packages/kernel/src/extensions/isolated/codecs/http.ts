@@ -150,7 +150,12 @@ export async function decodeHttpRequest(
     frame.bodyBytes !== undefined && !frame.raw && bytes
       ? (JSON.parse(bytes.toString("utf8")) as unknown)
       : frame.json;
-  const body = frame.raw ? (bytes ? new Uint8Array(bytes) : undefined) : json;
+  let body: unknown;
+  if (frame.raw) {
+    body = bytes ? new Uint8Array(bytes) : undefined;
+  } else {
+    body = json;
+  }
   return {
     frame,
     req,

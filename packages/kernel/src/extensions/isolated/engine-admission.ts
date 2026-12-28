@@ -68,6 +68,55 @@ function invalid(name: string, rule: string): never {
   throw new Error(`The extension Engine guard setting ${name} is invalid: ${rule}`);
 }
 
+function parseBudgetBytes(
+  env: Readonly<Record<string, string | undefined>>,
+  memTotal: number,
+): number {
+  const budgetSetting = env.EXTENSION_ENGINE_SANDBOX_BUDGET;
+  if (budgetSetting === undefined) return Math.floor((memTotal * DEFAULT_BUDGET_PERCENT) / 100);
+  const percent = /^([1-9][0-9]?)%$/.exec(budgetSetting);
+  if (percent) {
+    const p = Number(percent[1]);
+    if (p < 10 || p > 90) invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "a percentage of 10–90%");
+    return Math.floor((memTotal * p) / 100);
+  }
+  const absolute = size(budgetSetting);
+  if (absolute !== undefined) {
+    if (absolute > memTotal)
+      invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "more than the Engine's memory");
+    return absolute;
+  }
+  invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "a percentage (50%) or a size (8GiB, 6144MiB)");
+}
+
+function parseClassResources(
+  env: Readonly<Record<string, string | undefined>>,
+  cls: SandboxClass,
+  budgetBytes: number,
+  ncpu: number,
+): ClassResources {
+  const key = cls.toUpperCase();
+  const memoryName = `EXTENSION_ENGINE_${key}_MEMORY`;
+  const cpusName = `EXTENSION_ENGINE_${key}_CPUS`;
+  let { memoryBytes, nanoCpus } = DEFAULT_CLASSES[cls];
+  const memory = env[memoryName];
+  if (memory !== undefined) {
+    const bytes = size(memory);
+    if (bytes === undefined || bytes < MIN_CLASS_MEMORY || bytes > budgetBytes / 4)
+      invalid(memoryName, "a size from 64MiB to a quarter of the sandbox budget");
+    memoryBytes = bytes;
+  }
+  const cpus = env[cpusName];
+  if (cpus !== undefined) {
+    const value = /^[0-9]{1,3}(\.[0-9]{1,2})?$/.test(cpus) ? Number(cpus) : Number.NaN;
+    if (!(value >= 0.1 && value <= ncpu)) invalid(cpusName, `0.1 to the node's ${ncpu} CPUs`);
+    nanoCpus = Math.round(value * 1e9);
+  }
+  if (memoryBytes > budgetBytes)
+    invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", `smaller than one ${cls} sandbox`);
+  return { memoryBytes, nanoCpus };
+}
+
 /**
  * The guard's capacity from its environment and the node its Engine reports (`MemTotal`, `NCPU`
  * of `/info`). Every unset value is computed from the node; an invalid value fails startup with the
@@ -87,45 +136,10 @@ export function guardCapacity(
     ncpu <= 0
   )
     throw new Error("The extension Engine did not report its memory and CPUs");
-  const budgetSetting = env.EXTENSION_ENGINE_SANDBOX_BUDGET;
-  let budgetBytes = Math.floor((memTotal * DEFAULT_BUDGET_PERCENT) / 100);
-  if (budgetSetting !== undefined) {
-    const percent = /^([1-9][0-9]?)%$/.exec(budgetSetting);
-    const absolute = size(budgetSetting);
-    if (percent) {
-      const p = Number(percent[1]);
-      if (p < 10 || p > 90) invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "a percentage of 10–90%");
-      budgetBytes = Math.floor((memTotal * p) / 100);
-    } else if (absolute !== undefined) {
-      if (absolute > memTotal)
-        invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "more than the Engine's memory");
-      budgetBytes = absolute;
-    } else {
-      invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", "a percentage (50%) or a size (8GiB, 6144MiB)");
-    }
-  }
+  const budgetBytes = parseBudgetBytes(env, memTotal);
   const classes = {} as Record<SandboxClass, ClassResources>;
   for (const cls of SANDBOX_CLASSES) {
-    const key = cls.toUpperCase();
-    const memoryName = `EXTENSION_ENGINE_${key}_MEMORY`;
-    const cpusName = `EXTENSION_ENGINE_${key}_CPUS`;
-    let { memoryBytes, nanoCpus } = DEFAULT_CLASSES[cls];
-    const memory = env[memoryName];
-    if (memory !== undefined) {
-      const bytes = size(memory);
-      if (bytes === undefined || bytes < MIN_CLASS_MEMORY || bytes > budgetBytes / 4)
-        invalid(memoryName, "a size from 64MiB to a quarter of the sandbox budget");
-      memoryBytes = bytes;
-    }
-    const cpus = env[cpusName];
-    if (cpus !== undefined) {
-      const value = /^[0-9]{1,3}(\.[0-9]{1,2})?$/.test(cpus) ? Number(cpus) : Number.NaN;
-      if (!(value >= 0.1 && value <= ncpu)) invalid(cpusName, `0.1 to the node's ${ncpu} CPUs`);
-      nanoCpus = Math.round(value * 1e9);
-    }
-    if (memoryBytes > budgetBytes)
-      invalid("EXTENSION_ENGINE_SANDBOX_BUDGET", `smaller than one ${cls} sandbox`);
-    classes[cls] = { memoryBytes, nanoCpus };
+    classes[cls] = parseClassResources(env, cls, budgetBytes, ncpu);
   }
   const integer = (name: string, max: number, fallback: number): number => {
     const value = env[name];

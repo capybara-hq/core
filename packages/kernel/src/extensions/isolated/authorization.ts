@@ -167,24 +167,7 @@ export class IsolatedInvocationGrants {
     private readonly onFence: (fence: GrantFence) => void = () => {},
   ) {}
 
-  /**
-   * Admits one call: undefined when refused (revoked, denied, no capacity, instance gone); throws
-   * {@link IsolatedGrantUncertain} when the grant could not be confirmed (no decision was made).
-   */
-  async issue(
-    { plugin, orgId }: IsolatedRevocation,
-    check: CachedGrant["check"],
-    onRevoked: CachedGrant["onRevoked"] | undefined,
-    instance: AbortSignal,
-  ): Promise<IsolatedInvocationGrant | undefined> {
-    if (instance.aborted) return undefined;
-    this.epochs.start();
-    // No await when the epoch is fresh: the grant entry must exist before a revocation can race it.
-    if (this.epochs.fresh() === undefined) {
-      const epoch = await this.freshEpoch();
-      if (instance.aborted) return undefined;
-      if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
-    }
+  private getOrCreateBucket(instance: AbortSignal, plugin: string | undefined) {
     let bucket = this.instances.get(instance);
     if (!bucket) {
       bucket = { plugin, orgs: new Map() };
@@ -204,7 +187,61 @@ export class IsolatedInvocationGrants {
         { once: true },
       );
     }
-    const { orgs } = bucket;
+    return bucket;
+  }
+
+  private async ensureValidGrant(
+    orgs: InstanceGrants["orgs"],
+    orgId: string | undefined,
+    entry: CachedGrant,
+    plugin: string | undefined,
+  ): Promise<{ admitted: true; checked: boolean } | { admitted: false }> {
+    entry.admitting += 1;
+    let checked = false;
+    try {
+      for (;;) {
+        const epoch = this.epochs.fresh() ?? (await this.freshEpoch());
+        if (entry.abort.signal.aborted) {
+          refusal(entry.abort.signal);
+          return { admitted: false };
+        }
+        if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
+        if (this.valid(entry, epoch)) return { admitted: true, checked };
+        checked = true;
+        const decision = await this.decide(orgs, orgId, entry);
+        if (decision === "allowed") continue;
+        // A revocation or fence that landed meanwhile decides; otherwise the check's own outcome.
+        if (entry.abort.signal.aborted) {
+          refusal(entry.abort.signal);
+          return { admitted: false };
+        }
+        if (decision === "unconfirmed") throw this.unconfirmed(plugin, orgId);
+        return { admitted: false };
+      }
+    } finally {
+      entry.admitting -= 1;
+    }
+  }
+
+  /**
+   * Admits one call: undefined when refused (revoked, denied, no capacity, instance gone); throws
+   * {@link IsolatedGrantUncertain} when the grant could not be confirmed (no decision was made).
+   */
+  async issue(
+    { plugin, orgId }: IsolatedRevocation,
+    check: CachedGrant["check"],
+    onRevoked: CachedGrant["onRevoked"] | undefined,
+    instance: AbortSignal,
+  ): Promise<IsolatedInvocationGrant | undefined> {
+    if (instance.aborted) return undefined;
+    this.epochs.start();
+    // No await when the epoch is fresh: the grant entry must exist before a revocation can race it.
+    if (this.epochs.fresh() === undefined) {
+      const epoch = await this.freshEpoch();
+      if (instance.aborted) return undefined;
+      if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
+    }
+    const { orgs } = this.getOrCreateBucket(instance, plugin);
     let entry = orgs.get(orgId);
     if (entry) {
       // Move it to the back so an idle least recently used grant is the first eviction candidate.
@@ -225,25 +262,9 @@ export class IsolatedInvocationGrants {
       orgs.set(orgId, entry);
     }
     this.lru.set(entry, { orgs, orgId, entry });
-    entry.admitting += 1;
-    let checked = false;
-    try {
-      for (;;) {
-        const epoch = this.epochs.fresh() ?? (await this.freshEpoch());
-        if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
-        if (epoch === undefined) throw this.unconfirmed(plugin, orgId);
-        if (this.valid(entry, epoch)) break;
-        checked = true;
-        const decision = await this.decide(orgs, orgId, entry);
-        if (decision === "allowed") continue;
-        // A revocation or fence that landed meanwhile decides; otherwise the check's own outcome.
-        if (entry.abort.signal.aborted) return refusal(entry.abort.signal);
-        if (decision === "unconfirmed") throw this.unconfirmed(plugin, orgId);
-        return undefined;
-      }
-    } finally {
-      entry.admitting -= 1;
-    }
+    const outcome = await this.ensureValidGrant(orgs, orgId, entry, plugin);
+    if (!outcome.admitted) return undefined;
+    const { checked } = outcome;
     // The grant entry outlives the call: a linked signal, released with the call (linked-signal.ts).
     const call = linkSignals([entry.abort.signal]);
     let released = false;

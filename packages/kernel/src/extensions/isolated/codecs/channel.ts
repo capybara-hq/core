@@ -109,9 +109,11 @@ export const channelDescriptor = z
         v.features.files.imageMaxBytes <= v.features.files.maxBytes),
   );
 export function methods(d: { webhook: boolean; sendFile: boolean }) {
-  return (Object.keys(channelCodec.methods) as ChannelMethod[]).filter((key) =>
-    key === "webhook" ? d.webhook : key === "sendFile" ? d.sendFile : true,
-  );
+  return (Object.keys(channelCodec.methods) as ChannelMethod[]).filter((key) => {
+    if (key === "webhook") return d.webhook;
+    if (key === "sendFile") return d.sendFile;
+    return true;
+  });
 }
 type Codec = CodecInvocation<unknown, unknown>;
 function refuse(): never {
