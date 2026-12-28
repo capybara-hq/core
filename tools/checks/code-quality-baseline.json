@@ -1093,22 +1093,8 @@
   "packages/kernel/src/agents/definition.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/agents/from-template.ts": {
-    "lines": 863,
-    "complexFunctions": 1,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/agents/org-templates.ts": {
-    "lines": 1142,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/agents/pending-connectors.service.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/agents/templates.ts": {
-    "lines": 828,
-    "nestedTernaries": 2
   },
   "packages/kernel/src/attribution/platform-attribution.ts": {
     "nestedTernaries": 1
