@@ -396,10 +396,6 @@
   "apps/web/src/components/UiArrangementSection.tsx": {
     "nestedTernaries": 2
   },
-  "apps/web/src/components/agent-template/EditSections.tsx": {
-    "lines": 1470,
-    "nestedTernaries": 3
-  },
   "apps/web/src/components/agent-template/ReadSections.tsx": {
     "nestedTernaries": 2
   },
