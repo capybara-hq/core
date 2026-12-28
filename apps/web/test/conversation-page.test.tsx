@@ -2674,6 +2674,256 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     });
   type ConversationEventLike = ReturnType<typeof ev>;
 
+  describe("last-response context", () => {
+    function delayResponse() {
+      let resolve!: (response: Response) => void;
+      const promise = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      return { resolve, promise };
+    }
+    const sample = [
+      x(1, "external_user_message", {
+        messageId: "u1",
+        text: "check",
+        interrupt: false,
+        deliverySeq: 1,
+      }),
+      x(2, "external_message", { messageId: "m1", role: "assistant", text: "Checked." }),
+      x(3, "external_turn", {
+        state: "ended",
+        treeId: "tree",
+        turnId: "u1",
+        contextWindow: { used: 310, total: 9500 },
+      }),
+    ];
+    const ready = {
+      ...external("idle").conversation,
+      lastSeq: 3,
+      external: {
+        extension: "local-agents",
+        targetKey: "codex",
+        label: "Codex",
+        icon: null,
+        state: "idle",
+      },
+    };
+    const install = (extra: Parameters<typeof apiExternal>[2] = {}) =>
+      apiExternal("idle", sample, {
+        [`GET ${BASE}`]: () => json(200, { conversation: ready }),
+        [`GET ${BASE}/device`]: () => json(200, { device: envView("d1", "Mac", { dialIn: true }) }),
+        ...extra,
+      });
+    const trigger = () => screen.findByRole("button", { name: "Context 3% used at last response" });
+    const hidden = () =>
+      waitFor(() =>
+        expect(document.querySelector('[data-part="composer-context-meter"]')).toBeNull(),
+      );
+
+    it("only shows an owner's loaded measurement, without compaction or a cloud fallback", async () => {
+      install();
+      await renderChat();
+      fireEvent.click(await trigger());
+      const panel = await screen.findByRole("dialog");
+      expect(within(panel).getByText("310 / 9,500")).toBeTruthy();
+      expect(within(panel).queryByRole("button", { name: "Compact now" })).toBeNull();
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      act(() =>
+        es.emit(
+          "event",
+          x(4, "external_user_message", {
+            messageId: "u2",
+            text: "next",
+            interrupt: false,
+            deliverySeq: 2,
+          }),
+        ),
+      );
+      await screen.findByText("next");
+      await hidden();
+      act(() =>
+        es.emit(
+          "event",
+          ev(5, "usage", {
+            step: 1,
+            provider: "model-fake",
+            model: "fake-1",
+            inputTokens: 400,
+            outputTokens: 30,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+          }),
+        ),
+      );
+      await waitFor(() =>
+        expect(
+          currentPageClient().getQueryData(keys.org(O).conversation("c1").events()),
+        ).toMatchObject({ events: expect.arrayContaining([expect.objectContaining({ seq: 5 })]) }),
+      );
+      await hidden();
+    });
+
+    it("updates a live reading on a bound terminal and clears it when the next response omits it", async () => {
+      let lastSeq = 3;
+      install({ [`GET ${BASE}`]: () => json(200, { conversation: { ...ready, lastSeq } }) });
+      await renderChat();
+      await trigger();
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      const emit = (type: string, payload: object) => {
+        act(() => es.emit("event", x(++lastSeq, type, payload)));
+      };
+      emit("external_user_message", {
+        messageId: "u2",
+        text: "again",
+        interrupt: false,
+        deliverySeq: 2,
+      });
+      await hidden();
+      emit("external_message", { messageId: "m2", role: "assistant", text: "Second" });
+      emit("external_turn", {
+        state: "ended",
+        treeId: "tree",
+        turnId: "u2",
+        contextWindow: { used: 4750, total: 9500 },
+      });
+      await screen.findByRole("button", { name: "Context 50% used at last response" });
+      emit("external_user_message", {
+        messageId: "u3",
+        text: "next",
+        interrupt: false,
+        deliverySeq: 3,
+      });
+      emit("external_message", { messageId: "m3", role: "assistant", text: "Third" });
+      emit("external_turn", { state: "ended", treeId: "tree", turnId: "u3" });
+      await screen.findByText("Third");
+      await waitFor(() =>
+        expect(
+          currentPageClient().getQueryData(keys.org(O).conversation("c1").row()),
+        ).toMatchObject({ lastSeq: 9 }),
+      );
+      await hidden();
+    });
+
+    it("keeps the measured reply when a notice arrives without a row notification", async () => {
+      const notice = x(4, "external_notice", { noticeId: "n", code: "mode_change_required" });
+      install({ [`GET ${BASE}/events`]: () => json(200, { events: [...sample, notice] }) });
+      await renderChat();
+      await trigger();
+    });
+
+    it("drops a mounted reading on account, route, device, target and activity mismatches", async () => {
+      install();
+      await renderChat();
+      const key = keys.org(O).conversation("c1").row();
+      const replace = (row: object) =>
+        act(() => {
+          currentPageClient().setQueryData(key, row);
+        });
+      for (const patch of [
+        { accountId: "another" },
+        { orgId: "other" },
+        { id: "c2" },
+        { deviceId: "d2" },
+        { external: { ...ready.external, extension: "other" } },
+        { external: { ...ready.external, state: "waiting" } },
+        { external: { ...ready.external, state: "running" } },
+        { lastSeq: 4 },
+      ]) {
+        await trigger();
+        replace({ ...ready, ...patch });
+        await hidden();
+        replace(ready);
+      }
+      await trigger();
+    });
+
+    it("hides in-flight, failed and incomplete recovery until an archive or mode refresh confirms the row", async () => {
+      let response = () => Promise.resolve(json(200, { conversation: ready }));
+      install({ [`GET ${BASE}`]: () => response() });
+      await renderChat();
+      await trigger();
+      const es = FakeEventSource.instances[0] as FakeEventSource;
+      const key = keys.org(O).conversation("c1").row();
+      const state = () => currentPageClient().getQueryState(key);
+      const delayed = delayResponse();
+      response = () => delayed.promise;
+      act(() => es.emit("open"));
+      await waitFor(() => expect(state()?.fetchStatus).toBe("fetching"));
+      await hidden();
+      delayed.resolve(json(403, { error: { code: "forbidden", message: "Unavailable" } }));
+      await waitFor(() => expect(state()?.status).toBe("error"));
+      await hidden();
+      const change = (what: string, next: object) => {
+        response = () => Promise.resolve(json(200, { conversation: next }));
+        act(() => es.emit("changed", { what }));
+      };
+      change("archived", {
+        ...ready,
+        external: {
+          ...ready.external,
+          state: "ended",
+          archivedMode: "read",
+          unconfirmedMode: "read",
+          modeRevision: 1,
+        },
+      });
+      await trigger();
+      change("selection", {
+        ...ready,
+        lastSeq: 4,
+        external: { ...ready.external, mode: "read", modeRevision: 2 },
+      });
+      await waitFor(() => expect(state()?.data).toMatchObject({ lastSeq: 4 }));
+      await hidden();
+      act(() =>
+        es.emit("event", x(4, "external_notice", { noticeId: "n", code: "mode_change_required" })),
+      );
+      await trigger();
+      act(() => es.emit("external_draft", { messageId: "new", text: "Streaming" }));
+      await hidden();
+    });
+
+    it("waits for the user to page back to a truncated input", async () => {
+      const calls = install({
+        [`GET ${BASE}/events`]: ({ url }) =>
+          json(200, {
+            people: {},
+            events: url.includes("before=2") ? sample.slice(0, 1) : sample.slice(1),
+          }),
+      });
+      await renderChat();
+      await screen.findByText("Checked.");
+      await hidden();
+      expect(calls.some((c) => c.url.includes("before=2"))).toBe(false);
+      fireEvent.click(await screen.findByRole("button", { name: "Load earlier messages" }));
+      await trigger();
+      expect(calls.filter((c) => c.url.includes("before=2"))).toHaveLength(1);
+    });
+
+    it("hides the previous reading as soon as a send is pending", async () => {
+      const delayed = delayResponse();
+      const calls = install({ [`POST ${BASE}/messages`]: () => delayed.promise });
+      await renderChat();
+      await trigger();
+      sendComposer("another");
+      await waitFor(() => expect(posts(calls, `${BASE}/messages`)).toHaveLength(1));
+      await hidden();
+      await act(async () =>
+        delayed.resolve(
+          json(202, {
+            event: x(4, "external_user_message", {
+              messageId: "u2",
+              text: "another",
+              interrupt: false,
+              deliverySeq: 2,
+            }),
+          }),
+        ),
+      );
+      await hidden();
+    });
+  });
+
   it("reconciles an external send using its client receipt, never the target turn id", async () => {
     let receipt = "";
     const calls = apiExternal("idle", [], {
