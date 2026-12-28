@@ -99,6 +99,20 @@ must not reopen eligibility. Project only the existing display fields to the
 timeline. Do not copy the assertion into Web events or the title job. Persist
 only the private identifiers required to verify the selected range again.
 
+Pin the original launch identity on the first dispatch attempt under the
+owner's initial person mode. Require both the message decision for that launch
+and its matching launch receipt to be accepted, with a confirmed running
+binding for that placement and tree. A dispatch timestamp can precede delivery.
+Recovery can reuse a message ID on a different tree. Suppress selection on a
+rebind or if confirmation arrives after the terminal. Never use a later receipt
+to requalify the candidate.
+
+For Codex bind each candidate item and completion to the same confirmed thread
+and acknowledged provider turn. Invalidate eligibility before sending a steer,
+even if its response is still pending. Check for collisions after both ID
+normalizations and fragment suffixing. A missing or foreign item identity
+cannot be attributed by whichever turn is currently active.
+
 Process tree ends in the existing order. If the same tree ends in this batch,
 or its current authority cannot be established, abandon title selection.
 Treat a failed title-specific eligibility check as a negative result. Preserve
