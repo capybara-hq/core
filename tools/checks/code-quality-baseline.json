@@ -137,21 +137,12 @@
   "apps/web/src/app/(app)/evals/[setId]/view.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/app/(app)/evals/runs/[runId]/view.tsx": {
-    "lines": 858,
-    "nestedTernaries": 6
-  },
   "apps/web/src/app/(app)/files/view.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 6
   },
   "apps/web/src/app/(app)/marketplace/view.tsx": {
     "nestedTernaries": 3
-  },
-  "apps/web/src/app/(app)/plugins/[itemId]/view.tsx": {
-    "lines": 817,
-    "complexFunctions": 1,
-    "nestedTernaries": 8
   },
   "apps/web/src/app/(app)/plugins/extensions/view.tsx": {
     "nestedTernaries": 3
@@ -451,10 +442,6 @@
   "apps/web/src/components/extension-ui/ExtensionBlocks.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/extension-ui/ExtensionSlot.tsx": {
-    "lines": 830,
-    "nestedTernaries": 1
-  },
   "apps/web/src/components/file-preview/FilePreviewBody.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 25
@@ -496,11 +483,6 @@
   },
   "apps/web/src/components/plugins/PackagePermissions.tsx": {
     "nestedTernaries": 8
-  },
-  "apps/web/src/components/plugins/PlatformExtensionTab.tsx": {
-    "lines": 1024,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
   },
   "apps/web/src/components/plugins/PluginStatus.tsx": {
     "nestedTernaries": 1
