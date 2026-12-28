@@ -1045,11 +1045,6 @@
   "packages/kernel/src/tools/connector-account-policies.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/credentials.ts": {
-    "lines": 1042,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/tools/drift.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
@@ -1092,11 +1087,6 @@
   },
   "packages/kernel/src/ui/embed-tickets.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/ui/views.ts": {
-    "lines": 1124,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
   },
   "packages/plugin-client/src/testing/index.ts": {
     "nestedTernaries": 3
@@ -1173,10 +1163,6 @@
   },
   "packages/testing/src/isolation-load/stream-comparison.ts": {
     "complexFunctions": 1
-  },
-  "packages/testing/src/isolation/kernel.ts": {
-    "lines": 951,
-    "complexFunctions": 2
   },
   "packages/testing/src/isolation/replica-ops.ts": {
     "complexFunctions": 1
