@@ -159,7 +159,7 @@ The accent color must not be used anywhere else. Selected segments and selected 
 
 Every size a component uses is a step of one of these scales, stored in `tokens.json` (`size.*`) and listed in the component's size table (§6). Pages never pick sizes.
 
-In the settings template on touch Web, use 32 px visible default actions and search fields and 28 px visible dense table selectors. The layout reserves a 44 px target for each. Extend the actual input or button hit area into that space without overlapping its neighbours. Preserve the input text size of at least 16 px. Window width alone never selects this scale.
+In the settings template on touch Web, use 32 px visible default actions and search fields and 28 px visible dense table selectors. The layout reserves a 44 px target for each. Extend the actual input or button hit area into that space without overlapping its neighbours. Preserve the input text size of at least 16 px. Window width alone never selects this scale. Horizontal settings navigation uses the same 30 px item across window widths with 44 px reserved for touch. Native navigation retains the host treatment.
 
 | Scale | Steps | Values | Variables |
 |---|---|---|---|

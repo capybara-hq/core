@@ -492,7 +492,6 @@ function Invitations({
         state={read.state === "ready" ? "ready" : read.state === "loading" ? "loading" : "error"}
         error={{ code: read.code || "unknown", onRetry: read.retry }}
         empty={{ title: t("invitations.empty") }}
-        isDisabled={(i) => i.status !== "pending"}
         rowMenu={(i) =>
           i.status === "pending"
             ? [{ label: t("invitations.revoke"), danger: true, onSelect: () => void revoke(i) }]

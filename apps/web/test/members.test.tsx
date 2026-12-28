@@ -410,7 +410,12 @@ describe("成员页（SettingsPage）", () => {
       expect(row.querySelectorAll('td[data-fit="true"]')).toHaveLength(4);
       await user.click(within(row).getByRole("button", { name: ROW_ACTIONS[locale] }));
       await user.click(await screen.findByRole("menuitem", { name: m.invitations.revoke }));
-      expect(await screen.findByText(new RegExp(`${m.invitations.status.revoked}$`))).toBeTruthy();
+      const revoked = (
+        await screen.findByText(new RegExp(`${m.invitations.status.revoked}$`))
+      ).closest("tr");
+      expect(revoked).toBeTruthy();
+      expect(revoked?.getAttribute("data-state") ?? "").not.toContain("disabled");
+      expect(revoked?.querySelector("button")).toBeNull();
       expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     },
   );
