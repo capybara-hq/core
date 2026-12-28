@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Column, DataTable, DesignProvider, type NativeHandlers } from "../src/index";
+import { type Column, DataTable, DesignProvider, type NativeHandlers, Select } from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
@@ -39,6 +39,27 @@ const plain: Column<Row>[] = [col("name", "Name"), col("role", "Role"), col("ema
 const base = { rows: ROWS, rowKey: (r: Row) => r.id, label: "Members" };
 
 describe("DataTable grouped rows", () => {
+  it.each([320, 599, 600, 720])("keeps role selectors dense at %i px", (width) => {
+    const columns: Column<Row>[] = [
+      col("name", "Name", "title"),
+      {
+        ...col("role", "Role", "trailing"),
+        cell: (row) => (
+          <Select
+            aria-label={row.name}
+            value={row.role}
+            options={[{ value: row.role, label: row.role }]}
+            onChange={() => {}}
+          />
+        ),
+      },
+    ];
+    const { container } = renderAtClass(width, <DataTable {...base} columns={columns} />);
+    const selectors = container.querySelectorAll('[data-part="select"]');
+    expect(selectors).toHaveLength(ROWS.length);
+    for (const selector of selectors) expect(selector.getAttribute("data-density")).toBe("dense");
+  });
+
   it("declared columns map to title subtitle trailing at 390", () => {
     const { container } = renderAtClass(
       390,

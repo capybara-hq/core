@@ -610,7 +610,14 @@ export function DataTable<T>({
       </div>
     </div>
   );
-  const tableArea = mapped ? <ClassForms compact={compactList} wide={wideTable} /> : wideTable;
+  const tableArea = mapped ? (
+    <ClassForms
+      compact={<DensityContext value="dense">{compactList}</DensityContext>}
+      wide={wideTable}
+    />
+  ) : (
+    wideTable
+  );
   const sheetRow = sheetKey === null ? undefined : rows.find((r) => rowKey(r) === sheetKey);
   const sheetName =
     sheetRow === undefined

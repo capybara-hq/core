@@ -298,8 +298,7 @@
 }
 /* A filtered section's field filters (SettingsPage `filters`): the row from 600, the Filter button
    below, space.3 above the table they filter; the button sits on the column's edge. */
-.cb-settings-content .cb-list-filters,
-.cb-settings-content .cb-body-tools {
+.cb-settings-content .cb-list-filters {
   margin-bottom: calc(var(--cb-space-3) - var(--cb-space-6));
 }
 .cb-settings-content .cb-body-tools {
@@ -543,6 +542,34 @@
   }
   .cb-settings-nav-item:focus-visible {
     outline-offset: -2px;
+  }
+}
+
+/* Keep the title and action together while both fit. A long label wraps below
+   the title without stretching the button across the viewport. */
+@media not all and (min-width: 600px) {
+  :root:not([data-shell="desktop"], [data-native-nav])
+    .cb-template[data-template="SettingsPage"]
+    .cb-pageheader-row:not([data-avatar="true"]) {
+    align-items: center;
+    row-gap: var(--cb-space-1);
+    column-gap: var(--cb-space-2);
+
+    & > .cb-pageheader-text {
+      flex: 1 1 7em;
+    }
+
+    & > .cb-pageheader-actions {
+      flex: 0 1 auto;
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+  }
+
+  .cb-settings-content .cb-list-search {
+    flex: 1 1 10em;
+    min-width: 0;
+    max-width: 240px;
   }
 }
 

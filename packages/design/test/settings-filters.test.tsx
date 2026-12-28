@@ -51,8 +51,10 @@ describe("SettingsPage filters", () => {
 
   it("below 600: the 筛选 button with the count opens the sheet holding the filters", () => {
     const { container } = renderAtClass(390, page());
-    expect(container.querySelector(".cb-list-filters")).toBeNull();
+    const row = container.querySelector(".cb-list-filters");
+    expect(row?.querySelector("[role=combobox]")).toBeNull();
     const button = screen.getByRole("button", { name: /^筛选/ });
+    expect(row?.querySelector('[data-part="body-filter-tools"]')?.contains(button)).toBe(true);
     expect(within(button).getByText("2")).toBeTruthy();
     expect(button.closest(".cb-settings-content")).not.toBeNull();
     fireEvent.click(button);

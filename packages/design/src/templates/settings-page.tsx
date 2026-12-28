@@ -3,8 +3,15 @@ import { SkeletonGroup } from "../display/skeleton";
 import { Tabs } from "../display/tabs";
 import { Stack } from "../layout/index";
 import { useDesignT } from "../provider";
-import { CompactFilters, WideFilters } from "../shell/field-filters";
-import { ActionRow, type ActionRowProps, Body, type PageHeaderProps } from "../shell/index";
+import { CompactFilters } from "../shell/field-filters";
+import {
+  ActionRow,
+  type ActionRowProps,
+  Body,
+  ClassForms,
+  type PageHeaderProps,
+} from "../shell/index";
+import { HeadSearch } from "../shell/page-header";
 import { LoadingFormSection } from "./form-page";
 import {
   type FieldShape,
@@ -101,10 +108,7 @@ export function SettingsPage({
   const entity = header.avatar != null && header.avatar !== false;
   const { description, ...withoutHelp } = base;
   const fullHead = entity ? base : withoutHelp;
-  // The search is never the head's from 600: it leads the content column's filter row, under the
-  // description and above the children (a row of the search alone without filters), and the
-  // section tabs stay alone on their row; below 600 the head keeps it as its search line (spec
-  // §5.8 "Filters"; maintainer decisions 2026-12-05, #54 option A).
+  // Keep one search field in the content when the other filters move into a sheet.
   const search = fullHead.search;
   const hasTabs = tabs !== undefined && tabs.length > 0;
   const head = search ? (({ search: _s, ...rest }) => rest)(fullHead) : fullHead;
@@ -113,11 +117,7 @@ export function SettingsPage({
   const rail = <SectionNav nav={nav} activeNav={activeNav} />;
   const page = (
     <>
-      <TemplateHead
-        header={loading ? loadingHeader(head) : head}
-        primaryForm="block"
-        {...(search ? { compactSearch: search } : {})}
-      />
+      <TemplateHead header={loading ? loadingHeader(head) : head} primaryForm="block" />
       <Body layout="single" width="content">
         <div className="cb-settings-grid">
           {rail}
@@ -139,13 +139,22 @@ export function SettingsPage({
               </p>
             ) : null}
             {hasFilters || search ? (
-              <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
-            ) : null}
-            {hasFilters ? (
-              <CompactFilters
-                filters={filters}
-                {...(filterCount !== undefined ? { count: filterCount } : {})}
-              />
+              <div className="cb-list-filters" data-part="list-filters">
+                {search ? (
+                  <div className="cb-list-search" data-part="list-search">
+                    <HeadSearch search={search} />
+                  </div>
+                ) : null}
+                {hasFilters ? (
+                  <>
+                    <ClassForms compact={null} wide={filters} />
+                    <CompactFilters
+                      filters={filters}
+                      {...(filterCount !== undefined ? { count: filterCount } : {})}
+                    />
+                  </>
+                ) : null}
+              </div>
             ) : null}
             {loading?.sections ? (
               loading.sections.map((s, i) => (
