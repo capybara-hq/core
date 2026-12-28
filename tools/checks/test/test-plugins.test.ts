@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { checkTestingImports, checkTestPlugins } from "../src/test-plugins.js";
 
 /** The fixtures below predate the official-plugin rule: their plugins count as core-allowed. */
@@ -64,10 +64,6 @@ describe("checkTestPlugins", () => {
     expect(findings[0]?.message).toContain("plugins/slack");
     expect(findings[0]?.message).toContain("model-fake");
   });
-
-  it("the real repo passes", () => {
-    expect(checkTestPlugins(repoRoot)).toEqual([]);
-  });
 });
 
 describe("checkTestingImports", () => {
@@ -82,8 +78,26 @@ describe("checkTestingImports", () => {
     ]);
   });
 
-  it("passes a source that only mentions it, and the real repo", () => {
+  it("passes a source that only mentions it", () => {
     expect(checkTestingImports(fixture("clean"))).toEqual([]);
-    expect(checkTestingImports(repoRoot)).toEqual([]);
+  });
+});
+
+describe("the real repo", () => {
+  // Full workspace scans slow down under parallel I/O. Keep them in bounded suite setup
+  // so the test timeout covers only the assertions, as in test-portfolio.test.ts.
+  let plugins: ReturnType<typeof checkTestPlugins>;
+  let imports: ReturnType<typeof checkTestingImports>;
+  beforeAll(() => {
+    plugins = checkTestPlugins(repoRoot);
+    imports = checkTestingImports(repoRoot);
+  });
+
+  it("passes checkTestPlugins", () => {
+    expect(plugins).toEqual([]);
+  });
+
+  it("passes checkTestingImports", () => {
+    expect(imports).toEqual([]);
   });
 });
