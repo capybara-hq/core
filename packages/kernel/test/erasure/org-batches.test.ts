@@ -130,7 +130,7 @@ it("erases the deleted org's directory sync state and keeps another org's", asyn
   ]);
 });
 
-it("erases the deleted org's directories with their conversation and its private hosts before the device", async () => {
+it("erases the deleted org's directories and read positions with their conversation and its private hosts before the device", async () => {
   const db = kernelDb(pool);
   await sql`insert into capybara.orgs(id,slug,name,deleted_at) values
     ('rules-target','rules-target','Target',now()), ('rules-survivor','rules-survivor','Survivor',null);
@@ -141,6 +141,9 @@ it("erases the deleted org's directories with their conversation and its private
     insert into capybara.conversations (id, org_id, account_id, kind, external) values
       ('rules-conv-a','rules-target','rules-alice','external','{}'),
       ('rules-conv-b','rules-survivor','rules-bob','external','{}');
+    insert into capybara.conversation_output_reads (org_id, conversation_id, account_id, latest_seq) values
+      ('rules-target','rules-conv-a','rules-alice',1),
+      ('rules-survivor','rules-conv-b','rules-bob',2);
     insert into capybara.device_private_hosts (id, org_id, device_id, host, granted_by) values
       ('rules-host-a','rules-target','rules-dev-a','nas.local','rules-alice'),
       ('rules-host-b','rules-survivor','rules-dev-b','nas.local','rules-bob');
@@ -160,6 +163,9 @@ it("erases the deleted org's directories with their conversation and its private
       /^(device_private_hosts|conversation_)/,
     );
   });
+  expect(
+    await db.selectFrom("conversation_output_reads").select("conversation_id").execute(),
+  ).toEqual([{ conversation_id: "rules-conv-b" }]);
   expect(await db.selectFrom("device_private_hosts").select("id").execute()).toEqual([
     { id: "rules-host-b" },
   ]);

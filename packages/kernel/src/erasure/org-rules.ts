@@ -81,6 +81,7 @@ export const rowRules: OrgRule[] = [
   rule("device_relogin", "candidate_hash"),
   // Leaves of devices, conversations and approvals: removed before any of their parents.
   rule("conversation_device_directories", "id"),
+  rule("conversation_output_reads", "org_id, conversation_id, account_id"),
   rule("device_delegations", "id"),
   rule("device_private_hosts", "id"),
   rule("device_person_modes", "id"),

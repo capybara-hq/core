@@ -228,6 +228,37 @@ it("erases an account's device delegations while preserving other accounts' rows
   ).toEqual([{ id: "owner-grant-kept" }]);
 });
 
+it("erases a former owner's read position without erasing the current owner's position", async () => {
+  const db = kernelDb(pool);
+  const orgId = "read-org";
+  const subject = "read-subject";
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('read-org','read-org','Read');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('read-subject','Erased','disabled',true),('read-other','Preserved','active',false);
+    INSERT INTO capybara.conversations(id,org_id,account_id,kind,external)
+      VALUES ('read-one','read-org','read-other','external','{}');
+    INSERT INTO capybara.conversation_output_reads(org_id,conversation_id,account_id,latest_seq,read_seq)
+      VALUES ('read-org','read-one','read-subject',1,1),('read-org','read-one','read-other',2,0);
+  `.execute(db);
+  const residual = () =>
+    asPlatform("verify read position cleanup", () => accountResidual(db, subject));
+  expect(await residual()).toBe("account-reference-conversation_output_reads");
+  await withOrgScope(orgId, async () => {
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId))).toEqual(
+      { removed: 1 },
+    );
+    expect(
+      await db
+        .selectFrom("conversation_output_reads")
+        .select(["account_id", "latest_seq", "read_seq"])
+        .where("org_id", "=", orgId)
+        .execute(),
+    ).toEqual([{ account_id: "read-other", latest_seq: "2", read_seq: "0" }]);
+  });
+  expect(await residual()).toBeUndefined();
+});
+
 it("erases only the subject's local launch and protects foreign evidence before cascade", async () => {
   const db = kernelDb(pool);
   const orgId = "launch-org";
