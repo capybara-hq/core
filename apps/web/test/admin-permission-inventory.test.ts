@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canSummarizePlacements,
   hostWithoutSupervisor,
   type PermissionInventoryEntry,
   pendingCandidate,
@@ -52,5 +53,49 @@ describe("permission inventory helpers (#1725)", () => {
       false,
     );
     expect(hostWithoutSupervisor([])).toBe(false);
+  });
+});
+
+describe("compact permission inventory", () => {
+  const normal = placement("api", "available");
+  const granted = entry({
+    status: "granted",
+    decision: { status: "granted", wouldServe: true, missingPurposes: [] },
+    placements: [normal],
+  });
+  it("reserves only ordinary same-version replicas for revision details", () => {
+    expect(canSummarizePlacements(granted, false)).toBe(true);
+    expect(
+      canSummarizePlacements({ ...granted, placements: [placement("a", "not_configured")] }, true),
+    ).toBe(true);
+    for (const over of [
+      { host: "failing" },
+      { host: "not_configured" },
+      { placement: "pending_review" },
+      { placement: "unavailable" },
+      { version: "0.9" },
+      { hostReasonRetired: true },
+      { uncovered: { server: ["key"] } },
+    ] as Partial<Placement>[]) {
+      expect(
+        canSummarizePlacements({ ...granted, placements: [normal, { ...normal, ...over }] }, false),
+      ).toBe(false);
+    }
+    expect(
+      canSummarizePlacements(
+        { ...granted, placements: [normal, { ...normal, placement: "isolated" }] },
+        false,
+      ),
+    ).toBe(false);
+    expect(canSummarizePlacements({ ...granted, status: "partially_revoked" }, false)).toBe(false);
+    expect(
+      canSummarizePlacements({ ...granted, candidate: { version: "2", sha512: "b" } }, false),
+    ).toBe(false);
+    expect(
+      canSummarizePlacements(
+        { ...granted, decision: { ...granted.decision, wouldServe: false } },
+        false,
+      ),
+    ).toBe(false);
   });
 });

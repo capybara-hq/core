@@ -181,6 +181,8 @@ describe("ListPage at 390", () => {
     expect(within(b).getByRole("searchbox", { name: "搜索智能体" })).toBeTruthy();
     const tabs = within(b).getByRole("tablist");
     expect(tabs.getAttribute("data-look")).toBe("segmented-compact");
+    const search = within(b).getByRole("searchbox");
+    expect(tabs.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(b).getByRole("radiogroup", { name: "范围" }).className).toContain("cb-segmented");
     // the head holds no tab row of its own any more
     expect(container.querySelector('[data-part="page-header-tabs"]')).toBeNull();

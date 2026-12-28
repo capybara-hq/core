@@ -446,8 +446,17 @@ describe("DataTable grouped rows", () => {
     expect(onOpen).not.toHaveBeenCalled();
   });
 
-  it("a row that opens keeps the chevron and no ⋯ button; its menu cell stays, empty", () => {
-    renderAtClass(390, <DataTable {...base} columns={declared} rowMenu={menu} onOpen={() => {}} />);
+  it.each([false, true])("a row that opens keeps its empty menu cell (summary %s)", (summary) => {
+    renderAtClass(
+      390,
+      <DataTable
+        {...base}
+        columns={declared}
+        rowMenu={menu}
+        onOpen={() => {}}
+        {...(summary ? { compactSummary: true, compactLead: (row: Row) => row.id } : {})}
+      />,
+    );
     const table = screen.getByRole("table", { name: "Members" });
     expect(within(table).queryByRole("button", { name: /^行操作/ })).toBeNull();
     const [, first] = within(table).getAllByRole("row");
@@ -595,4 +604,21 @@ describe("DataTable compactOnly columns", () => {
     );
     quiet.mockRestore();
   });
+});
+
+it("keeps summary fields and the trailing status with a compact lead and a row action", () => {
+  const { container } = renderAtClass(
+    320,
+    <DataTable
+      {...base}
+      columns={declared}
+      compactSummary
+      compactLead={(r) => r.id}
+      onOpen={() => {}}
+    />,
+  );
+  const table = container.querySelector('[data-part="table-compact"]');
+  expect(table?.getAttribute("data-summary")).toBe("true");
+  expect(table?.textContent).toContain("ada@x.io");
+  expect(table?.textContent).toContain("Active");
 });

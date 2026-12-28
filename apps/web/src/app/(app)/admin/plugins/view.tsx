@@ -7,6 +7,7 @@ import {
   DataTable,
   initialOf,
   ListPage,
+  ObjectMark,
   SkeletonGroup,
   SkeletonText,
   Stack,
@@ -267,11 +268,22 @@ function AdminPlugins({
       t("meta.orgsUsing", { n: i.enabledOrgs }),
     ].join(" · ");
   };
+  const packageInfo = (i: CatalogItem) =>
+    [
+      versionLabel(i.latestVersion),
+      sourceLabel(i),
+      componentsLabel(i.componentCounts),
+      ...(i.sourceFormat === "claude-code" ? [t("chips.claudeCode")] : []),
+      ...(i.contentChanged ? [td("contentChanged")] : []),
+    ]
+      .filter((x) => x !== "")
+      .join(" · ");
   const columns: Column<CatalogItem>[] = [
     {
       key: "package",
       header: tc("package"),
       width: 320,
+      compact: "hidden",
       cell: (i) => {
         const name = displayNameOf(i, locale);
         return (
@@ -279,23 +291,36 @@ function AdminPlugins({
             title={name}
             initial={initialOf(name)}
             image={i.icon ?? null}
-            description={[
-              versionLabel(i.latestVersion),
-              sourceLabel(i),
-              componentsLabel(i.componentCounts),
-              ...(i.sourceFormat === "claude-code" ? [t("chips.claudeCode")] : []),
-              ...(i.contentChanged ? [td("contentChanged")] : []),
-            ]
-              .filter((x) => x !== "")
-              .join(" · ")}
+            description={packageInfo(i)}
           />
         );
       },
     },
-    { key: "availability", header: tc("availability"), wrap: true, cell: availability },
+    {
+      key: "name",
+      compactOnly: true,
+      compact: "title",
+      header: tc("package"),
+      cell: (i) => displayNameOf(i, locale),
+    },
+    {
+      key: "packageInfo",
+      compactOnly: true,
+      compact: "subtitle",
+      header: tc("packageInfo"),
+      cell: packageInfo,
+    },
+    {
+      key: "availability",
+      compact: "meta",
+      header: tc("availability"),
+      wrap: true,
+      cell: availability,
+    },
     {
       key: "status",
       header: tc("status"),
+      compact: "trailing",
       // its links (permissions to confirm, the extension's problem) go to their own place
       interactive: true,
       cell: (i) => <PluginStatusText status={status(i)} name={displayNameOf(i, locale)} />,
@@ -377,6 +402,10 @@ function AdminPlugins({
           <DataTable<CatalogItem>
             label={t("title")}
             columns={columns}
+            compactSummary
+            compactLead={(i) => (
+              <ObjectMark text={displayNameOf(i, locale)} image={i.icon ?? null} size={28} />
+            )}
             rows={paged.rows}
             paging={paged.paging}
             rowKey={(i) => i.id}

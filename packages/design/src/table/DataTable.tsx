@@ -131,6 +131,7 @@ export function DataTable<T>({
   rowLabel,
   compactLead,
   compactLabels,
+  compactSummary,
   sort,
   pagination,
   paging,
@@ -566,6 +567,7 @@ export function DataTable<T>({
       aria-label={label}
       data-part="table-compact"
       data-labels={labels}
+      data-summary={compactSummary && !labels && !expand ? "true" : undefined}
     >
       <CompactHeader columns={columns} menuLabel={rowMenu ? t("table.rowActions") : undefined} />
       <div {...ROLE.rowgroup}>

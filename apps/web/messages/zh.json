@@ -7123,6 +7123,7 @@
       "permissionInventory": {
         "title": "权限清单",
         "plugin": "插件",
+        "version": "版本",
         "statusTitle": "权限状态",
         "admissionTitle": "准入决定",
         "empty": "暂无已安装版本。",
@@ -8064,6 +8065,7 @@
     "noResults": "没有名称包含「{query}」的插件。",
     "columns": {
       "package": "插件包",
+      "packageInfo": "版本与来源",
       "availability": "可用范围",
       "status": "状态"
     },

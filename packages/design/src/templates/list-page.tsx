@@ -29,6 +29,7 @@ import {
   useRegisterShellPage,
 } from "../shell/index";
 import { HeadSearch } from "../shell/page-header";
+import { useShellKind } from "../shell/shell-environment";
 import { type Column, DataTable } from "../table/index";
 import {
   LoadingStats,
@@ -124,11 +125,10 @@ function assertScope(scope: ListScope | undefined, filters: ReactNode): void {
  *
  * Compact (below 600; responsive system spec §3.1, §2.6, §5.4; design spec §5.1, §6.65): the
  * template root is the page's one scroller (`TemplateFrame`). The head is the compact head with
- * its primary as the floating action button (`primaryForm="fab"`, the `data-fab` CSS form, §6.62)
- * and its count the header's, else the first tab's (D10). The search, the head's tabs (segmented
- * for two or three) and the `scope` chips leave the head for one quick-return bar
- * (`data-part="list-compact-bar"`), a direct child of the scroller, sticky under the floating row
- * and slid away while the frame reports `barHidden`. The two placements go through `ClassForms`
+ * its primary in the title row on Web and its count from the header or first tab (D10).
+ * Compact Web places the search after the tabs. Sectioned lists put these controls under
+ * the section navigation. Otherwise the bar is a direct child of the scroller and slides
+ * away while the frame reports `barHidden`. The two placements go through `ClassForms`
  * (one search field after hydration); before hydration the compact stylesheet hides the head's
  * tab row. The field `filters` join the rail in the Body's Filter bottom sheet. Medium and
  * expanded keep the tabs alone in the head's tab row (none without tabs), and the search leads the
@@ -190,6 +190,7 @@ export function ListPage({
   assertScope(scope, filters);
   const t = useDesignT();
   const form = useClassForm();
+  const web = useShellKind() === null;
   const [bar, setBar] = useState<HTMLElement | null>(null);
   const loading = loadingProp !== false;
   const spec = typeof loadingProp === "object" ? loadingProp : {};
@@ -252,7 +253,7 @@ export function ListPage({
   // From 600 the search is never in the head's tab row: it leads the filter row above the list,
   // left-aligned, before the scope and the field filters; the tabs stay alone on their row
   // (design spec §4.2, §5.1 "Filters"; maintainer decisions 2026-12-05, #47 and #54 option A).
-  // Below 600 the search stays in the quick-return bar, as on every list.
+  // Below 600 the search follows the tabs. Section navigation precedes both controls on Web.
   // With a section nav the head keeps the path, title and actions; the rest opens the column
   const wideHead = sectioned
     ? (({ search: _s, tabs: _t, activeTab: _a, description: _d, ...rest }) => rest)(head)
@@ -303,13 +304,15 @@ export function ListPage({
   const hasBar =
     tabItems.length > 0 || head.search !== undefined || scope !== undefined || tabSlots > 0;
   const search = head.search;
+  const inColumn = sectioned && web;
+  const compactSearch = search ? (
+    <div className="cb-list-compact-search" data-part="list-compact-search">
+      <HeadSearch search={search} />
+    </div>
+  ) : null;
   const compactBar = hasBar ? (
     <div ref={setBar} className="cb-list-compact-bar" data-part="list-compact-bar">
-      {search ? (
-        <div className="cb-list-compact-search" data-part="list-compact-search">
-          <HeadSearch search={search} />
-        </div>
-      ) : null}
+      {web ? null : compactSearch}
       {tabItems.length > 0 ? (
         <Tabs
           look="segmented-compact"
@@ -326,9 +329,11 @@ export function ListPage({
           ))}
         </div>
       ) : null}
+      {web ? compactSearch : null}
       {scopeControl}
     </div>
   ) : null;
+  const compactControls = hasBar ? <ClassForms compact={compactBar} wide={null} /> : null;
   // On compact after hydration the head gives its tab row up to the bar and keeps the first
   // tab's count beside the title (D10); before hydration it keeps the row, which CSS hides.
   const firstTab = tabItems[0];
@@ -418,7 +423,7 @@ export function ListPage({
   const page = (
     <>
       <TemplateHead header={loading ? loadingHeader(shownHead) : shownHead} primaryForm="fab" />
-      {hasBar ? <ClassForms compact={compactBar} wide={null} /> : null}
+      {inColumn ? null : compactControls}
       <Body
         layout={rail != null ? "rail" : "single"}
         rail={rail}
@@ -431,6 +436,7 @@ export function ListPage({
           tabs={sectioned ? head.tabs : undefined}
           activeTab={head.activeTab}
           description={sectioned ? header.description : undefined}
+          controls={inColumn ? compactControls : null}
           callout={callout}
         >
           <WithStats header={header}>
@@ -449,7 +455,7 @@ export function ListPage({
   return (
     <TemplateFrame
       template="ListPage"
-      bar={bar}
+      bar={inColumn ? null : bar}
       rootRef={rootRef}
       data-fab={fab ? "true" : undefined}
       data-compact-bar={hasBar ? "true" : undefined}
@@ -468,6 +474,7 @@ export function ListPage({
  * (under the head's tab row) and the children.
  */
 function SectionColumn({
+  controls,
   sectionNav,
   tabs,
   activeTab,
@@ -475,6 +482,7 @@ function SectionColumn({
   callout,
   children,
 }: {
+  controls: ReactNode;
   sectionNav?: { nav: SettingsNavGroup[]; active: string };
   tabs: PageHeaderProps["tabs"] | undefined;
   activeTab: string | undefined;
@@ -517,6 +525,7 @@ function SectionColumn({
             {description}
           </p>
         ) : null}
+        {controls}
         {callout ? <Callout {...callout} /> : null}
         {children}
       </div>

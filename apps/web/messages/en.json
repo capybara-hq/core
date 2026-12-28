@@ -7135,6 +7135,7 @@
       "permissionInventory": {
         "title": "Permission inventory",
         "plugin": "Plugin",
+        "version": "Version",
         "statusTitle": "Permission status",
         "admissionTitle": "Admission decision",
         "empty": "No installed revisions to show.",
@@ -8076,6 +8077,7 @@
     "noResults": "No plugin name contains \"{query}\".",
     "columns": {
       "package": "Package",
+      "packageInfo": "Version and source",
       "availability": "Availability",
       "status": "Status"
     },
