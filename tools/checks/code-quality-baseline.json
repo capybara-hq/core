@@ -2599,9 +2599,6 @@
   "packages/plugin-tools/src/release/semver.ts": {
     "complexFunctions": 1
   },
-  "packages/testing/src/device-provider-conformance.ts": {
-    "lines": 2050
-  },
   "packages/testing/src/dual-replica.ts": {
     "nestedTernaries": 1
   },
