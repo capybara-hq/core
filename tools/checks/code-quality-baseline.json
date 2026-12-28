@@ -1307,18 +1307,11 @@
   "packages/kernel/src/devices/withdrawal-fence.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/dial-in/auth.service.ts": {
-    "lines": 1045
-  },
   "packages/kernel/src/dial-in/control-callback.ts": {
     "nestedTernaries": 2
   },
   "packages/kernel/src/dial-in/machine-consent.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/dial-in/machines.ts": {
-    "lines": 1094,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/erasure/account-batches.ts": {
     "complexFunctions": 1
