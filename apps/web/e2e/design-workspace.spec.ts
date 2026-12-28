@@ -393,6 +393,34 @@ for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
 
+    test("the focused field stays visible when the form changes scroll containers", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 390);
+      const field = page.locator("main .cb-stepper input");
+      if (hasTouch) await field.tap();
+      else await field.click();
+      for (const width of [720, 1440, 390, 600, 599]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+          "data-cap-state",
+          width < 600 ? /size=compact/ : width <= 840 ? /size=medium/ : /size=expanded/,
+        );
+        await expect(field).toBeFocused();
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() =>
+            field.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return [rect.top + 1, rect.bottom - 1].every(
+                (y) => document.elementFromPoint(rect.x + rect.width / 2, y) === el,
+              );
+            }),
+          )
+          .toBe(true);
+      }
+    });
+
     test("form fields preserve touch targets without stretching their visible borders", async ({
       page,
     }) => {
