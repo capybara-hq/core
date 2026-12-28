@@ -169,6 +169,7 @@ const kinds: HintKind[] = [
   "capabilities",
   "platform-inbox",
   "conversation-state",
+  "conversation-read",
 ];
 
 describe("parseHint", () => {
@@ -182,6 +183,7 @@ describe("parseHint", () => {
     expect(
       parseHint(JSON.stringify({ kind: "conversation-state", conversationId: "c" })),
     ).toBeUndefined();
+    expect(parseHint(JSON.stringify({ kind: "conversation-read", seq: 1 }))).toBeUndefined();
     expect(parseHint(JSON.stringify({ kind: "everything" }))).toBeUndefined();
     expect(parseHint(JSON.stringify({}))).toBeUndefined();
     expect(parseHint(JSON.stringify([{ kind: "inbox" }]))).toBeUndefined();
@@ -194,6 +196,7 @@ describe("hintKeys", () => {
   const k = keys.org("o1");
   const d = keys.deployment();
   it("maps each kind to the spec §3 key set", () => {
+    expect(hintKeys("o1", "conversation-read")).toEqual([k.conversationGroupsAll()]);
     expect(hintKeys("o1", "conversation-state")).toEqual([k.conversationGroupsAll()]);
     expect(hintKeys("o1", "inbox")).toEqual([k.inbox(), k.inboxCount(), k.conversationGroupsAll()]);
     expect(new Set(hintKeys("o1", "requests"))).toEqual(
@@ -445,7 +448,7 @@ describe("useInvalidationStream", () => {
     await result;
   });
 
-  it.each(["reconnect", "conversation-state"])(
+  it.each(["reconnect", "conversation-state", "conversation-read"])(
     "rechecks only active filtered groups on %s during the first read",
     async (trigger) => {
       const replies: ((response: Response) => void)[] = [];

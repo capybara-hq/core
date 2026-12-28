@@ -239,6 +239,7 @@ export function useConversationGroups(
     first,
     `${q.dataUpdatedAt}.${qc.getQueryState(query.queryKey)?.dataUpdateCount}`,
     !q.isPlaceholderData && filter.q === settledQ,
+    !invalidated && !q.isPaused && !q.failureCount,
     () => void q.refetch(),
     options.onError,
   );

@@ -15,6 +15,7 @@ import { hintKeys } from "../src/components/shell/use-invalidation-stream";
 import { sidebarProps } from "../src/dev/catalog/shell-fixture";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
+import { refreshReadPositions } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { Link, router } from "./support/navigation";
@@ -1657,4 +1658,68 @@ it("rechecks unread replies across the first and expanded pages on foreground re
   });
   await vi.waitFor(() => expect(unread()).toEqual(["c0"]));
   expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
+});
+
+describe("owner read refresh of an expanded location", () => {
+  async function expanded() {
+    let read = false;
+    const more: ((r: Response) => void)[] = [];
+    const list = () =>
+      json(200, {
+        conversations: [{ ...conv("earlier", "a", "Earlier"), unread: !read }],
+        next: null,
+      });
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [
+            group("abc", "Mac", [Object.assign(conv("c", "a", "First"), { unread: !read })], true),
+          ],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        read ? new Promise<Response>((resolve) => more.push(resolve)) : list(),
+    });
+    show("o1");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
+    const item = await screen.findByRole("menuitem", { name: "重命名" });
+    item.focus();
+    read = true;
+    const refresh = () => act(() => refreshReadPositions(client, "o1"));
+    refresh();
+    await vi.waitFor(() => expect(more).toHaveLength(1));
+    return { item, more, list, refresh };
+  }
+
+  it("keeps the same focused menu during overlapping receipt checks", async () => {
+    const { item, more, list, refresh } = await expanded();
+    expect(document.activeElement).toBe(item);
+    refresh();
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(document.activeElement).toBe(item);
+    await act(async () => more[1]?.(list()));
+    await act(async () => more[0]?.(json(200, { conversations: [], next: null })));
+    expect(document.activeElement).toBe(item);
+  });
+
+  it("retires held rows on a stronger invalidation before a late receipt can restore them", async () => {
+    const { item, more, list } = await expanded();
+    expect(item.isConnected).toBe(true);
+    await invalidate();
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    expect(item.isConnected).toBe(false);
+    await act(async () => more[1]?.(json(200, { conversations: [], next: null })));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
+  it("drops held rows on a failed continuation", async () => {
+    const { item, more } = await expanded();
+    expect(item.isConnected).toBe(true);
+    await act(async () => more[0]?.(json(403, {})));
+    await vi.waitFor(() => expect(item.isConnected).toBe(false));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
 });

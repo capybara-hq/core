@@ -4,9 +4,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { postReadPosition } from "../../lib/conversations";
 import type { ThreadEntry } from "../../lib/process";
-import { invalidateLive } from "../../lib/query/client";
-import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
+import { refreshReadPositions } from "../../lib/query/read-refresh";
 import { useSession } from "../shell/session";
 import type { ConversationState } from "./useConversation";
 import { useReplyVisibility } from "./useReplyVisibility";
@@ -64,7 +63,7 @@ export function useReadPosition(
     invalidates: () => [],
     onSuccess: (_, { owner }) => {
       // A stale receipt also returns 204. Recheck even a first page already in flight.
-      if (current(owner)) invalidateLive(qc, keys.org(owner.orgId).conversationGroupsAll());
+      if (current(owner)) refreshReadPositions(qc, owner.orgId);
     },
   });
   const seq = useMemo(() => latestReply(entries), [entries]);

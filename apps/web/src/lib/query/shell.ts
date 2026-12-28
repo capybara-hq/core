@@ -11,6 +11,7 @@ import { getMe, type Me } from "../session";
 import { listUiContributions } from "../ui";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
+import { readGroupPage } from "./read-refresh";
 
 /** The pending count the sidebar's inbox entry shows. */
 export interface PendingCount {
@@ -61,12 +62,17 @@ export function groupsViewKey(s: ConversationSearch = {}): string {
 }
 
 /** The sidebar's conversation groups (first page) of one view, `search` as the kernel takes it. */
-export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) =>
-  defineQuery({
-    key: keys.org(orgId).conversationGroups(groupsViewKey(search)),
-    fn: ({ signal }) => listConversationGroups(orgId, search, signal),
+export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) => {
+  const key = keys.org(orgId).conversationGroups(groupsViewKey(search));
+  return defineQuery({
+    key,
+    fn: ({ client, signal }) =>
+      readGroupPage(client, key, signal, () => listConversationGroups(orgId, search, signal)),
+    // A receipt is identified by the response object, even when every row is unchanged.
+    keep: (_old, next) => next,
     freshness: "live",
   });
+};
 
 /** Each refresh has its own continuation reads. Reusing an older request in flight
  * could bring back rows the viewer can no longer see. */
