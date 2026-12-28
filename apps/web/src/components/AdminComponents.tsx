@@ -267,13 +267,14 @@ export function ComponentCard({ c, orgId }: { c: PlatformComponent; orgId: strin
 
 /** The detail's facts, a KeyValue in its single column: 来自, 归属, 范围, 在用组织, 版本, 状态. */
 export function ComponentFacts({ c }: { c: PlatformComponent }) {
+  const locale = useLocale();
   const t = useTranslations("adminComponents");
   const scopeText = useComponentScopeText();
   const ownerText = useOwnerText();
   return (
     <KeyValue
       wrap
-      keyWidth="14ch"
+      keyWidth={locale === "zh" ? "8ch" : "14ch"}
       rows={[
         { k: t("detail.fields.from"), v: <ComponentFrom c={c} /> },
         { k: t("detail.fields.owner"), v: ownerText(c) },

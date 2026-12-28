@@ -356,6 +356,18 @@ describe("admin component lists", () => {
     expect(zh.admin.nav.agents).toBe("智能体");
   });
 
+  it.each(["zh", "en"] as const)(
+    "fits the translated organization count label without widening short keys (%s)",
+    async (locale) => {
+      stubApi(base);
+      await renderRouteWithCache("/admin/agents/templates/a1", base, { locale });
+      const label = { zh, en }[locale].adminComponents.detail.fields.orgs;
+      const key = await screen.findByText(label, { selector: "dt" });
+      expect(key.closest('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
+      expect(key.style.width).toBe(locale === "zh" ? "8ch" : "14ch");
+    },
+  );
+
   it("the template details' path links agents / connectors to their lists", async () => {
     await open("/admin/agents/templates/a1");
     await screen.findByRole("heading", { level: 1, name: "researcher" });
