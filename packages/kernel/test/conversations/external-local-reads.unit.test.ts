@@ -297,9 +297,9 @@ it("skips method lookup when the caller cancels before dispatch", async () => {
 });
 
 it.each([
-  ["false", () => false],
-  ["void", () => undefined],
-  ["async true", async () => true],
+  ["false", (): boolean => false],
+  ["void", (): undefined => undefined],
+  ["async true", async (): Promise<boolean> => true],
   [
     "async rejection",
     async () => {
