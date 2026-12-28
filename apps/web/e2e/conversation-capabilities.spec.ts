@@ -451,9 +451,10 @@ test("the shared picker gates a local mode change on owner review and restart (l
   // but project a local session and intercept its switch without touching a device.
   const deviceId = "12345678-1234-1234-1234-123456789012";
   const prefix = `**/api/v1/orgs/${orgId}`;
+  const recorded = "只读会话（本地开发工作区）";
   const modes = ["read-only", "full-access"].map((id, index) => ({
     id,
-    label: { en: id, zh: index ? "允许写入" : "只读会话" },
+    label: { en: id, zh: index ? "允许写入" : recorded },
     launch: { agent: "codex", mode: id },
     policy: {
       tier: index ? "full" : "read-only",
@@ -518,7 +519,7 @@ test("the shared picker gates a local mode change on owner review and restart (l
     await route.fulfill({ response, json: body });
   });
   await send(page, "echo:mode");
-  await expect(picker).toHaveAccessibleName("模式: 只读会话");
+  await expect(picker).toHaveAccessibleName(`模式: ${recorded}`);
   await expect(page.getByRole("button", { name: zh.owner.switchMode })).toHaveCount(0);
   await picker.click();
   await expect(page.getByText(zh.chat.modeTier.full, { exact: true })).toBeVisible();
@@ -542,5 +543,19 @@ test("the shared picker gates a local mode change on owner review and restart (l
       expectedRevision: 3,
     },
   ]);
-  await expect(picker).toHaveAccessibleName("模式: 只读会话");
+  await expect(picker).toHaveAccessibleName(`模式: ${recorded}`);
+
+  await page.setViewportSize({ width: 320, height: 560 });
+  await expect(page.locator(".cb-shell")).toHaveAttribute("data-cap-state", /\bsize=compact\b/);
+  await picker.click();
+  const current = page.getByRole("menuitemradio", { checked: true });
+  await expect(current).toBeDisabled();
+  await expect(current).toHaveAccessibleName(`${recorded} ${zh.owner.modeUnavailable}`);
+  await expect(current).toHaveAccessibleDescription(zh.chat.modeTier["read-only"]);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (const text of [recorded, zh.owner.modeUnavailable]) {
+    const part = current.getByText(text, { exact: true });
+    await expect(part).toBeInViewport();
+    expect(await part.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  }
 });

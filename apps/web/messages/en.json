@@ -69,7 +69,7 @@
     "grantHint": "Save this task, then review device access before enabling unattended runs.",
     "none": "None",
     "unconfirmedMode": "{mode} (unconfirmed)",
-    "modeUnavailable": "Unavailable in this conversation",
+    "modeUnavailable": "Can't switch here",
     "resumeMode": "Confirm the mode used before archiving",
     "confirmSend": "Confirm and send",
     "switchMode": "Switch mode",

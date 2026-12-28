@@ -660,6 +660,16 @@ span.cb-title-btn {
   white-space: nowrap;
   font-weight: 500;
 }
+/* A disabled reason can be longer than the mode name. Keep both readable beside the check. */
+.cb-cmenu-item[data-disabled] .cb-cmenu-head:has(> .cb-cmenu-tag) {
+  flex-wrap: wrap;
+  row-gap: var(--cb-space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cb-cmenu-item[data-disabled] .cb-cmenu-head > .cb-cmenu-tag {
+  max-width: 100%;
+}
 .cb-cmenu-desc {
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
