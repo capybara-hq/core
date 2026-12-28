@@ -1596,16 +1596,9 @@
     "complexFunctions": 1,
     "nestedTernaries": 6
   },
-  "packages/kernel/src/extensions/revision-approvals.ts": {
-    "lines": 1070,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/extensions/revision-review.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 16
-  },
-  "packages/kernel/src/extensions/revocation-leases.ts": {
-    "lines": 1023
   },
   "packages/kernel/src/extensions/routes/socket.ts": {
     "nestedTernaries": 1
