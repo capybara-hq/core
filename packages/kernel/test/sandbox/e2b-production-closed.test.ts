@@ -29,8 +29,17 @@ async function files(dir: string): Promise<string[]> {
 
 it("writes device_cleanup_routes only from the listed, fixture-gated paths", async () => {
   const writers: string[] = [];
-  for (const file of await files(SRC))
-    if (WRITE.test(await readFile(file, "utf8"))) writers.push(relative(SRC, file));
+  // Bound open files and avoid one serial filesystem round trip per source file.
+  const paths = await files(SRC);
+  const batchSize = 8;
+  for (let offset = 0; offset < paths.length; offset += batchSize) {
+    const batch = paths.slice(offset, offset + batchSize);
+    await Promise.all(
+      batch.map(async (file) => {
+        if (WRITE.test(await readFile(file, "utf8"))) writers.push(relative(SRC, file));
+      }),
+    );
+  }
   expect(writers.sort()).toEqual(ALLOWED_ROUTE_WRITERS);
 });
 
