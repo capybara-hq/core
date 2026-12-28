@@ -1023,10 +1023,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/device/src/exec/operation-worker.ts": {
-    "lines": 1322,
-    "complexFunctions": 1
-  },
   "packages/device/src/exec/runtime-manifest.ts": {
     "lines": 884,
     "complexFunctions": 2,
