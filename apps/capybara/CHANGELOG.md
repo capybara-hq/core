@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.272
+
+### Patch Changes
+
+- 9ca143d: Keep management labels readable and wrap prose at word boundaries in detail views.
+- f00e1a4: Show the last completed local response's context usage in the composer when the agent reports a bound token count and capacity.
+- 5c737b8: Move the archive action to the conversation header, restore keyboard focus when navigating archives and simplify location rows by hiding totals and showing the new chat action on hover, focus or touch. Keep the directory visible by shortening long device names first.
+
 ## 0.1.0-rc.271
 
 ### Patch Changes
