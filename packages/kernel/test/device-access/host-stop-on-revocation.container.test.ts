@@ -1214,6 +1214,8 @@ it.each([
   "same batch conflict",
   "same batch death",
   "wrong tree",
+  "revoked mode",
+  "late output limit",
 ])("permanently invalidates local title evidence on %s", async (cause) => {
   const { conversationId, message, terminal, append, launch } = await firstExchange();
   expect((await titleCandidate(conversationId))?.binding).toBeDefined();
@@ -1244,6 +1246,21 @@ it.each([
       { type: "tree_ended", payload: { service, placementId, treeId, reason: "exited" } },
     ]);
   }
+  if (cause === "revoked mode") {
+    await db
+      .updateTable("device_person_modes")
+      .set({ revoked_at: new Date(), revoked_reason: "archived" })
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .executeTakeFirstOrThrow();
+    await append([terminal]);
+    expect((await latestLaunch(conversationId))?.death_reported).toBe(false);
+  }
+  if (cause === "late output limit")
+    await append([
+      terminal,
+      { type: "external_notice", payload: { noticeId: "limit", code: "output_limit" } },
+    ]);
   if (cause === "wrong tree")
     await append([{ ...terminal, payload: { ...terminal.payload, treeId: randomUUID() } }]);
   if (cause === "legacy")

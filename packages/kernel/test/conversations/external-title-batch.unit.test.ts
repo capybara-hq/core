@@ -192,3 +192,12 @@ it("keeps a filtered closure distinct from a missing known closure", () => {
   b.known.add("unknown");
   expect(assessTitleBatch(b)).toEqual(invalid);
 });
+
+it.each(["output_limit", "mode_changed", "settings_not_applied"])(
+  "invalidates %s on either side of the terminal in the same batch",
+  (code) => {
+    const notice = { type: "external_notice", payload: { noticeId: "n", code } };
+    expect(assessTitleBatch(batch(reply(), reply("b"), success, notice))).toEqual(invalid);
+    expect(assessTitleBatch(batch(reply(), reply("b"), notice, success))).toEqual(invalid);
+  },
+);

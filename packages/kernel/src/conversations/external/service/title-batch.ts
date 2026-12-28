@@ -1,6 +1,7 @@
 import type { ExternalEvent } from "@capybara-hq/plugin-sdk";
 import type { AppendEvent } from "../../event-log.js";
 import type { ConversationEvent } from "../../events.js";
+import { invalidatesTitle } from "../title-input.js";
 
 export interface TitleBatch {
   conversationId: string;
@@ -167,6 +168,7 @@ export function assessTitleBatch(batch: TitleBatch): Result {
   for (const link of links) {
     if (!acceptMessage(link, seen, success)) return invalid;
     const { event, stored, fresh } = link;
+    if (event.type === "external_notice" && invalidatesTitle(event.payload.code)) return invalid;
     if (event.type === "external_turn") {
       if (success || !fresh) return invalid;
       success = successFor(batch, event, stored);
