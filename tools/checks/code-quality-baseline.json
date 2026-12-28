@@ -1138,24 +1138,12 @@
   "packages/kernel/src/catalog/component-state.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/catalog/enable-requests.ts": {
-    "lines": 1113,
-    "complexFunctions": 3
-  },
   "packages/kernel/src/catalog/git-source.ts": {
     "complexFunctions": 3,
     "nestedTernaries": 2
   },
   "packages/kernel/src/catalog/org-catalog.service.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/catalog/owned-items.ts": {
-    "lines": 900,
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/catalog/platform-components.ts": {
-    "lines": 1086,
-    "complexFunctions": 2
   },
   "packages/kernel/src/catalog/plugin-package.ts": {
     "lines": 830,
