@@ -1766,10 +1766,6 @@
   "packages/kernel/src/identity/auth.guard.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/identity/settings.ts": {
-    "lines": 1373,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/identity/sso.ts": {
     "complexFunctions": 1
   },
