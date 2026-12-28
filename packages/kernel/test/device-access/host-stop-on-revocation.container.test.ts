@@ -1173,11 +1173,23 @@ async function firstExchange() {
         .get(ExternalConversationsService)
         .appendExternal("local-agents", { orgId, conversationId, events }, () => {}),
     );
-  return { conversationId, launch, message, terminal, append, id };
+  return {
+    conversationId,
+    launch,
+    message,
+    terminal,
+    append,
+    id,
+    first,
+    url: start.url,
+    received,
+    delivered,
+  };
 }
 
 it("binds private title evidence before closing the claim and rolls it back with the batch", async () => {
-  const { conversationId, message, terminal, append, id } = await firstExchange();
+  const { conversationId, message, terminal, append, id, first, url, received, delivered, launch } =
+    await firstExchange();
   const before = await titleCandidate(conversationId);
   expect(before?.binding).toBeDefined();
   const events = [message("answer"), terminal];
@@ -1204,6 +1216,15 @@ it("binds private title evidence before closing the claim and rolls it back with
   expect(await titleCandidate(conversationId)).toEqual(sealed);
   await append(events);
   expect(await titleCandidate(conversationId)).toEqual(sealed);
+  const sent = await first({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "follow-up", clientMessageId: randomUUID() },
+  });
+  expect(sent.statusCode, sent.body).toBe(202);
+  await waitFor(() => delivered(2), 30000, "follow-up title admission");
+  expect(received[1]?.treeId).toBe(launch.treeId);
+  expect(await titleCandidate(conversationId)).toEqual(sealed);
 });
 
 it.each([
@@ -1216,6 +1237,7 @@ it.each([
   "wrong tree",
   "revoked mode",
   "late output limit",
+  "late request",
 ])("permanently invalidates local title evidence on %s", async (cause) => {
   const { conversationId, message, terminal, append, launch } = await firstExchange();
   expect((await titleCandidate(conversationId))?.binding).toBeDefined();
@@ -1256,6 +1278,22 @@ it.each([
     await append([terminal]);
     expect((await latestLaunch(conversationId))?.death_reported).toBe(false);
   }
+  if (cause === "late request")
+    await append([
+      terminal,
+      {
+        type: "external_request",
+        payload: {
+          requestId: randomUUID(),
+          treeId: launch.treeId,
+          turnId: terminal.payload.turnId,
+          title: "Continue?",
+          options: [
+            { id: "allow", answer: { decision: "allow" }, label: { en: "Allow", zh: "允许" } },
+          ],
+        },
+      },
+    ]);
   if (cause === "late output limit")
     await append([
       terminal,

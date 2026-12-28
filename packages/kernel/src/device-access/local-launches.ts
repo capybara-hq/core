@@ -136,6 +136,17 @@ export async function bindTitleLaunch(
   const { id: decisionId, bindingId, admission } = prepared;
   const { action, accountId, deviceId, orgId, conversationId, treeId, placementId } = admission;
   if (!candidate || action.kind === "answer") return;
+  // A follow-up on the same live binding does not supersede a sealed first exchange.
+  if (
+    action.kind === "turn" &&
+    candidate.completion &&
+    candidate.accountId === accountId &&
+    candidate.deviceId === deviceId &&
+    candidate.binding?.bindingId === bindingId &&
+    candidate.binding.treeId === treeId &&
+    candidate.binding.placementId === placementId
+  )
+    return;
   const eligible =
     !candidate.binding &&
     action.kind === "launch" &&

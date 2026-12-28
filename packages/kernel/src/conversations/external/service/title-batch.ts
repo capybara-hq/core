@@ -168,6 +168,7 @@ export function assessTitleBatch(batch: TitleBatch): Result {
   for (const link of links) {
     if (!acceptMessage(link, seen, success)) return invalid;
     const { event, stored, fresh } = link;
+    if (success && fresh && event.type === "external_request") return invalid;
     if (event.type === "external_notice" && invalidatesTitle(event.payload.code)) return invalid;
     if (event.type === "external_turn") {
       if (success || !fresh) return invalid;
