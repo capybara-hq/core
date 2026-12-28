@@ -79,6 +79,11 @@ const state = (): ScriptState => {
   return g.__modelScript;
 };
 
+/** Counts provider calls even after the test releases the barrier. */
+export function barrierArrivals(name: string): number {
+  return state().barriers.get(name)?.arrived ?? 0;
+}
+
 /** Opens the barrier `name`: its waiting requests go on, later arrivals pass at once. */
 export function openBarrier(name: string): void {
   const s = state();
