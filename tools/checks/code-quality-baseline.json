@@ -1357,11 +1357,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/ctx/net.ts": {
-    "lines": 1893,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/db/extension-login-provisioner.ts": {
     "lines": 831,
     "complexFunctions": 1

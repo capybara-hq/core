@@ -566,6 +566,7 @@ export const FULL_LOAD_INPUTS: readonly string[] = [
   "packages/kernel/src/config/capacity-presets.ts",
   "packages/kernel/src/net/**",
   "packages/kernel/src/ctx/net.ts",
+  "packages/kernel/src/ctx/net/**",
   "packages/testing/src/isolation-load/**",
   "packages/testing/fixtures/extensions/isolation-load-*/**",
   "docker/extension-engine-proxy/**",
