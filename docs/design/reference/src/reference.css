@@ -3199,7 +3199,7 @@ div.r-textarea textarea {
   line-height: var(--cb-type-prose-line);
 }
 .r-composer-input::placeholder {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
 /* Phase D: the skill chip before the text (design spec §6.16.2, state `skill`). */
 .r-composer-line {
@@ -3374,9 +3374,12 @@ div.r-textarea textarea {
   align-items: center;
   gap: var(--cb-space-1);
 }
-/* The model picker's effort word (§6.16.2): faint after the model's name. */
+/* Keep the enabled model name distinct from the secondary effort (§6.16.2). */
+.r-model-value {
+  color: var(--cb-ink);
+}
 .r-picker-detail {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   white-space: nowrap;
 }
 .r-picker[data-locked]:not([data-part="mode-button"]) {

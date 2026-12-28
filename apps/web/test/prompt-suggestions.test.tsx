@@ -199,7 +199,7 @@ describe("prompt suggestions in the composer", () => {
     await screen.findByText("hi");
     suggest("r1", 4);
     await act(async () => {});
-    expect(screen.queryByRole("combobox", { name: en.chat.inputLabel, hidden: true })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: en.chat.inputLabel, hidden: true })).toBeTruthy();
     expect(placeholder()).not.toBe(TEXT);
   });
 });
