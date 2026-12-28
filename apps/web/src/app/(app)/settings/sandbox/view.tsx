@@ -14,7 +14,7 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useQueryClient } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -54,6 +54,7 @@ export default function SandboxSettingsView() {
 }
 
 function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) {
+  const networkKeyWidth = useLocale() === "zh" ? "12ch" : "16ch";
   const scope = usePagePath("org");
   const pw = usePathWord("org");
   const t = useTranslations("orgSettings");
@@ -93,7 +94,7 @@ function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) 
           sections: [
             {
               fields: [
-                { control: "key-value", rows: 2, keyWidth: "10ch" },
+                { control: "key-value", rows: 2, keyWidth: networkKeyWidth },
                 { control: "radio-cards", options: 2 },
                 { control: "textarea", rows: 8 },
               ],
@@ -188,7 +189,7 @@ function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) 
         <Stack gap={8}>
           <KeyValue
             wrap
-            keyWidth="16ch"
+            keyWidth={networkKeyWidth}
             rows={[
               { k: t("deviceNetwork.platform"), v: describe(platform) },
               { k: t("deviceNetwork.effective"), v: describe(effectiveNetwork) },

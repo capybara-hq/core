@@ -14,7 +14,7 @@ import {
   versionLabel,
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useTranslations } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useCallback, useMemo } from "react";
 import {
   type CapabilityGroup,
@@ -192,6 +192,7 @@ export function ExtensionDetailsFacts({
   /** Blocks under the facts, unboxed (the platform's UI left out and client code lists). */
   children?: ReactNode;
 }) {
+  const zh = useLocale() === "zh";
   const t = useTranslations("plugins.extensionTab.details");
   const capabilityList = capabilities.length > 0 ? capabilities.join(" · ") : "—";
   const groups = permissions?.permissions ?? [];
@@ -200,7 +201,7 @@ export function ExtensionDetailsFacts({
       <Stack gap={16}>
         <KeyValue
           wrap
-          keyWidth="14ch"
+          keyWidth={zh ? "8ch" : "14ch"}
           rows={[
             { k: t("capabilities"), v: capabilityList },
             ...(permissions !== undefined

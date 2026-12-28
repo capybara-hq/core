@@ -437,7 +437,7 @@ function usePermissionReviewParts({
     body: (
       <KeyValue
         wrap
-        keyWidth="12ch"
+        keyWidth={zh ? "10ch" : "12ch"}
         rows={[
           { k: t("publisherKey"), v: t(`publisher.${display.publisher.evidence}`) },
           { k: t("scopeKey"), v: t(`scope.${display.approvalScope.mode}`) },

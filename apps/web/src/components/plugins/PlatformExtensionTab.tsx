@@ -704,7 +704,7 @@ function DeploymentStatus({
       >
         <KeyValue
           wrap
-          keyWidth="16ch"
+          keyWidth={locale === "zh" ? "8ch" : "16ch"}
           rows={[
             {
               k: tt("stateKey"),
