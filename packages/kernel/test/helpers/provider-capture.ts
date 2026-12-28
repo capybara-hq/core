@@ -82,8 +82,8 @@ export function captureProviderRequests(): ProviderCapture {
         const r = await originalResolve.call(this, orgId, ref, opts);
         const inner = r.provider;
         const provider: BoundProvider = {
-          ...(inner.embed && { embed: inner.embed }),
-          ...(inner.generateImage && { generateImage: inner.generateImage }),
+          // Keep the budget check and private organization binding required for local titles.
+          ...inner,
           stream(req, opts) {
             const copy = structuredClone(req);
             if (req.purpose === "compaction") compactions.push(copy);
