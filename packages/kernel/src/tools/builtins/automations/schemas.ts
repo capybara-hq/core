@@ -1,6 +1,4 @@
-import type { ToolSpec } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
-import { BUILTIN } from "../../builtin-names.js";
 
 export const NAME_MAX = 200;
 export const PROMPT_MAX = 20_000;
@@ -8,7 +6,7 @@ export const TOOLS_MAX = 50;
 /** How much of a new prompt an update's card shows. */
 export const PROMPT_SHOWN = 300;
 
-const TOOL_KEYS_SCHEMA = {
+export const TOOL_KEYS_SCHEMA = {
   type: "array",
   maxItems: TOOLS_MAX,
   items: { type: "string", minLength: 1, maxLength: 200 },
@@ -19,7 +17,7 @@ const TOOL_KEYS_SCHEMA = {
     "fails that call. The person sees and approves this list.",
 } as const;
 
-const CRON_SCHEMA = {
+export const CRON_SCHEMA = {
   type: "string",
   minLength: 1,
   maxLength: 100,
@@ -30,7 +28,7 @@ const CRON_SCHEMA = {
     "hour). Pass cron or runAt, not both.",
 } as const;
 
-const RUN_AT_SCHEMA = {
+export const RUN_AT_SCHEMA = {
   type: "string",
   minLength: 1,
   maxLength: 40,
@@ -40,7 +38,7 @@ const RUN_AT_SCHEMA = {
     "Pass cron or runAt, not both.",
 } as const;
 
-const CREATE_MODE_SCHEMA = {
+export const CREATE_MODE_SCHEMA = {
   type: "string",
   enum: ["new", "here", "chat", "subject"],
   description:
@@ -51,7 +49,7 @@ const CREATE_MODE_SCHEMA = {
     'subject; only with an event trigger, which cannot use "chat".',
 } as const;
 
-const EVENT_TRIGGER_SCHEMA = {
+export const EVENT_TRIGGER_SCHEMA = {
   type: "object",
   description:
     "Run when events happen instead of on a schedule. Pass trigger, or cron, or runAt: exactly one.",
@@ -99,7 +97,7 @@ const EVENT_TRIGGER_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-const MODE_SCHEMA = {
+export const MODE_SCHEMA = {
   type: "string",
   enum: ["new", "here", "chat"],
   description:
@@ -109,7 +107,7 @@ const MODE_SCHEMA = {
     "chat.",
 } as const;
 
-const CHAT_SCHEMA = {
+export const CHAT_SCHEMA = {
   type: "object",
   properties: {
     connectionId: {
@@ -142,126 +140,6 @@ const CHAT_SCHEMA = {
   required: ["connectionId", "chatId"],
   additionalProperties: false,
 } as const;
-
-export const CREATE_SPEC: ToolSpec = {
-  name: BUILTIN.AutomationCreate,
-  description:
-    "Create an automation for the user: this agent runs the prompt on a schedule (cron), " +
-    "once at a time (runAt), in the user's time zone, or when events happen (trigger: an event " +
-    "source, types and an optional filter on their facts), acting as the user. Each run starts a new " +
-    "conversation, posts into this conversation, or posts into an IM chat the user names with " +
-    'chat. Use it when the user asks for something recurring or later ("every weekday at 9 ' +
-    'send me a brief", "remind me at 3 pm"). Every call asks the user to approve the whole task ' +
-    "first. Runs happen without the user present: write the prompt so it stands on its own, and " +
-    "list in approvedTools the tools a run needs without asking. Do not use it for work to do now.",
-  keyArgs: ["name"],
-  inputSchema: {
-    type: "object",
-    properties: {
-      name: {
-        type: "string",
-        minLength: 1,
-        maxLength: NAME_MAX,
-        description: 'A short name for the task, e.g. "Morning brief".',
-      },
-      prompt: {
-        type: "string",
-        minLength: 1,
-        maxLength: PROMPT_MAX,
-        description:
-          "The message each run starts with, written as the user's instruction to this agent.",
-      },
-      cron: CRON_SCHEMA,
-      runAt: RUN_AT_SCHEMA,
-      trigger: EVENT_TRIGGER_SCHEMA,
-      mode: CREATE_MODE_SCHEMA,
-      chat: {
-        ...CHAT_SCHEMA,
-        description: 'For mode "chat": the IM chat every run posts into.',
-      },
-      approvedTools: TOOL_KEYS_SCHEMA,
-      unattendedAsk: {
-        type: "string",
-        enum: ["fail", "wait"],
-        description:
-          "What a question asked in an unattended run does: fail the call, or wait for the user. " +
-          "Omit to follow the organization's default.",
-      },
-    },
-    required: ["name", "prompt", "mode"],
-    additionalProperties: false,
-  },
-};
-
-export const UPDATE_SPEC: ToolSpec = {
-  name: BUILTIN.AutomationUpdate,
-  description:
-    "Change one of the user's automations: its name, prompt, schedule, where it runs (a new " +
-    "conversation, this conversation or an IM chat, and the agent) or its approved tools. Pass " +
-    "the task id and only the fields to change; approvedTools replaces the whole list. Every " +
-    "call asks the user to approve the change first. It does not pause, resume or delete a task.",
-  keyArgs: ["id"],
-  inputSchema: {
-    type: "object",
-    properties: {
-      id: { type: "string", minLength: 1, maxLength: 100, description: "The task id." },
-      name: { type: "string", minLength: 1, maxLength: NAME_MAX, description: "A new name." },
-      prompt: {
-        type: "string",
-        minLength: 1,
-        maxLength: PROMPT_MAX,
-        description: "A new prompt for every later run.",
-      },
-      cron: CRON_SCHEMA,
-      runAt: RUN_AT_SCHEMA,
-      mode: MODE_SCHEMA,
-      chat: {
-        ...CHAT_SCHEMA,
-        description: 'For mode "chat": the IM chat every run posts into; replaces the target.',
-      },
-      approvedTools: {
-        ...TOOL_KEYS_SCHEMA,
-        description: `${TOOL_KEYS_SCHEMA.description} Replaces the task's whole list; pass [] to remove every approved tool, omit it to keep the list.`,
-      },
-    },
-    required: ["id"],
-    additionalProperties: false,
-  },
-};
-
-export const LIST_SPEC: ToolSpec = {
-  name: BUILTIN.AutomationList,
-  description:
-    "List the user's automations in this organization: id, name, schedule with its time " +
-    "zone, status, next run and where runs go. Read-only.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
-};
-
-export const TARGETS_SPEC: ToolSpec = {
-  name: BUILTIN.AutomationTargets,
-  description:
-    "List the IM chats automation runs can be delivered to for the user in this " +
-    "organization: each chat's connection id, chat id, chat type and the connection's agent id, " +
-    "with a label naming the connection. Read-only.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
-};
-
-export const DELETE_SPEC: ToolSpec = {
-  name: BUILTIN.AutomationDelete,
-  description:
-    "Delete one of the user's automations for good: it never runs again; past conversations " +
-    "stay. Use it when the user asks to stop or remove a task. Only the user's own tasks can be " +
-    "deleted.",
-  keyArgs: ["id"],
-  inputSchema: {
-    type: "object",
-    properties: {
-      id: { type: "string", minLength: 1, maxLength: 100, description: "The task id." },
-    },
-    required: ["id"],
-    additionalProperties: false,
-  },
-};
 
 const ToolKeys = z.array(z.string().min(1).max(200)).max(TOOLS_MAX);
 const Mode = z.enum(["new", "here", "chat"]);

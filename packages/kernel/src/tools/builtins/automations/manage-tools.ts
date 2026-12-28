@@ -1,13 +1,48 @@
-import { ToolError } from "@capybara-hq/plugin-sdk";
+import { ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
 import type { ChatTarget } from "../../../automations/automations.service.js";
+import { BUILTIN } from "../../builtin-names.js";
 import type { BuiltinTool } from "../../registry.js";
 import { localTime } from "../current-time.js";
 import { clip, display } from "../sandbox/common.js";
 import { INVALID_ID_TEXT, notYoursText } from "./errors.js";
 import { scheduleWords, targetWords } from "./formatting.js";
 import type { AutomationRuntime } from "./runtime.js";
-import { DELETE_SPEC, IdInput, LIST_SPEC, TARGETS_SPEC } from "./schemas.js";
+import { IdInput } from "./schemas.js";
 import { storedTarget } from "./targets.js";
+
+const LIST_SPEC: ToolSpec = {
+  name: BUILTIN.AutomationList,
+  description:
+    "List the user's automations in this organization: id, name, schedule with its time " +
+    "zone, status, next run and where runs go. Read-only.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+const TARGETS_SPEC: ToolSpec = {
+  name: BUILTIN.AutomationTargets,
+  description:
+    "List the IM chats automation runs can be delivered to for the user in this " +
+    "organization: each chat's connection id, chat id, chat type and the connection's agent id, " +
+    "with a label naming the connection. Read-only.",
+  inputSchema: { type: "object", properties: {}, additionalProperties: false },
+};
+
+const DELETE_SPEC: ToolSpec = {
+  name: BUILTIN.AutomationDelete,
+  description:
+    "Delete one of the user's automations for good: it never runs again; past conversations " +
+    "stay. Use it when the user asks to stop or remove a task. Only the user's own tasks can be " +
+    "deleted.",
+  keyArgs: ["id"],
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 100, description: "The task id." },
+    },
+    required: ["id"],
+    additionalProperties: false,
+  },
+};
 
 /** A target's fields in the model-facing line (`AutomationTargets`). */
 const targetLine = (t: ChatTarget): string =>

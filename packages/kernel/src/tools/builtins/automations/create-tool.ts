@@ -1,4 +1,4 @@
-import { ToolError } from "@capybara-hq/plugin-sdk";
+import { ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
 import type { TriggerInput } from "../../../automations/automations.service.js";
 import { BUILTIN } from "../../builtin-names.js";
 import type { BuiltinCallContext, BuiltinTool, CallPolicyContext } from "../../registry.js";
@@ -22,7 +22,17 @@ import {
   withZone,
 } from "./formatting.js";
 import type { AutomationRuntime } from "./runtime.js";
-import { CREATE_SPEC, CreateInput, NAME_MAX } from "./schemas.js";
+import {
+  CHAT_SCHEMA,
+  CREATE_MODE_SCHEMA,
+  CRON_SCHEMA,
+  CreateInput,
+  EVENT_TRIGGER_SCHEMA,
+  NAME_MAX,
+  PROMPT_MAX,
+  RUN_AT_SCHEMA,
+  TOOL_KEYS_SCHEMA,
+} from "./schemas.js";
 import { resolveModeTarget } from "./targets.js";
 
 interface CreatePlan {
@@ -85,6 +95,56 @@ function createCard(
     en: `Create the automation "${name}": ${when.en}${filter === null ? "" : `; filter: ${filter}`}; runs in ${where.en}${agent.en}; approved tools: ${tools.en}${askSuffix.en}`,
   };
 }
+
+const CREATE_SPEC: ToolSpec = {
+  name: BUILTIN.AutomationCreate,
+  description:
+    "Create an automation for the user: this agent runs the prompt on a schedule (cron), " +
+    "once at a time (runAt), in the user's time zone, or when events happen (trigger: an event " +
+    "source, types and an optional filter on their facts), acting as the user. Each run starts a new " +
+    "conversation, posts into this conversation, or posts into an IM chat the user names with " +
+    'chat. Use it when the user asks for something recurring or later ("every weekday at 9 ' +
+    'send me a brief", "remind me at 3 pm"). Every call asks the user to approve the whole task ' +
+    "first. Runs happen without the user present: write the prompt so it stands on its own, and " +
+    "list in approvedTools the tools a run needs without asking. Do not use it for work to do now.",
+  keyArgs: ["name"],
+  inputSchema: {
+    type: "object",
+    properties: {
+      name: {
+        type: "string",
+        minLength: 1,
+        maxLength: NAME_MAX,
+        description: 'A short name for the task, e.g. "Morning brief".',
+      },
+      prompt: {
+        type: "string",
+        minLength: 1,
+        maxLength: PROMPT_MAX,
+        description:
+          "The message each run starts with, written as the user's instruction to this agent.",
+      },
+      cron: CRON_SCHEMA,
+      runAt: RUN_AT_SCHEMA,
+      trigger: EVENT_TRIGGER_SCHEMA,
+      mode: CREATE_MODE_SCHEMA,
+      chat: {
+        ...CHAT_SCHEMA,
+        description: 'For mode "chat": the IM chat every run posts into.',
+      },
+      approvedTools: TOOL_KEYS_SCHEMA,
+      unattendedAsk: {
+        type: "string",
+        enum: ["fail", "wait"],
+        description:
+          "What a question asked in an unattended run does: fail the call, or wait for the user. " +
+          "Omit to follow the organization's default.",
+      },
+    },
+    required: ["name", "prompt", "mode"],
+    additionalProperties: false,
+  },
+};
 
 export function createAutomationTool(rt: AutomationRuntime): BuiltinTool {
   return {

@@ -1,4 +1,4 @@
-import { ToolError } from "@capybara-hq/plugin-sdk";
+import { ToolError, type ToolSpec } from "@capybara-hq/plugin-sdk";
 import type { UpdateTaskInput } from "../../../automations/automations.service.js";
 import type { Automation } from "../../../automations/types.js";
 import { BUILTIN } from "../../builtin-names.js";
@@ -26,7 +26,17 @@ import {
   withZone,
 } from "./formatting.js";
 import type { AutomationRuntime } from "./runtime.js";
-import { PROMPT_SHOWN, UPDATE_SPEC, UpdateInput } from "./schemas.js";
+import {
+  CHAT_SCHEMA,
+  CRON_SCHEMA,
+  MODE_SCHEMA,
+  NAME_MAX,
+  PROMPT_MAX,
+  PROMPT_SHOWN,
+  RUN_AT_SCHEMA,
+  TOOL_KEYS_SCHEMA,
+  UpdateInput,
+} from "./schemas.js";
 import { resolveModeTarget, storedTarget } from "./targets.js";
 
 const nothingToUpdate = (i: UpdateInput) =>
@@ -38,18 +48,54 @@ const nothingToUpdate = (i: UpdateInput) =>
   i.chat === undefined &&
   i.approvedTools === undefined;
 
+const UPDATE_SPEC: ToolSpec = {
+  name: BUILTIN.AutomationUpdate,
+  description:
+    "Change one of the user's automations: its name, prompt, schedule, where it runs (a new " +
+    "conversation, this conversation or an IM chat, and the agent) or its approved tools. Pass " +
+    "the task id and only the fields to change; approvedTools replaces the whole list. Every " +
+    "call asks the user to approve the change first. It does not pause, resume or delete a task.",
+  keyArgs: ["id"],
+  inputSchema: {
+    type: "object",
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 100, description: "The task id." },
+      name: { type: "string", minLength: 1, maxLength: NAME_MAX, description: "A new name." },
+      prompt: {
+        type: "string",
+        minLength: 1,
+        maxLength: PROMPT_MAX,
+        description: "A new prompt for every later run.",
+      },
+      cron: CRON_SCHEMA,
+      runAt: RUN_AT_SCHEMA,
+      mode: MODE_SCHEMA,
+      chat: {
+        ...CHAT_SCHEMA,
+        description: 'For mode "chat": the IM chat every run posts into; replaces the target.',
+      },
+      approvedTools: {
+        ...TOOL_KEYS_SCHEMA,
+        description: `${TOOL_KEYS_SCHEMA.description} Replaces the task's whole list; pass [] to remove every approved tool, omit it to keep the list.`,
+      },
+    },
+    required: ["id"],
+    additionalProperties: false,
+  },
+};
+
 function parseUpdateInput(
   raw: unknown,
-): { ok: true; input: UpdateInput } | { ok: false; error: string } {
+): { ok: true; input: UpdateInput } | { ok: false; error: ToolError } {
   const parsed = UpdateInput.safeParse(raw);
-  if (!parsed.success) return { ok: false, error: INVALID_UPDATE_TEXT };
+  if (!parsed.success) return { ok: false, error: new ToolError(INVALID_UPDATE_TEXT) };
   const input = parsed.data;
   if (input.cron !== undefined && input.runAt !== undefined) {
-    return { ok: false, error: BOTH_TRIGGERS_TEXT };
+    return { ok: false, error: new ToolError(BOTH_TRIGGERS_TEXT) };
   }
   const bad = updateChatError(input);
-  if (bad !== null) return { ok: false, error: bad.message };
-  if (nothingToUpdate(input)) return { ok: false, error: NOTHING_TO_UPDATE_TEXT };
+  if (bad !== null) return { ok: false, error: bad };
+  if (nothingToUpdate(input)) return { ok: false, error: new ToolError(NOTHING_TO_UPDATE_TEXT) };
   return { ok: true, input };
 }
 
@@ -171,7 +217,7 @@ export function updateAutomationTool(rt: AutomationRuntime): BuiltinTool {
     async callPolicy(raw, ctx) {
       const key = BUILTIN.AutomationUpdate;
       const checked = parseUpdateInput(raw);
-      if (!checked.ok) return deny(key, checked.error);
+      if (!checked.ok) return deny(key, checked.error.message);
       const { input } = checked;
       const task = await rt.ownTask(ctx.orgId, ctx.accountId, input.id);
       if (task === null) return deny(key, notYoursText(input.id));
@@ -180,7 +226,7 @@ export function updateAutomationTool(rt: AutomationRuntime): BuiltinTool {
     },
     async run(raw, ctx) {
       const checked = parseUpdateInput(raw);
-      if (!checked.ok) throw new ToolError(checked.error);
+      if (!checked.ok) throw checked.error;
       const { input } = checked;
       const svc = await rt.service();
       const task = await rt.ownTask(ctx.orgId, ctx.accountId, input.id);
