@@ -2458,11 +2458,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/testing/src/fake-kubernetes/index.ts": {
-    "lines": 1219,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
   "packages/testing/src/fake-lark.ts": {
     "lines": 1148,
     "complexFunctions": 1
