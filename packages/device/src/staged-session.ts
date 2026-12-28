@@ -1,10 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   type DialInMachineFrame,
-  decodeDialInStreamData,
   type OperationRules,
   parseDialInKernelFrame,
-  parseDialInMachineFrame,
   type ServiceNetworkAccess,
 } from "@capybara-hq/plugin-sdk";
 import {
@@ -31,6 +29,7 @@ import { isServiceOpBody, type ServiceOpAnswer, serveServiceOp } from "./service
 import { DialInStreamBridge, isKernelStreamFrame } from "./services/stream-bridge.js";
 import type { ServiceSupervisor } from "./services/supervisor.js";
 import { ServiceUploads } from "./services/uploads.js";
+import { StagedObservation, type StagedObservationBroker } from "./staged-observation.js";
 import type { Credential } from "./state.js";
 
 /**
@@ -381,6 +380,7 @@ export function serveStagedSession(
   services?: ServiceSupervisor,
   proofs = new DeliveryProofs(),
   debtKeys?: DebtKeys,
+  observations?: StagedObservationBroker,
 ): StagedSession {
   if (!state || state.discarded)
     throw new Error("Serve the session with the current credential's session state");
@@ -406,9 +406,21 @@ export function serveStagedSession(
     body: report.body,
   } satisfies DialInMachineFrame;
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
+  const observation = new StagedObservation(
+    socket,
+    state.draining ? undefined : observations,
+    () => state.current === deliverHere && !state.draining && !state.discarded,
+    launches.signal,
+  );
   /** Sends an event body once the connection is ready; false when it is not or does not fit. */
   const sendEvent = (body: StagedEvent | ServiceNetworkAccess): boolean => {
     if (ready === undefined || socket.readyState !== socket.OPEN) return false;
+    if (
+      "type" in body &&
+      body.type === "consent" &&
+      (!body.consent.hostServices || body.consent.epoch !== report.body.consent.epoch)
+    )
+      observation.close();
     const raw = JSON.stringify({ type: "event", body });
     if (Buffer.byteLength(raw) > limit()) return false;
     socket.send(raw);
@@ -478,7 +490,7 @@ export function serveStagedSession(
         if (ready === undefined || socket.readyState !== socket.OPEN) return false;
         const size = typeof out === "string" ? Buffer.byteLength(out) : out.byteLength;
         if (size > limit()) return false;
-        // a Uint8Array is a binary message: only stream data, once the ready agreed
+        // a Uint8Array is a binary message: the ready agreed on binary stream data
         socket.send(out);
         return true;
       },
@@ -508,18 +520,7 @@ export function serveStagedSession(
     }
     try {
       if (binary) {
-        // binary messages carry only stream data, after a ready that agreed on it
-        if (ready?.binary !== true) throw new Error("Use JSON text frames");
-        const bytes = Array.isArray(data)
-          ? Buffer.concat(data)
-          : Buffer.isBuffer(data)
-            ? data
-            : Buffer.from(data);
-        if (bytes.byteLength > limit()) throw new Error("Frame exceeds the negotiated capacity");
-        const m = decodeDialInStreamData(
-          new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-        );
-        streams.onData(m.streamId, m.data);
+        observation.binary(data, limit(), ready?.binary === true, streams);
         return;
       }
       const envelope = parseDialInKernelFrame(data.toString(), limit());
@@ -615,6 +616,7 @@ export function serveStagedSession(
           state.pending.delete(id);
           if (p.expires > now) deliverHere(p.res);
         }
+        observation.ready(envelope.localObservationV1 === true, ready.maxFrameBytes);
         return;
       }
       if (!ready || state.current !== deliverHere)
@@ -828,15 +830,7 @@ export function serveStagedSession(
       if (CONNECTION_FENCED.has(op)) ctl.abort(new Error("Connection closed; retry the read"));
   });
   try {
-    // the hello as the kernel and the provider will read it: the envelope, then the body
-    // The advertised array also bounds which origins this socket may prove.
-    const origins = hello.program.debtOrigins;
-    while (origins?.length && Buffer.byteLength(JSON.stringify(hello)) > cap) origins.pop();
-    if (origins?.length === 0) delete hello.program.debtOrigins;
-    const text = JSON.stringify(hello);
-    parseDialInMachineFrame(text, cap);
-    parseDeviceFrame(hello.body, "hello");
-    send(hello);
+    send(observation.hello(hello));
   } catch (error) {
     fail(error);
   }

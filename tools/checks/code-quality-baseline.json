@@ -1130,7 +1130,7 @@
   "packages/device/src/staged-session.ts": {
     "lines": 847,
     "complexFunctions": 1,
-    "nestedTernaries": 3
+    "nestedTernaries": 2
   },
   "packages/device/src/state.ts": {
     "complexFunctions": 1
