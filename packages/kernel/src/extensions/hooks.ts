@@ -44,9 +44,7 @@ export const EMPTY_DENY_REASON = "(no reason given)";
 const WARN_WINDOW_MS = 60_000;
 
 /**
- * Result of running the policy hooks of a mount point. `reason` is model-visible: the plugin's own
- * (sanitized) text for `deny`, a generic sentence for host failures. `detail` is the raw
- * error for logs and audit only, never for the model.
+ * Model-visible reason and audit-only detail. Local titles suppress all plugin-authored text.
  */
 export type HookOutcome =
   | { allowed: true }
@@ -193,7 +191,14 @@ class PolicyReleaseRefusal extends Error {
   }
 }
 
+const standardDiagnostics = { error: errMsg, deny: sanitizeDenyReason };
+const localTitleDiagnostics = {
+  error: () => "Local title hook failed",
+  deny: () => "Local title request denied by policy",
+};
+
 interface PolicyGroup {
+  diagnostics: typeof standardDiagnostics;
   mount: AvailableHook;
   src: HookSource;
   hooks: RegisteredHook[];
@@ -208,7 +213,7 @@ interface PolicyGroup {
 
 type CallResult =
   | { kind: "ok"; deny?: string }
-  | { kind: "error"; message: string }
+  | { kind: "error"; error: unknown }
   | { kind: "timeout" };
 
 /**
@@ -232,38 +237,21 @@ export const HOOK_DETAIL_MAX_CHARS = 2048;
 const clipDetail = (s: string): string => clipText(s, HOOK_DETAIL_MAX_CHARS);
 
 /**
- * Runs the hooks of this process's **active** plugin instances (one registry per replica, like
- * tools). Hooks live on each instance (`ctx.hooks.on` records them in the instance ledger), and the
- * registry resolves them from the host's active instances on every call: after an upgrade only the
- * new generation fires, and unloading or disabling an instance stops its hooks. Every hook call runs
- * through the instance's `inflight.run`, so revocation drains it (up to `extensionHost.drainSeconds`).
+ * Resolve active instances on every call. Upgrades replace the generation and revocation drains
+ * calls through each instance's inflight tracker.
  *
  * {@link run} (Ruling R11):
- * 1. If the caller's signal is aborted, throw its reason (an abort is never a deny).
- * 2. Resolve the organization's enabled plugins (every run, not cached) and make one deep-frozen
- *    `structuredClone` of the payload. If either throws (Ruling R10): with any policy hook on the
- *    mount, deny with a generic reason (`hook_error`); with only observe hooks, allow and warn.
- *    If a plugin the organization enabled is expected to run policy hooks on the mount (deployment
- *    state, `expectedPolicy`) but is not loaded on this replica, deny with a generic reason
- *    (`hook_error`, `notLoaded`) without running any policy hook (M-1: fail closed). Observe hooks
- *    of plugins that are not loaded are simply missing. Then each enabled plugin with a hook on the
- *    mount gets its effective config for the organization (layering spec A §6; one read per plugin
- *    and call, failing like the lookup above). A plugin whose config is not valid behaves as one
- *    that is not loaded: with a policy hook on the mount the call is denied (`hook_error`,
- *    `needsConfig`) without running any policy hook, and its observe hooks are skipped. Every
- *    hook is called with `{ config }` as its third argument.
+ * 1. An abort throws the caller's reason and never counts as a denial.
+ * 2. Read org enablement and effective config per plugin and clone and freeze the payload.
+ *    Preparation failures deny if the mount has any policy hooks, otherwise warn (R10).
+ *    Missing enabled policy plugins and invalid configs fail closed before any policy runs
+ *    (M-1). Observers without valid config are skipped.
  * 3. Policy hooks run serially by plugin name (registration order within a plugin), each limited
  *    by `hooks.timeoutMs` (read on every run, hot). `{ deny }`, an error or a timeout stops the chain
  *    and denies (including release queue overload). A revoked decision denies without retrying.
- * 4. Observe hooks (resolved again from the active instances) are then dispatched concurrently, fire-and-forget, whether or not the call was
- *    denied (never awaited on the call path). At most {@link OBSERVE_INFLIGHT_MAX} run per plugin on
- *    this replica; overflow is dropped. Their verdicts are ignored; errors, timeouts and drops are
- *    logged at most once per plugin and mount per minute (Redis counter with a TTL, shared by
- *    replicas).
- *
- * The in-flight observe counter is per replica on purpose (it bounds this process's work); it is not
- * cross-request state anybody reads back. Callers fire hooks only for chat conversations, never in
- * eval replays, and skip building the payload when {@link has} is false.
+ * 4. Resolve active observers again even on denial. Dispatch without awaiting their verdicts.
+ *    Each replica caps work per plugin at {@link OBSERVE_INFLIGHT_MAX}. Redis throttles
+ *    warnings across replicas.
  */
 export class HookRegistry {
   /** In-flight observe calls per plugin on this replica (see {@link OBSERVE_INFLIGHT_MAX}). */
@@ -424,6 +412,11 @@ export class HookRegistry {
       : entries;
     const unloaded = this.unloadedPolicy(mount);
     if (all.length === 0 && unloaded.length === 0) return { allowed: true };
+    // Local hook failures and verdicts can quote either excerpt. Decide before invoking plugins.
+    const diagnostics =
+      "conversationKind" in payload && payload.conversationKind === "local"
+        ? localTitleDiagnostics
+        : standardDiagnostics;
     let enabled: Set<string>;
     let frozen: HookPayloads[K];
     let missing: string[];
@@ -464,7 +457,7 @@ export class HookRegistry {
       frozen = deepFreeze(structuredClone(payload));
     } catch (err) {
       if (signal.aborted) throw signal.reason;
-      const raw = errMsg(err);
+      const raw = diagnostics.error(err);
       const firstPolicy = all.find((e) => e.hook.mode === "policy")?.src.name ?? unloaded[0];
       if (firstPolicy !== undefined) {
         // R10: no plugin ran; the named plugin is only the first policy plugin on this mount, so
@@ -521,6 +514,7 @@ export class HookRegistry {
         ...g,
         mount,
         payload: frozen,
+        diagnostics,
         call,
         signal,
         timeoutMs,
@@ -538,7 +532,7 @@ export class HookRegistry {
       const call = configs.get(e.src.name);
       // no config read for it (not valid in the org, or a plugin that appeared meanwhile): skipped
       if (e.hook.mode === "observe" && enabled.has(e.src.name) && call) {
-        this.dispatchObserve(mount, e.src, e.hook, frozen, call, signal);
+        this.dispatchObserve(mount, e.src, e.hook, frozen, call, signal, diagnostics);
       }
     }
     return outcome;
@@ -800,21 +794,22 @@ export class HookRegistry {
             }
           }
         }
-        r = { kind: "error", message: errMsg(failureReason) };
+        r = { kind: "error", error: failureReason };
       }
       if (signal.aborted) throw signal.reason;
       if (r.kind === "error") {
+        const error = group.diagnostics.error(r.error);
         this.d.log.warn("plugin policy hook failed; denying the call", {
           plugin,
           mount,
-          error: r.message,
+          error,
         });
         return {
           allowed: false,
           plugin,
           reason: failedReason(plugin),
           cause: "hook_error",
-          detail: clipDetail(r.message),
+          detail: clipDetail(error),
         };
       }
       if (r.kind === "timeout") {
@@ -827,7 +822,7 @@ export class HookRegistry {
         return { allowed: false, plugin, reason: timeoutReason(plugin), cause: "timeout", detail };
       }
       if (r.deny !== undefined) {
-        return { allowed: false, plugin, reason: sanitizeDenyReason(r.deny), cause: "deny" };
+        return { allowed: false, plugin, reason: group.diagnostics.deny(r.deny), cause: "deny" };
       }
     }
     return undefined;
@@ -841,6 +836,7 @@ export class HookRegistry {
     payload: unknown,
     call: { config: unknown },
     signal: AbortSignal,
+    diagnostics: typeof standardDiagnostics,
   ): void {
     const plugin = src.name;
     const n = this.observing.get(plugin) ?? 0;
@@ -869,12 +865,16 @@ export class HookRegistry {
             mount,
             "failed",
             "plugin observe hook failed; the call continued",
-            r.kind === "timeout" ? `timed out after ${timeoutMs} ms` : r.message,
+            r.kind === "timeout" ? `timed out after ${timeoutMs} ms` : diagnostics.error(r.error),
           );
         }
       } catch (err) {
         // the caller aborted or the instance was revoked: nothing to report to anyone
-        this.d.log.info("plugin observe hook cut off", { plugin, mount, reason: errMsg(err) });
+        this.d.log.info("plugin observe hook cut off", {
+          plugin,
+          mount,
+          reason: diagnostics.error(err),
+        });
       } finally {
         const left = (this.observing.get(plugin) ?? 1) - 1;
         if (left <= 0) this.observing.delete(plugin);
@@ -919,7 +919,7 @@ export class HookRegistry {
         return { kind: "timeout" };
       }
       if ("err" in result && result.err instanceof SupersededBeforeAdmission) throw result.err;
-      if ("err" in result) return { kind: "error", message: errMsg(result.err) };
+      if ("err" in result) return { kind: "error", error: result.err };
       const v = result.v as unknown;
       if (hook.mode === "policy") {
         const verdict = policyVerdict(v);

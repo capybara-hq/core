@@ -182,6 +182,93 @@ const warnSpy = () => {
   return { warn, log: { ...quiet, warn } };
 };
 
+describe("local title hook diagnostics", () => {
+  const excerpt = "private-exchange-sentinel";
+  const title = {
+    orgId: scope.orgId,
+    accountId: scope.accountId,
+    conversationId: scope.conversationId,
+    conversationKind: "local",
+    runId: "",
+    purpose: "title",
+    step: 0,
+    attempt: 1,
+    provider: "p",
+    model: "m",
+  } as const;
+  const request = {
+    ...title,
+    request: { model: "m", system: [], messages: [], tools: [], maxOutputTokens: 10, params: {} },
+  };
+  const fail = () => {
+    throw new Error(excerpt);
+  };
+
+  it("preserves native title policy diagnostics", async () => {
+    const { warn, log } = warnSpy();
+    const { r, plugin } = setup({ log });
+    plugin("alpha").on("model.request", fail, { mode: "policy" });
+    const { conversationKind: _kind, ...fields } = request;
+    const native = { ...scope, ...fields };
+    const denial = await r.run("model.request", native, signal());
+    expect(denial).toMatchObject({ allowed: false, detail: excerpt });
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ error: excerpt }),
+    );
+  });
+
+  it("keeps policy and observer errors out of logs and the denial detail", async () => {
+    const { warn, log } = warnSpy();
+    const { r, plugin } = setup({ log });
+    plugin("alpha")
+      .on("model.request", fail, { mode: "policy" })
+      .on("model.request", fail, { mode: "observe" })
+      .on("model.response", fail, { mode: "observe" });
+    const denial = await r.run("model.request", request, signal());
+    expect(denial).toMatchObject({ allowed: false, cause: "hook_error" });
+    await r.run(
+      "model.response",
+      { ...title, outcome: "ok", content: [], stopReason: null, usage: null, latencyMs: 1 },
+      signal(),
+    );
+    await observeSettled(r);
+    expect(warn).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify([warn.mock.calls, denial])).not.toContain(excerpt);
+  });
+
+  it("keeps preparation failures out of logs and the denial detail", async () => {
+    const { warn, log } = warnSpy();
+    const { r, plugin } = setup({ log, enabled: fail });
+    plugin("alpha").on("model.request", fail, { mode: "policy" });
+    const denial = await r.run("model.request", request, signal());
+    expect(denial).toMatchObject({ allowed: false, preflight: true });
+    expect(warn).toHaveBeenCalledOnce();
+    expect(JSON.stringify([warn.mock.calls, denial])).not.toContain(excerpt);
+  });
+
+  it("keeps observer cancellation reasons out of logs", async () => {
+    const info = vi.fn();
+    const { r, plugin } = setup({ log: { ...quiet, info } });
+    const controller = new AbortController();
+    plugin("alpha").on("model.request", () => controller.abort(new Error(excerpt)), {
+      mode: "observe",
+    });
+    await r.run("model.request", request, controller.signal);
+    await observeSettled(r);
+    expect(info).toHaveBeenCalledOnce();
+    expect(JSON.stringify(info.mock.calls)).not.toContain(excerpt);
+  });
+
+  it("keeps private text out of explicit policy denials", async () => {
+    const { r, plugin } = setup();
+    plugin("alpha").on("model.request", () => ({ deny: excerpt }), { mode: "policy" });
+    const denial = await r.run("model.request", request, signal());
+    expect(denial).toMatchObject({ allowed: false, cause: "deny" });
+    expect(JSON.stringify(denial)).not.toContain(excerpt);
+  });
+});
+
 describe("HookRegistry.run: policy hooks", () => {
   it("run serially by plugin name; the first deny stops the chain", async () => {
     const { r, plugin } = setup();
