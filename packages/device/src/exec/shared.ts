@@ -237,7 +237,8 @@ export function restrictedToolHomes(
     try {
       const real = realpathSync(path);
       const info = statSync(real);
-      return (kind === "dir" ? info.isDirectory() : info.isFile()) ? real : undefined;
+      const matches = kind === "dir" ? info.isDirectory() : info.isFile();
+      return matches ? real : undefined;
     } catch {
       return undefined;
     }
@@ -259,6 +260,13 @@ export function restrictedToolHomes(
   return { env: vars, readRoots: [...readRoots], readFiles: [...readFiles] };
 }
 
+function utf8LeadWidth(lead: number): number {
+  if (lead >= 0xf0) return 4;
+  if (lead >= 0xe0) return 3;
+  if (lead >= 0xc0) return 2;
+  return 1;
+}
+
 /**
  * The longest prefix of `b` that does not end inside a UTF-8 sequence (a cut buffer's tail is
  * dropped instead of decoding to U+FFFD).
@@ -271,8 +279,7 @@ export function utf8Prefix(b: Buffer): Buffer {
     cont++;
   }
   if (i < 0) return b;
-  const lead = b[i] as number;
-  const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+  const need = utf8LeadWidth(b[i] as number);
   return b.length - i >= need ? b : b.subarray(0, i);
 }
 

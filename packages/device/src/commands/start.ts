@@ -340,6 +340,58 @@ interface RunContext {
 /** The end of a served run: its exit code, and for a settle-only session whether it settled. */
 type Served = { code: number; settleOnly?: "settled" | "unsettled"; open?: boolean };
 
+function readCredentialOrUndefined(stateDir: string): Credential | undefined {
+  try {
+    return readCredential(stateDir);
+  } catch {
+    return undefined; // unreadable now: keep serving the credential it started with
+  }
+}
+
+async function disposeAndFinishRun(
+  device: StagedDevice,
+  run: RunHandle | undefined,
+  err: (line: string) => void,
+): Promise<void> {
+  const failures: unknown[] = [];
+  await device.dispose().catch((e: unknown) => {
+    failures.push(e);
+    err(`Cleanup failed: ${(e as Error).message}`);
+  });
+  if (run !== undefined) await finishRun(run, failures);
+}
+
+function startSettleMonitor(
+  conn: Connection,
+  target: OwnershipTarget,
+  isOnline: () => boolean,
+  onSettled: () => void,
+  tickMs: number | undefined,
+  settleMs: number | undefined,
+): () => void {
+  let settled = false;
+  // ends once connected and the cold reader finds nothing a session clears, or at the deadline
+  const watch = setInterval(() => {
+    if (!isOnline() || settled) return;
+    const left = inspectStores(
+      target.machineDir,
+      target.deviceId,
+      readOperations(target.machineDir, target.deviceId),
+    );
+    if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
+    settled = true;
+    onSettled();
+    conn.drain();
+  }, tickMs ?? 2000);
+  watch.unref();
+  const deadline = setTimeout(() => conn.stop(), settleMs ?? SETTLE_ONLY_MS);
+  deadline.unref();
+  return () => {
+    clearInterval(watch);
+    clearTimeout(deadline);
+  };
+}
+
 /**
  * The start proper (device protocol 10), under the runtime lock: a previous run that never wrote
  * its stop is marked crashed and reconciled (runtime verification and command journal recovery:
@@ -395,12 +447,7 @@ async function serveStaged(
   }
   if (signals.stopRequested()) {
     // stopped before it connected: release what construction acquired
-    const failures: unknown[] = [];
-    await device.dispose().catch((e: unknown) => {
-      failures.push(e);
-      err(`Cleanup failed: ${(e as Error).message}`);
-    });
-    if (run !== undefined) await finishRun(run, failures);
+    await disposeAndFinishRun(device, run, err);
     return { code: 0 };
   }
   // the open-operation check and the new run are one record update (above): a logout that opened
@@ -423,55 +470,44 @@ async function serveStaged(
     onSettings: signals.onSettings,
     // read before each reconnect only: a new login while running discards the old credential's
     // state (B-3)
-    credential: () => {
-      try {
-        return readCredential(stateDir);
-      } catch {
-        return undefined; // unreadable now: keep serving the credential it started with
-      }
-    },
+    credential: () => readCredentialOrUndefined(stateDir),
     ...(settleOnly && { settleOnly: true }),
     ...(deps.onRevoked && { onRevoked: deps.onRevoked }),
   });
   signals.connected(conn);
   if (signals.drainRequested()) conn.drain();
   let settled = false;
-  let watch: NodeJS.Timeout | undefined;
-  let deadline: NodeJS.Timeout | undefined;
+  let stopMonitor: (() => void) | undefined;
   if (settleOnly) {
     out(`capybara-device: settling device ${cred.deviceId} (a logout or re-login is open)`);
-    // ends once connected and the cold reader finds nothing a session clears, or at the deadline
-    watch = setInterval(() => {
-      if (!online || settled) return;
-      const left = inspectStores(machineDir, deviceId, readOperations(machineDir, deviceId));
-      if (left.outstanding.some((o) => o.settleable) || left.indeterminate.length > 0) return;
-      settled = true;
-      conn.drain();
-    }, deps.tickMs ?? 2000);
-    watch.unref();
-    deadline = setTimeout(() => conn.stop(), deps.settleMs ?? SETTLE_ONLY_MS);
-    deadline.unref();
-  } else out(`capybara-device: serving device ${cred.deviceId}`);
-  const failures: unknown[] = [];
+    stopMonitor = startSettleMonitor(
+      conn,
+      ctx.target,
+      () => online,
+      () => {
+        settled = true;
+      },
+      deps.tickMs,
+      deps.settleMs,
+    );
+  } else {
+    out(`capybara-device: serving device ${cred.deviceId}`);
+  }
   let code: number;
   try {
     code = await conn.done;
   } finally {
-    clearInterval(watch);
-    clearTimeout(deadline);
+    stopMonitor?.();
     // The connection ends only for good (a network loss reconnects inside it and never gets
     // here): stopped or drained here (`stop`, `drain`, SIGTERM / SIGINT), the deployment's stop,
     // the machine deleted or revoked (4003), its credential refused (401), replaced (4002), a new
     // login, an outdated program (426). The program ends, and every service it runs ends with it,
     // host services included, so nothing outside the sandbox outlives the program and the process
     // can exit (the kernel relies on it to settle a deleted device's owed host service stops).
-    await device.dispose().catch((e: unknown) => {
-      failures.push(e);
-      err(`Cleanup failed: ${(e as Error).message}`);
-    });
-    if (run !== undefined) await finishRun(run, failures);
+    await disposeAndFinishRun(device, run, err);
   }
-  return settleOnly ? { code, settleOnly: settled ? "settled" : "unsettled" } : { code };
+  if (!settleOnly) return { code };
+  return { code, settleOnly: settled ? "settled" : "unsettled" };
 }
 
 /**

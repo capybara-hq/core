@@ -122,6 +122,106 @@ function operationEntry(
   };
 }
 
+async function serveExecOp(
+  backend: MacOperationBackend,
+  op: "exec" | "backgroundStart",
+  input: DeviceExecArgs,
+  deadlineMs: number,
+  signal: AbortSignal,
+  owner: StagedOwner,
+  sdk: typeof import("@capybara-hq/plugin-sdk"),
+  launchSignal?: AbortSignal,
+): Promise<unknown> {
+  const { tag, actor, rules } = input;
+  const received = performance.now();
+  let reserved = false;
+  let result: unknown;
+  try {
+    result = await backend.command(
+      input,
+      op === "backgroundStart",
+      deadlineMs,
+      signal,
+      () => {
+        reserved = true;
+        owner.running?.begin(
+          {
+            tag,
+            conversationId: clean(actor.conversationId, 100) || null,
+            accountId: clean(actor.accountId, 100) || null,
+            isolation: rules.outsideSandbox ? "full" : "restricted",
+            startedAt: new Date().toISOString(),
+          },
+          tag,
+        );
+      },
+      launchSignal,
+    );
+  } catch (error) {
+    note(
+      owner.log,
+      operationEntry(op, input, null, {
+        failure: errorKind(sdk, error),
+      }),
+    );
+    throw error;
+  } finally {
+    // A duplicate never owned this tag. Live backgrounds release it at worker completion.
+    if (reserved && (op === "exec" || result === undefined)) {
+      owner.running?.endOperation(tag);
+    }
+  }
+  if (reserved) {
+    const exec = op === "exec" ? (result as ExecResult) : undefined;
+    note(
+      owner.log,
+      operationEntry(op, input, exec?.exitCode ?? null, {
+        ...exec,
+        ...(exec && {
+          timings: {
+            ...execTimingsOf(exec),
+            receive: Math.round(performance.now() - received),
+          },
+        }),
+      }),
+    );
+  }
+  return result;
+}
+
+async function serveFileOp(
+  backend: MacOperationBackend,
+  op: "readFile" | "writeFile" | "stat",
+  a: Record<string, unknown>,
+  signal: AbortSignal,
+  owner: StagedOwner,
+): Promise<unknown> {
+  const rules = a.rules as OperationRules;
+  const files = backend.files(rules);
+  const path = a.path as string;
+  let result: unknown;
+  if (op === "stat") {
+    result = await files.stat(path, signal);
+  } else if (op === "readFile") {
+    const file = await files.readFile(path, { maxBytes: a.maxBytes as number, signal });
+    result = file && {
+      dataB64: Buffer.from(file.data).toString("base64"),
+      truncated: file.truncated,
+    };
+  } else {
+    await files.writeFile(path, Buffer.from(a.dataB64 as string, "base64"), signal);
+    result = null;
+  }
+  note(owner.log, {
+    op,
+    tag: null,
+    actor: null,
+    exitCode: null,
+    detail: rulesDetail(rules),
+  });
+  return result;
+}
+
 /** Strictly parse each work request before reaching the backend. Controls run in the session. */
 export async function serveOperationV10(
   backend: MacOperationBackend,
@@ -161,63 +261,18 @@ export async function serveOperationV10(
         result = await backend.kill(a.tags as string[], signal);
         break;
       case "exec":
-      case "backgroundStart": {
-        const input = a as unknown as DeviceExecArgs;
-        const { tag, actor, rules } = input;
-        const received = performance.now();
-        let reserved = false;
-        try {
-          result = await backend.command(
-            input,
-            op === "backgroundStart",
-            request.deadlineMs,
-            signal,
-            () => {
-              reserved = true;
-              owner.running?.begin(
-                {
-                  tag,
-                  conversationId: clean(actor.conversationId, 100) || null,
-                  accountId: clean(actor.accountId, 100) || null,
-                  isolation: rules.outsideSandbox ? "full" : "restricted",
-                  startedAt: new Date().toISOString(),
-                },
-                tag,
-              );
-            },
-            launchSignal,
-          );
-        } catch (error) {
-          note(
-            owner.log,
-            operationEntry(op, input, null, {
-              failure: errorKind(sdk, error),
-            }),
-          );
-          throw error;
-        } finally {
-          // A duplicate never owned this tag. Live backgrounds release it at worker completion.
-          if (reserved && (op === "exec" || result === undefined)) {
-            owner.running?.endOperation(tag);
-          }
-        }
-        if (reserved) {
-          const exec = op === "exec" ? (result as ExecResult) : undefined;
-          note(
-            owner.log,
-            operationEntry(op, input, exec?.exitCode ?? null, {
-              ...exec,
-              ...(exec && {
-                timings: {
-                  ...execTimingsOf(exec),
-                  receive: Math.round(performance.now() - received),
-                },
-              }),
-            }),
-          );
-        }
+      case "backgroundStart":
+        result = await serveExecOp(
+          backend,
+          op,
+          a as unknown as DeviceExecArgs,
+          request.deadlineMs,
+          signal,
+          owner,
+          sdk,
+          launchSignal,
+        );
         break;
-      }
       case "list":
         result = await backend.files().list(a.path as string, { limit: a.limit as number, signal });
         break;
@@ -226,30 +281,9 @@ export async function serveOperationV10(
         break;
       case "readFile":
       case "writeFile":
-      case "stat": {
-        const rules = a.rules as OperationRules;
-        const files = backend.files(rules);
-        const path = a.path as string;
-        if (op === "stat") result = await files.stat(path, signal);
-        else if (op === "readFile") {
-          const file = await files.readFile(path, { maxBytes: a.maxBytes as number, signal });
-          result = file && {
-            dataB64: Buffer.from(file.data).toString("base64"),
-            truncated: file.truncated,
-          };
-        } else {
-          await files.writeFile(path, Buffer.from(a.dataB64 as string, "base64"), signal);
-          result = null;
-        }
-        note(owner.log, {
-          op,
-          tag: null,
-          actor: null,
-          exitCode: null,
-          detail: rulesDetail(rules),
-        });
+      case "stat":
+        result = await serveFileOp(backend, op, a, signal, owner);
         break;
-      }
       default:
         throw new proto.DeviceProtocolError("Use the session control dispatcher");
     }

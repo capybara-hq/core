@@ -248,6 +248,118 @@ export const LEGACY_RESTART_PENDING =
   "process containment, so their exit cannot be confirmed while this boot lasts. Restart this " +
   "computer to finish settling them with the deployment.";
 
+function isValidSettlementInput(
+  credential: string,
+  fence: string,
+  bootId: string | undefined,
+  owed: SettlementProof["evidence"] | undefined,
+): bootId is string {
+  return (
+    Boolean(credential) &&
+    Boolean(fence) &&
+    Boolean(bootId) &&
+    bootUuid.test(bootId as string) &&
+    Boolean(owed) &&
+    bootUuid.test((owed as SettlementProof["evidence"]).bootId) &&
+    Array.isArray((owed as SettlementProof["evidence"]).operationIds) &&
+    new Set((owed as SettlementProof["evidence"]).operationIds).size ===
+      (owed as SettlementProof["evidence"]).operationIds.length
+  );
+}
+
+function entryMatchesPrior(e: OldEntry, old: OldEntry | undefined, generation: string): boolean {
+  if (!old) return e.ref.instanceGeneration === generation;
+  if (old.hash !== e.hash || JSON.stringify(old.ref) !== JSON.stringify(e.ref)) return false;
+  if (old.identity && e.identity && JSON.stringify(old.identity) !== JSON.stringify(e.identity)) {
+    return false;
+  }
+  return true;
+}
+
+function verifyLegacyJournalChain(
+  path: string,
+  deviceId: string,
+): { byId: Map<string, OldEntry>; prior: Map<string, OldEntry> } | undefined {
+  const text = evidence(path);
+  const floor = evidence(`${path}.rollback`);
+  const current = inventory(text, deviceId);
+  const previous = inventory(floor, deviceId);
+  const decision = JSON.parse(evidence(`${path}.decision`));
+  const tx = current.transaction;
+  const outputs = current.entries.flatMap((e) =>
+    e.output ? [{ ref: e.ref, locator: e.output.locator, state: e.output.state }] : [],
+  );
+  if (
+    !tx ||
+    tx.predecessor !== digest(floor) ||
+    tx.revision !== (previous.transaction?.revision ?? 0) + 1 ||
+    decision.version !== 1 ||
+    decision.candidate !== digest(text) ||
+    decision.predecessor !== tx.predecessor ||
+    JSON.stringify(decision.transaction) !== JSON.stringify(tx) ||
+    JSON.stringify(decision.outputs) !== JSON.stringify(outputs)
+  ) {
+    return undefined;
+  }
+  const byId = new Map(current.entries.map((e) => [e.ref.operationId, e]));
+  const prior = new Map(previous.entries.map((e) => [e.ref.operationId, e]));
+  for (const e of current.entries) {
+    if (!entryMatchesPrior(e, prior.get(e.ref.operationId), tx.generation)) return undefined;
+  }
+  return { byId, prior };
+}
+
+function isReapableLegacyIdentity(
+  identity: TrustedLaunchIdentity | undefined,
+): identity is TrustedLaunchIdentity & { launchedAtMs: number } {
+  return Boolean(
+    identity?.token &&
+      Number.isSafeInteger(identity.pid) &&
+      identity.pid > 1 &&
+      identity.pid !== process.pid &&
+      identity.launchedAtMs &&
+      Number.isSafeInteger(identity.launchedAtMs) &&
+      identity.launchedAtMs > 0,
+  );
+}
+
+function collectLegacyCandidates(
+  operationIds: readonly string[],
+  byId: Map<string, OldEntry>,
+  prior: Map<string, OldEntry>,
+  before: Awaited<ReturnType<OrphanProcesses["list"]>>,
+  platform: "linux" | "darwin",
+) {
+  const candidates = [];
+  const seen = new Set<number>();
+  const ambiguous = new Set<number>();
+  const maxElapsedMs = platform === "linux" ? 1000 : 2000;
+  for (const id of operationIds) {
+    const e = byId.get(id);
+    const old = prior.get(id);
+    if (!e || !old || !["running", "completed", "unknown"].includes(e.state)) continue;
+    const identity = e.identity ?? old.identity;
+    if (!isReapableLegacyIdentity(identity)) continue;
+    if (seen.has(identity.pid)) ambiguous.add(identity.pid);
+    seen.add(identity.pid);
+    const leader = before.find((row) => row.pid === identity.pid && !row.exiting);
+    if (leader) {
+      const elapsed = identity.launchedAtMs - leader.startMs;
+      // ps truncates to whole seconds. Linux boot and start ticks each lose a fraction of a second.
+      if (
+        leader.pgid !== identity.pid ||
+        (platform === "darwin" && leader.sid !== identity.pid) ||
+        elapsed < 0 ||
+        elapsed >= maxElapsedMs
+      ) {
+        continue;
+      }
+    }
+    candidates.push({ id, identity, admitBeforeMs: e.admitBeforeMs });
+  }
+  return { items: candidates.filter((c) => !ambiguous.has(c.identity.pid)), seen };
+}
+
 /**
  * Read cleanup identity only. Never restore requests, results or authority. Only a later boot
  * proves /8 work gone (`reboot`). On the same boot this returns false: with operations owed, once
@@ -265,17 +377,7 @@ export async function settleLegacyOperations(
 ): Promise<SettlementResult> {
   const { fence, evidence: owed } = proof;
   const bootId = currentBootId();
-  if (
-    !credential ||
-    !fence ||
-    !bootId ||
-    !bootUuid.test(bootId) ||
-    !owed ||
-    !bootUuid.test(owed.bootId) ||
-    !Array.isArray(owed.operationIds) ||
-    new Set(owed.operationIds).size !== owed.operationIds.length
-  )
-    return false;
+  if (!isValidSettlementInput(credential, fence, bootId, owed)) return false;
   const path = join(dir, `operation-journal-${digest(deviceId)}.json`);
   // Only the authenticated server chooses the original enrollment and snapshots
   // all its debt. A reboot requires no journal access and cannot replay a queue.
@@ -298,42 +400,8 @@ export async function settleLegacyOperations(
     onPending?.(LEGACY_RESTART_PENDING);
     return false;
   }
-  const text = evidence(path),
-    floor = evidence(`${path}.rollback`);
-  const current = inventory(text, deviceId),
-    previous = inventory(floor, deviceId);
-  const decision = JSON.parse(evidence(`${path}.decision`));
-  const tx = current.transaction;
-  const outputs = current.entries.flatMap((e) =>
-    e.output ? [{ ref: e.ref, locator: e.output.locator, state: e.output.state }] : [],
-  );
-  if (
-    !tx ||
-    tx.predecessor !== digest(floor) ||
-    tx.revision !== (previous.transaction?.revision ?? 0) + 1 ||
-    decision.version !== 1 ||
-    decision.candidate !== digest(text) ||
-    decision.predecessor !== tx.predecessor ||
-    JSON.stringify(decision.transaction) !== JSON.stringify(tx) ||
-    JSON.stringify(decision.outputs) !== JSON.stringify(outputs)
-  )
-    return false;
-  const byId = new Map(current.entries.map((e) => [e.ref.operationId, e]));
-  const prior = new Map(previous.entries.map((e) => [e.ref.operationId, e]));
-  for (const e of current.entries) {
-    const old = prior.get(e.ref.operationId);
-    if (
-      old
-        ? old.hash !== e.hash ||
-          JSON.stringify(old.ref) !== JSON.stringify(e.ref) ||
-          (old.identity &&
-            e.identity &&
-            JSON.stringify(old.identity) !== JSON.stringify(e.identity))
-        : e.ref.instanceGeneration !== tx.generation
-    )
-      return false;
-  }
-  if (platform !== "linux" && platform !== "darwin") return false;
+  const verified = verifyLegacyJournalChain(path, deviceId);
+  if (!verified || (platform !== "linux" && platform !== "darwin")) return false;
   // The journal is the original one: its owed work stays pending until a later boot.
   onPending?.(LEGACY_RESTART_PENDING);
   const table = processes ?? (platform === "linux" ? linuxProcesses() : macOrphanProcesses);
@@ -342,46 +410,19 @@ export async function settleLegacyOperations(
     if (
       platform === "darwin" &&
       liveRows(rows).some((row) => !Number.isSafeInteger(row.sid) || !row.sid)
-    )
+    ) {
       throw Error("Missing Darwin session evidence");
+    }
     return rows;
   };
   const before = await snapshot();
-  const candidates = [];
-  const seen = new Set<number>(),
-    ambiguous = new Set<number>();
-  for (const id of owed.operationIds) {
-    const e = byId.get(id),
-      old = prior.get(id);
-    if (!e || !old || !["running", "completed", "unknown"].includes(e.state)) continue;
-    const identity = e.identity ?? old.identity;
-    if (
-      !identity?.token ||
-      !Number.isSafeInteger(identity.pid) ||
-      identity.pid <= 1 ||
-      identity.pid === process.pid ||
-      !identity.launchedAtMs ||
-      !Number.isSafeInteger(identity.launchedAtMs) ||
-      identity.launchedAtMs <= 0
-    )
-      continue;
-    if (seen.has(identity.pid)) ambiguous.add(identity.pid);
-    seen.add(identity.pid);
-    const leader = before.find((row) => row.pid === identity.pid && !row.exiting);
-    if (leader) {
-      const elapsed = identity.launchedAtMs - leader.startMs;
-      // ps truncates to whole seconds. Linux boot and start ticks each lose a fraction of a second.
-      if (
-        leader.pgid !== identity.pid ||
-        (platform === "darwin" && leader.sid !== identity.pid) ||
-        elapsed < 0 ||
-        elapsed >= (platform === "linux" ? 1000 : 2000)
-      )
-        continue;
-    }
-    candidates.push({ id, identity, admitBeforeMs: e.admitBeforeMs });
-  }
-  const items = candidates.filter((c) => !ambiguous.has(c.identity.pid));
+  const { items, seen } = collectLegacyCandidates(
+    owed.operationIds,
+    verified.byId,
+    verified.prior,
+    before,
+    platform,
+  );
   if (!items.length) return false;
   // Stop what is still provably ours. Revalidate the exact leader on every freeze snapshot and
   // never acquire a new leader after the first inspection, even when the PID has been recycled.
@@ -392,9 +433,11 @@ export async function settleLegacyOperations(
       ...table,
       async list() {
         const rows = await snapshot();
-        for (const row of rows)
-          if (seen.has(row.pid) && row.startMs !== starts.get(row.pid))
+        for (const row of rows) {
+          if (seen.has(row.pid) && row.startMs !== starts.get(row.pid)) {
             throw Error("Legacy leader changed");
+          }
+        }
         return rows;
       },
     },

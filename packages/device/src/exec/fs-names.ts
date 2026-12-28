@@ -1,5 +1,27 @@
 import { userInfo } from "node:os";
 
+function utf8SequenceLength(lead: number): number {
+  if (lead >= 0xc2 && lead <= 0xdf) return 2;
+  if (lead >= 0xe0 && lead <= 0xef) return 3;
+  if (lead >= 0xf0 && lead <= 0xf4) return 4;
+  return 0;
+}
+
+function isValidUtf8Sequence(bytes: Uint8Array, i: number, n: number): boolean {
+  if (n === 0 || i + n > bytes.length) return false;
+  for (let k = 1; k < n; k++) {
+    if (((bytes[i + k] as number) & 0xc0) !== 0x80) return false;
+  }
+  const b = bytes[i] as number;
+  const c = bytes[i + 1] as number;
+  // no overlong forms, no encoded surrogates, nothing above U+10FFFF
+  if (b === 0xe0 && c < 0xa0) return false;
+  if (b === 0xed && c > 0x9f) return false;
+  if (b === 0xf0 && c < 0x90) return false;
+  if (b === 0xf4 && c > 0x8f) return false;
+  return true;
+}
+
 /**
  * A file name's bytes as the agent (Python, "surrogateescape") reads them: UTF-8, with each byte
  * outside a well-formed sequence as U+DC80–U+DCFF. JSON carries such a string to the agent, which
@@ -15,21 +37,8 @@ export function fsNameString(bytes: Uint8Array): string {
       i++;
       continue;
     }
-    const n =
-      b >= 0xc2 && b <= 0xdf ? 2 : b >= 0xe0 && b <= 0xef ? 3 : b >= 0xf0 && b <= 0xf4 ? 4 : 0;
-    let ok = n > 0 && i + n <= bytes.length;
-    for (let k = 1; ok && k < n; k++) ok = ((bytes[i + k] as number) & 0xc0) === 0x80;
-    if (ok) {
-      const c = bytes[i + 1] as number;
-      // no overlong forms, no encoded surrogates, nothing above U+10FFFF
-      ok = !(
-        (b === 0xe0 && c < 0xa0) ||
-        (b === 0xed && c > 0x9f) ||
-        (b === 0xf0 && c < 0x90) ||
-        (b === 0xf4 && c > 0x8f)
-      );
-    }
-    if (ok) {
+    const n = utf8SequenceLength(b);
+    if (isValidUtf8Sequence(bytes, i, n)) {
       out += Buffer.from(bytes.subarray(i, i + n)).toString("utf8");
       i += n;
     } else {
