@@ -127,6 +127,8 @@ function Members({
     initial,
   );
   const search = usePagedSearch(read, MEMBER_BLANK, t("search"));
+  // Replacing the rows can move a different role under the pointer in an open menu.
+  const rolesPending = search.search.value.trim() !== read.filters.q.trim() || read.replacingRows;
   const countOf = usePagedCount();
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState(false);
@@ -219,7 +221,7 @@ function Members({
           <Select
             aria-label={t("roleOf", { name: m.account.displayName })}
             value={m.role}
-            disabled={!editable(m)}
+            disabled={rolesPending || !editable(m)}
             onChange={(e) => void change(m, e.target.value as OrgRole)}
             // 授予 owner 只有所有者能做；所有者行总要能显示自己的角色
             options={ORG_ROLES.filter((r) => r !== "owner" || owner || m.role === "owner").map(

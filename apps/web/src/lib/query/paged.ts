@@ -73,6 +73,8 @@ export interface PagedQuery<T, F extends PagedFilters, A extends PagedAnswer<T> 
   retry(): void;
   /** The rows for `DataTable`: the pages read since the last jump (`paging.first` to `page`). */
   rows: T[];
+  /** A page or filter change can replace the rows on screen. Excludes appends and same-page refreshes. */
+  replacingRows: boolean;
   /** Inspect individual reads only for live tables that reconcile changes across offset pages. */
   pageReads(): readonly Pick<
     UseQueryResult<A, ApiClientError>,
@@ -166,6 +168,12 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
   });
   const shown = current.isPlaceholderData ? undefined : current.data;
   const settled = shown !== undefined;
+
+  // A stale cache hit shows rows immediately on a page change. Wait for that read, but
+  // keep controls focused when a mutation refreshes an already displayed page.
+  const [readyKey, setReadyKey] = useState<string | null>(urlKey);
+  const nextReadyKey = readyKey !== urlKey && current.isFetching ? null : urlKey;
+  if (readyKey !== nextReadyKey) setReadyKey(nextReadyKey);
 
   // The last answer shown: what stays on screen when a later read fails.
   const [lastAnswer, setLastAnswer] = useState<A | undefined>(undefined);
@@ -292,6 +300,7 @@ export function usePagedQuery<A extends PagedAnswer<unknown>, F extends PagedFil
     code: failed?.code ?? "",
     retry,
     rows,
+    replacingRows: last === first && answer !== undefined && (!settled || nextReadyKey === null),
     pageReads: () => [...earlier, current],
     answer,
     paging,
