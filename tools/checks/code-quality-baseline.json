@@ -1276,10 +1276,6 @@
     "lines": 3450,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/conversations/attachments.service.ts": {
-    "lines": 1254,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/conversations/conversations.controller.ts": {
     "lines": 985
   },
