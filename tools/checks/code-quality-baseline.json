@@ -2120,11 +2120,6 @@
     "complexFunctions": 3,
     "nestedTernaries": 6
   },
-  "packages/kernel/src/sandbox/operation-intents.ts": {
-    "lines": 1480,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/sandbox/permission-authority-lock.ts": {
     "complexFunctions": 1
   },
