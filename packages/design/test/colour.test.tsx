@@ -192,6 +192,23 @@ describe("dark theme legibility", () => {
   });
 });
 
+it("distinguishes composer menu focus from the selected effort in forced colors", () => {
+  const forced = style("conversation-page.css")
+    .split("@media (forced-colors: active) {")
+    .slice(1)
+    .map((block) => block.split("\n}")[0])
+    .join("\n");
+  expect(forced).toMatch(
+    /\.cb-cmenu-item\[data-highlighted\],\s*\.cb-cmenu-segment\[data-highlighted\] \{[^}]*outline: 2px solid Highlight;[^}]*outline-offset: -2px;/,
+  );
+  expect(forced).toMatch(
+    /\.cb-cmenu-segment\[aria-checked="true"\] \{[^}]*text-decoration: underline;/,
+  );
+  expect(forced).toMatch(
+    /\.cb-cmenu-item\[data-disabled\],\s*\.cb-cmenu-item\[data-disabled\] \.cb-cmenu-desc,\s*\.cb-cmenu-segment\[data-disabled\] \{[^}]*color: GrayText;/,
+  );
+});
+
 it("marks the selected segment independently of the hover fill without changing layout", () => {
   const css = style("display.css");
   const marker = rule(css, '.cb-seg[data-state="selected"]::after');
