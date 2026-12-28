@@ -1823,15 +1823,8 @@
   "packages/kernel/src/platform/exclusions.ts": {
     "lines": 1162
   },
-  "packages/kernel/src/platform/ops/admin.ops.ts": {
-    "lines": 820,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/platform/ops/agent-skills.ops.ts": {
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/agents.ops.ts": {
-    "lines": 911
   },
   "packages/kernel/src/platform/ops/catalog-admin.ops.ts": {
     "lines": 886
@@ -1862,9 +1855,6 @@
   },
   "packages/kernel/src/platform/ops/org-settings.ops.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/platform/ops/orgs.ops.ts": {
-    "lines": 880
   },
   "packages/kernel/src/platform/ops/plugins.ops.ts": {
     "nestedTernaries": 2

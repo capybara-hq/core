@@ -1,6 +1,6 @@
 import { Inject, Injectable, type OnModuleInit } from "@nestjs/common";
 import { z } from "zod";
-import { DeploymentSettingsBody, PurposeParams } from "../../admin/admin.schemas.js";
+import { DeploymentSettingsBody } from "../../admin/admin.schemas.js";
 import { AuditActorsQuery, AuditListQuery } from "../../admin/audit.schemas.js";
 import { AuditLogService } from "../../admin/audit-log.service.js";
 import { ExtensionUsageService } from "../../admin/extension-usage.service.js";
@@ -18,29 +18,24 @@ import {
 import { type AdminAttention, AdminOverviewService } from "../../admin/overview.service.js";
 import { AdminUsageService } from "../../admin/usage.service.js";
 import { UsageCountersService } from "../../admin/usage-counters.service.js";
-import { ApiError } from "../../errors.js";
 import { ExtensionDisplayNames } from "../../extensions/display-name.js";
 import { ExtensionRegistry } from "../../extensions/registry.js";
 import { LoginSourcesService } from "../../identity/login-sources.js";
 import { DEPLOYMENT_SETTINGS_PATCH, SettingsService } from "../../identity/settings.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { runOutsideTransaction } from "../../infra/database/transaction-host.js";
-import { ModelDisabledPatch, ModelProviderParams } from "../../models/enablement.controller.js";
 import { ModelEnablement } from "../../models/enablement.js";
-import { MODEL_PRICE_PUT, PricesService } from "../../models/prices.js";
-import { purposeTargetOf } from "../../models/purposes.controller.js";
-import { ModelPurposesService, PURPOSE_PUT, withDeclaredByNames } from "../../models/purposes.js";
+import { PricesService } from "../../models/prices.js";
+import { ModelPurposesService } from "../../models/purposes.js";
 import { ProviderRegistry } from "../../runtime/providers.js";
 import { StorageStatusService } from "../../storage/storage.service.js";
 import { ThemesService } from "../../themes/themes.service.js";
 import { defineOperation } from "../operation.js";
 import { PlatformOperations } from "../registry.js";
+import { buildAdminModelOperations } from "./admin-models.ops.js";
 import { precheckBy, viaAgent } from "./errors.js";
-import { Cursor, pageOf, startOf } from "./paging.js";
 import { retentionHandoff, retentionResult } from "./retention.js";
 import { localized, named } from "./summary.js";
-
-const PAGE = 50;
 
 /** The deployment-wide settings `admin.update-settings` changes (the per-org limits are orgs.set-limits). */
 const SettingsInput = DEPLOYMENT_SETTINGS_PATCH.pick({
@@ -97,13 +92,104 @@ function loginSourceChanges(i: z.infer<typeof LoginSourceUpdateInput>): { zh: st
   return { zh: zh.join("；"), en: en.join("; ") };
 }
 
-const ProviderId = ModelProviderParams.shape.provider.describe(
-  "The model provider (models.platform-list), e.g. the plugin name of its extension.",
-);
+type SettingsPatchInput = z.infer<typeof SettingsInput>;
 
-/** `provider/model` of a purpose target, or null. */
-const refOf = (t: { model: { provider: string; model: string } } | null) =>
-  t === null ? null : `${t.model.provider}/${t.model.model}`;
+function appendPlainSettingsParts(parts: string[], i: SettingsPatchInput): void {
+  if (i.htmlRenderCdnAllowlist !== undefined) {
+    parts.push(`htmlRenderCdnAllowlist=[${i.htmlRenderCdnAllowlist.join(", ")}]`);
+  }
+  if (i.devicesNetwork?.mode !== undefined) {
+    parts.push(`devicesNetwork.mode=${i.devicesNetwork.mode}`);
+  }
+  if (i.devicesNetwork?.hosts !== undefined) {
+    parts.push(`devicesNetwork.hosts=[${i.devicesNetwork.hosts.join(", ")}]`);
+  }
+  if (i.devicesAllowedProfiles !== undefined) {
+    parts.push(`devicesAllowedProfiles=${i.devicesAllowedProfiles.value?.join(", ") ?? "default"}`);
+  }
+  if (i.devicesDefaultProvider !== undefined) {
+    parts.push(`devicesDefaultProvider=${String(i.devicesDefaultProvider.provider)}`);
+  }
+  if (i.promptCache?.longTtl !== undefined) {
+    parts.push(`promptCache.longTtl=${String(i.promptCache.longTtl)}`);
+  }
+}
+
+function appendClientExtensionsSummary(
+  zh: string[],
+  en: string[],
+  clientExtensions: NonNullable<SettingsPatchInput["clientExtensions"]>,
+): void {
+  const { enabled, disabled } = clientExtensions;
+  if (enabled !== undefined) {
+    zh.push(enabled ? "开启插件界面代码" : "停用全部插件界面代码");
+    en.push(enabled ? "plugin interface code on" : "all plugin interface code stopped");
+  }
+  if (disabled !== undefined) {
+    const list = disabled.length === 0 ? null : disabled.join(", ");
+    zh.push(list === null ? "不再单独停用任何插件的界面代码" : `停用界面代码的插件：${list}`);
+    en.push(
+      list === null
+        ? "no plugin's interface code stopped on its own"
+        : `interface code stopped for: ${list}`,
+    );
+  }
+}
+
+async function appendAppearanceSummary(
+  zh: string[],
+  en: string[],
+  themes: ThemesService,
+  i: Pick<SettingsPatchInput, "attribution" | "uiTheme" | "uiArrangement">,
+): Promise<void> {
+  if (i.attribution !== undefined) {
+    zh.push(`署名（${Object.keys(i.attribution).join("、")}）`);
+    en.push(`attribution (${Object.keys(i.attribution).join(", ")})`);
+  }
+  if (i.uiTheme !== undefined) {
+    // The theme by its name (the super admin sees every theme), or the built-in one by name.
+    const name = i.uiTheme.id === null ? null : await themes.nameOf(i.uiTheme.id);
+    zh.push(`uiTheme=${i.uiTheme.id === null ? "内置主题" : (name?.zh ?? i.uiTheme.id)}`);
+    en.push(`uiTheme=${i.uiTheme.id === null ? "built-in theme" : (name?.en ?? i.uiTheme.id)}`);
+  }
+  if (i.uiArrangement !== undefined) {
+    const slots = Object.keys(i.uiArrangement).join(", ");
+    zh.push(`uiArrangement（${slots}）`);
+    en.push(`uiArrangement (${slots})`);
+  }
+}
+
+async function summarizeDeploymentSettings(
+  i: SettingsPatchInput,
+  themes: ThemesService,
+): Promise<{ zh: string; en: string }> {
+  const {
+    uiTheme,
+    uiArrangement,
+    clientExtensions,
+    devicesNetwork: _dn,
+    devicesAllowedProfiles: _dap,
+    devicesDefaultProvider: _ddp,
+    attribution,
+    htmlRenderCdnAllowlist: _cdn,
+    promptCache: _pc,
+    ...rest
+  } = i;
+  const parts = Object.entries(rest).map(
+    ([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`,
+  );
+  appendPlainSettingsParts(parts, i);
+  const zh = [...parts];
+  const en = [...parts];
+  await appendAppearanceSummary(zh, en, themes, { attribution, uiTheme, uiArrangement });
+  if (clientExtensions !== undefined) {
+    appendClientExtensionsSummary(zh, en, clientExtensions);
+  }
+  return {
+    zh: `修改平台部署设置：${zh.join("，")}`,
+    en: `Change the deployment settings: ${en.join(", ")}`,
+  };
+}
 
 /** The attention lists as compact rows (`next`: the admin console page that fixes it). */
 function attentionRows(a: AdminAttention) {
@@ -185,12 +271,6 @@ export class AdminOperations implements OnModuleInit {
     @Inject(LoginSourcesService) private readonly loginSources: LoginSourcesService,
     @Inject(StorageStatusService) private readonly storage: StorageStatusService,
   ) {}
-
-  private assertProvider(provider: string): void {
-    if (!this.extensionRegistry.list("model-provider").some((e) => e.plugin === provider)) {
-      throw new ApiError("model.provider_not_found", `Model provider ${provider} is not installed`);
-    }
-  }
 
   onModuleInit(): void {
     this.registry.register([
@@ -403,77 +483,7 @@ export class AdminOperations implements OnModuleInit {
             await this.settings.checkSharing(i, { onlyNarrows: true });
           });
         },
-        summary: async (i) => {
-          const {
-            uiTheme,
-            uiArrangement,
-            clientExtensions,
-            devicesNetwork,
-            devicesAllowedProfiles,
-            devicesDefaultProvider,
-            attribution,
-            htmlRenderCdnAllowlist,
-            promptCache,
-            ...rest
-          } = i;
-          const parts = Object.entries(rest).map(
-            ([k, v]) => `${k}=${typeof v === "object" ? JSON.stringify(v) : String(v)}`,
-          );
-          if (htmlRenderCdnAllowlist !== undefined) {
-            parts.push(`htmlRenderCdnAllowlist=[${htmlRenderCdnAllowlist.join(", ")}]`);
-          }
-          if (devicesNetwork?.mode !== undefined)
-            parts.push(`devicesNetwork.mode=${devicesNetwork.mode}`);
-          if (devicesNetwork?.hosts !== undefined)
-            parts.push(`devicesNetwork.hosts=[${devicesNetwork.hosts.join(", ")}]`);
-          if (devicesAllowedProfiles !== undefined)
-            parts.push(
-              `devicesAllowedProfiles=${devicesAllowedProfiles.value?.join(", ") ?? "default"}`,
-            );
-          if (devicesDefaultProvider !== undefined)
-            parts.push(`devicesDefaultProvider=${String(devicesDefaultProvider.provider)}`);
-          if (promptCache?.longTtl !== undefined)
-            parts.push(`promptCache.longTtl=${String(promptCache.longTtl)}`);
-          const zh = [...parts];
-          const en = [...parts];
-          if (attribution !== undefined) {
-            zh.push(`署名（${Object.keys(attribution).join("、")}）`);
-            en.push(`attribution (${Object.keys(attribution).join(", ")})`);
-          }
-          if (uiTheme !== undefined) {
-            // the theme by its name (the super admin sees every theme), the built-in one by name
-            const name = uiTheme.id === null ? null : await this.themes.nameOf(uiTheme.id);
-            zh.push(`uiTheme=${uiTheme.id === null ? "内置主题" : (name?.zh ?? uiTheme.id)}`);
-            en.push(`uiTheme=${uiTheme.id === null ? "built-in theme" : (name?.en ?? uiTheme.id)}`);
-          }
-          if (uiArrangement !== undefined) {
-            const slots = Object.keys(uiArrangement).join(", ");
-            zh.push(`uiArrangement（${slots}）`);
-            en.push(`uiArrangement (${slots})`);
-          }
-          if (clientExtensions !== undefined) {
-            const { enabled, disabled } = clientExtensions;
-            if (enabled !== undefined) {
-              zh.push(enabled ? "开启插件界面代码" : "停用全部插件界面代码");
-              en.push(enabled ? "plugin interface code on" : "all plugin interface code stopped");
-            }
-            if (disabled !== undefined) {
-              const list = disabled.length === 0 ? null : disabled.join(", ");
-              zh.push(
-                list === null ? "不再单独停用任何插件的界面代码" : `停用界面代码的插件：${list}`,
-              );
-              en.push(
-                list === null
-                  ? "no plugin's interface code stopped on its own"
-                  : `interface code stopped for: ${list}`,
-              );
-            }
-          }
-          return {
-            zh: `修改平台部署设置：${zh.join("，")}`,
-            en: `Change the deployment settings: ${en.join(", ")}`,
-          };
-        },
+        summary: (i) => summarizeDeploymentSettings(i, this.themes),
         run: (input, ctx) =>
           retentionResult(() =>
             this.settings.update(
@@ -560,260 +570,14 @@ export class AdminOperations implements OnModuleInit {
           return { items: await this.loginSources.overview() };
         },
       }),
-      defineOperation({
-        id: "models.platform-list",
-        description:
-          "The platform's model catalog (super admin). Without provider: one row per model provider with its state (ok, error with the reason, org_configured: each org configures it; check that org's status with models.catalog), available: false if the platform administrator paused it, its plugin and how many models it lists and how many the platform disabled. With provider: that provider's models, one row each (id, name, kind, disabled), paged by 50 (pass the returned next as params.cursor).",
-        input: z.object({ provider: ProviderId.optional(), cursor: Cursor.optional() }).strict(),
-        example: {},
-        authz: { superAdmin: true },
-        mirrors: ["GET /api/v1/admin/models"],
-        extras: ["provider", "cursor"],
-        confirm: "read",
-        errors: [
-          {
-            code: "model.provider_not_found",
-            next: "Pick a provider from models.platform-list.",
-          },
-        ],
-        run: async (input) => {
-          const providers = await this.providers.listWithStatus();
-          if (input.provider === undefined) {
-            const names = await this.displayNames.many(providers.map((p) => p.plugin));
-            return {
-              items: providers.map((p) => ({
-                id: p.provider,
-                name: localized(names.get(p.plugin), p.plugin).en,
-                state: p.status,
-                ...(p.available === false && { available: false }),
-                ...(p.error !== undefined && { reason: p.error }),
-                plugin: p.plugin,
-                models: p.models.length,
-                disabled: p.models.filter((m) => m.disabled === true).length,
-              })),
-            };
-          }
-          const p = providers.find((x) => x.provider === input.provider);
-          if (!p) {
-            throw new ApiError(
-              "model.provider_not_found",
-              `Model provider ${input.provider} is not installed`,
-            );
-          }
-          return pageOf(
-            p.models.map((m) => ({
-              id: m.id,
-              name: m.displayName ?? m.id,
-              kind: m.kind,
-              disabled: m.disabled === true,
-            })),
-            startOf(input.cursor),
-            PAGE,
-          );
-        },
-      }),
-      defineOperation({
-        id: "models.set-platform-disabled",
-        description:
-          "Disable or enable models of one provider for the whole platform (super admin): disable and enable list model ids (models.platform-list with provider); ids in neither keep their state. A disabled model is invisible to every org. The result lists the agents and purposes, across orgs, that point at a newly disabled model (the disable is not refused for them).",
-        input: z
-          .object({
-            provider: ProviderId,
-            disable: ModelDisabledPatch.shape.disable,
-            enable: ModelDisabledPatch.shape.enable,
-          })
-          .strict()
-          .refine((i) => i.disable.length > 0 || i.enable.length > 0, {
-            message: "give disable or enable",
-          }),
-        example: { provider: "model-fake", disable: ["fake-1"], enable: [] },
-        authz: { superAdmin: true },
-        mirrors: ["PATCH /api/v1/admin/models/:provider/disabled"],
-        confirm: "platform",
-        errors: [
-          {
-            code: "model.provider_not_found",
-            next: "Pick a provider from models.platform-list.",
-          },
-          {
-            code: "validation_failed",
-            next: "Fix the lists as the message says (an id in both is refused).",
-          },
-        ],
-        precheck: async (i) => {
-          const r = await precheckBy(async () => this.assertProvider(i.provider));
-          if (!r.ok) return r;
-          const disable = new Set(i.disable);
-          const both = i.enable.filter((m) => disable.has(m));
-          return both.length === 0
-            ? { ok: true }
-            : {
-                ok: false,
-                code: "validation_failed",
-                message: `Both disabled and enabled: ${both.slice(0, 5).join(", ")}`,
-              };
-        },
-        summary: (i) => {
-          const list = (ids: string[]) =>
-            ids.slice(0, 5).map(named).join(", ") + (ids.length > 5 ? ` (+${ids.length - 5})` : "");
-          const zh = [
-            i.disable.length > 0 && `停用 ${list(i.disable)}`,
-            i.enable.length > 0 && `启用 ${list(i.enable)}`,
-          ].filter((p): p is string => typeof p === "string");
-          const en = [
-            i.disable.length > 0 && `disable ${list(i.disable)}`,
-            i.enable.length > 0 && `enable ${list(i.enable)}`,
-          ].filter((p): p is string => typeof p === "string");
-          return {
-            zh: `在全平台${zh.join("，")}（供应商 ${named(i.provider)}）`,
-            en: `Platform-wide, ${en.join(" and ")} (provider ${named(i.provider)})`,
-          };
-        },
-        run: (input, ctx) =>
-          this.enablement.setPlatform(
-            input.provider,
-            { disable: input.disable, enable: input.enable },
-            {
-              accountId: ctx.actorAccountId,
-              auditDetail: viaAgent("models.set-platform-disabled", ctx),
-            },
-          ),
-      }),
-      defineOperation({
-        id: "models.prices",
-        description:
-          "The model price table (super admin): price per million tokens for input, output, cache read and cache write (including configured TTL tiers), by provider and model, in the deployment's currency. Pages by 50: pass the returned next as params.cursor.",
-        input: z.object({ cursor: Cursor.optional() }).strict(),
-        example: {},
-        authz: { superAdmin: true },
-        mirrors: ["GET /api/v1/admin/model-prices"],
-        extras: ["cursor"],
-        confirm: "read",
-        run: async (input) => {
-          const [prices, s] = await Promise.all([this.prices.list(), this.settings.get()]);
-          return { currency: s.priceCurrency, ...pageOf(prices, startOf(input.cursor), PAGE) };
-        },
-      }),
-      defineOperation({
-        id: "models.set-price",
-        description:
-          "Set the price of one model per million tokens (super admin): provider, model, inputPerMTok, outputPerMTok, cacheReadPerMTok and cacheWritePerMTok (null to use the input price). Optional cacheWritePerMTokByTtl maps TTL seconds to prices; omit to keep saved tiers, or pass {} to clear them. Or pass provider, model and price: null to remove its price. Prices only estimate costs in the deployment's currency.",
-        input: MODEL_PRICE_PUT,
-        example: {
-          provider: "model-fake",
-          model: "fake-1",
-          inputPerMTok: 3,
-          outputPerMTok: 15,
-          cacheReadPerMTok: null,
-          cacheWritePerMTok: null,
-        },
-        authz: { superAdmin: true },
-        mirrors: ["PUT /api/v1/admin/model-prices"],
-        confirm: "platform",
-        errors: [{ code: "validation_failed", next: "Fix the prices as the message says." }],
-        summary: (i) => {
-          const m = `${named(i.provider)}/${named(i.model)}`;
-          return "price" in i
-            ? { zh: `删除模型 ${m} 的价格`, en: `Remove the price of model ${m}` }
-            : {
-                zh: `设置模型 ${m} 的价格（每百万 token）：输入 ${i.inputPerMTok}，输出 ${i.outputPerMTok}`,
-                en: `Set the price of model ${m} per million tokens: input ${i.inputPerMTok}, output ${i.outputPerMTok}`,
-              };
-        },
-        run: async (input, ctx) => {
-          await this.prices.put(
-            input,
-            ctx.actorAccountId,
-            undefined,
-            viaAgent("models.set-price", ctx),
-          );
-          const [prices, s] = await Promise.all([this.prices.list(), this.settings.get()]);
-          const price = prices.find(
-            (p) => p.provider === input.provider && p.model === input.model,
-          );
-          return { price: price ?? null, currency: s.priceCurrency };
-        },
-      }),
-      defineOperation({
-        id: "models.platform-purposes",
-        description:
-          "The model purposes (super admin): what the kernel and extensions use a model for (title generation, summaries, embeddings, …), one row each with its kind (chat or embedding), who declares it, and the platform's default model (provider/model, null when none). Orgs may override a purpose on their own page.",
-        input: z.object({}).strict(),
-        example: {},
-        authz: { superAdmin: true },
-        mirrors: ["GET /api/v1/admin/model-purposes"],
-        confirm: "read",
-        run: async () => {
-          const list = await withDeclaredByNames(await this.purposes.list(), this.displayNames);
-          return {
-            items: list.map((p) => ({
-              id: p.purpose,
-              name: p.label.en,
-              state: p.default === null ? "unconfigured" : "configured",
-              kind: p.kind,
-              declaredBy: p.declaredBy,
-              default: refOf(p.default),
-            })),
-          };
-        },
-      }),
-      defineOperation({
-        id: "models.set-platform-purpose",
-        description:
-          "Set the platform's default model of a purpose (super admin), or clear it with target: null. target is {model: {provider, model}, params?}; the model must be a platform model of the purpose's kind (models.platform-purposes, models.platform-list) and params must fit its declared parameters.",
-        input: z
-          .object({ purpose: PurposeParams.shape.purpose, target: PURPOSE_PUT.shape.target })
-          .strict(),
-        example: {
-          purpose: "title",
-          target: { model: { provider: "model-fake", model: "fake-1" } },
-        },
-        authz: { superAdmin: true },
-        mirrors: ["PUT /api/v1/admin/model-purposes/:purpose"],
-        confirm: "platform",
-        errors: [
-          {
-            code: "model.purpose_unknown",
-            next: "Pick a purpose from models.platform-purposes.",
-          },
-          {
-            code: "validation_failed",
-            next: "Pick a model of the purpose's kind from models.platform-list, with params it declares.",
-          },
-        ],
-        precheck: (i) =>
-          precheckBy(() =>
-            this.purposes.validate(null, i.purpose, purposeTargetOf({ target: i.target })),
-          ),
-        summary: (i) => {
-          const target = refOf(i.target);
-          return target === null
-            ? {
-                zh: `清除用途「${named(i.purpose)}」的平台默认模型`,
-                en: `Clear the platform default model of purpose "${named(i.purpose)}"`,
-              }
-            : {
-                zh: `把用途「${named(i.purpose)}」的平台默认模型设为 ${named(target)}`,
-                en: `Set the platform default model of purpose "${named(i.purpose)}" to ${named(target)}`,
-              };
-        },
-        run: async (input, ctx) => {
-          const view = await this.purposes.setDefault(
-            input.purpose,
-            purposeTargetOf({ target: input.target }),
-            ctx.actorAccountId,
-            undefined,
-            viaAgent("models.set-platform-purpose", ctx),
-          );
-          return {
-            purpose: {
-              id: view.purpose,
-              kind: view.kind,
-              default: refOf(view.default),
-              params: view.default?.params ?? null,
-            },
-          };
-        },
+      ...buildAdminModelOperations({
+        settings: this.settings,
+        providers: this.providers,
+        displayNames: this.displayNames,
+        extensionRegistry: this.extensionRegistry,
+        enablement: this.enablement,
+        prices: this.prices,
+        purposes: this.purposes,
       }),
     ]);
   }
