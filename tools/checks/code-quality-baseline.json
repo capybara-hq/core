@@ -2415,10 +2415,6 @@
     "lines": 999,
     "nestedTernaries": 1
   },
-  "packages/plugin-sdk/src/device-provider.ts": {
-    "lines": 1763,
-    "complexFunctions": 1
-  },
   "packages/plugin-sdk/src/dial-in.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
