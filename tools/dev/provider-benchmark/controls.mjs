@@ -168,7 +168,11 @@ export function endpoint({ child, done }) {
   });
 }
 
-const now = () => Number(process.hrtime.bigint() / 1000n);
+function interruptionState(delivered, checkpoints) {
+  if (delivered) return "result";
+  if (checkpoints) return "checkpoint";
+  return "no-checkpoint";
+}
 function percentiles(values) {
   values.sort((x, y) => x - y);
   assert.equal(values.length, 30);
@@ -247,17 +251,228 @@ export async function collectWindow({ item, mode, phase, plan, client, take, rec
         checkpoints,
         checkpointUs,
         retained: retained.length,
-        interruption: delivered ? "result" : checkpoints ? "checkpoint" : "no-checkpoint",
+        interruption: interruptionState(delivered, checkpoints),
       });
   }
   return retained;
 }
 
+const now = () => Number(process.hrtime.bigint() / 1000n);
+
+async function runPressureOrWaiterBlock({
+  kind,
+  phase,
+  plan,
+  client,
+  server,
+  take,
+  getStarts,
+  getLast,
+  setBaseline,
+}) {
+  let population;
+  for (const mode of ["establish", kind]) {
+    await phase(kind, async () => {
+      await plan(mode, Array(mode === "pressure" ? 33 : 32).fill("one"));
+      const [before, ids] = await Promise.all([client("hold"), server("ready")]);
+      assert.equal(before.fast + before.queued, getStarts() + 32);
+      if (mode === "establish") population = new Set(ids);
+      else assert.deepEqual(new Set(ids), population);
+      const evidence = { before };
+      if (mode !== "establish") {
+        setBaseline(before);
+        const offered = await client("offer", { mode });
+        assert.deepEqual(offered.stats, before);
+        evidence.queue = offered.queue;
+        if (mode === "waiter") {
+          Object.assign(evidence, await client("abort"));
+          assert.deepEqual(evidence.atAbort, before);
+        }
+      }
+      await server("release");
+      Object.assign(evidence, await client("finish"));
+      const wire = await take(mode, evidence);
+      assert.equal(wire.peak, 32);
+      assert.deepEqual(new Set(wire.ids), population);
+      if (mode === "pressure") checkQueue(before, getLast(), true);
+    });
+  }
+}
+
+async function runCancellationBlock({
+  kind,
+  phase,
+  plan,
+  client,
+  server,
+  take,
+  emit,
+  onPremature,
+}) {
+  const consumers = [];
+  const sockets = [];
+  for (let i = 0; i < 30; i++) {
+    await phase(kind, async () => {
+      await plan(kind, ["one"]);
+      await Promise.all([client("begin", { mode: kind }), server("ready")]);
+      const start = now();
+      const [[terminal, consumerUs], socketUs] = await Promise.all([
+        client("trigger").then((result) => [result, now() - start]),
+        server("closed").then(() => now() - start),
+      ]);
+      consumers.push(consumerUs);
+      sockets.push(socketUs);
+      onPremature();
+      await take(kind, { terminal, consumerUs, socketUs, repetition: i });
+    });
+  }
+  emit(kind, { consumer: percentiles(consumers), socket: percentiles(sockets) });
+}
+
+async function runRoutingDiscovery({ provider, arm, lookup, measured, simple }) {
+  const platform = await simple("discovery", provider === "bailian" ? [1, 2] : [1]);
+  if (measured) return;
+  const groups = [];
+  for (const org of ["one", "two"]) {
+    groups.push(await simple("routing", [...lookup, ...Array(4).fill(org)], org));
+  }
+  if (arm !== "A") {
+    checkSockets(platform, ...groups.map((g) => g.slice(-4)));
+    assert(groups[0].every((id) => !groups[1].includes(id)));
+    assert(platform.every((id) => !groups.flat().includes(id)));
+  }
+  await simple("mismatch", [provider === "deepseek" ? "one" : "helper"]);
+}
+
+async function runExperimentBlock({
+  item,
+  kind,
+  build,
+  servers,
+  catalogs,
+  spawn,
+  phase,
+  record,
+  recorder,
+}) {
+  const { provider, arm } = item;
+  const { server, origin } = servers.get(provider);
+  const measured = kind === "measure";
+  const label = measured
+    ? { provider, arm, block: item.block, concurrency: item.concurrency }
+    : { provider, arm };
+  const emit = (name, data) => record(validateEvidence({ ...label, phase: name, ...data }));
+  const lookup = provider === "bailian" ? ["lookup"] : [];
+  const rows = [];
+  let client;
+  let received = 0;
+  let premature = 0;
+  let starts = 0;
+  let baseline;
+  let last;
+  await phase("reset", async () => {
+    assert(await server("reset"));
+    client = endpoint(spawn("client"));
+    assert(await client("init", { build, item, origin, deny: kind === "deny" }));
+  });
+  async function plan(mode, order) {
+    received += order.length;
+    assert(await server("plan", { mode, order }));
+  }
+  async function take(mode, extra = {}) {
+    const wire = await server("take");
+    const checked = await client("check");
+    starts = checked.starts;
+    last = checked.stats;
+    emit(mode, { ...wire, ...checked, ...extra });
+    assert.equal(
+      checked.traces.reduce((n, t) => n + t.sent, 0),
+      wire.ids.length,
+    );
+    if (mode !== "waiter") assert.equal(last.fast + last.queued, starts);
+    else assert.equal(checked.traces.at(-1).sent, 0);
+    return wire;
+  }
+  function simple(mode, order, org) {
+    return phase(mode === "mismatch" ? "routing" : mode, async () => {
+      await plan(mode, order);
+      const result = await client(mode, { org });
+      const wire = await take(mode, result);
+      if (mode === "discovery") {
+        const identity = [result.catalog, ...wire.hashes];
+        if (catalogs.has(provider)) assert.deepEqual(identity, catalogs.get(provider));
+        else catalogs.set(provider, identity);
+      }
+      return wire.ids;
+    });
+  }
+
+  if (kind === "deny") await simple("deny", []);
+  else if (kind === "routing" || measured) {
+    await runRoutingDiscovery({ provider, arm, lookup, measured, simple });
+  }
+  if (kind !== "deny" && kind !== "routing") await simple("prime", [...lookup, "one"], "one");
+  if (measured) {
+    for (const mode of ["warmup", "measured"]) {
+      rows.push(
+        ...(await collectWindow({ item, mode, phase, plan, client, take, recorder, emit })),
+      );
+    }
+  } else if (kind === "pressure" || kind === "waiter") {
+    await runPressureOrWaiterBlock({
+      kind,
+      phase,
+      plan,
+      client,
+      server,
+      take,
+      getStarts: () => starts,
+      getLast: () => last,
+      setBaseline: (b) => {
+        baseline = b;
+      },
+    });
+  } else if (["headers", "partial", "early"].includes(kind)) {
+    await runCancellationBlock({
+      kind,
+      phase,
+      plan,
+      client,
+      server,
+      take,
+      emit,
+      onPremature: () => {
+        premature++;
+      },
+    });
+  }
+  await phase("drain", async () => {
+    const stats = await client.stop();
+    const drain = await server("drain");
+    emit("drain", { stats, drain, starts });
+    checkDrain(drain, received, premature);
+    assert.deepEqual(stats, last);
+    if (kind === "waiter") checkQueue(baseline, stats, false);
+    assert.equal(stats.fast + stats.queued, starts);
+    if (measured) {
+      const close = {
+        ...item,
+        attempted: rows.length,
+        completed: rows.length,
+        closed: true,
+        stopReason: null,
+      };
+      validateBlock(item, rows, close);
+      recorder.close(close);
+    }
+  });
+}
+
 export async function runExperiment({ build, spawn, phase, record, recorder }) {
-  const servers = new Map(),
-    catalogs = new Map();
+  const servers = new Map();
+  const catalogs = new Map();
   const providers = [...new Set(schedule.map((x) => x.provider))];
-  for (const provider of providers)
+  for (const provider of providers) {
     await phase("ready", async () => {
       const item = schedule.find((x) => x.provider === provider);
       const server = endpoint(spawn("upstream"));
@@ -265,152 +480,11 @@ export async function runExperiment({ build, spawn, phase, record, recorder }) {
       assert(/^http:\/\/127\.0\.0\.1:\d+$/.test(origin));
       servers.set(provider, { server, origin });
     });
-
-  async function block(item, kind) {
-    const { provider, arm } = item;
-    const { server, origin } = servers.get(provider);
-    const measured = kind === "measure";
-    const label = measured
-      ? { provider, arm, block: item.block, concurrency: item.concurrency }
-      : { provider, arm };
-    const emit = (name, data) => record(validateEvidence({ ...label, phase: name, ...data }));
-    const lookup = provider === "bailian" ? ["lookup"] : [];
-    const rows = [];
-    let client,
-      received = 0,
-      premature = 0,
-      starts = 0,
-      baseline,
-      last;
-    await phase("reset", async () => {
-      assert(await server("reset"));
-      client = endpoint(spawn("client"));
-      assert(await client("init", { build, item, origin, deny: kind === "deny" }));
-    });
-    async function plan(mode, order) {
-      received += order.length;
-      assert(await server("plan", { mode, order }));
-    }
-    async function take(mode, extra = {}) {
-      const wire = await server("take");
-      const checked = await client("check");
-      starts = checked.starts;
-      last = checked.stats;
-      emit(mode, { ...wire, ...checked, ...extra });
-      assert.equal(
-        checked.traces.reduce((n, t) => n + t.sent, 0),
-        wire.ids.length,
-      );
-      if (mode !== "waiter") assert.equal(last.fast + last.queued, starts);
-      else assert.equal(checked.traces.at(-1).sent, 0);
-      return wire;
-    }
-    function simple(mode, order, org) {
-      return phase(mode === "mismatch" ? "routing" : mode, async () => {
-        await plan(mode, order);
-        const result = await client(mode, { org });
-        const wire = await take(mode, result);
-        if (mode === "discovery") {
-          const identity = [result.catalog, ...wire.hashes];
-          if (catalogs.has(provider)) assert.deepEqual(identity, catalogs.get(provider));
-          else catalogs.set(provider, identity);
-        }
-        return wire.ids;
-      });
-    }
-
-    if (kind === "deny") await simple("deny", []);
-    else if (kind === "routing" || measured) {
-      const platform = await simple("discovery", provider === "bailian" ? [1, 2] : [1]);
-      if (!measured) {
-        const groups = [];
-        for (const org of ["one", "two"]) {
-          groups.push(await simple("routing", [...lookup, ...Array(4).fill(org)], org));
-        }
-        if (arm !== "A") {
-          checkSockets(platform, ...groups.map((g) => g.slice(-4)));
-          assert(groups[0].every((id) => !groups[1].includes(id)));
-          assert(platform.every((id) => !groups.flat().includes(id)));
-        }
-        await simple("mismatch", [provider === "deepseek" ? "one" : "helper"]);
-      }
-    }
-    if (kind !== "deny" && kind !== "routing") await simple("prime", [...lookup, "one"], "one");
-    if (measured) {
-      for (const mode of ["warmup", "measured"]) {
-        rows.push(
-          ...(await collectWindow({ item, mode, phase, plan, client, take, recorder, emit })),
-        );
-      }
-    } else if (kind === "pressure" || kind === "waiter") {
-      let population;
-      for (const mode of ["establish", kind])
-        await phase(kind, async () => {
-          await plan(mode, Array(mode === "pressure" ? 33 : 32).fill("one"));
-          const [before, ids] = await Promise.all([client("hold"), server("ready")]);
-          assert.equal(before.fast + before.queued, starts + 32);
-          if (mode === "establish") population = new Set(ids);
-          else assert.deepEqual(new Set(ids), population);
-          const evidence = { before };
-          if (mode !== "establish") {
-            baseline = before;
-            const offered = await client("offer", { mode });
-            assert.deepEqual(offered.stats, before);
-            evidence.queue = offered.queue;
-            if (mode === "waiter") {
-              Object.assign(evidence, await client("abort"));
-              assert.deepEqual(evidence.atAbort, before);
-            }
-          }
-          await server("release");
-          Object.assign(evidence, await client("finish"));
-          const wire = await take(mode, evidence);
-          assert.equal(wire.peak, 32);
-          assert.deepEqual(new Set(wire.ids), population);
-          if (mode === "pressure") checkQueue(before, last, true);
-        });
-    } else if (["headers", "partial", "early"].includes(kind)) {
-      const consumers = [],
-        sockets = [];
-      for (let i = 0; i < 30; i++)
-        await phase(kind, async () => {
-          await plan(kind, ["one"]);
-          await Promise.all([client("begin", { mode: kind }), server("ready")]);
-          const start = now();
-          const [[terminal, consumerUs], socketUs] = await Promise.all([
-            client("trigger").then((result) => [result, now() - start]),
-            server("closed").then(() => now() - start),
-          ]);
-          consumers.push(consumerUs);
-          sockets.push(socketUs);
-          premature++;
-          await take(kind, { terminal, consumerUs, socketUs, repetition: i });
-        });
-      emit(kind, { consumer: percentiles(consumers), socket: percentiles(sockets) });
-    }
-    await phase("drain", async () => {
-      const stats = await client.stop();
-      const drain = await server("drain");
-      emit("drain", { stats, drain, starts });
-      checkDrain(drain, received, premature);
-      assert.deepEqual(stats, last);
-      if (kind === "waiter") checkQueue(baseline, stats, false);
-      assert.equal(stats.fast + stats.queued, starts);
-      if (measured) {
-        const close = {
-          ...item,
-          attempted: rows.length,
-          completed: rows.length,
-          closed: true,
-          stopReason: null,
-        };
-        validateBlock(item, rows, close);
-        recorder.close(close);
-      }
-    });
   }
+  const block = (item, kind) =>
+    runExperimentBlock({ item, kind, build, servers, catalogs, spawn, phase, record, recorder });
   for (const kind of ["routing", "deny", "pressure", "headers", "partial", "early", "waiter"]) {
-    for (const provider of providers)
+    for (const provider of providers) {
       for (const arm of "ABC") {
         if (arm === "A" && ["deny", "pressure", "waiter"].includes(kind)) continue;
         await block(
@@ -418,6 +492,7 @@ export async function runExperiment({ build, spawn, phase, record, recorder }) {
           kind,
         );
       }
+    }
   }
   for (const item of schedule) await block(item, "measure");
   for (const { server } of servers.values()) await phase("stop", () => server.stop());
@@ -491,18 +566,99 @@ const observationsByPhase = {
   warmup: "checkpoints checkpointUs",
   measured: "checkpoints checkpointUs",
 };
+function sessionOrg(phase, routeCount) {
+  if (["discovery", "deny"].includes(phase)) return "platform";
+  if (phase === "routing" && routeCount) return "two";
+  return "one";
+}
+
+function expectedHashCount(discovery, provider, lookup, helper) {
+  if (discovery) return provider === "bailian" ? 2 : 1;
+  return Number(lookup || helper);
+}
+
+function checkSessionPeakAndPool(row, state, previous, count) {
+  const { phase, ids, peak, stats } = row;
+  if (["establish", "pressure", "waiter"].includes(phase)) {
+    assert.equal(peak, 32);
+    assert.equal(new Set(ids.slice(0, 32)).size, 32);
+    histogram(row.before, previous + 32, state.prior);
+    assert.deepEqual(row.after, stats);
+    if (phase === "establish") {
+      state.population = new Set(ids);
+      assert.deepEqual(row.before, stats);
+    } else {
+      assert.deepEqual(new Set(ids), state.population);
+      assert.deepEqual(row.queue, { connected: 32, running: 32, queued: 1 });
+      assert.equal(row.poolSize, 0);
+      checkQueue(row.before, row.after, phase === "pressure");
+      if (phase === "waiter") {
+        assert.deepEqual(row.atAbort, row.before);
+        assert.equal(row.terminal, "aborted");
+      }
+    }
+    return;
+  }
+  if (phase === "warmup" || phase === "measured") {
+    natural(peak);
+    assert(peak >= 1 && peak <= state.concurrency);
+    natural(row.checkpoints);
+    natural(row.checkpointUs);
+    assert(row.checkpoints >= 1 && row.checkpoints <= 2 + count / 16);
+    return;
+  }
+  assert.equal(peak, phase === "deny" ? 0 : 1);
+}
+
+function checkSessionHashes(row, state, identity) {
+  const { phase, ids, hashes } = row;
+  const discovery = phase === "discovery";
+  const lookup = state.provider === "bailian" && ["prime", "routing"].includes(phase);
+  const helper = phase === "mismatch" && state.provider !== "deepseek";
+  assert.equal(hashes.length, expectedHashCount(discovery, state.provider, lookup, helper));
+  for (const hash of hashes) assert.match(hash, /^[a-f0-9]{64}$/);
+  if (discovery) {
+    natural(row.discoveryUs);
+    assert.match(row.catalog, /^[a-f0-9]{64}$/);
+    if (state.provider === "bailian") assert.notEqual(hashes[0], hashes[1]);
+    identity("catalog", [row.catalog, ...hashes]);
+    state.platform = ids;
+  }
+  if (lookup) identity("lookup", hashes[0]);
+  if (helper) identity("helper", hashes[0]);
+  if (helper && state.provider === "ark") {
+    assert.equal(hashes[0], state.identities.get("ark/catalog")[1]);
+  }
+  if (phase === "prime" || phase === "routing") natural(row.elapsedUs);
+  if (phase === "routing") {
+    state.routes.push(ids);
+    if (state.arm !== "A" && state.routes.length === 2) {
+      checkSockets(state.platform, ...state.routes.map((group) => group.slice(-4)));
+      assert(state.routes[0].every((id) => !state.routes[1].includes(id)));
+      assert(state.platform.every((id) => !state.routes.flat().includes(id)));
+    }
+  }
+}
+
 function checkSession(rows, identities) {
   const { provider, arm, concurrency } = rows[0];
   const label = concurrency ? "provider arm phase block concurrency" : "provider arm phase";
-  const routes = [],
-    consumers = [],
-    sockets = [],
-    cancelled = new Set();
-  let platform, population;
-  let starts = 0,
-    received = 0,
-    maxSocket = 0,
-    prior = { fast: 0, queued: 0, sum: 0 };
+  const state = {
+    provider,
+    arm,
+    concurrency,
+    identities,
+    routes: [],
+    consumers: [],
+    sockets: [],
+    cancelled: new Set(),
+    platform: undefined,
+    population: undefined,
+    starts: 0,
+    received: 0,
+    maxSocket: 0,
+    prior: { fast: 0, queued: 0, sum: 0 },
+  };
   function identity(name, value) {
     const key = `${provider}/${name}`;
     if (identities.has(key)) assert.deepEqual(identities.get(key), value);
@@ -513,18 +669,18 @@ function checkSession(rows, identities) {
     const cancel = ["headers", "partial", "early"].includes(phase);
     if (cancel && row.repetition === undefined) {
       shape(row, `${label} consumer socket`);
-      assert.deepEqual(row.consumer, percentiles(consumers));
-      assert.deepEqual(row.socket, percentiles(sockets));
+      assert.deepEqual(row.consumer, percentiles(state.consumers));
+      assert.deepEqual(row.socket, percentiles(state.sockets));
       continue;
     }
     if (phase === "drain") {
       shape(row, `${label} stats drain starts`);
       shape(row.drain, "connections closed received finished premature active");
       natural(row.drain.connections);
-      assert(row.drain.connections >= maxSocket);
-      assert.equal(row.starts, starts);
-      assert.deepEqual(stats, prior);
-      checkDrain(row.drain, received, cancelled.size);
+      assert(row.drain.connections >= state.maxSocket);
+      assert.equal(row.starts, state.starts);
+      assert.deepEqual(stats, state.prior);
+      checkDrain(row.drain, state.received, state.cancelled.size);
       continue;
     }
     const extra = cancel ? "repetition terminal consumerUs socketUs" : observationsByPhase[phase];
@@ -534,90 +690,38 @@ function checkSession(rows, identities) {
       1;
     assert(Array.isArray(traces) && traces.length === count);
     assert(Array.isArray(ids) && Array.isArray(hashes));
-    const org = ["discovery", "deny"].includes(phase)
-      ? "platform"
-      : phase === "routing" && routes.length
-        ? "two"
-        : "one";
-    const previous = starts;
+    const org = sessionOrg(phase, state.routes.length);
+    const previous = state.starts;
     let sent = 0;
     for (const [i, t] of traces.entries()) {
-      starts += checkObservedTrace(t, row, org, i);
+      state.starts += checkObservedTrace(t, row, org, i);
       sent += t.sent;
     }
     assert.equal(sent, ids.length);
     for (const id of ids) {
       natural(id);
-      assert(id > 0 && !cancelled.has(id));
-      maxSocket = Math.max(maxSocket, id);
+      assert(id > 0 && !state.cancelled.has(id));
+      state.maxSocket = Math.max(state.maxSocket, id);
     }
     assert(peak <= new Set(ids).size);
-    if (concurrency && arm !== "A" && platform) assert(ids.every((id) => !platform.includes(id)));
-    received += ids.length;
-    assert.equal(row.starts, starts);
-    histogram(stats, starts, prior);
-    const discovery = phase === "discovery";
-    const lookup = provider === "bailian" && ["prime", "routing"].includes(phase);
-    const helper = phase === "mismatch" && provider !== "deepseek";
-    assert.equal(
-      hashes.length,
-      discovery ? (provider === "bailian" ? 2 : 1) : Number(lookup || helper),
-    );
-    for (const hash of hashes) assert.match(hash, /^[a-f0-9]{64}$/);
-    if (discovery) {
-      natural(row.discoveryUs);
-      assert.match(row.catalog, /^[a-f0-9]{64}$/);
-      if (provider === "bailian") assert.notEqual(hashes[0], hashes[1]);
-      identity("catalog", [row.catalog, ...hashes]);
-      platform = ids;
+    if (concurrency && arm !== "A" && state.platform) {
+      assert(ids.every((id) => !state.platform.includes(id)));
     }
-    if (lookup) identity("lookup", hashes[0]);
-    if (helper) identity("helper", hashes[0]);
-    if (helper && provider === "ark") assert.equal(hashes[0], identities.get("ark/catalog")[1]);
-    if (phase === "prime" || phase === "routing") natural(row.elapsedUs);
-    if (phase === "routing") {
-      routes.push(ids);
-      if (arm !== "A" && routes.length === 2) {
-        checkSockets(platform, ...routes.map((group) => group.slice(-4)));
-        assert(routes[0].every((id) => !routes[1].includes(id)));
-        assert(platform.every((id) => !routes.flat().includes(id)));
-      }
-    }
-    if (["establish", "pressure", "waiter"].includes(phase)) {
-      assert.equal(peak, 32);
-      assert.equal(new Set(ids.slice(0, 32)).size, 32);
-      histogram(row.before, previous + 32, prior);
-      assert.deepEqual(row.after, stats);
-      if (phase === "establish") {
-        population = new Set(ids);
-        assert.deepEqual(row.before, stats);
-      } else {
-        assert.deepEqual(new Set(ids), population);
-        assert.deepEqual(row.queue, { connected: 32, running: 32, queued: 1 });
-        assert.equal(row.poolSize, 0);
-        checkQueue(row.before, row.after, phase === "pressure");
-        if (phase === "waiter") {
-          assert.deepEqual(row.atAbort, row.before);
-          assert.equal(row.terminal, "aborted");
-        }
-      }
-    } else if (phase === "warmup" || phase === "measured") {
-      natural(peak);
-      assert(peak >= 1 && peak <= concurrency);
-      natural(row.checkpoints);
-      natural(row.checkpointUs);
-      assert(row.checkpoints >= 1 && row.checkpoints <= 2 + count / 16);
-    } else assert.equal(peak, phase === "deny" ? 0 : 1);
+    state.received += ids.length;
+    assert.equal(row.starts, state.starts);
+    histogram(stats, state.starts, state.prior);
+    checkSessionHashes(row, state, identity);
+    checkSessionPeakAndPool(row, state, previous, count);
     if (cancel) {
       assert.equal(row.terminal, phase === "early" ? "returned" : "aborted");
-      assert.equal(row.repetition, consumers.length);
+      assert.equal(row.repetition, state.consumers.length);
       natural(row.consumerUs);
       natural(row.socketUs);
-      consumers.push(row.consumerUs);
-      sockets.push(row.socketUs);
-      cancelled.add(ids[0]);
+      state.consumers.push(row.consumerUs);
+      state.sockets.push(row.socketUs);
+      state.cancelled.add(ids[0]);
     }
-    prior = stats;
+    state.prior = stats;
   }
 }
 

@@ -326,6 +326,95 @@ export function cmdRm(argv: string[], opts: RunOptions = {}): string {
   return candidate;
 }
 
+function tryRealpath(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+function isInsideWorktree(callerCwd: string, entryPath: string, entryReal: string): boolean {
+  return (
+    callerCwd === entryPath ||
+    callerCwd.startsWith(`${entryPath}/`) ||
+    callerCwd === entryReal ||
+    callerCwd.startsWith(`${entryReal}/`)
+  );
+}
+
+function isWorktreeMerged(
+  root: string,
+  baseRef: string,
+  mainTree: string,
+  mainCommits: Set<string>,
+  head: string,
+): boolean {
+  if (mainCommits.has(head)) return true;
+  const mt = spawnSync("git", ["merge-tree", "--write-tree", baseRef, head], {
+    cwd: root,
+    encoding: "utf8",
+  });
+  return mt.status === 0 && (mt.stdout ?? "").trim() === mainTree;
+}
+
+function classifyWorktreeEntry(
+  entry: WorktreeEntry,
+  ctx: {
+    root: string;
+    baseRef: string;
+    mainTree: string;
+    mainCommits: Set<string>;
+    callerCwd: string;
+  },
+): { kind: "pruned"; item: PrunedItem } | { kind: "skipped"; item: SkippedItem } {
+  const branch = entry.branch ? entry.branch.replace(/^refs\/heads\//, "") : "(detached)";
+  if (isInsideWorktree(ctx.callerCwd, entry.path, tryRealpath(entry.path))) {
+    return { kind: "skipped", item: { path: entry.path, branch, reason: "current" } };
+  }
+  if (entry.locked) {
+    return { kind: "skipped", item: { path: entry.path, branch, reason: "locked" } };
+  }
+  const status = spawnSync("git", ["--no-optional-locks", "status", "--porcelain"], {
+    cwd: entry.path,
+    encoding: "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (status.status !== 0 || (status.stdout ?? "").trim() !== "") {
+    return { kind: "skipped", item: { path: entry.path, branch, reason: "dirty" } };
+  }
+  if (!isWorktreeMerged(ctx.root, ctx.baseRef, ctx.mainTree, ctx.mainCommits, entry.head)) {
+    return { kind: "skipped", item: { path: entry.path, branch, reason: "unmerged" } };
+  }
+  return { kind: "pruned", item: { path: entry.path, branch, head: entry.head.slice(0, 9) } };
+}
+
+function removePrunedWorktrees(root: string, pruned: PrunedItem[], backgroundRm: boolean): void {
+  let trashDir: string | null = null;
+  pruned.forEach((item, idx) => {
+    if (backgroundRm && existsSync(join(item.path, "node_modules"))) {
+      if (!trashDir) {
+        trashDir = resolve(root, WORKTREE_DIR, `.trash-${process.pid}-${Date.now()}`);
+        mkdirSync(trashDir, { recursive: true });
+      }
+      renameSync(item.path, join(trashDir, `${idx}-${basename(item.path)}`));
+    } else {
+      rmSync(item.path, { recursive: true, force: true });
+    }
+  });
+  execFileSync("git", ["worktree", "prune"], { cwd: root, stdio: "inherit" });
+  if (!trashDir) return;
+  const rmBin = existsSync("/bin/rm") ? "/bin/rm" : null;
+  const child = rmBin
+    ? spawn(rmBin, ["-rf", trashDir], { detached: true, stdio: "ignore" })
+    : spawn(
+        process.execPath,
+        ["-e", "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})", trashDir],
+        { detached: true, stdio: "ignore" },
+      );
+  child.unref();
+}
+
 export function cmdPrune(argv: string[], opts: RunOptions = {}): PruneResult {
   const log = opts.log ?? console.log;
   const { dryRun, fetch } = parsePruneArgs(argv);
@@ -346,96 +435,19 @@ export function cmdPrune(argv: string[], opts: RunOptions = {}): PruneResult {
   );
 
   const dirs = managedDirs(root);
-  const rawCwd = resolve(opts.cwd ?? process.cwd());
-  let callerCwd = rawCwd;
-  try {
-    callerCwd = realpathSync(rawCwd);
-  } catch {
-    // Keep resolved path when realpath is unavailable.
-  }
+  const callerCwd = tryRealpath(resolve(opts.cwd ?? process.cwd()));
   const pruned: PrunedItem[] = [];
   const skipped: SkippedItem[] = [];
+  const ctx = { root, baseRef, mainTree, mainCommits, callerCwd };
 
   for (const entry of listWorktrees(root).slice(1)) {
-    if (!isManagedPath(entry.path, dirs)) continue;
-    const branch = entry.branch ? entry.branch.replace(/^refs\/heads\//, "") : "(detached)";
-    if (!existsSync(entry.path)) continue;
-    let entryReal = entry.path;
-    try {
-      entryReal = realpathSync(entry.path);
-    } catch {
-      // Keep entry.path fallback.
-    }
-    if (
-      callerCwd === entry.path ||
-      callerCwd.startsWith(`${entry.path}/`) ||
-      callerCwd === entryReal ||
-      callerCwd.startsWith(`${entryReal}/`)
-    ) {
-      skipped.push({ path: entry.path, branch, reason: "current" });
-      continue;
-    }
-    if (entry.locked) {
-      skipped.push({ path: entry.path, branch, reason: "locked" });
-      continue;
-    }
-    const status = spawnSync("git", ["--no-optional-locks", "status", "--porcelain"], {
-      cwd: entry.path,
-      encoding: "utf8",
-      maxBuffer: 16 * 1024 * 1024,
-    });
-    if (status.status !== 0 || (status.stdout ?? "").trim() !== "") {
-      skipped.push({ path: entry.path, branch, reason: "dirty" });
-      continue;
-    }
-    let merged = mainCommits.has(entry.head);
-    if (!merged) {
-      const mt = spawnSync("git", ["merge-tree", "--write-tree", baseRef, entry.head], {
-        cwd: root,
-        encoding: "utf8",
-      });
-      if (mt.status === 0 && (mt.stdout ?? "").trim() === mainTree) {
-        merged = true;
-      }
-    }
-    if (!merged) {
-      skipped.push({ path: entry.path, branch, reason: "unmerged" });
-      continue;
-    }
-    pruned.push({ path: entry.path, branch, head: entry.head.slice(0, 9) });
+    if (!isManagedPath(entry.path, dirs) || !existsSync(entry.path)) continue;
+    const outcome = classifyWorktreeEntry(entry, ctx);
+    if (outcome.kind === "pruned") pruned.push(outcome.item);
+    else skipped.push(outcome.item);
   }
 
-  if (!dryRun) {
-    const backgroundRm = opts.backgroundRm !== false;
-    let trashDir: string | null = null;
-    pruned.forEach((item, idx) => {
-      if (backgroundRm && existsSync(join(item.path, "node_modules"))) {
-        if (!trashDir) {
-          trashDir = resolve(root, WORKTREE_DIR, `.trash-${process.pid}-${Date.now()}`);
-          mkdirSync(trashDir, { recursive: true });
-        }
-        renameSync(item.path, join(trashDir, `${idx}-${basename(item.path)}`));
-      } else {
-        rmSync(item.path, { recursive: true, force: true });
-      }
-    });
-    execFileSync("git", ["worktree", "prune"], { cwd: root, stdio: "inherit" });
-    if (trashDir) {
-      const rmBin = existsSync("/bin/rm") ? "/bin/rm" : null;
-      const child = rmBin
-        ? spawn(rmBin, ["-rf", trashDir], { detached: true, stdio: "ignore" })
-        : spawn(
-            process.execPath,
-            [
-              "-e",
-              "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})",
-              trashDir,
-            ],
-            { detached: true, stdio: "ignore" },
-          );
-      child.unref();
-    }
-  }
+  if (!dryRun) removePrunedWorktrees(root, pruned, opts.backgroundRm !== false);
 
   const result: PruneResult = { base: baseRef, dryRun, pruned, skipped };
   log(JSON.stringify(result, null, 2));

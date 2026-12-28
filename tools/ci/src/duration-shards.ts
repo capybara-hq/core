@@ -59,7 +59,11 @@ function weigher(durations: Durations): (f: ShardFile) => number {
   };
 }
 
-const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+function compare(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
 
 /**
  * Assigns `files` to `total` shards (index 0 is shard 1). Every file lands in exactly one shard;

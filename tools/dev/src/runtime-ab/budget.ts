@@ -77,15 +77,88 @@ export function budget(offers: Offer[], limits: Limits): Peak {
   };
 }
 
+interface TransportTracker {
+  lifetimes: Map<TransportRecord, TransportRecord | null>;
+  disputed: Set<string>;
+  edges: { post: Edge[]; sse: Edge[] };
+  sockets: Map<string, TransportRecord>;
+  seen: Set<string>;
+  ambiguous: Set<string>;
+  error: string | null;
+}
+
+function advanceConcurrentAcquires(
+  ordered: TransportRecord[],
+  start: number,
+  row: TransportRecord,
+  concurrent: Set<string>,
+): number {
+  concurrent.clear();
+  let next = start;
+  for (; next < ordered.length; next++) {
+    const peer = ordered[next];
+    if (!peer || peer.seq !== row.seq || peer.ms !== row.ms) break;
+    if (peer.kind === "acquire") concurrent.add(JSON.stringify([peer.window, peer.socket]));
+  }
+  return next;
+}
+
+function applyTransportRow(
+  row: TransportRecord,
+  concurrent: Set<string>,
+  t: TransportTracker,
+): void {
+  const key = JSON.stringify([row.window, row.socket]);
+  if (row.kind === "close" && concurrent.has(key)) {
+    t.ambiguous.add(key);
+    t.disputed.add(row.socket);
+    t.error ??= "Ambiguous socket order";
+    return;
+  }
+  if (row.kind === "acquire") {
+    if (t.seen.has(key)) {
+      // A second acquisition before release makes subsequent closes
+      // ambiguous. Reuse after a bound close cannot undo that evidence.
+      if (t.sockets.has(key)) t.ambiguous.add(key);
+      t.error ??= "Duplicate socket";
+      t.disputed.add(row.socket);
+      return;
+    }
+    t.lifetimes.set(row, null);
+    t.seen.add(key);
+    t.sockets.set(key, row);
+    return;
+  }
+  const start = t.sockets.get(key);
+  if (
+    !start ||
+    row.ms < start.ms ||
+    row.pool !== start.pool ||
+    row.account !== start.account ||
+    row.replica !== start.replica
+  ) {
+    t.error ??= "Unmatched socket event";
+    t.disputed.add(row.socket);
+    return;
+  }
+  if (row.kind === "close" && !t.ambiguous.has(key)) {
+    t.lifetimes.set(start, row);
+    t.sockets.delete(key);
+    if (start.ms !== row.ms) t.edges[row.pool].push({ ...start, delta: 1 }, { ...row, delta: -1 });
+  }
+}
+
 // Rejected events cannot release a reservation or witness its lifetime.
 export function transportEvidence(records: RecordV1[]) {
-  const lifetimes = new Map<TransportRecord, TransportRecord | null>();
-  const disputed = new Set<string>();
-  let error: string | null = null;
-  const edges = { post: [] as Edge[], sse: [] as Edge[] };
-  const sockets = new Map<string, TransportRecord>();
-  const seen = new Set<string>();
-  const ambiguous = new Set<string>();
+  const tracker: TransportTracker = {
+    lifetimes: new Map(),
+    disputed: new Set(),
+    edges: { post: [], sse: [] },
+    sockets: new Map(),
+    seen: new Set(),
+    ambiguous: new Set(),
+    error: null,
+  };
   const ordered = records
     .filter((r): r is TransportRecord => r.producer === "transport" && r.kind !== "footer")
     .sort((a, b) => a.seq - b.seq || a.ms - b.ms);
@@ -94,55 +167,18 @@ export function transportEvidence(records: RecordV1[]) {
   const concurrent = new Set<string>();
   let next = 0;
   for (const [index, row] of ordered.entries()) {
-    if (index === next) {
-      concurrent.clear();
-      for (; next < ordered.length; next++) {
-        const peer = ordered[next];
-        if (!peer || peer.seq !== row.seq || peer.ms !== row.ms) break;
-        if (peer.kind === "acquire") concurrent.add(JSON.stringify([peer.window, peer.socket]));
-      }
-    }
-    const key = JSON.stringify([row.window, row.socket]);
-    if (row.kind === "close" && concurrent.has(key)) {
-      ambiguous.add(key);
-      disputed.add(row.socket);
-      error ??= "Ambiguous socket order";
-      continue;
-    }
-    if (row.kind === "acquire") {
-      if (seen.has(key)) {
-        // A second acquisition before release makes subsequent closes
-        // ambiguous. Reuse after a bound close cannot undo that evidence.
-        if (sockets.has(key)) ambiguous.add(key);
-        error ??= "Duplicate socket";
-        disputed.add(row.socket);
-        continue;
-      }
-      lifetimes.set(row, null);
-      seen.add(key);
-      sockets.set(key, row);
-      continue;
-    }
-    const start = sockets.get(key);
-    if (
-      !start ||
-      row.ms < start.ms ||
-      row.pool !== start.pool ||
-      row.account !== start.account ||
-      row.replica !== start.replica
-    ) {
-      error ??= "Unmatched socket event";
-      disputed.add(row.socket);
-      continue;
-    }
-    if (row.kind === "close" && !ambiguous.has(key)) {
-      lifetimes.set(start, row);
-      sockets.delete(key);
-      if (start.ms !== row.ms) edges[row.pool].push({ ...start, delta: 1 }, { ...row, delta: -1 });
-    }
+    if (index === next) next = advanceConcurrentAcquires(ordered, next, row, concurrent);
+    applyTransportRow(row, concurrent, tracker);
   }
-  for (const start of sockets.values()) edges[start.pool].push({ ...start, delta: 1 });
-  return { peak: { sse: sweep(edges.sse), post: sweep(edges.post) }, lifetimes, disputed, error };
+  for (const start of tracker.sockets.values()) {
+    tracker.edges[start.pool].push({ ...start, delta: 1 });
+  }
+  return {
+    peak: { sse: sweep(tracker.edges.sse), post: sweep(tracker.edges.post) },
+    lifetimes: tracker.lifetimes,
+    disputed: tracker.disputed,
+    error: tracker.error,
+  };
 }
 export function observedPeak(records: RecordV1[]): Peak {
   const evidence = transportEvidence(records);
@@ -211,14 +247,14 @@ export function finishStream(state: State, conversation: string, ms: number): vo
   }
 }
 
-// The virtual clock advances at arrivals, releases, cancellation deadlines and cutoffs.
-export function dispatchDue(nowMs: number, state: State, sink: Sink): void {
-  const { limits, work } = state;
-  const maxLate = checkedLimit(limits.maxLateMs);
-  const cancel = checkedLimit(limits.postCancelMs);
-  const grace = checkedLimit(limits.postReleaseGraceMs);
-  const free = { post: checkedLimit(limits.postSlots), sse: checkedLimit(limits.sseSlots) };
-  for (const i of work) {
+function accountAdmittedWork(
+  nowMs: number,
+  state: State,
+  cancel: number,
+  grace: number,
+  free: { post: number; sse: number },
+): void {
+  for (const i of state.work) {
     if (i.admittedMs === undefined) continue;
     const end = Math.min(nowMs, i.closedMs ?? Infinity);
     const deadline = i.kind === "post" ? i.admittedMs + cancel : i.cutoffMs;
@@ -229,6 +265,16 @@ export function dispatchDue(nowMs: number, state: State, sink: Sink): void {
     }
     if ((i.closedMs ?? Infinity) > nowMs) free[i.kind === "post" ? "post" : "sse"]--;
   }
+}
+
+// The virtual clock advances at arrivals, releases, cancellation deadlines and cutoffs.
+export function dispatchDue(nowMs: number, state: State, sink: Sink): void {
+  const { limits, work } = state;
+  const maxLate = checkedLimit(limits.maxLateMs);
+  const cancel = checkedLimit(limits.postCancelMs);
+  const grace = checkedLimit(limits.postReleaseGraceMs);
+  const free = { post: checkedLimit(limits.postSlots), sse: checkedLimit(limits.sseSlots) };
+  accountAdmittedWork(nowMs, state, cancel, grace, free);
   for (const i of work) {
     if (i.admittedMs !== undefined || i.dueMs > nowMs) continue;
     if (nowMs >= i.cutoffMs) {

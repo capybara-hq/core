@@ -93,6 +93,154 @@ const entryLine = (r: BootstrapEntryResult): string =>
  * manifest manages or the last run took entries from one (another service or an earlier
  * bootstrap ran with one; nothing is written).
  */
+type BootstrapPassResult = BootstrapEntryResult[] | "done" | { mismatch: ExtraManifestTraces };
+
+async function runBootstrapPass(
+  opts: { dir?: string; manifest?: string; extraManifest?: string },
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+  onSha: (sha: string) => void,
+  carry?: BootstrapEntryResult[],
+  packages?: ReadonlyMap<string, Uint8Array>,
+): Promise<BootstrapPassResult> {
+  return withOpened(
+    log,
+    env,
+    (config) => openCatalogCli(config, log),
+    async (cli) => {
+      const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
+      // Without an extra manifest while one left traces (config-managed marketplaces, or entries
+      // the last run took from one), the run would strip the extra entries' required / builtin
+      // under the built-in manifest's sha: refused
+      if (extraManifest === undefined) {
+        const traces = await cli.bootstrap.extraManifestTraces();
+        if (hasExtraManifestTraces(traces)) return { mismatch: traces };
+      }
+      // `--manifest` validates CLI bootstrap installs against that file, while serving replicas
+      // always validate bootstrap pins against their built-in manifest (+ bootstrap.extraManifest).
+      if (opts.manifest !== undefined && carry === undefined) {
+        log.warn(
+          "bootstrap: --manifest overrides the CLI run only; serving replicas validate bootstrap pins against their built-in manifest",
+          { manifest: opts.manifest },
+        );
+      }
+      const manifest = await loadBootstrapManifest({
+        ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
+        ...(extraManifest !== undefined && { extraManifest }),
+      });
+      onSha(bootstrapManifestSha256(manifest));
+      if (carry === undefined && (await cli.bootstrap.isDone(manifest))) return "done" as const;
+      const dir = bootstrapDirOf(cli.config, opts.dir);
+      try {
+        return (
+          await cli.bootstrap.run({
+            // git entries are read from their marketplace (no marketplace row needed)
+            manifest,
+            dir,
+            imports: cli.imports,
+            updater: cli.updater,
+            ...(carry !== undefined && { carry }),
+            // What the first pass obtained is not downloaded again
+            ...(packages !== undefined && { packages }),
+            // The first pass opens no object store a builtin entry's skills need: the second does
+            deferBuiltin: carry === undefined,
+          })
+        ).results;
+      } catch (e) {
+        // The step's own check under the lock: a kernel with the extra manifest synced after ours
+        if (e instanceof BootstrapExtraMismatchError) return { mismatch: e.traces };
+        throw e;
+      }
+    },
+  );
+}
+
+async function applyBootstrapReviewAtStart(
+  opts: { dir?: string; manifest?: string; extraManifest?: string },
+  log: KernelLogger,
+  env: NodeJS.ProcessEnv,
+): Promise<void> {
+  await withOpened(
+    log,
+    env,
+    (config) => openCatalogCli(config, log),
+    async (cli) => {
+      const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
+      const manifest = await loadBootstrapManifest({
+        ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
+        ...(extraManifest !== undefined && { extraManifest }),
+      });
+      // as at a kernel start: the preseed, or autoApprove outside production
+      await cli.bootstrapReview.atStart({
+        manifest,
+        dir: bootstrapDirOf(cli.config, opts.dir),
+        declared: true,
+        // the batch's optional pins the first pass could not install are fetched, so the
+        // review is complete and matches the preseed (as `bootstrap approve` reads it)
+        network: true,
+      });
+    },
+  );
+}
+
+function reportSecondPassFailure(e2: BootstrapFailedError, io: BootstrapIo): number {
+  for (const r of e2.results) io.stdout.write(entryLine(r));
+  if (e2.held.length > 0) {
+    // A held upgrade keeps its serving revision, but the operator must act: approve the
+    // batch, then run the step again (an exit 0 here would let init pass as if done)
+    for (const f of e2.failures) {
+      io.stderr.write(`capybara: bootstrap: ${f.name}: ${f.message}\n`);
+    }
+    io.stderr.write(
+      "capybara: bootstrap: upgrades wait for the batch's approval; the installs stay on the revisions that serve now. Nothing is recorded as done\n",
+    );
+    return 1;
+  }
+  for (const f of e2.failures) {
+    io.stderr.write(`capybara: bootstrap: warning: ${f.name}: ${f.message}\n`);
+  }
+  io.stderr.write(
+    "capybara: bootstrap: warning: optional or builtin plugins could not be installed; the required ones are, so the deployment can serve. Nothing is recorded as done: the next bootstrap or start retries them\n",
+  );
+  return 0;
+}
+
+function reportBootstrapOutcome(
+  results: BootstrapPassResult,
+  sha: string,
+  io: BootstrapIo,
+): number {
+  if (typeof results === "object" && "mismatch" in results) {
+    io.stderr.write(
+      `capybara: bootstrap: ${missingExtraManifestMessage(results.mismatch)}; refusing to run the bootstrap step\n`,
+    );
+    return 1;
+  }
+  if (results === "done") {
+    io.stdout.write(
+      `Bootstrap already done for this manifest (sha256 ${sha.slice(0, 12)}); nothing to do.\n`,
+    );
+    return 0;
+  }
+  for (const r of results) io.stdout.write(entryLine(r));
+  io.stdout.write(`Bootstrap done (manifest sha256 ${sha.slice(0, 12)}).\n`);
+  return 0;
+}
+
+function reportBootstrapError(e: unknown, io: BootstrapIo): number {
+  if (e instanceof BootstrapFailedError) {
+    for (const f of e.failures) {
+      io.stderr.write(
+        `capybara: bootstrap: ${f.name}${f.required ? " (required)" : ""}: ${f.message}\n`,
+      );
+    }
+    io.stderr.write("capybara: bootstrap failed; nothing is recorded as done\n");
+    return 1;
+  }
+  io.stderr.write(`capybara: bootstrap failed: ${errMsg(e)}\n`);
+  return 1;
+}
+
 export async function runBootstrap(
   opts: { dir?: string; manifest?: string; extraManifest?: string },
   log: KernelLogger,
@@ -101,69 +249,19 @@ export async function runBootstrap(
 ): Promise<number> {
   // Read inside the opened context: the extra manifest's default is a config key
   let sha = "";
-  const pass = (carry?: BootstrapEntryResult[], packages?: ReadonlyMap<string, Uint8Array>) =>
-    withOpened(
-      log,
-      env,
-      (config) => openCatalogCli(config, log),
-      async (cli) => {
-        const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
-        // Without an extra manifest while one left traces (config-managed marketplaces, or entries
-        // the last run took from one), the run would strip the extra entries' required / builtin
-        // under the built-in manifest's sha: refused
-        if (extraManifest === undefined) {
-          const traces = await cli.bootstrap.extraManifestTraces();
-          if (hasExtraManifestTraces(traces)) return { mismatch: traces };
-        }
-        // `--manifest` validates CLI bootstrap installs against that file, while serving replicas
-        // always validate bootstrap pins against their built-in manifest (+ bootstrap.extraManifest).
-        if (opts.manifest !== undefined && carry === undefined) {
-          log.warn(
-            "bootstrap: --manifest overrides the CLI run only; serving replicas validate bootstrap pins against their built-in manifest",
-            { manifest: opts.manifest },
-          );
-        }
-        const manifest = await loadBootstrapManifest({
-          ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
-          ...(extraManifest !== undefined && { extraManifest }),
-        });
-        sha = bootstrapManifestSha256(manifest);
-        if (carry === undefined && (await cli.bootstrap.isDone(manifest))) return "done" as const;
-        const dir = bootstrapDirOf(cli.config, opts.dir);
-        try {
-          return (
-            await cli.bootstrap.run({
-              // git entries are read from their marketplace (no marketplace row needed)
-              manifest,
-              dir,
-              imports: cli.imports,
-              updater: cli.updater,
-              ...(carry !== undefined && { carry }),
-              // What the first pass obtained is not downloaded again
-              ...(packages !== undefined && { packages }),
-              // The first pass opens no object store a builtin entry's skills need: the second does
-              deferBuiltin: carry === undefined,
-            })
-          ).results;
-        } catch (e) {
-          // The step's own check under the lock: a kernel with the extra manifest synced after ours
-          if (e instanceof BootstrapExtraMismatchError) return { mismatch: e.traces };
-          throw e;
-        }
-      },
-    );
+  const setSha = (next: string) => {
+    sha = next;
+  };
   try {
-    let results: BootstrapEntryResult[] | "done" | { mismatch: ExtraManifestTraces };
+    let results: BootstrapPassResult;
     try {
-      results = await pass();
+      results = await runBootstrapPass(opts, log, env, setSha);
     } catch (e) {
       if (!(e instanceof BootstrapFailedError) || e.requiredFailed) throw e;
       if (e.failures.length > 0) {
         log.warn(
           "bootstrap: optional or builtin plugins could not be installed yet; trying once more",
-          {
-            failures: e.failures,
-          },
+          { failures: e.failures },
         );
       }
       // The second pass uses the object store the first installed, opened with the CLI context:
@@ -171,79 +269,17 @@ export async function runBootstrap(
       // the store's revision may serve it. Without either the store waits for `capybara bootstrap
       // approve`, and the entries needing it stay optional failures the next bootstrap or start
       // retries.
-      await withOpened(
-        log,
-        env,
-        (config) => openCatalogCli(config, log),
-        async (cli) => {
-          const extraManifest = bootstrapExtraManifestOf(cli.config, opts.extraManifest);
-          const manifest = await loadBootstrapManifest({
-            ...(opts.manifest !== undefined && { manifestFile: opts.manifest }),
-            ...(extraManifest !== undefined && { extraManifest }),
-          });
-          // as at a kernel start: the preseed, or autoApprove outside production
-          await cli.bootstrapReview.atStart({
-            manifest,
-            dir: bootstrapDirOf(cli.config, opts.dir),
-            declared: true,
-            // the batch's optional pins the first pass could not install are fetched, so the
-            // review is complete and matches the preseed (as `bootstrap approve` reads it)
-            network: true,
-          });
-        },
-      );
+      await applyBootstrapReviewAtStart(opts, log, env);
       try {
-        results = await pass(e.results, e.packages);
+        results = await runBootstrapPass(opts, log, env, setSha, e.results, e.packages);
       } catch (e2) {
         if (!(e2 instanceof BootstrapFailedError) || e2.requiredFailed) throw e2;
-        for (const r of e2.results) io.stdout.write(entryLine(r));
-        if (e2.held.length > 0) {
-          // A held upgrade keeps its serving revision, but the operator must act: approve the
-          // batch, then run the step again (an exit 0 here would let init pass as if done)
-          for (const f of e2.failures) {
-            io.stderr.write(`capybara: bootstrap: ${f.name}: ${f.message}\n`);
-          }
-          io.stderr.write(
-            "capybara: bootstrap: upgrades wait for the batch's approval; the installs stay on the revisions that serve now. Nothing is recorded as done\n",
-          );
-          return 1;
-        }
-        for (const f of e2.failures) {
-          io.stderr.write(`capybara: bootstrap: warning: ${f.name}: ${f.message}\n`);
-        }
-        io.stderr.write(
-          "capybara: bootstrap: warning: optional or builtin plugins could not be installed; the required ones are, so the deployment can serve. Nothing is recorded as done: the next bootstrap or start retries them\n",
-        );
-        return 0;
+        return reportSecondPassFailure(e2, io);
       }
     }
-    if (typeof results === "object" && "mismatch" in results) {
-      io.stderr.write(
-        `capybara: bootstrap: ${missingExtraManifestMessage(results.mismatch)}; refusing to run the bootstrap step\n`,
-      );
-      return 1;
-    }
-    if (results === "done") {
-      io.stdout.write(
-        `Bootstrap already done for this manifest (sha256 ${sha.slice(0, 12)}); nothing to do.\n`,
-      );
-      return 0;
-    }
-    for (const r of results) io.stdout.write(entryLine(r));
-    io.stdout.write(`Bootstrap done (manifest sha256 ${sha.slice(0, 12)}).\n`);
-    return 0;
+    return reportBootstrapOutcome(results, sha, io);
   } catch (e) {
-    if (e instanceof BootstrapFailedError) {
-      for (const f of e.failures) {
-        io.stderr.write(
-          `capybara: bootstrap: ${f.name}${f.required ? " (required)" : ""}: ${f.message}\n`,
-        );
-      }
-      io.stderr.write("capybara: bootstrap failed; nothing is recorded as done\n");
-      return 1;
-    }
-    io.stderr.write(`capybara: bootstrap failed: ${errMsg(e)}\n`);
-    return 1;
+    return reportBootstrapError(e, io);
   }
 }
 
@@ -301,68 +337,80 @@ const REALM_TEXT = {
   device: "device (runs outside the device sandbox as the device user)",
 } as const;
 
+function hostProfileText(host: BootstrapReview["host"]): string {
+  if (host === "personal_storage") {
+    return "personal storage isolated, no general isolation supervisor";
+  }
+  if (host === "available") return "isolation supervisor configured";
+  return "no isolation supervisor: every server extension needs full access (host.no-isolation)";
+}
+
+function entryRoleText(e: BootstrapReviewEntry): string {
+  if (e.origin === "config") return "config-declared";
+  if (e.required) return "required";
+  if (e.builtin) return "builtin";
+  return `optional, scope ${e.scope}`;
+}
+
+function appendCleanupLines(out: string[], review: BootstrapReview): void {
+  if (!review.cleanup) return;
+  out.push(
+    "Personal storage allows the kernel to finish the original Create response and abort that upload once on the same guarded connection within five seconds of cancellation.",
+  );
+  if (review.cleanup.scope === "private") {
+    out.push(
+      "The independent private route grant can be withdrawn even after the extension is revoked.",
+    );
+  }
+  out.push(JSON.stringify(review.cleanup), "");
+  if (review.cleanupEpoch) {
+    out.push(
+      `Cleanup epoch: ${review.cleanupEpoch}`,
+      "A new grant may only unblock bootstrap. If cleanup is deferred, review and approve again after migration.",
+      `To replace or restore cleanup consent: capybara bootstrap approve --review-hash ${review.hash} --cleanup-epoch ${review.cleanupEpoch}`,
+      "",
+    );
+  }
+}
+
+function appendReviewEntryLines(out: string[], e: BootstrapReviewEntry): void {
+  const from = e.origin === "extra" ? ", extra manifest" : "";
+  out.push(
+    `${e.name} ${e.version} (${entryRoleText(e)}${from}; sha512 ${e.sha512.slice(0, 16)}): ${STATUS_TEXT[e.status]}${e.problem !== undefined ? `: ${e.problem}` : ""}`,
+  );
+  const revoked = e.revocations?.disabledKeys ?? [];
+  if (revoked.length > 0) {
+    out.push(
+      `  revoked: ${revoked.join(", ")}${e.serving === false ? " (it does not serve)" : ""}; --restore ${e.name} restores them`,
+    );
+  }
+  if (e.replaces !== undefined) {
+    out.push(
+      `  replaces generation ${e.replaces} (${e.replacesReason === "scope" ? "narrower scope" : "a key or realm it never reviewed"}); its revocations carry over`,
+    );
+  }
+  const d = e.display;
+  if (!d) return;
+  for (const [realm, forcing] of Object.entries(d.execution.realms)) {
+    out.push(
+      `  ! FULL ACCESS ${REALM_TEXT[realm as keyof typeof REALM_TEXT]}; org scope cannot confine it. Forced by: ${forcing.join(", ")}`,
+    );
+  }
+  for (const row of d.rows) {
+    const change = d.previous ? ` [${row.change}]` : "";
+    out.push(`  ${row.risk ?? "?"}  ${row.key}${change}: ${row.en}`);
+  }
+  for (const key of d.missingPurposes) {
+    out.push(`  ?  ${key}: no purpose (Republish with purposes)`);
+  }
+  for (const key of d.removed) out.push(`  -  ${key}`);
+}
+
 /** The review's lines: per revision its identity, status, full access first, then the rows. */
 export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): string[] {
-  const out = [
-    `Bootstrap review (host profile: ${review.host === "personal_storage" ? "personal storage isolated, no general isolation supervisor" : review.host === "available" ? "isolation supervisor configured" : "no isolation supervisor: every server extension needs full access (host.no-isolation)"})`,
-    "",
-  ];
-  if (review.cleanup) {
-    out.push(
-      "Personal storage allows the kernel to finish the original Create response and abort that upload once on the same guarded connection within five seconds of cancellation.",
-    );
-    if (review.cleanup.scope === "private")
-      out.push(
-        "The independent private route grant can be withdrawn even after the extension is revoked.",
-      );
-    out.push(JSON.stringify(review.cleanup), "");
-    if (review.cleanupEpoch)
-      out.push(
-        `Cleanup epoch: ${review.cleanupEpoch}`,
-        "A new grant may only unblock bootstrap. If cleanup is deferred, review and approve again after migration.",
-        `To replace or restore cleanup consent: capybara bootstrap approve --review-hash ${review.hash} --cleanup-epoch ${review.cleanupEpoch}`,
-        "",
-      );
-  }
-  for (const e of review.entries) {
-    const role =
-      e.origin === "config"
-        ? "config-declared"
-        : e.required
-          ? "required"
-          : e.builtin
-            ? "builtin"
-            : `optional, scope ${e.scope}`;
-    const from = e.origin === "extra" ? ", extra manifest" : "";
-    out.push(
-      `${e.name} ${e.version} (${role}${from}; sha512 ${e.sha512.slice(0, 16)}): ${STATUS_TEXT[e.status]}${e.problem !== undefined ? `: ${e.problem}` : ""}`,
-    );
-    const revoked = e.revocations?.disabledKeys ?? [];
-    if (revoked.length > 0) {
-      out.push(
-        `  revoked: ${revoked.join(", ")}${e.serving === false ? " (it does not serve)" : ""}; --restore ${e.name} restores them`,
-      );
-    }
-    if (e.replaces !== undefined) {
-      out.push(
-        `  replaces generation ${e.replaces} (${e.replacesReason === "scope" ? "narrower scope" : "a key or realm it never reviewed"}); its revocations carry over`,
-      );
-    }
-    const d = e.display;
-    if (!d) continue;
-    for (const [realm, forcing] of Object.entries(d.execution.realms)) {
-      out.push(
-        `  ! FULL ACCESS ${REALM_TEXT[realm as keyof typeof REALM_TEXT]}; org scope cannot confine it. Forced by: ${forcing.join(", ")}`,
-      );
-    }
-    for (const row of d.rows) {
-      const change = d.previous ? ` [${row.change}]` : "";
-      out.push(`  ${row.risk ?? "?"}  ${row.key}${change}: ${row.en}`);
-    }
-    for (const key of d.missingPurposes)
-      out.push(`  ?  ${key}: no purpose (Republish with purposes)`);
-    for (const key of d.removed) out.push(`  -  ${key}`);
-  }
+  const out = [`Bootstrap review (host profile: ${hostProfileText(review.host)})`, ""];
+  appendCleanupLines(out, review);
+  for (const e of review.entries) appendReviewEntryLines(out, e);
   out.push("");
   if (gate.missingRequired.length > 0) {
     out.push(
@@ -373,8 +421,9 @@ export function reviewLines(review: BootstrapReview, gate: BootstrapStartGate): 
         `  ${r.name} ${r.version} is granted but does not serve: revoked ${r.keys.join(", ")}`,
       );
     }
-    if (!review.cleanupEpoch || gate.command !== "capybara bootstrap review")
+    if (!review.cleanupEpoch || gate.command !== "capybara bootstrap review") {
       out.push(`  Run: ${gate.command}`);
+    }
   } else {
     out.push("Start gate: every required revision has a grant.");
   }
@@ -493,8 +542,11 @@ export async function runBootstrapApprove(
         );
       }
       if (done.cleanup === "deferred") return 0;
+      let summaryVerb = "Nothing left to approve in";
+      if (done.granted.length > 0) summaryVerb = "Approved";
+      else if ((done.restored?.length ?? 0) > 0) summaryVerb = "Restored revoked keys in";
       io.stdout.write(
-        `${done.granted.length > 0 ? "Approved" : (done.restored?.length ?? 0) > 0 ? "Restored revoked keys in" : "Nothing left to approve in"} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
+        `${summaryVerb} the bootstrap batch ${done.hash}${via === "config" ? " (operator config)" : ""}.\n`,
       );
       return 0;
     });

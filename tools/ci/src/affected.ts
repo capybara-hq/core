@@ -363,7 +363,7 @@ function closure(start: Iterable<string>, next: (dir: string) => string[]): Set<
   return seen;
 }
 
-export function planFromFiles(files: string[], ws: Workspace): Plan {
+function collectChangedPackages(files: string[], ws: Workspace): Set<string> | Plan {
   const changed = new Set<string>();
   for (const f of files.map((x) => x.trim()).filter((x) => x !== "")) {
     if (isRunAll(f)) return planAll(`run-everything trigger changed: ${f}`);
@@ -380,8 +380,10 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
     if (isDoc(f)) continue;
     return planAll(`file outside any workspace package: ${f}`);
   }
-  if (changed.size === 0) return planNone("docs-only change");
+  return changed;
+}
 
+function buildWorkspaceGraph(ws: Workspace) {
   const byName = new Map(ws.packages.map((p) => [p.name, p]));
   const byDir = new Map(ws.packages.map((p) => [p.dir, p]));
   const dependents = new Map<string, string[]>();
@@ -396,22 +398,42 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
       const d = byName.get(n);
       return d === undefined ? [] : [d.dir];
     });
+  return { byDir, dependents, depsOf };
+}
 
-  // Tests: changed packages, their dependents, and packages whose tests load an affected plugin.
-  const affected = closure(changed, (d) => dependents.get(d) ?? []);
+function collectTestDirs(
+  files: string[],
+  ws: Workspace,
+  affected: Set<string>,
+  byDir: Map<string, WorkspacePackage>,
+  manifestChanged: boolean,
+): string[] {
   const tested = new Set(affected);
   for (const [root, plugins] of Object.entries(ws.testPlugins)) {
     if (!root.endsWith("/test")) continue;
     if (plugins.some((name) => affected.has(`plugins/${name}`))) tested.add(root.slice(0, -5));
   }
   for (const f of files) {
-    for (const cross of CROSS_TEST_INPUTS)
+    for (const cross of CROSS_TEST_INPUTS) {
       if (cross.match(f.trim())) for (const d of cross.dirs) tested.add(d);
+    }
   }
-  const manifestChanged = files.some((f) => f.trim() === BOOTSTRAP_MANIFEST);
   if (manifestChanged || affected.has(PACK_PLUGIN_DIR)) tested.add(CLI_DIR);
   tested.add(ALWAYS_WITH_TESTS);
-  const testDirs = [...tested].filter((d) => byDir.get(d)?.hasTests === true).sort();
+  return [...tested].filter((d) => byDir.get(d)?.hasTests === true).sort();
+}
+
+export function planFromFiles(files: string[], ws: Workspace): Plan {
+  const changedOrPlan = collectChangedPackages(files, ws);
+  if (!(changedOrPlan instanceof Set)) return changedOrPlan;
+  const changed = changedOrPlan;
+  if (changed.size === 0) return planNone("docs-only change");
+
+  const { byDir, dependents, depsOf } = buildWorkspaceGraph(ws);
+  // Tests: changed packages, their dependents, and packages whose tests load an affected plugin.
+  const affected = closure(changed, (d) => dependents.get(d) ?? []);
+  const manifestChanged = files.some((f) => f.trim() === BOOTSTRAP_MANIFEST);
+  const testDirs = collectTestDirs(files, ws, affected, byDir, manifestChanged);
 
   // web / visual / e2e / docker: run when any package they are built from or load changed.
   const hits = (roots: string[]) => [...closure(roots, depsOf)].some((d) => changed.has(d));
@@ -437,43 +459,42 @@ export function planFromFiles(files: string[], ws: Workspace): Plan {
   };
 }
 
-/** Reads the workspace packages (pnpm-workspace.yaml `dir/*` globs) and test-plugins.json. */
-export function loadWorkspace(root: string): Workspace {
-  const yaml = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
-  const block = /^packages:\n((?:[ \t]+-.*\n?)+)/m.exec(yaml);
-  if (block?.[1] === undefined) throw new Error("pnpm-workspace.yaml: no packages list");
-  const packages: WorkspacePackage[] = [];
-  for (const line of block[1].split("\n").filter((l) => l.trim() !== "")) {
-    const glob = /^\s+-\s+["']?([^"'\s]+)["']?\s*$/.exec(line)?.[1];
-    const base = glob === undefined ? undefined : /^([\w.-]+)\/\*$/.exec(glob)?.[1];
-    if (base === undefined)
-      throw new Error(`pnpm-workspace.yaml: unsupported entry ${line.trim()}`);
-    if (!existsSync(join(root, base))) continue;
-    for (const e of readdirSync(join(root, base), { withFileTypes: true })) {
-      const dir = `${base}/${e.name}`;
-      const manifest = join(root, dir, "package.json");
-      if (!e.isDirectory() || !existsSync(manifest)) continue;
-      const pkg = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
-      const deps = new Set<string>();
-      for (const kind of [
-        "dependencies",
-        "devDependencies",
-        "peerDependencies",
-        "optionalDependencies",
-      ]) {
-        for (const n of Object.keys((pkg[kind] as Record<string, string> | undefined) ?? {})) {
-          deps.add(n);
-        }
-      }
-      packages.push({
-        dir,
-        name: String(pkg.name),
-        deps: [...deps].sort(),
-        hasTests: existsSync(join(root, dir, "test")),
-      });
+const DEP_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+
+function readPackageDeps(pkg: Record<string, unknown>): string[] {
+  const deps = new Set<string>();
+  for (const kind of DEP_FIELDS) {
+    for (const n of Object.keys((pkg[kind] as Record<string, string> | undefined) ?? {})) {
+      deps.add(n);
     }
   }
-  packages.sort((a, b) => a.dir.localeCompare(b.dir));
+  return [...deps].sort();
+}
+
+function readWorkspaceBasePackages(root: string, base: string): WorkspacePackage[] {
+  if (!existsSync(join(root, base))) return [];
+  const found: WorkspacePackage[] = [];
+  for (const e of readdirSync(join(root, base), { withFileTypes: true })) {
+    const dir = `${base}/${e.name}`;
+    const manifest = join(root, dir, "package.json");
+    if (!e.isDirectory() || !existsSync(manifest)) continue;
+    const pkg = JSON.parse(readFileSync(manifest, "utf8")) as Record<string, unknown>;
+    found.push({
+      dir,
+      name: String(pkg.name),
+      deps: readPackageDeps(pkg),
+      hasTests: existsSync(join(root, dir, "test")),
+    });
+  }
+  return found;
+}
+
+function loadTestPlugins(root: string): Record<string, string[]> {
   const raw = JSON.parse(readFileSync(join(root, "tools/ci/test-plugins.json"), "utf8")) as Record<
     string,
     unknown
@@ -486,7 +507,25 @@ export function loadWorkspace(root: string): Workspace {
     }
     testPlugins[k] = v;
   }
-  return { packages, testPlugins };
+  return testPlugins;
+}
+
+/** Reads the workspace packages (pnpm-workspace.yaml `dir/*` globs) and test-plugins.json. */
+export function loadWorkspace(root: string): Workspace {
+  const yaml = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
+  const block = /^packages:\n((?:[ \t]+-.*\n?)+)/m.exec(yaml);
+  if (block?.[1] === undefined) throw new Error("pnpm-workspace.yaml: no packages list");
+  const packages: WorkspacePackage[] = [];
+  for (const line of block[1].split("\n").filter((l) => l.trim() !== "")) {
+    const glob = /^\s+-\s+["']?([^"'\s]+)["']?\s*$/.exec(line)?.[1];
+    const base = glob === undefined ? undefined : /^([\w.-]+)\/\*$/.exec(glob)?.[1];
+    if (base === undefined) {
+      throw new Error(`pnpm-workspace.yaml: unsupported entry ${line.trim()}`);
+    }
+    packages.push(...readWorkspaceBasePackages(root, base));
+  }
+  packages.sort((a, b) => a.dir.localeCompare(b.dir));
+  return { packages, testPlugins: loadTestPlugins(root) };
 }
 
 /** GitHub Actions step outputs for a plan. */

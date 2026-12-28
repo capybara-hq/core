@@ -35,68 +35,81 @@ function digest(value) {
   return Buffer.from(value.slice(7), "base64").toString("hex");
 }
 
+function resolveWorkspaceEdge(repo, arm, key, name, version, edges) {
+  const part = name.split("/")[1];
+  assert(workspace.includes(part) && key.startsWith("local/"));
+  let substituted = 0;
+  if (repo === "plugins") {
+    const rc = (
+      arm === "C" ? { "plugin-sdk": 134, testing: 97 } : { "plugin-sdk": 130, testing: 91 }
+    )[part];
+    assert(rc);
+    assert.equal(version.split("(")[0], `0.1.0-rc.${rc}`);
+    substituted = 1;
+  } else {
+    assert.equal(version, `link:../${part}`);
+  }
+  edges[name] = `local/packages/${part}`;
+  return substituted;
+}
+
 // Keep the snapshot suffix (including transitive peers) and the repository in every key.
 export function graph(locks, arm) {
-  const nodes = {},
-    links = {},
-    omitted = {};
+  const nodes = {};
+  const links = {};
+  const omitted = {};
   let substitutions = 0;
+  function visitEdge(repo, key, group, name, ref, edges) {
+    if (key === "local/tools" && !tools.includes(name)) return;
+    assert(!Object.hasOwn(edges, name));
+    const version = typeof ref === "string" ? ref : ref.version;
+    if (name.startsWith("@capybara-hq/")) {
+      substitutions += resolveWorkspaceEdge(repo, arm, key, name, version, edges);
+      return;
+    }
+    const lock = locks[repo];
+    const snap = Object.hasOwn(lock.snapshots, `${name}@${version}`)
+      ? `${name}@${version}`
+      : version;
+    const actual = snap.split("(")[0];
+    const row = lock.packages[actual];
+    assert(row && !snap.includes("patch_hash=") && !actual.startsWith("@capybara-hq/"));
+    if (
+      Object.entries({ os: "linux", cpu: "x64", libc: "glibc" }).some(
+        ([k, v]) => row[k] && !row[k].includes(v),
+      )
+    ) {
+      assert.equal(group, "optionalDependencies");
+      omitted[`${key}/${name}`] = snap;
+      return;
+    }
+    const sri = row.resolution.integrity;
+    digest(sri);
+    const id = `${repo}/${snap}`;
+    edges[name] = id;
+    if (!nodes[id]) {
+      nodes[id] = { actual, sri };
+      visit(repo, id, lock.snapshots[snap]);
+    }
+  }
   function visit(repo, key, entry) {
     assert(entry);
     const edges = {};
     links[key] = edges;
     for (const group of groups) {
       for (const [name, ref] of Object.entries(entry[group] ?? {})) {
-        if (key === "local/tools" && !tools.includes(name)) continue;
-        assert(!Object.hasOwn(edges, name));
-        const version = typeof ref === "string" ? ref : ref.version;
-        if (name.startsWith("@capybara-hq/")) {
-          const part = name.split("/")[1];
-          assert(workspace.includes(part) && key.startsWith("local/"));
-          if (repo === "plugins") {
-            const rc = (
-              arm === "C" ? { "plugin-sdk": 134, testing: 97 } : { "plugin-sdk": 130, testing: 91 }
-            )[part];
-            assert(rc);
-            assert.equal(version.split("(")[0], `0.1.0-rc.${rc}`);
-            substitutions++;
-          } else assert.equal(version, `link:../${part}`);
-          edges[name] = `local/packages/${part}`;
-          continue;
-        }
-        const lock = locks[repo];
-        const snap = Object.hasOwn(lock.snapshots, `${name}@${version}`)
-          ? `${name}@${version}`
-          : version;
-        const actual = snap.split("(")[0];
-        const row = lock.packages[actual];
-        assert(row && !snap.includes("patch_hash=") && !actual.startsWith("@capybara-hq/"));
-        if (
-          Object.entries({ os: "linux", cpu: "x64", libc: "glibc" }).some(
-            ([k, v]) => row[k] && !row[k].includes(v),
-          )
-        ) {
-          assert.equal(group, "optionalDependencies");
-          omitted[`${key}/${name}`] = snap;
-          continue;
-        }
-        const sri = row.resolution.integrity;
-        digest(sri);
-        const id = `${repo}/${snap}`;
-        edges[name] = id;
-        if (!nodes[id]) {
-          nodes[id] = { actual, sri };
-          visit(repo, id, lock.snapshots[snap]);
-        }
+        visitEdge(repo, key, group, name, ref, edges);
       }
     }
   }
-  for (const item of workspace)
+  for (const item of workspace) {
     visit("core", `local/packages/${item}`, locks.core.importers[`packages/${item}`]);
+  }
   visit("core", "local/tools", locks.core.importers["."]);
   assert.equal(Object.keys(links["local/tools"]).length, tools.length);
-  for (const item of providers)
+  for (const item of providers) {
     visit("plugins", `local/plugins/${item}`, locks.plugins.importers[`plugins/${item}`]);
+  }
   assert.equal(substitutions, 6);
   return { nodes, links, omitted };
 }
@@ -197,50 +210,64 @@ export function sourceEvidence(original, projected, pins) {
   return evidence;
 }
 
+function repoForArm(arm) {
+  if (arm === "") return "core";
+  if (arm === "C") return "C";
+  return "AB";
+}
+
+function rewriteArmAFile(build, name, key, bytes, helper, projected) {
+  for (const p of providers) {
+    if (name !== `plugins/${p}/src/${p === "bailian" ? "config" : "index"}.ts`) continue;
+    const rewritten = rewrite(bytes.toString(), { ark: 5, bailian: 1, deepseek: 2 }[p]);
+    assert.equal(sha(rewritten), expected[p]);
+    const file = `${dirname(key)}/historical-fetch.ts`;
+    publish(build, file, helper);
+    projected[file] = sha(helper);
+    return rewritten;
+  }
+  return bytes;
+}
+
+function projectArmSources(build, arm, helper, original, projected) {
+  const repo = repoForArm(arm);
+  const dirs = arm ? providers.map((p) => `plugins/${p}`) : workspace.map((p) => `packages/${p}`);
+  const selected = [
+    "tsconfig.base.json",
+    ...dirs.flatMap((dir) =>
+      ["src", "tsconfig.json", "package.json"].map((file) => `${dir}/${file}`),
+    ),
+  ];
+  if (arm === "C") selected.push(...dirs.map((dir) => `${dir}/test/fixtures.ts`));
+  const rows = execFileSync("git", ["-C", repo, "ls-tree", "-rz", "HEAD", "--", ...selected], {
+    encoding: "utf8",
+  }).split("\0");
+  for (const row of rows.filter(Boolean)) {
+    const [, oid, name] = row.match(/^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/);
+    const key = join(arm, name);
+    let bytes = readFileSync(join(repo, name));
+    assert.equal(
+      createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+      oid,
+    );
+    original[key] = sha(bytes);
+    if (key === poolPath) bytes = replacePool(bytes, readFileSync("pool.ts"));
+    if (arm === "A") bytes = rewriteArmAFile(build, name, key, bytes, helper, projected);
+    publish(build, key, bytes);
+    projected[key] = sha(bytes);
+  }
+}
+
 function sources(build) {
-  const original = {},
-    projected = {};
+  const original = {};
+  const projected = {};
   const helper = readFileSync("historical.ts", "utf8").replace(
     '"./net.js"',
     '"@capybara-hq/plugin-sdk"',
   );
   assert.equal(sha(helper), expected.helper);
   for (const arm of ["", ...arms]) {
-    const repo = arm === "" ? "core" : arm === "C" ? "C" : "AB";
-    const dirs = arm ? providers.map((p) => `plugins/${p}`) : workspace.map((p) => `packages/${p}`);
-    const selected = [
-      "tsconfig.base.json",
-      ...dirs.flatMap((dir) =>
-        ["src", "tsconfig.json", "package.json"].map((file) => `${dir}/${file}`),
-      ),
-    ];
-    if (arm === "C") selected.push(...dirs.map((dir) => `${dir}/test/fixtures.ts`));
-    const rows = execFileSync("git", ["-C", repo, "ls-tree", "-rz", "HEAD", "--", ...selected], {
-      encoding: "utf8",
-    }).split("\0");
-    for (const row of rows.filter(Boolean)) {
-      const [, oid, name] = row.match(/^100(?:644|755) blob ([a-f0-9]{40})\t(.+)$/);
-      const key = join(arm, name);
-      let bytes = readFileSync(join(repo, name));
-      assert.equal(
-        createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
-        oid,
-      );
-      original[key] = sha(bytes);
-      if (key === poolPath) bytes = replacePool(bytes, readFileSync("pool.ts"));
-      if (arm === "A") {
-        for (const p of providers) {
-          if (name !== `plugins/${p}/src/${p === "bailian" ? "config" : "index"}.ts`) continue;
-          bytes = rewrite(bytes.toString(), { ark: 5, bailian: 1, deepseek: 2 }[p]);
-          assert.equal(sha(bytes), expected[p]);
-          const file = `${dirname(key)}/historical-fetch.ts`;
-          publish(build, file, helper);
-          projected[file] = sha(helper);
-        }
-      }
-      publish(build, key, bytes);
-      projected[key] = sha(bytes);
-    }
+    projectArmSources(build, arm, helper, original, projected);
   }
   assert.equal(Object.keys(projected).length, 2049);
   return { original, projected };

@@ -82,6 +82,16 @@ async function measureGuard(env: NodeJS.ProcessEnv): Promise<DeviceEngineMeasure
   }
 }
 
+function engineSocketProblem(s: EngineSocketStat): string | undefined {
+  if (!s.isSocket) return "is not a socket";
+  if (s.uid !== 0) return "is not owned by root";
+  if (s.gid === 0) {
+    return "is owned by gid 0: the device-engine guard refuses it (Docker Desktop's root:root). Linux hosts with root:docker are fine";
+  }
+  if ((s.mode & 0o002) !== 0) return "is writable by others";
+  return undefined;
+}
+
 /**
  * The guard's own socket rule (spec §2.2, S6): a socket owned by root and a non-zero docker
  * group, not writable by others. Docker Desktop's socket is root:root, which the guard refuses.
@@ -96,15 +106,7 @@ export function describeEngineSocket(
       line: `Device Engine socket: ${path} not found (Docker devices need it on this host)`,
     };
   const mode = (s.mode & 0o777).toString(8).padStart(4, "0");
-  const problem = !s.isSocket
-    ? "is not a socket"
-    : s.uid !== 0
-      ? "is not owned by root"
-      : s.gid === 0
-        ? "is owned by gid 0: the device-engine guard refuses it (Docker Desktop's root:root). Linux hosts with root:docker are fine"
-        : (s.mode & 0o002) !== 0
-          ? "is writable by others"
-          : undefined;
+  const problem = engineSocketProblem(s);
   return problem === undefined
     ? {
         ok: true,
@@ -113,14 +115,20 @@ export function describeEngineSocket(
     : { ok: false, line: `Device Engine socket: ${path} ${problem}` };
 }
 
+function guardErrorDetail(error: unknown): string {
+  const e = error as { message?: unknown; details?: { reason?: unknown }[] };
+  const reason = e?.details?.[0]?.reason;
+  if (typeof reason === "string") return reason;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+
 /** What one attest through sandbox-proxy says about the guard: never a tag or an ID. */
 export function describeGuardCheck(
   result: { measured: DeviceEngineMeasurement } | { error: unknown },
 ): string {
   if ("error" in result) {
-    const e = result.error as { message?: unknown; details?: { reason?: unknown }[] };
-    const reason = e?.details?.[0]?.reason;
-    return `Device Engine guard: not reachable or refused (${typeof reason === "string" ? reason : e instanceof Error ? e.message : String(e)})`;
+    return `Device Engine guard: not reachable or refused (${guardErrorDetail(result.error)})`;
   }
   const m = result.measured;
   return m.allowMissingSourceForTests
@@ -299,6 +307,72 @@ function spawnPrecheck(
   });
 }
 
+async function runDoctorInContainer(
+  options: { precheckArgs: readonly string[] },
+  io: Pick<CliIo, "stdout" | "stderr" | "env">,
+  deps: Pick<DoctorIsolationDeps, "version" | "pairingState" | "guardCheck">,
+): Promise<number> {
+  // Inside a kernel container: the pairing record (PostgreSQL) is readable, the host is not.
+  try {
+    for (const line of describePairing(await deps.pairingState(io.env)))
+      io.stdout.write(`${line}\n`);
+  } catch (e) {
+    io.stdout.write(
+      `Device Engine pairing: unavailable here (${e instanceof Error ? e.message : String(e)})\n`,
+    );
+  }
+  // The guard socket end to end: sandbox-proxy, then the guard's challenge and attest.
+  const check = await deps.guardCheck(io.env).then(
+    (measured) => ({ measured }),
+    (error: unknown) => ({ error }),
+  );
+  io.stdout.write(`${describeGuardCheck(check)}\n`);
+  for (const line of appArmorNote(undefined)) io.stdout.write(`${line}\n`);
+  const command = hostIsolationPrecheckCommand(deps.version, options.precheckArgs);
+  io.stderr.write(
+    "capybara doctor isolation must run on the Docker host, not inside a container.\n" +
+      "A container shares the kernel but cannot inspect the host's cgroup view, Docker contexts, " +
+      "dedicated Engine socket, or state directory mount.\n\n" +
+      "Run the read-only host precheck on the Docker host instead:\n" +
+      `  ${command}\n\n` +
+      "See https://github.com/capybara-hq/core/blob/main/docs/deploy/README.md#host-preflight\n",
+  );
+  return 1;
+}
+
+function checkHostGuardAndSocket(
+  precheckArgs: readonly string[],
+  io: Pick<CliIo, "stdout" | "stderr" | "env">,
+  readFile: (path: string) => string | undefined,
+  engineSocket: (path: string) => EngineSocketStat | undefined,
+): boolean {
+  // On the host: the AppArmor rule against this host's SELinux state, and the guard's test switch
+  // in the compose directory's .env (the guard's environment comes from it; C2b wires the guard).
+  const enforce = readFile("/sys/fs/selinux/enforce");
+  for (const line of appArmorNote(enforce !== undefined && enforce.trim() === "1")) {
+    io.stdout.write(`${line}\n`);
+  }
+  const dir = composeDir(precheckArgs);
+  const envPath = join(dir, ".env");
+  const allowMissing =
+    envFileValue(readFile(envPath), ALLOW_MISSING_SOURCE) ?? io.env[ALLOW_MISSING_SOURCE];
+  let flagged = false;
+  if (allowMissing?.trim().toLowerCase() === "true") {
+    flagged = true;
+    io.stderr.write(
+      `Device Engine guard: ${ALLOW_MISSING_SOURCE}=true (${envPath}). The guard then accepts requests without sandbox-proxy's source header, which only tests may do. Remove it and restart the guard.\n`,
+    );
+  } else {
+    io.stdout.write(
+      `Device Engine guard: ${ALLOW_MISSING_SOURCE}: not set in ${envPath} (the guard requires the source header)\n`,
+    );
+  }
+  const socket = describeEngineSocket(DOCKER_SOCKET, engineSocket(DOCKER_SOCKET));
+  (socket.ok ? io.stdout : io.stderr).write(`${socket.line}\n`);
+  if (!socket.ok) flagged = true;
+  return flagged;
+}
+
 /**
  * Runs the host isolation precheck (`docker/isolation-host/setup.sh precheck`) from a host
  * checkout. Inside a container it refuses to guess host capabilities and prints the standalone
@@ -319,31 +393,7 @@ export async function runDoctorIsolation(
 
   const container = detectContainer({ fileExists, readFile, env: io.env });
   if (container !== undefined) {
-    // Inside a kernel container: the pairing record (PostgreSQL) is readable, the host is not.
-    try {
-      for (const line of describePairing(await pairingState(io.env))) io.stdout.write(`${line}\n`);
-    } catch (e) {
-      io.stdout.write(
-        `Device Engine pairing: unavailable here (${e instanceof Error ? e.message : String(e)})\n`,
-      );
-    }
-    // The guard socket end to end: sandbox-proxy, then the guard's challenge and attest.
-    const check = await guardCheck(io.env).then(
-      (measured) => ({ measured }),
-      (error: unknown) => ({ error }),
-    );
-    io.stdout.write(`${describeGuardCheck(check)}\n`);
-    for (const line of appArmorNote(undefined)) io.stdout.write(`${line}\n`);
-    const command = hostIsolationPrecheckCommand(version, options.precheckArgs);
-    io.stderr.write(
-      "capybara doctor isolation must run on the Docker host, not inside a container.\n" +
-        "A container shares the kernel but cannot inspect the host's cgroup view, Docker contexts, " +
-        "dedicated Engine socket, or state directory mount.\n\n" +
-        "Run the read-only host precheck on the Docker host instead:\n" +
-        `  ${command}\n\n` +
-        "See https://github.com/capybara-hq/core/blob/main/docs/deploy/README.md#host-preflight\n",
-    );
-    return 1;
+    return runDoctorInContainer(options, io, { version, pairingState, guardCheck });
   }
 
   const scriptPath =
@@ -358,29 +408,7 @@ export async function runDoctorIsolation(
     return 1;
   }
 
-  // On the host: the AppArmor rule against this host's SELinux state, and the guard's test switch
-  // in the compose directory's .env (the guard's environment comes from it; C2b wires the guard).
-  const enforce = readFile("/sys/fs/selinux/enforce");
-  for (const line of appArmorNote(enforce !== undefined && enforce.trim() === "1"))
-    io.stdout.write(`${line}\n`);
-  const dir = composeDir(options.precheckArgs);
-  const envPath = join(dir, ".env");
-  const allowMissing =
-    envFileValue(readFile(envPath), ALLOW_MISSING_SOURCE) ?? io.env[ALLOW_MISSING_SOURCE];
-  let flagged = false;
-  if (allowMissing?.trim().toLowerCase() === "true") {
-    flagged = true;
-    io.stderr.write(
-      `Device Engine guard: ${ALLOW_MISSING_SOURCE}=true (${envPath}). The guard then accepts requests without sandbox-proxy's source header, which only tests may do. Remove it and restart the guard.\n`,
-    );
-  } else {
-    io.stdout.write(
-      `Device Engine guard: ${ALLOW_MISSING_SOURCE}: not set in ${envPath} (the guard requires the source header)\n`,
-    );
-  }
-  const socket = describeEngineSocket(DOCKER_SOCKET, engineSocket(DOCKER_SOCKET));
-  (socket.ok ? io.stdout : io.stderr).write(`${socket.line}\n`);
-  if (!socket.ok) flagged = true;
+  const flagged = checkHostGuardAndSocket(options.precheckArgs, io, readFile, engineSocket);
   const code = await runScript(scriptPath, options.precheckArgs, io);
   return flagged && code === 0 ? 1 : code;
 }

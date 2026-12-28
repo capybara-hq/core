@@ -397,29 +397,36 @@ export function modulesEvidence(data) {
   return data;
 }
 
+function appendControlKind(ordered, kind, provider, arm) {
+  const push = (phase, extra) => ordered.push({ provider, arm, phase, ...extra });
+  if (kind === "routing") {
+    for (const phase of ["discovery", "routing", "routing", "mismatch"]) push(phase);
+  } else if (kind === "deny") {
+    push("deny");
+  } else {
+    push("prime");
+    if (["pressure", "waiter"].includes(kind)) push("establish");
+    else for (let repetition = 0; repetition < 30; repetition++) push(kind, { repetition });
+    push(kind);
+  }
+  push("drain");
+}
+
 export function controlOrder() {
   const ordered = [];
   for (const kind of ["routing", "deny", "pressure", "headers", "partial", "early", "waiter"]) {
     for (const provider of ["ark", "bailian", "deepseek"]) {
       for (const arm of "ABC") {
         if (arm === "A" && ["deny", "pressure", "waiter"].includes(kind)) continue;
-        const push = (phase, extra) => ordered.push({ provider, arm, phase, ...extra });
-        if (kind === "routing")
-          for (const phase of ["discovery", "routing", "routing", "mismatch"]) push(phase);
-        else if (kind === "deny") push("deny");
-        else {
-          push("prime");
-          if (["pressure", "waiter"].includes(kind)) push("establish");
-          else for (let repetition = 0; repetition < 30; repetition++) push(kind, { repetition });
-          push(kind);
-        }
-        push("drain");
+        appendControlKind(ordered, kind, provider, arm);
       }
     }
   }
-  for (const { arm, provider, block, concurrency } of schedule)
-    for (const phase of ["discovery", "prime", "warmup", "measured", "drain"])
+  for (const { arm, provider, block, concurrency } of schedule) {
+    for (const phase of ["discovery", "prime", "warmup", "measured", "drain"]) {
       ordered.push({ arm, provider, block, concurrency, phase });
+    }
+  }
   return ordered;
 }
 export function checkControls(rows, complete) {
@@ -458,6 +465,26 @@ function validateHost(h) {
   assert.match(cpuHash, /^[a-f0-9]{64}$/);
   for (const n of [cores, available, memory]) assert(Number.isSafeInteger(n) && n > 0);
 }
+function inspectRawDirectory(root, identity, success, artifacts) {
+  const dir = join(root, "raw");
+  const index = canonical(join(dir, "index.json"));
+  const { hashes } = index;
+  assert.deepEqual(index, {
+    schema: "provider-results-v1",
+    identity,
+    hashes,
+    stopReason: success ? null : "collection-incomplete",
+  });
+  assert(Array.isArray(hashes) && hashes.length <= schedule.length);
+  assert.equal(readdirSync(dir).length, hashes.length + 1);
+  for (const [i, hash] of hashes.entries()) {
+    assert.match(hash, /^[a-f0-9]{64}$/);
+    assert.equal(hash, artifacts[`raw/${i}.jsonl`]);
+    checkRaw(readFileSync(join(dir, `${i}.jsonl`), "utf8"), i);
+  }
+  return dir;
+}
+
 export function inspect(root, id, sealed) {
   checkManifest(root, id, sealed);
   const artifacts = sealed.artifacts;
@@ -502,22 +529,7 @@ export function inspect(root, id, sealed) {
     checkControls(controls, true);
     verifyControls(controls);
   }
-  const dir = join(root, "raw");
-  const index = canonical(join(dir, "index.json"));
-  const { hashes } = index;
-  assert.deepEqual(index, {
-    schema: "provider-results-v1",
-    identity,
-    hashes,
-    stopReason: success ? null : "collection-incomplete",
-  });
-  assert(Array.isArray(hashes) && hashes.length <= schedule.length);
-  assert.equal(readdirSync(dir).length, hashes.length + 1);
-  for (const [i, hash] of hashes.entries()) {
-    assert.match(hash, /^[a-f0-9]{64}$/);
-    assert.equal(hash, artifacts[`raw/${i}.jsonl`]);
-    checkRaw(readFileSync(join(dir, `${i}.jsonl`), "utf8"), i);
-  }
+  const dir = inspectRawDirectory(root, identity, success, artifacts);
   const result = replay(dir, identity);
   assert(success || result.exitCode === 2);
   return result;

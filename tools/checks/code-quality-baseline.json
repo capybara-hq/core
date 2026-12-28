@@ -1,28 +1,4 @@
 {
-  "apps/capybara/src/args.ts": {
-    "complexFunctions": 1
-  },
-  "apps/capybara/src/commands/admin-grant.ts": {
-    "nestedTernaries": 1
-  },
-  "apps/capybara/src/commands/bootstrap.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
-  "apps/capybara/src/commands/device-engine.ts": {
-    "nestedTernaries": 1
-  },
-  "apps/capybara/src/commands/doctor.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "apps/capybara/src/commands/extensions.ts": {
-    "nestedTernaries": 3
-  },
-  "apps/capybara/src/commands/plugins.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/admin/audit-log.service.ts": {
     "nestedTernaries": 2
   },
@@ -339,75 +315,6 @@
     "nestedTernaries": 2
   },
   "packages/kernel/src/ui/embed-tickets.ts": {
-    "complexFunctions": 1
-  },
-  "tools/ci/src/affected.ts": {
-    "complexFunctions": 2
-  },
-  "tools/ci/src/device-os-skips.ts": {
-    "complexFunctions": 1
-  },
-  "tools/ci/src/duration-shards.ts": {
-    "nestedTernaries": 1
-  },
-  "tools/dev/egress-latency-bench/run.mjs": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "tools/dev/provider-benchmark/client.mjs": {
-    "complexFunctions": 1
-  },
-  "tools/dev/provider-benchmark/controls.mjs": {
-    "complexFunctions": 2,
-    "nestedTernaries": 3
-  },
-  "tools/dev/provider-benchmark/identity.mjs": {
-    "nestedTernaries": 1
-  },
-  "tools/dev/provider-benchmark/project.mjs": {
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
-  "tools/dev/provider-benchmark/results.mjs": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "tools/dev/provider-benchmark/run.mjs": {
-    "complexFunctions": 1
-  },
-  "tools/dev/provider-benchmark/upstream.mjs": {
-    "complexFunctions": 1
-  },
-  "tools/dev/src/coverage-baseline.ts": {
-    "nestedTernaries": 2
-  },
-  "tools/dev/src/doctor.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
-  "tools/dev/src/runtime-ab/budget.ts": {
-    "complexFunctions": 2
-  },
-  "tools/dev/src/runtime-ab/occurrence.ts": {
-    "nestedTernaries": 3
-  },
-  "tools/dev/src/runtime-ab/stream.ts": {
-    "nestedTernaries": 1
-  },
-  "tools/dev/src/runtime-ab/trace.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "tools/dev/src/verify-run.ts": {
-    "complexFunctions": 1
-  },
-  "tools/release/src/bootstrap-preseed.ts": {
-    "nestedTernaries": 1
-  },
-  "tools/release/src/images.ts": {
-    "complexFunctions": 1
-  },
-  "tools/worktree/src/worktree.ts": {
     "complexFunctions": 1
   }
 }

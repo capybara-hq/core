@@ -454,6 +454,58 @@ function readBlock(dir, index, i, item) {
   return validateBlock(item, rows, close);
 }
 
+function exitCodeFor(complete, flagged) {
+  if (!complete) return 2;
+  return flagged ? 1 : 0;
+}
+
+function analyzeProvider(provider, blocks, invalid, cells, comparisons) {
+  let complete = true;
+  const parity = new Set(
+    blocks.flatMap((block, i) =>
+      block && schedule[i].provider === provider ? [JSON.stringify(block.parity)] : [],
+    ),
+  );
+  const parityFailed =
+    parity.size > 1 ||
+    invalid.some((x) => x.reason === wrongStream && schedule[x.index].provider === provider);
+  if (parityFailed) complete = false;
+  for (const concurrency of [1, 8, 32]) {
+    const arms = {};
+    for (const arm of "ABC") {
+      const key = { provider, concurrency, arm };
+      const group = blocks.filter((block, i) => block && sameBlock(key, schedule[i]));
+      const parityMismatch = group.some((block) => !sameBlock(group[0].parity, block.parity));
+      const valid = group.length === 6 && !parityMismatch;
+      cells.push({
+        ...key,
+        valid,
+        covered: group.length,
+        parityMismatch,
+        ...(valid ? summarize(group) : {}),
+      });
+      if (valid) arms[arm] = group;
+      else complete = false;
+    }
+    for (const [reference, candidate] of ["AB", "BC"]) {
+      const valid = Boolean(
+        arms[reference] &&
+          arms[candidate] &&
+          sameBlock(arms[reference][0].parity, arms[candidate][0].parity),
+      );
+      comparisons.push({
+        provider,
+        concurrency,
+        reference,
+        candidate,
+        valid,
+        ...(valid ? compare(arms[reference], arms[candidate]) : {}),
+      });
+    }
+  }
+  return { complete, parityFailed };
+}
+
 function analyze(dir, expected) {
   checkIdentity(expected);
   const raw = readFileSync(join(dir, "index.json"), "utf8");
@@ -488,55 +540,13 @@ function analyze(dir, expected) {
   complete &&= valid === 162;
   const parityFailures = [];
   for (const provider of providers) {
-    const parity = new Set(
-      blocks.flatMap((block, i) =>
-        block && schedule[i].provider === provider ? [JSON.stringify(block.parity)] : [],
-      ),
-    );
-    if (
-      parity.size > 1 ||
-      invalid.some((x) => x.reason === wrongStream && schedule[x.index].provider === provider)
-    ) {
-      complete = false;
-      parityFailures.push(provider);
-    }
-    for (const concurrency of [1, 8, 32]) {
-      const arms = {};
-      for (const arm of "ABC") {
-        const key = { provider, concurrency, arm };
-        const group = blocks.filter((block, i) => block && sameBlock(key, schedule[i]));
-        const parityMismatch = group.some((block) => !sameBlock(group[0].parity, block.parity));
-        const valid = group.length === 6 && !parityMismatch;
-        cells.push({
-          ...key,
-          valid,
-          covered: group.length,
-          parityMismatch,
-          ...(valid ? summarize(group) : {}),
-        });
-        if (valid) arms[arm] = group;
-        else complete = false;
-      }
-      for (const [reference, candidate] of ["AB", "BC"]) {
-        const valid = Boolean(
-          arms[reference] &&
-            arms[candidate] &&
-            sameBlock(arms[reference][0].parity, arms[candidate][0].parity),
-        );
-        comparisons.push({
-          provider,
-          concurrency,
-          reference,
-          candidate,
-          valid,
-          ...(valid ? compare(arms[reference], arms[candidate]) : {}),
-        });
-      }
-    }
+    const outcome = analyzeProvider(provider, blocks, invalid, cells, comparisons);
+    if (!outcome.complete) complete = false;
+    if (outcome.parityFailed) parityFailures.push(provider);
   }
   const flagged = comparisons.some((x) => x.flagged);
   return {
-    exitCode: complete ? (flagged ? 1 : 0) : 2,
+    exitCode: exitCodeFor(complete, flagged),
     identity: expected,
     indexHash: sha256(raw),
     stopReason: index.stopReason,

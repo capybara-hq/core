@@ -34,12 +34,12 @@ function kernelModuleKey(path: string): string | undefined {
   if (path === "total") return undefined;
   const normalized = path.replaceAll("\\", "/");
   const absoluteIndex = normalized.lastIndexOf(KERNEL_SRC_SEGMENT);
-  const rest =
-    absoluteIndex !== -1
-      ? normalized.slice(absoluteIndex + KERNEL_SRC_SEGMENT.length)
-      : normalized.startsWith(KERNEL_SRC_PREFIX)
-        ? normalized.slice(KERNEL_SRC_PREFIX.length)
-        : undefined;
+  let rest: string | undefined;
+  if (absoluteIndex !== -1) {
+    rest = normalized.slice(absoluteIndex + KERNEL_SRC_SEGMENT.length);
+  } else if (normalized.startsWith(KERNEL_SRC_PREFIX)) {
+    rest = normalized.slice(KERNEL_SRC_PREFIX.length);
+  }
   if (rest === undefined || rest === "") return undefined;
   return rest.split("/")[0] ?? rest;
 }
@@ -64,13 +64,19 @@ function formatPct(covered: number, total: number): string {
   return `${(Math.round((covered / total) * 1000) / 10).toFixed(1)}%`;
 }
 
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 /**
  * Renders the markdown baseline: one row per module aggregated by line totals. The `total` entry
  * and files outside `packages/kernel/src` are ignored; rows are sorted by module key.
  */
 export function renderCoverageBaseline(summary: CoverageSummary): string {
   const rows = [...aggregateModules(summary).entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a], [b]) => compareStrings(a, b))
     .map(
       ([key, { total, covered }]) =>
         `| ${key} | ${total} | ${covered} | ${formatPct(covered, total)} |`,

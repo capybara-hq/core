@@ -234,10 +234,7 @@ export async function measure(action, item, now, trace, chat, progress) {
   };
 }
 
-async function client({ build, item, origin, deny }) {
-  const { arm, provider, model } = item;
-  const { factory, scope, net, helper } = await loadClient(build, arm, provider);
-  const require = createRequire(`${build}/packages/kernel/package.json`);
+function createMetricsCollector(require, provider) {
   const { metrics } = require("@opentelemetry/api");
   const { MeterProvider, MetricReader } = require("@opentelemetry/sdk-metrics");
   class Local extends MetricReader {
@@ -247,7 +244,6 @@ async function client({ build, item, origin, deny }) {
   const reader = new Local();
   const meters = new MeterProvider({ readers: [reader] });
   assert(metrics.setGlobalMeterProvider(meters));
-  const { KernelConfigSchema } = await import(`${build}/packages/kernel/dist/config/schema.js`);
   async function stats() {
     const { resourceMetrics, errors } = await reader.collect();
     assert.equal(errors.length, 0);
@@ -264,6 +260,154 @@ async function client({ build, item, origin, deny }) {
     }
     return result;
   }
+  return { meters, stats };
+}
+
+function createRpcHandlers(ctx) {
+  let held, extra, cancel, settled, sample;
+  return {
+    async discovery(action) {
+      const t = ctx.trace(action);
+      const begin = ctx.now();
+      const list = ctx.scoped(t, () =>
+        ctx.native.listModels({ signal: new AbortController().signal }),
+      );
+      if (ctx.deny) {
+        await assert.rejects(list, (e) =>
+          [e, e.cause, e.cause?.cause].some((x) => x?.code === "net.insecure_url"),
+        );
+        assert.equal(ctx.getWarnings(), 1);
+        return {};
+      }
+      const catalog = await list;
+      const discoveryUs = ctx.now() - begin;
+      assert.equal(catalog.length, { ark: 12, bailian: 224, deepseek: 3 }[ctx.provider]);
+      assert(catalog.some((x) => x.id === ctx.model));
+      return { discoveryUs, catalog: digest(catalog) };
+    },
+    async routing(action, args) {
+      ctx.cache.clear();
+      const org = args.org;
+      const begin = ctx.now();
+      for (let i = 0; i < (action === "prime" ? 1 : 4); i++) {
+        const t = ctx.trace(i ? "chat" : "cold", org);
+        await ctx.chat(t);
+        checkEvents(ctx.provider, t.events);
+      }
+      return { elapsedUs: ctx.now() - begin };
+    },
+    async mismatch(action) {
+      const t = ctx.trace(action, "one");
+      if (ctx.provider === "deepseek") {
+        await ctx.chat(t);
+        checkEvents(ctx.provider, t.events);
+      } else {
+        await ctx.scoped(t, async () => {
+          const fetch = ctx.helper(
+            { fetch: ctx.send },
+            { url: ctx.baseUrl, platform: `${ctx.origin}/other`, orgId: "one" },
+          );
+          const response = await fetch(ctx.origin + paths(ctx.provider).helper, {
+            headers: { authorization: `Bearer ${ctx.apiKey}` },
+            signal: new AbortController().signal,
+          });
+          assert.equal(response.status, 200);
+          await response.json();
+        });
+      }
+      return {};
+    },
+    async hold() {
+      const barrier = Promise.withResolvers();
+      let count = 0;
+      held = Promise.all(
+        Array.from({ length: 32 }, () =>
+          ctx.chat(ctx.trace("chat", "one"), (e) => {
+            assert.equal(e.type, "text_delta");
+            if (++count === 32) barrier.resolve();
+          }),
+        ),
+      );
+      await barrier.promise;
+      return ctx.stats();
+    },
+    async offer(args) {
+      const t = ctx.trace(args.mode === "waiter" ? "waiter" : "chat", "one");
+      const seen = witness(ctx.require("undici").Agent, ctx.context, ctx.origin, t);
+      cancel = new AbortController();
+      extra =
+        args.mode === "waiter"
+          ? ctx.scoped(t, async () => {
+              const iterator = ctx.native.stream(ctx.req, { orgId: "one", signal: cancel.signal });
+              await assert.rejects(iterator.next(), (e) => e.kind === "aborted");
+              assert((await iterator.next()).done);
+              assert.equal(ctx.scope.currentScope()?.orgId, "one");
+              return "aborted";
+            })
+          : ctx.chat(t);
+      const observed = await seen;
+      sample = observed.sample;
+      const queue = observed.queue;
+      assert.deepEqual(queue, { connected: 32, running: 32, queued: 1 });
+      return { queue, stats: await ctx.stats() };
+    },
+    async abort() {
+      cancel.abort();
+      return { terminal: await extra, atAbort: await ctx.stats() };
+    },
+    async finish() {
+      await held;
+      await extra;
+      if (sample) {
+        while (sample().size !== 0) await tick();
+        assert.equal(sample().queued, 0);
+      }
+      for (const t of ctx.getTraces()) {
+        if (t.mode !== "waiter") checkEvents(ctx.provider, t.events);
+      }
+      return { after: await ctx.stats(), ...(sample ? { poolSize: sample().size } : {}) };
+    },
+    async begin(args) {
+      const { mode } = args;
+      const t = ctx.trace(mode, "one");
+      const ready = Promise.withResolvers();
+      const go = Promise.withResolvers();
+      cancel = go;
+      settled = ctx.scoped(t, async () => {
+        const ctrl = new AbortController();
+        const it = ctx.native.stream(ctx.req, { orgId: "one", signal: ctrl.signal });
+        let pending = it.next();
+        if (mode !== "headers") {
+          assert.equal((await pending).value.type, "text_delta");
+          if (mode === "partial") pending = it.next();
+        }
+        ready.resolve();
+        await go.promise;
+        if (mode === "early") assert((await it.return()).done);
+        else {
+          ctrl.abort();
+          await assert.rejects(pending, (e) => e.kind === "aborted");
+        }
+        assert((await it.next()).done);
+        assert.equal(ctx.scope.currentScope()?.orgId, "one");
+        return mode === "early" ? "returned" : "aborted";
+      });
+      await ready.promise;
+      return true;
+    },
+    trigger() {
+      cancel.resolve();
+      return settled;
+    },
+  };
+}
+
+async function client({ build, item, origin, deny }) {
+  const { arm, provider, model } = item;
+  const { factory, scope, net, helper } = await loadClient(build, arm, provider);
+  const require = createRequire(`${build}/packages/kernel/package.json`);
+  const { meters, stats } = createMetricsCollector(require, provider);
+  const { KernelConfigSchema } = await import(`${build}/packages/kernel/dist/config/schema.js`);
   const context = new AsyncLocalStorage();
   const account = accounting(context, provider, origin, scope);
   const lifetime = new AbortController();
@@ -388,143 +532,56 @@ async function client({ build, item, origin, deny }) {
     traces = [];
     return data;
   }
-  let held, extra, cancel, settled, sample;
+  const handlers = createRpcHandlers({
+    provider,
+    model,
+    origin,
+    deny,
+    baseUrl,
+    apiKey,
+    req,
+    native,
+    helper,
+    send,
+    cache,
+    context,
+    scope,
+    require,
+    now,
+    trace,
+    scoped,
+    chat,
+    stats,
+    getWarnings: () => warnings,
+    getTraces: () => traces,
+  });
   return {
     async rpc(action, args, progress) {
       assert.equal(scope.currentScope(), undefined);
       switch (action) {
         case "discovery":
-        case "deny": {
-          const t = trace(action);
-          const begin = now();
-          const list = scoped(t, () => native.listModels({ signal: new AbortController().signal }));
-          if (deny) {
-            await assert.rejects(list, (e) =>
-              [e, e.cause, e.cause?.cause].some((x) => x?.code === "net.insecure_url"),
-            );
-            assert.equal(warnings, 1);
-            return {};
-          }
-          const catalog = await list;
-          const discoveryUs = now() - begin;
-          assert.equal(catalog.length, { ark: 12, bailian: 224, deepseek: 3 }[provider]);
-          assert(catalog.some((x) => x.id === model));
-          return { discoveryUs, catalog: digest(catalog) };
-        }
+        case "deny":
+          return handlers.discovery(action);
         case "routing":
-        case "prime": {
-          cache.clear();
-          const org = args.org;
-          const begin = now();
-          for (let i = 0; i < (action === "prime" ? 1 : 4); i++) {
-            const t = trace(i ? "chat" : "cold", org);
-            await chat(t);
-            checkEvents(provider, t.events);
-          }
-          return { elapsedUs: now() - begin };
-        }
-        case "mismatch": {
-          const t = trace(action, "one");
-          if (provider === "deepseek") {
-            await chat(t);
-            checkEvents(provider, t.events);
-          } else
-            await scoped(t, async () => {
-              const fetch = helper(
-                { fetch: send },
-                { url: baseUrl, platform: `${origin}/other`, orgId: "one" },
-              );
-              const response = await fetch(origin + paths(provider).helper, {
-                headers: { authorization: `Bearer ${apiKey}` },
-                signal: new AbortController().signal,
-              });
-              assert.equal(response.status, 200);
-              await response.json();
-            });
-          return {};
-        }
+        case "prime":
+          return handlers.routing(action, args);
+        case "mismatch":
+          return handlers.mismatch(action);
         case "warmup":
-        case "measured": {
+        case "measured":
           return measure(action, item, now, trace, chat, progress);
-        }
-        case "hold": {
-          const barrier = Promise.withResolvers();
-          let count = 0;
-          held = Promise.all(
-            Array.from({ length: 32 }, () =>
-              chat(trace("chat", "one"), (e) => {
-                assert.equal(e.type, "text_delta");
-                if (++count === 32) barrier.resolve();
-              }),
-            ),
-          );
-          await barrier.promise;
-          return stats();
-        }
-        case "offer": {
-          const t = trace(args.mode === "waiter" ? "waiter" : "chat", "one");
-          const seen = witness(require("undici").Agent, context, origin, t);
-          cancel = new AbortController();
-          extra =
-            args.mode === "waiter"
-              ? scoped(t, async () => {
-                  const iterator = native.stream(req, { orgId: "one", signal: cancel.signal });
-                  await assert.rejects(iterator.next(), (e) => e.kind === "aborted");
-                  assert((await iterator.next()).done);
-                  assert.equal(scope.currentScope()?.orgId, "one");
-                  return "aborted";
-                })
-              : chat(t);
-          const observed = await seen;
-          sample = observed.sample;
-          const queue = observed.queue;
-          assert.deepEqual(queue, { connected: 32, running: 32, queued: 1 });
-          return { queue, stats: await stats() };
-        }
+        case "hold":
+          return handlers.hold();
+        case "offer":
+          return handlers.offer(args);
         case "abort":
-          cancel.abort();
-          return { terminal: await extra, atAbort: await stats() };
-        case "finish": {
-          await held;
-          await extra;
-          if (sample) {
-            while (sample().size !== 0) await tick();
-            assert.equal(sample().queued, 0);
-          }
-          for (const t of traces) if (t.mode !== "waiter") checkEvents(provider, t.events);
-          return { after: await stats(), ...(sample ? { poolSize: sample().size } : {}) };
-        }
-        case "begin": {
-          const { mode } = args;
-          const t = trace(mode, "one");
-          const ready = Promise.withResolvers();
-          const go = Promise.withResolvers();
-          cancel = go;
-          settled = scoped(t, async () => {
-            const ctrl = new AbortController();
-            const it = native.stream(req, { orgId: "one", signal: ctrl.signal });
-            let pending = it.next();
-            if (mode !== "headers") {
-              assert.equal((await pending).value.type, "text_delta");
-              if (mode === "partial") pending = it.next();
-            }
-            ready.resolve();
-            await go.promise;
-            if (mode === "early") assert((await it.return()).done);
-            else {
-              ctrl.abort();
-              await assert.rejects(pending, (e) => e.kind === "aborted");
-            }
-            assert((await it.next()).done);
-            assert.equal(scope.currentScope()?.orgId, "one");
-            return mode === "early" ? "returned" : "aborted";
-          });
-          await ready.promise;
-          return true;
-        }
+          return handlers.abort();
+        case "finish":
+          return handlers.finish();
+        case "begin":
+          return handlers.begin(args);
         case "trigger":
-          cancel.resolve();
-          return settled;
+          return handlers.trigger();
         case "check":
           return { traces: check(), stats: await stats(), starts };
         case "stop": {

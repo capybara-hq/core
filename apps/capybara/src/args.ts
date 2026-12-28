@@ -242,70 +242,63 @@ export class UsageError extends Error {
   }
 }
 
-/**
- * Parses `capybara <command> [options]`; an unknown command or option, a missing required option
- * or an invalid role throws UsageError.
- */
-export function parseCli(argv: string[]): Command {
-  let parsed: ReturnType<typeof parse>;
-  try {
-    parsed = parse(argv);
-  } catch (e) {
-    throw new UsageError(e instanceof Error ? e.message : String(e));
+type ParsedArgs = ReturnType<typeof parse>;
+type ParsedValues = ParsedArgs["values"];
+
+function forbidAdminCreateOptions(v: ParsedValues): void {
+  for (const opt of ADMIN_CREATE_OPTIONS) {
+    if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
   }
-  const [command, ...rest] = parsed.positionals;
+}
+
+function parseDevices(rest: string[], parsed: ParsedArgs): Command {
   const v = parsed.values;
-  if (command === "devices") {
-    if (rest.length !== 2 || rest[0] !== "e2b" || rest[1] !== "cleanup-legacy")
-      throw new UsageError("expected devices e2b cleanup-legacy [--confirm <digest>]");
-    if (v.help) return { command: "help" };
-    const options = parsed.tokens.filter((t) => t.kind === "option");
-    if (options.length > 1 || options.some((t) => t.name !== "confirm"))
-      throw new UsageError("cleanup-legacy accepts only one optional --confirm");
-    if (v.confirm !== undefined && !/^[a-f0-9]{64}$/.test(v.confirm))
-      throw new UsageError("Pass the SHA-256 digest printed by the dry run to --confirm");
-    return { command: "e2b-cleanup-legacy", confirm: v.confirm };
+  if (rest.length !== 2 || rest[0] !== "e2b" || rest[1] !== "cleanup-legacy") {
+    throw new UsageError("expected devices e2b cleanup-legacy [--confirm <digest>]");
   }
-  if (v.confirm !== undefined)
-    throw new UsageError("--confirm is only valid for devices e2b cleanup-legacy");
-  const activatePermissionConfig = v["activate-permission-config"];
-  if (activatePermissionConfig !== undefined) {
-    if (command !== "start")
-      throw new UsageError("--activate-permission-config is only valid for start");
-    if (
-      parsed.tokens.filter(
-        (token) => token.kind === "option" && token.name === "activate-permission-config",
-      ).length !== 1
-    )
-      throw new UsageError("--activate-permission-config may not be repeated");
-    if (!/^[a-f0-9]{64}$/.test(activatePermissionConfig))
-      throw new UsageError("--activate-permission-config requires a lowercase 64-hex active hash");
+  if (v.help) return { command: "help" };
+  const options = parsed.tokens.filter((t) => t.kind === "option");
+  if (options.length > 1 || options.some((t) => t.name !== "confirm")) {
+    throw new UsageError("cleanup-legacy accepts only one optional --confirm");
   }
-  const activation = activatePermissionConfig === undefined ? {} : { activatePermissionConfig };
-  if (command === undefined || command === "help" || v.help) {
-    return { command: "help" };
+  if (v.confirm !== undefined && !/^[a-f0-9]{64}$/.test(v.confirm)) {
+    throw new UsageError("Pass the SHA-256 digest printed by the dry run to --confirm");
   }
-  if (
-    command !== "extensions" &&
-    command !== "plugins" &&
-    command !== "device-engine" &&
-    v.yes !== undefined
-  ) {
-    throw new UsageError(
-      "--yes is only valid for extensions approve, extensions install, plugins import and device-engine enroll",
-    );
+  return { command: "e2b-cleanup-legacy", confirm: v.confirm };
+}
+
+function validateActivatePermissionConfig(
+  command: string | undefined,
+  parsed: ParsedArgs,
+): { activatePermissionConfig?: string } {
+  const activatePermissionConfig = parsed.values["activate-permission-config"];
+  if (activatePermissionConfig === undefined) return {};
+  if (command !== "start") {
+    throw new UsageError("--activate-permission-config is only valid for start");
   }
-  if (command !== "relogin") {
-    for (const opt of ["apply", "reason"] as const) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for relogin residual`);
+  const count = parsed.tokens.filter(
+    (token) => token.kind === "option" && token.name === "activate-permission-config",
+  ).length;
+  if (count !== 1) throw new UsageError("--activate-permission-config may not be repeated");
+  if (!/^[a-f0-9]{64}$/.test(activatePermissionConfig)) {
+    throw new UsageError("--activate-permission-config requires a lowercase 64-hex active hash");
+  }
+  return { activatePermissionConfig };
+}
+
+function forbidOptions(v: ParsedValues, opts: readonly string[], scope: string): void {
+  for (const opt of opts) {
+    if (v[opt as keyof ParsedValues] !== undefined) {
+      throw new UsageError(`--${opt} is only valid for ${scope}`);
     }
   }
-  if (command !== "bootstrap") {
-    for (const opt of ["dir", "manifest", "extra-manifest"] as const) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for bootstrap`);
-    }
-  }
-  const [bootstrapSub] = command === "bootstrap" ? rest : [];
+}
+
+function validateBootstrapOptions(
+  bootstrapSub: string | undefined,
+  v: ParsedValues,
+  extensionsApprove: boolean,
+): string | undefined {
   if (v["print-review"] !== undefined && bootstrapSub !== "review") {
     throw new UsageError("--print-review is only valid for bootstrap review");
   }
@@ -316,11 +309,11 @@ export function parseCli(argv: string[]): Command {
       !v["review-hash"] ||
       !/^[1-9][0-9]{0,18}$/.test(cleanupEpoch) ||
       BigInt(cleanupEpoch) > 9223372036854775807n)
-  )
+  ) {
     throw new UsageError(
       "--cleanup-epoch requires bootstrap approve with --review-hash and the current positive decimal cleanup epoch",
     );
-  const extensionsApprove = command === "extensions" && rest[0] === "approve";
+  }
   if (v["review-hash"] !== undefined && bootstrapSub !== "approve" && !extensionsApprove) {
     throw new UsageError(
       "--review-hash is only valid for bootstrap approve and extensions approve",
@@ -329,296 +322,355 @@ export function parseCli(argv: string[]): Command {
   if (v["acknowledge-full-access"] !== undefined && !extensionsApprove) {
     throw new UsageError("--acknowledge-full-access is only valid for extensions approve");
   }
-  const doctorIsolation = command === "doctor" && rest[0] === "isolation";
-  if (!doctorIsolation) {
-    for (const opt of DOCTOR_ISOLATION_OPTIONS) {
-      if (v[opt] !== undefined) {
-        throw new UsageError(`--${opt} is only valid for doctor isolation`);
+  return cleanupEpoch;
+}
+
+function validateScopedOptions(
+  command: string,
+  rest: string[],
+  v: ParsedValues,
+): { bootstrapSub: string | undefined; cleanupEpoch: string | undefined } {
+  if (
+    command !== "extensions" &&
+    command !== "plugins" &&
+    command !== "device-engine" &&
+    v.yes !== undefined
+  ) {
+    throw new UsageError(
+      "--yes is only valid for extensions approve, extensions install, plugins import and device-engine enroll",
+    );
+  }
+  if (command !== "relogin") forbidOptions(v, ["apply", "reason"], "relogin residual");
+  if (command !== "bootstrap") forbidOptions(v, ["dir", "manifest", "extra-manifest"], "bootstrap");
+  const [bootstrapSub] = command === "bootstrap" ? rest : [];
+  const extensionsApprove = command === "extensions" && rest[0] === "approve";
+  const cleanupEpoch = validateBootstrapOptions(bootstrapSub, v, extensionsApprove);
+  if (!(command === "doctor" && rest[0] === "isolation")) {
+    forbidOptions(v, DOCTOR_ISOLATION_OPTIONS, "doctor isolation");
+  }
+  return { bootstrapSub, cleanupEpoch };
+}
+
+function parseDoctor(rest: string[], parsed: ParsedArgs): Command {
+  const v = parsed.values;
+  const [sub, ...extra] = rest;
+  if (sub === undefined) throw new UsageError("missing doctor command (expected isolation)");
+  if (sub !== "isolation") throw new UsageError(`unknown doctor command "${sub}"`);
+  if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  if (v.restore !== undefined) {
+    throw new UsageError("--restore is only valid for bootstrap approve");
+  }
+  forbidAdminCreateOptions(v);
+  const precheckArgs: string[] = [];
+  for (const token of parsed.tokens) {
+    if (token.kind !== "option" || !DOCTOR_ISOLATION_OPTION_SET.has(token.name)) continue;
+    if (token.value !== undefined) {
+      if (token.name !== "image-prefix" && token.value.trim() === "") {
+        throw new UsageError(`--${token.name} needs a value`);
       }
+      precheckArgs.push(`--${token.name}`, token.value);
+    } else {
+      precheckArgs.push(`--${token.name}`);
     }
   }
-  if (command === "doctor") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) throw new UsageError("missing doctor command (expected isolation)");
-    if (sub !== "isolation") throw new UsageError(`unknown doctor command "${sub}"`);
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    if (v.restore !== undefined)
-      throw new UsageError("--restore is only valid for bootstrap approve");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    const precheckArgs: string[] = [];
-    for (const token of parsed.tokens) {
-      if (token.kind !== "option" || !DOCTOR_ISOLATION_OPTION_SET.has(token.name)) continue;
-      if (token.value !== undefined) {
-        if (token.name !== "image-prefix" && token.value.trim() === "") {
-          throw new UsageError(`--${token.name} needs a value`);
-        }
-        precheckArgs.push(`--${token.name}`, token.value);
-      } else {
-        precheckArgs.push(`--${token.name}`);
-      }
-    }
-    return { command: "doctor-isolation", precheckArgs };
+  return { command: "doctor-isolation", precheckArgs };
+}
+
+function parsePlugins(rest: string[], v: ParsedValues): Command {
+  const [sub, ...args] = rest;
+  const subs = ["list", "import"];
+  if (sub === undefined) {
+    throw new UsageError(`missing plugins command (expected one of ${subs.join(", ")})`);
   }
-  if (command === "plugins") {
-    const [sub, ...args] = rest;
-    const subs = ["list", "import"];
-    if (sub === undefined) {
-      throw new UsageError(`missing plugins command (expected one of ${subs.join(", ")})`);
-    }
-    if (!subs.includes(sub)) throw new UsageError(`unknown plugins command "${sub}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    if (sub === "list") {
-      if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
-      if (v.yes !== undefined) throw new UsageError("--yes is only valid for plugins import");
-      return { command: "plugins-list" };
-    }
-    const [target, ...extra] = args;
-    if (target === undefined || target.trim() === "") {
-      throw new UsageError(
-        "plugins import needs a package (<file.tgz>, npm:<name>[@<version>] or git:<url>[#<ref>][:<path>])",
-      );
-    }
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    return { command: "plugins-import", target, yes: v.yes === true };
+  if (!subs.includes(sub)) throw new UsageError(`unknown plugins command "${sub}"`);
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  forbidAdminCreateOptions(v);
+  if (sub === "list") {
+    if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
+    if (v.yes !== undefined) throw new UsageError("--yes is only valid for plugins import");
+    return { command: "plugins-list" };
   }
-  if (command === "extensions") {
-    const [sub, ...args] = rest;
-    const subs = [
-      "list",
-      "install",
-      "enable",
-      "disable",
-      "uninstall",
-      "check-realms",
-      "review",
-      "approve",
-      "db-login",
-    ];
-    if (sub === undefined) {
-      throw new UsageError(`missing extensions command (expected one of ${subs.join(", ")})`);
-    }
-    if (!subs.includes(sub)) {
-      throw new UsageError(`unknown extensions command "${sub}"`);
-    }
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    if (sub !== "approve" && sub !== "install" && v.yes !== undefined) {
-      throw new UsageError("--yes is only valid for extensions approve and extensions install");
-    }
-    if (sub === "review" || sub === "list" || sub === "check-realms") {
-      if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
-      if (sub === "check-realms") return { command: "extensions-check-realms" };
-      return { command: sub === "review" ? "extensions-review" : "extensions-list" };
-    }
-    if (sub === "db-login") {
-      const [action, login, ...more] = args;
-      if (action === "reconcile") {
-        if (login !== undefined) throw new UsageError(`unexpected argument "${login}"`);
-        return { command: "extensions-db-login-reconcile" };
-      }
-      if (action !== "rotate") {
-        throw new UsageError("extensions db-login needs an action (expected rotate or reconcile)");
-      }
-      if (login === undefined || login.trim() === "") {
-        throw new UsageError("extensions db-login rotate needs an extension name");
-      }
-      if (more.length > 0) throw new UsageError(`unexpected argument "${more[0]}"`);
-      return { command: "extensions-db-login-rotate", name: login };
-    }
-    const [name, ...extra] = args;
-    if (name === undefined || name.trim() === "") {
-      throw new UsageError(
-        sub === "install"
-          ? "extensions install needs a package (<file.tgz> or npm:<name>[@<version>])"
-          : `extensions ${sub} needs an extension name`,
-      );
-    }
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (sub === "install")
-      return { command: "extensions-install", target: name, yes: v.yes === true };
-    if (sub === "approve") {
-      const realms = v["acknowledge-full-access"]
-        ?.split(",")
-        .map((r) => r.trim())
-        .filter((r) => r !== "");
-      const unknown = realms?.find((r) => r !== "server" && r !== "browser" && r !== "device");
-      if (unknown !== undefined) {
-        throw new UsageError(
-          `--acknowledge-full-access takes server, browser and device, not "${unknown}"`,
-        );
-      }
-      return {
-        command: "extensions-approve",
-        name,
-        yes: v.yes === true,
-        ...(v["review-hash"] !== undefined && { reviewHash: v["review-hash"] }),
-        ...(realms !== undefined && {
-          acknowledgeFullAccess: realms as ("server" | "browser" | "device")[],
-        }),
-      };
-    }
-    return { command: "extensions-state", name, action: sub as "enable" | "disable" | "uninstall" };
+  const [target, ...extra] = args;
+  if (target === undefined || target.trim() === "") {
+    throw new UsageError(
+      "plugins import needs a package (<file.tgz>, npm:<name>[@<version>] or git:<url>[#<ref>][:<path>])",
+    );
   }
-  if (command === "secrets") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) throw new UsageError("missing secrets command (expected rewrap)");
-    if (sub !== "rewrap") throw new UsageError(`unknown secrets command "${sub}"`);
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    return { command: "secrets-rewrap" };
+  if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+  return { command: "plugins-import", target, yes: v.yes === true };
+}
+
+function parseExtensionsDbLogin(args: string[]): Command {
+  const [action, login, ...more] = args;
+  if (action === "reconcile") {
+    if (login !== undefined) throw new UsageError(`unexpected argument "${login}"`);
+    return { command: "extensions-db-login-reconcile" };
   }
-  if (command === "relogin") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) throw new UsageError("missing relogin command (expected residual)");
-    if (sub !== "residual") throw new UsageError(`unknown relogin command "${sub}"`);
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    const reason = v.reason?.trim();
-    if (v.reason !== undefined && !v.apply) throw new UsageError("--reason needs --apply");
-    if (v.apply && !reason) throw new UsageError("--apply needs --reason <text>");
-    return {
-      command: "relogin-residual",
-      apply: v.apply === true,
-      ...(reason !== undefined && { reason }),
-    };
+  if (action !== "rotate") {
+    throw new UsageError("extensions db-login needs an action (expected rotate or reconcile)");
   }
-  if (command === "device-engine") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) throw new UsageError("missing device-engine command (expected enroll)");
-    if (sub !== "enroll") throw new UsageError(`unknown device-engine command "${sub}"`);
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    return { command: "device-engine-enroll", yes: v.yes === true };
+  if (login === undefined || login.trim() === "") {
+    throw new UsageError("extensions db-login rotate needs an extension name");
   }
-  if (command === "config") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) throw new UsageError("missing config command (expected check)");
-    if (sub !== "check") throw new UsageError(`unknown config command "${sub}"`);
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    return { command: "config-check" };
+  if (more.length > 0) throw new UsageError(`unexpected argument "${more[0]}"`);
+  return { command: "extensions-db-login-rotate", name: login };
+}
+
+function parseExtensionsApprove(name: string, v: ParsedValues): Command {
+  const realms = v["acknowledge-full-access"]
+    ?.split(",")
+    .map((r) => r.trim())
+    .filter((r) => r !== "");
+  const unknown = realms?.find((r) => r !== "server" && r !== "browser" && r !== "device");
+  if (unknown !== undefined) {
+    throw new UsageError(
+      `--acknowledge-full-access takes server, browser and device, not "${unknown}"`,
+    );
   }
-  if (command === "admin") {
-    const [sub, ...extra] = rest;
-    if (sub === undefined) {
-      throw new UsageError("missing admin command (expected one of create, grant, revoke)");
-    }
-    if (sub !== "create" && sub !== "grant" && sub !== "revoke") {
-      throw new UsageError(`unknown admin command "${sub}"`);
-    }
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    if (sub === "grant" || sub === "revoke") {
-      for (const opt of ADMIN_CREATE_OPTIONS) {
-        if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-      }
-      const [login, ...more] = extra;
-      if (login === undefined || login.trim() === "") {
-        throw new UsageError(`admin ${sub} needs a login`);
-      }
-      if (more.length > 0) throw new UsageError(`unexpected argument "${more[0]}"`);
-      return { command: "admin-grant", login, grant: sub === "grant" };
-    }
-    if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
-    if (v.login === undefined || v.login.trim() === "") throw new UsageError("--login is required");
-    if (v["display-name"] === undefined || v["display-name"].trim() === "") {
-      throw new UsageError("--display-name is required");
-    }
-    const passwordFile = v["password-file"];
-    if (passwordFile !== undefined && passwordFile.trim() === "") {
-      throw new UsageError("--password-file needs a path");
-    }
-    return {
-      command: "admin-create",
-      login: v.login,
-      displayName: v["display-name"],
-      ...(v.email !== undefined && { email: v.email }),
-      ifNone: v["if-none"] === true,
-      ...(passwordFile !== undefined && { passwordFile }),
-    };
+  return {
+    command: "extensions-approve",
+    name,
+    yes: v.yes === true,
+    ...(v["review-hash"] !== undefined && { reviewHash: v["review-hash"] }),
+    ...(realms !== undefined && {
+      acknowledgeFullAccess: realms as ("server" | "browser" | "device")[],
+    }),
+  };
+}
+
+function parseExtensionsTarget(sub: string, args: string[], v: ParsedValues): Command {
+  const [name, ...extra] = args;
+  if (name === undefined || name.trim() === "") {
+    throw new UsageError(
+      sub === "install"
+        ? "extensions install needs a package (<file.tgz> or npm:<name>[@<version>])"
+        : `extensions ${sub} needs an extension name`,
+    );
   }
-  if (command === "bootstrap" && (bootstrapSub === "review" || bootstrapSub === "approve")) {
-    if (rest.length > 1) throw new UsageError(`unexpected argument "${rest[1]}"`);
-    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
-    for (const opt of ADMIN_CREATE_OPTIONS) {
-      if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-    }
-    const paths = bootstrapPaths(v);
-    if (bootstrapSub === "review") {
-      return { command: "bootstrap-review", ...paths, printReview: v["print-review"] === true };
-    }
-    const reviewHash = v["review-hash"];
-    if (reviewHash !== undefined && !/^bootstrap:v1:[0-9a-f]{64}$/.test(reviewHash)) {
-      throw new UsageError(
-        "--review-hash needs the hash capybara bootstrap review prints (bootstrap:v1:<64 hex>)",
-      );
-    }
-    const restore = v.restore
-      ?.split(",")
-      .map((name) => name.trim())
-      .filter((name) => name !== "");
-    if (v.restore !== undefined && (restore === undefined || restore.length === 0)) {
-      throw new UsageError(
-        "--restore needs the plugins to restore: --restore <plugin>[,<plugin>…]",
-      );
-    }
-    if (restore !== undefined && reviewHash === undefined) {
-      throw new UsageError(
-        "--restore needs --review-hash: restoring revoked keys is a review of its own",
-      );
-    }
-    return {
-      command: "bootstrap-approve",
-      ...paths,
-      ...(reviewHash !== undefined && { reviewHash }),
-      ...(restore !== undefined && { restore }),
-      ...(cleanupEpoch !== undefined && { cleanupEpoch }),
-    };
+  if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+  if (sub === "install") {
+    return { command: "extensions-install", target: name, yes: v.yes === true };
   }
+  if (sub === "approve") return parseExtensionsApprove(name, v);
+  return { command: "extensions-state", name, action: sub as "enable" | "disable" | "uninstall" };
+}
+
+function parseExtensions(rest: string[], v: ParsedValues): Command {
+  const [sub, ...args] = rest;
+  const subs = [
+    "list",
+    "install",
+    "enable",
+    "disable",
+    "uninstall",
+    "check-realms",
+    "review",
+    "approve",
+    "db-login",
+  ];
+  if (sub === undefined) {
+    throw new UsageError(`missing extensions command (expected one of ${subs.join(", ")})`);
+  }
+  if (!subs.includes(sub)) throw new UsageError(`unknown extensions command "${sub}"`);
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  forbidAdminCreateOptions(v);
+  if (sub !== "approve" && sub !== "install" && v.yes !== undefined) {
+    throw new UsageError("--yes is only valid for extensions approve and extensions install");
+  }
+  if (sub === "review" || sub === "list" || sub === "check-realms") {
+    if (args.length > 0) throw new UsageError(`unexpected argument "${args[0]}"`);
+    if (sub === "check-realms") return { command: "extensions-check-realms" };
+    return { command: sub === "review" ? "extensions-review" : "extensions-list" };
+  }
+  if (sub === "db-login") return parseExtensionsDbLogin(args);
+  return parseExtensionsTarget(sub, args, v);
+}
+
+function parseSingleSubcommand(
+  command: string,
+  expected: string,
+  rest: string[],
+  v: ParsedValues,
+): void {
+  const [sub, ...extra] = rest;
+  if (sub === undefined) throw new UsageError(`missing ${command} command (expected ${expected})`);
+  if (sub !== expected) throw new UsageError(`unknown ${command} command "${sub}"`);
+  if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  forbidAdminCreateOptions(v);
+}
+
+function parseRelogin(rest: string[], v: ParsedValues): Command {
+  parseSingleSubcommand("relogin", "residual", rest, v);
+  const reason = v.reason?.trim();
+  if (v.reason !== undefined && !v.apply) throw new UsageError("--reason needs --apply");
+  if (v.apply && !reason) throw new UsageError("--apply needs --reason <text>");
+  return {
+    command: "relogin-residual",
+    apply: v.apply === true,
+    ...(reason !== undefined && { reason }),
+  };
+}
+
+function parseAdmin(rest: string[], v: ParsedValues): Command {
+  const [sub, ...extra] = rest;
+  if (sub === undefined) {
+    throw new UsageError("missing admin command (expected one of create, grant, revoke)");
+  }
+  if (sub !== "create" && sub !== "grant" && sub !== "revoke") {
+    throw new UsageError(`unknown admin command "${sub}"`);
+  }
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  if (sub === "grant" || sub === "revoke") {
+    forbidAdminCreateOptions(v);
+    const [login, ...more] = extra;
+    if (login === undefined || login.trim() === "") {
+      throw new UsageError(`admin ${sub} needs a login`);
+    }
+    if (more.length > 0) throw new UsageError(`unexpected argument "${more[0]}"`);
+    return { command: "admin-grant", login, grant: sub === "grant" };
+  }
+  if (extra.length > 0) throw new UsageError(`unexpected argument "${extra[0]}"`);
+  if (v.login === undefined || v.login.trim() === "") throw new UsageError("--login is required");
+  if (v["display-name"] === undefined || v["display-name"].trim() === "") {
+    throw new UsageError("--display-name is required");
+  }
+  const passwordFile = v["password-file"];
+  if (passwordFile !== undefined && passwordFile.trim() === "") {
+    throw new UsageError("--password-file needs a path");
+  }
+  return {
+    command: "admin-create",
+    login: v.login,
+    displayName: v["display-name"],
+    ...(v.email !== undefined && { email: v.email }),
+    ifNone: v["if-none"] === true,
+    ...(passwordFile !== undefined && { passwordFile }),
+  };
+}
+
+function parseBootstrapSub(
+  bootstrapSub: "review" | "approve",
+  rest: string[],
+  v: ParsedValues,
+  cleanupEpoch: string | undefined,
+): Command {
+  if (rest.length > 1) throw new UsageError(`unexpected argument "${rest[1]}"`);
+  if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+  forbidAdminCreateOptions(v);
+  const paths = bootstrapPaths(v);
+  if (bootstrapSub === "review") {
+    return { command: "bootstrap-review", ...paths, printReview: v["print-review"] === true };
+  }
+  const reviewHash = v["review-hash"];
+  if (reviewHash !== undefined && !/^bootstrap:v1:[0-9a-f]{64}$/.test(reviewHash)) {
+    throw new UsageError(
+      "--review-hash needs the hash capybara bootstrap review prints (bootstrap:v1:<64 hex>)",
+    );
+  }
+  const restore = v.restore
+    ?.split(",")
+    .map((name) => name.trim())
+    .filter((name) => name !== "");
+  if (v.restore !== undefined && (restore === undefined || restore.length === 0)) {
+    throw new UsageError("--restore needs the plugins to restore: --restore <plugin>[,<plugin>…]");
+  }
+  if (restore !== undefined && reviewHash === undefined) {
+    throw new UsageError(
+      "--restore needs --review-hash: restoring revoked keys is a review of its own",
+    );
+  }
+  return {
+    command: "bootstrap-approve",
+    ...paths,
+    ...(reviewHash !== undefined && { reviewHash }),
+    ...(restore !== undefined && { restore }),
+    ...(cleanupEpoch !== undefined && { cleanupEpoch }),
+  };
+}
+
+function parseStart(v: ParsedValues, activation: { activatePermissionConfig?: string }): Command {
+  const raw = v.role;
+  if (raw === undefined) return { command: "start", ...activation };
+  const roles = raw
+    .split(",")
+    .map((r) => r.trim())
+    .filter((r) => r !== "");
+  if (roles.length === 0) throw new UsageError("--role must list at least one role");
+  for (const r of roles) {
+    if (!(ROLES as readonly string[]).includes(r)) {
+      throw new UsageError(`unknown role "${r}" (expected ${ROLES.join(", ")})`);
+    }
+  }
+  return { command: "start", roles: [...new Set(roles)] as Role[], ...activation };
+}
+
+function parseTopLevelCommand(
+  command: string,
+  rest: string[],
+  v: ParsedValues,
+  activation: { activatePermissionConfig?: string },
+): Command {
   if (rest.length > 0) throw new UsageError(`unexpected argument "${rest[0]}"`);
-  for (const opt of ADMIN_CREATE_OPTIONS) {
-    if (v[opt] !== undefined) throw new UsageError(`--${opt} is only valid for admin create`);
-  }
+  forbidAdminCreateOptions(v);
   if (command === "migrate" || command === "bootstrap") {
-    if (parsed.values.role !== undefined) throw new UsageError("--role is only valid for start");
-    if (command === "migrate") return { command: "migrate" };
-    return { command: "bootstrap", ...bootstrapPaths(v) };
+    if (v.role !== undefined) throw new UsageError("--role is only valid for start");
+    return command === "migrate"
+      ? { command: "migrate" }
+      : { command: "bootstrap", ...bootstrapPaths(v) };
   }
-  if (command === "start") {
-    const raw = parsed.values.role;
-    if (raw === undefined) return { command: "start", ...activation };
-    const roles = raw
-      .split(",")
-      .map((r) => r.trim())
-      .filter((r) => r !== "");
-    if (roles.length === 0) throw new UsageError("--role must list at least one role");
-    for (const r of roles) {
-      if (!(ROLES as readonly string[]).includes(r)) {
-        throw new UsageError(`unknown role "${r}" (expected ${ROLES.join(", ")})`);
-      }
-    }
-    return { command: "start", roles: [...new Set(roles)] as Role[], ...activation };
-  }
+  if (command === "start") return parseStart(v, activation);
   throw new UsageError(`unknown command "${command}"`);
+}
+
+/**
+ * Parses `capybara <command> [options]`; an unknown command or option, a missing required option
+ * or an invalid role throws UsageError.
+ */
+export function parseCli(argv: string[]): Command {
+  let parsed: ParsedArgs;
+  try {
+    parsed = parse(argv);
+  } catch (e) {
+    throw new UsageError(e instanceof Error ? e.message : String(e));
+  }
+  const [command, ...rest] = parsed.positionals;
+  const v = parsed.values;
+  if (command === "devices") return parseDevices(rest, parsed);
+  if (v.confirm !== undefined) {
+    throw new UsageError("--confirm is only valid for devices e2b cleanup-legacy");
+  }
+  const activation = validateActivatePermissionConfig(command, parsed);
+  if (command === undefined || command === "help" || v.help) return { command: "help" };
+  const { bootstrapSub, cleanupEpoch } = validateScopedOptions(command, rest, v);
+  switch (command) {
+    case "doctor":
+      return parseDoctor(rest, parsed);
+    case "plugins":
+      return parsePlugins(rest, v);
+    case "extensions":
+      return parseExtensions(rest, v);
+    case "secrets":
+      parseSingleSubcommand("secrets", "rewrap", rest, v);
+      return { command: "secrets-rewrap" };
+    case "relogin":
+      return parseRelogin(rest, v);
+    case "device-engine":
+      parseSingleSubcommand("device-engine", "enroll", rest, v);
+      return { command: "device-engine-enroll", yes: v.yes === true };
+    case "config":
+      parseSingleSubcommand("config", "check", rest, v);
+      return { command: "config-check" };
+    case "admin":
+      return parseAdmin(rest, v);
+    case "bootstrap":
+      if (bootstrapSub === "review" || bootstrapSub === "approve") {
+        return parseBootstrapSub(bootstrapSub, rest, v, cleanupEpoch);
+      }
+      break;
+  }
+  return parseTopLevelCommand(command, rest, v, activation);
 }
 
 /** The bootstrap commands' `--dir`, `--manifest` and `--extra-manifest`; an empty one is refused. */

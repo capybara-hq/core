@@ -34,114 +34,117 @@ function major(version: string): number {
   return Number.parseInt(version.trim().replace(/^v/, ""), 10);
 }
 
-export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
-  const checks: Check[] = [];
-  const at = (p: string) => `${env.root}/${p}`;
-
+function checkNode(env: DoctorEnv, at: (p: string) => string): Check {
   const nodeMajor = major(env.nodeVersion);
   // CI runs the exact version in .node-version; another patch can behave differently.
   const pinned = env.readFile(at(".node-version"))?.trim();
   const found = env.nodeVersion.trim().replace(/^v/, "");
   const patchDiffers = nodeMajor === 24 && pinned !== undefined && pinned !== found;
-  checks.push({
+  let status: Check["status"] = "pass";
+  let fix: string | undefined;
+  if (nodeMajor !== 24) {
+    status = "fail";
+    fix = "Install Node.js 24 (for example with nvm, fnm or mise).";
+  } else if (patchDiffers) {
+    status = "warn";
+    fix = `Install Node.js ${pinned} (.node-version), e.g. fnm install ${pinned}`;
+  }
+  return {
     id: "node",
     title: "Node.js 24",
-    status: nodeMajor !== 24 ? "fail" : patchDiffers ? "warn" : "pass",
+    status,
     detail: patchDiffers
       ? `found ${env.nodeVersion}, CI runs ${pinned}`
       : `found ${env.nodeVersion}`,
-    ...(nodeMajor !== 24
-      ? { fix: "Install Node.js 24 (for example with nvm, fnm or mise)." }
-      : patchDiffers
-        ? { fix: `Install Node.js ${pinned} (.node-version), e.g. fnm install ${pinned}` }
-        : {}),
-  });
+    ...(fix !== undefined ? { fix } : {}),
+  };
+}
 
-  const pnpm = env.exec("pnpm", ["--version"]);
-  const pnpmOk = pnpm.status === 0 && major(pnpm.stdout) === 10;
-  checks.push({
-    id: "pnpm",
-    title: "pnpm 10",
-    status: pnpmOk ? "pass" : "fail",
-    detail: pnpm.status === 0 ? `found ${pnpm.stdout.trim()}` : "pnpm not found",
-    ...(pnpmOk
-      ? {}
-      : { fix: "Install pnpm 10: corepack enable && corepack prepare pnpm@10 --activate" }),
-  });
-
+function checkDeps(env: DoctorEnv, at: (p: string) => string): Check {
   const installed = env.readFile(at("node_modules/.pnpm/lock.yaml"));
   const lock = env.readFile(at("pnpm-lock.yaml"));
   const depsOk = installed !== null && lock !== null && installed === lock;
-  checks.push({
+  let detail: string;
+  if (depsOk) detail = "node_modules matches pnpm-lock.yaml";
+  else if (installed === null) detail = "dependencies are not installed";
+  else detail = "node_modules differs from pnpm-lock.yaml";
+  return {
     id: "deps",
     title: "Dependencies match the lockfile",
     status: depsOk ? "pass" : "fail",
-    detail: depsOk
-      ? "node_modules matches pnpm-lock.yaml"
-      : installed === null
-        ? "dependencies are not installed"
-        : "node_modules differs from pnpm-lock.yaml",
+    detail,
     ...(depsOk ? {} : { fix: "pnpm install" }),
-  });
+  };
+}
 
-  const docker = env.exec("docker", ["info"]);
-  checks.push({
-    id: "docker",
-    title: "Docker daemon reachable",
-    status: docker.status === 0 ? "pass" : "fail",
-    detail: docker.status === 0 ? "docker info succeeded" : "docker daemon not reachable",
-    ...(docker.status === 0
-      ? {}
-      : { fix: "Install and start Docker; tests start their own Postgres and Valkey containers." }),
-  });
-
-  const linkOk = env.isSymlinkTo(at(".claude/skills"), "../.agents/skills");
-  checks.push({
-    id: "skills-link",
-    title: ".claude/skills symlink",
-    status: linkOk ? "pass" : "fail",
-    detail: linkOk
-      ? ".claude/skills -> ../.agents/skills"
-      : ".claude/skills is not a symlink to ../.agents/skills",
-    ...(linkOk
-      ? {}
-      : {
-          fix: "Run `git config core.symlinks true` and re-checkout the file: rm -rf .claude/skills && git checkout -- .claude/skills",
-        }),
-  });
-
+function checkGitHooks(env: DoctorEnv): Check {
   const hooksPath = env.exec("git", ["config", "--get", "core.hooksPath"]);
   const hooksVal = hooksPath.stdout.trim();
   const hooksOk = hooksPath.status === 0 && hooksVal === ".githooks";
-  checks.push({
+  let detail: string;
+  if (hooksOk) detail = "core.hooksPath is .githooks";
+  else if (hooksPath.status === 0 && hooksVal !== "") {
+    detail = `core.hooksPath is "${hooksVal}", expected ".githooks"`;
+  } else {
+    detail = "core.hooksPath is not set (.githooks are inactive)";
+  }
+  return {
     id: "git-hooks",
     title: "Git branch-safety hooks",
     status: hooksOk ? "pass" : "fail",
-    detail: hooksOk
-      ? "core.hooksPath is .githooks"
-      : hooksPath.status === 0 && hooksVal !== ""
-        ? `core.hooksPath is "${hooksVal}", expected ".githooks"`
-        : "core.hooksPath is not set (.githooks are inactive)",
+    detail,
     ...(hooksOk ? {} : { fix: "node .githooks/install.mjs --force" }),
-  });
+  };
+}
 
+function checkRemotes(env: DoctorEnv): Check {
   const remotes = parseRemoteConfig(env.exec("git", REMOTE_URL_CONFIG_ARGS).stdout);
   const upstream = findUpstream(remotes, "core");
-  checks.push({
+  let detail: string;
+  if (upstream === null) {
+    detail =
+      "no remote points to github.com/capybara-hq/core (accepted URL forms: https://github.com/capybara-hq/core, git@github.com:capybara-hq/core, ssh://git@github.com/capybara-hq/core)";
+  } else if (upstream.fork) {
+    detail = `fork clone; upstream is "${upstream.remote}"`;
+  } else {
+    detail = 'main repository; upstream is "origin"';
+  }
+  return {
     id: "remotes",
     title: "Upstream remote",
     status: upstream !== null ? "pass" : "fail",
-    detail:
-      upstream === null
-        ? "no remote points to github.com/capybara-hq/core (accepted URL forms: https://github.com/capybara-hq/core, git@github.com:capybara-hq/core, ssh://git@github.com/capybara-hq/core)"
-        : upstream.fork
-          ? `fork clone; upstream is "${upstream.remote}"`
-          : 'main repository; upstream is "origin"',
+    detail,
     ...(upstream === null
       ? { fix: "git remote add upstream https://github.com/capybara-hq/core.git" }
       : {}),
-  });
+  };
+}
 
+function checkGh(env: DoctorEnv): Check {
+  const ghVersion = env.exec("gh", ["--version"]);
+  const ghAuth = ghVersion.status === 0 ? env.exec("gh", ["auth", "status"]) : null;
+  const ghOk = ghAuth !== null && ghAuth.status === 0;
+  let detail: string;
+  if (ghAuth === null) detail = "gh not installed";
+  else if (ghOk) detail = "gh is authenticated";
+  else detail = "gh is not logged in";
+  return {
+    id: "gh",
+    title: "GitHub CLI logged in",
+    status: ghOk ? "pass" : "warn",
+    detail,
+    ...(ghOk
+      ? {}
+      : {
+          fix:
+            ghAuth === null
+              ? "Install the GitHub CLI (https://cli.github.com), then run `gh auth login`."
+              : "gh auth login",
+        }),
+  };
+}
+
+function checkGitIdentity(env: DoctorEnv): Check {
   const name = env.exec("git", ["config", "user.name"]);
   const email = env.exec("git", ["config", "user.email"]);
   const identityOk =
@@ -149,7 +152,7 @@ export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
     name.stdout.trim() !== "" &&
     email.status === 0 &&
     email.stdout.trim() !== "";
-  checks.push({
+  return {
     id: "git-identity",
     title: "Git identity",
     status: identityOk ? "pass" : "fail",
@@ -161,30 +164,13 @@ export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
       : {
           fix: 'git config --global user.name "Your Name" && git config --global user.email "you@example.com"',
         }),
-  });
+  };
+}
 
-  const ghVersion = env.exec("gh", ["--version"]);
-  const ghAuth = ghVersion.status === 0 ? env.exec("gh", ["auth", "status"]) : null;
-  const ghOk = ghAuth !== null && ghAuth.status === 0;
-  checks.push({
-    id: "gh",
-    title: "GitHub CLI logged in",
-    status: ghOk ? "pass" : "warn",
-    detail:
-      ghAuth === null ? "gh not installed" : ghOk ? "gh is authenticated" : "gh is not logged in",
-    ...(ghOk
-      ? {}
-      : {
-          fix:
-            ghAuth === null
-              ? "Install the GitHub CLI (https://cli.github.com), then run `gh auth login`."
-              : "gh auth login",
-        }),
-  });
-
+async function checkDevServices(env: DoctorEnv): Promise<Check> {
   const [pg, valkey] = await Promise.all([env.tcpOpen(5432), env.tcpOpen(6379)]);
   const svc = (up: boolean, label: string) => `${label} ${up ? "up" : "down"}`;
-  checks.push({
+  return {
     id: "dev-services",
     title: "Local dev services",
     status: pg && valkey ? "pass" : "warn",
@@ -194,34 +180,81 @@ export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
       : {
           fix: "Only needed for the dev stack, not for tests: docker compose -f docker/compose.dev.yaml up -d",
         }),
-  });
+  };
+}
 
+export async function runDoctor(env: DoctorEnv): Promise<Check[]> {
+  const at = (p: string) => `${env.root}/${p}`;
+  const pnpm = env.exec("pnpm", ["--version"]);
+  const pnpmOk = pnpm.status === 0 && major(pnpm.stdout) === 10;
+  const docker = env.exec("docker", ["info"]);
+  const linkOk = env.isSymlinkTo(at(".claude/skills"), "../.agents/skills");
   // Object storage runs only in the isolated tier: a kernel without isolation does not start
   const isolation = isolationSource(env);
-  checks.push({
-    id: "dev-isolation",
-    title: "Isolated extension host for the dev kernel",
-    status: isolation !== null ? "pass" : "warn",
-    detail:
-      isolation !== null
-        ? `extensionHost.isolation is set in ${isolation}`
-        : "extensionHost.isolation is not configured: `pnpm dev:kernel` refuses to start (object storage runs only isolated)",
-    ...(isolation !== null
-      ? {}
-      : {
-          fix: `Only needed for the dev stack, not for tests: run the kernel on a Linux host with the isolated tier and set ${ISOLATION_ENGINE_KEY} and the other extensionHost.isolation keys (docs/development.md#isolated-extension-host)`,
-        }),
-  });
-
   const hasEnv = env.fileExists(`${env.home}/.capybara-test.env`);
-  checks.push({
-    id: "live-api-env",
-    title: "Live API test env file",
-    status: hasEnv ? "pass" : "skip",
-    detail: hasEnv
-      ? "~/.capybara-test.env present"
-      : "~/.capybara-test.env not found (optional, live API tests only)",
-  });
 
-  return checks;
+  return [
+    checkNode(env, at),
+    {
+      id: "pnpm",
+      title: "pnpm 10",
+      status: pnpmOk ? "pass" : "fail",
+      detail: pnpm.status === 0 ? `found ${pnpm.stdout.trim()}` : "pnpm not found",
+      ...(pnpmOk
+        ? {}
+        : { fix: "Install pnpm 10: corepack enable && corepack prepare pnpm@10 --activate" }),
+    },
+    checkDeps(env, at),
+    {
+      id: "docker",
+      title: "Docker daemon reachable",
+      status: docker.status === 0 ? "pass" : "fail",
+      detail: docker.status === 0 ? "docker info succeeded" : "docker daemon not reachable",
+      ...(docker.status === 0
+        ? {}
+        : {
+            fix: "Install and start Docker; tests start their own Postgres and Valkey containers.",
+          }),
+    },
+    {
+      id: "skills-link",
+      title: ".claude/skills symlink",
+      status: linkOk ? "pass" : "fail",
+      detail: linkOk
+        ? ".claude/skills -> ../.agents/skills"
+        : ".claude/skills is not a symlink to ../.agents/skills",
+      ...(linkOk
+        ? {}
+        : {
+            fix: "Run `git config core.symlinks true` and re-checkout the file: rm -rf .claude/skills && git checkout -- .claude/skills",
+          }),
+    },
+    checkGitHooks(env),
+    checkRemotes(env),
+    checkGitIdentity(env),
+    checkGh(env),
+    await checkDevServices(env),
+    {
+      id: "dev-isolation",
+      title: "Isolated extension host for the dev kernel",
+      status: isolation !== null ? "pass" : "warn",
+      detail:
+        isolation !== null
+          ? `extensionHost.isolation is set in ${isolation}`
+          : "extensionHost.isolation is not configured: `pnpm dev:kernel` refuses to start (object storage runs only isolated)",
+      ...(isolation !== null
+        ? {}
+        : {
+            fix: `Only needed for the dev stack, not for tests: run the kernel on a Linux host with the isolated tier and set ${ISOLATION_ENGINE_KEY} and the other extensionHost.isolation keys (docs/development.md#isolated-extension-host)`,
+          }),
+    },
+    {
+      id: "live-api-env",
+      title: "Live API test env file",
+      status: hasEnv ? "pass" : "skip",
+      detail: hasEnv
+        ? "~/.capybara-test.env present"
+        : "~/.capybara-test.env not found (optional, live API tests only)",
+    },
+  ];
 }

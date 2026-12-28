@@ -301,12 +301,9 @@ export function expectedLinks(g) {
   for (const key of Object.keys(g.links)) {
     if (!key.startsWith("local/")) continue;
     const base = key.slice(6);
-    paths[key] =
-      key === "local/tools"
-        ? ""
-        : base.startsWith("plugins/")
-          ? arms.map((arm) => join(arm, base))
-          : base;
+    if (key === "local/tools") paths[key] = "";
+    else if (base.startsWith("plugins/")) paths[key] = arms.map((arm) => join(arm, base));
+    else paths[key] = base;
   }
   assert.deepEqual(g.paths, paths);
   for (const [key, edges] of Object.entries(g.links)) {

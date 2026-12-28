@@ -310,11 +310,10 @@ function assessItem(
   const failed = upstreamFailure || incorrectAnswer || duplicates > 0;
   // Loss cannot undo positive evidence of failure. A missing effect is
   // measurable only with intact coverage and no unresolved attribution.
-  const useful = failed
-    ? false
-    : !complete || (!e && unresolved)
-      ? null
-      : completed && consumed && e?.answers.length === 1;
+  let useful: boolean | null;
+  if (failed) useful = false;
+  else if (!complete || (!e && unresolved)) useful = null;
+  else useful = completed && consumed && e?.answers.length === 1;
   return {
     duplicates,
     item: {
@@ -342,11 +341,10 @@ export function assessOccurrence(
   const missedTicks = context.scansComplete
     ? ticks.filter((t) => !scans.some((s) => s.tickMs === t))
     : [];
-  const exposure = !covered
-    ? "unknown"
-    : validExposure(plan, scans, context.arm, ticks)
-      ? "valid"
-      : "invalid";
+  let exposure: Assessment["exposure"];
+  if (!covered) exposure = "unknown";
+  else if (validExposure(plan, scans, context.arm, ticks)) exposure = "valid";
+  else exposure = "invalid";
   const unassigned: Assessment["unassigned"] = [];
   const rejected: Effect[] = [];
   const candidates: Assigned[] = [];
@@ -355,12 +353,10 @@ export function assessOccurrence(
   const skipped = new Map<string, number>();
   effects.forEach((effect, index) => {
     const p = plan.find((p) => p.id === effect.id);
-    const reason =
-      context.arm === "control"
-        ? "unexpected-control"
-        : p
-          ? rejection(p, effect, scans, covered)
-          : "unknown-id";
+    let reason: Rejection | null;
+    if (context.arm === "control") reason = "unexpected-control";
+    else if (p) reason = rejection(p, effect, scans, covered);
+    else reason = "unknown-id";
     // Settlement depends on the committed task run and owner. A later
     // consumer or answer conflict cannot invalidate that binding.
     if (

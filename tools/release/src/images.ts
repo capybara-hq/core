@@ -143,64 +143,41 @@ export interface ImagePlan {
   reason: string;
 }
 
-export function planImages(input: PlanImagesInput): ImagePlan {
+function closedGateReason(input: PlanImagesInput): string | undefined {
   const { mode, version } = input;
-  if (!SEMVER_RE.test(version)) {
-    throw new Error(`apps/capybara version "${version}" is not a semver usable as an image tag`);
-  }
-  const latest = takesLatest(version, input.existingTags ?? []);
-  if (mode === "dry-run") {
-    const build = IMAGES.map((t) => ({ ...t, latest }));
-    return { version, push: false, latest, build, reason: "dry run: build only" };
-  }
   const workspace = input.workspaceBootstrap ?? [];
   if (workspace.length > 0) {
-    return {
-      version,
-      push: false,
-      latest,
-      build: [],
-      reason:
-        "bootstrap.json has workspace entries: images are released only with npm-pinned " +
-        `bootstrap plugins (${workspace.join(", ")})`,
-    };
+    return (
+      "bootstrap.json has workspace entries: images are released only with npm-pinned " +
+      `bootstrap plugins (${workspace.join(", ")})`
+    );
   }
   const rcPins = input.prereleasePins ?? [];
   if (!isPrerelease(version) && rcPins.length > 0) {
-    return {
-      version,
-      push: false,
-      latest,
-      build: [],
-      reason:
-        `a stable image (${version}) must bake stable bootstrap plugins; bootstrap.json pins ` +
-        `prereleases: ${rcPins.join(", ")}`,
-    };
+    return (
+      `a stable image (${version}) must bake stable bootstrap plugins; bootstrap.json pins ` +
+      `prereleases: ${rcPins.join(", ")}`
+    );
   }
   if (mode === "auto" && isPromotion(version, input.existingTags ?? [])) {
     const semvers = (input.existingTags ?? []).filter((t) => SEMVER_RE.test(t));
     const from = semvers.reduce((a, b) => (compareSemver(a, b) >= 0 ? a : b));
-    return {
-      version,
-      push: false,
-      latest,
-      build: [],
-      reason:
-        `promoting ${version} from ${from}: images are promoted only by a manual run of the ` +
-        "release workflow (workflow_dispatch)",
-    };
+    return (
+      `promoting ${version} from ${from}: images are promoted only by a manual run of the ` +
+      "release workflow (workflow_dispatch)"
+    );
   }
   if (mode === "auto" && !input.npmReleased) {
-    return {
-      version,
-      push: false,
-      latest,
-      build: [],
-      reason:
-        "nothing is on npm yet: the first release (npm and images) is published only by running " +
-        "the release workflow manually (workflow_dispatch)",
-    };
+    return (
+      "nothing is on npm yet: the first release (npm and images) is published only by running " +
+      "the release workflow manually (workflow_dispatch)"
+    );
   }
+  return undefined;
+}
+
+function selectImagesToBuild(input: PlanImagesInput, latest: boolean): PlannedImage[] {
+  const { mode, version } = input;
   // No image package exists at all: every lookup is denied (ghcr.io answers "denied" for a package
   // that doesn't exist) and the registry shows no tag anywhere. That is the first image release, even
   // though npm already shows the version: the `publish` job of the same manual run published it before
@@ -229,6 +206,24 @@ export function planImages(input: PlanImagesInput): ImagePlan {
     const imageLatest = latest && (state !== "denied" || !input.npmReleased || firstImageRelease);
     build.push({ ...target, latest: imageLatest });
   }
+  return build;
+}
+
+export function planImages(input: PlanImagesInput): ImagePlan {
+  const { mode, version } = input;
+  if (!SEMVER_RE.test(version)) {
+    throw new Error(`apps/capybara version "${version}" is not a semver usable as an image tag`);
+  }
+  const latest = takesLatest(version, input.existingTags ?? []);
+  if (mode === "dry-run") {
+    const build = IMAGES.map((t) => ({ ...t, latest }));
+    return { version, push: false, latest, build, reason: "dry run: build only" };
+  }
+  const blocked = closedGateReason(input);
+  if (blocked !== undefined) {
+    return { version, push: false, latest, build: [], reason: blocked };
+  }
+  const build = selectImagesToBuild(input, latest);
   const reason =
     build.length === 0
       ? `every image already has tag ${version}`

@@ -264,9 +264,15 @@ export async function runExtensionsApprove(
  * disabled, `required` for a required bootstrap plugin (always enabled, cannot be disabled or
  * uninstalled), `always` for a config-declared extension. An unreadable package shows `unknown` with the reason.
  */
+function desiredStateText(v: AdminExtensionView): string {
+  if (v.required) return "required";
+  if (v.desired) return v.desired.state;
+  return "always";
+}
+
 function listLine(v: AdminExtensionView): string {
   const source = v.installSource === "bootstrap" ? "bootstrap" : v.source;
-  const desired = v.required ? "required" : v.desired ? v.desired.state : "always";
+  const desired = desiredStateText(v);
   const status = v.error !== undefined ? `unknown (${unreadable(v)})` : v.status;
   return [v.name, v.version, source, desired, status].join("\t");
 }
@@ -327,16 +333,18 @@ export async function runExtensionsInstall(
   try {
     return await withCli(log, env, async (cli) => {
       const t = parseInstallTarget(opts.target);
-      const bytes = t.kind === "file" ? new Uint8Array(await readFile(t.path)) : undefined;
-      const review = bytes
-        ? await cli.installs.ingestFile(null, bytes, { store: "pg" })
-        : await cli.installs.ingestNpm(
-            null,
-            t.kind === "npm"
-              ? { package: t.package, ...(t.version !== undefined && { version: t.version }) }
-              : { package: "" },
-            { store: "pg" },
-          );
+      let bytes: Uint8Array | undefined;
+      let review: Awaited<ReturnType<ExtensionCli["installs"]["ingestFile"]>>;
+      if (t.kind === "file") {
+        bytes = new Uint8Array(await readFile(t.path));
+        review = await cli.installs.ingestFile(null, bytes, { store: "pg" });
+      } else {
+        review = await cli.installs.ingestNpm(
+          null,
+          { package: t.package, ...(t.version !== undefined && { version: t.version }) },
+          { store: "pg" },
+        );
+      }
       if (bytes) cli.remember(review.sha256, bytes);
       const pre = [`${review.name} ${review.version} (package ${review.sha256.slice(0, 16)})`];
       if (review.added.length > 0 || review.removed.length > 0) {
@@ -525,13 +533,16 @@ function describeReview(
       }),
     );
   }
+  let consentLine: string;
+  if (consent.kind === "review") consentLine = `Needs a review: ${consent.reason}`;
+  else if (consent.kind === "continuity") {
+    consentLine = "Continues the approved grant (same verified publisher, nothing new)";
+  } else {
+    consentLine = `Already granted (generation ${consent.generation})`;
+  }
   const lines = [
     `${review.plugin} ${review.revision.version} (sha512 ${review.revision.sha512.slice(0, 16)}…), publisher evidence: ${display.publisher.evidence}`,
-    consent.kind === "review"
-      ? `Needs a review: ${consent.reason}`
-      : consent.kind === "continuity"
-        ? "Continues the approved grant (same verified publisher, nothing new)"
-        : `Already granted (generation ${consent.generation})`,
+    consentLine,
     ...display.rows
       .filter((row) => row.platformCredential)
       .flatMap((row) => [`  ! ${row.en}`, `  ! ${row.zh}`]),
@@ -615,12 +626,11 @@ function reconcileLine(result: InitReconcileResult): string {
 }
 
 /** Why a result leaves its login not ready (`failed: <code>` or the transient error). */
-const notReadyCause = (result: InitReconcileResult): string =>
-  result.outcome === "failed"
-    ? `failed: ${result.code}`
-    : result.outcome === "error"
-      ? `not reconciled: ${result.message}`
-      : result.outcome;
+function notReadyCause(result: InitReconcileResult): string {
+  if (result.outcome === "failed") return `failed: ${result.code}`;
+  if (result.outcome === "error") return `not reconciled: ${result.message}`;
+  return result.outcome;
+}
 
 /**
  * `capybara extensions db-login reconcile`, init's last database step: reconciles every
