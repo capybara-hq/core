@@ -2062,11 +2062,6 @@
   "packages/kernel/src/sandbox/network-grants.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/sandbox/operation-authority.ts": {
-    "lines": 1275,
-    "complexFunctions": 3,
-    "nestedTernaries": 6
-  },
   "packages/kernel/src/sandbox/permission-authority-lock.ts": {
     "complexFunctions": 1
   },
