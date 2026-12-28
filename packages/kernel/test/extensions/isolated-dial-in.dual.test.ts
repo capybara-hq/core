@@ -252,9 +252,11 @@ beforeAll(async () => {
     .id;
   orgId = await createOrg(await sessionOn(appA(), "owner"));
   await enableExtensions(raw, orgId, PROVIDER);
-  // This one-shot sender does not replay unacknowledged events like the device.
-  // Observe the fixture grant before a delayed poll can fence an in-flight ACK.
   await Promise.all(apps.map((app) => observeFixtureGrants({ app })));
+  // A periodic recheck pending at the old epoch's deadline can fence even a new socket.
+  // Let fixture enablement settle before the one-shot sender starts its burst.
+  const gatewayEpoch = appB().get(ExtensionHost)["grantEpoch"];
+  await waitFor(async () => gatewayEpoch["settleTimers"].size === 0);
 });
 const sockets = new Set<WebSocket>();
 afterAll(async () => {
