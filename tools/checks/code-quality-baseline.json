@@ -747,7 +747,7 @@
     "nestedTernaries": 1
   },
   "packages/design/src/conversation/composer.tsx": {
-    "lines": 973,
+    "lines": 967,
     "complexFunctions": 2,
     "nestedTernaries": 4
   },
@@ -1619,11 +1619,6 @@
   "packages/kernel/src/extensions/isolated/rpc-stream.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/extensions/isolated/rpc.ts": {
-    "lines": 1339,
-    "complexFunctions": 3,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/extensions/isolated/s3-request-handler.ts": {
     "nestedTernaries": 1
   },
@@ -2154,11 +2149,6 @@
   "packages/kernel/src/tools/builtins/ask-user.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/builtins/automations.ts": {
-    "lines": 1319,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/tools/builtins/platform.ts": {
     "lines": 949,
     "complexFunctions": 2,
@@ -2655,11 +2645,6 @@
   "tools/checks/src/tokens.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "tools/checks/src/web-api-parity.ts": {
-    "lines": 1304,
-    "complexFunctions": 6,
-    "nestedTernaries": 5
   },
   "tools/checks/src/web-shell-access.ts": {
     "nestedTernaries": 1

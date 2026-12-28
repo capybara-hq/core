@@ -347,6 +347,73 @@ describe("ComposerBox suggestion: typing dismisses", () => {
 });
 
 describe("ComposerBox suggestion: the touch button", () => {
+  it.each(["tap", "cancel", "no click", "frame during click"])(
+    "keeps the usage control in place through a touch with a late suggestion (%s)",
+    async (gesture) => {
+      touchPointer();
+      const usage = { context: { pct: 2, over: false } };
+      const { rerender } = wrap(<ComposerBox {...props({ usage })} />);
+      const trigger = screen.getByRole("button", { name: /2%/ });
+      fireEvent.touchStart(trigger);
+      rerender(
+        <DesignProvider locale="en">
+          <ComposerBox {...props({ usage, suggestion: { text: TEXT, onDismiss: noop } })} />
+        </DesignProvider>,
+      );
+      expect(screen.queryByRole("button", { name: /Use suggestion/ })).toBeNull();
+      if (gesture === "cancel") {
+        fireEvent.touchCancel(trigger);
+      } else {
+        fireEvent.touchEnd(trigger);
+        expect(screen.queryByRole("button", { name: /Use suggestion/ })).toBeNull();
+        if (gesture === "frame during click") {
+          fireEvent.mouseDown(trigger);
+          await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+          expect(placeholderOf()).toBe(IDLE);
+          fireEvent.mouseUp(trigger);
+        }
+        if (gesture === "tap" || gesture === "frame during click") fireEvent.click(trigger);
+      }
+      expect(await screen.findByRole("button", { name: /Use suggestion/ })).toBeTruthy();
+      expect(trigger.getAttribute("aria-expanded")).toBe(
+        String(gesture === "tap" || gesture === "frame during click"),
+      );
+      expect(draftText()).toBe("");
+    },
+  );
+
+  it.each(["outside", "inside", "cancel"])(
+    "holds the suggestion only for touches that started in the composer (%s)",
+    async (second) => {
+      touchPointer();
+      const { rerender } = wrap(<ComposerBox {...props()} />);
+      const first = { identifier: 1, target: input() };
+      const other = {
+        identifier: 2,
+        target:
+          second === "outside"
+            ? document.body
+            : screen.getByRole("button", { name: "Attach files" }),
+      };
+      fireEvent.touchStart(first.target, { changedTouches: [first], touches: [first] });
+      fireEvent.touchStart(other.target, { changedTouches: [other], touches: [first, other] });
+      rerender(
+        <DesignProvider locale="en">
+          <ComposerBox {...props({ suggestion: { text: TEXT, onDismiss: noop } })} />
+        </DesignProvider>,
+      );
+      const remaining = { changedTouches: [first], touches: [other] };
+      if (second === "cancel") fireEvent.touchCancel(first.target, remaining);
+      else fireEvent.touchEnd(first.target, remaining);
+      if (second !== "outside") {
+        if (second === "inside") fireEvent.click(first.target);
+        expect(placeholderOf()).toBe(IDLE);
+        fireEvent.touchCancel(other.target, { changedTouches: [other], touches: [] });
+      }
+      expect(await screen.findByRole("button", { name: /Use suggestion/ })).toBeTruthy();
+    },
+  );
+
   it("is absent with a fine pointer", () => {
     wrap(<ComposerBox {...props({ suggestion: { text: TEXT, onDismiss: noop } })} />);
     expect(document.querySelector('[data-part="composer-suggestion-use"]')).toBeNull();

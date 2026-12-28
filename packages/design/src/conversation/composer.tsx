@@ -43,6 +43,7 @@ import {
   type TokenLikeKind,
   type TokenLikeSpan,
 } from "./token-like";
+import { useComposerSuggestion } from "./use-composer-suggestion";
 
 // The composer (spec §6.16.2): the place tray above the field, the floating box that holds the token
 // warning, the attachment strip, the editor (text with inline tokens, composer inline tokens spec §2)
@@ -643,11 +644,10 @@ export function ComposerBox({
   const permission = selection || mode ? undefined : pickers.permission;
   const device = place ? undefined : pickers.device;
   // The prompt suggestion shows only over an empty, idle draft (a skill token is not empty).
-  const suggested = suggestion && segments.length === 0 && !hint ? suggestion : undefined;
-  // A touch device has no Tab key: the suggestion gets a button. Read after mounting, never in
-  // render, so the server render and hydration agree.
-  const [touch, setTouch] = useState(false);
-  useEffect(() => setTouch(isTouchPointer()), []);
+  const { touch, suggested, handlers, dismissSuggestion } = useComposerSuggestion(
+    suggestion,
+    segments.length === 0 && !hint,
+  );
   // The token paste warning (setup guides v2 spec §12.1): raised by a paste holding token-like
   // text or by a send whose draft holds some; a guard against a slip, never a block. The draft is
   // scanned here in the browser only: nothing is logged or sent anywhere.
@@ -685,17 +685,6 @@ export function ComposerBox({
     },
     [editorRef],
   );
-  // The suggestion ends once per offer: a fill, an edit and a paste may all report it (an edit
-  // made inside a key's handling reaches onChange after the key).
-  const dismissed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!suggestion) dismissed.current = null;
-  }, [suggestion]);
-  const dismissSuggestion = () => {
-    if (!suggestion || dismissed.current === suggestion.text) return;
-    dismissed.current = suggestion.text;
-    suggestion.onDismiss();
-  };
   /**
    * Fills the draft with the suggestion (one undo step) and ends it for this run. The caret goes
    * to the end only while the editor has the focus (Tab); the touch button never focuses it.
@@ -853,7 +842,12 @@ export function ComposerBox({
         </BoxScope>
       ) : null}
       {attachments}
-      <div className="cb-composer-box" data-part="composer-box" data-cap-part="composer.box">
+      <div
+        {...handlers}
+        className="cb-composer-box"
+        data-part="composer-box"
+        data-cap-part="composer.box"
+      >
         {input}
         {suggested ? (
           <span id={suggestionHintId} className="cb-sr-only" data-part="composer-suggestion-hint">

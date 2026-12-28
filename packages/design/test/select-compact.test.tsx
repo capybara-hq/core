@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesignProvider, Field, MENU_FILTER_THRESHOLD, Select } from "../src/index";
+import { css, parseCss } from "./css-rules";
 import { matchMediaFor, renderAtClass } from "./width";
 
 const realMatchMedia = window.matchMedia;
@@ -22,6 +23,17 @@ const MANY = Array.from({ length: MENU_FILTER_THRESHOLD + 5 }, (_, i) => ({
 }));
 
 describe("Select on compact", () => {
+  it("keeps single-line Web touch options compact without resizing descriptions or sheets", () => {
+    const rules = parseCss(css("conversation-page.css"));
+    const options = rules.filter((rule) => rule.selector.includes('.cb-cmenu-item[role="option"]'));
+    expect(options).toHaveLength(1);
+    expect(options[0]?.at).toContain("(pointer: coarse)");
+    expect(options[0]?.selector).toContain(":not([data-native-nav])");
+    expect(options[0]?.selector).toContain(":not([data-compact-sheet])");
+    expect(options[0]?.selector).toContain(":not([data-described])");
+    expect(options[0]?.decls.height).toBe("36px");
+  });
+
   it("opens a list with options", async () => {
     const user = userEvent.setup();
     renderAtClass(
@@ -39,6 +51,28 @@ describe("Select on compact", () => {
       "true",
     );
     expect(within(list).queryByRole("textbox")).toBeNull();
+  });
+
+  it.each(["mouse", "touch"])("keeps %s focus quiet until keyboard navigation", async (input) => {
+    const user = userEvent.setup();
+    renderAtClass(390, <Select aria-label="Model" options={MODELS} defaultValue="balanced" />);
+    const box = screen.getByRole("combobox");
+    if (input === "touch") await user.pointer([{ keys: "[TouchA]", target: box }]);
+    else await user.click(box);
+    const selected = await screen.findByRole("option", { selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+    expect(selected.dataset.quietFocus).toBe("true");
+    await user.keyboard("{Shift}");
+    expect(selected.dataset.quietFocus).toBe("true");
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("option")[2]));
+    expect(selected.dataset.quietFocus).toBeUndefined();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.keyboard("{Enter}");
+    const reopened = await screen.findByRole("option", { selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(reopened));
+    expect(reopened.dataset.quietFocus).toBeUndefined();
   });
 
   it("touch opens a searchable list on the chosen option without starting text input", async () => {
