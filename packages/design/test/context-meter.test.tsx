@@ -180,7 +180,7 @@ describe("ComposerUsageButton", () => {
     const view = (available: boolean) => (
       <DesignProvider locale="zh">
         <ComposerUsageButton
-          usage={{ context: { pct: 43 }, ...(available ? { onCompact } : {}) }}
+          usage={{ context: { pct: 43, over: false }, ...(available ? { onCompact } : {}) }}
         />
       </DesignProvider>
     );
@@ -213,7 +213,11 @@ describe("ComposerUsageButton", () => {
     const request = new Promise<void>((_, reject) => {
       fail = () => reject(new Error("failed"));
     });
-    wrap(<ComposerUsageButton usage={{ context: { pct: 43 }, onCompact: () => request }} />);
+    wrap(
+      <ComposerUsageButton
+        usage={{ context: { pct: 43, over: false }, onCompact: () => request }}
+      />,
+    );
     const trigger = screen.getByRole("button");
     fireEvent.click(trigger);
     const action = await screen.findByRole("button", { name: "立即压缩" });
