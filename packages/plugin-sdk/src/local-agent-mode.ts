@@ -13,8 +13,8 @@ export function selectLocalAgentMode(
   mode?: string,
 ): LocalAgentModeSpec {
   if (initiator !== "person" && initiator !== "agent") throw new TypeError("Unknown initiator");
-  const selected =
-    mode === undefined ? (initiator === "agent" ? spec.agentDefault : spec.personDefault) : mode;
+  const fallback = initiator === "agent" ? spec.agentDefault : spec.personDefault;
+  const selected = mode === undefined ? fallback : mode;
   if (selected === undefined)
     throw new TypeError("Choose a mode for agent work on this local agent");
   return findMode(spec, selected);

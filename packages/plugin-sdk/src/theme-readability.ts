@@ -72,26 +72,16 @@ export function compositeOver(color: string, ground: string): string | undefined
   return `#${hex.toUpperCase()}`;
 }
 
-/**
- * Evaluates the readability rules (every contrast pair and separation entry of the design tokens)
- * on one merged scheme. An rgba(...) value is composited over the scheme's `bg` first, or over a
- * pair's surface token; pairs with a color-mix value are skipped. `selected` must stand further
- * from a surface than `hover` on the same surface. `rules` defaults to the built-in lists.
- */
-export function checkThemeReadability(
-  _scheme: ThemeScheme,
-  merged: MergedScheme,
-  rules: {
-    contrast: readonly (readonly [string, string, number, string?])[];
-    separation: readonly (readonly [string, string, number])[];
-  } = { contrast: THEME_CONTRAST, separation: THEME_SEPARATION },
-): ReadabilityIssue[] {
-  const issues: ReadabilityIssue[] = [];
-  // Hex case is not significant in CSS: evaluate `#rrggbb` like `#RRGGBB`.
-  const color: Record<string, string> = Object.fromEntries(
-    Object.entries(merged.color).map(([n, v]) => [n, LOOSE_HEX_RE.test(v) ? v.toUpperCase() : v]),
-  );
-  const bg = color.bg ?? "";
+interface ReadabilityRules {
+  contrast: readonly (readonly [string, string, number, string?])[];
+  separation: readonly (readonly [string, string, number])[];
+}
+
+function checkUnevaluableColors(
+  color: Record<string, string>,
+  rules: ReadabilityRules,
+  issues: ReadabilityIssue[],
+): void {
   // A value the rules read that cannot be evaluated is reported, never silently skipped. A
   // color-mix value is legitimate (it derives) and is skipped; `bg` must be a plain hex ground.
   const used = new Set<string>(["bg"]);
@@ -110,13 +100,15 @@ export function checkThemeReadability(
       issues.push({ kind: "unevaluable", pair: name, ratio: Number.NaN, floor: 0, detail: v });
     }
   }
-  /** The opaque value of a surface token: an rgba surface is composited over `bg`. */
-  const surfaceOf = (name: string): string | undefined => {
-    const raw = color[name];
-    return raw === undefined ? undefined : compositeOver(raw, bg);
-  };
+}
 
-  for (const [fg, back, floor, surface] of rules.contrast) {
+function checkContrastRules(
+  color: Record<string, string>,
+  surfaceOf: (name: string) => string | undefined,
+  contrast: ReadabilityRules["contrast"],
+  issues: ReadabilityIssue[],
+): void {
+  for (const [fg, back, floor, surface] of contrast) {
     const ground = surfaceOf(surface ?? "bg");
     if (ground === undefined) continue;
     const rawA = color[fg];
@@ -138,9 +130,16 @@ export function checkThemeReadability(
       });
     }
   }
+}
 
+function checkSeparationRules(
+  color: Record<string, string>,
+  surfaceOf: (name: string) => string | undefined,
+  separation: ReadabilityRules["separation"],
+  issues: ReadabilityIssue[],
+): void {
   const delta = new Map<string, number>();
-  for (const [ground, surface, floor] of rules.separation) {
+  for (const [ground, surface, floor] of separation) {
     const s = surfaceOf(surface);
     const raw = color[ground];
     const g = s === undefined || raw === undefined ? undefined : compositeOver(raw, s);
@@ -170,5 +169,35 @@ export function checkThemeReadability(
       });
     }
   }
+}
+
+/**
+ * Evaluates the readability rules (every contrast pair and separation entry of the design tokens)
+ * on one merged scheme. An rgba(...) value is composited over the scheme's `bg` first, or over a
+ * pair's surface token; pairs with a color-mix value are skipped. `selected` must stand further
+ * from a surface than `hover` on the same surface. `rules` defaults to the built-in lists.
+ */
+export function checkThemeReadability(
+  _scheme: ThemeScheme,
+  merged: MergedScheme,
+  rules: {
+    contrast: readonly (readonly [string, string, number, string?])[];
+    separation: readonly (readonly [string, string, number])[];
+  } = { contrast: THEME_CONTRAST, separation: THEME_SEPARATION },
+): ReadabilityIssue[] {
+  const issues: ReadabilityIssue[] = [];
+  // Hex case is not significant in CSS: evaluate `#rrggbb` like `#RRGGBB`.
+  const color: Record<string, string> = Object.fromEntries(
+    Object.entries(merged.color).map(([n, v]) => [n, LOOSE_HEX_RE.test(v) ? v.toUpperCase() : v]),
+  );
+  const bg = color.bg ?? "";
+  checkUnevaluableColors(color, rules, issues);
+  /** The opaque value of a surface token: an rgba surface is composited over `bg`. */
+  const surfaceOf = (name: string): string | undefined => {
+    const raw = color[name];
+    return raw === undefined ? undefined : compositeOver(raw, bg);
+  };
+  checkContrastRules(color, surfaceOf, rules.contrast, issues);
+  checkSeparationRules(color, surfaceOf, rules.separation, issues);
   return issues;
 }

@@ -187,58 +187,97 @@ class Scanner {
   run(): void {
     const s = this.css;
     while (this.i < s.length) {
-      const c = s[this.i] as string;
-      if (c === "/" && s[this.i + 1] === "*") {
-        const end = s.indexOf("*/", this.i + 2);
-        if (end < 0) throw new CssProblem("a comment is not closed");
-        this.i = end + 2;
-      } else if (c === '"' || c === "'") {
-        const value = this.string(c);
-        if (this.fns[this.fns.length - 1] === "url") {
-          const problem = cssUrlProblem(cssTrim(value), this.assets);
-          if (problem !== undefined) throw new CssProblem(problem);
-        }
-      } else if (c === "@") {
-        this.i++;
-        if (this.startsName()) {
-          if (this.name().toLowerCase() === "import") throw new CssProblem(IMPORT_REFUSED);
-        }
-      } else if (c === "#") {
-        this.i++;
-        if (this.startsName()) this.name();
-      } else if (this.startsName()) {
-        const name = this.name().toLowerCase();
-        if (s[this.i] === "(") {
-          this.i++;
-          if (REFUSED_FUNCTIONS.has(name)) throw new CssProblem(functionRefused(name));
-          if (name === "url" && !this.quoteAfterWhitespace()) this.urlToken();
-          else this.fns.push(name);
-        }
-      } else if (c === "(" || c === "[") {
-        this.fns.push("");
-        this.i++;
-      } else if (c === ")" || c === "]") {
-        this.fns.pop();
-        this.i++;
-      } else if (c === "{") {
-        this.depth++;
-        this.i++;
-      } else if (c === "}") {
-        this.depth--;
-        this.i++;
-        if (this.depth === 0) {
-          if (cssTrim(s.slice(this.i)) !== "") {
-            throw new CssProblem(
-              "a rule is outside @layer extensions; the whole file must be one @layer extensions block",
-            );
-          }
-          return;
-        }
-      } else {
-        this.i++;
-      }
+      if (this.step(s[this.i] as string)) return;
     }
     throw new CssProblem("the @layer extensions block is not closed");
+  }
+
+  private step(c: string): boolean {
+    const s = this.css;
+    if (c === "/" && s[this.i + 1] === "*") {
+      this.scanComment();
+      return false;
+    }
+    if (c === '"' || c === "'") {
+      this.scanStringToken(c);
+      return false;
+    }
+    if (c === "@") {
+      this.scanAtKeyword();
+      return false;
+    }
+    if (c === "#") {
+      this.i++;
+      if (this.startsName()) this.name();
+      return false;
+    }
+    if (this.startsName()) {
+      this.scanIdentifier();
+      return false;
+    }
+    return this.scanDelimiter(c);
+  }
+
+  private scanComment(): void {
+    const end = this.css.indexOf("*/", this.i + 2);
+    if (end < 0) throw new CssProblem("a comment is not closed");
+    this.i = end + 2;
+  }
+
+  private scanStringToken(quote: string): void {
+    const value = this.string(quote);
+    if (this.fns[this.fns.length - 1] !== "url") return;
+    const problem = cssUrlProblem(cssTrim(value), this.assets);
+    if (problem !== undefined) throw new CssProblem(problem);
+  }
+
+  private scanAtKeyword(): void {
+    this.i++;
+    if (this.startsName() && this.name().toLowerCase() === "import") {
+      throw new CssProblem(IMPORT_REFUSED);
+    }
+  }
+
+  private scanIdentifier(): void {
+    const name = this.name().toLowerCase();
+    if (this.css[this.i] !== "(") return;
+    this.i++;
+    if (REFUSED_FUNCTIONS.has(name)) throw new CssProblem(functionRefused(name));
+    if (name === "url" && !this.quoteAfterWhitespace()) this.urlToken();
+    else this.fns.push(name);
+  }
+
+  private scanDelimiter(c: string): boolean {
+    if (c === "(" || c === "[") {
+      this.fns.push("");
+      this.i++;
+      return false;
+    }
+    if (c === ")" || c === "]") {
+      this.fns.pop();
+      this.i++;
+      return false;
+    }
+    if (c === "{") {
+      this.depth++;
+      this.i++;
+      return false;
+    }
+    if (c === "}") {
+      this.depth--;
+      this.i++;
+      if (this.depth === 0) {
+        if (cssTrim(this.css.slice(this.i)) !== "") {
+          throw new CssProblem(
+            "a rule is outside @layer extensions; the whole file must be one @layer extensions block",
+          );
+        }
+        return true;
+      }
+      return false;
+    }
+    this.i++;
+    return false;
   }
 
   /** Whether a name starts here: a name code point or a valid escape. */

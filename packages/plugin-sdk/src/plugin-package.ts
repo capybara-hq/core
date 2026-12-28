@@ -182,8 +182,10 @@ function configFieldsOf(
   ];
 }
 
-const byPath = (a: StaticConfigField, b: StaticConfigField) =>
-  a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+const byPath = (a: StaticConfigField, b: StaticConfigField) => {
+  if (a.path < b.path) return -1;
+  return a.path > b.path ? 1 : 0;
+};
 
 const jsonClone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
@@ -242,6 +244,41 @@ export function staticPermissionDeclarations(m: StaticExtensionManifest) {
   };
 }
 
+function checkPackagePeerDependencies(
+  pkg: Record<string, unknown>,
+  opts: { hostZodVersion?: string },
+  errs: string[],
+): Record<string, unknown> {
+  let peers: Record<string, unknown> = {};
+  if (pkg.peerDependencies !== undefined) {
+    if (!isObj(pkg.peerDependencies)) errs.push("package.json peerDependencies must be an object");
+    else {
+      peers = pkg.peerDependencies;
+      for (const k of Object.keys(peers)) {
+        if (!(HOST_PROVIDED_PACKAGES as readonly string[]).includes(k)) {
+          errs.push(
+            `package.json peerDependencies "${k}" is not provided by the host (only ${HOST_PROVIDED_PACKAGES.join(", ")})`,
+          );
+        }
+      }
+    }
+  }
+  const zodRange = peers.zod;
+  if (zodRange !== undefined) {
+    if (typeof zodRange !== "string" || semver.validRange(zodRange) === null) {
+      errs.push("package.json peerDependencies zod must be a valid semver range");
+    } else if (
+      opts.hostZodVersion !== undefined &&
+      !semver.satisfies(opts.hostZodVersion, zodRange, { includePrerelease: true })
+    ) {
+      errs.push(
+        `package.json peerDependencies zod "${zodRange}" is not satisfied by the host zod ${opts.hostZodVersion}`,
+      );
+    }
+  }
+  return peers;
+}
+
 /**
  * The package.json rules shared by every plugin tgz: npm name, semver version, no install scripts,
  * no `gypfile`, no dependency fields, `peerDependencies` only host packages, and a `zod` peer range
@@ -279,34 +316,7 @@ function checkPluginPackageBasics(
       errs.push(`package.json ${f} is not allowed: bundle third-party dependencies into the entry`);
     }
   }
-  let peers: Record<string, unknown> = {};
-  if (pkg.peerDependencies !== undefined) {
-    if (!isObj(pkg.peerDependencies)) errs.push("package.json peerDependencies must be an object");
-    else {
-      peers = pkg.peerDependencies;
-      for (const k of Object.keys(peers)) {
-        if (!(HOST_PROVIDED_PACKAGES as readonly string[]).includes(k)) {
-          errs.push(
-            `package.json peerDependencies "${k}" is not provided by the host (only ${HOST_PROVIDED_PACKAGES.join(", ")})`,
-          );
-        }
-      }
-    }
-  }
-  const zodRange = peers.zod;
-  if (zodRange !== undefined) {
-    if (typeof zodRange !== "string" || semver.validRange(zodRange) === null) {
-      errs.push("package.json peerDependencies zod must be a valid semver range");
-    } else if (
-      opts.hostZodVersion !== undefined &&
-      !semver.satisfies(opts.hostZodVersion, zodRange, { includePrerelease: true })
-    ) {
-      errs.push(
-        `package.json peerDependencies zod "${zodRange}" is not satisfied by the host zod ${opts.hostZodVersion}`,
-      );
-    }
-  }
-  return peers;
+  return checkPackagePeerDependencies(pkg, opts, errs);
 }
 
 /**
@@ -542,6 +552,101 @@ const TEMPLATE_KEYS = new Set([
   "icon",
 ]);
 
+function checkTemplateEndpoint(endpoint: unknown, errs: string[]): void {
+  if (!isObj(endpoint)) {
+    errs.push("template.endpoint must be an object");
+    return;
+  }
+  if (JSON.stringify(endpoint).length > CONNECTOR_TEMPLATE_LIMITS.endpointChars) {
+    errs.push(
+      `template.endpoint is larger than ${CONNECTOR_TEMPLATE_LIMITS.endpointChars} characters`,
+    );
+  }
+  const leaks: string[] = [];
+  credentialKeyPaths(endpoint, "template.endpoint", leaks);
+  for (const p of leaks) {
+    errs.push(
+      `${p} looks like a credential: templates must not contain credentials; organizations provide them when installing`,
+    );
+  }
+}
+
+function checkEditableEndpoint(editable: unknown, errs: string[]): void {
+  if (editable === undefined) return;
+  if (!Array.isArray(editable) || editable.length > CONNECTOR_TEMPLATE_LIMITS.editablePaths) {
+    errs.push(
+      `template.editableEndpoint must be an array of at most ${CONNECTOR_TEMPLATE_LIMITS.editablePaths} paths`,
+    );
+    return;
+  }
+  const seen = new Set<string>();
+  for (const p of editable) {
+    const ok =
+      typeof p === "string" && p.split(".").every((s) => PATH_SEG_RE.test(s) && !PROTO_KEYS.has(s));
+    if (!ok) {
+      errs.push(
+        `template.editableEndpoint entries must be dot paths of letters, digits, "_" and "-" (got ${JSON.stringify(typeof p === "string" ? p.slice(0, 100) : typeof p)})`,
+      );
+      continue;
+    }
+    if (p.split(".").some((seg) => CREDENTIAL_KEYS.has(normKey(seg)))) {
+      errs.push(
+        `template.editableEndpoint "${p}" looks like a credential field: organizations provide credentials through the connector's auth, not the endpoint`,
+      );
+      continue;
+    }
+    if (seen.has(p)) errs.push(`template.editableEndpoint has duplicate path "${p}"`);
+    seen.add(p);
+  }
+}
+
+function checkTemplateAuthAndOwnership(t: Record<string, unknown>, errs: string[]): void {
+  const auth = ConnectorAuthSchema.safeParse(t.auth);
+  if (!auth.success) {
+    for (const i of auth.error.issues) {
+      const path = ["template.auth", ...i.path.map(String)].join(".");
+      const keys = (i as { keys?: string[] }).keys;
+      errs.push(
+        keys && keys.length > 0
+          ? `${path} has unknown field(s) ${keys.map((k) => `"${k}"`).join(", ")}: auth presets must not contain credentials`
+          : `${path}: ${i.message}`,
+      );
+    }
+  }
+  if (t.ownership === undefined) return;
+  if (t.ownership !== "org" && t.ownership !== "personal") {
+    errs.push('template.ownership must be "org" or "personal"');
+  } else if (auth.success) {
+    const a = auth.data as { type: string; ownership?: string };
+    if (a.type === "none") {
+      errs.push("template.ownership is not allowed with auth type none (no credential)");
+    } else if (a.ownership !== t.ownership) {
+      errs.push(
+        `template.ownership "${t.ownership}" does not match template.auth.ownership "${a.ownership}"`,
+      );
+    }
+  }
+}
+
+function checkDefaultToolPolicies(p: unknown, errs: string[]): void {
+  if (p === undefined) return;
+  if (!isObj(p) || Object.keys(p).length > CONNECTOR_TEMPLATE_LIMITS.toolPolicies) {
+    errs.push(
+      `template.defaultToolPolicies must be an object with at most ${CONNECTOR_TEMPLATE_LIMITS.toolPolicies} entries`,
+    );
+    return;
+  }
+  for (const [name, v] of Object.entries(p)) {
+    if (name.length < 1 || name.length > 200) {
+      errs.push("template.defaultToolPolicies keys must be tool names (1-200 characters)");
+    } else if (PROTO_KEYS.has(name)) {
+      errs.push(`template.defaultToolPolicies key "${name}" is not allowed`);
+    } else if (v !== "allow" && v !== "ask" && v !== "deny") {
+      errs.push(`template.defaultToolPolicies.${name} must be "allow", "ask" or "deny"`);
+    }
+  }
+}
+
 /**
  * Validates the static part of a connector template ({@link ConnectorTemplateSpec}) and returns the
  * list of problems (empty means valid; paths are relative to the template root, values are not
@@ -572,96 +677,10 @@ export function validateConnectorTemplate(t: unknown): string[] {
   if (typeof t.connector !== "string" || t.connector.length < 1 || t.connector.length > 100) {
     errs.push("template.connector must be a connector kind (1-100 characters)");
   }
-  if (!isObj(t.endpoint)) errs.push("template.endpoint must be an object");
-  else {
-    if (JSON.stringify(t.endpoint).length > CONNECTOR_TEMPLATE_LIMITS.endpointChars) {
-      errs.push(
-        `template.endpoint is larger than ${CONNECTOR_TEMPLATE_LIMITS.endpointChars} characters`,
-      );
-    }
-    const leaks: string[] = [];
-    credentialKeyPaths(t.endpoint, "template.endpoint", leaks);
-    for (const p of leaks) {
-      errs.push(
-        `${p} looks like a credential: templates must not contain credentials; organizations provide them when installing`,
-      );
-    }
-  }
-  if (t.editableEndpoint !== undefined) {
-    if (
-      !Array.isArray(t.editableEndpoint) ||
-      t.editableEndpoint.length > CONNECTOR_TEMPLATE_LIMITS.editablePaths
-    ) {
-      errs.push(
-        `template.editableEndpoint must be an array of at most ${CONNECTOR_TEMPLATE_LIMITS.editablePaths} paths`,
-      );
-    } else {
-      const seen = new Set<string>();
-      for (const p of t.editableEndpoint) {
-        const ok =
-          typeof p === "string" &&
-          p.split(".").every((s) => PATH_SEG_RE.test(s) && !PROTO_KEYS.has(s));
-        if (!ok) {
-          errs.push(
-            `template.editableEndpoint entries must be dot paths of letters, digits, "_" and "-" (got ${JSON.stringify(typeof p === "string" ? p.slice(0, 100) : typeof p)})`,
-          );
-          continue;
-        }
-        if (p.split(".").some((seg) => CREDENTIAL_KEYS.has(normKey(seg)))) {
-          errs.push(
-            `template.editableEndpoint "${p}" looks like a credential field: organizations provide credentials through the connector's auth, not the endpoint`,
-          );
-          continue;
-        }
-        if (seen.has(p)) errs.push(`template.editableEndpoint has duplicate path "${p}"`);
-        seen.add(p);
-      }
-    }
-  }
-  const auth = ConnectorAuthSchema.safeParse(t.auth);
-  if (!auth.success) {
-    for (const i of auth.error.issues) {
-      const path = ["template.auth", ...i.path.map(String)].join(".");
-      const keys = (i as { keys?: string[] }).keys;
-      errs.push(
-        keys && keys.length > 0
-          ? `${path} has unknown field(s) ${keys.map((k) => `"${k}"`).join(", ")}: auth presets must not contain credentials`
-          : `${path}: ${i.message}`,
-      );
-    }
-  }
-  if (t.ownership !== undefined) {
-    if (t.ownership !== "org" && t.ownership !== "personal") {
-      errs.push('template.ownership must be "org" or "personal"');
-    } else if (auth.success) {
-      const a = auth.data as { type: string; ownership?: string };
-      if (a.type === "none") {
-        errs.push("template.ownership is not allowed with auth type none (no credential)");
-      } else if (a.ownership !== t.ownership) {
-        errs.push(
-          `template.ownership "${t.ownership}" does not match template.auth.ownership "${a.ownership}"`,
-        );
-      }
-    }
-  }
-  if (t.defaultToolPolicies !== undefined) {
-    const p = t.defaultToolPolicies;
-    if (!isObj(p) || Object.keys(p).length > CONNECTOR_TEMPLATE_LIMITS.toolPolicies) {
-      errs.push(
-        `template.defaultToolPolicies must be an object with at most ${CONNECTOR_TEMPLATE_LIMITS.toolPolicies} entries`,
-      );
-    } else {
-      for (const [name, v] of Object.entries(p)) {
-        if (name.length < 1 || name.length > 200) {
-          errs.push("template.defaultToolPolicies keys must be tool names (1-200 characters)");
-        } else if (PROTO_KEYS.has(name)) {
-          errs.push(`template.defaultToolPolicies key "${name}" is not allowed`);
-        } else if (v !== "allow" && v !== "ask" && v !== "deny") {
-          errs.push(`template.defaultToolPolicies.${name} must be "allow", "ask" or "deny"`);
-        }
-      }
-    }
-  }
+  checkTemplateEndpoint(t.endpoint, errs);
+  checkEditableEndpoint(t.editableEndpoint, errs);
+  checkTemplateAuthAndOwnership(t, errs);
+  checkDefaultToolPolicies(t.defaultToolPolicies, errs);
   if (t.git !== undefined) errs.push(...validateGitSource(t.git, "template.git"));
   if (t.icon !== undefined) {
     if (typeof t.icon !== "string" || !isSafePackagePath(t.icon) || !/\.(svg|png)$/i.test(t.icon)) {

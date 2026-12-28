@@ -2,10 +2,61 @@ import { channelCredentialKey } from "./channel-credentials.js";
 import { credentialPlacementKey } from "./credential-placement.js";
 import { EXTENSION_POINTS } from "./extension-point.js";
 import { identityExchangeKey, identityTenantExchangeKey } from "./identity.js";
+import {
+  AGENTS_KEY,
+  CLIENT_KEY,
+  CONVERSATIONS_KEY,
+  DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SITE_ACCESS_KEY,
+  DIAL_IN_KEY_PREFIX,
+  INBOX_KEY,
+  PEOPLE_FIELD_KEY_PREFIX,
+  PEOPLE_KEY,
+  PERSONAL_CREDENTIALS_KEY,
+  POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  RAW_EGRESS_PERMISSION_KEY,
+  SECRET_RAW_READ_KEY_PREFIX,
+  SETUP_CHECK_KEY_PREFIX,
+  SILENT_TOOL_KEY_PREFIX,
+  secretReferenceKey,
+  TRIGGERS_KEY_PREFIX,
+  UI_COMPONENT_KEY_PREFIX,
+  UI_VIEW_KEY_PREFIX,
+  WARNINGS_KEY_PREFIX,
+} from "./permission-catalog-keys.js";
 import type { ExtensionPermissions, PermissionPurpose } from "./permissions.js";
 import { pushDeliveryKey, pushExchangeKey } from "./push-delivery.js";
-import type { SecretReferenceUse } from "./secret-reference.js";
 import { ARK_DISCOVERY_KEY } from "./vendor-region.js";
+
+export {
+  AGENTS_KEY,
+  CLIENT_KEY,
+  CONVERSATIONS_KEY,
+  DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
+  DEVICE_LOOPBACK_PORTS_KEY,
+  DEVICE_SITE_ACCESS_KEY,
+  DIAL_IN_KEY_PREFIX,
+  INBOX_KEY,
+  PEOPLE_FIELD_KEY_PREFIX,
+  PEOPLE_KEY,
+  PERSONAL_CREDENTIALS_KEY,
+  POLICY_HOOK_KEY_PREFIX,
+  PRIVATE_ENDPOINT_KEY_PREFIX,
+  RAW_EGRESS_PERMISSION_KEY,
+  SECRET_RAW_READ_KEY_PREFIX,
+  SECRET_REFERENCE_KEY_PREFIX,
+  SETUP_CHECK_KEY_PREFIX,
+  SILENT_TOOL_KEY_PREFIX,
+  secretReferenceKey,
+  TRIGGERS_KEY_PREFIX,
+  UI_COMPONENT_KEY_PREFIX,
+  UI_VIEW_KEY_PREFIX,
+  WARNINGS_KEY_PREFIX,
+} from "./permission-catalog-keys.js";
 
 /** An artifact's normalized declarations and kernel-discovered migration metadata. */
 export interface PermissionKeyInput {
@@ -23,124 +74,14 @@ export interface PermissionKeyInput {
   warningsDigest?: string;
 }
 
-/** Key prefix of the digest of kernel-detected migration warnings. */
-export const WARNINGS_KEY_PREFIX = "migration.warnings:";
+function pushPrefixed(keys: string[], prefix: string, items?: readonly string[]): void {
+  for (const item of items ?? []) keys.push(`${prefix}${item}`);
+}
 
-/** Canonical key for an extension's raw network egress declaration. */
-export const RAW_EGRESS_PERMISSION_KEY = "permissions.fullaccess.rawegress";
-
-/**
- * Key prefix of a private endpoint alias (`permissions.net.privateEndpoints[].alias`): sensitive.
- * A `net.privateEndpoints` alias admits only an extension whose revision grant holds this key for
- * it. Lower-case letters and dots before the colon, as catalog permission keys require
- * (`PERMISSION_KEY_RE`).
- */
-export const PRIVATE_ENDPOINT_KEY_PREFIX = "permissions.net.privateendpoints:";
-
-/** Catalog prefix for an approved secret reference destination. */
-export const SECRET_REFERENCE_KEY_PREFIX = "permissions.secrets.reference:";
-
-/** Catalog prefix for a named plaintext read in the current org. */
-export const SECRET_RAW_READ_KEY_PREFIX = "permissions.secrets.rawread:";
-
-/** Includes the full canonical origin so a destination change requires review. */
-export const secretReferenceKey = (name: string, { origin, use }: SecretReferenceUse): string =>
-  `${SECRET_REFERENCE_KEY_PREFIX}${name}:${use}:${origin}`;
-
-/**
- * Key prefix of a policy hook mount (manifest `permissions.policyHooks`): needs approval like any hook.
- * Lower-case letters and dots only, as catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const POLICY_HOOK_KEY_PREFIX = "permissions.hooks.policy:";
-
-/**
- * Permission key of client code (`permissions.client`): sensitive and blocking. The key, not the
- * bundle's bytes, is reviewed: an upgrade that only changes the bundle adds no key.
- */
-export const CLIENT_KEY = "permissions.client";
-
-/**
- * Key prefix of a dial-in protocol (`permissions.dialIn`): blocking. Lower-case letters and dots
- * before the colon, as catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const DIAL_IN_KEY_PREFIX = "permissions.dialin:";
-
-/**
- * Key prefix of a device service (`permissions.deviceAccess.services`): sensitive and blocking, so
- * an upgrade adding a service waits for approval. Lower-case letters and dots before the colon, as
- * catalog permission keys require (`PERMISSION_KEY_RE`).
- */
-export const DEVICE_ACCESS_KEY_PREFIX = "permissions.deviceaccess:";
-
-/**
- * Permission key of loopback port grants (`permissions.deviceAccess.loopbackPorts: true`, browser
- * loopback port grants design): sensitive and blocking, so an approved extension never gains it on
- * upgrade without approval again. Recorded only when declared.
- */
-export const DEVICE_LOOPBACK_PORTS_KEY = "permissions.deviceaccess.loopbackports";
-
-/**
- * Key prefix of a host service (`permissions.deviceAccess.hostServices`): the service runs on the
- * owner's machine outside the sandbox; sensitive and blocking like any device service key.
- */
-export const DEVICE_HOST_KEY_PREFIX = "permissions.deviceaccess.host:";
-
-/** Blocking permission for profile decisions on non-loopback site actions. */
-export const DEVICE_SITE_ACCESS_KEY = "permissions.deviceaccess.siteaccess";
-
-/**
- * Key prefix of an event type the extension emits (`permissions.triggers.emit`): blocking, not
- * sensitive (an event only reaches automations an org built on it, collaboration spec §4.2).
- * Lower-case letters and dots before the colon, as catalog permission keys require
- * (`PERMISSION_KEY_RE`).
- */
-export const TRIGGERS_KEY_PREFIX = "permissions.triggers:";
-
-/**
- * Permission key of personal inbox items (`permissions.inbox`): blocking, not sensitive (an item
- * reaches only members of orgs that enabled the extension, links only to its own pages, and its
- * buttons call its UI actions as the person who clicks).
- */
-export const INBOX_KEY = "permissions.inbox";
-
-/**
- * Permission keys of the read-only org facts: blocking, not sensitive (`ctx.agents` lists the
- * agents a member may use, `ctx.conversations` the metadata of the extension's own subjects'
- * conversations, `ctx.people` the members' opaque account IDs).
- */
-export const AGENTS_KEY = "permissions.agents";
-export const CONVERSATIONS_KEY = "permissions.conversations";
-export const PEOPLE_KEY = "permissions.people";
-export const PEOPLE_FIELD_KEY_PREFIX = "permissions.people.fields:";
-export const PERSONAL_CREDENTIALS_KEY = "permissions.credentials.personal";
-
-/** Key prefix of a reviewed client component (`ui.component:<id>`). */
-export const UI_COMPONENT_KEY_PREFIX = "ui.component:";
-
-/** Key prefix for schema views. */
-export const UI_VIEW_KEY_PREFIX = "ui.view:";
-
-/**
- * Key prefix of a setup check id (`permissions.setupChecks`): recorded but never blocking. Lower-case letters and dots before the colon, as catalog permission keys
- * require (`PERMISSION_KEY_RE` of the marketplace format).
- */
-export const SETUP_CHECK_KEY_PREFIX = "setup.check:";
-
-/** Key prefix of a tool that may run without asking under a reviewed grant. */
-export const SILENT_TOOL_KEY_PREFIX = "permissions.tools.silent:";
-
-/** Expand the declared surface into the sorted, unique keys used in approval snapshots. */
-export function permissionKeys(set: PermissionKeyInput): string[] {
-  const s = set ?? {};
-  const p = s.permissions ?? {};
-  const keys: string[] = [];
-  for (const r of s.provides ?? []) keys.push(`provides:${r}`);
-  for (const r of s.requires ?? []) keys.push(`requires:${r}`);
-  for (const r of s.optional ?? []) keys.push(`optional:${r}`);
-  for (const f of s.config?.deployment ?? []) {
-    keys.push(`config.deployment${f.secret ? ".secret" : ""}:${f.path || "<root>"}`);
-  }
-  for (const t of s.tables ?? []) keys.push(`table:${t}`);
+function addCredentialAndIdentityKeys(
+  p: NonNullable<PermissionKeyInput["permissions"]>,
+  keys: string[],
+): void {
   if (p.arkDiscovery) keys.push(ARK_DISCOVERY_KEY);
   if (p.secrets) keys.push("permissions.secrets");
   for (const item of p.pushDelivery ?? []) {
@@ -157,6 +98,54 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
   }
   for (const item of p.secretReferences ?? []) keys.push(secretReferenceKey(item.name, item));
   for (const item of p.secretsRawRead ?? []) keys.push(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`);
+}
+
+function addSurfaceAndCapabilityKeys(
+  p: NonNullable<PermissionKeyInput["permissions"]>,
+  keys: string[],
+): void {
+  const flags: readonly [boolean | undefined, string][] = [
+    [Boolean(p.client), CLIENT_KEY],
+    [p.deviceAccess?.loopbackPorts === true, DEVICE_LOOPBACK_PORTS_KEY],
+    [p.deviceAccess?.siteAccess === true, DEVICE_SITE_ACCESS_KEY],
+    [p.inbox === true, INBOX_KEY],
+    [p.agents?.read === true, AGENTS_KEY],
+    [p.conversations?.subjects === true, CONVERSATIONS_KEY],
+    [p.people?.read === true, PEOPLE_KEY],
+    [p.personalCredentials === true, PERSONAL_CREDENTIALS_KEY],
+    [Boolean(p.fullAccess?.rawEgress), RAW_EGRESS_PERMISSION_KEY],
+  ];
+  for (const [on, key] of flags) if (on) keys.push(key);
+  if (p.dialIn?.protocol) keys.push(`${DIAL_IN_KEY_PREFIX}${p.dialIn.protocol}`);
+  const lists: readonly [string, readonly string[] | undefined][] = [
+    [UI_VIEW_KEY_PREFIX, p.ui?.views],
+    ["ui.embed:", p.ui?.embeds],
+    [UI_COMPONENT_KEY_PREFIX, p.ui?.components],
+    ["ui.query:", p.ui?.queries],
+    ["ui.action:", p.ui?.actions],
+    [SETUP_CHECK_KEY_PREFIX, p.setupChecks],
+    [DEVICE_ACCESS_KEY_PREFIX, p.deviceAccess?.services],
+    [DEVICE_HOST_KEY_PREFIX, p.deviceAccess?.hostServices],
+    [TRIGGERS_KEY_PREFIX, p.triggers?.emit],
+    [PEOPLE_FIELD_KEY_PREFIX, p.people?.fields],
+    [PRIVATE_ENDPOINT_KEY_PREFIX, p.net?.privateEndpoints?.map((e) => e.alias)],
+  ];
+  for (const [prefix, items] of lists) pushPrefixed(keys, prefix, items);
+}
+
+/** Expand the declared surface into the sorted, unique keys used in approval snapshots. */
+export function permissionKeys(set: PermissionKeyInput): string[] {
+  const s = set ?? {};
+  const p = s.permissions ?? {};
+  const keys: string[] = [];
+  pushPrefixed(keys, "provides:", s.provides);
+  pushPrefixed(keys, "requires:", s.requires);
+  pushPrefixed(keys, "optional:", s.optional);
+  for (const f of s.config?.deployment ?? []) {
+    keys.push(`config.deployment${f.secret ? ".secret" : ""}:${f.path || "<root>"}`);
+  }
+  pushPrefixed(keys, "table:", s.tables);
+  addCredentialAndIdentityKeys(p, keys);
   if (p.storage) keys.push("permissions.storage");
   for (const name of ["kv", "lock", "bus", "queue", "outbox"] as const) {
     if (p[name]) keys.push(`permissions.${name}`);
@@ -166,36 +155,14 @@ export function permissionKeys(set: PermissionKeyInput): string[] {
     // extension waits for re-approval
     keys.push(`permissions.http${r.access ? `.${r.access}` : ""}:${r.method} ${r.path}`);
   }
-  for (const t of p.tools ?? []) keys.push(`permissions.tools:${t}`);
-  for (const t of p.silentTools ?? []) keys.push(`${SILENT_TOOL_KEY_PREFIX}${t}`);
-  for (const h of p.hooks ?? []) keys.push(`permissions.hooks:${h}`);
-  for (const h of p.policyHooks ?? []) keys.push(`${POLICY_HOOK_KEY_PREFIX}${h}`);
+  pushPrefixed(keys, "permissions.tools:", p.tools);
+  pushPrefixed(keys, SILENT_TOOL_KEY_PREFIX, p.silentTools);
+  pushPrefixed(keys, "permissions.hooks:", p.hooks);
+  pushPrefixed(keys, POLICY_HOOK_KEY_PREFIX, p.policyHooks);
   for (const m of p.models ?? []) keys.push(`permissions.models:${m.purpose} (${m.kind})`);
-  for (const d of p.network ?? []) keys.push(`permissions.network:${d}`);
-  if (p.client) keys.push(CLIENT_KEY);
-  for (const v of p.ui?.views ?? []) keys.push(`${UI_VIEW_KEY_PREFIX}${v}`);
-  for (const e of p.ui?.embeds ?? []) keys.push(`ui.embed:${e}`);
-  for (const c of p.ui?.components ?? []) keys.push(`${UI_COMPONENT_KEY_PREFIX}${c}`);
-  for (const q of p.ui?.queries ?? []) keys.push(`ui.query:${q}`);
-  for (const a of p.ui?.actions ?? []) keys.push(`ui.action:${a}`);
-  for (const c of p.setupChecks ?? []) keys.push(`${SETUP_CHECK_KEY_PREFIX}${c}`);
-  if (p.dialIn?.protocol) keys.push(`${DIAL_IN_KEY_PREFIX}${p.dialIn.protocol}`);
-  for (const svc of p.deviceAccess?.services ?? []) keys.push(`${DEVICE_ACCESS_KEY_PREFIX}${svc}`);
-  if (p.deviceAccess?.loopbackPorts === true) keys.push(DEVICE_LOOPBACK_PORTS_KEY);
-  if (p.deviceAccess?.siteAccess === true) keys.push(DEVICE_SITE_ACCESS_KEY);
-  for (const svc of p.deviceAccess?.hostServices ?? [])
-    keys.push(`${DEVICE_HOST_KEY_PREFIX}${svc}`);
-  for (const t of p.triggers?.emit ?? []) keys.push(`${TRIGGERS_KEY_PREFIX}${t}`);
-  if (p.inbox === true) keys.push(INBOX_KEY);
-  if (p.agents?.read === true) keys.push(AGENTS_KEY);
-  if (p.conversations?.subjects === true) keys.push(CONVERSATIONS_KEY);
-  if (p.people?.read === true) keys.push(PEOPLE_KEY);
-  for (const field of p.people?.fields ?? []) keys.push(`${PEOPLE_FIELD_KEY_PREFIX}${field}`);
-  if (p.personalCredentials === true) keys.push(PERSONAL_CREDENTIALS_KEY);
+  pushPrefixed(keys, "permissions.network:", p.network);
+  addSurfaceAndCapabilityKeys(p, keys);
   if (s.warningsDigest) keys.push(`${WARNINGS_KEY_PREFIX}${s.warningsDigest}`);
-  if (p.fullAccess?.rawEgress) keys.push(RAW_EGRESS_PERMISSION_KEY);
-  for (const e of p.net?.privateEndpoints ?? [])
-    keys.push(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`);
   return [...new Set(keys)].sort();
 }
 
@@ -718,6 +685,38 @@ export function permissionCatalogMatches(key: string) {
   });
 }
 
+function collectDeclaredPurposes(
+  p: PermissionKeyInput["permissions"],
+  purposes: Map<string, PermissionPurpose>,
+): void {
+  if (!p) return;
+  if (p.fullAccess?.rawEgress)
+    purposes.set(RAW_EGRESS_PERMISSION_KEY, p.fullAccess.rawEgress.purpose);
+  for (const e of p.net?.privateEndpoints ?? [])
+    purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
+  for (const item of p.pushDelivery ?? []) {
+    purposes.set(pushDeliveryKey(item), item.purpose);
+    const exchange = pushExchangeKey(item);
+    if (exchange !== undefined) purposes.set(exchange, item.purpose);
+  }
+  for (const item of p.credentialPlacements ?? [])
+    purposes.set(credentialPlacementKey(item), item.purpose);
+  if (p.arkDiscovery) purposes.set(ARK_DISCOVERY_KEY, p.arkDiscovery.purpose);
+  for (const item of p.channelCredentials ?? [])
+    purposes.set(channelCredentialKey(item), item.purpose);
+  if (p.identityPolicy) {
+    purposes.set(identityExchangeKey(p.identityPolicy), p.identityPolicy.purpose);
+    const tenant = identityTenantExchangeKey(p.identityPolicy);
+    if (tenant && p.identityPolicy.verification.kind === "lark-profile") {
+      purposes.set(tenant, p.identityPolicy.verification.purpose);
+    }
+  }
+  for (const item of p.secretReferences ?? [])
+    purposes.set(secretReferenceKey(item.name, item), item.purpose);
+  for (const item of p.secretsRawRead ?? [])
+    purposes.set(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`, item.purpose);
+}
+
 /** Lint exact purpose bindings. Silent tools require a purpose, other missing purposes warn. */
 export function lintPermissionPurposes(
   input: PermissionKeyInput,
@@ -725,38 +724,7 @@ export function lintPermissionPurposes(
 ): { purposes: Map<string, PermissionPurpose>; errors: string[]; warnings: string[] } {
   const keys = new Set(permissionKeys(input));
   const purposes = new Map(inline);
-  const raw = input.permissions?.fullAccess?.rawEgress;
-  if (raw) purposes.set(RAW_EGRESS_PERMISSION_KEY, raw.purpose);
-  for (const e of input.permissions?.net?.privateEndpoints ?? []) {
-    purposes.set(`${PRIVATE_ENDPOINT_KEY_PREFIX}${e.alias}`, e.purpose);
-  }
-  for (const item of input.permissions?.pushDelivery ?? []) {
-    purposes.set(pushDeliveryKey(item), item.purpose);
-    const exchange = pushExchangeKey(item);
-    if (exchange !== undefined) purposes.set(exchange, item.purpose);
-  }
-  for (const item of input.permissions?.credentialPlacements ?? []) {
-    purposes.set(credentialPlacementKey(item), item.purpose);
-  }
-  if (input.permissions?.arkDiscovery)
-    purposes.set(ARK_DISCOVERY_KEY, input.permissions.arkDiscovery.purpose);
-  const identityPolicy = input.permissions?.identityPolicy;
-  for (const item of input.permissions?.channelCredentials ?? []) {
-    purposes.set(channelCredentialKey(item), item.purpose);
-  }
-  if (identityPolicy) {
-    purposes.set(identityExchangeKey(identityPolicy), identityPolicy.purpose);
-    const tenant = identityTenantExchangeKey(identityPolicy);
-    if (tenant && identityPolicy.verification.kind === "lark-profile") {
-      purposes.set(tenant, identityPolicy.verification.purpose);
-    }
-  }
-  for (const item of input.permissions?.secretReferences ?? []) {
-    purposes.set(secretReferenceKey(item.name, item), item.purpose);
-  }
-  for (const item of input.permissions?.secretsRawRead ?? []) {
-    purposes.set(`${SECRET_RAW_READ_KEY_PREFIX}${item.name}`, item.purpose);
-  }
+  collectDeclaredPurposes(input.permissions, purposes);
   const errors = [...purposes.keys()]
     .filter((key) => !keys.has(key) || key.startsWith(WARNINGS_KEY_PREFIX))
     .map((key) => `Purpose does not match a declaration: ${key}`);

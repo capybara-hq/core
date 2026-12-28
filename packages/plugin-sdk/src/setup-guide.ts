@@ -208,6 +208,286 @@ const sentinelIndexes = (s: string): number[] => [
   ...[...s.matchAll(ENCODED_SENTINEL_RE)].map((m) => Number(m[1])),
 ];
 
+interface ValidateGuideInput {
+  place: SetupGuidePlace;
+  en: string;
+  zh?: string;
+  pluginChecks?: readonly string[];
+  id?: string;
+  allowUnknownVariables?: boolean;
+}
+
+type GuideErrorFn = (
+  line: number | undefined,
+  message: string,
+  level?: "error" | "warning",
+) => void;
+
+function guideFileLabel(id: string | undefined, locale: "en" | "zh"): string {
+  if (id !== undefined) return setupGuideDocPath(id, locale);
+  return locale === "en" ? "the English document" : "the Chinese document";
+}
+
+function checkGuideSections(
+  sections: ParsedSetupGuide["sections"],
+  info: SetupGuidePlaceInfo,
+  place: SetupGuidePlace,
+  err: GuideErrorFn,
+): void {
+  for (const s of sections) {
+    if (s.type === "mode" && !info.modes.includes(s.value)) {
+      err(
+        s.line,
+        info.modes.length === 0
+          ? `place ${place} has no modes`
+          : `mode "${s.value}" is not one of the modes of place ${place}: ${info.modes.join(", ")}`,
+      );
+    }
+    if (s.type === "audience" && !(info.audiences as readonly string[]).includes(s.value)) {
+      err(
+        s.line,
+        `audience "${s.value}" is not one of the audiences of place ${place}: ${info.audiences.join(", ")}`,
+      );
+    }
+  }
+}
+
+function checkDuplicateGuideChecks(
+  checks: ParsedSetupGuide["checks"],
+  scan: ReturnType<typeof scanGuide>,
+  info: SetupGuidePlaceInfo,
+  err: GuideErrorFn,
+): void {
+  // a check id twice in one rendering
+  const dupes = new Set<string>();
+  for (const mode of [null, ...info.modes]) {
+    for (const audience of info.audiences) {
+      const seen = new Set<string>();
+      for (const c of checks) {
+        if (!lineSelected(scan, c.line - 1, mode, audience)) continue;
+        if (seen.has(c.id) && !dupes.has(c.id)) {
+          dupes.add(c.id);
+          err(c.line, `check ${c.id} appears twice in one rendering of the guide`);
+        }
+        seen.add(c.id);
+      }
+    }
+  }
+}
+
+function checkGuideSectionsAndChecks(
+  parsed: ParsedSetupGuide,
+  scan: ReturnType<typeof scanGuide>,
+  info: SetupGuidePlaceInfo,
+  input: ValidateGuideInput,
+  err: GuideErrorFn,
+): void {
+  checkGuideSections(parsed.sections, info, input.place, err);
+  if (!info.checks) {
+    const suffix = input.id !== undefined ? ` (guide ${input.id})` : "";
+    for (const c of parsed.checks) {
+      err(
+        c.line,
+        `check ${c.id} is not allowed in place ${input.place}${suffix}: guides of this place have no target to check, so remove the line`,
+      );
+    }
+  }
+  if (input.pluginChecks !== undefined && info.checks) {
+    for (const c of parsed.checks) {
+      if (c.source === "plugin" && !input.pluginChecks.includes(c.id)) {
+        err(c.line, `check ${c.id} is not declared in the extension's permissions.setupChecks`);
+      }
+    }
+  }
+  checkDuplicateGuideChecks(parsed.checks, scan, info, err);
+}
+
+function checkCodeNodeVariables(
+  node: Extract<Nodes, { type: "code" }>,
+  line: number | undefined,
+  typeOf: (n: number) => SetupGuideVariableType | undefined,
+  nameOf: (n: number) => string,
+  err: GuideErrorFn,
+): void {
+  const lang = (node.lang ?? "").toLowerCase();
+  if (QUOTING_LANGUAGES.has(lang)) {
+    // values are JSON-escaped without the quotes: only safe inside a "…" string
+    for (const lineText of node.value.split("\n")) {
+      for (const m of lineText.matchAll(SENTINEL_RE)) {
+        const n = Number(m[1]);
+        if (typeOf(n) !== "text") continue;
+        const before = lineText.slice(0, m.index).replace(/\\./g, "");
+        if ((before.match(/"/g)?.length ?? 0) % 2 === 1) continue;
+        err(
+          line,
+          `the text variable ${nameOf(n)} in a ${lang} code block is not inside double quotes; its value is escaped as a string and may break the block or change its type ("${nameOf(n)}")`,
+          "warning",
+        );
+      }
+    }
+    return;
+  }
+  for (const n of sentinelIndexes(node.value)) {
+    if (typeOf(n) === "text") {
+      err(
+        line,
+        `the text variable ${nameOf(n)} in a ${lang || "plain"} code block is not quoted; a value with spaces or quotes may break it (use a yaml or json block with "${nameOf(n)}")`,
+        "warning",
+      );
+    }
+  }
+}
+
+function checkGuideVariables(
+  analysis: ReturnType<typeof analyzeSetupGuide>,
+  info: SetupGuidePlaceInfo,
+  input: ValidateGuideInput,
+  err: GuideErrorFn,
+): void {
+  const { tree, uses } = analysis;
+  const reported = new Set<string>();
+  for (const u of uses) {
+    if (Object.hasOwn(info.variables, u.name) || input.allowUnknownVariables === true) continue;
+    if (reported.has(u.name)) continue;
+    reported.add(u.name);
+    err(
+      u.line,
+      `unknown variable {{${u.name}}} for place ${input.place} (known: ${Object.keys(info.variables).join(", ")})`,
+    );
+  }
+  const typeOf = (n: number) => {
+    const name = uses[n]?.name;
+    return name === undefined ? undefined : info.variables[name];
+  };
+  const nameOf = (n: number) => `{{${uses[n]?.name ?? "?"}}}`;
+  const checkDestination = (url: string, line: number | undefined) => {
+    const all = sentinelIndexes(url);
+    if (all.length === 0) return;
+    const m = firstUrlSentinel.exec(url);
+    const ok = m !== null && all.length === 1 && typeOf(Number(m[1])) === "url";
+    if (!ok) {
+      err(
+        line,
+        `${all.map(nameOf).join(", ")} in a link destination: only a url variable may stand there, at its start`,
+      );
+    }
+  };
+  visitGuide(tree, (node: Nodes) => {
+    const line = node.position?.start.line;
+    if (node.type === "code") {
+      checkCodeNodeVariables(node, line, typeOf, nameOf, err);
+    } else if (node.type === "link" || node.type === "definition") {
+      checkDestination(node.url, line);
+      if (hasSentinel(node.title)) err(line, "variables are not allowed in a link title");
+    } else if (
+      (node.type === "image" || node.type === "imageReference") &&
+      (hasSentinel(node.alt) ||
+        (node.type === "image" && (hasSentinel(node.url) || hasSentinel(node.title))))
+    ) {
+      err(line, "variables are not allowed in an image");
+    }
+  });
+}
+
+function validateSingleGuideDoc(
+  locale: "en" | "zh",
+  source: string,
+  info: SetupGuidePlaceInfo,
+  input: ValidateGuideInput,
+  out: SetupGuideIssue[],
+): ParsedSetupGuide | undefined {
+  const file = guideFileLabel(input.id, locale);
+  const push = (i: SetupGuideParseIssue) =>
+    out.push({
+      level: i.level,
+      message: i.line !== undefined ? `${file}:${i.line}: ${i.message}` : `${file}: ${i.message}`,
+    });
+  if (new TextEncoder().encode(source).byteLength > SETUP_GUIDE_LIMITS.docBytes) {
+    push({ level: "error", message: `is larger than ${SETUP_GUIDE_LIMITS.docBytes} bytes` });
+    return undefined;
+  }
+  const analysis = analyzeSetupGuide(source);
+  const issues: SetupGuideParseIssue[] = [...analysis.parsed.issues];
+  const err: GuideErrorFn = (line, message, level = "error") =>
+    issues.push({ level, ...(line !== undefined && { line }), message });
+  checkGuideSectionsAndChecks(analysis.parsed, analysis.scan, info, input, err);
+  checkGuideVariables(analysis, info, input, err);
+  issues.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+  issues.forEach(push);
+  return analysis.parsed;
+}
+
+function checkCodeBlockParity(
+  en: ParsedSetupGuide,
+  zh: ParsedSetupGuide,
+  enFile: string,
+  zhFile: string,
+  out: SetupGuideIssue[],
+): void {
+  if (en.codeBlocks.length !== zh.codeBlocks.length) {
+    out.push({
+      level: "error",
+      message: `${zhFile}: has ${zh.codeBlocks.length} code blocks and ${enFile} has ${en.codeBlocks.length}; code blocks must be identical in every language`,
+    });
+    return;
+  }
+  en.codeBlocks.forEach((e, i) => {
+    const z = zh.codeBlocks[i];
+    if (z === undefined) return;
+    const n = i + 1;
+    const name = `code block ${n}${z.title !== null ? ` ("${z.title}")` : ""}`;
+    if (z.section !== e.section) {
+      out.push({
+        level: "error",
+        message: `${zhFile}: ${name} is in another section than ${enFile} block ${n}; code blocks must be identical in every language`,
+      });
+      return;
+    }
+    if (z.language === e.language && z.text === e.text) return;
+    if (z.language !== e.language) {
+      out.push({
+        level: "error",
+        message: `${zhFile}: ${name} is ${z.language || "without a language"} but ${enFile} block ${n} is ${e.language || "without a language"}; code blocks must be identical in every language`,
+      });
+      return;
+    }
+    const el = e.text.split("\n");
+    const zl = z.text.split("\n");
+    let line = 0;
+    while (line < el.length && line < zl.length && el[line] === zl[line]) line++;
+    out.push({
+      level: "error",
+      message: `${zhFile}: ${name} differs from ${enFile} block ${n} at line ${line + 1}; code blocks must be identical in every language`,
+    });
+  });
+}
+
+function checkGuideLanguageParity(
+  en: ParsedSetupGuide,
+  zh: ParsedSetupGuide,
+  id: string | undefined,
+  out: SetupGuideIssue[],
+): void {
+  const enFile = guideFileLabel(id, "en");
+  const zhFile = guideFileLabel(id, "zh");
+  const sec = (p: ParsedSetupGuide) =>
+    JSON.stringify(p.sections.map((s) => [s.type, s.value, s.parent]));
+  if (sec(en) !== sec(zh)) {
+    out.push({
+      level: "error",
+      message: `${zhFile}: the sections differ from ${enFile}; both languages need the same sections in the same order`,
+    });
+  }
+  const chk = (p: ParsedSetupGuide) => JSON.stringify(p.checks.map((c) => [c.section, c.id]));
+  if (chk(en) !== chk(zh)) {
+    out.push({
+      level: "error",
+      message: `${zhFile}: the checks differ from ${enFile}; both languages need the same check ids in the same sections`,
+    });
+  }
+  checkCodeBlockParity(en, zh, enFile, zhFile, out);
+}
+
 /**
  * Validates a guide's documents for a place (spec §4.5): title, sections well formed and known to
  * the place, check lines, fence info strings, no indented code, limits, variables known to the place
@@ -227,223 +507,11 @@ export function validateSetupGuide(input: {
   allowUnknownVariables?: boolean;
 }): SetupGuideIssue[] {
   const info = SETUP_GUIDE_PLACE_INFO[input.place];
-  const fileOf = (locale: "en" | "zh") =>
-    input.id !== undefined
-      ? setupGuideDocPath(input.id, locale)
-      : locale === "en"
-        ? "the English document"
-        : "the Chinese document";
   const out: SetupGuideIssue[] = [];
-  const parsedBy: Partial<Record<"en" | "zh", ParsedSetupGuide>> = {};
-
-  const one = (locale: "en" | "zh", source: string) => {
-    const file = fileOf(locale);
-    const push = (i: SetupGuideParseIssue) =>
-      out.push({
-        level: i.level,
-        message: i.line !== undefined ? `${file}:${i.line}: ${i.message}` : `${file}: ${i.message}`,
-      });
-    const bytes = new TextEncoder().encode(source).byteLength;
-    if (bytes > SETUP_GUIDE_LIMITS.docBytes) {
-      push({ level: "error", message: `is larger than ${SETUP_GUIDE_LIMITS.docBytes} bytes` });
-      return;
-    }
-    const { parsed, scan, tree, uses } = analyzeSetupGuide(source);
-    parsedBy[locale] = parsed;
-    const issues: SetupGuideParseIssue[] = [...parsed.issues];
-    const err = (line: number | undefined, message: string, level: "error" | "warning" = "error") =>
-      issues.push({ level, ...(line !== undefined && { line }), message });
-
-    for (const s of parsed.sections) {
-      if (s.type === "mode" && !info.modes.includes(s.value)) {
-        err(
-          s.line,
-          info.modes.length === 0
-            ? `place ${input.place} has no modes`
-            : `mode "${s.value}" is not one of the modes of place ${input.place}: ${info.modes.join(", ")}`,
-        );
-      }
-      if (s.type === "audience" && !(info.audiences as readonly string[]).includes(s.value)) {
-        err(
-          s.line,
-          `audience "${s.value}" is not one of the audiences of place ${input.place}: ${info.audiences.join(", ")}`,
-        );
-      }
-    }
-    if (!info.checks) {
-      for (const c of parsed.checks) {
-        err(
-          c.line,
-          `check ${c.id} is not allowed in place ${input.place}${input.id !== undefined ? ` (guide ${input.id})` : ""}: guides of this place have no target to check, so remove the line`,
-        );
-      }
-    }
-    if (input.pluginChecks !== undefined && info.checks) {
-      for (const c of parsed.checks) {
-        if (c.source === "plugin" && !input.pluginChecks.includes(c.id)) {
-          err(c.line, `check ${c.id} is not declared in the extension's permissions.setupChecks`);
-        }
-      }
-    }
-    // a check id twice in one rendering
-    const dupes = new Set<string>();
-    for (const mode of [null, ...info.modes]) {
-      for (const audience of info.audiences) {
-        const seen = new Set<string>();
-        parsed.checks.forEach((c) => {
-          if (!lineSelected(scan, c.line - 1, mode, audience)) return;
-          if (seen.has(c.id) && !dupes.has(c.id)) {
-            dupes.add(c.id);
-            err(c.line, `check ${c.id} appears twice in one rendering of the guide`);
-          }
-          seen.add(c.id);
-        });
-      }
-    }
-
-    // variables: known to the place, and allowed where they stand
-    const reported = new Set<string>();
-    for (const u of uses) {
-      if (Object.hasOwn(info.variables, u.name) || input.allowUnknownVariables === true) continue;
-      if (reported.has(u.name)) continue;
-      reported.add(u.name);
-      err(
-        u.line,
-        `unknown variable {{${u.name}}} for place ${input.place} (known: ${Object.keys(info.variables).join(", ")})`,
-      );
-    }
-    const typeOf = (n: number) => {
-      const name = uses[n]?.name;
-      return name === undefined ? undefined : info.variables[name];
-    };
-    const nameOf = (n: number) => `{{${uses[n]?.name ?? "?"}}}`;
-    const checkDestination = (url: string, line: number | undefined) => {
-      const all = sentinelIndexes(url);
-      if (all.length === 0) return;
-      const m = firstUrlSentinel.exec(url);
-      const ok = m !== null && all.length === 1 && typeOf(Number(m[1])) === "url";
-      if (!ok) {
-        err(
-          line,
-          `${all.map(nameOf).join(", ")} in a link destination: only a url variable may stand there, at its start`,
-        );
-      }
-    };
-    visitGuide(tree, (node: Nodes) => {
-      const line = node.position?.start.line;
-      switch (node.type) {
-        case "code": {
-          const lang = (node.lang ?? "").toLowerCase();
-          if (QUOTING_LANGUAGES.has(lang)) {
-            // values are JSON-escaped without the quotes: only safe inside a "…" string
-            for (const lineText of node.value.split("\n")) {
-              for (const m of lineText.matchAll(SENTINEL_RE)) {
-                const n = Number(m[1]);
-                if (typeOf(n) !== "text") continue;
-                const before = lineText.slice(0, m.index).replace(/\\./g, "");
-                if ((before.match(/"/g)?.length ?? 0) % 2 === 1) continue;
-                err(
-                  line,
-                  `the text variable ${nameOf(n)} in a ${lang} code block is not inside double quotes; its value is escaped as a string and may break the block or change its type ("${nameOf(n)}")`,
-                  "warning",
-                );
-              }
-            }
-            return;
-          }
-          for (const n of sentinelIndexes(node.value)) {
-            if (typeOf(n) === "text") {
-              err(
-                line,
-                `the text variable ${nameOf(n)} in a ${lang || "plain"} code block is not quoted; a value with spaces or quotes may break it (use a yaml or json block with "${nameOf(n)}")`,
-                "warning",
-              );
-            }
-          }
-          return;
-        }
-        case "link":
-        case "definition":
-          checkDestination(node.url, line);
-          if (hasSentinel(node.title)) err(line, "variables are not allowed in a link title");
-          return;
-        case "image":
-        case "imageReference":
-          if (
-            hasSentinel(node.alt) ||
-            (node.type === "image" && (hasSentinel(node.url) || hasSentinel(node.title)))
-          ) {
-            err(line, "variables are not allowed in an image");
-          }
-          return;
-        default:
-          return;
-      }
-    });
-    issues.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-    issues.forEach(push);
-  };
-
-  one("en", input.en);
-  if (input.zh !== undefined) one("zh", input.zh);
-
-  const en = parsedBy.en;
-  const zh = parsedBy.zh;
-  if (en !== undefined && zh !== undefined) {
-    const enFile = fileOf("en");
-    const zhFile = fileOf("zh");
-    const sec = (p: ParsedSetupGuide) =>
-      JSON.stringify(p.sections.map((s) => [s.type, s.value, s.parent]));
-    if (sec(en) !== sec(zh)) {
-      out.push({
-        level: "error",
-        message: `${zhFile}: the sections differ from ${enFile}; both languages need the same sections in the same order`,
-      });
-    }
-    const chk = (p: ParsedSetupGuide) => JSON.stringify(p.checks.map((c) => [c.section, c.id]));
-    if (chk(en) !== chk(zh)) {
-      out.push({
-        level: "error",
-        message: `${zhFile}: the checks differ from ${enFile}; both languages need the same check ids in the same sections`,
-      });
-    }
-    if (en.codeBlocks.length !== zh.codeBlocks.length) {
-      out.push({
-        level: "error",
-        message: `${zhFile}: has ${zh.codeBlocks.length} code blocks and ${enFile} has ${en.codeBlocks.length}; code blocks must be identical in every language`,
-      });
-    } else {
-      en.codeBlocks.forEach((e, i) => {
-        const z = zh.codeBlocks[i];
-        if (z === undefined) return;
-        const n = i + 1;
-        const name = `code block ${n}${z.title !== null ? ` ("${z.title}")` : ""}`;
-        if (z.section !== e.section) {
-          out.push({
-            level: "error",
-            message: `${zhFile}: ${name} is in another section than ${enFile} block ${n}; code blocks must be identical in every language`,
-          });
-          return;
-        }
-        if (z.language === e.language && z.text === e.text) return;
-        if (z.language !== e.language) {
-          out.push({
-            level: "error",
-            message: `${zhFile}: ${name} is ${z.language || "without a language"} but ${enFile} block ${n} is ${e.language || "without a language"}; code blocks must be identical in every language`,
-          });
-          return;
-        }
-        const el = e.text.split("\n");
-        const zl = z.text.split("\n");
-        let line = 0;
-        while (line < el.length && line < zl.length && el[line] === zl[line]) line++;
-        out.push({
-          level: "error",
-          message: `${zhFile}: ${name} differs from ${enFile} block ${n} at line ${line + 1}; code blocks must be identical in every language`,
-        });
-      });
-    }
-  }
+  const en = validateSingleGuideDoc("en", input.en, info, input, out);
+  const zh =
+    input.zh !== undefined ? validateSingleGuideDoc("zh", input.zh, info, input, out) : undefined;
+  if (en !== undefined && zh !== undefined) checkGuideLanguageParity(en, zh, input.id, out);
   return out;
 }
 

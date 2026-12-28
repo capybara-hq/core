@@ -60,47 +60,59 @@ export function skillInvocation(frontmatter: Readonly<Record<string, unknown>>):
   return out;
 }
 
+interface ArgScanState {
+  out: string[];
+  cur: string;
+  has: boolean;
+  quote: '"' | "'" | null;
+}
+
+function stepUnquotedArg(s: readonly string[], i: number, state: ArgScanState): number {
+  const c = s[i] as string;
+  if (c === "'" || c === '"') {
+    state.quote = c;
+    state.has = true;
+    return i;
+  }
+  if (c === "\\" && i + 1 < s.length) {
+    state.cur += s[i + 1];
+    state.has = true;
+    return i + 1;
+  }
+  if (/\s/.test(c)) {
+    if (state.has) state.out.push(state.cur);
+    state.cur = "";
+    state.has = false;
+    return i;
+  }
+  state.cur += c;
+  state.has = true;
+  return i;
+}
+
 /**
  * Splits an argument string like a shell: whitespace separates values, double and single quotes
  * group (`"hello world"` is one value), a backslash outside single quotes escapes the next
  * character (inside double quotes only `"` and `\`). An unclosed quote runs to the end.
  */
 export function parseSkillArguments(args: string): string[] {
-  const out: string[] = [];
-  let cur = "";
-  let has = false;
-  let quote: '"' | "'" | null = null;
+  const state: ArgScanState = { out: [], cur: "", has: false, quote: null };
   const s = [...args];
   for (let i = 0; i < s.length; i++) {
     const c = s[i] as string;
-    if (quote === "'") {
-      if (c === "'") quote = null;
-      else cur += c;
-      continue;
-    }
-    if (quote === '"') {
-      if (c === '"') quote = null;
-      else if (c === "\\" && (s[i + 1] === '"' || s[i + 1] === "\\")) cur += s[++i];
-      else cur += c;
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      quote = c;
-      has = true;
-    } else if (c === "\\" && i + 1 < s.length) {
-      cur += s[++i];
-      has = true;
-    } else if (/\s/.test(c)) {
-      if (has) out.push(cur);
-      cur = "";
-      has = false;
+    if (state.quote === "'") {
+      if (c === "'") state.quote = null;
+      else state.cur += c;
+    } else if (state.quote === '"') {
+      if (c === '"') state.quote = null;
+      else if (c === "\\" && (s[i + 1] === '"' || s[i + 1] === "\\")) state.cur += s[++i];
+      else state.cur += c;
     } else {
-      cur += c;
-      has = true;
+      i = stepUnquotedArg(s, i, state);
     }
   }
-  if (has) out.push(cur);
-  return out;
+  if (state.has) state.out.push(state.cur);
+  return state.out;
 }
 
 const PLACEHOLDER_RE =

@@ -83,9 +83,10 @@ export type ExtensionPointDeclarations = PermissionDeclaration<ExtensionPointRef
 export function extensionPointRefs(
   declarations: readonly PermissionDeclaration<string>[],
 ): string[] {
-  return declarations.flatMap((entry) =>
-    typeof entry === "string" ? [entry] : "covers" in entry ? entry.covers : [entry.value],
-  );
+  return declarations.flatMap((entry) => {
+    if (typeof entry === "string") return [entry];
+    return "covers" in entry ? entry.covers : [entry.value];
+  });
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -184,6 +185,58 @@ const FLAG_PATHS = [
 ] as const;
 const OBJECT_PATHS = [["dialIn"], ["agents"], ["people"], ["conversations"]] as const;
 
+function normalizeListDeclaration(
+  field: string,
+  value: unknown,
+  label: string,
+  errors: string[],
+  capture: Capture,
+): unknown {
+  if (
+    field === "silentTools" &&
+    Array.isArray(value) &&
+    value.some(
+      (row: unknown) =>
+        !isPermissionRecord(row) || (!Object.hasOwn(row, "value") && !Object.hasOwn(row, "covers")),
+    )
+  ) {
+    errors.push(`${label} entries need value or covers with nonempty zh/en purpose text`);
+  }
+  const expanded = expandPermissionList(value, label, errors, (member, purpose) =>
+    capture([member], purpose),
+  );
+  if (field !== "http" || !Array.isArray(expanded)) return expanded;
+  return expanded.map((row: unknown) => {
+    if (!isPermissionRecord(row) || !Object.hasOwn(row, "purpose")) return row;
+    const { purpose, ...route } = row;
+    if (!validPermissionPurpose(purpose)) {
+      errors.push(`${label} needs nonempty zh/en purpose text`);
+    } else capture([route], purpose);
+    return route;
+  });
+}
+
+function normalizeFlagOrObjectDeclaration(
+  form: "flag" | "object",
+  field: string,
+  target: UnknownRecord,
+  name: string,
+  value: unknown,
+  label: string,
+  errors: string[],
+  capture: Capture,
+): void {
+  if (!isPermissionRecord(value)) return;
+  if (form !== "flag" && !Object.hasOwn(value, "purpose")) return;
+  const { purpose, ...rest } = value;
+  if (!validPermissionPurpose(purpose) || (form === "flag" && Object.keys(rest).length > 0)) {
+    errors.push(`${label} needs an inline purpose with nonempty zh/en text`);
+    return;
+  }
+  target[name] = form === "flag" ? true : rest;
+  capture(field === "people" ? { read: rest.read } : target[name], purpose);
+}
+
 /** Normalize authoring forms without changing the runtime declaration types. */
 export function normalizePermissionDeclarations(input: unknown): {
   permissions: unknown;
@@ -235,42 +288,9 @@ export function normalizePermissionDeclarations(input: unknown): {
         });
       if (form === "list") {
         if (value === undefined) continue;
-        if (
-          field === "silentTools" &&
-          Array.isArray(value) &&
-          value.some(
-            (row: unknown) =>
-              !isPermissionRecord(row) ||
-              (!Object.hasOwn(row, "value") && !Object.hasOwn(row, "covers")),
-          )
-        ) {
-          errors.push(`${label} entries need value or covers with nonempty zh/en purpose text`);
-        }
-        const expanded = expandPermissionList(value, label, errors, (member, purpose) =>
-          capture([member], purpose),
-        );
-        target[name] =
-          field === "http" && Array.isArray(expanded)
-            ? expanded.map((row: unknown) => {
-                if (!isPermissionRecord(row) || !Object.hasOwn(row, "purpose")) return row;
-                const { purpose, ...route } = row;
-                if (!validPermissionPurpose(purpose)) {
-                  errors.push(`${label} needs nonempty zh/en purpose text`);
-                } else capture([route], purpose);
-                return route;
-              })
-            : expanded;
-      } else if (
-        isPermissionRecord(value) &&
-        (form === "flag" || Object.hasOwn(value, "purpose"))
-      ) {
-        const { purpose, ...rest } = value;
-        if (!validPermissionPurpose(purpose) || (form === "flag" && Object.keys(rest).length > 0)) {
-          errors.push(`${label} needs an inline purpose with nonempty zh/en text`);
-          continue;
-        }
-        target[name] = form === "flag" ? true : rest;
-        capture(field === "people" ? { read: rest.read } : target[name], purpose);
+        target[name] = normalizeListDeclaration(field, value, label, errors, capture);
+      } else {
+        normalizeFlagOrObjectDeclaration(form, field, target, name, value, label, errors, capture);
       }
     }
   }

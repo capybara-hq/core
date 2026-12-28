@@ -118,6 +118,273 @@ function httpUrl(url: string, allowHttp: boolean): boolean {
   }
 }
 
+interface RenderState {
+  entries: readonly Entry[];
+  definitions: ReadonlyMap<string, string>;
+  revert: (s: string) => string;
+}
+
+function substTextNode(
+  entries: readonly Entry[],
+  value: string,
+  inLink: boolean,
+): PhrasingContent[] {
+  const out: PhrasingContent[] = [];
+  const push = (s: string) => {
+    if (s === "") return;
+    const last = out.at(-1);
+    if (last?.type === "text") last.value += s;
+    else out.push({ type: "text", value: s });
+  };
+  let at = 0;
+  for (const m of value.matchAll(/<(\d+)>|(\d+)/g)) {
+    push(value.slice(at, m.index));
+    at = m.index + m[0].length;
+    const e = entries[Number(m[1] ?? m[2])];
+    if (e === undefined) continue;
+    if (!inLink && e.type === "url" && httpUrl(e.value, true)) {
+      // a url variable in prose is an explicit link: the text around it never re-parses into one
+      out.push({
+        type: "link",
+        url: e.value,
+        children: [{ type: "text", value: clean(e.value) }],
+      });
+    } else if (m[1] !== undefined) {
+      push(`<${clean(e.value)}>`);
+    } else {
+      push(clean(e.value));
+    }
+  }
+  push(value.slice(at));
+  return out;
+}
+
+function substCodeValue(entries: readonly Entry[], value: string, lang: string): string {
+  return value.replace(/(\d+)/g, (whole, n: string) => {
+    const e = entries[Number(n)];
+    if (e === undefined) return whole;
+    return QUOTING_LANGUAGES.has(lang) ? quoted(e.value) : clean(e.value);
+  });
+}
+
+function substInlineValue(entries: readonly Entry[], value: string): string {
+  return value.replace(/\uE000(\d+)\uE001/g, (whole, n: string) => {
+    const e = entries[Number(n)];
+    return e === undefined ? whole : clean(e.value);
+  });
+}
+
+function finishLinkNode(
+  state: RenderState,
+  url: string,
+  children: PhrasingContent[],
+): PhrasingContent[] {
+  let href: string | null = null;
+  const m = /^(?:|%EE%80%80)(\d+)(?:|%EE%80%81)/i.exec(url);
+  const rest = m === null ? url : url.slice(m[0].length);
+  const restHasSentinel = state.revert(rest) !== rest;
+  if (m !== null) {
+    const e = state.entries[Number(m[1])];
+    if (e !== undefined && e.type === "url" && !restHasSentinel && httpUrl(e.value + rest, true)) {
+      href = e.value + rest;
+    }
+  } else if (!restHasSentinel && httpUrl(url, false)) {
+    href = url;
+  }
+  if (href === null) {
+    // a refused link renders as its text; text the web's GFM parser would link again
+    // (an autolink's URL, `www.`, an email address) renders as inline code instead
+    const t = children.map((c) => nodeText(c)).join("");
+    return autolinkable(t) ? [{ type: "inlineCode", value: clean(t) }] : children;
+  }
+  const link: Link = { type: "link", url: href, children };
+  return [link];
+}
+
+function transformImageNode(
+  state: RenderState,
+  node: Extract<Nodes, { type: "image" | "imageReference" }>,
+  flow: boolean,
+  inLink: boolean,
+): RootContent[] {
+  const alt = state.revert(node.alt ?? "");
+  const url = node.type === "image" ? node.url : (state.definitions.get(node.identifier) ?? "");
+  const altText: PhrasingContent[] = alt === "" ? [] : [{ type: "text", value: clean(alt) }];
+  const out =
+    !inLink && state.revert(url) === url && httpUrl(url, false)
+      ? [
+          {
+            type: "link",
+            url,
+            children: altText.length > 0 ? altText : [{ type: "text", value: url }],
+          } satisfies Link,
+        ]
+      : altText;
+  return flow && out.length > 0 ? [{ type: "paragraph", children: out }] : out;
+}
+
+function transformGuideNode(
+  state: RenderState,
+  node: Nodes,
+  depth: number,
+  flow: boolean,
+  inLink: boolean,
+): RootContent[] {
+  const asText = (value: string): RootContent[] => {
+    const t = substTextNode(state.entries, value, true);
+    if (t.length === 0) return [];
+    return flow ? [{ type: "paragraph", children: t } satisfies Paragraph] : t;
+  };
+  if (depth > SETUP_GUIDE_LIMITS.depth) return asText(nodeText(node));
+  const phrasing = (nodes: readonly Nodes[], nextInLink: boolean): PhrasingContent[] =>
+    nodes.flatMap(
+      (c) => transformGuideNode(state, c, depth + 1, false, nextInLink) as PhrasingContent[],
+    );
+  const flowChildren = (nodes: readonly Nodes[]): RootContent[] =>
+    nodes.flatMap((c) => transformGuideNode(state, c, depth + 1, true, false));
+  switch (node.type) {
+    case "text":
+      return substTextNode(state.entries, node.value, inLink);
+    case "html":
+      return asText(node.value);
+    case "inlineCode":
+      return [{ type: "inlineCode", value: substInlineValue(state.entries, node.value) }];
+    case "code": {
+      const lang = state.revert(node.lang ?? "");
+      return [
+        {
+          type: "code",
+          lang: lang === "" ? null : lang,
+          meta: node.meta === null || node.meta === undefined ? null : state.revert(node.meta),
+          value: substCodeValue(state.entries, node.value, lang.toLowerCase()),
+        },
+      ];
+    }
+    case "link": {
+      const children = phrasing(node.children, true);
+      return inLink ? children : finishLinkNode(state, node.url, children);
+    }
+    case "linkReference": {
+      const children = phrasing(node.children, true);
+      return inLink
+        ? children
+        : finishLinkNode(state, state.definitions.get(node.identifier) ?? "", children);
+    }
+    case "image":
+    case "imageReference":
+      return transformImageNode(state, node, flow, inLink);
+    case "definition":
+    case "footnoteDefinition":
+    case "footnoteReference":
+      return [];
+    case "heading":
+      return [
+        {
+          type: "heading",
+          depth: Math.min(Math.max(node.depth, 2), 4) as 2 | 3 | 4,
+          children: phrasing(node.children, inLink),
+        },
+      ];
+    case "paragraph":
+    case "emphasis":
+    case "strong":
+    case "delete":
+    case "tableCell":
+      return [{ type: node.type, children: phrasing(node.children, inLink) } as RootContent];
+    case "blockquote":
+      return [{ type: "blockquote", children: flowChildren(node.children) as never }];
+    case "listItem":
+      return [
+        {
+          type: "listItem",
+          spread: node.spread ?? false,
+          checked: node.checked ?? null,
+          children: flowChildren(node.children) as never,
+        },
+      ];
+    case "list":
+      return [
+        {
+          type: "list",
+          ordered: node.ordered ?? false,
+          start: node.start ?? null,
+          spread: node.spread ?? false,
+          children: node.children.flatMap((c) =>
+            transformGuideNode(state, c, depth + 1, false, inLink),
+          ) as never,
+        },
+      ];
+    case "table":
+      return [
+        {
+          type: "table",
+          align: node.align ?? null,
+          children: node.children.flatMap((c) =>
+            transformGuideNode(state, c, depth + 1, false, inLink),
+          ) as never,
+        },
+      ];
+    case "tableRow":
+      return [
+        {
+          type: "tableRow",
+          children: node.children.flatMap((c) =>
+            transformGuideNode(state, c, depth + 1, false, inLink),
+          ) as never,
+        },
+      ];
+    case "thematicBreak":
+      return [{ type: "thematicBreak" }];
+    case "break":
+      return [{ type: "break" }];
+    default:
+      return asText(nodeText(node));
+  }
+}
+
+function buildRenderedBlocks(
+  body: readonly RootContent[],
+  scan: ReturnType<typeof scanGuide>,
+  state: RenderState,
+): SetupGuideBlock[] {
+  const blocks: SetupGuideBlock[] = [];
+  let group: RootContent[] = [];
+  const flush = () => {
+    if (group.length === 0) return;
+    const root: Root = { type: "root", children: group };
+    unlinkText(root);
+    let md = toMarkdown(root, { extensions: [gfmToMarkdown()], bullet: "-" });
+    while (md.endsWith("\n")) md = md.slice(0, -1);
+    if (md.trim() !== "") blocks.push({ kind: "markdown", text: md });
+    group = [];
+  };
+  for (const node of body) {
+    const c = checkMarkerIndex(node);
+    if (c !== undefined) {
+      const check = scan.checks[c];
+      if (check !== undefined) {
+        flush();
+        blocks.push({ kind: "check", id: check.id, label: check.label });
+      }
+      continue;
+    }
+    if (node.type === "code") {
+      flush();
+      const lang = state.revert(node.lang ?? "");
+      blocks.push({
+        kind: "code",
+        language: lang,
+        title: fenceTitle(state.revert(node.meta ?? "")).title,
+        text: substCodeValue(state.entries, node.value, lang.toLowerCase()),
+      });
+      continue;
+    }
+    group.push(...transformGuideNode(state, node, 1, true, false));
+  }
+  flush();
+  return blocks;
+}
+
 /**
  * Renders a guide document for a place, mode and audience (spec §6, §7): sections selected, known
  * variables with a value substituted and escaped for where they stand, unknown and unresolved ones
@@ -160,254 +427,22 @@ export function renderSetupGuide(
   for (const n of tree.children) {
     if (n.type === "definition") definitions.set(n.identifier, n.url);
   }
-
-  const substText = (value: string, inLink: boolean): PhrasingContent[] => {
-    const out: PhrasingContent[] = [];
-    const push = (s: string) => {
-      if (s === "") return;
-      const last = out.at(-1);
-      if (last?.type === "text") last.value += s;
-      else out.push({ type: "text", value: s });
-    };
-    let at = 0;
-    for (const m of value.matchAll(/<(\d+)>|(\d+)/g)) {
-      push(value.slice(at, m.index));
-      at = m.index + m[0].length;
-      const e = entries[Number(m[1] ?? m[2])];
-      if (e === undefined) continue;
-      if (m[1] !== undefined) {
-        if (!inLink && e.type === "url" && httpUrl(e.value, true)) {
-          out.push({
-            type: "link",
-            url: e.value,
-            children: [{ type: "text", value: clean(e.value) }],
-          });
-        } else push(`<${clean(e.value)}>`);
-      } else if (!inLink && e.type === "url" && httpUrl(e.value, true)) {
-        // a url variable in prose is an explicit link: the text around it never re-parses into one
-        out.push({
-          type: "link",
-          url: e.value,
-          children: [{ type: "text", value: clean(e.value) }],
-        });
-      } else push(clean(e.value));
-    }
-    push(value.slice(at));
-    return out;
-  };
-
-  const substCode = (value: string, lang: string): string =>
-    value.replace(/(\d+)/g, (whole, n: string) => {
-      const e = entries[Number(n)];
-      if (e === undefined) return whole;
-      return QUOTING_LANGUAGES.has(lang) ? quoted(e.value) : clean(e.value);
-    });
-
-  const substInline = (value: string): string =>
-    value.replace(/\uE000(\d+)\uE001/g, (whole, n: string) => {
-      const e = entries[Number(n)];
-      return e === undefined ? whole : clean(e.value);
-    });
-
-  const finishLink = (url: string, children: PhrasingContent[]): PhrasingContent[] => {
-    let href: string | null = null;
-    const m = /^(?:|%EE%80%80)(\d+)(?:|%EE%80%81)/i.exec(url);
-    const rest = m === null ? url : url.slice(m[0].length);
-    const restHasSentinel = revert(rest) !== rest;
-    if (m !== null) {
-      const e = entries[Number(m[1])];
-      if (
-        e !== undefined &&
-        e.type === "url" &&
-        !restHasSentinel &&
-        httpUrl(e.value + rest, true)
-      ) {
-        href = e.value + rest;
-      }
-    } else if (!restHasSentinel && httpUrl(url, false)) {
-      href = url;
-    }
-    if (href === null) {
-      // a refused link renders as its text; text the web's GFM parser would link again
-      // (an autolink's URL, `www.`, an email address) renders as inline code instead
-      const t = children.map((c) => nodeText(c)).join("");
-      return autolinkable(t) ? [{ type: "inlineCode", value: clean(t) }] : children;
-    }
-    const link: Link = { type: "link", url: href, children };
-    return [link];
-  };
-
-  const phrasing = (nodes: readonly Nodes[], depth: number, inLink: boolean): PhrasingContent[] =>
-    nodes.flatMap((c) => tx(c, depth, false, inLink) as PhrasingContent[]);
-
-  /** Transforms one node into its sanitized replacement(s). */
-  const tx = (node: Nodes, depth: number, flow: boolean, inLink: boolean): RootContent[] => {
-    const asText = (value: string): RootContent[] => {
-      const t = substText(value, true);
-      if (t.length === 0) return [];
-      return flow ? [{ type: "paragraph", children: t } satisfies Paragraph] : t;
-    };
-    if (depth > SETUP_GUIDE_LIMITS.depth) return asText(nodeText(node));
-    switch (node.type) {
-      case "text":
-        return substText(node.value, inLink);
-      case "html":
-        return asText(node.value);
-      case "inlineCode":
-        return [{ type: "inlineCode", value: substInline(node.value) }];
-      case "code": {
-        const lang = revert(node.lang ?? "");
-        return [
-          {
-            type: "code",
-            lang: lang === "" ? null : lang,
-            meta: node.meta === null || node.meta === undefined ? null : revert(node.meta),
-            value: substCode(node.value, lang.toLowerCase()),
-          },
-        ];
-      }
-      case "link": {
-        const children = phrasing(node.children, depth + 1, true);
-        return inLink ? children : finishLink(node.url, children);
-      }
-      case "linkReference": {
-        const children = phrasing(node.children, depth + 1, true);
-        if (inLink) return children;
-        return finishLink(definitions.get(node.identifier) ?? "", children);
-      }
-      case "image":
-      case "imageReference": {
-        const alt = revert(node.alt ?? "");
-        const url = node.type === "image" ? node.url : (definitions.get(node.identifier) ?? "");
-        const altText: PhrasingContent[] = alt === "" ? [] : [{ type: "text", value: clean(alt) }];
-        const out =
-          !inLink && revert(url) === url && httpUrl(url, false)
-            ? [
-                {
-                  type: "link",
-                  url,
-                  children: altText.length > 0 ? altText : [{ type: "text", value: url }],
-                } satisfies Link,
-              ]
-            : altText;
-        return flow && out.length > 0 ? [{ type: "paragraph", children: out }] : out;
-      }
-      case "definition":
-      case "footnoteDefinition":
-      case "footnoteReference":
-        return [];
-      case "heading":
-        return [
-          {
-            type: "heading",
-            depth: Math.min(Math.max(node.depth, 2), 4) as 2 | 3 | 4,
-            children: phrasing(node.children, depth + 1, inLink),
-          },
-        ];
-      case "paragraph":
-        return [{ type: "paragraph", children: phrasing(node.children, depth + 1, inLink) }];
-      case "emphasis":
-      case "strong":
-      case "delete":
-        return [{ type: node.type, children: phrasing(node.children, depth + 1, inLink) }];
-      case "tableCell":
-        return [{ type: "tableCell", children: phrasing(node.children, depth + 1, inLink) }];
-      case "blockquote":
-        return [{ type: "blockquote", children: flowChildren(node.children, depth + 1) as never }];
-      case "listItem":
-        return [
-          {
-            type: "listItem",
-            spread: node.spread ?? false,
-            checked: node.checked ?? null,
-            children: flowChildren(node.children, depth + 1) as never,
-          },
-        ];
-      case "list":
-        return [
-          {
-            type: "list",
-            ordered: node.ordered ?? false,
-            start: node.start ?? null,
-            spread: node.spread ?? false,
-            children: node.children.flatMap((c) => tx(c, depth + 1, false, inLink)) as never,
-          },
-        ];
-      case "table":
-        return [
-          {
-            type: "table",
-            align: node.align ?? null,
-            children: node.children.flatMap((c) => tx(c, depth + 1, false, inLink)) as never,
-          },
-        ];
-      case "tableRow":
-        return [
-          {
-            type: "tableRow",
-            children: node.children.flatMap((c) => tx(c, depth + 1, false, inLink)) as never,
-          },
-        ];
-      case "thematicBreak":
-        return [{ type: "thematicBreak" }];
-      case "break":
-        return [{ type: "break" }];
-      default:
-        return asText(nodeText(node));
-    }
-  };
-
-  const flowChildren = (nodes: readonly Nodes[], depth: number): RootContent[] =>
-    nodes.flatMap((c) => tx(c, depth, true, false));
+  const state: RenderState = { entries, definitions, revert };
 
   // the title: the leading level-1 heading, lifted out
   let title = "";
   let body = tree.children;
   const first = body[0];
   if (first?.type === "heading" && first.depth === 1) {
-    title = phrasing(first.children, 2, false)
+    title = first.children
+      .flatMap((c) => transformGuideNode(state, c, 2, false, false) as PhrasingContent[])
       .map((n) => nodeText(n))
       .join("")
       .trim();
     body = body.slice(1);
   }
 
-  const blocks: SetupGuideBlock[] = [];
-  let group: RootContent[] = [];
-  const flush = () => {
-    if (group.length === 0) return;
-    const root: Root = { type: "root", children: group };
-    unlinkText(root);
-    let md = toMarkdown(root, { extensions: [gfmToMarkdown()], bullet: "-" });
-    while (md.endsWith("\n")) md = md.slice(0, -1);
-    if (md.trim() !== "") blocks.push({ kind: "markdown", text: md });
-    group = [];
-  };
-  for (const node of body) {
-    const c = checkMarkerIndex(node);
-    if (c !== undefined) {
-      const check = scan.checks[c];
-      if (check !== undefined) {
-        flush();
-        blocks.push({ kind: "check", id: check.id, label: check.label });
-      }
-      continue;
-    }
-    if (node.type === "code") {
-      flush();
-      const lang = revert(node.lang ?? "");
-      blocks.push({
-        kind: "code",
-        language: lang,
-        title: fenceTitle(revert(node.meta ?? "")).title,
-        text: substCode(node.value, lang.toLowerCase()),
-      });
-      continue;
-    }
-    group.push(...tx(node, 1, true, false));
-  }
-  flush();
-
+  const blocks = buildRenderedBlocks(body, scan, state);
   const usedModes = new Set<string>();
   const usedAudiences = new Set<string>();
   for (const s of scan.sections) (s.type === "mode" ? usedModes : usedAudiences).add(s.value);

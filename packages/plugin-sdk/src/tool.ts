@@ -610,6 +610,29 @@ function choicesProblems(form: InputForm, f: InputForm["fields"][number]): strin
   return out;
 }
 
+function validateMultiSelectAnswer(
+  f: InputForm["fields"][number],
+  at: string,
+  v: unknown,
+  out: string[],
+): void {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
+    out.push(`${at}: must be an array of strings`);
+    return;
+  }
+  if (f.required && v.length === 0) out.push(`${at}: is required`);
+  const seen = new Set<string>();
+  for (const item of v) {
+    if (seen.has(item)) {
+      out.push(`${at}: duplicate value ${JSON.stringify(item)}`);
+      continue;
+    }
+    seen.add(item);
+    const why = otherOrValue(f, item);
+    if (why) out.push(`${at}: ${why}`);
+  }
+}
+
 /**
  * Validates whether the answer a user submitted conforms to the form and returns the list of
  * problems (empty = valid).
@@ -629,21 +652,7 @@ export function validateAnswer(form: InputForm, answer: FormAnswer): string[] {
       continue;
     }
     if (f.multiSelect) {
-      if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) {
-        out.push(`${at}: must be an array of strings`);
-        continue;
-      }
-      if (f.required && v.length === 0) out.push(`${at}: is required`);
-      const seen = new Set<string>();
-      for (const item of v) {
-        if (seen.has(item)) {
-          out.push(`${at}: duplicate value ${JSON.stringify(item)}`);
-          continue;
-        }
-        seen.add(item);
-        const why = otherOrValue(f, item);
-        if (why) out.push(`${at}: ${why}`);
-      }
+      validateMultiSelectAnswer(f, at, v, out);
       continue;
     }
     if (Array.isArray(v)) {
