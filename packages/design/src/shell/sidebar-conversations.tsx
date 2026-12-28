@@ -284,7 +284,6 @@ export function Conversations({
       </>
     );
   }
-  const count = c.archived.count;
   return (
     <section
       className="cb-sidebar-convs"
@@ -338,29 +337,16 @@ export function Conversations({
           data-part="archived-back"
           data-rove="ab"
           tabIndex={tab("ab")}
-          aria-label={fill(t("sidebar.archivedBack"), { n: count })}
+          aria-label={t("sidebar.archivedBack")}
           onClick={() => c.archived.onOpenChange(false)}
         >
           <Icon name="arrow-left" size={14} />
-          <span className="cb-sidebar-label">{fill(t("sidebar.archived"), { n: count })}</span>
+          <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
         </button>
       ) : null}
       <SidebarList scope={c.scope} rechecking={!!c.rechecking}>
         {body}
       </SidebarList>
-      {!archivedList && count > 0 && c.state === "ready" ? (
-        <button
-          type="button"
-          className="cb-sidebar-archived"
-          data-part="archived-entry"
-          aria-label={fill(t("sidebar.archived"), { n: count })}
-          onClick={() => c.archived.onOpenChange(true)}
-        >
-          <Icon name="archive" size={14} />
-          <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
-          {count}
-        </button>
-      ) : null}
       <DeleteConfirm
         target={deleting}
         text={deleting ? textOf(deleting) : ""}
@@ -401,7 +387,7 @@ function Group({
   onDelete(x: SidebarConversation): void;
 }) {
   const t = useDesignT();
-  const countId = useId();
+  const actionsId = useId();
   const pending = archived ? undefined : g.pendingActions;
   const actions = useActionLabels(
     pending?.filter(
@@ -420,19 +406,18 @@ function Group({
           aria-expanded={!collapsed}
           title={g.title}
           aria-label={g.title}
-          aria-describedby={actions.length ? `${countId} ${countId}-actions` : countId}
+          aria-describedby={actions.length ? actionsId : undefined}
           onClick={onToggle}
         >
-          <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
-          <Icon name={locationIcons[g.kind]} size={14} />
-          <span className="cb-sidebar-label">{g.title}</span>
-          <span className="cb-sidebar-count" id={countId} data-part="group-count">
-            {g.count}
+          <span className="cb-sidebar-group-icon" aria-hidden="true">
+            <Icon name={locationIcons[g.kind]} size={14} />
+            <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
           </span>
+          <span className="cb-sidebar-label">{g.title}</span>
           {actions.length > 0 && (
             <>
               <span className="cb-sidebar-action">{actions[0]}</span>
-              <span id={`${countId}-actions`} className="cb-sr-only">
+              <span id={actionsId} className="cb-sr-only">
                 {actions.join(" · ")}
               </span>
             </>

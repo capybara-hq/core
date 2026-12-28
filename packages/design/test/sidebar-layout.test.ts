@@ -44,6 +44,13 @@ describe("the conversation section", () => {
     expect(decls(".cb-sidebar-group")).not.toMatch(/margin/);
   });
 
+  it("uses one icon slot and reveals create on hover or keyboard focus for a mouse", () => {
+    expect(decls(".cb-sidebar-group-icon")).toContain("display: inline-grid;");
+    expect(decls(".cb-sidebar-group-icon > .cb-icon")).toContain("grid-area: 1 / 1;");
+    expect(sidebar).toContain("@media (hover: hover) and (pointer: fine)");
+    expect(sidebar).toContain(".cb-sidebar-group-head:is(:hover, :focus-within) > .cb-icon-btn");
+  });
+
   it("reserves the unread dot beside truncated titles and distinguishes idle from running", () => {
     expect(decls(".cb-sidebar-unread")).toContain("min-width: 0;");
     expect(decls(".cb-sidebar-unread-dot")).toContain("flex: none;");

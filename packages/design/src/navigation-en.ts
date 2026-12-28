@@ -38,8 +38,7 @@ export const navigationEnglish = {
   "sidebar.stoppedUnknown":
     "Local process stopped. It’s unclear if the session can resume on your next message.",
   "sidebar.noMatch": "No matching conversations",
-  "sidebar.archived": "Archived · {n}",
-  "sidebar.archivedBack": "Back to conversations: Archived · {n}",
+  "sidebar.archivedBack": "Back to conversations: Archived",
   "sidebar.archivedEmpty": "No archived conversations",
   "sidebar.rowActions": "Conversation actions: {title}",
   "sidebar.rename": "Rename",

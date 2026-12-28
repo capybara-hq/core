@@ -786,8 +786,8 @@ describe("local process evidence", () => {
     await vi.waitFor(() => expect(calls.at(-1)?.url).toContain("?q=Rec"));
     expect(screen.getByRole("link", { name: "Recent" })).toBeTruthy();
     expect(marks()).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "已归档 · 1" }));
-    await screen.findByRole("button", { name: "返回会话列表：已归档 · 1" });
+    await user.click(screen.getByRole("button", { name: "已归档" }));
+    await screen.findByRole("button", { name: "返回会话列表：已归档" });
     await screen.findByRole("link", { name: "Recent" });
     expect(marks()).toHaveLength(0);
   });
@@ -1068,7 +1068,7 @@ describe("useConversationGroups", () => {
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/logo.svg");
     const headers = screen.getAllByRole("button", { name: /^Mac · core/ });
     expect(new Set(headers.map((h) => h.title)).size).toBe(2);
-    expect(headers[0]?.querySelector('[data-part="group-count"]')?.textContent).toBe("2");
+    for (const header of headers) expect(header.textContent).toBe(header.title);
     await userEvent.click(screen.getByRole("button", { name: /^在 Mac .*one/ }));
     expect(router.push).toHaveBeenCalledWith("/?locationKey=abc&conversationId=e");
     expect(calls).toHaveLength(1);
@@ -1122,7 +1122,7 @@ describe("useConversationGroups", () => {
         () => json(200, { conversations: [], next: null, cursorMissing: true }),
     });
     show("o1");
-    await userEvent.click(await screen.findByRole("button", { name: "已归档 · 2" }));
+    await userEvent.click(await screen.findByRole("button", { name: "已归档" }));
     await userEvent.click(screen.getByRole("button", { name: "筛选会话" }));
     await userEvent.click(screen.getByRole("radio", { name: "等待中" }));
     await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
@@ -1574,8 +1574,8 @@ describe("useConversationGroups filter, archived list and row actions (web order
       "/conversations",
     );
     const user = userEvent.setup();
-    await user.click(region.getByRole("button", { name: "已归档 · 1" }));
-    await region.findByRole("button", { name: "返回会话列表：已归档 · 1" });
+    await user.click(region.getByRole("button", { name: "已归档" }));
+    await region.findByRole("button", { name: "返回会话列表：已归档" });
     await region.findByRole("link", { name: "整理要点" });
     const before = calls.length;
     await user.click(region.getByRole("button", { name: "刷新会话" }));
@@ -1584,7 +1584,7 @@ describe("useConversationGroups filter, archived list and row actions (web order
         "/api/v1/orgs/o1/conversations/groups?archived=1",
       ]),
     );
-    expect(region.getByRole("button", { name: "返回会话列表：已归档 · 1" })).toBeTruthy();
+    expect(region.getByRole("button", { name: "返回会话列表：已归档" })).toBeTruthy();
   });
 
   it("the filter asks the kernel with q and state; an empty q is omitted", async () => {
@@ -1612,7 +1612,7 @@ describe("useConversationGroups filter, archived list and row actions (web order
     expect(calls.some((c) => c.url.includes("q=&") || c.url.endsWith("q="))).toBe(false);
   });
 
-  it("archive refreshes the groups and the archived count", async () => {
+  it("archive refreshes the groups and reveals the archive action", async () => {
     let archived = false;
     const calls = stubApi({
       [groupsUrl]: () =>
@@ -1632,7 +1632,7 @@ describe("useConversationGroups filter, archived list and row actions (web order
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "会话操作：一" }));
     await user.click(await screen.findByRole("menuitem", { name: "归档" }));
-    expect(await within(section()).findByRole("button", { name: "已归档 · 1" })).toBeTruthy();
+    expect(await within(section()).findByRole("button", { name: "已归档" })).toBeTruthy();
     expect(screen.queryByRole("link", { name: "一" })).toBeNull();
     expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ archived: true });
   });
@@ -1661,7 +1661,7 @@ describe("useConversationGroups filter, archived list and row actions (web order
     const rowKey = keys.org("o1").conversation("c1").row();
     client.setQueryData(rowKey, conv("c1", "a1", "旧的"));
     const user = userEvent.setup();
-    await user.click(await within(section()).findByRole("button", { name: "已归档 · 1" }));
+    await user.click(await within(section()).findByRole("button", { name: "已归档" }));
     expect(await screen.findByRole("link", { name: "旧的" })).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/groups?archived=1"))).toBe(true);
     await user.click(screen.getByRole("button", { name: "会话操作：旧的" }));
@@ -1670,11 +1670,9 @@ describe("useConversationGroups filter, archived list and row actions (web order
       expect(bodyOf(calls.find((c) => c.method === "PATCH"))).toEqual({ archived: false }),
     );
     expect(client.getQueryState(rowKey)?.isInvalidated).toBe(true);
-    // the archived view stays open, now empty, and its count follows
+    // The archived view stays open with a way back even after the last row leaves.
     expect(await within(section()).findByText("没有已归档的会话")).toBeTruthy();
-    expect(
-      within(section()).getByRole("button", { name: "返回会话列表：已归档 · 0" }),
-    ).toBeTruthy();
+    expect(within(section()).getByRole("button", { name: "返回会话列表：已归档" })).toBeTruthy();
   });
 
   it("deleting the open conversation navigates to / (a new conversation)", async () => {
@@ -1952,7 +1950,7 @@ describe("useConversationGroups filter races (review r1)", () => {
     });
     const r = show("o1");
     const user = userEvent.setup();
-    await user.click(await within(section()).findByRole("button", { name: "已归档 · 2" }));
+    await user.click(await within(section()).findByRole("button", { name: "已归档" }));
     await screen.findByRole("link", { name: "旧的" });
     r.rerender(frame("o2"));
     expect(await screen.findByRole("link", { name: "B 的会话" })).toBeTruthy();
@@ -1986,7 +1984,7 @@ describe("useConversationGroups filter races (review r1)", () => {
     await screen.findByRole("link", { name: "一" });
     const user = userEvent.setup();
     await user.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
-    await user.click(within(section()).getByRole("button", { name: "已归档 · 1" }));
+    await user.click(within(section()).getByRole("button", { name: "已归档" }));
     await screen.findByRole("link", { name: "归档的" });
     await act(async () => {
       releaseMore(json(200, { conversations: [conv("c0", "a1", "迟到的")], next: null }));

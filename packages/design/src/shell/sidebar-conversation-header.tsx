@@ -32,6 +32,15 @@ export function ConversationHeader({
           {t("sidebar.conversations")}
         </span>
       )}
+      {!c.archived.open && c.archived.count > 0 && c.state === "ready" ? (
+        <IconButton
+          density="dense"
+          label={t("sidebar.archiveLabel")}
+          icon={<Icon name="archive" size={14} />}
+          part="archived-entry"
+          onClick={() => c.archived.onOpenChange(true)}
+        />
+      ) : null}
       {c.onRefresh ? (
         <IconButton
           density="dense"

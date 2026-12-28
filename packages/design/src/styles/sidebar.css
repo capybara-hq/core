@@ -370,8 +370,9 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--cb-space-1);
+  gap: calc(var(--cb-space-1) / 2);
   padding: 0 var(--cb-space-1) 0 var(--cb-pad-dense-x);
+  margin-bottom: var(--cb-space-1);
 }
 .cb-sidebar-section-label {
   flex: 1;
@@ -401,8 +402,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   gap: var(--cb-space-1);
   padding: 0 var(--cb-space-1);
 }
-/* The list: location groups at the section's gap (space.1), so collapsed groups, the filter row, the
-   list and the archived back row share one rhythm; a group's rows stay contiguous. */
+/* Keep a shared rhythm between the filter, archive return and location groups. */
 .cb-sidebar-convs-body {
   display: flex;
   flex-direction: column;
@@ -426,12 +426,6 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   text-align: left;
   cursor: pointer;
 }
-.cb-sidebar-archived[data-part="archived-entry"] {
-  border-top: 1px solid var(--cb-line-soft);
-  border-radius: 0;
-  height: var(--cb-row-roomy);
-  font-size: var(--cb-type-body-size);
-}
 .cb-sidebar-archived[data-part="archived-back"] {
   color: var(--cb-ink);
   font-weight: 600;
@@ -447,21 +441,25 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   display: flex;
   align-items: center;
   height: var(--cb-row-default);
-  padding-right: var(--cb-space-1);
-  border-radius: var(--cb-radius-sm);
+  padding-inline: var(--cb-space-1);
+  border-radius: var(--cb-radius-md);
+  transition: background-color var(--cb-motion-hover);
+}
+.cb-sidebar-group-head:has([aria-expanded="true"]) {
+  margin-bottom: var(--cb-space-1);
 }
 .cb-sidebar-group-toggle {
   display: flex;
   flex: 1;
   align-items: center;
-  gap: var(--cb-space-1);
+  gap: var(--cb-space-2);
   min-width: 0;
   height: 100%;
   padding: 0 var(--cb-space-1);
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
-  color: var(--cb-muted);
+  color: var(--cb-ink);
   font: inherit;
   font-size: var(--cb-type-body-size);
   font-weight: 500;
@@ -469,20 +467,41 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   text-align: left;
   cursor: pointer;
 }
-.cb-sidebar-group-toggle .cb-sidebar-label {
-  flex: 0 1 auto;
-  margin-inline-start: var(--cb-space-1);
+.cb-sidebar-group-head:not(:has(.cb-icon-btn)) .cb-sidebar-group-toggle {
+  color: var(--cb-muted);
+  font-weight: 400;
 }
-.cb-sidebar-group-toggle .cb-icon {
-  flex: none;
-}
-.cb-sidebar-group-toggle:hover {
-  background: var(--cb-hover);
+.cb-sidebar-group-head:is(:hover, :focus-within) .cb-sidebar-group-toggle {
   color: var(--cb-ink);
 }
-.cb-sidebar-count {
+.cb-sidebar-group-icon {
+  display: inline-grid;
   flex: none;
-  font-size: var(--cb-type-micro-size);
+  place-items: center;
+  color: var(--cb-muted);
+}
+.cb-sidebar-group-icon > .cb-icon {
+  grid-area: 1 / 1;
+}
+.cb-sidebar-group-icon > :last-child {
+  visibility: hidden;
+}
+@media (hover: hover) and (pointer: fine) {
+  /* Keep the action in the roving focus order and reserve its space while idle. */
+  .cb-sidebar-group-head > .cb-icon-btn {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cb-sidebar-group-head:is(:hover, :focus-within) > .cb-icon-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .cb-sidebar-group-head:is(:hover, :focus-within) .cb-sidebar-group-icon > :first-child {
+    visibility: hidden;
+  }
+  .cb-sidebar-group-head:is(:hover, :focus-within) .cb-sidebar-group-icon > :last-child {
+    visibility: visible;
+  }
 }
 /*
  * Collapse animates the height over motion.expand (spec §6.11) once the viewer toggles a group
@@ -500,6 +519,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
 }
 .cb-sidebar-group-rows {
   display: flex;
+  gap: calc(var(--cb-space-1) / 2);
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
@@ -568,10 +588,11 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   max-width: 32ch;
 }
 .cb-sidebar-row[data-current="true"] {
-  background: var(--cb-sidebar-active);
+  background: color-mix(in srgb, var(--cb-sidebar-active) 72%, var(--cb-sidebar));
 }
+.cb-sidebar-group-head:is(:hover, :focus-within),
 .cb-sidebar-row:not([data-current="true"]):hover {
-  background: var(--cb-hover);
+  background: color-mix(in srgb, var(--cb-hover) 70%, var(--cb-sidebar));
 }
 .cb-sidebar-dot {
   flex: none;

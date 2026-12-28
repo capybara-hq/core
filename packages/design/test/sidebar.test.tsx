@@ -653,7 +653,7 @@ describe("Sidebar conversations", () => {
     ).toBe(false);
   });
 
-  it("puts mixed agents under one location and keeps totals and creation separate from loaded rows", () => {
+  it("puts mixed agents under a single location without totals and keeps keyboard creation", () => {
     const p = props();
     const folder = group("opaque", "MacBook Pro · core", 2, true);
     const device = group("laptop", "MacBook Pro", 1);
@@ -678,7 +678,9 @@ describe("Sidebar conversations", () => {
       const sec = convSection();
       const header = within(sec).getByRole("button", { name: folder.title });
       expect(header.querySelector('[data-icon="folder"]')).toBeTruthy();
-      expect(header.querySelector('[data-part="group-count"]')?.textContent).toBe("11");
+      expect(header.textContent).toBe(folder.title);
+      expect(header.getAttribute("aria-describedby")).toBeNull();
+      expect(header.querySelectorAll(".cb-sidebar-group-icon .cb-icon")).toHaveLength(2);
       expect(header.querySelector('[data-part="avatar"]')).toBeNull();
       expect(sec.querySelectorAll('[data-part="group-label"]')).toHaveLength(3);
       expect(sec.querySelector('[data-icon="cpu"]')).toBeTruthy();
@@ -774,7 +776,7 @@ describe("Sidebar conversations", () => {
     const toggle = screen.getByRole("button", {
       name: g.title,
       expanded: true,
-      description: "10 待回答 · 待处理",
+      description: "待回答 · 待处理",
     });
     expect(within(toggle).getByText("待回答")).toBeTruthy();
     expect(within(toggle).queryByText("待审批")).toBeNull();
@@ -785,11 +787,11 @@ describe("Sidebar conversations", () => {
       screen.getByRole("button", {
         name: g.title,
         expanded: false,
-        description: /10.*待审批 · 待回答 · 待处理/,
+        description: "待审批 · 待回答 · 待处理",
       }),
     ).toBe(toggle);
     expect(within(toggle).getByText("待审批")).toBeTruthy();
-    expect(toggle.querySelector('[data-part="group-count"]')?.textContent).toBe("10");
+    expect(toggle.querySelector('[data-part="group-count"]')).toBeNull();
     await user.keyboard("{Enter}");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     expect(within(toggle).getByText("待回答")).toBeTruthy();
@@ -801,10 +803,11 @@ describe("Sidebar conversations", () => {
     });
     rerender(sidebar());
     expect(toggle.querySelector(".cb-sidebar-action")?.textContent).toBe("待处理");
-    expect(screen.getByRole("button", { name: g.title, description: "10 待处理" })).toBe(toggle);
+    expect(screen.getByRole("button", { name: g.title, description: "待处理" })).toBe(toggle);
     g.pendingActions = ["approval", "question"];
     rerender(sidebar());
-    expect(screen.getByRole("button", { name: g.title, description: "10" })).toBe(toggle);
+    expect(screen.getByRole("button", { name: g.title, description: g.title })).toBe(toggle);
+    expect(toggle.hasAttribute("aria-describedby")).toBe(false);
     expect(document.activeElement).toBe(toggle);
   });
 
@@ -1347,14 +1350,21 @@ describe("Sidebar conversations", () => {
     zh(
       <Sidebar
         {...p}
-        conversations={{ ...p.conversations, archived: { count: 7, open: false, onOpenChange } }}
+        conversations={{
+          ...p.conversations,
+          onRefresh: vi.fn(),
+          archived: { count: 7, open: false, onOpenChange },
+        }}
       />,
     );
     const sec0 = convSection();
-    const entry = within(sec0).getByRole("button", { name: "已归档 · 7" });
-    // The archive follows the list and leaves the header to the filter.
+    const entry = within(sec0).getByRole("button", { name: "已归档" });
     const head = sec0.querySelector(".cb-sidebar-convs-head");
-    expect(sec0.querySelector('[data-part="conversation-list"]')?.nextElementSibling).toBe(entry);
+    expect(entry.textContent).toBe("");
+    expect(entry.querySelector('[data-icon="archive"]')).toBeTruthy();
+    expect(head?.querySelectorAll("button")).toHaveLength(3);
+    expect(head?.querySelector("button")).toBe(entry);
+    expect(head?.contains(within(sec0).getByRole("button", { name: "刷新会话" }))).toBe(true);
     expect(head?.contains(within(sec0).getByRole("button", { name: "筛选会话" }))).toBe(true);
     expect(sec0.querySelectorAll('[data-part="archived-entry"]')).toHaveLength(1);
     await user.click(entry);
@@ -1372,9 +1382,9 @@ describe("Sidebar conversations", () => {
       />,
     );
     const sec = convSection();
-    expect(within(sec).queryByRole("button", { name: "已归档 · 7" })).toBeNull();
-    const back = within(sec).getByRole("button", { name: "返回会话列表：已归档 · 7" });
-    expect(back.textContent).toContain("已归档 · 7");
+    expect(within(sec).queryByRole("button", { name: "已归档" })).toBeNull();
+    const back = within(sec).getByRole("button", { name: "返回会话列表：已归档" });
+    expect(back.textContent).toBe("已归档");
     expect(
       within(sec)
         .getAllByRole("link")
@@ -1411,7 +1421,7 @@ describe("Sidebar conversations", () => {
         />,
       );
       await userEvent.click(
-        within(convSection()).getByRole("button", { name: "返回会话列表：已归档 · 7" }),
+        within(convSection()).getByRole("button", { name: "返回会话列表：已归档" }),
       );
       expect(onOpenChange).toHaveBeenLastCalledWith(false);
       cleanup();
@@ -1433,7 +1443,7 @@ describe("Sidebar conversations", () => {
       />,
     );
     const sec = convSection();
-    expect(within(sec).getByRole("button", { name: "返回会话列表：已归档 · 2" })).toBeTruthy();
+    expect(within(sec).getByRole("button", { name: "返回会话列表：已归档" })).toBeTruthy();
     expect(
       within(sec)
         .getAllByRole("link")
