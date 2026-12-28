@@ -1178,11 +1178,6 @@
   "packages/kernel/src/audit/full-access.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/automations/automations.service.ts": {
-    "lines": 2003,
-    "complexFunctions": 4,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/automations/calendar.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 2
