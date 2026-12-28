@@ -289,3 +289,19 @@ it("rejects requests from another turn, cancellation and unresolved decisions", 
     ).toBeUndefined();
   }
 });
+
+it.each(["mode_changed", "settings_not_applied"] as const)(
+  "rejects conflicting completion evidence after the ACP failure notice %s",
+  (code) => {
+    const notice: ConversationEventBody = {
+      type: "external_notice",
+      payload: { noticeId: "private-failure", code },
+    };
+    expect(
+      selectLocalTitleInput(history(start(), notice, reply(), end()), success),
+    ).toBeUndefined();
+    expect(
+      selectLocalTitleInput(history(start(), reply(), notice, end()), success),
+    ).toBeUndefined();
+  },
+);

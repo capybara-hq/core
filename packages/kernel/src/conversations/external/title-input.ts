@@ -85,8 +85,10 @@ function acceptsMetadata(
   seenRequests: Set<string>,
 ): boolean {
   switch (event.type) {
-    case "external_notice":
-      return event.payload.code !== "output_limit";
+    case "external_notice": {
+      const { code } = event.payload;
+      return code !== "output_limit" && code !== "mode_changed" && code !== "settings_not_applied";
+    }
     case "external_activity":
       // The mirror inserts this marker when the daily budget dropped events.
       return !event.payload.activityId.startsWith("mirror-paused-");
