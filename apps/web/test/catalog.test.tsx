@@ -74,12 +74,11 @@ it("documents the button scale in the order of the density examples", () => {
   const radii = steps.map((step) => SIZES.radius[`control-${step}`]).join(" / ");
   expect(container.textContent).toContain(`基础高度 ${heights} px，圆角 ${radii} px`);
   const labels = ["表格内", "默认", "页面级"];
-  for (const [index, step] of steps.entries()) {
-    const button = Array.from(container.querySelectorAll("button")).find(
-      (node) => node.textContent === labels[index] && node.dataset.density === step,
-    );
-    expect(button).toBeDefined();
-  }
+  const samples = Array.from(container.querySelectorAll("button")).filter((node) =>
+    labels.includes(node.textContent ?? ""),
+  );
+  expect(samples.map((node) => node.textContent)).toEqual(labels);
+  expect(samples.map((node) => node.dataset.density)).toEqual(steps);
 });
 
 describe("/dev/ui 目录页", () => {
