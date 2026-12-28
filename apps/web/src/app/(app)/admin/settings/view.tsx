@@ -1,20 +1,13 @@
 "use client";
 
 import {
-  Button,
   Callout,
   Field,
   FormPage,
   FormSection,
   Input,
-  ItemList,
-  ItemListItem,
   RadioGroup,
-  Stack,
-  Switch,
   SwitchField,
-  Text,
-  Textarea,
   TextLink,
   useToast,
 } from "@capybara-hq/design";
@@ -23,10 +16,6 @@ import { useLocale, useTranslations } from "next-intl";
 import { useState } from "react";
 import { platformOwned } from "../../../../components/AdminComponents";
 import { AppIconSection } from "../../../../components/AppIconSection";
-import {
-  PERMISSION_PROFILES,
-  PROFILE_KEY,
-} from "../../../../components/conversation/PermissionPicker";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { BudgetFields } from "../../../../components/settings/BudgetFields";
@@ -44,46 +33,18 @@ import {
   UiReplacementsSection,
 } from "../../../../components/UiArrangementSection";
 import {
-  ATTRIBUTION_FIELDS,
-  type AttributionField,
-  type AttributionPatch,
-  attributionDefaults,
-  CLIENT_EXTENSIONS_DEFAULT,
   type ClientExtensionsSetting,
   type CustomPolicy,
-  cdnOriginOf,
   type DeploymentSettings,
   type DeploymentSettingsPatch,
-  isCdnOrigin,
-  isCurrencyCode,
-  type PlatformAttributionView,
   updateDeploymentSettings,
 } from "../../../../lib/admin";
-import {
-  COMPACTION_DEFAULTS,
-  type CompactionSettings,
-  type CompactionSettingsPatch,
-} from "../../../../lib/compaction";
+import type { CompactionSettingsPatch } from "../../../../lib/compaction";
 import { componentName, type PlatformComponent } from "../../../../lib/components";
-import { extensionLabel, labelLocale } from "../../../../lib/extension-label";
-import { LOOP_DEFAULTS, type LoopSettings } from "../../../../lib/loop-detection";
-import {
-  type BudgetDraft,
-  draftOf,
-  platformBudgetKeys,
-  readBudgets,
-} from "../../../../lib/model-budgets";
-import { allowHostProblem } from "../../../../lib/network-hosts";
-import {
-  type DeviceNetworkMode,
-  type DevicesNetworkView,
-  parseHostList,
-  lockedSource as startupLocked,
-} from "../../../../lib/org-settings";
+import type { LoopSettings } from "../../../../lib/loop-detection";
+import { type BudgetDraft, draftOf, platformBudgetKeys } from "../../../../lib/model-budgets";
 import type { PermissionProfile } from "../../../../lib/permissions";
-import { useProductName } from "../../../../lib/product-name";
 import {
-  adminExtensionsQuery,
   deploymentSettingsQuery,
   invalidateDeviceModes,
   invalidateOrgSettings,
@@ -97,47 +58,33 @@ import { usePageQuery } from "../../../../lib/query/page-query";
 import { invalidatePlatformTheme } from "../../../../lib/query/themes";
 import { useAdmin } from "../../../../lib/query/workspace";
 import {
-  PLATFORM_RETENTION_FIELDS,
   type PlatformRetention,
   type RetentionDraft,
-  readRetentionDraft,
   retentionConfirmationRequired,
 } from "../../../../lib/retention";
 import { useSecureCookiesBlocked } from "../../../../lib/secure-origin";
 import { themeOffOrgs } from "../../../../lib/themes";
 import { useErrorMessage } from "../../../../lib/use-error-message";
 import NotFound from "../../not-found";
-
-/**
- * `/admin/settings`：部署设置（超级管理员，SettingsPage）——谁能建组织、价格币种、
- * 组织能否自建连接器 / 技能（`deny` 时只能从平台目录安装）, and 外观: the platform default theme
- * (themes spec §7, §10), 内置主题 or a platform-owned theme whose scope is `all` and that is not
- * disabled; the kernel refuses one off in some org with the orgs (shown). The app icon: the
- * platform icon (mobile layout spec §10.2.1, `AppIconSection`), saved per action. Plugin UI
- * code: the client code kill switch and the plugins whose client code alone is stopped (client
- * extensions
- * spec §10.2); a save that changes it marks every cached client set stale. The device sandbox:
- * the network mode and host list each show their source. A startup setting
- * is shown read-only with its source. Per-org limits live on the orgs page; an org's own settings
- * stay under `/settings/*`. The ActionRow shows once something changed and saves only those.
- * From the query cache (the layout prefetched it on a first load); a save writes the answered
- * settings into the cache.
- */
-type Simple = Pick<
-  DeploymentSettings,
-  "orgCreation" | "priceCurrency" | "customConnectors" | "customSkills" | "officialPublisherProof"
->;
+import { AdminSettingsLoading } from "./SettingsLoading";
+import {
+  AllowedProfilesSection,
+  AttributionSection,
+  ClientCodeSection,
+  DeviceNetworkSection,
+  SharingSection,
+} from "./SettingsSections";
+import {
+  type AttributionDraft,
+  computeDeploymentSettingsState,
+  type NetworkDraft,
+  type SharingDraft,
+  type Simple,
+} from "./settings-patch";
 
 const POLICIES = ["allow", "deny"] as const;
 
-export default function AdminSettingsView() {
-  const gate = useAdmin();
-  if (gate.kind === "pending") return null;
-  if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
-  return <AdminSettingsRead />;
-}
-
-/** The picker's value for 内置主题 (never a theme id). */
+/** The picker's value for the built-in theme (never a theme id). */
 const BUILTIN = "builtin";
 
 /**
@@ -147,161 +94,75 @@ const BUILTIN = "builtin";
 const defaultEligible = (c: PlatformComponent): boolean =>
   platformOwned(c) && c.scope === "all" && !c.disabled && !c.pluginStopped;
 
-/** A card radio group of two options (each section but the currency's). */
-const RADIOS = [{ control: "radio-cards" as const, options: 2 }];
+/**
+ * `/admin/settings`: deployment settings (super admins, FormPage) -- who can create orgs, price
+ * currency, whether orgs can build custom connectors or skills (`deny` restricts them to platform
+ * catalog installs), and appearance: the platform default theme (themes spec §7, §10), built-in
+ * theme or a platform-owned theme whose scope is `all` and that is not disabled; the kernel
+ * refuses one off in some org with the orgs (shown). The app icon: the platform icon (mobile
+ * layout spec §10.2.1, `AppIconSection`), saved per action. Plugin UI code: the client code kill
+ * switch and the plugins whose client code alone is stopped (client extensions spec §10.2); a save
+ * that changes it marks every cached client set stale. The device sandbox: the network mode and
+ * host list each show their source. A startup setting is shown read-only with its source. Per-org
+ * limits live on the orgs page; an org's own settings stay under `/settings/*`. The ActionRow
+ * shows once something changed and saves only those. From the query cache (the layout prefetched
+ * it on a first load); a save writes the answered settings into the cache.
+ */
+export default function AdminSettingsView() {
+  const gate = useAdmin();
+  if (gate.kind === "pending") return null;
+  if (gate.kind === "noAccess") return <NoAccess need={gate.need} />;
+  return <AdminSettingsRead />;
+}
 
 function AdminSettingsRead() {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("admin.settings");
-  const tb = useTranslations("modelBudgets");
-  const tc = useTranslations("common");
   const read = usePageQuery(deploymentSettingsQuery());
-  const ta = useTranslations("appearance.platform");
-  const tk = useTranslations("admin.settings.clientCode");
-  const tloop = useTranslations("loopDetection");
-  const tcp = useTranslations("compaction");
-  const tpc = useTranslations("promptCache");
-  const tps = useTranslations("promptSuggestions");
-  const tsh = useTranslations("admin.settings.sharing");
   const header = { path: [...scope, pw("settings")], title: t("title") };
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
-  if (read.kind === "loading") {
-    const section = (id: string, key: string, fields: typeof RADIOS | [{ help: true }]) => (
-      <FormSection
-        id={id}
-        title={t(`${key}.title`)}
-        description={t(`${key}.description`)}
-        loading={{ fields }}
-      />
-    );
-    return (
-      <FormPage
-        header={header}
-        loading
-        actionRow={{
-          cancel: { label: tc("cancel"), onSelect: () => {} },
-          primary: { label: t("save"), onSelect: () => {} },
-        }}
-      >
-        {section("org-creation", "orgCreation", RADIOS)}
-        <FormSection
-          id="login-methods"
-          title={t("loginMethodsMoved.title")}
-          loading={{ fields: [{}] }}
-        />
-        {section("currency", "currency", [{ help: true }])}
-        <FormSection
-          id="model-budgets"
-          title={tb("title")}
-          description={tb("description")}
-          loading={{
-            fields: Array.from({ length: platformBudgetKeys.length * 3 }, () => ({
-              control: "input" as const,
-            })),
-          }}
-        />
-        <RetentionSection scope="platform" />
-        {section("customConnectors", "customConnectors", RADIOS)}
-        {section("customSkills", "customSkills", RADIOS)}
-        <FormSection
-          id="allowed-profiles"
-          title={t("allowedProfiles.title")}
-          description={t("allowedProfiles.description")}
-          loading={{
-            fields: [
-              { control: "switch" },
-              { control: "switch" },
-              { control: "switch" },
-              { control: "text" },
-            ],
-          }}
-        />
-        <FormSection
-          id="device-network"
-          title={t("deviceNetwork.title")}
-          description={t("deviceNetwork.description")}
-          loading={{
-            fields: [
-              { control: "radio-cards", options: 2 },
-              { control: "text" },
-              { control: "textarea", rows: 6, help: true },
-              { control: "text" },
-            ],
-          }}
-        />
-        <FormSection
-          id="prompt-suggestions"
-          title={tps("title")}
-          description={tps("description")}
-          loading={{ fields: [{ control: "switch" }] }}
-        />
-        <FormSection
-          id="compaction"
-          title={tcp("title")}
-          description={tcp("description")}
-          loading={{
-            fields: [
-              { control: "switch", help: true },
-              { control: "input", help: true },
-              { control: "input", help: true },
-              { control: "input", help: true },
-              { control: "input", help: true },
-            ],
-          }}
-        />
-        <FormSection
-          id="loop-detection"
-          title={tloop("title")}
-          description={tloop("description")}
-          loading={{
-            fields: [
-              { control: "switch" },
-              { control: "input" },
-              { control: "input" },
-              { control: "input" },
-              { control: "input" },
-              { control: "switch" },
-              { control: "input" },
-            ],
-          }}
-        />
-        <FormSection
-          id="prompt-cache"
-          title={tpc("title")}
-          description={tpc("description")}
-          loading={{ fields: [{ control: "switch", help: true }] }}
-        />
-        <FormSection
-          id="sharing"
-          title={tsh("title")}
-          description={tsh("description")}
-          loading={{
-            fields: [
-              { control: "switch", help: true },
-              { control: "input", help: true },
-              { control: "textarea", rows: 6, help: true },
-            ],
-          }}
-        />
-        <FormSection
-          id="appearance"
-          title={ta("title")}
-          description={ta("description")}
-          loading={{ fields: [{ control: "radio-cards", options: 3 }] }}
-        />
-        <FormSection
-          id="client-code"
-          flush
-          title={tk("title")}
-          description={tk("description")}
-          loading={{ items: [{ lines: 1, buttons: 1 }] }}
-        />
-      </FormPage>
-    );
-  }
+  if (read.kind === "loading") return <AdminSettingsLoading header={header} />;
   return <AdminSettings header={header} saved={read.data} />;
+}
+
+function affectsOrgSettings(patch: DeploymentSettingsPatch): boolean {
+  return (
+    patch.attribution !== undefined ||
+    patch.priceCurrency !== undefined ||
+    patch.modelBudgets !== undefined ||
+    patch.compaction !== undefined ||
+    patch.loopDetection !== undefined ||
+    patch.promptCache !== undefined ||
+    patch.promptSuggestions !== undefined ||
+    patch.retention !== undefined
+  );
+}
+
+function useDeploymentSettingsMutation() {
+  const qc = useQueryClient();
+  // The answer is the settings as they are now: it replaces the cached ones.
+  return useAppMutation({
+    fn: async (patch: DeploymentSettingsPatch) => {
+      const r = await updateDeploymentSettings(patch);
+      const queryKey = deploymentSettingsQuery().queryKey;
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData(queryKey, r);
+      // Platform default theme: every org's resolved theme falls back to it.
+      if (patch.uiTheme !== undefined) await invalidatePlatformTheme(qc);
+      // Kill switch: open pages drop (or pick up) client code at their next shell read.
+      if (patch.clientExtensions !== undefined) await invalidateClientSets(qc);
+      // Platform device sandbox settings bound every org's and device's sandbox.
+      if (patch.devicesNetwork !== undefined || patch.devicesAllowedProfiles !== undefined) {
+        await invalidateDeviceModes(qc);
+      }
+      // Organizations and their member budgets inherit the platform's policy and pricing currency.
+      if (affectsOrgSettings(patch)) await invalidateOrgSettings(qc);
+      return r;
+    },
+    invalidates: (patch) => settingsChangeKeys(patch),
+  });
 }
 
 function AdminSettings({
@@ -319,37 +180,8 @@ function AdminSettings({
   const tc = useTranslations("common");
   const toast = useToast();
   const errorMessage = useErrorMessage();
-  const qc = useQueryClient();
-  // The answer is the settings as they are now: it replaces the cached ones.
-  const update = useAppMutation({
-    fn: async (patch: DeploymentSettingsPatch) => {
-      const r = await updateDeploymentSettings(patch);
-      const queryKey = deploymentSettingsQuery().queryKey;
-      await qc.cancelQueries({ queryKey, exact: true });
-      qc.setQueryData(queryKey, r);
-      // the platform default: every org's resolved theme falls back to it
-      if (patch.uiTheme !== undefined) await invalidatePlatformTheme(qc);
-      // the kill switch: open pages drop (or pick up) client code at their next shell read
-      if (patch.clientExtensions !== undefined) await invalidateClientSets(qc);
-      // the platform's device sandbox settings bound every org's and device's sandbox
-      if (patch.devicesNetwork !== undefined || patch.devicesAllowedProfiles !== undefined)
-        await invalidateDeviceModes(qc);
-      // Organizations and their member budgets inherit the platform's policy and pricing currency.
-      if (
-        patch.attribution !== undefined ||
-        patch.priceCurrency !== undefined ||
-        patch.modelBudgets !== undefined ||
-        patch.compaction !== undefined ||
-        patch.loopDetection !== undefined ||
-        patch.promptCache !== undefined ||
-        patch.promptSuggestions !== undefined ||
-        patch.retention !== undefined
-      )
-        await invalidateOrgSettings(qc);
-      return r;
-    },
-    invalidates: (patch) => settingsChangeKeys(patch),
-  });
+  const update = useDeploymentSettingsMutation();
+
   const [draft, setDraft] = useState<Partial<Simple>>({});
   const [retentionDraft, setRetentionDraft] = useState<RetentionDraft<keyof PlatformRetention>>({});
   const [retentionConfirmation, setRetentionConfirmation] = useState<DeploymentSettingsPatch>();
@@ -366,12 +198,13 @@ function AdminSettings({
   const [promptCacheDraft, setPromptCacheDraft] = useState<boolean | undefined>(undefined);
   const [suggestionsDraft, setSuggestionsDraft] = useState<"on" | "off" | undefined>(undefined);
   const [sharingDraft, setSharingDraft] = useState<SharingDraft>({});
+  const [pending, setPending] = useState(false);
+  const httpBlocked = useSecureCookiesBlocked();
+
   const cq = adminComponentsQuery("theme");
   const eligible = (
     useQuery({ ...cq, retryOnMount: retryOnMountOf(cq.queryKey) }).data?.components ?? []
   ).filter(defaultEligible);
-  const savedTheme = saved.uiTheme?.id ?? null;
-  const uiTheme = themeDraft !== undefined ? themeDraft : savedTheme;
   const themeChoices: ThemeChoice[] = [
     builtinChoice(BUILTIN, ta("builtin")),
     ...eligible.map((c) =>
@@ -380,99 +213,45 @@ function AdminSettings({
         : { value: c.id, name: componentName(c, locale), swatches: c.theme.swatches },
     ),
   ];
-  const [pending, setPending] = useState(false);
-  const httpBlocked = useSecureCookiesBlocked();
 
-  const value = <K extends keyof Simple>(k: K): Simple[K] | undefined => draft[k] ?? saved[k];
-  const currency = value("priceCurrency") ?? "";
-  const currencyValid = isCurrencyCode(currency);
-  const budget = readBudgets(platformBudgetKeys, saved.modelBudgets, budgetDraft, currency);
-  const patch: DeploymentSettingsPatch = {};
-  if (budget.changed)
-    patch.modelBudgets = Object.keys(budget.budgets).length ? budget.budgets : null;
-  for (const k of [
-    "orgCreation",
-    "priceCurrency",
-    "customConnectors",
-    "customSkills",
-    "officialPublisherProof",
-  ] as const) {
-    const v = draft[k];
-    if (v !== undefined && v !== saved[k]) Object.assign(patch, { [k]: v });
-  }
-  if (uiTheme !== savedTheme) patch.uiTheme = { id: uiTheme };
-  const savedClient = saved.clientExtensions ?? CLIENT_EXTENSIONS_DEFAULT;
-  const client = clientDraft ?? savedClient;
-  const clientPatch = clientChange(savedClient, client);
-  if (clientPatch !== null) patch.clientExtensions = clientPatch;
-  const attribution =
-    saved.attribution === undefined ? null : attributionOf(saved.attribution, attributionDraft);
-  if (attribution !== null && attribution.patch !== null) patch.attribution = attribution.patch;
-  const network =
-    saved.devicesNetwork === undefined ? null : networkOf(saved.devicesNetwork, networkDraft);
-  if (network !== null && network.patch !== null) patch.devicesNetwork = network.patch;
-  const allowed = saved.devicesAllowedProfiles;
-  const profiles = profilesDraft ?? allowed?.value;
-  if (
-    allowed !== undefined &&
-    !startupLocked(allowed.source) &&
-    profilesDraft !== undefined &&
-    PERMISSION_PROFILES.some((p) => profilesDraft.includes(p) !== allowed.value.includes(p))
-  )
-    patch.devicesAllowedProfiles = { value: profilesDraft };
-  const savedLoop = saved.loopDetection ?? LOOP_DEFAULTS;
-  const loopPatch = Object.fromEntries(
-    Object.entries(loopDraft).filter(
-      ([key, value]) => savedLoop[key as keyof LoopSettings] !== value,
-    ),
-  );
-  if (Object.keys(loopPatch).length > 0) patch.loopDetection = loopPatch;
-  const savedCompaction = saved.compaction ?? COMPACTION_DEFAULTS;
-  const compaction: CompactionSettings = { ...savedCompaction, ...compactionDraft };
-  const compactionPatch = compactionChange(savedCompaction, compaction);
-  if (compactionPatch !== null) patch.compaction = compactionPatch;
-  const savedLongTtl = saved.promptCache?.longTtl ?? false;
-  const longTtl = promptCacheDraft ?? savedLongTtl;
-  if (longTtl !== savedLongTtl) patch.promptCache = { longTtl };
-  const savedSuggestions = saved.promptSuggestions ?? "on";
-  const promptSuggestions = suggestionsDraft ?? savedSuggestions;
-  // "on" is the default: clear the key instead of storing it (spec §6)
-  if (promptSuggestions !== savedSuggestions)
-    patch.promptSuggestions = promptSuggestions === "on" ? null : "off";
-  const sharing = sharingOf(saved, sharingDraft);
-  Object.assign(patch, sharing.patch);
-  const retention = readRetentionDraft(PLATFORM_RETENTION_FIELDS, saved.retention, retentionDraft);
-  if (Object.keys(retention.patch).length > 0) patch.retention = retention.patch;
-  const unsaved =
-    Object.keys(patch).length +
-    Number(network?.invalid === true && !patch.devicesNetwork) +
-    (retention.errors > 0 && patch.retention === undefined ? 1 : 0);
-  const errors =
-    Number(!currencyValid) +
-    Number(!budget.valid) +
-    sharing.errors +
-    retention.errors +
-    Number(network?.invalid ?? false);
+  const computed = computeDeploymentSettingsState(saved, {
+    simple: draft,
+    retention: retentionDraft,
+    budget: budgetDraft,
+    theme: themeDraft,
+    client: clientDraft,
+    attribution: attributionDraft,
+    network: networkDraft,
+    profiles: profilesDraft,
+    loop: loopDraft,
+    compaction: compactionDraft,
+    promptCache: promptCacheDraft,
+    suggestions: suggestionsDraft,
+    sharing: sharingDraft,
+  });
+
+  const resetDrafts = () => {
+    setDraft({});
+    setThemeDraft(undefined);
+    setBudgetDraft({});
+    setRetentionDraft({});
+    setClientDraft(undefined);
+    setAttributionDraft({});
+    setNetworkDraft({});
+    setProfilesDraft(undefined);
+    setCompactionDraft({});
+    setLoopDraft({});
+    setPromptCacheDraft(undefined);
+    setSuggestionsDraft(undefined);
+    setSharingDraft({});
+  };
 
   async function save(attempt: DeploymentSettingsPatch) {
     setPending(true);
     try {
       await update.mutateAsync(attempt);
       setRetentionConfirmation(undefined);
-      setRetentionDraft({});
-      setDraft({});
-      setThemeDraft(undefined);
-      setBudgetDraft({});
-      setClientDraft(undefined);
-      setAttributionDraft({});
-
-      setNetworkDraft({});
-      setProfilesDraft(undefined);
-      setCompactionDraft({});
-      setLoopDraft({});
-      setPromptCacheDraft(undefined);
-      setSuggestionsDraft(undefined);
-      setSharingDraft({});
+      resetDrafts();
       toast.success(t("saved"));
     } catch (e) {
       if (retentionConfirmationRequired(e) && !attempt.confirmRetentionShortening) {
@@ -491,6 +270,7 @@ function AdminSettings({
     }
   }
 
+  const value = <K extends keyof Simple>(k: K): Simple[K] | undefined => draft[k] ?? saved[k];
   const policy = (key: "customConnectors" | "customSkills") => (
     <FormSection id={key} title={t(`${key}.title`)} description={t(`${key}.description`)}>
       <RadioGroup
@@ -511,32 +291,14 @@ function AdminSettings({
     <FormPage
       header={header}
       actionRow={{
-        unsaved,
-        ...(errors > 0 && { errors }),
-        cancel: {
-          label: tc("cancel"),
-          onSelect: () => {
-            setDraft({});
-            setThemeDraft(undefined);
-            setBudgetDraft({});
-            setRetentionDraft({});
-            setClientDraft(undefined);
-            setAttributionDraft({});
-
-            setNetworkDraft({});
-            setProfilesDraft(undefined);
-            setCompactionDraft({});
-            setLoopDraft({});
-            setPromptCacheDraft(undefined);
-            setSuggestionsDraft(undefined);
-            setSharingDraft({});
-          },
-        },
+        unsaved: computed.unsaved,
+        ...(computed.errors > 0 && { errors: computed.errors }),
+        cancel: { label: tc("cancel"), onSelect: resetDrafts },
         primary: {
           label: t("save"),
-          onSelect: () => void save(patch),
+          onSelect: () => void save(computed.patch),
           loading: pending,
-          disabled: errors > 0 || unsaved === 0,
+          disabled: computed.errors > 0 || computed.unsaved === 0,
         },
       }}
     >
@@ -591,10 +353,10 @@ function AdminSettings({
         <Field
           label={t("currency.label")}
           help={t("currency.help")}
-          {...(currencyValid ? {} : { error: t("currency.invalid") })}
+          {...(computed.currencyValid ? {} : { error: t("currency.invalid") })}
         >
           <Input
-            value={currency}
+            value={computed.currency}
             maxLength={3}
             onChange={(e) =>
               setDraft((d) => ({ ...d, priceCurrency: e.target.value.toUpperCase() }))
@@ -607,7 +369,7 @@ function AdminSettings({
           <BudgetFields
             key={key}
             title={tb(key)}
-            currency={currency}
+            currency={computed.currency}
             draft={budgetDraft[key] ?? draftOf(saved.modelBudgets?.[key])}
             onChange={(next) => setBudgetDraft((old) => ({ ...old, [key]: next }))}
           />
@@ -622,48 +384,48 @@ function AdminSettings({
       />
       {policy("customConnectors")}
       {policy("customSkills")}
-      {allowed !== undefined && profiles !== undefined && (
+      {saved.devicesAllowedProfiles !== undefined && computed.profiles !== undefined && (
         <AllowedProfilesSection
-          value={profiles}
-          source={allowed.source}
+          value={computed.profiles}
+          source={saved.devicesAllowedProfiles.source}
           onChange={setProfilesDraft}
         />
       )}
-      {saved.devicesNetwork !== undefined && network !== null && (
+      {saved.devicesNetwork !== undefined && computed.network !== null && (
         <DeviceNetworkSection
           pending={pending}
           saved={saved.devicesNetwork}
-          value={network}
+          value={computed.network}
           onChange={(edit) => setNetworkDraft((d) => ({ ...d, ...edit }))}
         />
       )}
-      {saved.attribution !== undefined && attribution !== null && (
+      {saved.attribution !== undefined && computed.attribution !== null && (
         <AttributionSection
           saved={saved.attribution}
-          value={attribution.value}
+          value={computed.attribution.value}
           onChange={(d) => setAttributionDraft((cur) => ({ ...cur, ...d }))}
         />
       )}
       <FormSection id="prompt-suggestions" title={tps("title")} description={tps("description")}>
         <SwitchField
           label={tps("title")}
-          checked={promptSuggestions === "on"}
+          checked={computed.promptSuggestions === "on"}
           onChange={(on) => setSuggestionsDraft(on ? "on" : "off")}
         />
       </FormSection>
       <CompactionSection
-        value={compaction}
+        value={computed.compaction}
         onChange={(d) => setCompactionDraft((cur) => ({ ...cur, ...d }))}
       />
       <LoopDetectionSection
-        value={{ ...savedLoop, ...loopDraft }}
+        value={{ ...computed.savedLoop, ...loopDraft }}
         onChange={(patch) => setLoopDraft((current) => ({ ...current, ...patch }))}
       />
-      <PromptCacheSection longTtl={longTtl} onChange={setPromptCacheDraft} />
+      <PromptCacheSection longTtl={computed.longTtl} onChange={setPromptCacheDraft} />
       {saved.externalSharing !== undefined && saved.shareMaxExpiryDays !== undefined && (
         <SharingSection
           saved={saved}
-          shown={sharing}
+          shown={computed.sharing}
           onChange={(d) => setSharingDraft((cur) => ({ ...cur, ...d }))}
         />
       )}
@@ -674,13 +436,13 @@ function AdminSettings({
       >
         <ThemePicker
           label={ta("platform.label")}
-          value={uiTheme ?? BUILTIN}
+          value={computed.uiTheme ?? BUILTIN}
           choices={themeChoices}
           onChange={(v) => setThemeDraft(v === BUILTIN ? null : v)}
         />
       </FormSection>
       <AppIconSection />
-      <ClientCodeSection value={client} onChange={setClientDraft} />
+      <ClientCodeSection value={computed.client} onChange={setClientDraft} />
       <UiReplacementsSection scope={{ kind: "platform" }} canEdit />
       <UiPlacementSection scope={{ kind: "platform" }} canEdit />
       {retentionConfirmation && (
@@ -690,487 +452,5 @@ function AdminSettings({
         />
       )}
     </FormPage>
-  );
-}
-
-/** The sharing section's edits: the switch, the expiry maximum (text) and the allowlist (text). */
-interface SharingDraft {
-  external?: "allow" | "deny";
-  maxDays?: string;
-  allowlist?: string;
-}
-
-/** The entries of an allowlist text (one per line, commas and spaces too): trimmed, lower case. */
-const originsOf = (text: string): string[] => [
-  ...new Set(
-    text
-      .split(/[\s,]+/)
-      .map(cdnOriginOf)
-      .filter((o) => o !== ""),
-  ),
-];
-
-/**
- * What the sharing section shows (the draft over the saved values, a locked field always its
- * startup-config value), the first invalid allowlist entry, the number of errors and the patch:
- * changed fields only, never one the startup config sets. The allowlist is sent whole.
- */
-function sharingOf(saved: DeploymentSettings, draft: SharingDraft) {
-  const ext = saved.externalSharing;
-  const max = saved.shareMaxExpiryDays;
-  const list = saved.htmlRenderCdnAllowlist ?? [];
-  const external =
-    ext === undefined || lockedSource(ext.source) !== null
-      ? (ext?.value ?? "deny")
-      : (draft.external ?? ext.value);
-  const maxText =
-    max === undefined || lockedSource(max.source) !== null
-      ? String(max?.value ?? 30)
-      : (draft.maxDays ?? String(max.value));
-  const days = Number(maxText);
-  const maxValid = /^\d+$/.test(maxText) && days >= 1 && days <= 365;
-  const allowText = draft.allowlist ?? list.join("\n");
-  const origins = originsOf(allowText);
-  const badOrigin = origins.find((o) => !isCdnOrigin(o));
-  const patch: DeploymentSettingsPatch = {};
-  if (ext !== undefined && lockedSource(ext.source) === null && external !== ext.value) {
-    patch.externalSharing = external;
-  }
-  if (max !== undefined && lockedSource(max.source) === null && maxValid && days !== max.value) {
-    patch.shareMaxExpiryDays = days;
-  }
-  if (
-    draft.allowlist !== undefined &&
-    badOrigin === undefined &&
-    origins.join("\n") !== list.join("\n")
-  ) {
-    patch.htmlRenderCdnAllowlist = origins;
-  }
-  return {
-    external,
-    maxText,
-    maxValid,
-    allowText,
-    badOrigin,
-    errors: (maxValid ? 0 : 1) + (badOrigin === undefined ? 0 : 1),
-    patch,
-  };
-}
-
-/**
- * External sharing (file sharing spec §8): the platform switch (off by default; orgs turn it on only where
- * it is allowed), the longest link expiry and the CDN origins a rendered HTML file may load from.
- * The switch and the maximum read-only when the startup config sets them. Saved with the ActionRow.
- */
-function SharingSection({
-  saved,
-  shown,
-  onChange,
-}: {
-  saved: DeploymentSettings;
-  shown: ReturnType<typeof sharingOf>;
-  onChange(d: SharingDraft): void;
-}) {
-  const t = useTranslations("admin.settings.sharing");
-  const tf = useTranslations("configForm");
-  const ext = saved.externalSharing;
-  const max = saved.shareMaxExpiryDays;
-  const extLocked = ext === undefined ? null : lockedSource(ext.source);
-  const maxLocked = max === undefined ? null : lockedSource(max.source);
-  return (
-    <FormSection id="sharing" title={t("title")} description={t("description")}>
-      <Stack gap={12}>
-        <Stack gap={4}>
-          <SwitchField
-            label={t("external")}
-            checked={shown.external === "allow"}
-            disabled={extLocked !== null}
-            onChange={(on) => onChange({ external: on ? "allow" : "deny" })}
-          />
-          <Text variant="small" tone="muted">
-            {extLocked === null
-              ? t("externalHelp")
-              : `${tf("readonly", { source: extLocked })} · sharing.external`}
-          </Text>
-        </Stack>
-        <Field
-          label={t("maxExpiryDays")}
-          help={
-            maxLocked === null
-              ? t("maxExpiryHelp")
-              : `${tf("readonly", { source: maxLocked })} · sharing.maxExpiryDays`
-          }
-          {...(shown.maxValid ? {} : { error: t("maxExpiryInvalid") })}
-        >
-          <Input
-            type="number"
-            min={1}
-            max={365}
-            value={shown.maxText}
-            disabled={maxLocked !== null}
-            onChange={(e) => onChange({ maxDays: e.target.value })}
-          />
-        </Field>
-        <Field
-          label={t("cdnAllowlist")}
-          help={t("cdnHelp")}
-          {...(shown.badOrigin === undefined
-            ? {}
-            : { error: t("invalidOrigin", { origin: shown.badOrigin }) })}
-        >
-          <Textarea
-            code
-            rows={6}
-            value={shown.allowText}
-            onChange={(e) => onChange({ allowlist: e.target.value })}
-          />
-        </Field>
-      </Stack>
-    </FormSection>
-  );
-}
-
-/** The compaction patch: only the fields that differ from the saved platform settings, or null. */
-function compactionChange(
-  saved: CompactionSettings,
-  next: CompactionSettings,
-): CompactionSettingsPatch | null {
-  const change: CompactionSettingsPatch = {};
-  for (const f of [
-    "enabled",
-    "threshold",
-    "keepRecentTurns",
-    "reserveTokens",
-    "maxOutputTokens",
-    "idleEnabled",
-    "idleMinTokensFloor",
-    "idleMinWindowRatio",
-    "idleDelayMinutes",
-  ] as const) {
-    if (next[f] !== saved[f]) Object.assign(change, { [f]: next[f] });
-  }
-  return Object.keys(change).length > 0 ? change : null;
-}
-
-/** The kill switch patch: only the fields that differ from the saved setting, or null. */
-function clientChange(
-  saved: ClientExtensionsSetting,
-  next: ClientExtensionsSetting,
-): Partial<ClientExtensionsSetting> | null {
-  const sorted = (l: string[]) => [...new Set(l)].sort();
-  const disabledChanged = sorted(saved.disabled).join("\n") !== sorted(next.disabled).join("\n");
-  const change: Partial<ClientExtensionsSetting> = {
-    ...(next.enabled !== saved.enabled && { enabled: next.enabled }),
-    ...(disabledChanged && { disabled: sorted(next.disabled) }),
-  };
-  return Object.keys(change).length > 0 ? change : null;
-}
-
-/**
- * 插件界面代码 (client extensions spec §10.2): one switch for all client code, then one per plugin
- * with client code (the deployment's extensions with a client build, and any plugin still listed as
- * stopped); a plugin's switch off stops its client code alone, its server side keeps running. With
- * the switch for all off, no plugin row says it runs. Saved with the page's ActionRow.
- */
-function ClientCodeSection({
-  value,
-  onChange,
-}: {
-  value: ClientExtensionsSetting;
-  onChange(v: ClientExtensionsSetting): void;
-}) {
-  const t = useTranslations("admin.settings.clientCode");
-  const lang = labelLocale(useLocale());
-  const eq = adminExtensionsQuery();
-  const extensions =
-    useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) }).data?.extensions ?? [];
-  const withClient = extensions.filter((e) => e.client != null);
-  const plugins = [
-    ...withClient.map((e) => ({ name: e.name, label: extensionLabel(e, lang) })),
-    ...value.disabled
-      .filter((n) => !withClient.some((e) => e.name === n))
-      .map((n) => ({ name: n, label: n })),
-  ];
-  return (
-    <FormSection id="client-code" flush title={t("title")} description={t("description")}>
-      <ItemList label={t("title")} inset="flush">
-        <ItemListItem
-          title={t("all")}
-          meta={t(value.enabled ? "allOnHint" : "allOffHint")}
-          actions={
-            <Switch
-              label={t("all")}
-              checked={value.enabled}
-              onChange={(on) => onChange({ ...value, enabled: on })}
-            />
-          }
-        />
-        {plugins.map((p) => {
-          const on = !value.disabled.includes(p.name);
-          return (
-            <ItemListItem
-              key={p.name}
-              title={p.label}
-              {...(p.label !== p.name && { code: p.name })}
-              // the kill switch off stops every plugin's code, whatever its own switch says
-              meta={t(!on ? "pluginOffHint" : value.enabled ? "pluginOnHint" : "pluginAllOffHint")}
-              actions={
-                <Switch
-                  label={t("pluginLabel", { name: p.label })}
-                  checked={on}
-                  onChange={(next) =>
-                    onChange({
-                      ...value,
-                      disabled: next
-                        ? value.disabled.filter((n) => n !== p.name)
-                        : [...value.disabled, p.name],
-                    })
-                  }
-                />
-              }
-            />
-          );
-        })}
-      </ItemList>
-    </FormSection>
-  );
-}
-
-type NetworkDraft = { mode?: DeviceNetworkMode; text?: string };
-
-function networkOf(saved: DevicesNetworkView, draft: NetworkDraft) {
-  const mode = saved.locked.mode ? saved.mode : (draft.mode ?? saved.mode);
-  const text = saved.locked.hosts ? saved.hosts.join("\n") : (draft.text ?? saved.hosts.join("\n"));
-  const hosts = parseHostList(text).sort();
-  const changed =
-    !saved.locked.hosts &&
-    draft.text !== undefined &&
-    (hosts.length !== saved.hosts.length || hosts.some((h, i) => h !== saved.hosts[i]));
-  const invalid =
-    changed &&
-    (hosts.length > 4096 || hosts.some((h) => allowHostProblem(h, { wildcard: true }) !== null));
-  const patch = {
-    ...(mode !== saved.mode && { mode }),
-    ...(changed && !invalid && { hosts }),
-  };
-  return { mode, text, invalid, patch: Object.keys(patch).length ? patch : null };
-}
-
-/** The startup config's source of a field (read-only here), or null when it can be changed. */
-const lockedSource = (s: string): "env" | "file" | "nacos" | null =>
-  s === "env" || s === "file" || s === "nacos" ? s : null;
-
-/** The attribution section's edits over the saved values. */
-type AttributionDraft = Partial<Pick<PlatformAttributionView, AttributionField>>;
-
-/**
- * The values the attribution section shows (the draft over the saved ones) and the patch: the
- * changed fields only, never one set in the startup config. A locked field always shows its
- * read-only (startup config) value, whatever a draft edit tried to put there.
- */
-function attributionOf(
-  saved: PlatformAttributionView,
-  draft: AttributionDraft,
-): { value: Omit<PlatformAttributionView, "sources">; patch: AttributionPatch | null } {
-  const shown = <F extends AttributionField>(f: F): PlatformAttributionView[F] =>
-    lockedSource(saved.sources[f]) === null ? (draft[f] ?? saved[f]) : saved[f];
-  const value = {
-    commit: shown("commit"),
-    pr: shown("pr"),
-    sessionUrl: shown("sessionUrl"),
-  };
-  const patch: AttributionPatch = {};
-  for (const f of ATTRIBUTION_FIELDS) {
-    if (value[f] !== saved[f] && lockedSource(saved.sources[f]) === null) {
-      Object.assign(patch, { [f]: value[f] });
-    }
-  }
-  return { value, patch: Object.keys(patch).length > 0 ? patch : null };
-}
-
-function AllowedProfilesSection({
-  value,
-  source,
-  onChange,
-}: {
-  value: PermissionProfile[];
-  source: NonNullable<DeploymentSettings["devicesAllowedProfiles"]>["source"];
-  onChange(value: PermissionProfile[]): void;
-}) {
-  const t = useTranslations("admin.settings.allowedProfiles");
-  const tp = useTranslations("chat.permission.profile");
-  const tf = useTranslations("configForm");
-  const fallback = useTranslations("admin.settings.deviceNetwork");
-  const locked = startupLocked(source);
-  return (
-    <FormSection id="allowed-profiles" title={t("title")} description={t("description")}>
-      <Stack gap={8}>
-        {PERMISSION_PROFILES.map((profile) => (
-          <SwitchField
-            key={profile}
-            label={tp(PROFILE_KEY[profile])}
-            checked={value.includes(profile)}
-            disabled={locked || profile === "request-approval"}
-            onChange={(enabled) =>
-              onChange(
-                PERMISSION_PROFILES.filter((p) => (p === profile ? enabled : value.includes(p))),
-              )
-            }
-          />
-        ))}
-        <Text variant="small" tone="muted">
-          {locked
-            ? `${tf("readonly", { source })} · devices.allowedProfiles`
-            : fallback("source", { source: fallback(`sources.${source}`) })}
-        </Text>
-      </Stack>
-    </FormSection>
-  );
-}
-
-function DeviceNetworkSection({
-  pending,
-  saved,
-  value,
-  onChange,
-}: {
-  pending: boolean;
-  saved: DevicesNetworkView;
-  value: ReturnType<typeof networkOf>;
-  onChange(edit: NetworkDraft): void;
-}) {
-  const t = useTranslations("admin.settings.deviceNetwork");
-  const source = (key: "mode" | "hosts") => {
-    const label = t("sourceOf", { field: t(key), source: t(`sources.${saved.sources[key]}`) });
-    return saved.locked[key] ? `${label} · devices.network.${key}` : label;
-  };
-  return (
-    <FormSection id="device-network" title={t("title")} description={t("description")}>
-      <Stack gap={8}>
-        <Field label={t("mode")}>
-          <RadioGroup
-            label={t("mode")}
-            variant="card"
-            disabled={pending || saved.locked.mode}
-            value={value.mode}
-            onChange={(mode) => onChange({ mode: mode as DeviceNetworkMode })}
-            options={(["open", "allowlist"] as const).map((mode) => ({
-              value: mode,
-              label: t(mode),
-              description: t(`${mode}Hint`),
-            }))}
-          />
-        </Field>
-        <Text variant="small" tone="muted">
-          {source("mode")}
-        </Text>
-        <Field
-          label={t("hosts")}
-          help={t("hostsHint")}
-          {...(value.invalid && { error: t("invalid") })}
-        >
-          <Textarea
-            code
-            rows={6}
-            disabled={pending || saved.locked.hosts}
-            value={value.text}
-            onChange={(e) => onChange({ text: e.target.value })}
-          />
-        </Field>
-        <Text variant="small" tone="muted">
-          {source("hosts")}
-        </Text>
-      </Stack>
-    </FormSection>
-  );
-}
-
-/**
- * 提交与 PR 署名 (spec 2026-11-14-agent-attribution): the trailer ending an agent-created commit
- * message, the line ending an agent-created pull-request body, and whether a pull request also
- * carries the conversation link (needs `http.publicUrl`, off by default). A field the startup
- * config sets is read-only with its source. The preview shows what a commit and a pull request end
- * with. The restore button puts the built-in values (for the platform name) back into the draft;
- * the page's ActionRow saves it.
- */
-function AttributionSection({
-  saved,
-  value,
-  onChange,
-}: {
-  saved: PlatformAttributionView;
-  value: Omit<PlatformAttributionView, "sources">;
-  onChange(d: AttributionDraft): void;
-}) {
-  const t = useTranslations("admin.settings.attribution");
-  const tf = useTranslations("configForm");
-  const defaults = attributionDefaults(useProductName());
-  const locked = (f: AttributionField) => lockedSource(saved.sources[f]);
-  const lockedNote = (f: AttributionField) => {
-    const source = locked(f);
-    return source === null ? null : `${tf("readonly", { source })} · attribution.${f}`;
-  };
-  const off = t("off");
-  return (
-    <FormSection id="attribution" title={t("title")} description={t("description")}>
-      <Stack gap={12}>
-        <Field label={t("commitLabel")} help={lockedNote("commit") ?? t("commitHelp")}>
-          <Input
-            value={value.commit}
-            maxLength={500}
-            disabled={locked("commit") !== null}
-            onChange={(e) => onChange({ commit: e.target.value })}
-          />
-        </Field>
-        <Field label={t("prLabel")} help={lockedNote("pr") ?? t("prHelp")}>
-          <Input
-            value={value.pr}
-            maxLength={500}
-            disabled={locked("pr") !== null}
-            onChange={(e) => onChange({ pr: e.target.value })}
-          />
-        </Field>
-        <Stack gap={4}>
-          <SwitchField
-            label={t("sessionUrlLabel")}
-            checked={value.sessionUrl}
-            disabled={locked("sessionUrl") !== null}
-            onChange={(next) => onChange({ sessionUrl: next })}
-          />
-          <Text variant="small" tone="muted">
-            {lockedNote("sessionUrl") ?? t("sessionUrlHelp")}
-          </Text>
-        </Stack>
-        <Stack gap={4}>
-          <Text variant="small" tone="muted">
-            {t("previewTitle")}
-          </Text>
-          <Text variant="small" tone="muted">
-            {t("previewCommit")}
-          </Text>
-          <Text pre>{value.commit === "" ? off : value.commit}</Text>
-          <Text variant="small" tone="muted">
-            {t("previewPr")}
-          </Text>
-          <Text pre>{value.pr === "" ? off : value.pr}</Text>
-        </Stack>
-        <div>
-          <Button
-            variant="ghost"
-            onClick={() => {
-              // only the fields this console may change: a field the startup config sets keeps its
-              // read-only value (restoring it to the built-in default would show a value not in effect)
-              const next: AttributionDraft = {};
-              if (locked("commit") === null) next.commit = defaults.commit;
-              if (locked("pr") === null) next.pr = defaults.pr;
-              if (locked("sessionUrl") === null) next.sessionUrl = defaults.sessionUrl;
-              onChange(next);
-            }}
-          >
-            {t("restore")}
-          </Button>
-        </div>
-      </Stack>
-    </FormSection>
   );
 }
