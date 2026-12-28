@@ -173,111 +173,100 @@ const forbidden = (message: string) => new PackRuleError("client-import-forbidde
  * - `client/assets/**` → `assets/**` (allowed types, plain paths);
  * - the sizes against `CLIENT_LIMITS` (`client-size`) and a sha384 of every written file.
  */
-export async function buildClient(
-  dir: string,
-  stage: string,
-  realm?: ClientRealm,
-): Promise<PluginClientSection | null> {
-  const entrySrc = clientEntrySource(dir);
-  const styleNames = await clientStyleNames(dir);
-  const assetRels = await filesUnder(join(dir, "client/assets"));
-  if (entrySrc === undefined && styleNames.length === 0 && assetRels.length === 0) return null;
-  if (entrySrc === undefined && styleNames.length === 0) {
-    throw new Error("client/assets has files but there is no entry or style file to use them");
-  }
+type PutClientFile = (rel: string, data: Buffer) => Promise<void>;
+type SizeError = (what: string, bytes: number, limit: number) => PackRuleError;
 
-  const outRoot = join(stage, "package", "dist", "client");
-  const written = new Map<string, Buffer>(); // "./dist/client/…" → bytes
-  const put = async (rel: string, data: Buffer) => {
-    const file = join(outRoot, rel);
-    await mkdir(dirname(file), { recursive: true });
-    await writeFile(file, data);
-    written.set(`./dist/client/${rel}`, data);
-  };
-  const tooBig = (what: string, bytes: number, limit: number) =>
-    new PackRuleError("client-size", `${what} is ${bytes} bytes; the limit is ${limit}`);
-
-  let entry: string | undefined;
-  if (entrySrc !== undefined) {
-    let result: Awaited<ReturnType<typeof build>>;
-    try {
-      result = await build({
-        absWorkingDir: dir,
-        entryPoints: [entrySrc],
-        outfile: join(outRoot, "client.mjs"),
-        bundle: true,
-        platform: "browser",
-        format: "esm",
-        target: "es2022",
-        minify: true,
-        jsx: "automatic",
-        external: [...CLIENT_EXTERNALS],
-        plugins: [
-          {
-            name: "capybara-client-no-builtins",
-            setup(b) {
-              b.onResolve({ filter: /^[^./]/ }, async (args) => {
-                if (args.pluginData === SKIP) return undefined;
-                const bad = forbiddenSpecifier(args.path);
-                if (bad !== undefined) return { errors: [{ text: bad }] };
-                // a bare builtin name (`events`, `buffer`) is allowed when an npm package of that
-                // name resolves; `node:*` never is
-                const top = args.path.split("/")[0] as string;
-                if (!args.path.startsWith("node:") && BUILTINS.has(top)) {
-                  const r = await b.resolve(args.path, {
-                    resolveDir: args.resolveDir,
-                    importer: args.importer,
-                    kind: args.kind,
-                    pluginData: SKIP,
-                  });
-                  if (r.errors.length > 0) {
-                    return {
-                      errors: [
-                        { text: `Node builtin "${args.path}" is not available in the browser` },
-                      ],
-                    };
-                  }
-                }
-                return undefined;
-              });
-            },
-          },
-        ],
-        charset: "utf8",
-        logLevel: "silent",
-        legalComments: "none",
-        metafile: true,
-        write: false,
-      });
-    } catch (e) {
-      const errors = (e as BuildFailure).errors;
-      if (Array.isArray(errors) && errors.length > 0) {
-        const texts = errors.map((x) => x.text);
-        if (texts.every((t) => /Could not resolve|Node builtin|is not allowed/.test(t))) {
-          throw forbidden(`client entry: ${texts.join("; ")}`);
+function noBuiltinsPlugin() {
+  return {
+    name: "capybara-client-no-builtins",
+    setup(b: Parameters<NonNullable<Parameters<typeof build>[0]["plugins"]>[number]["setup"]>[0]) {
+      b.onResolve({ filter: /^[^./]/ }, async (args) => {
+        if (args.pluginData === SKIP) return undefined;
+        const bad = forbiddenSpecifier(args.path);
+        if (bad !== undefined) return { errors: [{ text: bad }] };
+        // a bare builtin name (`events`, `buffer`) is allowed when an npm package of that
+        // name resolves; `node:*` never is
+        const top = args.path.split("/")[0] as string;
+        if (!args.path.startsWith("node:") && BUILTINS.has(top)) {
+          const r = await b.resolve(args.path, {
+            resolveDir: args.resolveDir,
+            importer: args.importer,
+            kind: args.kind,
+            pluginData: SKIP,
+          });
+          if (r.errors.length > 0) {
+            return {
+              errors: [{ text: `Node builtin "${args.path}" is not available in the browser` }],
+            };
+          }
         }
-        throw new Error(`client entry: esbuild failed: ${texts.join("; ")}`);
-      }
-      throw e;
-    }
-    const out = result.outputFiles?.find((f) => f.path.endsWith("client.mjs"));
-    if (out === undefined) throw new Error("client entry: esbuild produced no output");
-    const code = Buffer.from(out.contents);
-    const issues = await importIssues(code.toString("utf8"));
-    if (issues.length > 0) throw forbidden(`client entry: ${issues.join("; ")}`);
-    if (code.length > CLIENT_LIMITS.entryBytes) {
-      throw tooBig("client entry", code.length, CLIENT_LIMITS.entryBytes);
-    }
-    await put("client.mjs", code);
-    entry = "./dist/client/client.mjs";
-  }
+        return undefined;
+      });
+    },
+  };
+}
 
-  const styles: string[] = [];
-  // the URLs a stylesheet may use: ../assets/<path> of a file of client/assets
-  const assetSet = new Set(assetRels);
+async function buildClientEntry(
+  dir: string,
+  entrySrc: string,
+  outRoot: string,
+  put: PutClientFile,
+  tooBig: SizeError,
+): Promise<string> {
+  let result: Awaited<ReturnType<typeof build>>;
+  try {
+    result = await build({
+      absWorkingDir: dir,
+      entryPoints: [entrySrc],
+      outfile: join(outRoot, "client.mjs"),
+      bundle: true,
+      platform: "browser",
+      format: "esm",
+      target: "es2022",
+      minify: true,
+      jsx: "automatic",
+      external: [...CLIENT_EXTERNALS],
+      plugins: [noBuiltinsPlugin()],
+      charset: "utf8",
+      logLevel: "silent",
+      legalComments: "none",
+      metafile: true,
+      write: false,
+    });
+  } catch (e) {
+    const errors = (e as BuildFailure).errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      const texts = errors.map((x) => x.text);
+      if (texts.every((t) => /Could not resolve|Node builtin|is not allowed/.test(t))) {
+        throw forbidden(`client entry: ${texts.join("; ")}`);
+      }
+      throw new Error(`client entry: esbuild failed: ${texts.join("; ")}`);
+    }
+    throw e;
+  }
+  const out = result.outputFiles?.find((f) => f.path.endsWith("client.mjs"));
+  if (out === undefined) throw new Error("client entry: esbuild produced no output");
+  const code = Buffer.from(out.contents);
+  const issues = await importIssues(code.toString("utf8"));
+  if (issues.length > 0) throw forbidden(`client entry: ${issues.join("; ")}`);
+  if (code.length > CLIENT_LIMITS.entryBytes) {
+    throw tooBig("client entry", code.length, CLIENT_LIMITS.entryBytes);
+  }
+  await put("client.mjs", code);
+  return "./dist/client/client.mjs";
+}
+
+async function buildClientStyles(
+  dir: string,
+  styleNames: string[],
+  assetSet: ReadonlySet<string>,
+  put: PutClientFile,
+  tooBig: SizeError,
+): Promise<string[]> {
   if (styleNames.length > CLIENT_LIMITS.styleFiles) {
     throw tooBig("client/styles file count", styleNames.length, CLIENT_LIMITS.styleFiles);
   }
+  const styles: string[] = [];
   for (const name of styleNames) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.css$/.test(name)) {
       throw new Error(`client/styles/${name}: use letters, digits, . _ - in the file name`);
@@ -294,11 +283,19 @@ export async function buildClient(
     await put(`styles/${name}`, wrapped);
     styles.push(`./dist/client/styles/${name}`);
   }
+  return styles;
+}
 
-  const assets: string[] = [];
+async function buildClientAssets(
+  dir: string,
+  assetRels: string[],
+  put: PutClientFile,
+  tooBig: SizeError,
+): Promise<string[]> {
   if (assetRels.length > CLIENT_LIMITS.assetFiles) {
     throw tooBig("client/assets file count", assetRels.length, CLIENT_LIMITS.assetFiles);
   }
+  const assets: string[] = [];
   for (const rel of assetRels) {
     const problem = assetPathProblem(rel);
     if (problem !== undefined) throw new Error(`client/assets/${rel}: ${problem}`);
@@ -310,6 +307,40 @@ export async function buildClient(
     await put(posix.join("assets", rel), await readFile(abs));
     assets.push(`./dist/client/assets/${rel}`);
   }
+  return assets;
+}
+
+export async function buildClient(
+  dir: string,
+  stage: string,
+  realm?: ClientRealm,
+): Promise<PluginClientSection | null> {
+  const entrySrc = clientEntrySource(dir);
+  const styleNames = await clientStyleNames(dir);
+  const assetRels = await filesUnder(join(dir, "client/assets"));
+  if (entrySrc === undefined && styleNames.length === 0 && assetRels.length === 0) return null;
+  if (entrySrc === undefined && styleNames.length === 0) {
+    throw new Error("client/assets has files but there is no entry or style file to use them");
+  }
+
+  const outRoot = join(stage, "package", "dist", "client");
+  const written = new Map<string, Buffer>(); // "./dist/client/…" → bytes
+  const put: PutClientFile = async (rel, data) => {
+    const file = join(outRoot, rel);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, data);
+    written.set(`./dist/client/${rel}`, data);
+  };
+  const tooBig: SizeError = (what, bytes, limit) =>
+    new PackRuleError("client-size", `${what} is ${bytes} bytes; the limit is ${limit}`);
+
+  const entry =
+    entrySrc !== undefined
+      ? await buildClientEntry(dir, entrySrc, outRoot, put, tooBig)
+      : undefined;
+  // the URLs a stylesheet may use: ../assets/<path> of a file of client/assets
+  const styles = await buildClientStyles(dir, styleNames, new Set(assetRels), put, tooBig);
+  const assets = await buildClientAssets(dir, assetRels, put, tooBig);
 
   let total = 0;
   for (const data of written.values()) total += data.length;

@@ -12,6 +12,17 @@ export function parseSemver(v: string): { core: number[]; pre: string[] } | unde
   return { core: core.split(".").map(Number), pre: pre === undefined ? [] : pre.split(".") };
 }
 
+function comparePrereleaseIdentifier(p: string | undefined, q: string | undefined): number {
+  if (p === undefined) return -1;
+  if (q === undefined) return 1;
+  if (p === q) return 0;
+  const pn = /^\d+$/.test(p);
+  const qn = /^\d+$/.test(q);
+  if (pn && qn) return Number(p) - Number(q);
+  if (pn !== qn) return pn ? -1 : 1;
+  return p < q ? -1 : 1;
+}
+
 /** Semver precedence (no build metadata): negative when a < b. Both must be plain semvers. */
 export function compareSemver(a: string, b: string): number {
   const x = parseSemver(a);
@@ -24,16 +35,8 @@ export function compareSemver(a: string, b: string): number {
   // A version without a prerelease part ranks above any prerelease of it.
   if (x.pre.length === 0 || y.pre.length === 0) return y.pre.length - x.pre.length;
   for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) {
-    const p = x.pre[i];
-    const q = y.pre[i];
-    if (p === undefined) return -1;
-    if (q === undefined) return 1;
-    if (p === q) continue;
-    const pn = /^\d+$/.test(p);
-    const qn = /^\d+$/.test(q);
-    if (pn && qn) return Number(p) - Number(q);
-    if (pn !== qn) return pn ? -1 : 1;
-    return p < q ? -1 : 1;
+    const d = comparePrereleaseIdentifier(x.pre[i], y.pre[i]);
+    if (d !== 0) return d;
   }
   return 0;
 }
