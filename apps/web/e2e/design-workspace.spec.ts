@@ -374,6 +374,79 @@ for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
 
+    for (const name of ["form", "wizard"]) {
+      test(`${name} keeps short Web actions on one line across the compact breakpoint`, async ({
+        page,
+      }) => {
+        await openTemplate(page, name, 320);
+        const actions = page.locator(".cb-actionrow").getByRole("button");
+        await expect(actions).toHaveCount(3);
+        for (const width of [320, 390, 599, 600, 720]) {
+          await page.setViewportSize({ width, height: 620 });
+          await expect
+            .poll(() =>
+              actions.evaluateAll((buttons, touch) => {
+                const rects = buttons.map((button) => button.getBoundingClientRect());
+                const offset = touch ? 21 : 12;
+                return (
+                  buttons.length === 3 &&
+                  buttons.every((button, i) => {
+                    const rect = rects[i];
+                    const prev = rects[i - 1];
+                    return (
+                      rect?.height === 28 &&
+                      rect.top === rects[0]?.top &&
+                      (!prev || prev.right < rect.left) &&
+                      [-offset, offset].every((dy) =>
+                        button.contains(
+                          document.elementFromPoint(
+                            rect.x + rect.width / 2,
+                            rect.y + rect.height / 2 + dy,
+                          ),
+                        ),
+                      )
+                    );
+                  })
+                );
+              }, hasTouch),
+            )
+            .toBe(true);
+        }
+      });
+    }
+
+    if (hasTouch) {
+      test("the inbox action bar leaves the full height of each touch target reachable", async ({
+        page,
+      }) => {
+        await page.setViewportSize({ width: 1440, height: 800 });
+        await page.goto("/dev/ui/templates/inbox");
+        await expect(page.locator('[data-template="InboxPage"]')).toBeVisible();
+        await page.evaluate(() => document.fonts.ready);
+        const actions = page.locator(".cb-actionrow:visible").getByRole("button");
+        await expect(actions).toHaveCount(3);
+        await expect
+          .poll(() =>
+            actions.evaluateAll(
+              (buttons) =>
+                buttons.length === 3 &&
+                buttons.every((button) => {
+                  const rect = button.getBoundingClientRect();
+                  return [-21, 21].every((dy) =>
+                    button.contains(
+                      document.elementFromPoint(
+                        rect.x + rect.width / 2,
+                        rect.y + rect.height / 2 + dy,
+                      ),
+                    ),
+                  );
+                }),
+            ),
+          )
+          .toBe(true);
+      });
+    }
+
     test("settings keeps Cancel and Save together and reachable across the compact breakpoint", async ({
       page,
     }) => {
