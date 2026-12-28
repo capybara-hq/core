@@ -1628,11 +1628,6 @@
   "packages/kernel/src/extensions/isolated/rpc-stream.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/extensions/isolated/rpc.ts": {
-    "lines": 1339,
-    "complexFunctions": 3,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/extensions/isolated/s3-request-handler.ts": {
     "nestedTernaries": 1
   },
