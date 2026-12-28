@@ -20,10 +20,9 @@ import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
-import { COMPACTION_DEFAULTS } from "../../lib/compaction";
 import { connectorIconUrl } from "../../lib/connectors";
 import { targetAvatar } from "../../lib/conversation-targets";
-import { compactConversation, type ModelRef, type ProjectState } from "../../lib/conversations";
+import { compactConversation, type ProjectState } from "../../lib/conversations";
 import { canEditAgent } from "../../lib/org-settings";
 import { groupProcess } from "../../lib/process";
 import { agentsQuery } from "../../lib/query/agents";
@@ -59,13 +58,10 @@ import {
   type EventTimeline,
   type FailedRun,
   isIdleCompactRun,
-  latestModel,
-  latestUsage,
   type RunStats,
   runStats,
   streamedToolKeys,
   toolKeysOf,
-  usedTokens,
   withDrafts,
   workedMsAt,
   workingLineVisible,
@@ -98,6 +94,7 @@ import { useDeviceRefresh } from "./PropertiesSections";
 import { useRightAreaSlot } from "./RightArea";
 import { PlanningBlock, Thread, type ThreadProps } from "./Thread";
 import { useBackgroundLive } from "./useBackgroundLive";
+import { useComposerUsage } from "./useComposerUsage";
 import { type SendResult, useConversation } from "./useConversation";
 import { useReadPosition } from "./useReadPosition";
 import { useRootPermissionSubscription } from "./useRootPermissionSubscription";
@@ -638,16 +635,16 @@ export function useConversationPage(
     ...compactItem,
   ];
 
-  // Context: the latest step call's usage against its model's window.
-  const usage = useMemo(() => latestUsage(conv.events), [conv.events]);
-  const lastModel = useMemo(() => latestModel(conv.events), [conv.events]);
-  const usageModel: ModelRef | null = useMemo(
-    () => (usage ? { provider: usage.provider, model: usage.model } : lastModel),
-    [usage, lastModel],
-  );
-  const window_ = usageModel ? selection.contextWindowOf(usageModel) : undefined;
-  const contextPct =
-    usage && window_ && window_ > 0 ? Math.round((usedTokens(usage) / window_) * 100) : null;
+  const { usageModel, contextPct, composerUsage } = useComposerUsage({
+    conv,
+    orgId,
+    conversationId,
+    session,
+    deviceId: device.isSuccess && device.fetchStatus === "idle" ? device.data?.id : undefined,
+    busy: active || pending.shown.length > 0,
+    contextWindowOf: selection.contextWindowOf,
+    onCompact: canCompact && !compactBusy ? compact : undefined,
+  });
   const statusText = isExternal
     ? externalState === "ended"
       ? t("external.ended")
@@ -820,19 +817,7 @@ export function useConversationPage(
               : cloudSelection(scopeKey, selection, permissionPicker, t("permission.modeSwitch"))
           }
           placeholder={t("placeholder")}
-          // the context window used; `fail` from the default compaction threshold (members cannot
-          // read the org's own setting)
-          {...(contextPct !== null
-            ? {
-                usage: {
-                  context: {
-                    pct: contextPct,
-                    over: contextPct >= COMPACTION_DEFAULTS.threshold * 100,
-                  },
-                  ...(canCompact && !compactBusy ? { onCompact: compact } : {}),
-                },
-              }
-            : {})}
+          {...(composerUsage ? { usage: composerUsage } : {})}
           control={composer}
           {...(canCompact ? { onCompact: compact, compactBusy } : {})}
           // a prompt suggestion: a root conversation's composer only, hidden while a send is

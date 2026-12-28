@@ -234,6 +234,8 @@ export type ConversationState = {
   suggestion: PromptSuggestion | null;
   /** The log is still on its way (nothing cached): the thread shows its loading state. */
   loading: boolean;
+  /** Both latest reads succeeded and neither is recovering in the background. */
+  readsSettled: boolean;
   /** The conversation row (title, agent, selection); undefined while it loads. */
   conversation: Conversation | undefined;
   running: boolean;
@@ -772,6 +774,8 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     people: peopleOfWindow,
     history,
     loading: !loaded && log.error === null,
+    readsSettled:
+      row.isSuccess && log.isSuccess && row.fetchStatus === "idle" && log.fetchStatus === "idle",
     conversation: row.data,
     compaction,
     suggestion,
