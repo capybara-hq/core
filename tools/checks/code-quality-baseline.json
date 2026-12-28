@@ -1841,10 +1841,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/runtime/run-queue.ts": {
-    "lines": 1146,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/runtime/subagents/definition.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -1860,10 +1856,6 @@
     "complexFunctions": 1
   },
   "packages/kernel/src/runtime/subagents/roster.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/waits.ts": {
-    "lines": 901,
     "complexFunctions": 1
   },
   "packages/kernel/src/runtime/write-base.ts": {
