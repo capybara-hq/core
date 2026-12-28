@@ -304,7 +304,7 @@ export function useLocalMode(
     } else if (policy.restarts) toast.success(t("next"));
     return { status: "applied" };
   }
-  const unavailable = t("modeUnavailable");
+  const unavailableTag = t("modeUnavailableTag");
   async function confirmArchivedMode() {
     if (
       !archived ||
@@ -314,7 +314,7 @@ export function useLocalMode(
       !device?.modes.some((o) => o.id === archived && canSwitch(o, agent)) ||
       !ready
     ) {
-      toast.error(ready ? unavailable : t("waiting"));
+      toast.error(ready ? t("modeUnavailable") : t("waiting"));
       return;
     }
     const result = await select(archived, true);
@@ -335,7 +335,7 @@ export function useLocalMode(
           label: chat("pickMode"),
           selectedId: current ?? null,
           selectedLabel: status,
-          unavailableReason: unavailable,
+          unavailableReason: unavailableTag,
           hint: { keys: ["⇧", "Tab"], text: chat("permission.modeSwitch") },
           ...(!ready
             ? { disabledReason: device?.restarting ? t("restarting") : t("waiting") }
@@ -346,7 +346,7 @@ export function useLocalMode(
               id: option.id,
               label: option.label[locale],
               ...(policy ? { policy, tierLabel: chat(`modeTier.${policy.tier}`) } : {}),
-              ...(!canSwitch(option, agent) ? { disabledReason: unavailable } : {}),
+              ...(!canSwitch(option, agent) ? { disabledReason: unavailableTag } : {}),
             };
           }),
           onSelect: select,

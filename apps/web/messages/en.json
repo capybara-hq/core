@@ -70,6 +70,7 @@
     "none": "None",
     "unconfirmedMode": "{mode} (unconfirmed)",
     "modeUnavailable": "Unavailable in this conversation",
+    "modeUnavailableTag": "Can't switch here",
     "resumeMode": "Confirm the mode used before archiving",
     "confirmSend": "Confirm and send",
     "switchMode": "Switch mode",
