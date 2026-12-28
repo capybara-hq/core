@@ -94,6 +94,7 @@ export async function firstConsent(
       "scope",
       "decision",
       "closed_at",
+      "id",
       sql<boolean>`expires_at>clock_timestamp()`.as("live"),
     ])
     .where("org_id", "=", orgId)
@@ -114,6 +115,9 @@ export async function firstConsent(
         : "denied";
   return {
     state,
+    id: row.id,
+    live: row.live,
+    ceilingRevision: scope.ceilingRevision,
     digest: scope.digest,
     machineId: scope.machineId,
     epoch: scope.epoch,

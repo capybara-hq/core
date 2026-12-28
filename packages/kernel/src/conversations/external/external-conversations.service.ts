@@ -70,7 +70,11 @@ import {
   resolveDeliveryProvider,
   resumeStalledDeliveries,
 } from "./service/delivery.js";
-import { holdUnsentAnswerTx } from "./service/delivery-local.js";
+import {
+  holdRotatingStartTx,
+  holdUnsentAnswerTx,
+  type LocalDeliveryConversation,
+} from "./service/delivery-local.js";
 import {
   appendExternalTx,
   assertExtensionServes,
@@ -413,7 +417,10 @@ export class ExternalConversationsService {
    * `deleted`, the log gets an `external_turn` `failed` ({@link dropIn}).
    */
   async deliver(d: ExternalCallJobData, last: boolean, signal: AbortSignal): Promise<void> {
-    if (d.call !== "start" && d.call !== "send") return this.deliverOne(d, last, signal);
+    if (d.call !== "start" && d.call !== "send") {
+      await this.deliverOne(d, last, signal);
+      return;
+    }
     const lock = await this.locks.acquire(deliveryLockKey(d.conversationId), {
       ttlMs: DELIVERY_LOCK_TTL_MS,
       waitMs: 0,
@@ -424,7 +431,8 @@ export class ExternalConversationsService {
     // the processor's stop outlives this delivery: a linked signal, detached in the finally
     const delivery = linkSignals([signal, lock.lost]);
     try {
-      await this.deliverOne(d, last, delivery.signal);
+      // A delayed start already owes the next delivery. Do not enqueue an immediate tail.
+      if ((await this.deliverOne(d, last, delivery.signal)) === "held") return;
     } finally {
       delivery.dispose();
       await lock.release();
@@ -475,7 +483,7 @@ export class ExternalConversationsService {
     d: ExternalCallJobData,
     last: boolean,
     signal: AbortSignal,
-  ): Promise<void> {
+  ): Promise<"held" | undefined> {
     const prepared = await prepareDelivery(this.db, this.log, d);
     if (prepared.kind === "done") return;
     if (prepared.kind === "mark_delivered") {
@@ -487,6 +495,12 @@ export class ExternalConversationsService {
       return;
     }
     const { plan } = prepared;
+    if (
+      plan.startedApproved &&
+      plan.localMessage &&
+      (await this.holdRotatingStart(d, plan.conv, plan.localMessage))
+    )
+      return "held";
     try {
       const provider = await resolveDeliveryProvider(this.points, d, plan.cursor, plan.ext);
       // the owner's own message, carried by this job: the owner acts on the conversation's device
@@ -512,6 +526,15 @@ export class ExternalConversationsService {
       return;
     }
     await finalizeDeliverySuccess(this.deliveryOutcomeDeps(), d, plan);
+  }
+
+  @Transactional()
+  private async holdRotatingStart(
+    d: ExternalCallJobData,
+    conv: LocalDeliveryConversation,
+    messageId: string,
+  ): Promise<boolean> {
+    return holdRotatingStartTx(this.db, this.outbox, d, conv, messageId);
   }
 
   @Transactional()
