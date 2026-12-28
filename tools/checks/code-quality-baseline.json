@@ -478,11 +478,6 @@
   "apps/web/src/components/conversation/BackgroundSection.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/conversation/ComposerBar.tsx": {
-    "lines": 2039,
-    "complexFunctions": 4,
-    "nestedTernaries": 13
-  },
   "apps/web/src/components/conversation/ConversationView.tsx": {
     "lines": 1014,
     "complexFunctions": 1,
