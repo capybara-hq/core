@@ -270,8 +270,9 @@ export interface ImageResponseHookPayload {
  * ({@link ModelCallRequestHookPayload}: steps, compaction, titles, `WebFetch`), a local title
  * ({@link LocalTitleRequestHookPayload}, `conversationKind: "local"`), or an extension's
  * embedding call ({@link EmbeddingRequestHookPayload}, `purpose: "embedding"`) or an image generation
- * call ({@link ImageRequestHookPayload}, `purpose: "image"`); tell them apart by
- * `purpose`. Handlers must accept the absent conversation fields of an embedding call (a policy
+ * call ({@link ImageRequestHookPayload}, `purpose: "image"`). Both native and local titles use
+ * `purpose: "title"`. Only local titles have `conversationKind: "local"`.
+ * Handlers must accept the absent conversation fields of an embedding call (a policy
  * hook that throws on one denies the call). Payloads carry no media bytes.
  */
 export type ModelRequestHookPayload =
@@ -286,8 +287,8 @@ export type ModelRequestHookPayload =
  * attempts, compaction, title and suggestion calls, see `purpose`). Not fired for a call the user
  * aborted (the run was stopped while the call was in flight), nor for a call that was never sent
  * (denied, or failed before sending), so a `model.request` can have no matching `model.response`.
- * The mount's payload is this or, for an image generation call, an
- * {@link ImageResponseHookPayload}.
+ * Local titles use {@link LocalTitleResponseHookPayload} with `conversationKind: "local"`.
+ * Image generation uses {@link ImageResponseHookPayload}.
  */
 export interface ModelResponseHookPayload extends HookScope {
   conversationKind?: never;
