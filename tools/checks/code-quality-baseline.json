@@ -2613,11 +2613,6 @@
   "packages/testing/src/isolation-load/rolling.ts": {
     "complexFunctions": 1
   },
-  "packages/testing/src/isolation-load/run.ts": {
-    "lines": 1603,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
-  },
   "packages/testing/src/isolation-load/scale-worker.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
