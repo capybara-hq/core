@@ -581,6 +581,36 @@ export class OrgOverrides {
     }
   }
 
+  private buildOverrideField(
+    path: string,
+    secret: boolean,
+    parsed: unknown,
+    raw: unknown,
+    row: { config: unknown } | undefined,
+    held: ReadonlySet<unknown>,
+  ): OrgOverrideField {
+    const pv = secret ? getPath(parsed, path) : (getPath(raw, path) ?? getPath(parsed, path));
+    let platform: OrgOverrideField["platform"];
+    if (secret) {
+      platform = { set: pv !== undefined };
+    } else if (pv === undefined) {
+      platform = {};
+    } else {
+      platform = { value: structuredClone(pv) };
+    }
+    const field: OrgOverrideField = { path, secret, platform };
+    if (row) {
+      if (secret) {
+        field.org = { set: held.has(path) };
+      } else {
+        const ov = getPath(row.config, path);
+        field.org = ov === undefined ? {} : { value: structuredClone(ov) };
+        field.differs = ov !== undefined && !isDeepStrictEqual(ov, pv);
+      }
+    }
+    return field;
+  }
+
   private async render(orgId: string, run: Running): Promise<OrgOverrideView> {
     const row = await this.db
       .selectFrom("extension_org_overrides")
@@ -597,28 +627,7 @@ export class OrgOverrides {
     const fields: OrgOverrideField[] = [];
     for (const f of run.schema ? configFields(run.schema) : []) {
       if (levelOf(run.levels, f.path) !== "override") continue;
-      const secret = f.meta?.secret === true;
-      const pv = secret
-        ? getPath(parsed, f.path)
-        : (getPath(raw, f.path) ?? getPath(parsed, f.path));
-      const field: OrgOverrideField = {
-        path: f.path,
-        secret,
-        platform: secret
-          ? { set: pv !== undefined }
-          : pv === undefined
-            ? {}
-            : { value: structuredClone(pv) },
-      };
-      if (row) {
-        if (secret) field.org = { set: held.has(f.path) };
-        else {
-          const ov = getPath(row.config, f.path);
-          field.org = ov === undefined ? {} : { value: structuredClone(ov) };
-          field.differs = ov !== undefined && !isDeepStrictEqual(ov, pv);
-        }
-      }
-      fields.push(field);
+      fields.push(this.buildOverrideField(f.path, f.meta?.secret === true, parsed, raw, row, held));
     }
     const eff = await this.effective.get(orgId, run.inst.name);
     const form = this.formSchemaOf(run.inst.name, run);

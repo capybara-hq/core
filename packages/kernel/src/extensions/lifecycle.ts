@@ -332,6 +332,117 @@ export class ExtensionLifecycle {
    * participant has warmed, follow that one durable decision through the short freeze. */
   private readonly following = new Map<string, Promise<void>>();
 
+  private async followCutover(
+    store: NonNullable<typeof this.attempts>,
+    replicaId: string,
+    incarnation: string,
+    row: Awaited<ReturnType<NonNullable<typeof this.attempts>["participating"]>>[number],
+  ): Promise<void> {
+    const replica = replicaReportId(replicaId, this.config.get().masterKey);
+    let failure: CutoverAbort = { reason: "timeout", replicaId: replica };
+    const state = {
+      step: "config" as "config" | "stage" | "receipt",
+      frozen: false,
+      warmed: false,
+      permit: undefined as InstallWarmPermit | undefined,
+    };
+    const until = performance.now() + Number(row.remaining) + 5000;
+    try {
+      const published = await this.pollCutoverPhases(
+        store,
+        replicaId,
+        incarnation,
+        row,
+        until,
+        state,
+      );
+      if (published) return;
+    } catch (err) {
+      failure = this.buildCutoverFailure(replica, state.step, err);
+      this.log.warn("Cannot stage extension install", {
+        ...failure,
+        plugin: row.plugin,
+        attemptId: row.id,
+        err,
+      });
+    }
+    if (!this.stopped) await store.abort(row.plugin, row.id, failure);
+    if ((await store.phase(row.id)) === "published") {
+      this.trigger("cutover-committed");
+      return;
+    }
+    const staged = state.permit ?? this.host.stagedAttempts().find((p) => p.attemptId === row.id);
+    if (staged) await this.host.discardInstall(staged);
+  }
+
+  private async pollCutoverPhases(
+    store: NonNullable<typeof this.attempts>,
+    replicaId: string,
+    incarnation: string,
+    row: Awaited<ReturnType<NonNullable<typeof this.attempts>["participating"]>>[number],
+    until: number,
+    state: {
+      step: "config" | "stage" | "receipt";
+      frozen: boolean;
+      warmed: boolean;
+      permit: InstallWarmPermit | undefined;
+    },
+  ): Promise<boolean> {
+    while (!this.stopped && performance.now() < until) {
+      const phase = await store.phase(row.id);
+      if (phase === "published") {
+        this.trigger("cutover-published");
+        return true;
+      }
+      if (phase === "aborted") break;
+      if (!state.warmed || (phase === "freezing" && !state.frozen)) {
+        state.step = "config";
+        if (row.config_hash !== (await store.configHash(row.plugin)))
+          throw new Error("Deployment config changed");
+        state.step = "stage";
+        const stage = await this.host.stageInstall(
+          {
+            ...row,
+            remaining: Math.min(
+              phase === "freezing" ? 5000 : Infinity,
+              until - 5000 - performance.now(),
+            ),
+          },
+          phase === "freezing",
+        );
+        state.permit = stage.permit;
+        state.step = "receipt";
+        if (
+          !(await store.acknowledge(
+            state.permit,
+            { replicaId, incarnation, targetsHash: stage.targetsHash },
+            phase,
+          ))
+        )
+          throw new Error("Cutover acknowledgement no longer matches");
+        state.warmed = true;
+        state.frozen = phase === "freezing";
+      }
+      await sleep(state.frozen ? 25 : 100);
+    }
+    return false;
+  }
+
+  private buildCutoverFailure(
+    replica: string,
+    step: "config" | "stage" | "receipt",
+    err: unknown,
+  ): CutoverAbort {
+    if (err instanceof CutoverCapacityError) {
+      return { replicaId: replica, missingWarmTargets: err.missingWarmTargets };
+    }
+    return {
+      replicaId: replica,
+      step,
+      reason: err instanceof CutoverAuthorityError ? err.reason : "participant",
+    };
+  }
+
   private async joinCutovers() {
     const store = this.attempts;
     const incarnation = this.isolation?.incarnation;
@@ -339,77 +450,7 @@ export class ExtensionLifecycle {
     const replicaId = this.status.replicaId;
     for (const row of await store.participating(replicaId, incarnation)) {
       if (!row.migrated_at || this.following.has(row.id)) continue;
-      const follow = async () => {
-        const replica = replicaReportId(replicaId, this.config.get().masterKey);
-        let failure: CutoverAbort = { reason: "timeout", replicaId: replica };
-        let step: "config" | "stage" | "receipt" = "config";
-        let frozen = false;
-        let warmed = false;
-        let permit: InstallWarmPermit | undefined;
-        const until = performance.now() + Number(row.remaining) + 5000;
-        try {
-          while (!this.stopped && performance.now() < until) {
-            const phase = await store.phase(row.id);
-            if (phase === "published") {
-              this.trigger("cutover-published");
-              return;
-            }
-            if (phase === "aborted") break;
-            if (!warmed || (phase === "freezing" && !frozen)) {
-              step = "config";
-              if (row.config_hash !== (await store.configHash(row.plugin)))
-                throw new Error("Deployment config changed");
-              step = "stage";
-              const stage = await this.host.stageInstall(
-                {
-                  ...row,
-                  remaining: Math.min(
-                    phase === "freezing" ? 5000 : Infinity,
-                    until - 5000 - performance.now(),
-                  ),
-                },
-                phase === "freezing",
-              );
-              permit = stage.permit;
-              step = "receipt";
-              if (
-                !(await store.acknowledge(
-                  permit,
-                  { replicaId, incarnation, targetsHash: stage.targetsHash },
-                  phase,
-                ))
-              )
-                throw new Error("Cutover acknowledgement no longer matches");
-              warmed = true;
-              frozen = phase === "freezing";
-            }
-            await sleep(frozen ? 25 : 100);
-          }
-        } catch (err) {
-          failure =
-            err instanceof CutoverCapacityError
-              ? { replicaId: replica, missingWarmTargets: err.missingWarmTargets }
-              : {
-                  replicaId: replica,
-                  step,
-                  reason: err instanceof CutoverAuthorityError ? err.reason : "participant",
-                };
-          this.log.warn("Cannot stage extension install", {
-            ...failure,
-            plugin: row.plugin,
-            attemptId: row.id,
-            err,
-          });
-        }
-        if (!this.stopped) await store.abort(row.plugin, row.id, failure);
-        if ((await store.phase(row.id)) === "published") {
-          this.trigger("cutover-committed");
-          return;
-        }
-        const staged = permit ?? this.host.stagedAttempts().find((p) => p.attemptId === row.id);
-        if (staged) await this.host.discardInstall(staged);
-      };
-      const task = follow()
+      const task = this.followCutover(store, replicaId, incarnation, row)
         .catch((err: unknown) =>
           this.log.warn("Cannot resolve extension cutover", { plugin: row.plugin, err }),
         )

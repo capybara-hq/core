@@ -557,18 +557,15 @@ export class LoopbackListing {
     }
   }
 
-  async #read(
+  async #verifyEntry(
     request: unknown,
     call: ListingCall,
     signal: AbortSignal,
-    publish: (outcome: ListingOutcome) => void,
-  ): Promise<void> {
-    let binding: Binding;
-    let rows: string;
+  ): Promise<{ binding: Binding; rows: string }> {
     try {
       const parsed = parseLoopbackPortsRequest(request);
       if (this.#binding === undefined) refused();
-      binding = this.#binding;
+      const binding = this.#binding;
       if (
         parsed.reference !== binding.reference ||
         parsed.service !== binding.facts.service ||
@@ -590,87 +587,57 @@ export class LoopbackListing {
       )
         refused();
       // changes to the selected grant rows are tracked from here through delivery
-      rows = (await this.#history(binding.expected)).rows;
+      const rows = (await this.#history(binding.expected)).rows;
+      return { binding, rows };
     } catch (error) {
       this.#counts.entryRefusals++;
       throw bare(error);
     }
-    this.#counts.resolverCalls++;
-    const { expected, facts } = binding;
-    let matched = false;
-    let unattended = false;
-    let raw: unknown = [];
-    let failure: unknown;
-    let failed = false;
-    // the caller's signal may outlive this read: link it and release the link when it settles
-    const linked = linkSignals([signal, this.#controller.signal]);
+  }
+
+  #matchActual(
+    actual: unknown,
+    expected: Binding["expected"],
+  ): { matched: boolean; unattended: boolean } {
     try {
-      let actual: unknown;
-      try {
-        actual = await this.#host.resolveKey(expected, linked.signal);
-      } catch {
-        // a failure before the comparison describes no compared scope: never published
-      }
-      // Compare inside the lookup, before reading rows or returning an unattended empty list.
-      try {
-        const answer = actual as ListingActual;
-        const key = answer.key;
-        const flag = answer.unattended;
-        // a missing or null key throws here and is a mismatch
-        matched =
-          KEY_FIELDS.every((field) => key[field] === expected[field]) && typeof flag === "boolean";
-        unattended = flag;
-      } catch {
-        matched = false;
-      }
-      // Only a failure after the comparison is the backend's answer for the compared scope.
-      if (matched && !unattended)
-        try {
-          raw = await this.#host.readRows(expected, linked.signal);
-        } catch (error) {
-          failed = true;
-          failure = error;
-        }
-    } finally {
-      linked.dispose();
-    }
-    if (!matched) {
-      // work invalidated by a seal, expiry or abort is a discard, whatever the lookup answered
-      let gone = true;
-      try {
-        gone = signal.aborted || !this.#open();
-      } catch {
-        // a throwing clock counts as gone
-      }
-      if (gone) this.#counts.discards++;
-      else this.#counts.lookupMismatches++;
-      throw new IsolatedRpcError("refused");
-    }
-    let result: ReturnType<typeof parseLoopbackPortsResult> = [];
-    let malformed = false;
-    if (!failed)
-      try {
-        result = parseLoopbackPortsResult(raw);
-      } catch {
-        malformed = true;
-      }
-    // Recheck scope, declarations, the live permission and the attended state after the lookup.
-    let live: ListingLive | undefined;
-    try {
-      const current = await this.#host.live({ ...expected, extension: facts.extension });
-      checkLive(current, facts);
-      live = current;
+      const answer = actual as ListingActual;
+      const key = answer.key;
+      const flag = answer.unattended;
+      // a missing or null key throws here and is a mismatch
+      const matched =
+        KEY_FIELDS.every((field) => key[field] === expected[field]) && typeof flag === "boolean";
+      return { matched, unattended: flag };
     } catch {
-      // a refused recheck discards the result below
+      return { matched: false, unattended: false };
     }
-    // The history read is the last await before delivery. A change committed after it and before
-    // the frame leaves is not seen: a one-job window over views only, never authority.
-    let last: ListingHistory | undefined;
+  }
+
+  #rejectUnmatched(signal: AbortSignal): never {
+    // work invalidated by a seal, expiry or abort is a discard, whatever the lookup answered
+    let gone = true;
     try {
-      last = await this.#history(expected);
+      gone = signal.aborted || !this.#open();
     } catch {
-      // a refused history discards below
+      // a throwing clock counts as gone
     }
+    if (gone) this.#counts.discards++;
+    else this.#counts.lookupMismatches++;
+    throw new IsolatedRpcError("refused");
+  }
+
+  #finalizeDelivery(
+    binding: Binding,
+    rows: string,
+    unattended: boolean,
+    live: ListingLive | undefined,
+    last: ListingHistory | undefined,
+    signal: AbortSignal,
+    failed: boolean,
+    failure: unknown,
+    malformed: boolean,
+    result: ReturnType<typeof parseLoopbackPortsResult>,
+    publish: (outcome: ListingOutcome) => void,
+  ): void {
     // Late success and late error alike: once sealed, aborted, expired, changed or no longer
     // authorized, nothing is delivered. The final check and publish run in one synchronous job,
     // with no await between them; a host call that throws here discards.
@@ -708,5 +675,82 @@ export class LoopbackListing {
     }
     if (failed) this.#counts.failures++;
     else this.#counts.deliveries++;
+  }
+
+  async #read(
+    request: unknown,
+    call: ListingCall,
+    signal: AbortSignal,
+    publish: (outcome: ListingOutcome) => void,
+  ): Promise<void> {
+    const { binding, rows } = await this.#verifyEntry(request, call, signal);
+    this.#counts.resolverCalls++;
+    const { expected, facts } = binding;
+    let matched = false;
+    let unattended = false;
+    let raw: unknown = [];
+    let failure: unknown;
+    let failed = false;
+    // the caller's signal may outlive this read: link it and release the link when it settles
+    const linked = linkSignals([signal, this.#controller.signal]);
+    try {
+      let actual: unknown;
+      try {
+        actual = await this.#host.resolveKey(expected, linked.signal);
+      } catch {
+        // a failure before the comparison describes no compared scope: never published
+      }
+      // Compare inside the lookup, before reading rows or returning an unattended empty list.
+      ({ matched, unattended } = this.#matchActual(actual, expected));
+      // Only a failure after the comparison is the backend's answer for the compared scope.
+      if (matched && !unattended)
+        try {
+          raw = await this.#host.readRows(expected, linked.signal);
+        } catch (error) {
+          failed = true;
+          failure = error;
+        }
+    } finally {
+      linked.dispose();
+    }
+    if (!matched) this.#rejectUnmatched(signal);
+    let result: ReturnType<typeof parseLoopbackPortsResult> = [];
+    let malformed = false;
+    if (!failed)
+      try {
+        result = parseLoopbackPortsResult(raw);
+      } catch {
+        malformed = true;
+      }
+    // Recheck scope, declarations, the live permission and the attended state after the lookup.
+    let live: ListingLive | undefined;
+    try {
+      const current = await this.#host.live({ ...expected, extension: facts.extension });
+      checkLive(current, facts);
+      live = current;
+    } catch {
+      // a refused recheck discards the result below
+    }
+    // The history read is the last await before delivery. A change committed after it and before
+    // the frame leaves is not seen: a one-job window over views only, never authority.
+    let last: ListingHistory | undefined;
+    try {
+      last = await this.#history(expected);
+    } catch {
+      // a refused history discards below
+    }
+    this.#finalizeDelivery(
+      binding,
+      rows,
+      unattended,
+      live,
+      last,
+      signal,
+      failed,
+      failure,
+      malformed,
+      result,
+      publish,
+    );
   }
 }

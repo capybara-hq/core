@@ -96,6 +96,29 @@ export class MultipartOwner {
     this.publish("cancel", at);
     void this.cleanup(at);
   }
+  private classifyOutcome(acknowledged: boolean) {
+    if (!this.dispatched) return "not_sent" as const;
+    if (acknowledged) return "abort_acknowledged" as const;
+    if (this.guard.expired) return "deadline_expired" as const;
+    if (this.exchange.lost) return "connection_lost" as const;
+    if (!this.bound) return "id_unavailable" as const;
+    return this.handedOff ? ("abort_unconfirmed" as const) : ("route_refused" as const);
+  }
+  private classifyReason(
+    releaseConfirmed: boolean,
+    outcome:
+      | "not_sent"
+      | "abort_acknowledged"
+      | "deadline_expired"
+      | "connection_lost"
+      | "id_unavailable"
+      | "abort_unconfirmed"
+      | "route_refused",
+  ) {
+    if (this.completing) return "completion_unconfirmed" as const;
+    if (!releaseConfirmed) return "release_unconfirmed" as const;
+    return outcome;
+  }
   private async cleanup(cancelledAtMs: number) {
     const { guard, exchange } = this;
     let acknowledged = false;
@@ -107,27 +130,11 @@ export class MultipartOwner {
       // Only the bounded evidence below may leave the exchange.
     }
     const httpStatus = exchange.httpStatus;
-    const outcome = !this.dispatched
-      ? "not_sent"
-      : acknowledged
-        ? "abort_acknowledged"
-        : guard.expired
-          ? "deadline_expired"
-          : exchange.lost
-            ? "connection_lost"
-            : !this.bound
-              ? "id_unavailable"
-              : this.handedOff
-                ? "abort_unconfirmed"
-                : "route_refused";
+    const outcome = this.classifyOutcome(acknowledged);
     // Abort only acknowledges the multipart ID. A concurrent Complete could
     // already have committed the object, even when DELETE returns 204.
     const releaseConfirmed = await this.release();
-    const reason = this.completing
-      ? "completion_unconfirmed"
-      : !releaseConfirmed
-        ? "release_unconfirmed"
-        : outcome;
+    const reason = this.classifyReason(releaseConfirmed, outcome);
     const at = performance.now();
     this.publish("terminal", at, {
       releaseConfirmed,

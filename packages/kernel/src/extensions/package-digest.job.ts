@@ -47,53 +47,71 @@ export class PackageDigestBackfillJob {
     /** Tests only: the cursor the tick starts at (random otherwise). */
     start = randomBytes(32).toString("hex"),
   ): Promise<{ filled: number; failed: number }> {
-    let filled = 0;
-    let failed = 0;
+    const state = { read: 0, filled: 0, failed: 0 };
     // Each tick starts at a random point of the sha256 order and wraps around, so packages whose
     // bytes cannot be read never use up every tick's budget ahead of the same rows: every row is
     // reached within a few ticks however many are unreadable.
     const budget = PACKAGE_SHA512_BACKFILL_BATCH * PACKAGE_SHA512_BACKFILL_PAGES;
-    let read = 0;
     for (const half of ["after", "upto"] as const) {
-      let after = half === "after" ? start : "";
-      while (read < budget && !stop?.aborted) {
-        const limit = Math.min(PACKAGE_SHA512_BACKFILL_BATCH, budget - read);
-        let query = this.kdb.db
-          .selectFrom("extension_packages")
-          .select("sha256")
-          .where("sha512", "is", null)
-          .where("sha256", ">", after);
-        if (half === "upto") query = query.where("sha256", "<=", start);
-        const rows = await query.orderBy("sha256").limit(limit).execute();
-        for (const { sha256 } of rows) {
-          if (stop?.aborted) break;
-          after = sha256;
-          read += 1;
-          let sha512: string;
-          try {
-            sha512 = packageSha512(await this.blobs.get(sha256));
-          } catch (err) {
-            failed += 1;
-            this.log.warn("cannot read a stored extension package to record its sha512", {
-              sha256,
-              err,
-            });
-            continue;
-          }
-          const result = await this.kdb.db
-            .updateTable("extension_packages")
-            .set({ sha512 })
-            .where("sha256", "=", sha256)
-            .where("sha512", "is", null)
-            .executeTakeFirst();
-          if (result.numUpdatedRows > 0n) filled += 1;
-        }
-        if (rows.length < limit) break;
+      await this.fillHalf(half, start, budget, state, stop);
+    }
+    if (state.filled > 0 || state.failed > 0) {
+      this.log.info("extension package sha512 backfill", {
+        filled: state.filled,
+        failed: state.failed,
+      });
+    }
+    return { filled: state.filled, failed: state.failed };
+  }
+
+  private async fillHalf(
+    half: "after" | "upto",
+    start: string,
+    budget: number,
+    state: { read: number; filled: number; failed: number },
+    stop?: AbortSignal,
+  ): Promise<void> {
+    let after = half === "after" ? start : "";
+    while (state.read < budget && !stop?.aborted) {
+      const limit = Math.min(PACKAGE_SHA512_BACKFILL_BATCH, budget - state.read);
+      let query = this.kdb.db
+        .selectFrom("extension_packages")
+        .select("sha256")
+        .where("sha512", "is", null)
+        .where("sha256", ">", after);
+      if (half === "upto") query = query.where("sha256", "<=", start);
+      const rows = await query.orderBy("sha256").limit(limit).execute();
+      for (const { sha256 } of rows) {
+        if (stop?.aborted) break;
+        after = sha256;
+        state.read += 1;
+        await this.fillPackageSha512(sha256, state);
       }
+      if (rows.length < limit) break;
     }
-    if (filled > 0 || failed > 0) {
-      this.log.info("extension package sha512 backfill", { filled, failed });
+  }
+
+  private async fillPackageSha512(
+    sha256: string,
+    state: { filled: number; failed: number },
+  ): Promise<void> {
+    let sha512: string;
+    try {
+      sha512 = packageSha512(await this.blobs.get(sha256));
+    } catch (err) {
+      state.failed += 1;
+      this.log.warn("cannot read a stored extension package to record its sha512", {
+        sha256,
+        err,
+      });
+      return;
     }
-    return { filled, failed };
+    const result = await this.kdb.db
+      .updateTable("extension_packages")
+      .set({ sha512 })
+      .where("sha256", "=", sha256)
+      .where("sha512", "is", null)
+      .executeTakeFirst();
+    if (result.numUpdatedRows > 0n) state.filled += 1;
   }
 }

@@ -327,26 +327,15 @@ export function validateDecoded(value: unknown, depth = 0): void {
   }
 }
 
-export function decodeFrame(
-  body: Buffer,
-  binary: boolean,
-  timeoutMs: number,
-  transfers?: ReadonlyMap<string, number>,
-): RpcFrame {
-  let json = body;
-  let binaryPayload: Buffer | undefined;
-  if (binary) {
-    if (body.length <= HEADER_BYTES) throw new IsolatedRpcError("invalid");
-    const end = body.readUInt32BE() + HEADER_BYTES;
-    if (end > body.length) throw new IsolatedRpcError("invalid");
-    json = body.subarray(HEADER_BYTES, end);
-    binaryPayload = body.subarray(end);
-  }
-  const value: unknown = JSON.parse(utf8.decode(json));
-  validateDecoded(value);
-  if (!isRecord(value) || value.v !== VERSION || !isId(value.id)) {
-    throw new IsolatedRpcError("invalid");
-  }
+function extractTerminalAttachments(value: Record<string, unknown>): {
+  attached: {
+    pgAcquire?: number[];
+    pgAcquireFailed?: number[];
+    pgAcquireDropped?: number;
+    frameCoding?: RpcFrameCodingReport;
+  };
+  attachedCount: number;
+} {
   const terminal = value.t === "reply" || value.t === "error";
   const waits = terminal && Object.hasOwn(value, "pgAcquire");
   const failed = terminal && Object.hasOwn(value, "pgAcquireFailed");
@@ -374,113 +363,181 @@ export function decodeFrame(
     ...(dropped && { pgAcquireDropped: value.pgAcquireDropped as number }),
     ...(coded && { frameCoding: value.frameCoding as RpcFrameCodingReport }),
   };
+  const attachedCount = (waits ? 1 : 0) + (failed ? 1 : 0) + (dropped ? 1 : 0) + (coded ? 1 : 0);
+  return { attached, attachedCount };
+}
+
+function decodeRequestFrame(
+  common: { readonly v: typeof VERSION; readonly id: number },
+  value: Record<string, unknown>,
+  payload: unknown,
+  count: number,
+  timeoutMs: number,
+  transfers?: ReadonlyMap<string, number>,
+): RpcFrame | undefined {
+  if (!isMethod(value.method) || !Object.hasOwn(value, "payload") || !isId(value.timeoutMs))
+    return undefined;
+  const ceiling = transfers?.get(value.method);
+  if (ceiling !== undefined) {
+    if (
+      count !== 7 ||
+      !isId(value.hardMs) ||
+      value.hardMs > ceiling ||
+      value.timeoutMs > value.hardMs
+    )
+      return undefined;
+    return {
+      ...common,
+      t: "request",
+      method: value.method,
+      payload,
+      timeoutMs: value.timeoutMs,
+      hardMs: value.hardMs,
+    };
+  }
+  if (count === 6 && value.timeoutMs <= timeoutMs) {
+    return {
+      ...common,
+      t: "request",
+      method: value.method,
+      payload,
+      timeoutMs: value.timeoutMs,
+    };
+  }
+  return undefined;
+}
+
+function decodeErrorFrame(
+  common: { readonly v: typeof VERSION; readonly id: number },
+  value: Record<string, unknown>,
+  binary: boolean,
+  count: number,
+  attached: ReturnType<typeof extractTerminalAttachments>["attached"],
+): RpcFrame | undefined {
+  if (binary || typeof value.code !== "string" || !Object.hasOwn(messages, value.code))
+    return undefined;
+  const validDetail =
+    count === 5 &&
+    DETAIL_CODES.has(value.code as IsolatedRpcErrorCode) &&
+    typeof value.detail === "string" &&
+    value.detail.length <= FRAME_DETAIL_MAX;
+  if (count !== 4 && !validDetail) return undefined;
+  return {
+    ...common,
+    t: "error",
+    code: value.code as IsolatedRpcErrorCode,
+    ...(count === 5 && { detail: value.detail as string }),
+    ...attached,
+  };
+}
+
+function decodeCancelFrame(
+  common: { readonly v: typeof VERSION; readonly id: number },
+  value: Record<string, unknown>,
+  binary: boolean,
+  count: number,
+): RpcFrame | undefined {
+  if (binary) return undefined;
+  if (count === 3) return { ...common, t: "cancel" };
+  if (
+    count === 4 &&
+    (value.code === "draining" ||
+      value.code === "deadline" ||
+      value.code === "refused" ||
+      value.code === "invalid" ||
+      value.code === "cancelled")
+  )
+    return { ...common, t: "cancel", code: value.code };
+  return undefined;
+}
+
+function splitFrameBody(
+  body: Buffer,
+  binary: boolean,
+): { json: Buffer; binaryPayload: Buffer | undefined } {
+  if (!binary) return { json: body, binaryPayload: undefined };
+  if (body.length <= HEADER_BYTES) throw new IsolatedRpcError("invalid");
+  const end = body.readUInt32BE() + HEADER_BYTES;
+  if (end > body.length) throw new IsolatedRpcError("invalid");
+  return { json: body.subarray(HEADER_BYTES, end), binaryPayload: body.subarray(end) };
+}
+
+function decodeDataFrame(
+  common: { readonly v: typeof VERSION; readonly id: number },
+  value: Record<string, unknown>,
+  binaryPayload: Buffer | undefined,
+  count: number,
+): RpcFrame | undefined {
+  if (
+    count === 4 &&
+    isId(value.payload) &&
+    binaryPayload?.length &&
+    binaryPayload.length <= STREAM_FRAME_BYTES
+  ) {
+    return { ...common, t: "data", payload: new RpcByteChunk(value.payload, binaryPayload) };
+  }
+  return undefined;
+}
+
+function decodeCreditFrame(
+  common: { readonly v: typeof VERSION; readonly id: number },
+  value: Record<string, unknown>,
+  binary: boolean,
+  count: number,
+): RpcFrame | undefined {
+  if (!binary && count === 5 && isId(value.bytes) && (value.events === 0 || isId(value.events))) {
+    return { ...common, t: "credit", bytes: value.bytes, events: value.events };
+  }
+  return undefined;
+}
+
+export function decodeFrame(
+  body: Buffer,
+  binary: boolean,
+  timeoutMs: number,
+  transfers?: ReadonlyMap<string, number>,
+): RpcFrame {
+  const { json, binaryPayload } = splitFrameBody(body, binary);
+  const value: unknown = JSON.parse(utf8.decode(json));
+  validateDecoded(value);
+  if (!isRecord(value) || value.v !== VERSION || !isId(value.id)) {
+    throw new IsolatedRpcError("invalid");
+  }
+  const { attached, attachedCount } = extractTerminalAttachments(value);
   // the frame's own fields, apart from the terminal waits and frame coding
-  const count =
-    Object.keys(value).length -
-    (waits ? 1 : 0) -
-    (failed ? 1 : 0) -
-    (dropped ? 1 : 0) -
-    (coded ? 1 : 0);
+  const count = Object.keys(value).length - attachedCount;
   const common = { v: VERSION, id: value.id } as const;
   const payload = binaryPayload ? new RpcByteChunk(value.payload, binaryPayload) : value.payload;
+  let frame: RpcFrame | undefined;
   switch (value.t) {
     case "data":
-      if (
-        count === 4 &&
-        isId(value.payload) &&
-        binaryPayload?.length &&
-        binaryPayload.length <= STREAM_FRAME_BYTES
-      ) {
-        return { ...common, t: "data", payload: new RpcByteChunk(value.payload, binaryPayload) };
-      }
+      frame = decodeDataFrame(common, value, binaryPayload, count);
       break;
     case "credit":
-      if (
-        !binary &&
-        count === 5 &&
-        isId(value.bytes) &&
-        (value.events === 0 || isId(value.events))
-      ) {
-        return { ...common, t: "credit", bytes: value.bytes, events: value.events };
-      }
+      frame = decodeCreditFrame(common, value, binary, count);
       break;
-    case "request": {
-      if (!isMethod(value.method) || !Object.hasOwn(value, "payload") || !isId(value.timeoutMs))
-        break;
-      const ceiling = transfers?.get(value.method);
-      if (ceiling !== undefined) {
-        if (
-          count !== 7 ||
-          !isId(value.hardMs) ||
-          value.hardMs > ceiling ||
-          value.timeoutMs > value.hardMs
-        )
-          break;
-        return {
-          ...common,
-          t: "request",
-          method: value.method,
-          payload,
-          timeoutMs: value.timeoutMs,
-          hardMs: value.hardMs,
-        };
-      }
-      if (count === 6 && value.timeoutMs <= timeoutMs) {
-        return {
-          ...common,
-          t: "request",
-          method: value.method,
-          payload,
-          timeoutMs: value.timeoutMs,
-        };
-      }
+    case "request":
+      frame = decodeRequestFrame(common, value, payload, count, timeoutMs, transfers);
       break;
-    }
     case "reply":
       if (count === 4 && Object.hasOwn(value, "payload")) {
-        return { ...common, t: "reply", payload, ...attached };
+        frame = { ...common, t: "reply", payload, ...attached };
       }
       break;
     case "error":
-      if (
-        !binary &&
-        typeof value.code === "string" &&
-        Object.hasOwn(messages, value.code) &&
-        (count === 4 ||
-          (count === 5 &&
-            DETAIL_CODES.has(value.code as IsolatedRpcErrorCode) &&
-            typeof value.detail === "string" &&
-            value.detail.length <= FRAME_DETAIL_MAX))
-      ) {
-        return {
-          ...common,
-          t: "error",
-          code: value.code as IsolatedRpcErrorCode,
-          ...(count === 5 && { detail: value.detail as string }),
-          ...attached,
-        };
-      }
+      frame = decodeErrorFrame(common, value, binary, count, attached);
       break;
     case "cancel":
-      if (
-        !binary &&
-        count === 4 &&
-        (value.code === "draining" ||
-          value.code === "deadline" ||
-          value.code === "refused" ||
-          value.code === "invalid" ||
-          value.code === "cancelled")
-      )
-        return { ...common, t: "cancel", code: value.code };
-      if (!binary && count === 3) return { ...common, t: "cancel" };
+      frame = decodeCancelFrame(common, value, binary, count);
       break;
     case "renew":
       if (!binary && count === 4 && isId(value.timeoutMs) && value.timeoutMs <= timeoutMs) {
-        return { ...common, t: "renew", timeoutMs: value.timeoutMs };
+        frame = { ...common, t: "renew", timeoutMs: value.timeoutMs };
       }
       break;
   }
-  throw new IsolatedRpcError("invalid");
+  if (!frame) throw new IsolatedRpcError("invalid");
+  return frame;
 }
 
 function stringBytes(value: string, limit: number): number {
@@ -490,6 +547,37 @@ function stringBytes(value: string, limit: number): number {
   if (value.length >= 1024 && !/["\\\p{Cc}\p{Cs}]/u.test(value))
     return Buffer.byteLength(value) + 2;
   return Buffer.byteLength(JSON.stringify(value));
+}
+
+function arrayJsonBytes(value: unknown[], limit: number, depth: number): number {
+  if (value.length > limit) throw new IsolatedRpcError("invalid");
+  if (Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON")) {
+    throw new IsolatedRpcError("invalid");
+  }
+  let bytes = 2;
+  for (let index = 0; index < value.length; index++) {
+    if (index !== 0) bytes++;
+    const property = Object.getOwnPropertyDescriptor(value, index);
+    if (property && !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
+    bytes += jsonBytes(property?.value, limit - bytes, depth + 1);
+  }
+  return bytes;
+}
+
+function objectJsonBytes(value: object, limit: number, depth: number): number {
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype) throw new IsolatedRpcError("invalid");
+  if (Object.hasOwn(value, "toJSON")) throw new IsolatedRpcError("invalid");
+  let bytes = 2;
+  for (const key of Object.keys(value)) {
+    const property = Object.getOwnPropertyDescriptor(value, key);
+    if (!property || !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
+    if (property.value === undefined) continue;
+    if (bytes !== 2) bytes++;
+    bytes += stringBytes(key, limit - bytes) + 1;
+    bytes += jsonBytes(property.value, limit - bytes, depth + 1);
+  }
+  return bytes;
 }
 
 /** Refuse deep, cyclic or oversized values before producing a frame-sized string. */
@@ -504,35 +592,10 @@ export function jsonBytes(value: unknown, limit: number, depth = 0): number {
     case "number":
       if (!Number.isFinite(value)) throw new IsolatedRpcError("invalid");
       return String(value).length;
-    case "object": {
-      let bytes = 2;
-      if (Array.isArray(value)) {
-        if (value.length > limit) throw new IsolatedRpcError("invalid");
-        if (Object.getPrototypeOf(value) !== Array.prototype || Object.hasOwn(value, "toJSON")) {
-          throw new IsolatedRpcError("invalid");
-        }
-        for (let index = 0; index < value.length; index++) {
-          if (index !== 0) bytes++;
-          const property = Object.getOwnPropertyDescriptor(value, index);
-          if (property && !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
-          bytes += jsonBytes(property?.value, limit - bytes, depth + 1);
-        }
-        return bytes;
-      }
-      const prototype = Object.getPrototypeOf(value);
-      if (prototype !== null && prototype !== Object.prototype)
-        throw new IsolatedRpcError("invalid");
-      if (Object.hasOwn(value, "toJSON")) throw new IsolatedRpcError("invalid");
-      for (const key of Object.keys(value)) {
-        const property = Object.getOwnPropertyDescriptor(value, key);
-        if (!property || !Object.hasOwn(property, "value")) throw new IsolatedRpcError("invalid");
-        if (property.value === undefined) continue;
-        if (bytes !== 2) bytes++;
-        bytes += stringBytes(key, limit - bytes) + 1;
-        bytes += jsonBytes(property.value, limit - bytes, depth + 1);
-      }
-      return bytes;
-    }
+    case "object":
+      return Array.isArray(value)
+        ? arrayJsonBytes(value, limit, depth)
+        : objectJsonBytes(value, limit, depth);
     default:
       throw new IsolatedRpcError("invalid");
   }

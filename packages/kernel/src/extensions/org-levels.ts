@@ -43,14 +43,20 @@ function markedAnywhere(schema: z.ZodTypeAny, seen = new Set<unknown>()): boolea
     if (inner instanceof z.ZodType && markedAnywhere(inner as z.ZodTypeAny, seen)) return true;
   }
   for (const v of Object.values(def)) {
-    const children =
-      v instanceof z.ZodType
-        ? [v]
-        : Array.isArray(v)
-          ? v
-          : typeof v === "object" && v !== null && Object.getPrototypeOf(v) === Object.prototype
-            ? Object.values(v)
-            : [];
+    let children: unknown[];
+    if (v instanceof z.ZodType) {
+      children = [v];
+    } else if (Array.isArray(v)) {
+      children = v;
+    } else if (
+      typeof v === "object" &&
+      v !== null &&
+      Object.getPrototypeOf(v) === Object.prototype
+    ) {
+      children = Object.values(v);
+    } else {
+      children = [];
+    }
     for (const c of children) {
       if (c instanceof z.ZodType && markedAnywhere(c as z.ZodTypeAny, seen)) return true;
     }

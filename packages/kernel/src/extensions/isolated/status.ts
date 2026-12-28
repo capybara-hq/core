@@ -83,16 +83,18 @@ export class ReplicaIsolationStore {
     const probe = record.probe;
     // configured but not probed yet (the first probe runs at load): nothing true to record
     if (!probe && this.config.get().extensionHost.isolation) return;
+    let state: "not_configured" | "available" | "failing";
+    if (!probe) {
+      state = "not_configured";
+    } else {
+      state = probe.result.ok ? "available" : "failing";
+    }
     const values = {
       replica_id: replicaId,
       cutover_protocol: CUTOVER_PROTOCOL,
       cutover_incarnation: this.incarnation,
       cutover_reported_at: sql<Date>`now()` as unknown as Date,
-      state: !probe
-        ? ("not_configured" as const)
-        : probe.result.ok
-          ? ("available" as const)
-          : ("failing" as const),
+      state,
       failed_check: probe && !probe.result.ok ? probe.result.check : null,
       message: null,
       placement: JSON.stringify(record.placement.map(placementRow)),
@@ -291,9 +293,10 @@ export class IsolationStatusReader {
             servingVersions: [...servingVersions].sort(),
           };
         })
-        .sort((a, b) =>
-          a.plugin === b.plugin ? (a.version < b.version ? -1 : 1) : a.plugin < b.plugin ? -1 : 1,
-        ),
+        .sort((a, b) => {
+          if (a.plugin !== b.plugin) return a.plugin < b.plugin ? -1 : 1;
+          return a.version < b.version ? -1 : 1;
+        }),
     };
   }
 

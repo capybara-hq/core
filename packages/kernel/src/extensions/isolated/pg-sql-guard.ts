@@ -101,13 +101,102 @@ type Token =
 const WORD_START = /[A-Za-z_\u0080-￿]/;
 const WORD_PART = /[A-Za-z0-9_$\u0080-￿]/;
 
+function skipBlockComment(sql: string, start: number): number {
+  // block comments nest in PostgreSQL
+  const n = sql.length;
+  let depth = 1;
+  let i = start + 2;
+  while (i < n && depth > 0) {
+    if (sql[i] === "/" && sql[i + 1] === "*") {
+      depth++;
+      i += 2;
+    } else if (sql[i] === "*" && sql[i + 1] === "/") {
+      depth--;
+      i += 2;
+    } else {
+      i++;
+    }
+  }
+  return i;
+}
+
+function readQuotedIdent(sql: string, start: number): [string, number] {
+  const n = sql.length;
+  let text = "";
+  let i = start + 1;
+  while (i < n) {
+    if (sql[i] === '"') {
+      if (sql[i + 1] === '"') {
+        text += '"';
+        i += 2;
+        continue;
+      }
+      return [text, i + 1];
+    }
+    text += sql[i];
+    i++;
+  }
+  return [text, i];
+}
+
+function readDollarToken(sql: string, start: number): [Token, number] {
+  const n = sql.length;
+  const next = sql[start + 1];
+  if (next !== undefined && /[0-9]/.test(next)) {
+    // a parameter ($1)
+    let i = start + 1;
+    while (i < n && /[0-9]/.test(sql[i] as string)) i++;
+    return [{ kind: "other" }, i];
+  }
+  const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(start, start + 64));
+  if (tag) {
+    const close = sql.indexOf(tag[0], start + tag[0].length);
+    const end = close < 0 ? n : close + tag[0].length;
+    return [{ kind: "string", text: sql.slice(start + tag[0].length, close < 0 ? n : close) }, end];
+  }
+  return [{ kind: "punct", text: "$" }, start + 1];
+}
+
+function readNextToken(sql: string, i: number): [Token, number] {
+  const n = sql.length;
+  const c = sql[i] as string;
+  const next = sql[i + 1];
+  if (c === "'") {
+    const [text, end] = quoted(sql, i, false);
+    return [{ kind: "string", text }, end];
+  }
+  if ((c === "E" || c === "e") && next === "'") {
+    const [text, end] = quoted(sql, i + 1, true);
+    return [{ kind: "string", text }, end];
+  }
+  if ((c === "U" || c === "u") && next === "&" && sql[i + 2] === "'") {
+    const [text, end] = quoted(sql, i + 2, false);
+    return [{ kind: "string", text }, end];
+  }
+  if (c === '"') {
+    const [text, end] = readQuotedIdent(sql, i);
+    return [{ kind: "ident", text }, end];
+  }
+  if (c === "$") return readDollarToken(sql, i);
+  if (WORD_START.test(c)) {
+    let j = i + 1;
+    while (j < n && WORD_PART.test(sql[j] as string)) j++;
+    return [{ kind: "word", text: sql.slice(i, j).toLowerCase() }, j];
+  }
+  if (/[0-9]/.test(c)) {
+    let j = i + 1;
+    while (j < n && /[0-9.eE]/.test(sql[j] as string)) j++;
+    return [{ kind: "other" }, j];
+  }
+  return [{ kind: "punct", text: c }, i + 1];
+}
+
 /** The statements of `sql`, each its tokens; comments and whitespace dropped. */
 export function tokenize(sql: string): Token[][] {
   const statements: Token[][] = [];
   let current: Token[] = [];
   let i = 0;
   const n = sql.length;
-  const push = (token: Token) => current.push(token);
   while (i < n) {
     const c = sql[i] as string;
     const next = sql[i + 1];
@@ -117,80 +206,15 @@ export function tokenize(sql: string): Token[][] {
       const end = sql.indexOf("\n", i);
       i = end < 0 ? n : end + 1;
     } else if (c === "/" && next === "*") {
-      // block comments nest in PostgreSQL
-      let depth = 1;
-      i += 2;
-      while (i < n && depth > 0) {
-        if (sql[i] === "/" && sql[i + 1] === "*") {
-          depth++;
-          i += 2;
-        } else if (sql[i] === "*" && sql[i + 1] === "/") {
-          depth--;
-          i += 2;
-        } else i++;
-      }
-    } else if (c === "'") {
-      const [text, end] = quoted(sql, i, false);
-      push({ kind: "string", text });
-      i = end;
-    } else if ((c === "E" || c === "e") && next === "'") {
-      const [text, end] = quoted(sql, i + 1, true);
-      push({ kind: "string", text });
-      i = end;
-    } else if ((c === "U" || c === "u") && next === "&" && sql[i + 2] === "'") {
-      const [text, end] = quoted(sql, i + 2, false);
-      push({ kind: "string", text });
-      i = end;
-    } else if (c === '"') {
-      let text = "";
-      i++;
-      while (i < n) {
-        if (sql[i] === '"') {
-          if (sql[i + 1] === '"') {
-            text += '"';
-            i += 2;
-            continue;
-          }
-          i++;
-          break;
-        }
-        text += sql[i];
-        i++;
-      }
-      push({ kind: "ident", text });
-    } else if (c === "$" && next !== undefined && /[0-9]/.test(next)) {
-      // a parameter ($1)
-      i++;
-      while (i < n && /[0-9]/.test(sql[i] as string)) i++;
-      push({ kind: "other" });
-    } else if (c === "$") {
-      const tag = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i, i + 64));
-      if (tag) {
-        const close = sql.indexOf(tag[0], i + tag[0].length);
-        const end = close < 0 ? n : close + tag[0].length;
-        push({ kind: "string", text: sql.slice(i + tag[0].length, close < 0 ? n : close) });
-        i = end;
-      } else {
-        push({ kind: "punct", text: "$" });
-        i++;
-      }
-    } else if (WORD_START.test(c)) {
-      let j = i + 1;
-      while (j < n && WORD_PART.test(sql[j] as string)) j++;
-      push({ kind: "word", text: sql.slice(i, j).toLowerCase() });
-      i = j;
-    } else if (/[0-9]/.test(c)) {
-      let j = i + 1;
-      while (j < n && /[0-9.eE]/.test(sql[j] as string)) j++;
-      push({ kind: "other" });
-      i = j;
+      i = skipBlockComment(sql, i);
     } else if (c === ";") {
       if (current.length > 0) statements.push(current);
       current = [];
       i++;
     } else {
-      push({ kind: "punct", text: c });
-      i++;
+      const [token, end] = readNextToken(sql, i);
+      current.push(token);
+      i = end;
     }
   }
   if (current.length > 0) statements.push(current);
@@ -260,33 +284,24 @@ function callArguments(tokens: Token[], open: number): Token[][] {
   return args;
 }
 
-/** Why one statement is refused, or undefined. */
-function statementRefusal(tokens: Token[]): PgRefusal | undefined {
-  const [first, second] = tokens;
-  if (isWord(first, "listen") || isWord(first, "unlisten")) return "listen";
-  if (isWord(first, "copy")) return "copy";
-  if (
-    isWord(first, "discard") ||
-    isWord(first, "prepare") ||
-    isWord(first, "deallocate") ||
-    // a loaded library stays for the session, past DISCARD ALL
-    isWord(first, "load")
-  )
-    return "session_state";
-  if (isWord(first, "reset")) return "session_set";
-  if (isWord(first, "set")) {
-    if (isWord(second, "local")) {
-      return kernelSetting(settingName(tokens, 2)) ? "kernel_setting" : undefined;
-    }
-    if (isWord(second, "transaction") || isWord(second, "constraints")) return undefined;
-    return kernelSetting(settingName(tokens, 1)) ? "kernel_setting" : "session_set";
+function setStatementRefusal(tokens: Token[]): PgRefusal | undefined {
+  const second = tokens[1];
+  if (isWord(second, "local")) {
+    return kernelSetting(settingName(tokens, 2)) ? "kernel_setting" : undefined;
   }
-  if (isWord(first, "declare")) {
-    for (let k = 1; k + 1 < tokens.length; k++) {
-      if (isWord(tokens[k], "for")) break;
-      if (isWord(tokens[k], "with") && isWord(tokens[k + 1], "hold")) return "held_cursor";
-    }
+  if (isWord(second, "transaction") || isWord(second, "constraints")) return undefined;
+  return kernelSetting(settingName(tokens, 1)) ? "kernel_setting" : "session_set";
+}
+
+function hasHeldCursor(tokens: Token[]): boolean {
+  for (let k = 1; k + 1 < tokens.length; k++) {
+    if (isWord(tokens[k], "for")) break;
+    if (isWord(tokens[k], "with") && isWord(tokens[k + 1], "hold")) return true;
   }
+  return false;
+}
+
+function functionCallRefusal(tokens: Token[]): PgRefusal | undefined {
   for (let k = 0; k < tokens.length; k++) {
     const token = tokens[k];
     if (token?.kind !== "word" || !isPunct(tokens[k + 1], "(")) continue;
@@ -299,6 +314,25 @@ function statementRefusal(tokens: Token[]): PgRefusal | undefined {
     }
   }
   return undefined;
+}
+
+/** Why one statement is refused, or undefined. */
+function statementRefusal(tokens: Token[]): PgRefusal | undefined {
+  const first = tokens[0];
+  if (isWord(first, "listen") || isWord(first, "unlisten")) return "listen";
+  if (isWord(first, "copy")) return "copy";
+  if (
+    isWord(first, "discard") ||
+    isWord(first, "prepare") ||
+    isWord(first, "deallocate") ||
+    // a loaded library stays for the session, past DISCARD ALL
+    isWord(first, "load")
+  )
+    return "session_state";
+  if (isWord(first, "reset")) return "session_set";
+  if (isWord(first, "set")) return setStatementRefusal(tokens);
+  if (isWord(first, "declare") && hasHeldCursor(tokens)) return "held_cursor";
+  return functionCallRefusal(tokens);
 }
 
 /** Why `sql` is refused (its first refused statement), or undefined. */

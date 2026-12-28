@@ -77,6 +77,22 @@ export class EngineVaults {
     const staging = join(this.stateDirectory, "stage");
     await protectedStage(staging);
     const now = Date.now();
+    const { abandoned, ownerDirectories } = await this.scanBindVaults(root, engine, now);
+    const expired = await this.scanStagedEntries(staging, engine, now);
+    for (const path of abandoned) await this.remove(path);
+    for (const directory of ownerDirectories) {
+      await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOTEMPTY") throw error;
+      });
+    }
+    for (const path of expired) await unlink(path).catch(unlessMissing);
+  }
+
+  private async scanBindVaults(
+    root: string,
+    engine: ReadonlyMap<string, SandboxClass>,
+    now: number,
+  ): Promise<{ abandoned: string[]; ownerDirectories: string[] }> {
     const abandoned: string[] = [];
     const ownerDirectories: string[] = [];
     for (const owner of await readdir(root)) {
@@ -84,20 +100,40 @@ export class EngineVaults {
       const directory = join(root, owner);
       await protectedBind(directory, "directory");
       ownerDirectories.push(directory);
-      for (const name of await readdir(directory)) {
-        if (!SANDBOX_NAME.test(name)) continue;
-        const path = this.path(owner, name);
-        const stat = await protectedBind(path, "directory");
-        // A name in the inventory or a recent create may still need its bind sources.
-        if (engine.has(name) || stat.mtimeMs >= now - RECENT_VAULT_MS)
-          this.admission.restore(
-            path,
-            owner,
-            engine.get(name) ?? (await vaultClass(path)) ?? "standard",
-          );
-        else abandoned.push(path);
+      await this.scanOwnerVaults(owner, directory, engine, now, abandoned);
+    }
+    return { abandoned, ownerDirectories };
+  }
+
+  private async scanOwnerVaults(
+    owner: string,
+    directory: string,
+    engine: ReadonlyMap<string, SandboxClass>,
+    now: number,
+    abandoned: string[],
+  ): Promise<void> {
+    for (const name of await readdir(directory)) {
+      if (!SANDBOX_NAME.test(name)) continue;
+      const path = this.path(owner, name);
+      const stat = await protectedBind(path, "directory");
+      // A name in the inventory or a recent create may still need its bind sources.
+      if (engine.has(name) || stat.mtimeMs >= now - RECENT_VAULT_MS) {
+        this.admission.restore(
+          path,
+          owner,
+          engine.get(name) ?? (await vaultClass(path)) ?? "standard",
+        );
+      } else {
+        abandoned.push(path);
       }
     }
+  }
+
+  private async scanStagedEntries(
+    staging: string,
+    engine: ReadonlyMap<string, SandboxClass>,
+    now: number,
+  ): Promise<string[]> {
     const expired: string[] = [];
     for (const name of await readdir(staging)) {
       if (RPC_STAGE_NAME.test(name)) {
@@ -117,12 +153,6 @@ export class EngineVaults {
       if (!engine.has(sandbox) && stat.mtimeMs < now - STAGED_ARCHIVE_MAX_AGE_MS)
         expired.push(path);
     }
-    for (const path of abandoned) await this.remove(path);
-    for (const directory of ownerDirectories) {
-      await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOTEMPTY") throw error;
-      });
-    }
-    for (const path of expired) await unlink(path).catch(unlessMissing);
+    return expired;
   }
 }

@@ -381,7 +381,14 @@ export class StorageCleanupPolicy {
       }
     }
     const previous = await this.settle();
-    const state = pending ? "pending" : installing || awaitingMigration ? "installing" : "enabled";
+    let state: "pending" | "installing" | "enabled";
+    if (pending) {
+      state = "pending";
+    } else if (installing || awaitingMigration) {
+      state = "installing";
+    } else {
+      state = "enabled";
+    }
     if (previous && expectedEpoch === undefined) {
       // A config preseed cannot restore or silently replace even an identical disabled grant.
       requireProof(matches(previous, binding) && previous.state === state);

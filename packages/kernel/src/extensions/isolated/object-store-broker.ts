@@ -126,6 +126,64 @@ export class StorageBinding {
     this.lifetime.signal.throwIfAborted();
     codec.remainingMs();
   }
+  private async reservePersonalMultipart(codec: Invocation, signal: AbortSignal): Promise<void> {
+    if (!this.personal) return;
+    try {
+      const reservation = await PersonalStorageAdmission.reserve(
+        this.personal,
+        this.config,
+        signal,
+        codec.remainingMs(),
+      );
+      if (signal.aborted || this.failed || !this.current()) {
+        await releaseReservation(reservation, this.telemetry?.log);
+        return refuseStore();
+      }
+      this.reservation = reservation;
+      await this.check(codec);
+      signal.throwIfAborted();
+    } catch {
+      return refuseStore();
+    }
+  }
+
+  private recordStepFailure(error: unknown, aborted: boolean): void {
+    if (error instanceof IsolatedRpcError || (this.owner && aborted)) return;
+    const failure = storageFailure(error);
+    if (!aborted) {
+      const { httpStatus, s3Code } = failure;
+      // Do not treat a reflected code on a gateway failure as evidence
+      // that the deployment credentials are wrong.
+      if (
+        httpStatus === 0 ||
+        httpStatus >= 500 ||
+        httpStatus === 429 ||
+        httpStatus === 408 ||
+        s3Code === "SlowDown" ||
+        s3Code === "RequestTimeout"
+      ) {
+        this.retry = true;
+        this.telemetry?.transient?.();
+      } else if (
+        [
+          "RequestTimeTooSkewed",
+          "AccessDenied",
+          "InvalidAccessKeyId",
+          "SignatureDoesNotMatch",
+          "NoSuchBucket",
+        ].includes(s3Code)
+      ) {
+        this.telemetry?.unavailable?.();
+      }
+    }
+    this.telemetry?.log.warn(
+      failure.s3Code === "RequestTimeTooSkewed"
+        ? "Object storage request failed. Check kernel and storage server clocks and NTP synchronization."
+        : "Object storage request failed",
+      failure,
+    );
+  }
+
   async step(
     codec: Invocation,
     scope: CodecScope,
@@ -155,23 +213,7 @@ export class StorageBinding {
         action === "beginMultipart" &&
         !this.transfer
       ) {
-        try {
-          const reservation = await PersonalStorageAdmission.reserve(
-            this.personal,
-            this.config,
-            active.signal,
-            codec.remainingMs(),
-          );
-          if (active.signal.aborted || this.failed || !this.current()) {
-            await releaseReservation(reservation, this.telemetry?.log);
-            return refuseStore();
-          }
-          this.reservation = reservation;
-          await this.check(codec);
-          active.signal.throwIfAborted();
-        } catch {
-          return refuseStore();
-        }
+        await this.reservePersonalMultipart(codec, active.signal);
       }
       const count = await this.perform(
         action,
@@ -188,41 +230,7 @@ export class StorageBinding {
       return { done: true, instruction: codec.issueHandle(this) };
     } catch (error) {
       this.failed = true;
-      if (!(error instanceof IsolatedRpcError) && !(this.owner && active.signal.aborted)) {
-        const failure = storageFailure(error);
-        if (!active.signal.aborted) {
-          const { httpStatus, s3Code } = failure;
-          // Do not treat a reflected code on a gateway failure as evidence
-          // that the deployment credentials are wrong.
-          if (
-            httpStatus === 0 ||
-            httpStatus >= 500 ||
-            httpStatus === 429 ||
-            httpStatus === 408 ||
-            s3Code === "SlowDown" ||
-            s3Code === "RequestTimeout"
-          ) {
-            this.retry = true;
-            this.telemetry?.transient?.();
-          } else if (
-            [
-              "RequestTimeTooSkewed",
-              "AccessDenied",
-              "InvalidAccessKeyId",
-              "SignatureDoesNotMatch",
-              "NoSuchBucket",
-            ].includes(s3Code)
-          ) {
-            this.telemetry?.unavailable?.();
-          }
-        }
-        this.telemetry?.log.warn(
-          failure.s3Code === "RequestTimeTooSkewed"
-            ? "Object storage request failed. Check kernel and storage server clocks and NTP synchronization."
-            : "Object storage request failed",
-          failure,
-        );
-      }
+      this.recordStepFailure(error, active.signal.aborted);
       this.lifetime.abort();
       // Never pass vendor errors, headers, policies or response bodies back through RPC.
       throw error instanceof IsolatedRpcError ? error : new IsolatedRpcError("failed");
@@ -264,6 +272,117 @@ export class StorageBinding {
     return this.transfer;
   }
 
+  private attachPersonalOwner(key: string, signal: AbortSignal, remaining: () => number): void {
+    const personal = this.personal;
+    if (!personal) return;
+    const live = () =>
+      PersonalStorageAdmission.serving(personal) &&
+      this.current() &&
+      !this.failed &&
+      !signal.aborted &&
+      !this.lifetime.signal.aborted;
+    if (!this.reservation || !personal.owners || !live()) {
+      refuseStore();
+    }
+    this.owner = new MultipartOwner(
+      personal.owners,
+      this.reservation,
+      remaining(),
+      this.transport.net,
+      this.config,
+      key,
+      {
+        live,
+        stop: this.stopUpload,
+      },
+      this.telemetry?.log,
+    );
+    this.reservation = undefined;
+  }
+
+  private async startWrite(
+    op: Extract<StorageOperation, { method: "put" }>,
+    action: StorageStep,
+    signal: AbortSignal,
+    remaining: () => number,
+  ): Promise<number | undefined> {
+    const { key, size, contentType } = op;
+    const body = this.io.body;
+    if (
+      !body ||
+      (size !== undefined && size > 5 * 1024 ** 3) ||
+      (size === undefined ? action !== "beginMultipart" : action !== "put")
+    )
+      return refuseStore();
+    const source =
+      body instanceof Uint8Array
+        ? new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(body);
+              c.close();
+            },
+          })
+        : body;
+    if (this.personal && size === undefined) this.attachPersonalOwner(key, signal, remaining);
+    const input = this.openStream(source, size, this.lifetime.signal);
+    if (size !== undefined) {
+      if (size === 0) await input.done;
+      this.result = await this.transport.put(key, contentType, size, input.stream, signal);
+      await input.done;
+      return;
+    }
+    this.source = new MultipartSource(input.stream);
+    if (this.owner) {
+      signal.throwIfAborted();
+      this.uploadId = await untilAborted(this.owner.create(contentType), signal);
+      return 0;
+    }
+    try {
+      this.uploadId = await this.transport.begin(key, contentType, signal);
+    } catch (error) {
+      // A cancelled Create may have reached the store without returning its ID.
+      if (signal.aborted || this.lifetime.signal.aborted)
+        this.telemetry?.log.warn("Object storage multipart cleanup failed", storageFailure(error));
+      throw error;
+    }
+    if (this.lifetime.signal.aborted) {
+      await this.abortUpload();
+      return refuseStore();
+    }
+    return 0;
+  }
+
+  private async uploadNextPart(
+    key: string,
+    id: string,
+    signal: AbortSignal,
+    check: () => Promise<void>,
+  ): Promise<number> {
+    const source = this.source;
+    if (!source) return refuseStore();
+    // A short final part still holds the entire backing allocation. Keep
+    // its reservation until the transport has stopped using the buffer.
+    const budget = this.budget;
+    if (!budget?.reserve(PART_SIZE)) throw new IsolatedRpcError("overloaded");
+    try {
+      const data = await source.next();
+      if (data.length || !this.parts.length) {
+        const PartNumber = this.parts.length + 1;
+        if (PartNumber > MAX_PARTS || (!source.ended && data.length !== PART_SIZE))
+          return refuseStore();
+        await check();
+        signal.throwIfAborted();
+        const ETag = await this.transport.upload(key, id, PartNumber, data, signal);
+        this.parts.push({ PartNumber, ETag });
+        this.total += data.length;
+      }
+      // Zero tells the provider to request completion. It never chooses a part or upload ID.
+      return source.ended ? 0 : this.parts.length;
+    } finally {
+      budget.release(PART_SIZE);
+    }
+  }
+
   private async write(
     op: Extract<StorageOperation, { method: "put" }>,
     action: StorageStep,
@@ -271,102 +390,11 @@ export class StorageBinding {
     check: () => Promise<void>,
     remaining: () => number,
   ) {
-    const { key, size, contentType } = op;
-    if (!this.transfer) {
-      const body = this.io.body;
-      if (
-        !body ||
-        (size !== undefined && size > 5 * 1024 ** 3) ||
-        (size === undefined ? action !== "beginMultipart" : action !== "put")
-      )
-        return refuseStore();
-      const source =
-        body instanceof Uint8Array
-          ? new ReadableStream<Uint8Array>({
-              start(c) {
-                c.enqueue(body);
-                c.close();
-              },
-            })
-          : body;
-      if (this.personal && size === undefined) {
-        const personal = this.personal;
-        const live = () =>
-          PersonalStorageAdmission.serving(personal) &&
-          this.current() &&
-          !this.failed &&
-          !signal.aborted &&
-          !this.lifetime.signal.aborted;
-        if (!this.reservation || !personal.owners || !live()) return refuseStore();
-        this.owner = new MultipartOwner(
-          personal.owners,
-          this.reservation,
-          remaining(),
-          this.transport.net,
-          this.config,
-          key,
-          {
-            live,
-            stop: this.stopUpload,
-          },
-          this.telemetry?.log,
-        );
-        this.reservation = undefined;
-      }
-      const input = this.openStream(source, size, this.lifetime.signal);
-      if (size !== undefined) {
-        if (size === 0) await input.done;
-        this.result = await this.transport.put(key, contentType, size, input.stream, signal);
-        await input.done;
-        return;
-      }
-      this.source = new MultipartSource(input.stream);
-      if (this.owner) {
-        signal.throwIfAborted();
-        this.uploadId = await untilAborted(this.owner.create(contentType), signal);
-        return 0;
-      }
-      try {
-        this.uploadId = await this.transport.begin(key, contentType, signal);
-      } catch (error) {
-        // A cancelled Create may have reached the store without returning its ID.
-        if (signal.aborted || this.lifetime.signal.aborted)
-          this.telemetry?.log.warn(
-            "Object storage multipart cleanup failed",
-            storageFailure(error),
-          );
-        throw error;
-      }
-      if (this.lifetime.signal.aborted) {
-        await this.abortUpload();
-        return refuseStore();
-      }
-      return 0;
-    }
+    if (!this.transfer) return this.startWrite(op, action, signal, remaining);
     const id = this.uploadId;
     if (!id || !this.source) return refuseStore();
     if (action === "uploadPart" && !this.source.ended) {
-      // A short final part still holds the entire backing allocation. Keep
-      // its reservation until the transport has stopped using the buffer.
-      const budget = this.budget;
-      if (!budget?.reserve(PART_SIZE)) throw new IsolatedRpcError("overloaded");
-      try {
-        const data = await this.source.next();
-        if (data.length || !this.parts.length) {
-          const PartNumber = this.parts.length + 1;
-          if (PartNumber > MAX_PARTS || (!this.source.ended && data.length !== PART_SIZE))
-            return refuseStore();
-          await check();
-          signal.throwIfAborted();
-          const ETag = await this.transport.upload(key, id, PartNumber, data, signal);
-          this.parts.push({ PartNumber, ETag });
-          this.total += data.length;
-        }
-        // Zero tells the provider to request completion. It never chooses a part or upload ID.
-        return this.source.ended ? 0 : this.parts.length;
-      } finally {
-        budget.release(PART_SIZE);
-      }
+      return this.uploadNextPart(op.key, id, signal, check);
     }
     if (action === "abortMultipart") {
       await this.abortUpload();
@@ -379,11 +407,16 @@ export class StorageBinding {
     await check();
     signal.throwIfAborted();
     this.owner?.startCompletion();
-    const completion = this.transport.complete(key, id, this.parts, signal);
+    const completion = this.transport.complete(op.key, id, this.parts, signal);
     const etag = this.owner ? await untilAborted(completion, signal) : await completion;
     this.uploadId = undefined;
     this.owner?.complete();
-    this.result = { key, size: this.total, contentType, ...(etag && { etag }) };
+    this.result = {
+      key: op.key,
+      size: this.total,
+      contentType: op.contentType,
+      ...(etag && { etag }),
+    };
   }
 
   private async abortUpload() {

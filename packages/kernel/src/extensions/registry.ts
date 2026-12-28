@@ -156,34 +156,44 @@ export class ExtensionRegistry {
       if (extensionPointName === "object-store" && i.storageReady?.() === false) return [];
       for (const [cap, impl] of i.provided) {
         if (parseExtensionPoint(cap).name === extensionPointName) {
-          const registered =
-            tracked && typeof impl === "object" && impl !== null
-              ? trackCalls(impl, i.inflight, { ...tracked, keys: registrationKeys.provider(cap) })
-              : impl;
-          const bound =
-            typeof registered === "object" && registered && isIsolatedPoint(registered)
-              ? this.servingPoint(i, cap, registered, tracked)
-              : registered;
-          if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
-            this.connectorInstances.set(bound, i);
-          }
-          const entry: ExtensionPointEntry = {
-            plugin: i.name,
-            capability: cap,
-            // provider calls the kernel consumes count in the instance's in-flight tracker:
-            // drained on disable / upgrade and aborted at the limit (C17);
-            // a revoked `provides:<point>` key aborts only this point's calls (plan task 1.5c)
-            impl: bound,
-            version: i.version,
-            configHash: i.configHash,
-            inflight: i.inflight.keyed(registrationKeys.provider(cap)),
-          };
-          if (extensionPointName === "device-provider") this.deviceInstances.set(entry, i);
-          out.push(entry);
+          out.push(this.buildPointEntry(extensionPointName, i, cap, impl, tracked));
         }
       }
     }
     return out;
+  }
+
+  private buildPointEntry(
+    extensionPointName: string,
+    i: ExtensionInstance,
+    cap: ExtensionPointRef,
+    impl: unknown,
+    tracked: TrackOptions | undefined,
+  ): ExtensionPointEntry {
+    const registered =
+      tracked && typeof impl === "object" && impl !== null
+        ? trackCalls(impl, i.inflight, { ...tracked, keys: registrationKeys.provider(cap) })
+        : impl;
+    const bound =
+      typeof registered === "object" && registered && isIsolatedPoint(registered)
+        ? this.servingPoint(i, cap, registered, tracked)
+        : registered;
+    if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
+      this.connectorInstances.set(bound, i);
+    }
+    const entry: ExtensionPointEntry = {
+      plugin: i.name,
+      capability: cap,
+      // provider calls the kernel consumes count in the instance's in-flight tracker:
+      // drained on disable / upgrade and aborted at the limit (C17);
+      // a revoked `provides:<point>` key aborts only this point's calls (plan task 1.5c)
+      impl: bound,
+      version: i.version,
+      configHash: i.configHash,
+      inflight: i.inflight.keyed(registrationKeys.provider(cap)),
+    };
+    if (extensionPointName === "device-provider") this.deviceInstances.set(entry, i);
+    return entry;
   }
 
   private readonly servingPoints = new WeakMap<object, object>();
@@ -230,39 +240,7 @@ export class ExtensionRegistry {
             return await Reflect.apply(method, obj, args);
           } catch (error) {
             if (!(error instanceof SupersededBeforeAdmission)) throw error;
-            const next = this.current(i.name);
-            const gate = prior.installGate;
-            const impl = next?.provided.get(cap);
-            if (
-              !next ||
-              !gate ||
-              !prior.canRebind(error, next.inflight, signal) ||
-              !isIsolatedPoint(impl) ||
-              typeof impl !== "object" ||
-              !impl
-            )
-              throw error;
-            const orgId = key === "configured" ? args[2] : first?.orgId;
-            if (orgId !== undefined && typeof orgId !== "string") throw error;
-            const config = await gate.config(orgId);
-            if (key === "configured") args[0] = config;
-            else if (first && Object.hasOwn(first, "config")) args[0] = { ...first, config };
-            if (key === "report") args[2] = { config };
-            if (
-              this.current(i.name) !== next ||
-              next.provided.get(cap) !== impl ||
-              !prior.canRebind(error, next.inflight, signal)
-            )
-              throw error;
-            const target = tracked
-              ? trackCalls(impl, next.inflight, {
-                  ...tracked,
-                  keys: registrationKeys.provider(cap),
-                })
-              : impl;
-            const handler = Reflect.get(target, key);
-            if (typeof handler !== "function") throw error;
-            return Reflect.apply(handler, target, args);
+            return this.rebindSupersededCall(i, cap, key, args, first, signal, tracked, error);
           }
         };
       },
@@ -270,6 +248,52 @@ export class ExtensionRegistry {
     inheritIsolatedPoint(point, proxy);
     this.servingPoints.set(point, proxy);
     return proxy;
+  }
+
+  private async rebindSupersededCall(
+    i: ExtensionInstance,
+    cap: ExtensionPointRef,
+    key: string | symbol,
+    args: unknown[],
+    first: { signal?: AbortSignal; orgId?: string; config?: unknown } | undefined,
+    signal: AbortSignal | undefined,
+    tracked: TrackOptions | undefined,
+    error: SupersededBeforeAdmission,
+  ) {
+    const prior = i.inflight;
+    const next = this.current(i.name);
+    const gate = prior.installGate;
+    const impl = next?.provided.get(cap);
+    if (
+      !next ||
+      !gate ||
+      !prior.canRebind(error, next.inflight, signal) ||
+      !isIsolatedPoint(impl) ||
+      typeof impl !== "object" ||
+      !impl
+    )
+      throw error;
+    const orgId = key === "configured" ? args[2] : first?.orgId;
+    if (orgId !== undefined && typeof orgId !== "string") throw error;
+    const config = await gate.config(orgId);
+    if (key === "configured") args[0] = config;
+    else if (first && Object.hasOwn(first, "config")) args[0] = { ...first, config };
+    if (key === "report") args[2] = { config };
+    if (
+      this.current(i.name) !== next ||
+      next.provided.get(cap) !== impl ||
+      !prior.canRebind(error, next.inflight, signal)
+    )
+      throw error;
+    const target = tracked
+      ? trackCalls(impl, next.inflight, {
+          ...tracked,
+          keys: registrationKeys.provider(cap),
+        })
+      : impl;
+    const handler = Reflect.get(target, key);
+    if (typeof handler !== "function") throw error;
+    return Reflect.apply(handler, target, args);
   }
 
   /** 已加载插件的清单（按加载顺序，即依赖拓扑序）。 */

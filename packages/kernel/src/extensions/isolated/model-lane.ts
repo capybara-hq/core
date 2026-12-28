@@ -157,13 +157,16 @@ function unconfirmed(reason: GrantUncertainReason): never {
 /** The selection is local to one registry call. No RPC input can choose the role or deployment scope. */
 function servingRole(roles: readonly ServingRole[]): ServingRole {
   const context = logContext();
-  const role = context?.queue
-    ? "worker"
-    : context?.reqId
-      ? "api"
-      : roles.includes("worker")
-        ? "worker"
-        : roles[0];
+  let role: ServingRole | undefined;
+  if (context?.queue) {
+    role = "worker";
+  } else if (context?.reqId) {
+    role = "api";
+  } else if (roles.includes("worker")) {
+    role = "worker";
+  } else {
+    role = roles[0];
+  }
   if (!role || !roles.includes(role)) refused("role");
   return role;
 }
@@ -218,6 +221,86 @@ function dispatch(...args: Parameters<typeof dispatchCall>): ReturnType<typeof d
   }
 }
 
+function validateDispatchShape(
+  method: Method,
+  opts: Options,
+  resolution: ModelResolution,
+  ambient: ReturnType<typeof currentScope>,
+): AbortSignal {
+  const orgId = opts.orgId;
+  if (!opts.signal) refused("call_shape");
+  // a listing carries its deadline and its own limit (refused here, logged by dispatch)
+  if (method === "listModels") {
+    if (!Number.isFinite(resolution.deadline) || !validListingLimit(resolution.limitMs))
+      refused("call_shape");
+  } else if (!resolution.info) {
+    refused("call_shape");
+  }
+  if (resolution.scope === "platform") {
+    if (orgId !== undefined || method !== "listModels") refused("call_shape");
+  } else if (!orgId || orgId !== resolution.orgId) {
+    refused("call_shape");
+  }
+  if (orgId !== undefined && !orgId) refused("call_shape");
+  if (ambient?.kind === "org" && ambient.orgId !== orgId) refused("call_shape");
+  return opts.signal;
+}
+
+async function acquireModelGrant(
+  stageId: string | undefined,
+  host: IsolatedModelHost,
+  orgId: string | undefined,
+  live: AbortSignal,
+): Promise<IsolatedInvocationGrant> {
+  const pending = timeStage(stageId, "grant-check", () => host.authorize(orgId));
+  let grant: IsolatedInvocationGrant | undefined;
+  try {
+    grant = await untilAborted(pending, live);
+  } catch (error) {
+    void pending.then(
+      (late) => late?.release(),
+      () => {},
+    );
+    if (error instanceof IsolatedGrantUncertain) unconfirmed(error.reason);
+    throw error;
+  }
+  if (!grant) refused("grant");
+  return grant;
+}
+
+function buildConfigVerifier(
+  original: IsolatedInvocationGrant,
+  snapshot: unknown,
+  config: () => Promise<unknown>,
+  check: () => void,
+  lifetime: ReturnType<typeof linkSignals>,
+): (binding?: WorkspaceBinding) => Promise<void> {
+  const live = lifetime.signal;
+  return async (binding) => {
+    try {
+      check();
+      const current = await untilAborted(config(), live);
+      check();
+      if (!isDeepStrictEqual(snapshot, current)) {
+        binding?.refused("workspace_config");
+        lifetime.abort(new IsolatedRpcError("cancelled"));
+      } else if (
+        !original.confirm ||
+        !(await untilAborted(original.confirm(binding?.epoch), live))
+      ) {
+        check();
+        binding?.refused("workspace_epoch");
+        lifetime.abort(new IsolatedRpcError("cancelled"));
+      }
+      check();
+    } catch (error) {
+      if (!live.aborted) lifetime.abort(new IsolatedRpcError("cancelled"));
+      checkModelCancellation(live);
+      throw error;
+    }
+  };
+}
+
 function dispatchCall(
   host: IsolatedModelHost,
   lanes: IsolatedLanes,
@@ -232,19 +315,7 @@ function dispatchCall(
   const ambient = currentScope();
   const max = MODEL_TRANSFERS.get(`model.${method}`) ?? refused("transfer_limit");
   const sha512 = lanes.modelDigest ?? refused("revision_digest");
-  if (
-    !opts.signal ||
-    // a listing carries its deadline and its own limit (refused here, logged by dispatch)
-    (method === "listModels"
-      ? !Number.isFinite(resolution.deadline) || !validListingLimit(resolution.limitMs)
-      : !resolution.info) ||
-    (resolution.scope === "platform"
-      ? orgId !== undefined || method !== "listModels"
-      : !orgId || orgId !== resolution.orgId) ||
-    (orgId !== undefined && !orgId) ||
-    (ambient?.kind === "org" && ambient.orgId !== orgId)
-  )
-    refused("call_shape");
+  const signal = validateDispatchShape(method, opts, resolution, ambient);
   // Capture at invocation, never on a provider shared by calls or on a catalog refresh.
   const scheduling = method === "listModels" ? undefined : modelSchedulingForRun();
   // Diagnostics only (#1519): a model call has no tool dispatch, so the load harness traces it
@@ -326,18 +397,7 @@ function dispatchCall(
         let orgAdmissionPolicy: OrgAdmissionPolicy | undefined;
         try {
           check();
-          const pending = timeStage(stageId, "grant-check", () => host.authorize(orgId));
-          try {
-            grant = await untilAborted(pending, live);
-          } catch (error) {
-            void pending.then(
-              (late) => late?.release(),
-              () => {},
-            );
-            if (error instanceof IsolatedGrantUncertain) unconfirmed(error.reason);
-            throw error;
-          }
-          if (!grant) refused("grant");
+          grant = await acquireModelGrant(stageId, host, orgId, live);
           lifetime.follow(grant.signal);
           authority = grant.authoritySignal;
           lifetime.follow(authority);
@@ -354,30 +414,7 @@ function dispatchCall(
               view.credentialPresent["ark-v1:ListEndpoints"] = opts.arkDiscovery.present;
             if (host.modelGateway) view.config = host.modelGateway.project(view.config);
           }
-          const original = grant;
-          verify = async (binding) => {
-            try {
-              check();
-              const current = await untilAborted(config(), live);
-              check();
-              if (!isDeepStrictEqual(snapshot, current)) {
-                binding?.refused("workspace_config");
-                lifetime.abort(new IsolatedRpcError("cancelled"));
-              } else if (
-                !original.confirm ||
-                !(await untilAborted(original.confirm(binding?.epoch), live))
-              ) {
-                check();
-                binding?.refused("workspace_epoch");
-                lifetime.abort(new IsolatedRpcError("cancelled"));
-              }
-              check();
-            } catch (error) {
-              if (!live.aborted) lifetime.abort(new IsolatedRpcError("cancelled"));
-              checkModelCancellation(live);
-              throw error;
-            }
-          };
+          verify = buildConfigVerifier(grant, snapshot, config, check, lifetime);
           if (orgId && host.policy) {
             const read = host.policy;
             orgAdmissionPolicy = await timeStage(stageId, "policy-read", () =>
@@ -474,7 +511,7 @@ function dispatchCall(
         { stream: "chat", embed: "embed", generateImage: "image", listModels: "list" } as const
       )[method],
     },
-    signal: opts.signal,
+    signal,
     inputs,
     deadline,
     send,
