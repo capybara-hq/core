@@ -192,18 +192,6 @@ describe("dark theme legibility", () => {
   });
 });
 
-it("marks the selected segment independently of the hover fill without changing layout", () => {
-  const css = style("display.css");
-  const marker = rule(css, '.cb-seg[data-state="selected"]::after');
-  expect(marker).toContain("position: absolute");
-  expect(marker).toContain("border: 1px solid var(--cb-line-soft)");
-  const active = rule(css, '.cb-seg[data-state="selected"]');
-  expect(active).toContain("box-shadow: var(--cb-shadow-segment)");
-  expect(active).toContain("background: var(--cb-segment-active)");
-  expect(active).toContain("font-weight: 600");
-  expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
-});
-
 it("distinguishes composer menu focus from the selected effort in forced colors", () => {
   const forced = style("conversation-page.css")
     .split("@media (forced-colors: active) {")
@@ -219,4 +207,16 @@ it("distinguishes composer menu focus from the selected effort in forced colors"
   expect(forced).toMatch(
     /\.cb-cmenu-item\[data-disabled\],\s*\.cb-cmenu-item\[data-disabled\] \.cb-cmenu-desc,\s*\.cb-cmenu-segment\[data-disabled\] \{[^}]*color: GrayText;/,
   );
+});
+
+it("marks the selected segment independently of the hover fill without changing layout", () => {
+  const css = style("display.css");
+  const marker = rule(css, '.cb-seg[data-state="selected"]::after');
+  expect(marker).toContain("position: absolute");
+  expect(marker).toContain("border: 1px solid var(--cb-line-soft)");
+  const active = rule(css, '.cb-seg[data-state="selected"]');
+  expect(active).toContain("box-shadow: var(--cb-shadow-segment)");
+  expect(active).toContain("background: var(--cb-segment-active)");
+  expect(active).toContain("font-weight: 600");
+  expect(css).toMatch(/@media \(forced-colors: active\)[^{]*\{\s*\.cb-seg[^}]*Highlight/);
 });
