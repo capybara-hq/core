@@ -159,14 +159,13 @@ function Tokens({ orgId, actor, accountId }: { orgId: string; actor: OrgRole; ac
       header: t("columns.expires"),
       compact: "trailing",
       tone: "muted",
-      cell: (r) =>
-        r.expiresAt === null ? (
-          t("noExpiry")
-        ) : Date.parse(r.expiresAt) <= Date.now() ? (
-          <StatusMark status="cancelled" label={t("expired")} />
-        ) : (
-          <DateTime value={r.expiresAt} />
-        ),
+      cell: (r) => {
+        if (r.expiresAt === null) return t("noExpiry");
+        if (Date.parse(r.expiresAt) <= Date.now()) {
+          return <StatusMark status="cancelled" label={t("expired")} />;
+        }
+        return <DateTime value={r.expiresAt} />;
+      },
     },
     {
       key: "lastUsed",

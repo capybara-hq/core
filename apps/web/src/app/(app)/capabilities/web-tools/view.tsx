@@ -36,6 +36,12 @@ export default function WebToolsView({ initial }: { initial: Tab }) {
   return <WebTools orgId={ws.orgId} initial={initial} />;
 }
 
+function effectiveSourceKey(source: string | null | undefined) {
+  if (source === "org_default") return "orgDefault";
+  if (source === "platform_default") return "platformDefault";
+  return "onlyCandidate";
+}
+
 function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
   const t = useTranslations("orgCapability.webTools");
   const locale = labelLocale(useLocale());
@@ -98,14 +104,7 @@ function WebTools({ orgId, initial }: { orgId: string; initial: Tab }) {
           </Text>
         ) : (
           <Text variant="prose" tone="muted">
-            {t(
-              selected?.effectiveSource === "org_default"
-                ? "orgDefault"
-                : selected?.effectiveSource === "platform_default"
-                  ? "platformDefault"
-                  : "onlyCandidate",
-              { name: labelOf(effective) },
-            )}
+            {t(effectiveSourceKey(selected?.effectiveSource), { name: labelOf(effective) })}
           </Text>
         )}
         {candidates.length > 0 && (

@@ -109,6 +109,152 @@ export default function FilesView({ initial }: { initial: FilesUrl }) {
   return <Files orgId={ws.orgId} initial={initial} />;
 }
 
+function deduplicateFiles(raw: LibraryFileView[]): LibraryFileView[] {
+  const seen = new Set<string>();
+  return raw.filter((f) => {
+    if (seen.has(f.id)) return false;
+    seen.add(f.id);
+    return true;
+  });
+}
+
+function buildFileGroups(
+  files: LibraryFileView[],
+  now: number,
+  timeZone: string | undefined,
+  locale: ReturnType<typeof uiLocale>,
+  agentName: (id: string | null, known?: string) => string | null,
+  t: FilesT,
+): ListDetailListGroup[] {
+  return GROUPS.map((g) => ({
+    id: g,
+    label: t(`groups.${g}`),
+    items: files
+      .filter((f) => groupOf(f.createdAt, now, timeZone) === g)
+      .map((f) => ({
+        id: f.id,
+        title: f.name,
+        meta: `${agentName(f.agentId, f.agentName) ?? t(`origin.${f.origin}`)} · ${formatBytes(f.size)}`,
+        at: formatListTime(f.createdAt, locale, now, timeZone),
+        icon: iconOf(f),
+        ...(f.versions > 1 ? { trailing: t("versionsShort", { count: f.versions }) } : {}),
+      })),
+  })).filter((g) => g.items.length > 0);
+}
+
+function buildEmptyState(
+  hasFiles: boolean,
+  filtered: boolean,
+  clear: () => void,
+  pick: () => void,
+  t: FilesT,
+): EmptyStateProps | undefined {
+  if (hasFiles) return undefined;
+  if (filtered) {
+    return {
+      text: t("empty.filtered"),
+      hint: t("empty.filteredHint"),
+      action: { label: t("empty.clear"), variant: "secondary", onSelect: clear },
+    };
+  }
+  return {
+    text: t("empty.text"),
+    hint: t("empty.hint"),
+    action: { label: t("upload"), icon: "upload", variant: "primary", onSelect: pick },
+  };
+}
+
+function buildFileActions(
+  shown: LibraryFileView | null,
+  orgId: string,
+  t: FilesT,
+  handlers: {
+    openConversation: (id: string) => void;
+    share: () => void;
+    download: (url: string) => void;
+    deleteFile: (file: LibraryFileView) => void;
+  },
+): LibraryAction[] {
+  if (shown === null) return [];
+  const source = shown.sourceConversation;
+  return [
+    ...(source !== null && !source.deleted
+      ? [
+          {
+            id: "conversation",
+            label: t("actions.openConversation"),
+            icon: "chats" as const,
+            onSelect: () => handlers.openConversation(source.id),
+          },
+        ]
+      : []),
+    { id: "share", label: t("actions.share"), icon: "share", onSelect: handlers.share },
+    {
+      id: "download",
+      label: t("actions.download"),
+      icon: "download",
+      onSelect: () =>
+        handlers.download(sourceUrls({ kind: "library", orgId, file: shown }).download),
+    },
+    {
+      id: "newConversation",
+      label: t("actions.newConversation"),
+      icon: "chats",
+      href: fileConversationPath(shown.id),
+      menu: true,
+    },
+    {
+      id: "delete",
+      label: t("actions.delete"),
+      icon: "trash-2",
+      menu: true,
+      danger: true,
+      onSelect: () => handlers.deleteFile(shown),
+    },
+  ];
+}
+
+function buildAgentOptions(
+  agents: { id: string; definition: { name?: string | null } }[] | undefined,
+  agent: string,
+  t: FilesT,
+) {
+  const options = [
+    { value: "", label: t("filters.allAgents") },
+    ...(agents ?? []).map((a) => ({ value: a.id, label: a.definition.name || a.id })),
+  ];
+  if (agent !== "" && !options.some((o) => o.value === agent)) {
+    options.push({ value: agent, label: t("unknownAgent") });
+  }
+  return options;
+}
+
+function renderFileDetailNode(args: {
+  orgId: string;
+  shown: LibraryFileView | null;
+  loaded: LibraryFileDetails | undefined;
+  pending: boolean;
+  gone: boolean;
+  agent: string | null;
+  t: FilesT;
+}): ReactNode | null {
+  if (args.shown !== null) {
+    return (
+      <FileDetail
+        key={args.shown.id}
+        orgId={args.orgId}
+        file={args.shown}
+        details={args.loaded}
+        agent={args.agent}
+        t={args.t}
+      />
+    );
+  }
+  if (args.pending) return <Skeleton rows={8} />;
+  if (args.gone) return <EmptyState size="panel" text={args.t("detail.gone")} />;
+  return null;
+}
+
 function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
   const scope = usePagePath("org");
   const pw = usePathWord("org");
@@ -238,14 +384,7 @@ function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
     ...(uploading > 0 ? { loading: true } : {}),
   };
 
-  const agentOptions = [
-    { value: "", label: t("filters.allAgents") },
-    ...(agents?.agents ?? []).map((a) => ({ value: a.id, label: a.definition.name || a.id })),
-  ];
-  // An agent in the address missing from the list (deleted, or not readable) keeps an option
-  if (agent !== "" && !agentOptions.some((o) => o.value === agent)) {
-    agentOptions.push({ value: agent, label: t("unknownAgent") });
-  }
+  const agentOptions = buildAgentOptions(agents?.agents, agent, t);
   const filters = (
     <>
       <Select
@@ -297,26 +436,8 @@ function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
   }
 
   // The rows: the placeholder's while a new filter loads, else every page read, each file once.
-  const seen = new Set<string>();
-  const files = (placeholder ? list.data.files : pages.rows).filter((f) => {
-    if (seen.has(f.id)) return false;
-    seen.add(f.id);
-    return true;
-  });
-  const groups: ListDetailListGroup[] = GROUPS.map((g) => ({
-    id: g,
-    label: t(`groups.${g}`),
-    items: files
-      .filter((f) => groupOf(f.createdAt, now, timeZone) === g)
-      .map((f) => ({
-        id: f.id,
-        title: f.name,
-        meta: `${agentName(f.agentId, f.agentName) ?? t(`origin.${f.origin}`)} · ${formatBytes(f.size)}`,
-        at: formatListTime(f.createdAt, locale, now, timeZone),
-        icon: iconOf(f),
-        ...(f.versions > 1 ? { trailing: t("versionsShort", { count: f.versions }) } : {}),
-      })),
-  })).filter((g) => g.items.length > 0);
+  const files = deduplicateFiles(placeholder ? list.data.files : pages.rows);
+  const groups = buildFileGroups(files, now, timeZone, locale, agentName, t);
 
   // The open file: the row's view, else (a deep link past the pages read or another filter) the
   // details' own view.
@@ -327,82 +448,24 @@ function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
   const pending = selectedId !== null && file === null && !gone;
   const shown = file;
 
-  const empty: EmptyStateProps | undefined =
-    files.length > 0
-      ? undefined
-      : filtered
-        ? {
-            text: t("empty.filtered"),
-            hint: t("empty.filteredHint"),
-            action: { label: t("empty.clear"), variant: "secondary", onSelect: clear },
-          }
-        : {
-            text: t("empty.text"),
-            hint: t("empty.hint"),
-            action: { label: t("upload"), icon: "upload", variant: "primary", onSelect: pick },
-          };
-
-  const source = shown?.sourceConversation ?? null;
-  const actions: LibraryAction[] =
-    shown === null
-      ? []
-      : [
-          ...(source !== null && !source.deleted
-            ? [
-                {
-                  id: "conversation",
-                  label: t("actions.openConversation"),
-                  icon: "chats" as const,
-                  onSelect: () => router.push(`/chat/${encodeURIComponent(source.id)}`),
-                },
-              ]
-            : []),
-          {
-            id: "share",
-            label: t("actions.share"),
-            icon: "share",
-            onSelect: () => setSharing(true),
-          },
-          {
-            id: "download",
-            label: t("actions.download"),
-            icon: "download",
-            onSelect: () =>
-              openDownload(sourceUrls({ kind: "library", orgId, file: shown }).download),
-          },
-          {
-            id: "newConversation",
-            label: t("actions.newConversation"),
-            icon: "chats",
-            href: fileConversationPath(shown.id),
-            menu: true,
-          },
-          {
-            id: "delete",
-            label: t("actions.delete"),
-            icon: "trash-2",
-            menu: true,
-            danger: true,
-            onSelect: () => setDeleting(shown),
-          },
-        ];
+  const empty = buildEmptyState(files.length > 0, filtered, clear, pick, t);
+  const actions = buildFileActions(shown, orgId, t, {
+    openConversation: (id) => router.push(`/chat/${encodeURIComponent(id)}`),
+    share: () => setSharing(true),
+    download: openDownload,
+    deleteFile: setDeleting,
+  });
 
   // The detail: the file, or (a deep link) its loading state or why it is not there.
-  const detail: ReactNode | null =
-    shown !== null ? (
-      <FileDetail
-        key={shown.id}
-        orgId={orgId}
-        file={shown}
-        details={loaded}
-        agent={agentName(shown.agentId, shown.agentName)}
-        t={t}
-      />
-    ) : pending ? (
-      <Skeleton rows={8} />
-    ) : gone ? (
-      <EmptyState size="panel" text={t("detail.gone")} />
-    ) : null;
+  const detail = renderFileDetailNode({
+    orgId,
+    shown,
+    loaded,
+    pending,
+    gone,
+    agent: shown !== null ? agentName(shown.agentId, shown.agentName) : null,
+    t,
+  });
 
   return (
     <>
@@ -470,7 +533,9 @@ function Files({ orgId, initial }: { orgId: string; initial: FilesUrl }) {
 /** The time group of a file's creation in the viewer's zone. */
 function groupOf(iso: string, now: number, timeZone: string | undefined): Group {
   const b = dayBucket(iso, now, timeZone);
-  return b === "today" ? "today" : b === "older" ? "older" : "week";
+  if (b === "today") return "today";
+  if (b === "older") return "older";
+  return "week";
 }
 
 /** A conversation as a link, or "deleted conversation" / "untitled conversation" in words. */
@@ -505,6 +570,45 @@ function FileDetail({
   const referring = (details?.conversations ?? []).filter(
     (c) => c.id !== file.sourceConversation?.id,
   );
+  const extraRows: { k: ReactNode; v: ReactNode; mono?: boolean }[] = [];
+  if (details !== undefined) {
+    extraRows.push(
+      {
+        k: t("facts.referencedBy"),
+        v:
+          referring.length === 0 ? (
+            t("facts.none")
+          ) : (
+            <Stack gap={4}>
+              {referring.map((c) => (
+                <span key={c.id}>
+                  <ConversationRef c={c} t={t} />
+                </span>
+              ))}
+            </Stack>
+          ),
+      },
+      {
+        k: t("facts.versions"),
+        v: (
+          <Stack gap={4}>
+            {details.versions.map((v, i) => (
+              <Text key={v.id} variant="small">
+                {`${details.versions.length - i} · ${formatBytes(v.size)} · `}
+                <DateTime value={v.createdAt} />
+              </Text>
+            ))}
+          </Stack>
+        ),
+      },
+    );
+  } else if (file.versions > 1) {
+    extraRows.push({
+      k: t("facts.versions"),
+      v: t("versionsShort", { count: file.versions }),
+      mono: true,
+    });
+  }
   const rows: { k: ReactNode; v: ReactNode; mono?: boolean }[] = [
     { k: t("facts.origin"), v: t(`origin.${file.origin}`) },
     ...(agent !== null ? [{ k: t("facts.agent"), v: agent }] : []),
@@ -513,40 +617,7 @@ function FileDetail({
     ...(file.sourceConversation !== null
       ? [{ k: t("facts.conversation"), v: <ConversationRef c={file.sourceConversation} t={t} /> }]
       : []),
-    ...(details !== undefined
-      ? [
-          {
-            k: t("facts.referencedBy"),
-            v:
-              referring.length === 0 ? (
-                t("facts.none")
-              ) : (
-                <Stack gap={4}>
-                  {referring.map((c) => (
-                    <span key={c.id}>
-                      <ConversationRef c={c} t={t} />
-                    </span>
-                  ))}
-                </Stack>
-              ),
-          },
-          {
-            k: t("facts.versions"),
-            v: (
-              <Stack gap={4}>
-                {details.versions.map((v, i) => (
-                  <Text key={v.id} variant="small">
-                    {`${details.versions.length - i} · ${formatBytes(v.size)} · `}
-                    <DateTime value={v.createdAt} />
-                  </Text>
-                ))}
-              </Stack>
-            ),
-          },
-        ]
-      : file.versions > 1
-        ? [{ k: t("facts.versions"), v: t("versionsShort", { count: file.versions }), mono: true }]
-        : []),
+    ...extraRows,
   ];
   return (
     <Stack gap={16}>
@@ -555,20 +626,12 @@ function FileDetail({
         previewer={picked}
         onDownload={download}
         embed={(h) => <LibraryPreviewEmbed orgId={orgId} fileId={file.id} host={h} />}
-        frame={({ state, failure, onRetry, children, previewers, previewer }) => (
-          <Stack gap={12}>
-            {previewers.length > 1 && previewer !== undefined && (
-              <Segmented
-                label={t("detail.previewers")}
-                density="dense"
-                options={previewers.map((p) => ({ value: p.id, label: p.title }))}
-                value={previewer}
-                onChange={setPicked}
-              />
-            )}
-            {state === "loading" ? (
-              <Skeleton rows={8} />
-            ) : state === "failed" ? (
+        frame={({ state, failure, onRetry, children, previewers, previewer }) => {
+          let previewContent = children;
+          if (state === "loading") {
+            previewContent = <Skeleton rows={8} />;
+          } else if (state === "failed") {
+            previewContent = (
               <>
                 <LoadFailed
                   name={failure?.name ?? file.name}
@@ -577,11 +640,23 @@ function FileDetail({
                 />
                 {children}
               </>
-            ) : (
-              children
-            )}
-          </Stack>
-        )}
+            );
+          }
+          return (
+            <Stack gap={12}>
+              {previewers.length > 1 && previewer !== undefined && (
+                <Segmented
+                  label={t("detail.previewers")}
+                  density="dense"
+                  options={previewers.map((p) => ({ value: p.id, label: p.title }))}
+                  value={previewer}
+                  onChange={setPicked}
+                />
+              )}
+              {previewContent}
+            </Stack>
+          );
+        }}
       />
       <KeyValue variant="facts" rows={rows} />
     </Stack>

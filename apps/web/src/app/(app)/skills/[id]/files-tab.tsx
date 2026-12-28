@@ -186,30 +186,12 @@ function SkillFilePreview({
       embed={(h) => (
         <SkillPreviewEmbed orgId={orgId} skill={{ skillId, version, path: file.path }} host={h} />
       )}
-      frame={({ state, failure, onRetry, children, previewers, previewer }) => (
-        <Stack gap={12}>
-          <Stack direction="row" gap={8} align="center" justify="between" wrap>
-            <Text truncate title={file.path}>
-              {file.path}
-            </Text>
-            <Stack direction="row" gap={8} align="center">
-              {previewers.length > 1 && previewer !== undefined && (
-                <Segmented
-                  label={t("previewersLabel")}
-                  density="dense"
-                  options={previewers.map((p) => ({ value: p.id, label: p.title }))}
-                  value={previewer}
-                  onChange={setPicked}
-                />
-              )}
-              <Button density="dense" onClick={download}>
-                {tc("download")}
-              </Button>
-            </Stack>
-          </Stack>
-          {state === "loading" ? (
-            <Skeleton rows={8} />
-          ) : state === "failed" ? (
+      frame={({ state, failure, onRetry, children, previewers, previewer }) => {
+        let body = children;
+        if (state === "loading") {
+          body = <Skeleton rows={8} />;
+        } else if (state === "failed") {
+          body = (
             <>
               <LoadFailed
                 name={failure?.name ?? file.path}
@@ -218,11 +200,33 @@ function SkillFilePreview({
               />
               {children}
             </>
-          ) : (
-            children
-          )}
-        </Stack>
-      )}
+          );
+        }
+        return (
+          <Stack gap={12}>
+            <Stack direction="row" gap={8} align="center" justify="between" wrap>
+              <Text truncate title={file.path}>
+                {file.path}
+              </Text>
+              <Stack direction="row" gap={8} align="center">
+                {previewers.length > 1 && previewer !== undefined && (
+                  <Segmented
+                    label={t("previewersLabel")}
+                    density="dense"
+                    options={previewers.map((p) => ({ value: p.id, label: p.title }))}
+                    value={previewer}
+                    onChange={setPicked}
+                  />
+                )}
+                <Button density="dense" onClick={download}>
+                  {tc("download")}
+                </Button>
+              </Stack>
+            </Stack>
+            {body}
+          </Stack>
+        );
+      }}
     />
   );
 }

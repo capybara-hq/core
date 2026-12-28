@@ -401,7 +401,13 @@ function ConfirmDialog({
   );
 }
 
-/** 邀请列表（管理员）：状态、过期时间；待接受的可以撤销。新建邀请的对话框也在这里。 */
+function invitationStatusMark(status: Invitation["status"]) {
+  if (status === "pending") return "waiting";
+  if (status === "accepted") return "success";
+  return "cancelled";
+}
+
+/** Invitations table (admins): status, expiry; pending ones can be revoked. */
 function Invitations({
   orgId,
   initial,
@@ -452,9 +458,7 @@ function Invitations({
       compact: "trailing",
       cell: (i) => (
         <StatusMark
-          status={
-            i.status === "pending" ? "waiting" : i.status === "accepted" ? "success" : "cancelled"
-          }
+          status={invitationStatusMark(i.status)}
           label={t(`invitations.status.${i.status}`)}
         />
       ),
@@ -477,6 +481,10 @@ function Invitations({
     },
   ];
 
+  let tableState: "ready" | "loading" | "error" = "error";
+  if (read.state === "ready") tableState = "ready";
+  else if (read.state === "loading") tableState = "loading";
+
   return (
     <Stack gap={8}>
       <Text variant="h2" as="h2">
@@ -492,7 +500,7 @@ function Invitations({
         rowLabel={(i) =>
           `${t(`roles.${i.role}`)} · ${formatDateTime(i.createdAt, "full", timeZone)}`
         }
-        state={read.state === "ready" ? "ready" : read.state === "loading" ? "loading" : "error"}
+        state={tableState}
         error={{ code: read.code || "unknown", onRetry: read.retry }}
         empty={{ title: t("invitations.empty") }}
         rowMenu={(i) =>

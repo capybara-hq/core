@@ -333,7 +333,9 @@ function RunsTab({ runs }: { runs: PagedQuery<EvalRun, NoFilters> }) {
   const timeZone = useTimeZone();
   const t = useTranslations("evals");
   const router = useRouter();
-  const state = runs.state === "ready" ? "ready" : runs.state === "loading" ? "loading" : "error";
+  let state: "ready" | "loading" | "error" = "error";
+  if (runs.state === "ready") state = "ready";
+  else if (runs.state === "loading") state = "loading";
   const columns: Column<EvalRun>[] = [
     {
       key: "created",

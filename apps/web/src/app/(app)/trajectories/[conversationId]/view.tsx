@@ -110,13 +110,13 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
   const next = earlier !== null ? earlier.next : (first.next ?? null);
   const { spans, sources } = indexTrajectory(runs, useSpanLabels());
   const lastRun = runs.at(-1);
-  // 缺省选中最近一次运行
-  const selectedId =
-    selected !== null && sources.has(selected)
-      ? selected
-      : lastRun === undefined
-        ? null
-        : `run:${lastRun.runId}`;
+  // Default to the latest run
+  let selectedId: string | null = null;
+  if (selected !== null && sources.has(selected)) {
+    selectedId = selected;
+  } else if (lastRun !== undefined) {
+    selectedId = `run:${lastRun.runId}`;
+  }
   const source = selectedId === null ? undefined : sources.get(selectedId);
 
   const loadEarlier = async () => {
@@ -264,6 +264,23 @@ function AddToSetDialog({
     }
   };
 
+  let setSelector = (
+    <Field label={t("set")}>
+      <Select
+        value={chosen?.id ?? ""}
+        onChange={(e) => setSetId(e.target.value)}
+        options={sets.map((s) => ({ value: s.id, label: s.name }))}
+      />
+    </Field>
+  );
+  if (read.data === undefined && read.error === null) {
+    setSelector = <Skeleton rows={2} />;
+  } else if (read.data === undefined && read.error !== null) {
+    setSelector = <FormError message={errorMessage(read.error)} />;
+  } else if (sets.length === 0) {
+    setSelector = <EmptyState size="panel" text={t("noSets")} />;
+  }
+
   return (
     <Dialog
       open
@@ -298,21 +315,7 @@ function AddToSetDialog({
     >
       <Stack gap={12}>
         <KeyValue rows={[{ k: t("run"), v: run.runId }]} />
-        {read.data === undefined && read.error === null ? (
-          <Skeleton rows={2} />
-        ) : read.data === undefined && read.error !== null ? (
-          <FormError message={errorMessage(read.error)} />
-        ) : sets.length === 0 ? (
-          <EmptyState size="panel" text={t("noSets")} />
-        ) : (
-          <Field label={t("set")}>
-            <Select
-              value={chosen?.id ?? ""}
-              onChange={(e) => setSetId(e.target.value)}
-              options={sets.map((s) => ({ value: s.id, label: s.name }))}
-            />
-          </Field>
-        )}
+        {setSelector}
         {!finished ? <Text tone="warn">{t("runNotFinished")}</Text> : null}
         {error !== null ? <FormError message={error} /> : null}
       </Stack>
