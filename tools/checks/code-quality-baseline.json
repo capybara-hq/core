@@ -2172,11 +2172,6 @@
   "packages/kernel/src/tools/builtins/ask-user.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/builtins/automations.ts": {
-    "lines": 1319,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/tools/builtins/platform.ts": {
     "lines": 949,
     "complexFunctions": 2,
