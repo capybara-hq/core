@@ -2018,11 +2018,6 @@
     "lines": 1146,
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/run-worker.ts": {
-    "lines": 1564,
-    "complexFunctions": 3,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/runtime/subagents/definition.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
