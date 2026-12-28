@@ -10,7 +10,7 @@ import { Icon } from "../icons/icon";
 import { Dialog, Menu, type MenuItem, useLongPress } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../provider";
 
-import { ConversationHeader } from "./sidebar-conversation-header";
+import { ConversationHeader, useArchiveNavigation } from "./sidebar-conversation-header";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
 import { SidebarTitle, useActionLabels, useSidebarStatus } from "./sidebar-status";
@@ -49,6 +49,8 @@ export type SidebarGroup = {
   /** Opaque and scoped. Never use a display name or filesystem path. */
   key: string;
   title: string;
+  /** Optional display parts. The full title still labels the toggle and the new chat action. */
+  folderLabel?: { device: string; directory: string; qualifier?: string };
   kind: "folder" | "device" | "unbound";
   /** All matching conversations, including unloaded pages. */
   count: number;
@@ -57,7 +59,7 @@ export type SidebarGroup = {
   conversations: SidebarConversation[];
   /** The group has more conversations than it shows: a "Show more" row calls `onMore`. */
   more: boolean;
-  /** How many more there are, when known: the row reads "Show N more". */
+  /** Remaining matches, when known. Pagination uses the cursor even without a count. */
   moreCount?: number;
   onMore(): void;
   /** The group's plus button: start a draft at this location. */
@@ -154,6 +156,7 @@ export function Conversations({
     .map((g) => (filtering ? { ...g, conversations: g.conversations.filter(matches) } : g))
     .filter((g) => !filtering || g.conversations.length > 0);
   const archivedList = c.archived.open;
+  const archive = useArchiveNavigation(c.archived);
 
   // A rename whose row left the list (filtered out, another view) ends.
   const shownIds = groups.flatMap((g) => g.conversations.map((x) => x.id));
@@ -284,7 +287,6 @@ export function Conversations({
       </>
     );
   }
-  const count = c.archived.count;
   return (
     <section
       className="cb-sidebar-convs"
@@ -296,6 +298,7 @@ export function Conversations({
       onFocus={roving.onFocus}
     >
       <ConversationHeader
+        archive={archive}
         c={c}
         filtering={filtering}
         open={filterOpen}
@@ -338,29 +341,16 @@ export function Conversations({
           data-part="archived-back"
           data-rove="ab"
           tabIndex={tab("ab")}
-          aria-label={fill(t("sidebar.archivedBack"), { n: count })}
-          onClick={() => c.archived.onOpenChange(false)}
+          aria-label={t("sidebar.archivedBack")}
+          {...archive.trigger}
         >
           <Icon name="arrow-left" size={14} />
-          <span className="cb-sidebar-label">{fill(t("sidebar.archived"), { n: count })}</span>
+          <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
         </button>
       ) : null}
       <SidebarList scope={c.scope} rechecking={!!c.rechecking}>
         {body}
       </SidebarList>
-      {!archivedList && count > 0 && c.state === "ready" ? (
-        <button
-          type="button"
-          className="cb-sidebar-archived"
-          data-part="archived-entry"
-          aria-label={fill(t("sidebar.archived"), { n: count })}
-          onClick={() => c.archived.onOpenChange(true)}
-        >
-          <Icon name="archive" size={14} />
-          <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
-          {count}
-        </button>
-      ) : null}
       <DeleteConfirm
         target={deleting}
         text={deleting ? textOf(deleting) : ""}
@@ -401,7 +391,7 @@ function Group({
   onDelete(x: SidebarConversation): void;
 }) {
   const t = useDesignT();
-  const countId = useId();
+  const actionsId = useId();
   const pending = archived ? undefined : g.pendingActions;
   const actions = useActionLabels(
     pending?.filter(
@@ -420,19 +410,28 @@ function Group({
           aria-expanded={!collapsed}
           title={g.title}
           aria-label={g.title}
-          aria-describedby={actions.length ? `${countId} ${countId}-actions` : countId}
+          aria-describedby={actions.length ? actionsId : undefined}
           onClick={onToggle}
         >
-          <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
-          <Icon name={locationIcons[g.kind]} size={14} />
-          <span className="cb-sidebar-label">{g.title}</span>
-          <span className="cb-sidebar-count" id={countId} data-part="group-count">
-            {g.count}
+          <span className="cb-sidebar-group-icon" aria-hidden="true">
+            <Icon name={locationIcons[g.kind]} size={14} />
+            <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
           </span>
+          {g.folderLabel ? (
+            <span className="cb-sidebar-label cb-sidebar-folder">
+              <span>{g.folderLabel.device}</span>
+              <span className="cb-sidebar-directory">
+                <span> · {g.folderLabel.directory}</span>
+                {g.folderLabel.qualifier && <span>{g.folderLabel.qualifier}</span>}
+              </span>
+            </span>
+          ) : (
+            <span className="cb-sidebar-label">{g.title}</span>
+          )}
           {actions.length > 0 && (
             <>
               <span className="cb-sidebar-action">{actions[0]}</span>
-              <span id={`${countId}-actions`} className="cb-sr-only">
+              <span id={actionsId} className="cb-sr-only">
                 {actions.join(" · ")}
               </span>
             </>
@@ -483,9 +482,7 @@ function Group({
               tabIndex={tab(`m:${g.key}`)}
               onClick={g.onMore}
             >
-              {g.moreCount !== undefined
-                ? fill(t("sidebar.moreN"), { n: g.moreCount })
-                : t("sidebar.more")}
+              {t("sidebar.more")}
             </button>
           ) : null}
         </div>
