@@ -264,6 +264,10 @@
   max-width: none;
   text-overflow: clip;
 }
+/* Let a fitting select measure its longest option, including the chevron and padding. */
+.cb-table-el td[data-fit="true"] > .cb-table-cell > .cb-select-root {
+  min-width: max-content;
+}
 /* A wrap column's string list: each item with its separator is one unit; lines break between. */
 .cb-table-cell-list-item {
   white-space: nowrap;

@@ -19,6 +19,43 @@ const columns: Column<Row>[] = [
   { key: "n", header: "数量", cell: (r) => r.n, align: "right" },
 ];
 
+it("reveals a focused control behind the sticky name without moving an unobscured one", () => {
+  const { container } = render(
+    <Harness
+      columns={[
+        ...columns,
+        {
+          key: "role",
+          header: "Role",
+          fit: true,
+          interactive: true,
+          cell: (row) => <button type="button">{row.name}</button>,
+        },
+      ]}
+    />,
+  );
+  const scroll = container.querySelector(".cb-table-scroll") as HTMLDivElement;
+  const name = container.querySelector('td[data-lead="true"]') as HTMLElement;
+  const control = screen.getByRole("button", { name: "Alpha" });
+  vi.spyOn(name, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 154, 32));
+  const bounds = vi.spyOn(control, "getBoundingClientRect");
+  bounds.mockReturnValue(new DOMRect(145, 0, 120, 28));
+  Object.defineProperties(scroll, { clientWidth: { value: 480 }, scrollWidth: { value: 545 } });
+  scroll.scrollLeft = 65;
+  act(() => control.focus());
+  expect(scroll.scrollLeft).toBeLessThan(56);
+  const left = scroll.scrollLeft;
+  bounds.mockReturnValue(new DOMRect(180, 0, 120, 28));
+  act(() => control.blur());
+  act(() => control.focus());
+  expect(scroll.scrollLeft).toBe(left);
+  scroll.scrollLeft = 0;
+  bounds.mockReturnValue(new DOMRect(471, 0, 44, 44));
+  act(() => control.blur());
+  act(() => control.focus());
+  expect(scroll.scrollLeft).toBe(39);
+});
+
 it("marks secondary headers and their cells together for narrow table containers", () => {
   render(<Harness columns={columns.map((c) => (c.key === "n" ? { ...c, secondary: true } : c))} />);
   expect(document.querySelectorAll("th[data-secondary]")).toHaveLength(1);

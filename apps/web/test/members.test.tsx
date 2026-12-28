@@ -407,6 +407,7 @@ describe("成员页（SettingsPage）", () => {
         "tr",
       ) as HTMLElement;
       expect(within(row).getByText(m.roles.guest)).toBeTruthy();
+      expect(row.querySelectorAll('td[data-fit="true"]')).toHaveLength(4);
       await user.click(within(row).getByRole("button", { name: ROW_ACTIONS[locale] }));
       await user.click(await screen.findByRole("menuitem", { name: m.invitations.revoke }));
       expect(await screen.findByText(new RegExp(`${m.invitations.status.revoked}$`))).toBeTruthy();

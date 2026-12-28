@@ -210,7 +210,8 @@ function Members({
       header: t("columns.role"),
       // The role select is a control: the grouped rows carry it as their trailing cell
       compact: "trailing",
-      ...(manage ? { interactive: true, width: 152 } : {}),
+      fit: true,
+      interactive: manage,
       cell: (m) =>
         manage ? (
           <Select
@@ -229,6 +230,7 @@ function Members({
     },
     {
       key: "joined",
+      fit: true,
       header: t("columns.joined"),
       compact: "hidden",
       tone: "muted",
@@ -433,12 +435,14 @@ function Invitations({
   const columns: Column<Invitation>[] = [
     {
       key: "role",
+      fit: true,
       header: t("invitations.columns.role"),
       compact: "title",
       cell: (i) => t(`roles.${i.role}`),
     },
     {
       key: "status",
+      fit: true,
       header: t("invitations.columns.status"),
       compact: "trailing",
       cell: (i) => (
@@ -452,6 +456,7 @@ function Invitations({
     },
     {
       key: "created",
+      fit: true,
       header: t("invitations.columns.created"),
       compact: "subtitle",
       tone: "muted",
@@ -459,6 +464,7 @@ function Invitations({
     },
     {
       key: "expires",
+      fit: true,
       header: t("invitations.columns.expires"),
       compact: "meta",
       tone: "muted",

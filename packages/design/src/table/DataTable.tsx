@@ -448,7 +448,10 @@ export function DataTable<T>({
                     aria-current={key === activeKey ? "true" : undefined}
                     tabIndex={key === tabKey ? 0 : -1}
                     // Focus entering any control in the row (a checkbox click) also makes it the Tab-stop row
-                    onFocus={() => setFocusKey(key)}
+                    onFocus={(event) => {
+                      setFocusKey(key);
+                      revealRowControl(event.currentTarget, event.target);
+                    }}
                     onKeyDown={(e) => onRowKey(e, row, idx)}
                     onClick={(e) => onRowClick(e, row)}
                   >
@@ -762,4 +765,19 @@ function TableScroll({ children }: { children: ReactNode }): JSX.Element {
       {children}
     </div>
   );
+}
+
+// Browsers can leave a partially visible button behind the sticky identity or the right edge.
+function revealRowControl(row: HTMLTableRowElement, target: HTMLElement) {
+  if (target === row || target.closest("tr") !== row || !target.matches(":focus-visible")) return;
+  const scroll = row.closest<HTMLElement>(".cb-table-scroll");
+  if (!scroll || scroll.scrollWidth <= scroll.clientWidth) return;
+  const cell = target.closest("td");
+  const lead = row.querySelector('td[data-lead="true"]');
+  if (!cell || !lead || cell === lead || cell.classList.contains("cb-table-check")) return;
+  const box = target.getBoundingClientRect();
+  const left = lead.getBoundingClientRect().right + 4;
+  const right = scroll.getBoundingClientRect().left + scroll.clientWidth - 4;
+  if (box.left < left) scroll.scrollLeft += box.left - left;
+  else if (box.right > right) scroll.scrollLeft += box.right - right;
 }

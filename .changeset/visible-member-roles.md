@@ -3,4 +3,5 @@
 "@capybara-hq/capybara": patch
 ---
 
-Keep organization roles readable in the members table when the browser window narrows.
+Keep member and invitation roles and dates readable in narrow windows. Reveal focused table controls
+when the sticky first column or the scroll area would hide them.

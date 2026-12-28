@@ -58,7 +58,24 @@ test.describe("Member role readability", () => {
         )
         .toBe(true);
       await expect(select).toBeInViewport({ ratio: 1 });
-      await expect(row.locator(".cb-icon-btn")).toBeInViewport({ ratio: 1 });
+      const actions = row.locator(".cb-icon-btn");
+      if (width >= 600) {
+        const joined = row.locator("time");
+        // At the narrowest table width the table scrolls underneath the sticky name.
+        await actions.focus();
+        await expect(actions).toBeFocused();
+        await expect(joined).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() =>
+            joined.evaluate(
+              (time) =>
+                time.getBoundingClientRect().width <= (time.parentElement?.clientWidth ?? 0) + 1,
+            ),
+          )
+          .toBe(true);
+      }
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
     }
   });
 });
