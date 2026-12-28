@@ -10,7 +10,7 @@ import { Icon } from "../icons/icon";
 import { Dialog, Menu, type MenuItem, useLongPress } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../provider";
 
-import { ConversationHeader } from "./sidebar-conversation-header";
+import { ConversationHeader, useArchiveNavigation } from "./sidebar-conversation-header";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
 import { SidebarTitle, useActionLabels, useSidebarStatus } from "./sidebar-status";
@@ -57,7 +57,7 @@ export type SidebarGroup = {
   conversations: SidebarConversation[];
   /** The group has more conversations than it shows: a "Show more" row calls `onMore`. */
   more: boolean;
-  /** How many more there are, when known: the row reads "Show N more". */
+  /** Remaining matches, when known. Pagination uses the cursor even without a count. */
   moreCount?: number;
   onMore(): void;
   /** The group's plus button: start a draft at this location. */
@@ -154,6 +154,7 @@ export function Conversations({
     .map((g) => (filtering ? { ...g, conversations: g.conversations.filter(matches) } : g))
     .filter((g) => !filtering || g.conversations.length > 0);
   const archivedList = c.archived.open;
+  const archive = useArchiveNavigation(c.archived);
 
   // A rename whose row left the list (filtered out, another view) ends.
   const shownIds = groups.flatMap((g) => g.conversations.map((x) => x.id));
@@ -295,6 +296,7 @@ export function Conversations({
       onFocus={roving.onFocus}
     >
       <ConversationHeader
+        archive={archive}
         c={c}
         filtering={filtering}
         open={filterOpen}
@@ -338,7 +340,7 @@ export function Conversations({
           data-rove="ab"
           tabIndex={tab("ab")}
           aria-label={t("sidebar.archivedBack")}
-          onClick={() => c.archived.onOpenChange(false)}
+          {...archive.trigger}
         >
           <Icon name="arrow-left" size={14} />
           <span className="cb-sidebar-label">{t("sidebar.archiveLabel")}</span>
@@ -468,9 +470,7 @@ function Group({
               tabIndex={tab(`m:${g.key}`)}
               onClick={g.onMore}
             >
-              {g.moreCount !== undefined
-                ? fill(t("sidebar.moreN"), { n: g.moreCount })
-                : t("sidebar.more")}
+              {t("sidebar.more")}
             </button>
           ) : null}
         </div>

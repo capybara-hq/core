@@ -13,7 +13,6 @@ export const navigationEnglish = {
   "sidebar.loadFailed": "Couldn't load conversations",
   "sidebar.retry": "Retry",
   "sidebar.more": "Show more",
-  "sidebar.moreN": "Show {n} more",
   "sidebar.moreGroup": "More",
   "sidebar.inbox": "Inbox",
   "sidebar.orgSwitch": "Current organization: {org}, switch organization",

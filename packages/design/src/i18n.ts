@@ -196,7 +196,6 @@ const zh = {
   "sidebar.loadFailed": "会话列表加载失败",
   "sidebar.retry": "重试",
   "sidebar.more": "显示更多",
-  "sidebar.moreN": "再显示 {n} 个",
   "sidebar.moreGroup": "更多",
   "sidebar.inbox": "收件箱",
   "sidebar.orgSwitch": "当前组织：{org}，切换组织",

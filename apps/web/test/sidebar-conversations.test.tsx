@@ -232,7 +232,7 @@ describe("local process evidence", () => {
           await vi.advanceTimersByTimeAsync(ms);
         });
       await tick(5);
-      fireEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+      fireEvent.click(screen.getByRole("button", { name: "显示更多" }));
       await tick(5);
       const region = section();
       const states = () =>
@@ -303,7 +303,7 @@ describe("local process evidence", () => {
         });
       await tick(5);
       expect(observedStates()).toEqual(["running"]);
-      await act(async () => screen.getByRole("button", { name: "再显示 1 个" }).click());
+      await act(async () => screen.getByRole("button", { name: "显示更多" }).click());
       await tick(5);
       await act(async () => screen.getByRole("button", { name: "更多分组" }).click());
       await tick(5);
@@ -388,7 +388,7 @@ describe("local process evidence", () => {
         });
         const { rerender } = show("o1");
         await tick(5);
-        fireEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+        fireEvent.click(screen.getByRole("button", { name: "显示更多" }));
         await tick(5);
         fireEvent.click(screen.getByRole("button", { name: "更多分组" }));
         await tick(5);
@@ -702,7 +702,7 @@ describe("local process evidence", () => {
     const recent = await screen.findByRole("link", { name: "Recent" });
     expect(recent.querySelector("img")?.getAttribute("src")).toBe("/logo.svg");
     expect(within(recent).getByText("待回答")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(screen.getByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "Older" });
     expect(marks()).toHaveLength(2);
     expect(screen.getByRole("link", { name: "Recent", description: /尝试恢复/ })).toBe(recent);
@@ -811,7 +811,7 @@ describe("revalidating expanded locations", () => {
     });
     show("o1");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await user.click(await screen.findByRole("button", { name: "显示更多" }));
     await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
     await user.click(await screen.findByRole("menuitem", { name: "重命名" }));
     const input = (await screen.findByRole("textbox", { name: "会话标题" })) as HTMLInputElement;
@@ -947,12 +947,12 @@ describe("useConversationGroups", () => {
     });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
     expect(await screen.findByRole("link", { name: "二" })).toBeTruthy();
     expect(calls.some((c) => c.url.endsWith("/conversations?locationKey=a1&after=c1.123"))).toBe(
       true,
     );
-    expect(within(section()).queryByRole("button", { name: "再显示 1 个" })).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "显示更多" })).toBeNull();
   });
 
   it("More groups appends the next page, de-duplicating groups by location key", async () => {
@@ -1125,7 +1125,7 @@ describe("useConversationGroups", () => {
     await userEvent.click(await screen.findByRole("button", { name: "已归档" }));
     await userEvent.click(screen.getByRole("button", { name: "筛选会话" }));
     await userEvent.click(screen.getByRole("radio", { name: "等待中" }));
-    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(await screen.findByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "After" });
     expect(reads).toBe(2);
   });
@@ -1150,7 +1150,7 @@ describe("useConversationGroups", () => {
         }),
     });
     show("o1");
-    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(await screen.findByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "Restricted" });
     await userEvent.click(screen.getByRole("button", { name: "更多分组" }));
     await screen.findByRole("link", { name: "Old" });
@@ -1175,7 +1175,7 @@ describe("useConversationGroups", () => {
           : json(200, { conversations: [conv("z", "a", "Allowed")], next: null }),
     });
     show("o1");
-    await userEvent.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(await screen.findByRole("button", { name: "显示更多" }));
     await vi.waitFor(() => expect(calls).toBe(1));
     await invalidate();
     await screen.findByRole("link", { name: "Allowed" });
@@ -1280,7 +1280,7 @@ describe("useConversationGroups", () => {
     await userEvent.click(toggle);
     expect(screen.getByRole("button", { name: "Mac", description: /待处理/ })).toBe(toggle);
     await userEvent.click(toggle);
-    await userEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(screen.getByRole("button", { name: "显示更多" }));
     expect(
       within(await screen.findByRole("link", { name: "Earlier" })).getByText("待处理"),
     ).toBeTruthy();
@@ -1446,7 +1446,7 @@ describe("useConversationGroups refresh (I1)", () => {
     const { pageOneCalls } = api();
     const r = show("o1", "/agents");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "二" });
     r.rerender(frame("o1", "/chat/c0"));
     await invalidate();
@@ -1455,14 +1455,14 @@ describe("useConversationGroups refresh (I1)", () => {
     await act(async () => {});
     const row = await screen.findByRole("link", { name: "二" });
     expect(row.getAttribute("aria-current")).toBe("page");
-    expect(within(section()).queryByRole("button", { name: "再显示 1 个" })).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "显示更多" })).toBeNull();
   });
 
   it("More, then a refresh: the loaded rows stay; a new conversation shows first", async () => {
     const { pageOneCalls } = api({ fresh: true });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "二" });
     await invalidate();
     expect(pageOneCalls()).toBe(2);
@@ -1546,12 +1546,12 @@ describe("useConversationGroups errors (I3)", () => {
     });
     show("o1");
     await screen.findByRole("link", { name: "一" });
-    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
     await userEvent.click(screen.getByRole("button", { name: "更多分组" }));
     await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
     // the rows stay, so the viewer can try again
-    expect(within(section()).getByRole("button", { name: "再显示 1 个" })).toBeTruthy();
+    expect(within(section()).getByRole("button", { name: "显示更多" })).toBeTruthy();
   });
 });
 
@@ -1770,7 +1770,7 @@ describe("useConversationGroups refresh drops rows that left the view (review r1
     });
     show("o1");
     await screen.findByRole("link", { name: "三" });
-    await userEvent.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await userEvent.click(within(section()).getByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "一" });
     archivedElsewhere = true;
     await invalidate();
@@ -1983,7 +1983,7 @@ describe("useConversationGroups filter races (review r1)", () => {
     show("o1");
     await screen.findByRole("link", { name: "一" });
     const user = userEvent.setup();
-    await user.click(within(section()).getByRole("button", { name: "再显示 1 个" }));
+    await user.click(within(section()).getByRole("button", { name: "显示更多" }));
     await user.click(within(section()).getByRole("button", { name: "已归档" }));
     await screen.findByRole("link", { name: "归档的" });
     await act(async () => {
@@ -2066,7 +2066,7 @@ describe("owner read refresh of an expanded location", () => {
     });
     show("o1");
     const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "再显示 1 个" }));
+    await user.click(await screen.findByRole("button", { name: "显示更多" }));
     await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
     const item = await screen.findByRole("menuitem", { name: "重命名" });
     item.focus();
@@ -2125,9 +2125,7 @@ describe("owner read refresh of an expanded location", () => {
       expect(item.isConnected).toBe(false);
       await act(async () => more[1]?.(list()));
       expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
-      expect(screen.getByRole("button", { name: "再显示 1 个" }).hasAttribute("disabled")).toBe(
-        false,
-      );
+      expect(screen.getByRole("button", { name: "显示更多" }).hasAttribute("disabled")).toBe(false);
     } finally {
       vi.useRealTimers();
     }
@@ -2153,12 +2151,11 @@ describe("owner read refresh of an expanded location", () => {
         checking ? pending() : last("Last"),
     });
     show("o1");
-    const expand = (n: number) =>
-      userEvent.click(screen.getByRole("button", { name: `再显示 ${n} 个` }));
+    const expand = () => userEvent.click(screen.getByRole("button", { name: "显示更多" }));
     await screen.findByRole("link", { name: "First" });
-    await expand(2);
+    await expand();
     await screen.findByRole("link", { name: "Middle" });
-    await expand(1);
+    await expand();
     const old = await screen.findByRole("link", { name: "Last" });
     checking = true;
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -2179,11 +2176,11 @@ describe("owner read refresh of an expanded location", () => {
     } finally {
       vi.useRealTimers();
     }
-    await expand(2);
+    await expand();
     await vi.waitFor(() => expect(more).toHaveLength(3));
     await act(async () => more[2]?.(middle("Current")));
     await screen.findByRole("link", { name: "Current" });
-    await expand(1);
+    await expand();
     await vi.waitFor(() => expect(more).toHaveLength(4));
     await act(async () => more[1]?.(last("Obsolete")));
     expect(screen.queryByText("Obsolete")).toBeNull();
@@ -2250,7 +2247,7 @@ describe("owner read refresh of an expanded location", () => {
         act(() => {
           window.dispatchEvent(new Event("online"));
         });
-      await userEvent.setup().click(await screen.findByRole("button", { name: "再显示 1 个" }));
+      await userEvent.setup().click(await screen.findByRole("button", { name: "显示更多" }));
       await vi.waitFor(() => expect(more).toHaveLength(2));
       await act(async () => more[0]?.(list()));
       expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();

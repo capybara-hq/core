@@ -966,7 +966,7 @@ describe("Sidebar conversations", () => {
     const [b] = q.conversations.groups as [SidebarGroup];
     b.moreCount = 9;
     zh(<Sidebar {...q} />);
-    expect(within(convSection()).getByRole("button", { name: "再显示 9 个" })).toBeTruthy();
+    expect(within(convSection()).getByRole("button", { name: "显示更多" })).toBeTruthy();
   });
 
   it("loading: skeleton bars in three groups and aria-busy, no spinner", () => {
@@ -1398,6 +1398,66 @@ describe("Sidebar conversations", () => {
     expect(p.conversations.onArchive).toHaveBeenCalledWith("agt_x-c1", false);
     await user.click(back);
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("hands keyboard focus between archive controls and falls back if the last archive left", async () => {
+    const user = userEvent.setup();
+    const p = props();
+    const view = (open: boolean, count = 1, state: SidebarConversations["state"] = "ready") => (
+      <DesignProvider locale="zh">
+        <Sidebar
+          {...p}
+          conversations={{
+            ...p.conversations,
+            state,
+            archived: { count, open, onOpenChange: vi.fn() },
+          }}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(false));
+    expect(document.activeElement).toBe(document.body);
+    const entry = () => screen.getByRole("button", { name: "已归档" });
+    const back = () => screen.getByRole("button", { name: "返回会话列表：已归档" });
+    entry().focus();
+    await user.keyboard("{Enter}");
+    rerender(view(true, 0, "loading"));
+    expect(document.activeElement).toBe(back());
+    rerender(view(true));
+    await user.keyboard("{Enter}");
+    rerender(view(false));
+    expect(document.activeElement).toBe(entry());
+    await user.keyboard("{Enter}");
+    rerender(view(true));
+    await user.keyboard("{Enter}");
+    rerender(view(false, 0));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "筛选会话" }));
+  });
+
+  it("leaves focus alone on external archive changes or if the viewer moved on", async () => {
+    const user = userEvent.setup();
+    const p = props();
+    const view = (open: boolean) => (
+      <DesignProvider locale="zh">
+        <Sidebar
+          {...p}
+          conversations={{
+            ...p.conversations,
+            archived: { count: 1, open, onOpenChange: vi.fn() },
+          }}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    expect(document.activeElement).toBe(document.body);
+    rerender(view(false));
+    expect(document.activeElement).toBe(document.body);
+    screen.getByRole("button", { name: "已归档" }).focus();
+    await user.keyboard("{Enter}");
+    const filter = screen.getByRole("button", { name: "筛选会话" });
+    filter.focus();
+    rerender(view(true));
+    expect(document.activeElement).toBe(filter);
   });
 
   it("the archive button is absent with nothing archived", () => {
