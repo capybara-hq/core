@@ -890,9 +890,6 @@
   "packages/design/src/display/waterfall.tsx": {
     "nestedTernaries": 5
   },
-  "packages/design/src/i18n.ts": {
-    "lines": 1535
-  },
   "packages/design/src/layout/index.tsx": {
     "nestedTernaries": 2
   },
