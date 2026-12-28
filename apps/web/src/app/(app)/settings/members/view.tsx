@@ -183,6 +183,7 @@ function Members({
         <Stack direction="row" gap={8}>
           <PersonName
             name={m.account.displayName}
+            details={{ email: m.account.email ?? null }}
             avatarUrl={m.account.avatarUrl}
             size={24}
             {...(m.account.id === me.account.id ? { secondary: `(${t("you")})` } : {})}

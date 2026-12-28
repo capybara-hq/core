@@ -1867,6 +1867,51 @@ a.cb-attachment:hover {
   line-height: var(--cb-type-small-line);
 }
 
+.cb-person-trigger {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--cb-control-default);
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.cb-person-trigger:is(:hover, :focus-visible, [data-state="open"]) {
+  background: var(--cb-hover);
+}
+.cb-person-trigger:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: -2px;
+}
+.cb-person-trigger .cb-person-name-text {
+  text-decoration: underline dotted var(--cb-muted);
+  text-underline-offset: 3px;
+}
+.cb-popover[data-part="person-details"] {
+  width: min(296px, calc(100vw - 2 * var(--cb-space-4)));
+  max-height: var(--radix-popover-content-available-height, 100dvh);
+  padding: var(--cb-space-3);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: text;
+}
+.cb-popover[data-part="person-details"] > :first-child {
+  font-weight: 600;
+}
+.cb-popover[data-part="person-details"] > :nth-child(2) {
+  margin-top: var(--cb-space-1);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+}
+
 /* AvatarPicker (spec §6.30): 48 px tiles (40 avatar, 3 padding, 1 border), space.2 apart. */
 .cb-avatar-picker {
   display: flex;

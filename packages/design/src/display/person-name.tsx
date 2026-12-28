@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { Popover } from "../overlays/menus";
 import { Avatar } from "./avatar";
 
 /**
@@ -17,16 +19,20 @@ export function PersonName({
   avatarUrl,
   size,
   secondary,
+  details,
   initialFrom,
 }: {
   name: string;
   avatarUrl: string | null;
   size: 16 | 24;
   secondary?: string;
+  /** Opt in only when the name is not inside another control. Never fetch extra account data. */
+  details?: { email: string | null };
   /** The person's own name when `name` is a replacement word ("You"): the initial comes from it. */
   initialFrom?: string | undefined;
 }) {
-  return (
+  const id = useId();
+  const label = (
     <span className="cb-person-name" data-part="person-name" data-size={String(size)}>
       <Avatar
         shape="circle"
@@ -43,5 +49,29 @@ export function PersonName({
         </span>
       ) : null}
     </span>
+  );
+  if (!details) return label;
+  const emailId = details.email ? `${id}-email` : undefined;
+  return (
+    <Popover
+      part="person-details"
+      labelledBy={id}
+      {...(emailId ? { describedBy: emailId } : {})}
+      trigger={
+        <button
+          type="button"
+          className="cb-person-trigger"
+          aria-label={secondary ? `${name} ${secondary}` : name}
+        >
+          {label}
+        </button>
+      }
+    >
+      <div id={id}>
+        {name}
+        {secondary ? ` ${secondary}` : null}
+      </div>
+      {details.email ? <div id={emailId}>{details.email}</div> : null}
+    </Popover>
   );
 }

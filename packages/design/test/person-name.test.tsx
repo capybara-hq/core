@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesignProvider, PersonName } from "../src/index";
 import { findNestedBoxes } from "../src/reference/index";
@@ -8,6 +9,27 @@ afterEach(cleanup);
 const wrap = (ui: React.ReactElement) => render(<DesignProvider locale="en">{ui}</DesignProvider>);
 
 describe("PersonName (spec §6.50)", () => {
+  it("reveals the supplied name and email and restores keyboard focus on Escape", async () => {
+    const user = userEvent.setup();
+    const name = "Alexandra Montgomery Wellington IV";
+    const email = "alexandra.montgomery-wellington+platform@example.org";
+    wrap(<PersonName name={name} size={24} avatarUrl={null} details={{ email }} />);
+    const trigger = screen.getByRole("button", { name });
+    expect(screen.queryByText(email)).toBeNull();
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    const panel = screen.getByRole("dialog", { name });
+    expect(panel.textContent).toContain(email);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps names without details as ordinary text", () => {
+    wrap(<PersonName name="Alex" size={24} avatarUrl={null} />);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("draws the initial of the name when there is no avatar url", () => {
     const { container } = wrap(<PersonName name="Grant" avatarUrl={null} size={16} />);
     const avatar = container.querySelector('[data-part="avatar"]') as HTMLElement;

@@ -159,6 +159,8 @@ The accent color must not be used anywhere else. Selected segments and selected 
 
 Every size a component uses is a step of one of these scales, stored in `tokens.json` (`size.*`) and listed in the component's size table (§6). Pages never pick sizes.
 
+In the settings template on touch Web, use 32 px visible default actions and search fields and 28 px visible dense table selectors. The layout reserves a 44 px target for each. Extend the actual input or button hit area into that space without overlapping its neighbours. Preserve the input text size of at least 16 px. Window width alone never selects this scale.
+
 | Scale | Steps | Values | Variables |
 |---|---|---|---|
 | Control height | `dense` / `default` / `prominent` | 24 / 28 / 32 | `--cb-control-<step>` |
@@ -4517,13 +4519,13 @@ States: `default`, `labelled`
 
 ### 6.50 PersonName
 
-`PersonName({ name, avatarUrl, size, secondary?, initialFrom? })` is a person (an account) in a line, a table cell, a select option or a row that leads with the person: the member lists, owners, authors, the account row's neighbours. It is one inline run that never wraps and draws no box.
+`PersonName({ name, avatarUrl, size, secondary?, initialFrom?, details? })` is a person (an account) in a line, a table cell, a select option or a row that leads with the person: the member lists, owners, authors, the account row's neighbours. It is one inline run that never wraps and draws no box.
 
 - **Avatar**: the circle `Avatar` (§6.30, `shape="circle"`) at `size` 16 or 24, `value` = the image of `avatarUrl` or, when it is `null` or fails to load, the initial of `name` (`muted` on `selected`). 16 in lines, cells and options; 24 in rows that lead with the person (a member row); the sidebar row, the Me page and the profile page use `Avatar` itself at 24, 40 and 64.
 - **Name**: one span, `ink`, `type.small` at 16 and `type.body` at 24, on one line with an ellipsis, the full name in `title`; the avatar and the secondary text keep their size and the name takes the cut. `space.1` (4) between the avatar and the name at 16, `space.2` (8) at 24.
 - **Secondary** (optional, `secondary`): after the name, `type.small` `muted`, never cut; the same gap as before the name. The email, the role or "you" belong here, never in the name.
 - **The viewer** (optional, `initialFrom`): where the viewer is named by a replacement word ("你" / "You", "我" / "Me") instead of their name, `name` is that word and `initialFrom` their own display name: the initial comes from `initialFrom`, so the viewer keeps their own initial (the image, when there is one, is theirs as always). Every person part that takes `{ name, avatarUrl }` (bubble author, card and row meta, HITL `who`, calendar chips) takes `initialFrom` too.
-- The run is `inline-flex` with `min-width: 0` and `max-width: 100%` so a table cell or a flex row can shrink it. No hover, focus or selected state: it is not interactive; a link or button around it owns those.
+- **Optional details.** The name stays plain by default. Pass `details={{email}}` in a standalone cell to let a button open the full name, viewer marker and available email in a popover. Only use the current row's data. The text wraps and can be selected. Escape restores focus to the trigger. Do not nest this form in another interactive element. In a narrow two-column member table, the viewer marker can move below the name to preserve its reading width.
 
 <!-- states: person-name -->
 States: `sizes`, `image`, `ellipsis`, `secondary`

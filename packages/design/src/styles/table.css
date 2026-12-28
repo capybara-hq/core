@@ -767,6 +767,28 @@
   }
 }
 
+/* Move the viewer marker below the name when the role consumes most of the row. */
+.cb-table-compact[data-labels="columns"] .cb-person-trigger .cb-person-name {
+  gap: var(--cb-space-1);
+}
+@container cb-body (max-width: 359px) {
+  .cb-table-compact[data-labels="columns"]
+    .cb-person-trigger
+    .cb-person-name:has(.cb-person-name-secondary) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 0;
+
+    & > .cb-avatar {
+      grid-row: 1 / 3;
+    }
+    & > .cb-person-name-secondary {
+      font-size: var(--cb-type-micro-size);
+      line-height: var(--cb-type-micro-line);
+    }
+  }
+}
+
 .cb-table-compact[data-labels="fields"] {
   & .cb-table-compact-row {
     display: grid;
