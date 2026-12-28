@@ -99,17 +99,19 @@ export function Slider({
         <span className="cb-slider-thumb" aria-hidden="true" style={{ left: `${ratio * 100}%` }} />
       </div>
       {withInput ? (
-        <input
-          className="cb-slider-input"
-          type="number"
-          aria-label={label}
-          disabled={disabled}
-          min={min}
-          max={max}
-          step={step}
-          placeholder={placeholder}
-          {...draft}
-        />
+        <span className="cb-slider-number">
+          <input
+            className="cb-slider-input"
+            type="number"
+            aria-label={label}
+            disabled={disabled}
+            min={min}
+            max={max}
+            step={step}
+            placeholder={placeholder}
+            {...draft}
+          />
+        </span>
       ) : null}
     </div>
   );

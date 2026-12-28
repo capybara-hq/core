@@ -1,0 +1,111 @@
+/* Browser forms reserve the hit area in flow. Only the painted control follows density.
+   Keep shell navigation, embedded editors and the Composer on their own interaction rules. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :where(:root:not([data-shell], [data-native-nav]))
+    :where(main, [role="dialog"], .cb-field, body:not(:has(main))) {
+    & :is(.cb-input, .cb-select, .cb-stepper, .cb-slider-number):not(:where(.cb-composer *)),
+    &
+      .cb-btn:not(.cb-icon-btn):not(
+        :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
+      ) {
+      --cb-control-dense: 28px;
+      --cb-control-default: 32px;
+      --cb-control-prominent: 36px;
+    }
+
+    & :is(.cb-input, .cb-select, .cb-stepper):not(:where(.cb-composer *)) {
+      --cb-hit-inset: calc((var(--cb-touch-hit) - var(--cb-field-height)) / 2);
+      margin-block: var(--cb-hit-inset);
+    }
+
+    &
+      .cb-btn:not(.cb-icon-btn):not(
+        :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
+      ) {
+      --cb-visible-height: var(--cb-control-default);
+      position: relative;
+      min-width: var(--cb-touch-hit);
+      padding-inline: var(--cb-space-3);
+      margin-block: calc((var(--cb-touch-hit) - var(--cb-visible-height)) / 2);
+      font-size: var(--cb-type-small-size);
+
+      &[data-density="dense"] {
+        --cb-visible-height: var(--cb-control-dense);
+        padding-inline: var(--cb-space-2);
+      }
+
+      &[data-density="prominent"] {
+        --cb-visible-height: var(--cb-control-prominent);
+        padding-inline: var(--cb-space-4);
+      }
+    }
+
+    & .cb-select:not(:where(.cb-composer *)) {
+      position: relative;
+      font-size: var(--cb-type-small-size);
+    }
+
+    &
+      .cb-btn:not(.cb-icon-btn):not(
+        :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
+      )::after,
+    & :is(.cb-select, .cb-stepper-btn, .cb-slider):not(:where(.cb-composer *))::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: var(--cb-touch-hit);
+      transform: translateY(-50%);
+    }
+
+    & :is(.cb-input, .cb-stepper):not(:where(.cb-composer *)) input {
+      height: var(--cb-touch-hit);
+      margin-block: calc(-1px - var(--cb-hit-inset));
+      font-size: max(16px, 1em);
+    }
+
+    & .cb-stepper-btn {
+      position: relative;
+      width: var(--cb-touch-hit);
+    }
+
+    & .cb-slider-wrap {
+      min-height: var(--cb-touch-hit);
+    }
+
+    & .cb-slider-number {
+      display: flex;
+      align-items: center;
+      height: var(--cb-control-default);
+      border: 1px solid var(--cb-line);
+      border-radius: var(--cb-radius-sm);
+      background: var(--cb-field);
+
+      &:has(.cb-slider-input:disabled) {
+        background: var(--cb-hover);
+      }
+
+      &:hover:not(:has(.cb-slider-input:disabled)) {
+        border-color: var(--cb-line-strong);
+      }
+
+      &:has(.cb-slider-input:focus-visible) {
+        border-color: var(--cb-accent);
+        box-shadow: 0 0 0 3px var(--cb-focus-ring);
+      }
+
+      & .cb-slider-input {
+        height: var(--cb-touch-hit);
+        font-size: max(16px, 1em);
+        border: 0;
+        background: transparent;
+        box-shadow: none;
+      }
+    }
+  }
+
+  :where(:root:not([data-shell], [data-native-nav]))
+    .cb-field:has(> :is(.cb-input, .cb-select-root, .cb-stepper, .cb-slider-wrap)) {
+    row-gap: 0;
+  }
+}

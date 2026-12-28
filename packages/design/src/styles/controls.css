@@ -803,6 +803,9 @@
   margin-left: -2px;
   background: var(--cb-ink);
 }
+.cb-slider-number {
+  display: contents;
+}
 .cb-slider-input {
   width: 8ch;
   height: var(--cb-control-default);

@@ -160,6 +160,13 @@ The accent color must not be used anywhere else. Selected segments and selected 
 
 Every size a component uses is a step of one of these scales, stored in `tokens.json` (`size.*`) and listed in the component's size table (§6). Pages never pick sizes.
 
+On touch Web, keep a single density scale for form inputs, selects, number fields and ordinary
+text actions in form sections, page headings and dialog footers. The visible dense, default and
+prominent heights are 28, 32 and 36 px. Reserve 44 px in flow for each target, including the parts
+outside the painted border. Keep editable text at least 16 px and draw focus on the visible border.
+A narrow window with a mouse retains the desktop scale. Toolbars and action rows with their own
+specified density keep it. This rule does not change native navigation or the Composer.
+
 In the settings template on touch Web, use 32 px visible default actions and search fields and 28 px visible dense table selectors. The layout reserves a 44 px target for each. Extend the actual input or button hit area into that space without overlapping its neighbours. Preserve the input text size of at least 16 px. Window width alone never selects this scale. Horizontal settings navigation uses the same 30 px item across window widths with 44 px reserved for touch. Native navigation retains the host treatment.
 
 | Scale | Steps | Values | Variables |

@@ -4,6 +4,7 @@
 @import "./base.css" layer(design);
 @import "./icons.css" layer(design);
 @import "./controls.css" layer(design);
+@import "./web-fields.css" layer(design);
 @import "./repeater.css" layer(design);
 @import "./field-row.css" layer(design);
 @import "./key-value-editor.css" layer(design);

@@ -1,4 +1,23 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+
+async function expectTouchEdges(control: Locator) {
+  // Wait for the responsive shell to settle before centering an item in its scrollport.
+  await control.scrollIntoViewIfNeeded();
+  await control.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await expect(control).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() =>
+      control.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return [-21, 21].every((dy) =>
+          el.contains(
+            document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2 + dy),
+          ),
+        );
+      }),
+    )
+    .toBe(true);
+}
 
 async function openTemplate(page: Page, name: string, width: number) {
   await page.setViewportSize({ width, height: 800 });
@@ -373,6 +392,73 @@ test("compact page header retains one baseline under its scrolling tabs", async 
 for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
+
+    test("form fields preserve touch targets without stretching their visible borders", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 320);
+      const fields = page.locator("main .cb-field :is(.cb-input, .cb-select, .cb-stepper)");
+      await expect(fields).toHaveCount(4);
+      for (const width of [320, 720, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+          "data-cap-state",
+          width < 600 ? /size=compact/ : width <= 840 ? /size=medium/ : /size=expanded/,
+        );
+        if (width >= 720) {
+          await expect(
+            page.locator("main .cb-pageheader-actions .cb-btn:not(.cb-icon-btn)").first(),
+          ).toHaveCSS("height", hasTouch ? "32px" : "28px");
+        }
+        if (hasTouch) {
+          await expect(page.locator("main .cb-slider-number")).toHaveCSS("height", "32px");
+        }
+        for (const field of await fields.all()) {
+          await expect(field).toHaveCSS("height", hasTouch ? "32px" : "28px");
+          if (!hasTouch) continue;
+          const target = field.locator("input");
+          if (await target.count()) {
+            await expect(target).toHaveCSS("font-size", "16px");
+            await expectTouchEdges(target);
+          } else {
+            await expectTouchEdges(field);
+          }
+        }
+      }
+    });
+
+    if (hasTouch) {
+      test("number fields keep the focus and disabled paint inside their touch area", async ({
+        page,
+      }) => {
+        await openTemplate(page, "form", 390);
+        const slider = page.locator("main .cb-slider-number");
+        const input = slider.locator("input");
+        await input.tap();
+        await expect(input).toBeFocused();
+        await expect(slider).not.toHaveCSS("box-shadow", "none");
+        await input.blur();
+        await input.evaluate((el: HTMLInputElement) => {
+          el.disabled = true;
+        });
+        await expect(input).toBeDisabled();
+        await expect(slider).toHaveCSS(
+          "background-color",
+          await page
+            .locator("main .cb-input[data-state=disabled]")
+            .evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
+        await expect(input).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(slider).toHaveCSS("height", "32px");
+        const controls = page.locator(
+          "main .cb-field :is(.cb-slider, .cb-slider-input, .cb-stepper-btn)",
+        );
+        await expect(controls).toHaveCount(4);
+        for (const control of await controls.all()) {
+          await expectTouchEdges(control);
+        }
+      });
+    }
 
     for (const name of ["form", "wizard"]) {
       test(`${name} keeps short Web actions on one line across the compact breakpoint`, async ({
