@@ -99,6 +99,7 @@ import { useRightAreaSlot } from "./RightArea";
 import { PlanningBlock, Thread, type ThreadProps } from "./Thread";
 import { useBackgroundLive } from "./useBackgroundLive";
 import { type SendResult, useConversation } from "./useConversation";
+import { useReadPosition } from "./useReadPosition";
 import { useRootPermissionSubscription } from "./useRootPermissionSubscription";
 import {
   cloudSelection,
@@ -442,6 +443,7 @@ export function useConversationPage(
         : groupProcess(entries, windowStats, planningInThread),
     [entries, windowStats, planningInThread, isExternal, externalState],
   );
+  const read = useReadPosition(orgId, conversationId, conv, threadEntries);
   const latestPrompt = useMemo(
     () =>
       conv.loading || isExternal || conv.conversation?.id !== conversationId
@@ -751,6 +753,7 @@ export function useConversationPage(
           orgId={orgId}
           conversationId={conversationId}
           entries={threadEntries}
+          read={read}
           {...(latestPrompt ? { latestPrompt } : {})}
           info={info}
           reasoningOf={selection.reasoningOf}

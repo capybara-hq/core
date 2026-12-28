@@ -5,7 +5,7 @@ import {
   type SidebarProps,
 } from "@capybara-hq/design";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1606,4 +1606,55 @@ describe("useConversationGroups filter races (review r1)", () => {
     });
     expect(screen.queryByRole("link", { name: "迟到的" })).toBeNull();
   });
+});
+
+it("rechecks unread replies across the first and expanded pages on foreground return", async () => {
+  let fresh = false;
+  const calls = stubApi({
+    "GET /api/v1/orgs/o1/conversations/groups": () =>
+      json(200, {
+        groups: [group("a1", "Mac", [Object.assign(conv("c1", "a1"), { unread: !fresh })], true)],
+        next: null,
+      }),
+    "GET /api/v1/orgs/o1/conversations?locationKey=a1&after=c1.123": () =>
+      json(200, {
+        conversations: [
+          {
+            ...conv("c0", "a1"),
+            kind: "external",
+            agent: null,
+            agentId: null,
+            external: { extension: "local-agents", targetKey: "codex", label: "Codex" },
+            unread: fresh,
+          },
+        ],
+        next: null,
+      }),
+  });
+  client = testQueryClient();
+  const { result } = renderHook(() => useConversationGroups("o1", "/", "viewer"), {
+    wrapper: ({ children }) => (
+      <QueryClientProvider client={client}>
+        <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
+          <DesignProvider locale="zh" link={Link as LinkComponent}>
+            {children}
+          </DesignProvider>
+        </NextIntlClientProvider>
+      </QueryClientProvider>
+    ),
+  });
+  const unread = () =>
+    result.current.groups.flatMap((g) =>
+      g.conversations.filter((c) => "unread" in c && c.unread).map((c) => c.id),
+    );
+  await vi.waitFor(() => expect(unread()).toEqual(["c1"]));
+  act(() => result.current.groups[0]?.onMore());
+  await vi.waitFor(() => expect(result.current.groups[0]?.conversations).toHaveLength(2));
+  expect(unread()).toEqual(["c1"]);
+  fresh = true;
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await vi.waitFor(() => expect(unread()).toEqual(["c0"]));
+  expect(calls.filter((c) => c.method !== "GET")).toEqual([]);
 });

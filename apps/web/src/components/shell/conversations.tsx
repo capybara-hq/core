@@ -323,6 +323,7 @@ export function useConversationGroups(
       location.deviceAvailable &&
       c.deviceId === location.deviceId &&
       c.localProcess?.state === "stopped" && { localProcess: c.localProcess }),
+    ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
     ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
     agentName: c.agent?.name ?? c.external?.label ?? "",
     agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),

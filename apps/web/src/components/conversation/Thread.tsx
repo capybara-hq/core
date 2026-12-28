@@ -45,6 +45,7 @@ import {
   Fragment,
   memo,
   type ReactNode,
+  type RefCallback,
   useCallback,
   useEffect,
   useMemo,
@@ -131,6 +132,7 @@ export type ThreadProps = {
   conversationId: string;
   /** The timeline after `groupProcess` (lib/process.ts): a run's process is one `process` entry. */
   entries: ThreadEntry[];
+  read?: { seq: number; ref: RefCallback<HTMLDivElement> } | undefined;
   latestPrompt?: { key: string; rowKey: string };
   info: ReadonlyMap<string, ToolInfo>;
   reasoningOf(m: ModelRef): boolean | undefined;
@@ -331,6 +333,7 @@ export function Thread({
   orgId,
   conversationId,
   entries,
+  read,
   latestPrompt,
   info,
   reasoningOf,
@@ -532,6 +535,9 @@ export function Thread({
                 key={e.key}
                 e={e}
                 c={ctx}
+                replyRef={
+                  read && e.kind === "prose" && read.seq === e.responseSeq ? read.ref : undefined
+                }
                 promptKey={
                   e.kind === "user" && latestPrompt?.rowKey === e.key ? latestPrompt.key : undefined
                 }
@@ -556,12 +562,14 @@ const EntryView = memo(
     e,
     c,
     promptKey,
+    replyRef,
   }: {
     e: ThreadEntry;
     c: EntryContext;
     promptKey: string | undefined;
+    replyRef: RefCallback<HTMLDivElement> | undefined;
   }) {
-    const node = <EntryNode e={e} c={c} />;
+    const node = <EntryNode e={e} c={c} replyRef={replyRef} />;
     const rows =
       e.kind === "process" ? e.steps.flatMap((s) => (s.kind === "tools" ? s.rows : [])) : [];
     return (
@@ -592,6 +600,7 @@ const EntryView = memo(
   },
   (a, b) =>
     a.promptKey === b.promptKey &&
+    a.replyRef === b.replyRef &&
     a.c === b.c &&
     (a.e === b.e || sameBlock(a.e, b.e)) &&
     a.e.kind !== "card" &&
@@ -660,7 +669,15 @@ const clockMs = (clock: ProcessEntry["clock"], now: number): number | null =>
 
 const hasCards = (b: ProcessEntry) => b.pinned.length > 0 || b.steps.some((s) => s.kind === "card");
 
-function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
+function EntryNode({
+  e,
+  c,
+  replyRef,
+}: {
+  e: ThreadEntry;
+  c: EntryContext;
+  replyRef: RefCallback<HTMLDivElement> | undefined;
+}): ReactNode {
   const t = useTranslations("chat");
   const tb = useTranslations("background");
   const te = useTranslations("errors");
@@ -1013,7 +1030,11 @@ function EntryNode({ e, c }: { e: ThreadEntry; c: EntryContext }): ReactNode {
       }
       case "prose": {
         const prose = (
-          <div data-cap-part="message.assistant" aria-busy={e.streaming ? "true" : undefined}>
+          <div
+            ref={replyRef}
+            data-cap-part="message.assistant"
+            aria-busy={e.streaming ? "true" : undefined}
+          >
             <Prose
               markdown={e.text}
               streaming={e.streaming}
