@@ -908,7 +908,8 @@ div.r-textarea textarea {
   flex: none;
   display: flex;
   align-items: center;
-  gap: var(--cb-space-1);
+  gap: calc(var(--cb-space-1) / 2);
+  margin-bottom: var(--cb-space-1);
   padding: 0 var(--cb-space-1) 0 var(--cb-pad-dense-x);
 }
 .r-sb-section {
@@ -948,11 +949,6 @@ div.r-textarea textarea {
   line-height: var(--cb-type-small-line);
   text-align: left;
 }
-.r-sb-archived:not([data-back]) {
-  border-top: 1px solid var(--cb-line-soft);
-  height: var(--cb-row-roomy);
-  font-size: var(--cb-type-body-size);
-}
 .r-sb-archived[data-back="true"] {
   color: var(--cb-ink);
   font-weight: 600;
@@ -961,17 +957,39 @@ div.r-textarea textarea {
   display: flex;
   align-items: center;
   height: var(--cb-row-default);
-  padding-right: var(--cb-space-1);
-  border-radius: var(--cb-radius-sm);
+  padding-inline: var(--cb-space-1);
+  border-radius: var(--cb-radius-md);
 }
 .r-group-head[data-state~="hover"] {
-  background: var(--cb-hover);
+  background: color-mix(in srgb, var(--cb-hover) 70%, var(--cb-sidebar));
+}
+.r-group-head:not([data-state~="hover"]) > .r-icon-btn {
+  visibility: hidden;
+}
+.r-group-head[data-state~="hover"] .r-group-toggle {
+  color: var(--cb-ink);
+}
+.r-group-head:not(:has(.r-icon-btn)) .r-group-toggle {
+  font-weight: 400;
+}
+.r-group-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  color: var(--cb-muted);
+}
+.r-group-head + .r-conv-row {
+  margin-top: var(--cb-space-1);
+}
+.r-conv-row + :is(.r-conv-row, .r-conv-more) {
+  margin-top: calc(var(--cb-space-1) / 2);
 }
 .r-group-toggle {
   flex: 1;
   display: flex;
   align-items: center;
-  gap: var(--cb-space-1);
+  gap: var(--cb-space-2);
   min-width: 0;
   height: 100%;
   padding: 0 var(--cb-space-1);
@@ -995,7 +1013,6 @@ div.r-textarea textarea {
 .r-conv-row[data-current="true"] {
   background: var(--cb-sidebar-active);
 }
-.r-location-count,
 .r-location-time {
   flex: none;
   color: var(--cb-muted);

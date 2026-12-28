@@ -462,7 +462,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
-  color: var(--cb-ink);
+  color: var(--cb-muted);
   font: inherit;
   font-size: var(--cb-type-body-size);
   font-weight: 500;
@@ -471,7 +471,6 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   cursor: pointer;
 }
 .cb-sidebar-group-head:not(:has(.cb-icon-btn)) .cb-sidebar-group-toggle {
-  color: var(--cb-muted);
   font-weight: 400;
 }
 .cb-sidebar-group-head:is(:hover, :focus-within) .cb-sidebar-group-toggle {
@@ -591,7 +590,7 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   max-width: 32ch;
 }
 .cb-sidebar-row[data-current="true"] {
-  background: color-mix(in srgb, var(--cb-sidebar-active) 72%, var(--cb-sidebar));
+  background: var(--cb-sidebar-active);
 }
 .cb-sidebar-group-head:is(:hover, :focus-within),
 .cb-sidebar-row:not([data-current="true"]):hover {
