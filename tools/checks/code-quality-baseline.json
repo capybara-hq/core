@@ -922,11 +922,6 @@
   "packages/device/src/cli.ts": {
     "complexFunctions": 1
   },
-  "packages/device/src/commands/login.ts": {
-    "lines": 1088,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/device/src/commands/logout.ts": {
     "complexFunctions": 1
   },
@@ -984,10 +979,6 @@
   "packages/device/src/server-ops.ts": {
     "complexFunctions": 1
   },
-  "packages/device/src/services/host-launcher.ts": {
-    "lines": 1194,
-    "complexFunctions": 4
-  },
   "packages/device/src/services/network-proxy.ts": {
     "complexFunctions": 1
   },
@@ -1003,11 +994,6 @@
   },
   "packages/device/src/staged-device.ts": {
     "nestedTernaries": 1
-  },
-  "packages/device/src/staged-session.ts": {
-    "lines": 847,
-    "complexFunctions": 1,
-    "nestedTernaries": 2
   },
   "packages/device/src/state.ts": {
     "complexFunctions": 1
