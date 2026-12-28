@@ -23,8 +23,10 @@ export class DeviceLoad {
     this.order.push(name);
   }
   capacity(work: string, event: string) {
-    const count =
-      (this.active.get(work) ?? 0) + (event === "reserve" ? 1 : event === "release" ? -1 : 0);
+    let delta = 0;
+    if (event === "reserve") delta = 1;
+    else if (event === "release") delta = -1;
+    const count = (this.active.get(work) ?? 0) + delta;
     assert(count >= 0);
     this.active.set(work, count);
     this.sample(work, count);

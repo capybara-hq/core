@@ -276,31 +276,32 @@ function fakeDesign(): Record<string, ComponentType<never>> {
     const state = props.state ?? "ready";
     // an empty ready table draws its `noResults` (a filter matched nothing) or `empty`, as the
     // host's table does; a loading or failed one draws no rows
-    const placeholder =
-      state === "ready" && props.rows.length === 0
-        ? props.noResults
-          ? createElement(
-              "tr",
-              { "data-fake-empty": "no-results" },
-              createElement(
-                "td",
-                null,
-                props.noResults.description,
-                createElement(
-                  "button",
-                  { type: "button", onClick: () => props.noResults?.onClear() },
-                  "Clear",
-                ),
-              ),
-            )
-          : props.empty
-            ? createElement(
-                "tr",
-                { "data-fake-empty": "empty" },
-                createElement("td", null, props.empty.title, props.empty.hint ?? null),
-              )
-            : null
-        : null;
+    let placeholder: ReturnType<typeof createElement> | null = null;
+    if (state === "ready" && props.rows.length === 0) {
+      if (props.noResults) {
+        const noResults = props.noResults;
+        placeholder = createElement(
+          "tr",
+          { "data-fake-empty": "no-results" },
+          createElement(
+            "td",
+            null,
+            noResults.description,
+            createElement(
+              "button",
+              { type: "button", onClick: () => noResults.onClear() },
+              "Clear",
+            ),
+          ),
+        );
+      } else if (props.empty) {
+        placeholder = createElement(
+          "tr",
+          { "data-fake-empty": "empty" },
+          createElement("td", null, props.empty.title, props.empty.hint ?? null),
+        );
+      }
+    }
     return createElement(
       "table",
       { "data-fake-design": "DataTable", "aria-label": props.label, "data-state": state },
@@ -412,14 +413,16 @@ function fakeDesign(): Record<string, ComponentType<never>> {
             type: "button",
             disabled: props.disabled || o.disabled,
             "aria-pressed": props.value.includes(o.id),
-            onClick: () =>
-              props.onChange(
-                props.multiple
-                  ? props.value.includes(o.id)
-                    ? props.value.filter((id) => id !== o.id)
-                    : [...props.value, o.id]
-                  : [o.id],
-              ),
+            onClick: () => {
+              if (!props.multiple) {
+                props.onChange([o.id]);
+                return;
+              }
+              const next = props.value.includes(o.id)
+                ? props.value.filter((id) => id !== o.id)
+                : [...props.value, o.id];
+              props.onChange(next);
+            },
           },
           o.name,
         ),

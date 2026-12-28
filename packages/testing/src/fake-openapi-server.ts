@@ -202,6 +202,76 @@ export async function startFakeOpenApiServer(
   let base = "";
   let spec: unknown;
 
+  const handlePetsCollection = (
+    method: string,
+    u: URL,
+    body: string,
+    res: ServerResponse,
+  ): boolean => {
+    if (method === "GET") {
+      const tags = u.searchParams.getAll("tags");
+      let out = tags.length > 0 ? pets.filter((p) => p.tag && tags.includes(p.tag)) : pets;
+      const limit = u.searchParams.get("limit");
+      if (limit !== null) out = out.slice(0, Number(limit));
+      json(res, 200, out);
+      return true;
+    }
+    if (method === "POST") {
+      const b = JSON.parse(body) as { name?: unknown; tag?: unknown };
+      if (typeof b.name !== "string") {
+        json(res, 400, { error: "name is required" });
+        return true;
+      }
+      const pet: FakePet = {
+        id: nextId++,
+        name: b.name,
+        ...(typeof b.tag === "string" && { tag: b.tag }),
+      };
+      pets.push(pet);
+      json(res, 201, pet);
+      return true;
+    }
+    return false;
+  };
+
+  const handlePetById = (
+    m: RegExpExecArray,
+    method: string,
+    body: string,
+    echo: Record<string, unknown>,
+    res: ServerResponse,
+  ): boolean => {
+    const id = Number(decodeURIComponent(m[1] as string));
+    const pet = pets.find((p) => p.id === id);
+    if (!pet) {
+      json(res, 404, { error: `pet ${m[1]} not found`, ...echo });
+      return true;
+    }
+    if (m[2] && method === "GET") {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(PNG);
+      return true;
+    }
+    if (method === "GET") {
+      json(res, 200, pet);
+      return true;
+    }
+    if (method === "PATCH") {
+      const b = JSON.parse(body || "{}") as { name?: unknown; tag?: unknown };
+      if (typeof b.name === "string") pet.name = b.name;
+      if (typeof b.tag === "string") pet.tag = b.tag;
+      json(res, 200, pet);
+      return true;
+    }
+    if (method === "DELETE") {
+      pets = pets.filter((p) => p.id !== id);
+      res.writeHead(204);
+      res.end();
+      return true;
+    }
+    return false;
+  };
+
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     const u = new URL(req.url ?? "/", base);
     const body = await readBody(req);
@@ -234,60 +304,9 @@ export async function startFakeOpenApiServer(
       return;
     }
     const path = u.pathname.slice(3);
+    if (path === "/pets" && handlePetsCollection(method, u, body, res)) return;
     const m = /^\/pets\/([^/]+)(\/photo)?$/.exec(path);
-    if (path === "/pets" && method === "GET") {
-      const tags = u.searchParams.getAll("tags");
-      let out = tags.length > 0 ? pets.filter((p) => p.tag && tags.includes(p.tag)) : pets;
-      const limit = u.searchParams.get("limit");
-      if (limit !== null) out = out.slice(0, Number(limit));
-      json(res, 200, out);
-      return;
-    }
-    if (path === "/pets" && method === "POST") {
-      const b = JSON.parse(body) as { name?: unknown; tag?: unknown };
-      if (typeof b.name !== "string") {
-        json(res, 400, { error: "name is required" });
-        return;
-      }
-      const pet: FakePet = {
-        id: nextId++,
-        name: b.name,
-        ...(typeof b.tag === "string" && { tag: b.tag }),
-      };
-      pets.push(pet);
-      json(res, 201, pet);
-      return;
-    }
-    if (m) {
-      const id = Number(decodeURIComponent(m[1] as string));
-      const pet = pets.find((p) => p.id === id);
-      if (!pet) {
-        json(res, 404, { error: `pet ${m[1]} not found`, ...echo });
-        return;
-      }
-      if (m[2] && method === "GET") {
-        res.writeHead(200, { "content-type": "image/png" });
-        res.end(PNG);
-        return;
-      }
-      if (method === "GET") {
-        json(res, 200, pet);
-        return;
-      }
-      if (method === "PATCH") {
-        const b = JSON.parse(body || "{}") as { name?: unknown; tag?: unknown };
-        if (typeof b.name === "string") pet.name = b.name;
-        if (typeof b.tag === "string") pet.tag = b.tag;
-        json(res, 200, pet);
-        return;
-      }
-      if (method === "DELETE") {
-        pets = pets.filter((p) => p.id !== id);
-        res.writeHead(204);
-        res.end();
-        return;
-      }
-    }
+    if (m && handlePetById(m, method, body, echo, res)) return;
     if (path === "/echo") {
       json(res, 200, { query: u.search.replace(/^\?/, ""), trace: req.headers["x-trace-id"] });
       return;

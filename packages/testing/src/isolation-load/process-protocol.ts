@@ -258,12 +258,15 @@ export function remoteError(error: unknown): RemoteError {
   const code =
     (error as { code?: unknown } | null)?.code ?? (error as { kind?: unknown } | null)?.kind;
   const refused = code === "refused";
-  const name = refused ? "IsolatedRpcError" : error instanceof Error ? error.name : "Error";
-  const message = refused
-    ? "Isolated RPC call refused"
-    : error instanceof Error
-      ? error.message
-      : String(error);
+  let name = "Error";
+  let message = String(error);
+  if (refused) {
+    name = "IsolatedRpcError";
+    message = "Isolated RPC call refused";
+  } else if (error instanceof Error) {
+    name = error.name;
+    message = error.message;
+  }
   return {
     name,
     message,

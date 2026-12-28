@@ -400,6 +400,53 @@ export function sustainableLoad(
   };
 }
 
+function resolveStepMisses(
+  skipped: string | undefined,
+  overloaded: string | undefined,
+  report: IsolationLoadReport,
+): string[] {
+  if (skipped) return ["skipped"];
+  if (overloaded) return [`overloaded: ${overloaded}`];
+  if (report.windows) return stepMisses(report.windows, report.load);
+  return ["no data"];
+}
+
+function buildInitialCapacityReport(
+  options: CapacityOptions,
+  ramp: RampConfig & { mixes: readonly Mix[]; steadyMs: number; burstMs: number },
+  replicas: number,
+  capacity: CapacityConfig,
+  startedAt: Date,
+  cgroup: Awaited<ReturnType<typeof readCgroupPlacement>>,
+): CapacityReport {
+  return {
+    harness: "isolation-load",
+    kind: "capacity",
+    profile: options.profile.name,
+    status: "completed",
+    startedAt: startedAt.toISOString(),
+    finishedAt: startedAt.toISOString(),
+    host: {
+      ...describeHost(),
+      node: process.version,
+      ...(options.hosts?.postgres && { postgres: options.hosts.postgres }),
+      ...(options.hosts?.redis && { redis: options.hosts.redis }),
+      ...(cgroup && { cgroup }),
+    },
+    replicas,
+    ramp: {
+      startMembers: ramp.startMembers,
+      growth: ramp.growth,
+      maxSteps: ramp.maxSteps,
+      bisect: ramp.bisect,
+      steadyMs: ramp.steadyMs,
+      burstMs: ramp.burstMs,
+    },
+    capacity,
+    mixes: [],
+  };
+}
+
 /**
  * Runs the `capacity` profile: per mix, the ramp (both arms on every step, each a steady window and
  * a burst), then at the sustainable load the fairness phase with the adaptive cap and without it.
@@ -428,32 +475,7 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       ? { ...report, host: { ...report.host, cgroupCounters: { start: countersAtStart, end } } }
       : report;
   };
-  const result: CapacityReport = {
-    harness: "isolation-load",
-    kind: "capacity",
-    profile: profile.name,
-    status: "completed",
-    startedAt: startedAt.toISOString(),
-    finishedAt: startedAt.toISOString(),
-    host: {
-      ...describeHost(),
-      node: process.version,
-      ...(options.hosts?.postgres && { postgres: options.hosts.postgres }),
-      ...(options.hosts?.redis && { redis: options.hosts.redis }),
-      ...(cgroup && { cgroup }),
-    },
-    replicas,
-    ramp: {
-      startMembers: ramp.startMembers,
-      growth: ramp.growth,
-      maxSteps: ramp.maxSteps,
-      bisect: ramp.bisect,
-      steadyMs: ramp.steadyMs,
-      burstMs: ramp.burstMs,
-    },
-    capacity,
-    mixes: [],
-  };
+  const result = buildInitialCapacityReport(options, ramp, replicas, capacity, startedAt, cgroup);
   // Cold probes spread over a step so its shorter window still gets the cold p99's minimum.
   const minColdSamples = options.minColdSamples ?? COLD_P99_MIN_SAMPLES;
   const minWarmSamples = options.minWarmSamples ?? WARM_P99_MIN_SAMPLES;
@@ -515,71 +537,135 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     return report;
   };
 
-  for (const mix of mixes) {
-    if (skipped) break;
+  const runMixStep = async (
+    mix: Mix,
+    members: number,
+    index: number,
+    reports: Map<number, IsolationLoadReport>,
+  ): Promise<StepVerdict<CapacityStep>> => {
+    const offered = mixLoad(members, mix);
+    const { coldBursts, ...windows } = stepPlan(profile, ramp, offered, {
+      minWarmSamples,
+      minColdSamples,
+    });
+    const dir = join(mix, `step-${String(index + 1).padStart(2, "0")}-${members}`);
+    const began = Date.now();
+    log(`Step ${index + 1}: ${members} members`);
+    let overloaded: string | undefined;
+    const report = await execute(
+      {
+        profile: stepProfile(members, windows.steadyMs + windows.burstMs, coldBursts),
+        outDir: join(options.outDir, dir),
+        capacity,
+        step: {
+          ...(mix === "model-heavy" && members === 500 && { observeModelPool: true }),
+          members,
+          heavyPrincipals: 0,
+          schedule: {
+            offered: offered.steady,
+            steadyMs: windows.steadyMs,
+            burst: { offered: offered.burst, durationMs: windows.burstMs },
+          },
+          minColdSamples,
+          minWarmSamples,
+        },
+      },
+      (reason) => {
+        overloaded = reason;
+      },
+    );
+    reports.set(members, report);
+    const misses = resolveStepMisses(skipped, overloaded, report);
+    const verdict: StepVerdict<CapacityStep> = {
+      members,
+      pass: misses.length === 0,
+      misses,
+      ...(misses.some((miss) => miss.endsWith(SATURATED)) && { saturated: true }),
+      ...(misses.some((miss) => miss.endsWith(LANE_STOP)) && { laneStop: true }),
+      detail: {
+        members,
+        dir,
+        durationMs: Date.now() - began,
+        offered,
+        windows,
+        budgets: report.windows,
+        channelColdStarts: Object.values(report.arms).flatMap(
+          (arm) => arm?.channelColdStarts?.map((c) => ({ ...c, arm: arm.kind })) ?? [],
+        ),
+      },
+    };
+    return options.adjustStep ? options.adjustStep(verdict) : verdict;
+  };
+
+  const runMixFairness = async (
+    mix: Mix,
+    fairnessMembers: number,
+    atSustainable: boolean,
+    mixResult: MixResult,
+  ): Promise<{ completed: boolean; perCall: number | null }> => {
+    const fairnessMs = options.fairnessMs ?? profile.durationMs;
+    const heavyRate = options.heavyRate ?? profile.load.heavy.fairnessRate;
+    const fairness = async (name: string, override: CapacityConfig) => {
+      log(`Fairness phase at ${fairnessMembers} members (${name})`);
+      const outDir = join(options.outDir, mix, `fairness-${name}`);
+      const report = await execute({
+        profile: stepProfile(fairnessMembers, fairnessMs),
+        fairnessMix: mix,
+        outDir,
+        capacity: { ...capacity, ...override },
+        diagnostics: true,
+        ...(heavyRate !== undefined && { heavyRate }),
+      });
+      if (report.status === "skipped") return undefined;
+      return { report, samples: await readSamples(outDir, "isolated") };
+    };
+    const on = await fairness("cap-on", {});
+    // The adaptive cap off: its loop target at 100% never engages (observation 1).
+    const off = on && (await fairness("cap-off", { adaptiveCapLoopTargetPercent: 100 }));
+    if (!on || !off) return { completed: false, perCall: null };
+    const perCall = callbacksPerCall(on.samples);
+    const isolated = on.report.arms.isolated;
+    const resolved = on.report.capacity?.resolved;
+    const capOn = heavyCalls(on.samples);
+    const capOff = off.samples.length > 0 ? heavyCalls(off.samples) : null;
+    mixResult.fairness = {
+      members: fairnessMembers,
+      atSustainable,
+      memberRise: isolated?.fairness.rise ?? null,
+      controlRise: on.report.arms.control?.fairness.rise ?? null,
+      overBudget:
+        isolated?.fairness.rise == null
+          ? null
+          : isolated.fairness.rise > profile.budgets.heavyPrincipalP95Rise,
+      heavyRate: heavyRate ?? null,
+    };
+    mixResult.observations = {
+      heavyCalls: {
+        capOn,
+        capOff,
+        change: capOff === null || capOff === 0 ? null : capOn / capOff - 1,
+      },
+      loopTargets: {
+        adaptiveCap: resolved?.adaptiveCapLoopTargetPercent ?? 40,
+        callbacks: resolved?.callbackLoopTargetPercent ?? 60,
+      },
+      constants: { decrease: CAP_DECREASE, increase: CAP_INCREASE, floor: CAP_FLOOR },
+      inFlight: heavyInFlight(on.samples, resolved?.maxUnaryPerPrincipal ?? 8),
+      adaptiveDeferrals: isolated?.fairness.adaptiveDeferrals ?? null,
+      principalDeferrals: isolated?.fairness.principalDeferrals ?? null,
+      callbacksPerCall: perCall,
+      preflight: isolated?.preflight,
+    };
+    return { completed: true, perCall };
+  };
+
+  const runMix = async (mix: Mix): Promise<boolean> => {
     const mixStarted = Date.now();
     log(`Capacity ramp for the ${mix} mix`);
     const reports = new Map<number, IsolationLoadReport>();
-    const ramped = await runRamp(ramp, async (members, index) => {
-      const offered = mixLoad(members, mix);
-      const { coldBursts, ...windows } = stepPlan(profile, ramp, offered, {
-        minWarmSamples,
-        minColdSamples,
-      });
-      const dir = join(mix, `step-${String(index + 1).padStart(2, "0")}-${members}`);
-      const began = Date.now();
-      log(`Step ${index + 1}: ${members} members`);
-      let overloaded: string | undefined;
-      const report = await execute(
-        {
-          profile: stepProfile(members, windows.steadyMs + windows.burstMs, coldBursts),
-          outDir: join(options.outDir, dir),
-          capacity,
-          step: {
-            ...(mix === "model-heavy" && members === 500 && { observeModelPool: true }),
-            members,
-            heavyPrincipals: 0,
-            schedule: {
-              offered: offered.steady,
-              steadyMs: windows.steadyMs,
-              burst: { offered: offered.burst, durationMs: windows.burstMs },
-            },
-            minColdSamples,
-            minWarmSamples,
-          },
-        },
-        (reason) => {
-          overloaded = reason;
-        },
-      );
-      reports.set(members, report);
-      const misses = skipped
-        ? ["skipped"]
-        : overloaded
-          ? [`overloaded: ${overloaded}`]
-          : report.windows
-            ? stepMisses(report.windows, report.load)
-            : ["no data"];
-      const verdict: StepVerdict<CapacityStep> = {
-        members,
-        pass: misses.length === 0,
-        misses,
-        ...(misses.some((miss) => miss.endsWith(SATURATED)) && { saturated: true }),
-        ...(misses.some((miss) => miss.endsWith(LANE_STOP)) && { laneStop: true }),
-        detail: {
-          members,
-          dir,
-          durationMs: Date.now() - began,
-          offered,
-          windows,
-          budgets: report.windows,
-          channelColdStarts: Object.values(report.arms).flatMap(
-            (arm) => arm?.channelColdStarts?.map((c) => ({ ...c, arm: arm.kind })) ?? [],
-          ),
-        },
-      };
-      return options.adjustStep ? options.adjustStep(verdict) : verdict;
-    });
+    const ramped = await runRamp(ramp, (members, index) =>
+      runMixStep(mix, members, index, reports),
+    );
     const mixResult: MixResult = {
       mix,
       durationMs: 0,
@@ -593,64 +679,19 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
     if (fairnessMembers !== undefined && !skipped) {
       let perCall: number | null = null;
       if (!options.skipFairness) {
-        const fairnessMs = options.fairnessMs ?? profile.durationMs;
-        const heavyRate = options.heavyRate ?? profile.load.heavy.fairnessRate;
-        const fairness = async (name: string, override: CapacityConfig) => {
-          log(`Fairness phase at ${fairnessMembers} members (${name})`);
-          const outDir = join(options.outDir, mix, `fairness-${name}`);
-          const report = await execute({
-            profile: stepProfile(fairnessMembers, fairnessMs),
-            fairnessMix: mix,
-            outDir,
-            capacity: { ...capacity, ...override },
-            diagnostics: true,
-            ...(heavyRate !== undefined && { heavyRate }),
-          });
-          if (report.status === "skipped") return undefined;
-          return { report, samples: await readSamples(outDir, "isolated") };
-        };
-        const on = await fairness("cap-on", {});
-        // The adaptive cap off: its loop target at 100% never engages (observation 1).
-        const off = on && (await fairness("cap-off", { adaptiveCapLoopTargetPercent: 100 }));
-        if (!on || !off) {
+        const fairnessResult = await runMixFairness(
+          mix,
+          fairnessMembers,
+          sustainable !== undefined,
+          mixResult,
+        );
+        if (!fairnessResult.completed) {
           // Retain the measured steps, but never publish a rating for an incomplete pair.
           mixResult.durationMs = Date.now() - mixStarted;
           result.mixes.push(mixResult);
-          break;
+          return false;
         }
-        perCall = callbacksPerCall(on.samples);
-        const isolated = on.report.arms.isolated;
-        const resolved = on.report.capacity?.resolved;
-        const capOn = heavyCalls(on.samples);
-        const capOff = off.samples.length > 0 ? heavyCalls(off.samples) : null;
-        mixResult.fairness = {
-          members: fairnessMembers,
-          atSustainable: sustainable !== undefined,
-          memberRise: isolated?.fairness.rise ?? null,
-          controlRise: on.report.arms.control?.fairness.rise ?? null,
-          overBudget:
-            isolated?.fairness.rise == null
-              ? null
-              : isolated.fairness.rise > profile.budgets.heavyPrincipalP95Rise,
-          heavyRate: heavyRate ?? null,
-        };
-        mixResult.observations = {
-          heavyCalls: {
-            capOn,
-            capOff,
-            change: capOff === null || capOff === 0 ? null : capOn / capOff - 1,
-          },
-          loopTargets: {
-            adaptiveCap: resolved?.adaptiveCapLoopTargetPercent ?? 40,
-            callbacks: resolved?.callbackLoopTargetPercent ?? 60,
-          },
-          constants: { decrease: CAP_DECREASE, increase: CAP_INCREASE, floor: CAP_FLOOR },
-          inFlight: heavyInFlight(on.samples, resolved?.maxUnaryPerPrincipal ?? 8),
-          adaptiveDeferrals: isolated?.fairness.adaptiveDeferrals ?? null,
-          principalDeferrals: isolated?.fairness.principalDeferrals ?? null,
-          callbacksPerCall: perCall,
-          preflight: isolated?.preflight,
-        };
+        perCall = fairnessResult.perCall;
       }
       const report = sustainable && reports.get(sustainable.members);
       if (sustainable && report) {
@@ -672,6 +713,12 @@ export async function runCapacity(options: CapacityOptions): Promise<CapacityRep
       options.outDir,
       await withCounters({ ...result, finishedAt: new Date().toISOString() }),
     );
+    return true;
+  };
+
+  for (const mix of mixes) {
+    if (skipped) break;
+    if (!(await runMix(mix))) break;
   }
   if (!skipped && !options.skipRevocation) {
     const revoke = options.revocationRunner ?? runRevocationStep;

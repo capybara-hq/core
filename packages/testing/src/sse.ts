@@ -15,6 +15,22 @@ export interface SseClient {
   close(): void;
 }
 
+function parseSseBlock(block: string): SseMessage {
+  const m: SseMessage = {};
+  for (const line of block.split("\n")) {
+    if (line.startsWith(":")) {
+      m.comment = line.slice(1).trim();
+      continue;
+    }
+    const c = line.indexOf(":");
+    const key = line.slice(0, c);
+    const v = line.slice(c + 1).replace(/^ /, "");
+    if (key === "id" || key === "event") m[key] = v;
+    else if (key === "data") m.data = m.data === undefined ? v : `${m.data}\n${v}`;
+  }
+  return m;
+}
+
 /**
  * Opens an SSE connection (a real port). A non-200 answer is returned too, with no `messages`;
  * `close()` aborts the request.
@@ -39,20 +55,8 @@ export async function openSse(url: string, headers: Record<string, string>): Pro
         if (done) break;
         buf += dec.decode(value, { stream: true });
         for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
-          const block = buf.slice(0, i);
+          messages.push(parseSseBlock(buf.slice(0, i)));
           buf = buf.slice(i + 2);
-          const m: SseMessage = {};
-          for (const line of block.split("\n")) {
-            if (line.startsWith(":")) m.comment = line.slice(1).trim();
-            else {
-              const c = line.indexOf(":");
-              const key = line.slice(0, c);
-              const v = line.slice(c + 1).replace(/^ /, "");
-              if (key === "id" || key === "event") m[key] = v;
-              else if (key === "data") m.data = m.data === undefined ? v : `${m.data}\n${v}`;
-            }
-          }
-          messages.push(m);
         }
         notify();
       }

@@ -108,6 +108,31 @@ export function armOrgNames(heavy: boolean): string[] {
   return heavy ? ["Isolation load", "Isolation load heavy"] : ["Isolation load"];
 }
 
+async function provisionArmOrgs(
+  preparedUrl: string,
+  ownerLogin: string,
+  worker: LoadWorker,
+  scale: ScaleRound | undefined,
+  leader: boolean,
+): Promise<{ orgs: string[]; orgId: string }> {
+  let orgs: string[] = [];
+  if (leader) {
+    const raw = createDb(preparedUrl, 2);
+    try {
+      await createLocalAccount(kernelDb(raw), ownerLogin);
+    } finally {
+      await raw.destroy();
+    }
+    for (const name of armOrgNames(Boolean(scale?.heavy))) {
+      orgs.push(await worker.request("createOrg", { login: ownerLogin, name }));
+    }
+  }
+  if (scale) orgs = await scale.sync("orgs", orgs);
+  const orgId = orgs[0];
+  if (!orgId) throw new Error("Missing scale org");
+  return { orgs, orgId };
+}
+
 /** Starts an arm with a private database and one process for each kernel replica. */
 export async function startArm(opts: {
   kind: ArmKind;
@@ -209,20 +234,13 @@ export async function startArm(opts: {
       await scale.sync("connector-installed");
       if ((await connectorVersion()) !== "0.1.0") throw new Error("Initial revision unavailable");
     }
-    let orgs: string[] = [];
-    if (leader) {
-      const raw = createDb(prepared.url, 2);
-      try {
-        await createLocalAccount(kernelDb(raw), ownerLogin);
-      } finally {
-        await raw.destroy();
-      }
-      for (const name of armOrgNames(Boolean(scale?.heavy)))
-        orgs.push(await workerFor(0).request("createOrg", { login: ownerLogin, name }));
-    }
-    if (scale) orgs = await scale.sync("orgs", orgs);
-    const orgId = orgs[0];
-    if (!orgId) throw new Error("Missing scale org");
+    const { orgs, orgId } = await provisionArmOrgs(
+      prepared.url,
+      ownerLogin,
+      workerFor(0),
+      scale,
+      leader,
+    );
     const urls = upstreamUrls(infra, kind);
     for (const id of orgs)
       await allowFakeOrigins(admin.href, id, [

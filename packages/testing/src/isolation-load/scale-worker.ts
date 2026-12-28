@@ -71,6 +71,39 @@ export function warmSampleFloor(task: Command["task"]) {
   return task === "smoke" ? SCALE_SMOKE_WARM_SAMPLES : WARM_P99_MIN_SAMPLES;
 }
 
+function steadyDurationMs(task: Command["task"], fallbackMs: number): number {
+  if (task === "normal") return SCALE_REFERENCE.normalMs;
+  if (task === "overload") return SCALE_REFERENCE.overloadMs;
+  return fallbackMs;
+}
+
+async function collectSoakTransitions(
+  round: ScaleRound,
+  samplesPath: string,
+  steadyStreams: number,
+  controlDeltasPerSecond: number,
+  misses: string[],
+) {
+  for (const key of ["outageMs", "fenceMs", "revocationMs"]) {
+    const ms = round.results[key];
+    if (ms === undefined || !(ms >= 0 && ms <= scaleProfile.budgets.revocationMs)) {
+      misses.push(key);
+    }
+  }
+  if (round.transitions.length !== round.count + 1) misses.push("missing transition");
+  const samples = (await readFile(samplesPath, "utf8"))
+    .trim()
+    .split("\n")
+    .map((row) => JSON.parse(row) as Sample);
+  const transitions = [];
+  for (const event of round.transitions) {
+    const evidence = transitionEvidence(samples, event, steadyStreams, controlDeltasPerSecond);
+    if (!evidence.pass) misses.push(event.event);
+    transitions.push(evidence);
+  }
+  return transitions;
+}
+
 async function measure(round: ScaleRound, command: Command, index: number) {
   const { members, evidence } = command;
   const { heavy, soak, dir } = round;
@@ -80,12 +113,7 @@ async function measure(round: ScaleRound, command: Command, index: number) {
   // one-minute burst; `overload` holds 2N, then falls back to N on the same stack.
   const reference = command.task === "normal" || command.task === "overload";
   const overload = command.task === "overload";
-  const steadyMs =
-    command.task === "normal"
-      ? SCALE_REFERENCE.normalMs
-      : overload
-        ? SCALE_REFERENCE.overloadMs
-        : duration;
+  const steadyMs = steadyDurationMs(command.task, duration);
   const measured = await runCapacity({
     profile: capacityProfile,
     outDir: dir,
@@ -163,29 +191,15 @@ async function measure(round: ScaleRound, command: Command, index: number) {
         control: summarizePhases(await readSamples("control")),
       }
     : undefined;
-  const transitions = [];
-  if (soak) {
-    for (const key of ["outageMs", "fenceMs", "revocationMs"]) {
-      const ms = round.results[key];
-      if (ms === undefined || !(ms >= 0 && ms <= scaleProfile.budgets.revocationMs))
-        misses.push(key);
-    }
-    if (round.transitions.length !== round.count + 1) misses.push("missing transition");
-    const samples = (await readFile(join(dir, step.dir, "samples-isolated.jsonl"), "utf8"))
-      .trim()
-      .split("\n")
-      .map((row) => JSON.parse(row) as Sample);
-    for (const event of round.transitions) {
-      const evidence = transitionEvidence(
-        samples,
-        event,
+  const transitions = soak
+    ? await collectSoakTransitions(
+        round,
+        join(dir, step.dir, "samples-isolated.jsonl"),
         step.offered.steady.modelStreams,
         control.model.deltasPerSecond.mean ?? 0,
-      );
-      if (!evidence.pass) misses.push(event.event);
-      transitions.push(evidence);
-    }
-  }
+        misses,
+      )
+    : [];
   return {
     members,
     misses,
@@ -225,6 +239,51 @@ async function measuredStep(
 }
 export type Measurement = Awaited<ReturnType<typeof measuredStep>>;
 
+const VALID_TASKS = new Set(["ramp", "soak", "fairness", "smoke", "normal", "overload"]);
+const VALID_COMMAND_KEYS = new Set(["task", "members", "evidence"]);
+
+function validateScaleCommand(
+  command: Command | { task: "stop" },
+  stepIndex: number,
+  state: { diagnostic: boolean; smoke: boolean },
+): boolean {
+  if (!command || typeof command !== "object") throw new Error("Invalid scale command");
+  if (
+    (state.diagnostic || state.smoke) &&
+    (command.task !== "stop" || Object.keys(command).length !== 1)
+  ) {
+    throw new Error("Invalid scale command after a diagnostic or smoke");
+  }
+  if ("evidence" in command) {
+    if (
+      stepIndex !== 0 ||
+      command.task !== "ramp" ||
+      command.members !== 400 ||
+      command.evidence !== "scale400-v1" ||
+      Object.keys(command).length !== 3
+    ) {
+      throw new Error("Invalid scale diagnostic");
+    }
+    state.diagnostic = true;
+  }
+  if (command.task === "stop") return false;
+  if (
+    stepIndex >= 14 ||
+    !VALID_TASKS.has(command.task) ||
+    (command.task === "overload" && command.members % 2 !== 0) ||
+    !Number.isSafeInteger(command.members) ||
+    command.members < 1 ||
+    // A step carries only its task and members (and a first diagnostic its marker): no
+    // field can change how it is measured. A smoke is a session's only step.
+    Object.keys(command).some((key) => !VALID_COMMAND_KEYS.has(key)) ||
+    (command.task === "smoke" && (stepIndex !== 0 || command.members > 500))
+  ) {
+    throw new Error("Invalid scale step");
+  }
+  state.smoke ||= command.task === "smoke";
+  return true;
+}
+
 async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
   const init = await peer.read<Init>();
   if (
@@ -252,38 +311,11 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
     pgRttMs: services.pgRttMs,
     ...(init.index === 0 && { ticket }),
   } satisfies Ready);
-  let diagnostic = false;
-  let smoke = false;
+  const state = { diagnostic: false, smoke: false };
   for (let i = 0; ; i++) {
     const command = await peer.read<Command | { task: "stop" }>();
-    if (!command || typeof command !== "object") throw new Error("Invalid scale command");
-    if ((diagnostic || smoke) && (command.task !== "stop" || Object.keys(command).length !== 1))
-      throw new Error("Invalid scale command after a diagnostic or smoke");
-    if ("evidence" in command) {
-      if (
-        i !== 0 ||
-        command.task !== "ramp" ||
-        command.members !== 400 ||
-        command.evidence !== "scale400-v1" ||
-        Object.keys(command).length !== 3
-      )
-        throw new Error("Invalid scale diagnostic");
-      diagnostic = true;
-    }
-    if (command.task === "stop") return;
-    if (
-      i >= 14 ||
-      !["ramp", "soak", "fairness", "smoke", "normal", "overload"].includes(command.task) ||
-      (command.task === "overload" && command.members % 2 !== 0) ||
-      !Number.isSafeInteger(command.members) ||
-      command.members < 1 ||
-      // A step carries only its task and members (and a first diagnostic its marker): no
-      // field can change how it is measured. A smoke is a session's only step.
-      Object.keys(command).some((key) => !["task", "members", "evidence"].includes(key)) ||
-      (command.task === "smoke" && (i !== 0 || command.members > 500))
-    )
-      throw new Error("Invalid scale step");
-    smoke ||= command.task === "smoke";
+    if (!validateScaleCommand(command, i, state)) return;
+    const stepCommand = command as Command;
     const dir = await mkdtemp(join(tmpdir(), "isolation-scale-"));
     const local: ScaleServices = { ...services, redisUrl: `${services.redisUrl}/${2 * i}` };
     const round = new ScaleRound(
@@ -292,12 +324,12 @@ async function run(peer: Peer, stack: Cleanup, serviceHost: boolean) {
       init.count,
       local,
       dir,
-      command.task === "soak",
-      command.task === "fairness",
+      stepCommand.task === "soak",
+      stepCommand.task === "fairness",
     );
     let keep = false;
     try {
-      const value = await measuredStep(round, command, i, owned?.containers);
+      const value = await measuredStep(round, stepCommand, i, owned?.containers);
       keep = value.misses.includes("failed calls");
       await peer.write({ stage: "measured", value });
     } catch (error) {

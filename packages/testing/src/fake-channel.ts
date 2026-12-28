@@ -323,6 +323,54 @@ export async function startFakeChannelServer(
     res.on("close", close);
   };
 
+  const maybeDelay = async (path: string, beforeRecord: boolean, hasCards: boolean) => {
+    const d = delays.find(
+      (x) =>
+        x.path === path &&
+        x.left > 0 &&
+        (beforeRecord ? x.beforeRecord === true : x.beforeRecord !== true) &&
+        (!x.onlyCards || hasCards),
+    );
+    if (!d) return;
+    d.left--;
+    await pause(d);
+  };
+
+  const handleSendFile = async (req: IncomingMessage, res: ServerResponse, body: string) => {
+    const fb = JSON.parse(body) as {
+      appId: string;
+      target: ChannelTarget;
+      file: { name: string; contentType: string; kind: "image" | "file"; data: string };
+      idempotencyKey?: string;
+      locale?: "zh" | "en";
+    };
+    const data = Buffer.from(fb.file.data, "base64");
+    const fkey = fb.idempotencyKey ? `${fb.appId}\u0000${fb.idempotencyKey}` : undefined;
+    const fseen = fkey !== undefined ? fileByKey.get(fkey) : undefined;
+    const fid = fseen ?? `of_${++seq}`;
+    const frec: FakeChannelSentFile = {
+      appId: fb.appId,
+      target: fb.target,
+      name: fb.file.name,
+      contentType: fb.file.contentType,
+      kind: fb.file.kind,
+      data,
+      sha256: createHash("sha256").update(data).digest("hex"),
+      messageId: fid,
+      pid: pidOf(req),
+      ...(fb.idempotencyKey !== undefined && { idempotencyKey: fb.idempotencyKey }),
+      ...(fb.locale !== undefined && { locale: fb.locale }),
+      at: Date.now(),
+    };
+    if (fseen !== undefined && dedupe) duplicateFiles.push(frec);
+    else {
+      sentFiles.push(frec);
+      if (fkey !== undefined && fseen === undefined) fileByKey.set(fkey, fid);
+    }
+    await maybeDelay("/send-file", false, false);
+    json(res, 200, { messageId: fid });
+  };
+
   const sendOrUpdate = async (req: IncomingMessage, res: ServerResponse, path: string) => {
     const body = await readBody(req);
     const parsed = JSON.parse(body) as {
@@ -343,42 +391,7 @@ export async function startFakeChannelServer(
       return;
     }
     if (path === "/send-file") {
-      const fb = JSON.parse(body) as {
-        appId: string;
-        target: ChannelTarget;
-        file: { name: string; contentType: string; kind: "image" | "file"; data: string };
-        idempotencyKey?: string;
-        locale?: "zh" | "en";
-      };
-      const data = Buffer.from(fb.file.data, "base64");
-      const fkey = fb.idempotencyKey ? `${fb.appId}\u0000${fb.idempotencyKey}` : undefined;
-      const fseen = fkey !== undefined ? fileByKey.get(fkey) : undefined;
-      const fid = fseen ?? `of_${++seq}`;
-      const frec: FakeChannelSentFile = {
-        appId: fb.appId,
-        target: fb.target,
-        name: fb.file.name,
-        contentType: fb.file.contentType,
-        kind: fb.file.kind,
-        data,
-        sha256: createHash("sha256").update(data).digest("hex"),
-        messageId: fid,
-        pid: pidOf(req),
-        ...(fb.idempotencyKey !== undefined && { idempotencyKey: fb.idempotencyKey }),
-        ...(fb.locale !== undefined && { locale: fb.locale }),
-        at: Date.now(),
-      };
-      if (fseen !== undefined && dedupe) duplicateFiles.push(frec);
-      else {
-        sentFiles.push(frec);
-        if (fkey !== undefined && fseen === undefined) fileByKey.set(fkey, fid);
-      }
-      const fd = delays.find((x) => x.path === path && x.left > 0 && x.beforeRecord !== true);
-      if (fd) {
-        fd.left--;
-        await pause(fd);
-      }
-      json(res, 200, { messageId: fid });
+      await handleSendFile(req, res, body);
       return;
     }
     const b = JSON.parse(body) as Omit<FakeChannelSent, "messageId" | "pid" | "at"> & {
@@ -388,13 +401,7 @@ export async function startFakeChannelServer(
     const seen = path === "/send" && key !== undefined ? byKey.get(key) : undefined;
     const messageId = b.messageId ?? seen ?? `om_${++seq}`;
     const hasCards = (b.message?.cards?.length ?? 0) > 0;
-    const late = delays.find(
-      (x) => x.path === path && x.left > 0 && x.beforeRecord === true && (!x.onlyCards || hasCards),
-    );
-    if (late) {
-      late.left--;
-      await pause(late);
-    }
+    await maybeDelay(path, true, hasCards);
     const rec: FakeChannelSent = { ...b, messageId, pid: pidOf(req), at: Date.now() };
     if (path === "/update") updated.push(rec);
     else if (seen !== undefined) duplicateSends.push(rec);
@@ -402,13 +409,7 @@ export async function startFakeChannelServer(
       sent.push(rec);
       if (key !== undefined && seen === undefined) byKey.set(key, messageId);
     }
-    const d = delays.find(
-      (x) => x.path === path && x.left > 0 && x.beforeRecord !== true && (!x.onlyCards || hasCards),
-    );
-    if (d) {
-      d.left--;
-      await pause(d);
-    }
+    await maybeDelay(path, false, hasCards);
     json(res, 200, { messageId });
   };
 

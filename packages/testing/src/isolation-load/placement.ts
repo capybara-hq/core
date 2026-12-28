@@ -117,12 +117,10 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
     const afterReady = cpuShare(cpu?.heavyAfterReady ?? null);
     const wholePhase = cpuShare(cpu?.heavy ?? null);
     const pass =
-      lane.members === 0
+      lane.members === 0 || afterReady?.cpuOfQuota == null
         ? null
-        : afterReady?.cpuOfQuota == null
-          ? null
-          : afterReady.cpuOfQuota <= LANE_CPU_LIMIT &&
-            afterReady.throttledShare <= LANE_THROTTLED_LIMIT;
+        : afterReady.cpuOfQuota <= LANE_CPU_LIMIT &&
+          afterReady.throttledShare <= LANE_THROTTLED_LIMIT;
     return {
       laneId,
       replicas: [...lane.replicas].sort((a, b) => a - b),
@@ -150,6 +148,9 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
   const covered =
     loaded.length > 0 &&
     memberLanes.some((lane) => lane.replicas.some((replica) => loadedReplicas.has(replica)));
+  let overallPass: boolean | null = true;
+  if (judged.includes(false)) overallPass = false;
+  else if (!covered || judged.includes(null)) overallPass = null;
   return {
     limits: {
       inLaneRise: IN_LANE_RISE,
@@ -160,6 +161,6 @@ export function checkPlacement(samples: readonly Sample[], laneCpu: readonly Lan
     inLane,
     lanes,
     replicaDifference,
-    pass: judged.includes(false) ? false : !covered || judged.includes(null) ? null : true,
+    pass: overallPass,
   };
 }
