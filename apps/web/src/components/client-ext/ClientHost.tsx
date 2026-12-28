@@ -94,6 +94,12 @@ interface ClientHostProps {
  * and turns client navigations across the boundary into document loads. Nothing runs on the server or in the first client render: the registry is
  * empty until the effect, so hydration never mismatches.
  */
+function comparePluginName(a: ClientExtensionItem, b: ClientExtensionItem): number {
+  if (a.plugin < b.plugin) return -1;
+  if (a.plugin > b.plugin) return 1;
+  return 0;
+}
+
 export function ClientHost({
   set,
   safe: safeProp,
@@ -111,9 +117,7 @@ export function ClientHost({
   const [doc] = useState<ClientExtensionsResponse | null>(() => (safe ? null : set));
   const [docItems] = useState<ClientExtensionItem[]>(() =>
     doc?.enabled === true
-      ? doc.items
-          .map((i) => (hostReady ? i : { ...i, entry: null }))
-          .sort((a, b) => (a.plugin < b.plugin ? -1 : a.plugin > b.plugin ? 1 : 0))
+      ? doc.items.map((i) => (hostReady ? i : { ...i, entry: null })).sort(comparePluginName)
       : [],
   );
   const loaded = docItems.length > 0;
@@ -121,8 +125,9 @@ export function ClientHost({
   // A non-click navigation crossed the boundary: the new page committed in this document, which
   // the client code must leave (every plugin off) until the document load replaces it.
   const [leaving, setLeaving] = useState(false);
-  const reportScope: ClientReportScope | null =
-    scope === "admin" ? { kind: "admin" } : orgId === null ? null : { kind: "org", orgId };
+  let reportScope: ClientReportScope | null = null;
+  if (scope === "admin") reportScope = { kind: "admin" };
+  else if (orgId !== null) reportScope = { kind: "org", orgId };
   const [report] = useState(() => createReporter(reportScope));
   const [counter] = useState(() => createCrashCounter());
 
@@ -489,14 +494,12 @@ export function ClientHost({
 
   const targetHasCode = useCallback(
     (key: ClientScopeKey) => {
-      const q =
-        key === "org"
-          ? orgId === null
-            ? null
-            : clientExtensionsQuery(orgId)
-          : key.startsWith("admin-p:")
-            ? adminClientExtensionsQuery(key.slice("admin-p:".length))
-            : null;
+      let q: ReturnType<typeof clientExtensionsQuery> | null = null;
+      if (key === "org") {
+        if (orgId !== null) q = clientExtensionsQuery(orgId);
+      } else if (key.startsWith("admin-p:")) {
+        q = adminClientExtensionsQuery(key.slice("admin-p:".length));
+      }
       if (q === null) return false;
       const cached = qc.getQueryData<ClientExtensionsResponse>(q.queryKey);
       return cached === undefined ? true : setHasCode(cached);
@@ -601,12 +604,9 @@ interface RootProps {
  * is one component whose query follows the source: a later layout render never remounts the frame.
  */
 export function ClientHostRoot({ source, safe, hostReady, children }: RootProps) {
-  const q =
-    source.kind === "org"
-      ? clientExtensionsQuery(source.orgId)
-      : source.kind === "admin"
-        ? adminClientExtensionsQuery(source.plugin)
-        : null;
+  let q: ReturnType<typeof clientExtensionsQuery> | null = null;
+  if (source.kind === "org") q = clientExtensionsQuery(source.orgId);
+  else if (source.kind === "admin") q = adminClientExtensionsQuery(source.plugin);
   const data = useQuery({
     ...(q ?? clientExtensionsQuery("")),
     enabled: q !== null,

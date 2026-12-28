@@ -141,7 +141,11 @@ export function SpanDetail({
 function useEndDetail(): (detail: string) => string {
   const td = useTranslations("trajectories.endDetail");
   const te = useTranslations("errors");
-  return (detail) => (td.has(detail) ? td(detail) : te.has(detail) ? te(detail) : detail);
+  return (detail) => {
+    if (td.has(detail)) return td(detail);
+    if (te.has(detail)) return te(detail);
+    return detail;
+  };
 }
 
 function RunDetail({

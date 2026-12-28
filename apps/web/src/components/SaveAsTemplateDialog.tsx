@@ -49,6 +49,84 @@ export function useOmissionText(): (o: SaveAsOmission) => string {
   };
 }
 
+type SaveAsT = ReturnType<typeof useTranslations<"agents.saveAs">>;
+
+function takenErrorText(
+  taken: ReturnType<typeof nameTakenOf> | undefined,
+  attemptedName: string,
+  orgId: string,
+  t: SaveAsT,
+): string | undefined {
+  if (taken === undefined) return undefined;
+  if (taken === null) return t("taken.unknown");
+  if ("reserved" in taken) return t("taken.reserved", { name: attemptedName });
+  if (taken.owner.kind === "platform") return t("taken.platform");
+  if (taken.owner.orgId === orgId) return t("taken.own");
+  return t("taken.org", { org: taken.owner.name });
+}
+
+function resolveNameError({
+  takenText,
+  attemptedName,
+  name,
+  nameOk,
+  checked,
+  t,
+}: {
+  takenText: string | undefined;
+  attemptedName: string | undefined;
+  name: string;
+  nameOk: boolean;
+  checked: boolean;
+  t: SaveAsT;
+}): string | undefined {
+  if (takenText !== undefined && attemptedName === name) return takenText;
+  if (name !== "" && !nameOk) return t("nameInvalid");
+  if (checked && name === "") return t("nameRequired");
+  return undefined;
+}
+
+function SavedOmissionsDialog({
+  saved,
+  onClose,
+}: {
+  saved: { id: string; name: string; omitted: SaveAsOmission[] };
+  onClose(): void;
+}) {
+  const t = useTranslations("agents.saveAs");
+  const omissionText = useOmissionText();
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      title={t("savedTitle", { name: saved.name })}
+      initialFocus="primary"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            {t("close")}
+          </Button>
+          <LinkButton variant="primary" href={templateHref(saved.id)}>
+            {t("open")}
+          </LinkButton>
+        </>
+      }
+    >
+      <Stack gap={12}>
+        <Text variant="prose">{t("savedOmitted")}</Text>
+        <ItemList label={t("omittedLabel")}>
+          {saved.omitted.map((o, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: omissions have no id; the order is theirs
+            <ItemListItem key={i} title={omissionText(o)} />
+          ))}
+        </ItemList>
+      </Stack>
+    </Dialog>
+  );
+}
+
 /**
  * 另存为模板 (ruling P4-9, org admins; from the agent page's ⋯ and the agent card's): the name
  * (default: the agent's name in the bare-name form) and the description (default: the agent's),
@@ -70,7 +148,6 @@ export function SaveAsTemplateDialog({
   const t = useTranslations("agents.saveAs");
   const tc = useTranslations("common");
   const errorMessage = useErrorMessage();
-  const omissionText = useOmissionText();
   const router = useRouter();
   const [name, setName] = useState(() => templateNameFrom(agent.definition.name));
   // the agent's name gave nothing usable (all CJK, say): the field explains the rule instead
@@ -99,26 +176,15 @@ export function SaveAsTemplateDialog({
     save.error instanceof ApiClientError && save.error.code === "agent_template.name_taken"
       ? nameTakenOf(save.error.rawDetails)
       : undefined;
-  const takenText =
-    taken === undefined
-      ? undefined
-      : taken === null
-        ? t("taken.unknown")
-        : "reserved" in taken
-          ? t("taken.reserved", { name: save.variables?.name ?? name })
-          : taken.owner.kind === "platform"
-            ? t("taken.platform")
-            : taken.owner.orgId === orgId
-              ? t("taken.own")
-              : t("taken.org", { org: taken.owner.name });
-  const nameError =
-    takenText !== undefined && save.variables?.name === name
-      ? takenText
-      : name !== "" && !nameOk
-        ? t("nameInvalid")
-        : checked && name === ""
-          ? t("nameRequired")
-          : undefined;
+  const takenText = takenErrorText(taken, save.variables?.name ?? name, orgId, t);
+  const nameError = resolveNameError({
+    takenText,
+    attemptedName: save.variables?.name,
+    name,
+    nameOk,
+    checked,
+    t,
+  });
   const otherError = save.error !== null && taken === undefined ? errorMessage(save.error) : null;
 
   async function submit() {
@@ -138,36 +204,7 @@ export function SaveAsTemplateDialog({
   }
 
   if (saved !== null) {
-    return (
-      <Dialog
-        open
-        onOpenChange={(open) => {
-          if (!open) onClose();
-        }}
-        title={t("savedTitle", { name: saved.name })}
-        initialFocus="primary"
-        footer={
-          <>
-            <Button variant="ghost" onClick={onClose}>
-              {t("close")}
-            </Button>
-            <LinkButton variant="primary" href={templateHref(saved.id)}>
-              {t("open")}
-            </LinkButton>
-          </>
-        }
-      >
-        <Stack gap={12}>
-          <Text variant="prose">{t("savedOmitted")}</Text>
-          <ItemList label={t("omittedLabel")}>
-            {saved.omitted.map((o, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: omissions have no id; the order is theirs
-              <ItemListItem key={i} title={omissionText(o)} />
-            ))}
-          </ItemList>
-        </Stack>
-      </Dialog>
-    );
+    return <SavedOmissionsDialog saved={saved} onClose={onClose} />;
   }
 
   return (

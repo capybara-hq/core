@@ -77,6 +77,99 @@ export const createdAgentHref = (agent: Pick<Agent, "id" | "definition">): strin
  * changed meanwhile (409) is previewed again and the changes are shown before the next 创建; a
  * template no longer usable here (404) says so and offers nothing to create.
  */
+function AdminVisibilityFields({
+  orgId,
+  visibility,
+  memberIds,
+  disabled,
+  onVisibilityChange,
+  onMembersChange,
+}: {
+  orgId: string;
+  visibility: AgentVisibility;
+  memberIds: string[];
+  disabled: boolean;
+  onVisibilityChange(v: AgentVisibility): void;
+  onMembersChange(updater: (cur: string[]) => string[]): void;
+}) {
+  const ta = useTranslations("agents");
+  const tp = useTranslations("agents.page");
+  const membersQ = membersQuery(orgId);
+  const members = useQuery(membersQ);
+  return (
+    <>
+      <Field label={ta("form.visibilityLabel")}>
+        <Select
+          name="visibility"
+          value={visibility}
+          disabled={disabled}
+          onChange={(e) => onVisibilityChange(e.target.value as AgentVisibility)}
+          options={VISIBILITIES.map((v) => ({
+            value: v,
+            label: ta(`form.visibility.${v}`),
+          }))}
+        />
+      </Field>
+      {visibility === "members" && (
+        // biome-ignore lint/a11y/useSemanticElements: a fieldset brings the browser's border and padding, and apps/web writes no styles: role=group groups it
+        <div role="group" aria-label={tp("membersLabel")}>
+          <Stack gap={4}>
+            <Text variant="small" tone="muted">
+              {tp("membersLabel")}
+            </Text>
+            {members.data === undefined ? (
+              <Text variant="small" tone="faint">
+                {members.error === null ? tp("membersLoading") : tp("membersFailed")}
+              </Text>
+            ) : (
+              members.data.members
+                .filter((m) => !m.anonymous)
+                .map((m) => (
+                  <Checkbox
+                    key={m.accountId}
+                    label={<PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />}
+                    checked={memberIds.includes(m.accountId)}
+                    onChange={(on) =>
+                      onMembersChange((cur) =>
+                        on ? [...cur, m.accountId] : cur.filter((x) => x !== m.accountId),
+                      )
+                    }
+                  />
+                ))
+            )}
+          </Stack>
+        </div>
+      )}
+    </>
+  );
+}
+
+function PreviewSection({
+  data,
+  error,
+  onRetry,
+}: {
+  data: TemplatePreview | undefined;
+  error: unknown;
+  onRetry(): void;
+}) {
+  const t = useTranslations("agents.fromTemplate");
+  const errorMessage = useErrorMessage();
+  if (data !== undefined) return <PreviewGroups preview={data} />;
+  if (error !== null) {
+    return (
+      <Callout tone="fail" action={{ label: t("retry"), onSelect: onRetry }}>
+        {errorMessage(error)}
+      </Callout>
+    );
+  }
+  return (
+    <div role="status" aria-busy="true" aria-label={t("previewLoading")}>
+      <Skeleton rows={3} />
+    </div>
+  );
+}
+
 export function CreateFromTemplateDialog({
   orgId,
   template,
@@ -101,8 +194,6 @@ export function CreateFromTemplateDialog({
   const preview = useQuery({ ...previewQ, refetchOnMount: "always" });
   const modelsQ = modelsQuery(orgId);
   const models = useQuery({ ...modelsQ, retryOnMount: retryOnMountOf(modelsQ.queryKey) });
-  const membersQ = membersQuery(orgId);
-  const members = useQuery({ ...membersQ, enabled: admin });
 
   const [name, setName] = useState(template.name.slice(0, NAME_MAX));
   // a random visible choice, as the create form (none visible: none, and the kernel decides)
@@ -193,6 +284,12 @@ export function CreateFromTemplateDialog({
   const noModelsHint = useNoModelsHint(orgId, noModels);
   const modelsLoading = models.data === undefined && models.error === null;
   const canCreate = ready && !gone && nameOk && !noModels && model !== "" && !create.isPending;
+  let modelFieldNotice: { error?: string; help?: string } = {};
+  if (noModels) {
+    modelFieldNotice = { error: noModelsHint?.error ?? ta("form.noModels") };
+  } else if (data?.model && picked === null) {
+    modelFieldNotice = { help: t(`modelSource.${data.model.source}`) };
+  }
 
   return (
     <Dialog
@@ -252,50 +349,14 @@ export function CreateFromTemplateDialog({
             />
           </Field>
           {admin && (
-            <Field label={ta("form.visibilityLabel")}>
-              <Select
-                name="visibility"
-                value={visibility}
-                disabled={create.isPending}
-                onChange={(e) => setVisibility(e.target.value as AgentVisibility)}
-                options={VISIBILITIES.map((v) => ({
-                  value: v,
-                  label: ta(`form.visibility.${v}`),
-                }))}
-              />
-            </Field>
-          )}
-          {admin && visibility === "members" && (
-            // biome-ignore lint/a11y/useSemanticElements: a fieldset brings the browser's border and padding, and apps/web writes no styles: role=group groups it
-            <div role="group" aria-label={tp("membersLabel")}>
-              <Stack gap={4}>
-                <Text variant="small" tone="muted">
-                  {tp("membersLabel")}
-                </Text>
-                {members.data === undefined ? (
-                  <Text variant="small" tone="faint">
-                    {members.error === null ? tp("membersLoading") : tp("membersFailed")}
-                  </Text>
-                ) : (
-                  members.data.members
-                    .filter((m) => !m.anonymous)
-                    .map((m) => (
-                      <Checkbox
-                        key={m.accountId}
-                        label={
-                          <PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />
-                        }
-                        checked={memberIds.includes(m.accountId)}
-                        onChange={(on) =>
-                          setMemberIds((cur) =>
-                            on ? [...cur, m.accountId] : cur.filter((x) => x !== m.accountId),
-                          )
-                        }
-                      />
-                    ))
-                )}
-              </Stack>
-            </div>
+            <AdminVisibilityFields
+              orgId={orgId}
+              visibility={visibility}
+              memberIds={memberIds}
+              disabled={create.isPending}
+              onVisibilityChange={setVisibility}
+              onMembersChange={setMemberIds}
+            />
           )}
           <Field
             label={ta("form.modelLabel")}
@@ -305,11 +366,7 @@ export function CreateFromTemplateDialog({
                   action: <LinkButton href={noModelsHint.href}>{ta("form.fixModels")}</LinkButton>,
                 }
               : {})}
-            {...(noModels
-              ? { error: noModelsHint?.error ?? ta("form.noModels") }
-              : data?.model && picked === null
-                ? { help: t(`modelSource.${data.model.source}`) }
-                : {})}
+            {...modelFieldNotice}
           >
             <Select
               name="model"
@@ -326,22 +383,11 @@ export function CreateFromTemplateDialog({
               after={changes.after}
             />
           )}
-          {data === undefined ? (
-            preview.error !== null ? (
-              <Callout
-                tone="fail"
-                action={{ label: t("retry"), onSelect: () => void preview.refetch() }}
-              >
-                {errorMessage(preview.error)}
-              </Callout>
-            ) : (
-              <div role="status" aria-busy="true" aria-label={t("previewLoading")}>
-                <Skeleton rows={3} />
-              </div>
-            )
-          ) : (
-            <PreviewGroups preview={data} />
-          )}
+          <PreviewSection
+            data={data}
+            error={preview.error}
+            onRetry={() => void preview.refetch()}
+          />
         </Stack>
       )}
     </Dialog>
@@ -353,11 +399,12 @@ function useItemRow() {
   const t = useTranslations("agents.fromTemplate");
   return (i: PlanItem, n: number) => {
     const r = reasonKey(i);
+    const meta = r !== null ? t(`reasons.${r}`) : i.reason;
     return {
       id: `${i.kind}-${i.name}-${n}`,
       tag: { label: t(`kinds.${i.kind}`) },
       title: i.name,
-      ...(r !== null ? { meta: t(`reasons.${r}`) } : i.reason ? { meta: i.reason } : {}),
+      ...(meta ? { meta } : {}),
     };
   };
 }

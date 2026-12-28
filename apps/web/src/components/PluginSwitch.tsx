@@ -45,8 +45,11 @@ export type PluginStateLabel = { label: string; tone: "ok" | "warn" | "muted" };
  */
 export type OnState = "platform" | "platformDefault" | "on";
 
-export const onStateOf = (x: { locked: boolean; platformDefault: boolean }): OnState =>
-  x.locked ? "platform" : x.platformDefault ? "platformDefault" : "on";
+export function onStateOf(x: { locked: boolean; platformDefault: boolean }): OnState {
+  if (x.locked) return "platform";
+  if (x.platformDefault) return "platformDefault";
+  return "on";
+}
 
 /** The label of an {@link OnState} (always tone `ok`). */
 export function useOnStateLabel(): (s: OnState) => PluginStateLabel {
@@ -386,8 +389,9 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
     ];
   };
 
-  const dialog =
-    off !== null ? (
+  let dialog: ReactNode = null;
+  if (off !== null) {
+    dialog = (
       <SwitchOffDialog
         orgId={orgId}
         name={nameOf(off.item)}
@@ -398,7 +402,9 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
         onConfirm={() => void confirmOff()}
         onCancel={() => setOff(null)}
       />
-    ) : skillsOff !== null ? (
+    );
+  } else if (skillsOff !== null) {
+    dialog = (
       <Dialog
         open
         onOpenChange={(o) => {
@@ -427,7 +433,8 @@ export function usePluginActions({ orgId, admin }: { orgId: string; admin: boole
       >
         <Text variant="prose">{t("switchOff.skills", { n: skillsOff.skills })}</Text>
       </Dialog>
-    ) : null;
+    );
+  }
   return { actionsOf, dialog, error, busy };
 }
 

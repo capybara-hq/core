@@ -182,12 +182,12 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
   // which web tools the org can serve now (unreadable: none is offered, turned-off ones stay)
   const pointsQ = availableExtensionPointsQuery(orgId);
   const points = useQuery({ ...pointsQ, retryOnMount: retryOnMountOf(pointsQ.queryKey) });
-  const availablePoints: ReadonlySet<string> | undefined =
-    points.data !== undefined
-      ? new Set(points.data.points.filter((p) => p.available).map((p) => p.point))
-      : points.isError
-        ? new Set()
-        : undefined;
+  let availablePoints: ReadonlySet<string> | undefined;
+  if (points.data !== undefined) {
+    availablePoints = new Set(points.data.points.filter((p) => p.available).map((p) => p.point));
+  } else if (points.isError) {
+    availablePoints = new Set();
+  }
   // whether the org's image purpose has a target (unreadable: GenerateImage is not offered, a
   // turned-off one stays)
   const availQ = purposeAvailabilityQuery(orgId);
@@ -428,12 +428,11 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
     const active = new Set(apps.map((a) => a.id));
     // the entries this section switches: the listed builtins, the offered extensions, the active
     // connectors; anything else stays as saved
-    const managed = (r: DisabledToolRef) =>
-      r.kind === "builtin"
-        ? BUILTIN_SET.has(r.name)
-        : r.kind === "plugin"
-          ? offered.has(r.plugin)
-          : active.has(r.connectorId);
+    const managed = (r: DisabledToolRef) => {
+      if (r.kind === "builtin") return BUILTIN_SET.has(r.name);
+      if (r.kind === "plugin") return offered.has(r.plugin);
+      return active.has(r.connectorId);
+    };
     const next: DisabledToolRef[] = [
       ...d.builtins.map((name) => ({ kind: "builtin" as const, name })),
       ...Object.entries(d.extensions)
@@ -537,35 +536,56 @@ function ToolsEdit({ data }: { data: AgentFormData }) {
                   {t("form.connectorPolicyHint")}
                 </Text>
               )}
-              {openGroup.tools === null ? (
-                openGroup.readError ? (
-                  <Text variant="prose" tone="muted">
-                    {t("form.connectorToolsUnreadable")}
-                  </Text>
-                ) : (
-                  <Text variant="prose" tone="muted">
-                    {t("form.loadingTools")}
-                  </Text>
-                )
-              ) : openGroup.tools.length === 0 ? (
-                <EmptyState size="panel" text={t("form.groupNoTools")} />
-              ) : (
-                <ToolPolicyList
-                  label={t("form.sheetTools", { name: openGroup.name })}
-                  policyOptions={openGroup.personal ? connectorPolicyOptions : policyOptions}
-                  disabled={save.pending}
-                  rows={rowsOf(openGroup.tools)}
-                  onCheck={(key, on) => openGroup.onCheck(namesOf(openGroup, [key]), on)}
-                  onCheckAll={(keys, on) => openGroup.onCheck(namesOf(openGroup, keys), on)}
-                  onPolicy={setPolicy}
-                  search={openGroup.tools.length > 8}
-                />
-              )}
+              <GroupToolsSheetContent
+                group={openGroup}
+                policyOptions={openGroup.personal ? connectorPolicyOptions : policyOptions}
+                disabled={save.pending}
+                rowsOf={rowsOf}
+                onPolicy={setPolicy}
+              />
             </Stack>
           </Sheet>
         )}
       </Stack>
     </AgentSectionFrame>
+  );
+}
+
+function GroupToolsSheetContent({
+  group,
+  policyOptions,
+  disabled,
+  rowsOf,
+  onPolicy,
+}: {
+  group: Group;
+  policyOptions: { value: string; label: string }[];
+  disabled: boolean;
+  rowsOf(tools: GroupTool[]): ToolPolicyRow[];
+  onPolicy(key: string, v: string): void;
+}) {
+  const t = useTranslations("agents");
+  if (group.tools === null) {
+    return (
+      <Text variant="prose" tone="muted">
+        {group.readError ? t("form.connectorToolsUnreadable") : t("form.loadingTools")}
+      </Text>
+    );
+  }
+  if (group.tools.length === 0) {
+    return <EmptyState size="panel" text={t("form.groupNoTools")} />;
+  }
+  return (
+    <ToolPolicyList
+      label={t("form.sheetTools", { name: group.name })}
+      policyOptions={policyOptions}
+      disabled={disabled}
+      rows={rowsOf(group.tools)}
+      onCheck={(key, on) => group.onCheck(namesOf(group, [key]), on)}
+      onCheckAll={(keys, on) => group.onCheck(namesOf(group, keys), on)}
+      onPolicy={onPolicy}
+      search={group.tools.length > 8}
+    />
   );
 }
 

@@ -110,17 +110,15 @@ export function SaveFeedback({
   const t = useTranslations("agents");
   const errorMessage = useErrorMessage();
   const { error } = save;
-  return (
-    <>
-      {error === null ? null : error instanceof ApiClientError && CONFLICT_CODES.has(error.code) ? (
-        <Callout tone="fail" action={{ label: t("page.reload"), onSelect: onReload }}>
-          {errorMessage(error)}
-        </Callout>
-      ) : (
-        <FormError message={errorMessage(error)} extra={extra} />
-      )}
-    </>
-  );
+  if (error === null) return null;
+  if (error instanceof ApiClientError && CONFLICT_CODES.has(error.code)) {
+    return (
+      <Callout tone="fail" action={{ label: t("page.reload"), onSelect: onReload }}>
+        {errorMessage(error)}
+      </Callout>
+    );
+  }
+  return <FormError message={errorMessage(error)} extra={extra} />;
 }
 
 /** The options of {@link useSectionActionRow}'s row. */

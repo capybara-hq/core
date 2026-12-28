@@ -337,7 +337,11 @@ function ReplaceableSlots({
               ]}
               onChange={(e) => {
                 const v = e.target.value;
-                save(s.slot, v === BUILTIN ? (org ? { use: null } : null) : { use: v });
+                if (v === BUILTIN) {
+                  save(s.slot, org ? { use: null } : null);
+                } else {
+                  save(s.slot, { use: v });
+                }
               }}
             />
           ),
@@ -350,10 +354,10 @@ function ReplaceableSlots({
             header: t("columns.source"),
             tone: "muted",
             interactive: canEdit,
-            cell: (s: UiArrangementSingleSlot) =>
-              s.followsPlatform ? (
-                t("followsPlatform")
-              ) : canEdit ? (
+            cell: (s: UiArrangementSingleSlot) => {
+              if (s.followsPlatform) return t("followsPlatform");
+              if (!canEdit) return t("orgOwn");
+              return (
                 <Stack direction="row" gap={8} align="center">
                   <Text tone="muted">{t("orgOwn")}</Text>
                   <Button
@@ -366,9 +370,8 @@ function ReplaceableSlots({
                     {t("resetOrg")}
                   </Button>
                 </Stack>
-              ) : (
-                t("orgOwn")
-              ),
+              );
+            },
           } satisfies Column<UiArrangementSingleSlot>,
         ]
       : []),

@@ -215,12 +215,15 @@ export function TemplatePage({
     count: `${source(template, orgId)} · v${template.version}`,
     actions,
   };
-  const notice: ReactNode =
-    switchError !== undefined ? (
+  let notice: ReactNode = null;
+  if (switchError !== undefined) {
+    notice = (
       <Callout tone="fail">
         <FormError message={switchError.message} extra={switchError.extra} />
       </Callout>
-    ) : off ? (
+    );
+  } else if (off) {
+    notice = (
       <Callout
         tone="warn"
         {...(enable?.onSelect !== undefined
@@ -229,7 +232,8 @@ export function TemplatePage({
       >
         {admin ? t("off.ownerAdmin") : t("off.owner")}
       </Callout>
-    ) : null;
+    );
+  }
   const value: TemplatePageValue = {
     orgId,
     template,

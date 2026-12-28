@@ -164,6 +164,23 @@ export function OrgPluginUploadDialog({
     }
   };
 
+  let scopeBody: React.ReactNode = null;
+  if (known && review !== null) {
+    scopeBody =
+      existing === undefined ? (
+        <SwitchField
+          label={t("shareable")}
+          checked={shareable}
+          onChange={setShareable}
+          disabled={busy}
+        />
+      ) : (
+        <Text variant="prose" tone="muted">
+          {t("newVersion", { name: review.name })}
+        </Text>
+      );
+  }
+
   return (
     <Dialog
       open
@@ -219,18 +236,7 @@ export function OrgPluginUploadDialog({
           review !== null && (
             <>
               <ContentSection title={t("scope")} description={t("scopeOnly")}>
-                {!known ? null : existing === undefined ? (
-                  <SwitchField
-                    label={t("shareable")}
-                    checked={shareable}
-                    onChange={setShareable}
-                    disabled={busy}
-                  />
-                ) : (
-                  <Text variant="prose" tone="muted">
-                    {t("newVersion", { name: review.name })}
-                  </Text>
-                )}
+                {scopeBody}
               </ContentSection>
               {staged.update !== null && (
                 <ContentSection title={t("updateTitle")}>
