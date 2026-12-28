@@ -144,6 +144,8 @@ describe("goBack settles on the new route, not on a frame", () => {
     });
     void goBack().then(settled);
     await popped;
+    // Drain promise reactions from later popstate listeners before the next task.
+    await Promise.resolve();
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(0);
     return settled;
