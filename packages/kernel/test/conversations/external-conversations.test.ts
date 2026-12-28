@@ -810,9 +810,10 @@ describe("later calls", () => {
         fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
       );
     const completed = { ...ended, contextWindow: zero };
-    const completedReply = { messageIds: ["private-reply-id"] };
-    await append([{ type: "external_turn", payload: { ...completed, completedReply } }]);
-    await append([{ type: "external_turn", payload: completed }]);
+    const proof = { completedReply: { messageIds: ["private-reply-id"] } };
+    const turn: ExternalEvent = { type: "external_turn", payload: { ...completed, ...proof } };
+    await append([turn]);
+    await append([turn]);
     await append([
       { type: "external_turn", payload: { ...ended, contextWindow: { ...over, extra: "drop" } } },
       { type: "external_turn", payload: { ...failed, contextWindow: over } },
