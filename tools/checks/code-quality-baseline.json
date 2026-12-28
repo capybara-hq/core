@@ -1433,11 +1433,6 @@
     "lines": 1094,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/dial-in/relay.ts": {
-    "lines": 1627,
-    "complexFunctions": 4,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/erasure/account-batches.ts": {
     "complexFunctions": 1
   },
