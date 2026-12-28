@@ -2223,7 +2223,12 @@ a.cb-object-name:hover {
       min-height: var(--cb-control-default);
       margin-block: calc((var(--cb-touch-hit) - var(--cb-control-default)) / 2);
       padding-inline: var(--cb-space-3);
-      font-size: 13px;
+      font-size: var(--cb-type-body-size);
+
+      @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+        font-size: var(--cb-type-small-size);
+      }
+
       white-space: normal;
       overflow-wrap: anywhere;
 
