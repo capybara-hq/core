@@ -3357,6 +3357,34 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
       else expect(link).toBeNull();
     },
   );
+  it("removes the host approval link only after the same Codex turn completes", async () => {
+    apiExternal(
+      "running",
+      [
+        log[0] as never,
+        x(2, "external_turn", { state: "failed", code: "host_consent_missing" }),
+        x(3, "external_notice", { noticeId: "version", code: "version_unverified" }),
+        x(4, "external_message", { messageId: "m1", role: "assistant", text: "Fixed it." }),
+      ],
+      {
+        [`GET ${BASE}`]: () => json(200, external("running", "codex")),
+      },
+    );
+    const { container } = await renderChat("en");
+    const device = { name: "View device" };
+    expect((await screen.findByRole("link", device)).getAttribute("href")).toContain("/devices/d1");
+    expect(container.textContent).toContain(en.chat.external.failures.host_consent_missing);
+    const es = FakeEventSource.instances[0] as FakeEventSource;
+    act(() =>
+      es.emit("event", x(5, "external_turn", { state: "ended", turnId: "u1", treeId: "tree" })),
+    );
+    expect(container.querySelector('[data-part="run-status"][data-status="ok"]')).toBeTruthy();
+    expect(screen.queryByRole("link", device)).toBeNull();
+    expect(container.textContent).not.toContain(en.chat.external.failures.host_consent_missing);
+    expect(container.textContent).toContain(en.chat.external.notices.version_unverified);
+    expect(screen.getByText("Fixed it.")).toBeTruthy();
+    expect(container.querySelectorAll('[data-entry="run"]')).toHaveLength(1);
+  });
   it.each(["quota", "rate_limit"])("links %s to remaining quota", async (code) => {
     apiExternal("idle", [log[0] as never, x(2, "external_turn", { state: "failed", code })]);
     await renderChat("en");

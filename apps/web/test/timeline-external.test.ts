@@ -290,3 +290,81 @@ describe("local launch failure details", () => {
     expect(rows([fallback(2), detail(3)], "copilot")).toHaveLength(2);
   });
 });
+
+describe("local host approval recovery", () => {
+  const first = user(1, "first", "hello");
+  const missing = (extra = {}) =>
+    ev(2, "external_turn", { state: "failed", code: "host_consent_missing", ...extra });
+  const notice = ev(3, "external_notice", { noticeId: "version", code: "version_unverified" });
+  const reply = msg(4, "answer", "Hello");
+  const end = (extra = {}) =>
+    ev(5, "external_turn", { state: "ended", turnId: "first", treeId: "tree", ...extra });
+  const pending = [first, missing(), notice, reply];
+  const approval = { kind: "run", status: "failed", failureCode: "host_consent_missing" };
+
+  it("keeps the device link until the first delivery succeeds, even on replay", () => {
+    expect(buildExternalTimeline(pending, "codex")[1]).toMatchObject({
+      ...approval,
+      localAgent: "codex",
+    });
+    const events = [
+      ...pending,
+      end(),
+      user(6, "next", "again"),
+      ev(7, "external_turn", { state: "failed", code: "host_consent_missing" }),
+    ].toReversed();
+    const original = structuredClone(events);
+    expect(buildExternalTimeline(events, "codex")).toMatchObject([
+      { kind: "user" },
+      { kind: "external-notice", code: "version_unverified" },
+      { kind: "prose", text: "Hello", responseSeq: 4 },
+      { kind: "run", status: "ok" },
+      { kind: "user" },
+      { ...approval, key: "ext-turn:7", localAgent: "codex" },
+    ]);
+    expect(events).toEqual(original);
+    expect(buildExternalTimeline(events)[1]).toMatchObject(approval);
+  });
+
+  it.each([
+    ["partial history", pending.slice(1)],
+    ["gap", [first, missing(), reply]],
+    ["no reply", [first, missing(), notice, msg(4, "answer", " ")]],
+    ["competing input", [first, missing(), user(3, "next", "queued"), reply]],
+    ["duplicate failure", [first, missing(), { ...missing(), seq: 3 }, reply]],
+    ["duplicate completion", [...pending, end()]],
+    ["conflicting completion", [...pending, { ...end({ treeId: "other" }), seq: 6 }]],
+    ["other conversation", [first, missing(), notice, { ...reply, conversationId: "other" }]],
+    ["missing reply identity", [first, missing(), notice, msg(4, "", "Hello")]],
+    ["wrong delivery", [{ ...user(2, "first", "hello"), seq: 1 }, missing(), notice, reply]],
+    [
+      "another failure",
+      [first, missing(), ev(3, "external_turn", { state: "failed", code: "policy" }), reply],
+    ],
+    ["empty message id", [user(1, "", "hello"), missing(), notice, reply]],
+    ["bound failure", [first, missing({ turnId: "first" }), notice, reply]],
+    ["identified tree", [first, missing({ treeId: "tree" }), notice, reply]],
+    ["diagnostic", [first, missing({ diagnostic: "denied" }), notice, reply]],
+  ] as const)("keeps the approval failure with %s", (_, events) => {
+    expect(buildExternalTimeline([...events, end()], "codex")).toContainEqual(
+      expect.objectContaining({ ...approval, key: "ext-turn:2" }),
+    );
+  });
+
+  it.each([
+    { turnId: "other" },
+    { turnId: undefined },
+    { treeId: undefined },
+    { treeId: " " },
+    { code: "policy" },
+    { state: "failed", code: "policy" },
+  ])("requires an exact successful turn (%j)", (extra) => {
+    expect(buildExternalTimeline([...pending, end(extra)], "codex")[1]).toMatchObject(approval);
+  });
+
+  it("preserves other launch failures after success", () => {
+    expect(
+      buildExternalTimeline([first, missing({ code: "policy" }), notice, reply, end()], "codex")[1],
+    ).toMatchObject({ ...approval, failureCode: "policy" });
+  });
+});
