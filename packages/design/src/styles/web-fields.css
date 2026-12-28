@@ -5,7 +5,7 @@
     :where(main, [role="dialog"], .cb-field, body:not(:has(main))) {
     & :is(.cb-input, .cb-select, .cb-stepper, .cb-slider-number):not(:where(.cb-composer *)),
     &
-      .cb-btn:not(.cb-icon-btn):not(
+      .cb-btn:not(.cb-icon-btn, .cb-sheet-open):not(
         :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
       ) {
       --cb-control-dense: 28px;
@@ -19,7 +19,7 @@
     }
 
     &
-      .cb-btn:not(.cb-icon-btn):not(
+      .cb-btn:not(.cb-icon-btn, .cb-sheet-open):not(
         :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
       ) {
       --cb-visible-height: var(--cb-control-default);
@@ -46,7 +46,7 @@
     }
 
     &
-      .cb-btn:not(.cb-icon-btn):not(
+      .cb-btn:not(.cb-icon-btn, .cb-sheet-open):not(
         :where(.cb-actionrow *, .cb-composer *, [data-template="ConversationPage"] *)
       )::after,
     & :is(.cb-select, .cb-stepper-btn, .cb-slider):not(:where(.cb-composer *))::after {

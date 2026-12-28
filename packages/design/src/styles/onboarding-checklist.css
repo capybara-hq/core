@@ -155,6 +155,8 @@
   grid-auto-columns: minmax(0, 1fr);
 }
 .cb-onboarding-list[data-layout="stacked"] .cb-onboarding-row-actions > .cb-btn {
+  /* The full hit area is already inside each wrapped action. */
+  margin-block: 0;
   height: auto;
   min-height: var(--cb-touch-hit);
   white-space: normal;

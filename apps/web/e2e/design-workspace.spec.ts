@@ -428,6 +428,20 @@ for (const hasTouch of [false, true]) {
     });
 
     if (hasTouch) {
+      test("sheet header icon links stay square beside the close button", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto("/dev/ui/overlays/sheet");
+        const actions = page.locator(".cb-sheet-actions");
+        const link = actions.locator(".cb-sheet-open");
+        await expect(link).toBeVisible();
+        for (const width of [390, 720, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          await expect(link).toHaveCSS("width", "44px");
+          await expect(link).toHaveCSS("height", "44px");
+          await expect(actions.getByRole("button")).toHaveCSS("height", "44px");
+        }
+      });
+
       test("number fields keep the focus and disabled paint inside their touch area", async ({
         page,
       }) => {
