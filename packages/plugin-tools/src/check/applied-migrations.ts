@@ -32,6 +32,19 @@ export function migrationFileMatcher(dirGlobs: string[]): MigrationFilePredicate
  * entry on a migration (`isMigration`), or an `R` entry whose source is a migration, is reported.
  * `A` and `C` (a new file) are not.
  */
+const MIGRATION_CHANGE_LABELS: Record<string, string> = {
+  D: "deleted",
+  R: "renamed",
+  T: "changed type",
+};
+
+function addedPathFromNameStatus(parts: string[]): string | undefined {
+  const kind = parts[0]?.[0];
+  if (kind === "A") return parts[1];
+  if (kind === "C" || kind === "R") return parts[2];
+  return undefined;
+}
+
 export function checkAppliedMigrations(
   nameStatus: string,
   isMigration: MigrationFilePredicate,
@@ -43,14 +56,7 @@ export function checkAppliedMigrations(
     const kind = status[0];
     if (kind === "A" || kind === "C") continue;
     if (!isMigration(from)) continue;
-    const what =
-      kind === "D"
-        ? "deleted"
-        : kind === "R"
-          ? "renamed"
-          : kind === "T"
-            ? "changed type"
-            : "edited";
+    const what = (kind !== undefined ? MIGRATION_CHANGE_LABELS[kind] : undefined) ?? "edited";
     findings.push({
       file: from,
       line: 1,
@@ -121,8 +127,7 @@ export function checkMigrationNumbers(
   for (const line of nameStatus.split("\n")) {
     if (line === "") continue;
     const parts = line.split("\t");
-    const kind = parts[0]?.[0];
-    const added = kind === "A" ? parts[1] : kind === "C" || kind === "R" ? parts[2] : undefined;
+    const added = addedPathFromNameStatus(parts);
     if (added === undefined || !isMigration(added)) continue;
     const slash = added.lastIndexOf("/");
     const dir = slash < 0 ? "" : added.slice(0, slash);

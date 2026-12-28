@@ -85,7 +85,13 @@ export async function readTree(
     );
   }
   if (files.size === 0) throw new Error(`no files under ${path}`);
-  return new Map([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return new Map(
+    [...files.entries()].sort(([a], [b]) => {
+      if (a < b) return -1;
+      if (a > b) return 1;
+      return 0;
+    }),
+  );
 }
 
 /**
@@ -141,6 +147,106 @@ const message = (e: unknown) => {
   return m.split("\n")[0] ?? m;
 };
 
+type AddFinding = (rule: string, msg: string) => void;
+
+function readBootstrapManifest(file: string, add: AddFinding): BootstrapExtraManifest | undefined {
+  try {
+    const parsed = parseBootstrapExtraManifest(JSON.parse(readFileSync(file, "utf8")));
+    if ("errors" in parsed) {
+      for (const e of parsed.errors) add("bootstrap-extra-invalid", e);
+      return undefined;
+    }
+    return parsed.manifest;
+  } catch (e) {
+    add("bootstrap-extra-invalid", message(e));
+    return undefined;
+  }
+}
+
+async function processGitEntry(
+  e: BootstrapGitEntry,
+  head: string | undefined,
+  opts: BootstrapExtraOptions,
+  result: BootstrapExtraResult,
+  add: AddFinding,
+): Promise<void> {
+  const commit = head ?? e.commit;
+  let files: Map<string, Uint8Array>;
+  try {
+    files = await readTree(opts.root, commit, e.path);
+  } catch (err) {
+    add("bootstrap-extra-path", `${e.name}: cannot read ${e.path} at ${commit}: ${message(err)}`);
+    return;
+  }
+  const pack = await packPackageTgz(files);
+  const integrity = integrityOf(pack);
+  result.findings.push(...(await pinReviewFindings(opts.file, e.name, pack)));
+  if (!opts.write) {
+    if (integrity !== e.integrity) {
+      add(
+        "bootstrap-extra-integrity",
+        `${e.name}: ${e.path} at ${e.commit} packs to ${integrity}, not the pinned ${e.integrity}`,
+      );
+    }
+    return;
+  }
+  // The kernel's own reading of the tree (capybara, Claude Code or skills-only plugin), so the
+  // version pinned is the one its import checks: a Claude Code plugin's manifest version, else
+  // (and for a skills-only tree) the entry's own
+  let version: string;
+  try {
+    const plugin = readBootstrapGitPlugin(files, e);
+    if (plugin.name !== e.name) {
+      throw new Error(`the tree is plugin ${plugin.name}, not ${e.name}`);
+    }
+    version = plugin.version;
+  } catch (err) {
+    add("bootstrap-extra-path", `${e.name}: ${e.path}: ${message(err)}`);
+    return;
+  }
+  if (e.commit !== commit || e.version !== version || e.integrity !== integrity) {
+    result.updated.push(e.name);
+  }
+  e.commit = commit;
+  e.version = version;
+  e.integrity = integrity;
+  if (opts.out !== undefined) {
+    mkdirSync(opts.out, { recursive: true });
+    const name = `${e.name}-${version}.tgz`;
+    writeFileSync(join(opts.out, name), pack);
+    result.packs.push(name);
+  }
+}
+
+async function checkNpmEntries(
+  plugins: BootstrapExtraManifest["plugins"],
+  file: string,
+  findings: Finding[],
+  add: AddFinding,
+): Promise<void> {
+  const token = process.env.CAPYBARA_PACKAGES__NPM_TOKEN;
+  for (const e of plugins) {
+    if (e.source !== "npm") continue;
+    try {
+      const r = await fetchNpmTarball(e.npm, e.version, registryUrl(), {
+        ...(token !== undefined && token !== "" && { token }),
+      });
+      const actual = integrityOf(r.bytes);
+      if (r.distIntegrity !== e.integrity || actual !== e.integrity) {
+        add(
+          "bootstrap-extra-integrity",
+          `${e.name}: ${e.npm}@${e.version} on the registry is ${actual} (dist ${r.distIntegrity ?? "none"}), not the pinned ${e.integrity}`,
+        );
+        // bytes that are not the pin are never unpacked
+        continue;
+      }
+      findings.push(...(await pinReviewFindings(file, e.name, r.bytes)));
+    } catch (err) {
+      add("bootstrap-extra-integrity", `${e.name}: ${message(err)}`);
+    }
+  }
+}
+
 /**
  * Checks (or, with `write`, pins) the extra bootstrap manifest: it parses; each `git` entry's tree
  * at `commit` packs with the kernel's `packPackageTgz` to `integrity`; with `network`, `npm`
@@ -156,20 +262,11 @@ export async function syncBootstrapExtra(
 ): Promise<BootstrapExtraResult> {
   const findings: Finding[] = [];
   const result: BootstrapExtraResult = { findings, packs: [], updated: [] };
-  const add = (rule: string, msg: string) =>
+  const add: AddFinding = (rule, msg) =>
     findings.push({ file: opts.file, line: 1, rule, message: msg });
-  let manifest: BootstrapExtraManifest;
-  try {
-    const parsed = parseBootstrapExtraManifest(JSON.parse(readFileSync(opts.file, "utf8")));
-    if ("errors" in parsed) {
-      for (const e of parsed.errors) add("bootstrap-extra-invalid", e);
-      return result;
-    }
-    manifest = parsed.manifest;
-  } catch (e) {
-    add("bootstrap-extra-invalid", message(e));
-    return result;
-  }
+  const manifest = readBootstrapManifest(opts.file, add);
+  if (manifest === undefined) return result;
+
   let head: string | undefined;
   if (opts.write) {
     try {
@@ -186,80 +283,15 @@ export async function syncBootstrapExtra(
     add("bootstrap-extra-invalid", `no marketplace ${opts.marketplace} in the manifest`);
     return result;
   }
-  const git_ = manifest.plugins.filter(
+  const gitEntries = manifest.plugins.filter(
     (e): e is BootstrapGitEntry =>
       e.source === "git" && (opts.marketplace === undefined || e.marketplace === opts.marketplace),
   );
-  for (const e of git_) {
-    const commit = head ?? e.commit;
-    let files: Map<string, Uint8Array>;
-    try {
-      files = await readTree(opts.root, commit, e.path);
-    } catch (err) {
-      add("bootstrap-extra-path", `${e.name}: cannot read ${e.path} at ${commit}: ${message(err)}`);
-      continue;
-    }
-    const pack = await packPackageTgz(files);
-    const integrity = integrityOf(pack);
-    findings.push(...(await pinReviewFindings(opts.file, e.name, pack)));
-    if (!opts.write) {
-      if (integrity !== e.integrity) {
-        add(
-          "bootstrap-extra-integrity",
-          `${e.name}: ${e.path} at ${e.commit} packs to ${integrity}, not the pinned ${e.integrity}`,
-        );
-      }
-      continue;
-    }
-    // The kernel's own reading of the tree (capybara, Claude Code or skills-only plugin), so the
-    // version pinned is the one its import checks: a Claude Code plugin's manifest version, else
-    // (and for a skills-only tree) the entry's own
-    let version: string;
-    try {
-      const plugin = readBootstrapGitPlugin(files, e);
-      if (plugin.name !== e.name) {
-        throw new Error(`the tree is plugin ${plugin.name}, not ${e.name}`);
-      }
-      version = plugin.version;
-    } catch (err) {
-      add("bootstrap-extra-path", `${e.name}: ${e.path}: ${message(err)}`);
-      continue;
-    }
-    if (e.commit !== commit || e.version !== version || e.integrity !== integrity) {
-      result.updated.push(e.name);
-    }
-    e.commit = commit;
-    e.version = version;
-    e.integrity = integrity;
-    if (opts.out !== undefined) {
-      mkdirSync(opts.out, { recursive: true });
-      const name = `${e.name}-${version}.tgz`;
-      writeFileSync(join(opts.out, name), pack);
-      result.packs.push(name);
-    }
+  for (const e of gitEntries) {
+    await processGitEntry(e, head, opts, result, add);
   }
   if (opts.network) {
-    const token = process.env.CAPYBARA_PACKAGES__NPM_TOKEN;
-    for (const e of manifest.plugins) {
-      if (e.source !== "npm") continue;
-      try {
-        const r = await fetchNpmTarball(e.npm, e.version, registryUrl(), {
-          ...(token !== undefined && token !== "" && { token }),
-        });
-        const actual = integrityOf(r.bytes);
-        if (r.distIntegrity !== e.integrity || actual !== e.integrity) {
-          add(
-            "bootstrap-extra-integrity",
-            `${e.name}: ${e.npm}@${e.version} on the registry is ${actual} (dist ${r.distIntegrity ?? "none"}), not the pinned ${e.integrity}`,
-          );
-          // bytes that are not the pin are never unpacked
-          continue;
-        }
-        findings.push(...(await pinReviewFindings(opts.file, e.name, r.bytes)));
-      } catch (err) {
-        add("bootstrap-extra-integrity", `${e.name}: ${message(err)}`);
-      }
-    }
+    await checkNpmEntries(manifest.plugins, opts.file, findings, add);
   }
   if (opts.write && findings.every((f) => f.severity === "warning")) {
     writeFileSync(opts.file, `${JSON.stringify(manifest, null, 2)}\n`);

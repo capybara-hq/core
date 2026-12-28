@@ -58,12 +58,12 @@ export async function releaseCommand(args: string[], cwd: string): Promise<numbe
   const dryRun = values["dry-run"];
   // The repository's marketplace is the default, so no workflow can forget the integrity gate.
   const own = join(root, MARKETPLACE_FILE);
-  const marketplace =
-    values.marketplace !== undefined
-      ? resolve(cwd, values.marketplace)
-      : existsSync(own)
-        ? own
-        : undefined;
+  let marketplace: string | undefined;
+  if (values.marketplace !== undefined) {
+    marketplace = resolve(cwd, values.marketplace);
+  } else if (existsSync(own)) {
+    marketplace = own;
+  }
   const output = (published: number) => {
     const ghOut = process.env.GITHUB_OUTPUT;
     if (ghOut !== undefined && ghOut !== "") appendFileSync(ghOut, `published=${published}\n`);

@@ -161,6 +161,13 @@ function unchain(n: Node): Node {
   return cur;
 }
 
+function memberPropertyName(e: Node): unknown {
+  const p = e.property as Node;
+  if (e.computed) return stringValue(p);
+  if (p.type === "Identifier") return p.name;
+  return undefined;
+}
+
 /**
  * The field names a `url` argument reads: a bare identifier (`url: baseUrl`, also one bound by
  * destructuring), the last property of a member chain rooted in an identifier (`config.baseUrl`,
@@ -178,8 +185,7 @@ function namesIn(expr: Node, out = new Set<string>()): Set<string> {
     case "MemberExpression": {
       let obj = unchain(e.object as Node);
       while (obj.type === "MemberExpression") obj = unchain(obj.object as Node);
-      const p = e.property as Node;
-      const name = e.computed ? stringValue(p) : p.type === "Identifier" ? p.name : undefined;
+      const name = memberPropertyName(e);
       if (
         (obj.type === "Identifier" || obj.type === "ThisExpression") &&
         typeof name === "string"
@@ -237,6 +243,47 @@ function resultUsed(call: Node, ancestors: Node[]): boolean {
   return true;
 }
 
+function collectRouterImports(program: Node): {
+  locals: Set<string>;
+  namespaces: Set<string>;
+} {
+  const locals = new Set<string>();
+  const namespaces = new Set<string>();
+  for (const stmt of program.body as Node[]) {
+    if (stmt.type !== "ImportDeclaration" || (stmt.source as Node).value !== SDK) continue;
+    for (const s of stmt.specifiers as Node[]) {
+      const local = (s.local as Node).name as string;
+      if (s.type === "ImportNamespaceSpecifier") {
+        namespaces.add(local);
+      } else if (s.type === "ImportSpecifier") {
+        const imported = s.imported as Node;
+        const name = imported.type === "Identifier" ? imported.name : imported.value;
+        if (name === ROUTER) locals.add(local);
+      }
+    }
+  }
+  return { locals, namespaces };
+}
+
+function isRouterCallee(callee: Node, locals: Set<string>, namespaces: Set<string>): boolean {
+  const c = unwrap(callee);
+  if (c.type === "Identifier") return locals.has(c.name as string);
+  if (c.type !== "MemberExpression") return false;
+  const obj = unwrap(c.object as Node);
+  const p = c.property as Node;
+  const name = c.computed ? stringValue(p) : p.name;
+  return obj.type === "Identifier" && namespaces.has(obj.name as string) && name === ROUTER;
+}
+
+function collectUrlNamesFromRouterCall(node: Node, out: Set<string>): void {
+  const arg = (node.arguments as Node[])[1];
+  const opts = arg === undefined ? undefined : unwrap(arg);
+  if (opts?.type !== "ObjectExpression") return;
+  for (const p of opts.properties as Node[]) {
+    if (propName(p) === "url") namesIn(p.value as Node, out);
+  }
+}
+
 /**
  * The names the `url` argument of every used `configUrlFetch(net, { url, … })` call reads, where
  * `configUrlFetch` is imported from the SDK (named, renamed or through a namespace import); a
@@ -245,30 +292,8 @@ function resultUsed(call: Node, ancestors: Node[]): boolean {
 function routedNames(files: ParsedFile[]): Set<string> {
   const out = new Set<string>();
   for (const f of files) {
-    const locals = new Set<string>();
-    const namespaces = new Set<string>();
-    for (const stmt of f.program.body as Node[]) {
-      if (stmt.type !== "ImportDeclaration" || (stmt.source as Node).value !== SDK) continue;
-      for (const s of stmt.specifiers as Node[]) {
-        const local = (s.local as Node).name as string;
-        if (s.type === "ImportNamespaceSpecifier") namespaces.add(local);
-        else if (s.type === "ImportSpecifier") {
-          const imported = s.imported as Node;
-          const name = imported.type === "Identifier" ? imported.name : imported.value;
-          if (name === ROUTER) locals.add(local);
-        }
-      }
-    }
+    const { locals, namespaces } = collectRouterImports(f.program);
     if (locals.size === 0 && namespaces.size === 0) continue;
-    const isRouter = (callee: Node): boolean => {
-      const c = unwrap(callee);
-      if (c.type === "Identifier") return locals.has(c.name as string);
-      if (c.type !== "MemberExpression") return false;
-      const obj = unwrap(c.object as Node);
-      const p = c.property as Node;
-      const name = c.computed ? stringValue(p) : p.name;
-      return obj.type === "Identifier" && namespaces.has(obj.name as string) && name === ROUTER;
-    };
     const ancestors: Node[] = [];
     const visit = (n: unknown): void => {
       if (Array.isArray(n)) {
@@ -279,16 +304,10 @@ function routedNames(files: ParsedFile[]): Set<string> {
       const node = n as Node;
       if (
         node.type === "CallExpression" &&
-        isRouter(node.callee as Node) &&
+        isRouterCallee(node.callee as Node, locals, namespaces) &&
         resultUsed(node, ancestors)
       ) {
-        const arg = (node.arguments as Node[])[1];
-        const opts = arg === undefined ? undefined : unwrap(arg);
-        if (opts?.type === "ObjectExpression") {
-          for (const p of opts.properties as Node[]) {
-            if (propName(p) === "url") namesIn(p.value as Node, out);
-          }
-        }
+        collectUrlNamesFromRouterCall(node, out);
       }
       ancestors.push(node);
       for (const [k, v] of Object.entries(node)) {
@@ -376,68 +395,77 @@ function declaration(files: ParsedFile[], field: Field, fallback: string): [stri
  *
  * A plugin that does not bundle or import is left to "Plugin pack", which reports it.
  */
+function parseNonTestFiles(dir: string): ParsedFile[] {
+  const files: ParsedFile[] = [];
+  for (const { file, isTest } of listSourceFiles(dir)) {
+    if (isTest) continue;
+    const parsed = parseFile(file);
+    if (!isParseError(parsed)) files.push(parsed);
+  }
+  return files;
+}
+
+async function checkPluginConfigClassification(dir: string, findings: Finding[]): Promise<void> {
+  const index = join(dir, "src/index.ts");
+  if (!existsSync(index)) return;
+  let ext: Awaited<ReturnType<typeof importPluginExtension>>;
+  try {
+    ext = await importPluginExtension(dir);
+  } catch {
+    return;
+  }
+  const schema = extensionConfigSchemas(ext.config, ext.provides ?? []).schemas.deployment;
+  const keys = overridableKeys(schema);
+  if (keys.length === 0) return;
+
+  const calls = findCtxCalls(dir);
+  const provided = (ext.provides ?? []).map((p) => String(p).split("@")[0] ?? "");
+  const bound =
+    calls.tools ||
+    calls.ui ||
+    calls.hooks ||
+    provided.some((p) => (ORG_BOUND_POINTS as readonly string[]).includes(p));
+  if (!bound) {
+    const names = keys.map(([k]) => k).join(", ");
+    findings.push({
+      file: index,
+      line: 1,
+      rule: "plugin-config-unbound",
+      message: `deployment config field ${names} can be overridden by an org, but the extension registers no tool, ui view, action or hook and provides no org-bound extension point (${ORG_BOUND_POINTS.join(", ")}), so an org's value never reaches it: mark ${names} platformOnly (or the whole schema: platformOnly(z.object({ … })))`,
+    });
+  }
+
+  const urls: Field[] = [];
+  const named: Field[] = [];
+  for (const [key, node] of keys) classifyKey(key, node, schema as Schema, urls, named);
+  if (urls.length === 0 && named.length === 0) return;
+  const files = parseNonTestFiles(dir);
+  const routed = routedNames(files);
+  for (const u of urls) {
+    if (routed.has(u.leaf)) continue;
+    const [file, line] = declaration(files, u, index);
+    findings.push({
+      file,
+      line,
+      rule: "plugin-org-url-net",
+      message: `overridable deployment config URL ${u.path} is not read by any ${ROUTER}(net, { url }) call from ${SDK}, so an org's value would reach the network unguarded: build the fetch with ${ROUTER}(ctx.net, { url: config.${u.leaf}, platform, orgId }), or mark ${u.key} platformOnly`,
+    });
+  }
+  for (const n of named) {
+    const [file, line] = declaration(files, n, index);
+    findings.push({
+      file,
+      line,
+      rule: "plugin-org-url-net",
+      message: `overridable deployment config field ${n.path} is named like a URL but is not declared as one (format "uri"): declare it z.url() so it is checked to go through ${ROUTER}, or mark ${n.key} platformOnly`,
+    });
+  }
+}
+
 export async function checkConfigClassification(pluginDirs: string[]): Promise<Finding[]> {
   const findings: Finding[] = [];
   for (const dir of pluginDirs) {
-    const index = join(dir, "src/index.ts");
-    if (!existsSync(index)) continue;
-    let ext: Awaited<ReturnType<typeof importPluginExtension>>;
-    try {
-      ext = await importPluginExtension(dir);
-    } catch {
-      continue;
-    }
-    const schema = extensionConfigSchemas(ext.config, ext.provides ?? []).schemas.deployment;
-    const keys = overridableKeys(schema);
-    if (keys.length === 0) continue;
-
-    const calls = findCtxCalls(dir);
-    const provided = (ext.provides ?? []).map((p) => String(p).split("@")[0] ?? "");
-    const bound =
-      calls.tools ||
-      calls.ui ||
-      calls.hooks ||
-      provided.some((p) => (ORG_BOUND_POINTS as readonly string[]).includes(p));
-    if (!bound) {
-      const names = keys.map(([k]) => k).join(", ");
-      findings.push({
-        file: index,
-        line: 1,
-        rule: "plugin-config-unbound",
-        message: `deployment config field ${names} can be overridden by an org, but the extension registers no tool, ui view, action or hook and provides no org-bound extension point (${ORG_BOUND_POINTS.join(", ")}), so an org's value never reaches it: mark ${names} platformOnly (or the whole schema: platformOnly(z.object({ … })))`,
-      });
-    }
-
-    const urls: Field[] = [];
-    const named: Field[] = [];
-    for (const [key, node] of keys) classifyKey(key, node, schema as Schema, urls, named);
-    if (urls.length === 0 && named.length === 0) continue;
-    const files: ParsedFile[] = [];
-    for (const { file, isTest } of listSourceFiles(dir)) {
-      if (isTest) continue;
-      const parsed = parseFile(file);
-      if (!isParseError(parsed)) files.push(parsed);
-    }
-    const routed = routedNames(files);
-    for (const u of urls) {
-      if (routed.has(u.leaf)) continue;
-      const [file, line] = declaration(files, u, index);
-      findings.push({
-        file,
-        line,
-        rule: "plugin-org-url-net",
-        message: `overridable deployment config URL ${u.path} is not read by any ${ROUTER}(net, { url }) call from ${SDK}, so an org's value would reach the network unguarded: build the fetch with ${ROUTER}(ctx.net, { url: config.${u.leaf}, platform, orgId }), or mark ${u.key} platformOnly`,
-      });
-    }
-    for (const n of named) {
-      const [file, line] = declaration(files, n, index);
-      findings.push({
-        file,
-        line,
-        rule: "plugin-org-url-net",
-        message: `overridable deployment config field ${n.path} is named like a URL but is not declared as one (format "uri"): declare it z.url() so it is checked to go through ${ROUTER}, or mark ${n.key} platformOnly`,
-      });
-    }
+    await checkPluginConfigClassification(dir, findings);
   }
   return findings;
 }

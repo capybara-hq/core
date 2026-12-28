@@ -110,21 +110,19 @@ function readPackage(
   return { file, lines: text.split("\n"), pkg: JSON.parse(text) as Record<string, Json> };
 }
 
-function packageFindings(dir: string, rules: Rules): Finding[] {
-  const loaded = readPackage(dir);
-  if (!loaded) return [];
-  const { file, lines, pkg } = loaded;
-  const out: Finding[] = [];
-  const lineOf = (needle: string) =>
-    Math.max(lines.findIndex((l) => l.includes(`"${needle}"`)) + 1, 1);
-  const add = (kind: "pkg" | "outside", where: string, name: string, what: string) =>
-    out.push({
-      file,
-      line: lineOf(name),
-      rule: kind === "pkg" ? rules.pkgRule : rules.outsideRule,
-      message: `${name} in ${where}: ${kind === "pkg" ? rules.pkgMessage(what) : rules.outsideMessage(what)}`,
-    });
+type AddPackageFinding = (
+  kind: "pkg" | "outside",
+  where: string,
+  name: string,
+  what: string,
+) => void;
 
+function checkPackageDepFields(
+  dir: string,
+  pkg: Record<string, Json>,
+  rules: Rules,
+  add: AddPackageFinding,
+): void {
   for (const field of DEP_FIELDS) {
     const deps = (pkg[field] ?? {}) as Record<string, string>;
     for (const [name, value] of Object.entries(deps)) {
@@ -134,6 +132,14 @@ function packageFindings(dir: string, rules: Rules): Finding[] {
       if (kind) add(kind, field, name, `${name}@${value}`);
     }
   }
+}
+
+function checkPackageBundledDeps(
+  dir: string,
+  pkg: Record<string, Json>,
+  rules: Rules,
+  add: AddPackageFinding,
+): void {
   for (const field of ["bundleDependencies", "bundledDependencies"]) {
     const list = pkg[field];
     if (!Array.isArray(list)) continue;
@@ -141,6 +147,14 @@ function packageFindings(dir: string, rules: Rules): Finding[] {
       if (judge(name, dir, dir, rules, field) === "pkg") add("pkg", field, name, name);
     }
   }
+}
+
+function checkPackageMapFields(
+  dir: string,
+  pkg: Record<string, Json>,
+  rules: Rules,
+  add: AddPackageFinding,
+): void {
   for (const field of ["imports", "exports"]) {
     const map = pkg[field];
     if (typeof map !== "object" || map === null) continue;
@@ -151,25 +165,72 @@ function packageFindings(dir: string, rules: Rules): Finding[] {
       }
     }
   }
+}
+
+function packageFindings(dir: string, rules: Rules): Finding[] {
+  const loaded = readPackage(dir);
+  if (!loaded) return [];
+  const { file, lines, pkg } = loaded;
+  const out: Finding[] = [];
+  const lineOf = (needle: string) =>
+    Math.max(lines.findIndex((l) => l.includes(`"${needle}"`)) + 1, 1);
+  const add: AddPackageFinding = (kind, where, name, what) =>
+    out.push({
+      file,
+      line: lineOf(name),
+      rule: kind === "pkg" ? rules.pkgRule : rules.outsideRule,
+      message: `${name} in ${where}: ${kind === "pkg" ? rules.pkgMessage(what) : rules.outsideMessage(what)}`,
+    });
+
+  checkPackageDepFields(dir, pkg, rules, add);
+  checkPackageBundledDeps(dir, pkg, rules, add);
+  checkPackageMapFields(dir, pkg, rules, add);
   return out;
+}
+
+function collectDepAliases(
+  dir: string,
+  pkg: Record<string, Json> | undefined,
+  rules: Rules,
+): string[] {
+  // Dependency aliases: a dependency without a scope whose value is an @capybara-hq/* package; importing
+  // the alias in the sources is importing that package.
+  const aliases: string[] = [];
+  for (const field of DEP_FIELDS) {
+    for (const [name, value] of Object.entries((pkg?.[field] ?? {}) as Record<string, string>)) {
+      if (!name.startsWith(SCOPE) && judge(String(value), dir, dir, rules, field) === "pkg") {
+        aliases.push(name);
+      }
+    }
+  }
+  return aliases;
+}
+
+function judgeImportSpec(
+  spec: string,
+  file: string,
+  dir: string,
+  imports: Record<string, Json>,
+  aliases: string[],
+  rules: Rules,
+  where: string,
+): { kind: "pkg" | "outside"; shown: string } | undefined {
+  let kind = judge(spec, join(file, ".."), dir, rules, where);
+  if (!kind && aliases.some((a) => spec === a || spec.startsWith(`${a}/`))) kind = "pkg";
+  if (kind) return { kind, shown: spec };
+  if (!spec.startsWith("#")) return undefined;
+  for (const target of resolveHashImport(spec, imports)) {
+    const targetKind = judge(target, dir, dir, rules, where);
+    if (targetKind) return { kind: targetKind, shown: `${spec} -> ${target}` };
+  }
+  return undefined;
 }
 
 function sourceFindings(dir: string, rules: Rules, srcDir: string): Finding[] {
   const out: Finding[] = [];
   const loaded = readPackage(dir);
   const imports = (loaded?.pkg.imports ?? {}) as Record<string, Json>;
-  // Dependency aliases: a dependency without a scope whose value is an @capybara-hq/* package; importing
-  // the alias in the sources is importing that package.
-  const aliases: string[] = [];
-  for (const field of DEP_FIELDS) {
-    for (const [name, value] of Object.entries(
-      (loaded?.pkg[field] ?? {}) as Record<string, string>,
-    )) {
-      if (!name.startsWith(SCOPE) && judge(String(value), dir, dir, rules, field) === "pkg") {
-        aliases.push(name);
-      }
-    }
-  }
+  const aliases = collectDepAliases(dir, loaded?.pkg, rules);
 
   for (const { file, isTest } of listSourceFiles(srcDir)) {
     const parsed = parseFile(file);
@@ -179,23 +240,13 @@ function sourceFindings(dir: string, rules: Rules, srcDir: string): Finding[] {
     }
     const where = isTest ? "test" : "source";
     for (const { spec, start } of collectImports(parsed.program)) {
+      const hit = judgeImportSpec(spec, file, dir, imports, aliases, rules, where);
+      if (!hit) continue;
       const line = parsed.lineOf(start);
-      let kind = judge(spec, join(file, ".."), dir, rules, where);
-      let shown = spec;
-      if (!kind && aliases.some((a) => spec === a || spec.startsWith(`${a}/`))) kind = "pkg";
-      if (!kind && spec.startsWith("#")) {
-        for (const target of resolveHashImport(spec, imports)) {
-          kind = judge(target, dir, dir, rules, where);
-          if (kind) {
-            shown = `${spec} -> ${target}`;
-            break;
-          }
-        }
-      }
-      if (kind === "pkg")
-        out.push({ file, line, rule: rules.pkgRule, message: rules.pkgMessage(shown) });
-      else if (kind === "outside") {
-        out.push({ file, line, rule: rules.outsideRule, message: rules.outsideMessage(shown) });
+      if (hit.kind === "pkg") {
+        out.push({ file, line, rule: rules.pkgRule, message: rules.pkgMessage(hit.shown) });
+      } else {
+        out.push({ file, line, rule: rules.outsideRule, message: rules.outsideMessage(hit.shown) });
       }
     }
   }

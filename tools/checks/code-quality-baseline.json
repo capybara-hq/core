@@ -1939,69 +1939,6 @@
   "packages/plugin-sdk/src/ui-resolve.ts": {
     "nestedTernaries": 1
   },
-  "packages/plugin-tools/src/bootstrap/check.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/check/applied-migrations.ts": {
-    "nestedTernaries": 3
-  },
-  "packages/plugin-tools/src/check/client-modules.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/check/client.ts": {
-    "complexFunctions": 2
-  },
-  "packages/plugin-tools/src/check/config-classification.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/check/deps.ts": {
-    "complexFunctions": 2
-  },
-  "packages/plugin-tools/src/check/egress.ts": {
-    "complexFunctions": 3,
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/check/migration-schema.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/check/migrations.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/check/plugin-state.ts": {
-    "complexFunctions": 2
-  },
-  "packages/plugin-tools/src/check/release-metadata.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/check/test-imports.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/check/themes.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/guide/cli.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/marketplace/marketplace.ts": {
-    "complexFunctions": 2
-  },
-  "packages/plugin-tools/src/pack/cli.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/pack/client.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/release/cli.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/plugin-tools/src/release/publish.ts": {
-    "complexFunctions": 1
-  },
-  "packages/plugin-tools/src/release/semver.ts": {
-    "complexFunctions": 1
-  },
   "packages/testing/src/dual-replica.ts": {
     "nestedTernaries": 1
   },

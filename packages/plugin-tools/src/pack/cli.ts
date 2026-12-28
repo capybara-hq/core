@@ -34,7 +34,9 @@ export async function packCommand(args: string[], cwd: string): Promise<number> 
   const outOf = (fallback: string) => resolve(cwd, values.out ?? fallback);
   const shown = (p: string) => {
     const rel = relative(cwd, p);
-    return rel === "" ? "." : rel.startsWith("..") ? p : rel;
+    if (rel === "") return ".";
+    if (rel.startsWith("..")) return p;
+    return rel;
   };
 
   const plugins = positionals.map((d) => resolve(cwd, d));

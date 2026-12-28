@@ -69,49 +69,48 @@ const parts = (value: unknown) => list(record(record(value)?.List)?.items ?? val
 const qualifier = (name: unknown, unqualifiedLength = 1) =>
   identifier(parts(name).at(-unqualifiedLength - 1));
 
-function inspectNames(
-  value: unknown,
-  report: (schema: unknown, location: unknown, ownOnly?: boolean) => void,
-  tag = "",
-  ownOnly = false,
-) {
-  if (Array.isArray(value)) {
-    for (const item of value) inspectNames(item, report, tag, ownOnly);
-    return;
+type SchemaReport = (schema: unknown, location: unknown, ownOnly?: boolean) => void;
+
+function objectSchemaOf(name: unknown, objectType: unknown, schemaObject: boolean): unknown {
+  if (schemaObject) return identifier(name);
+  // PostgreSQL prefixes an operator class or family name with its access method.
+  const names = parts(name);
+  if (objectType === "OBJECT_OPCLASS" || objectType === "OBJECT_OPFAMILY") {
+    return qualifier(names.slice(1));
   }
-  const node = record(value);
-  if (!node) return;
+  return qualifier(
+    names,
+    typeof objectType === "string" && tableMemberKinds.has(objectType) ? 2 : 1,
+  );
+}
+
+function inspectQualifiedFields(node: SqlNode, tag: string, report: SchemaReport): void {
   const { location } = node;
-  if (typeof node.relname === "string") report(node.schemaname, location, ownOnly);
   for (const field of qualifiedFields) {
     const suffix = field === "names" && node.pct_type === true ? 2 : 1;
     const target =
       (field === "funcname" && tag === "CreateFunctionStmt") || definitionFields.has(field);
     report(qualifier(node[field], suffix), location, target);
   }
-  report(qualifier(node.typeName), location, true);
-  if (tag === "ColumnRef") report(qualifier(node.fields, 2), location);
-  if (tag === "A_Expr") report(qualifier(node.name), location);
+}
 
-  // Non-relation DDL names are represented as identifier lists, often without a location.
-  const objectType = node.objtype ?? node.objectType ?? node.removeType ?? node.renameType;
-  const schemaObject =
-    objectType === "OBJECT_SCHEMA" || node.targtype === "ACL_TARGET_ALL_IN_SCHEMA";
-  const objectSchema = (name: unknown) => {
-    if (schemaObject) return identifier(name);
-    // PostgreSQL prefixes an operator class or family name with its access method.
-    const names = parts(name);
-    if (objectType === "OBJECT_OPCLASS" || objectType === "OBJECT_OPFAMILY") {
-      return qualifier(names.slice(1));
+function inspectOptionSchemas(node: SqlNode, report: SchemaReport): void {
+  for (const option of list(node.options)) {
+    const entry = record(record(option)?.DefElem);
+    if (entry?.defname === "schema") report(identifier(entry.arg), entry.location, true);
+    if (entry?.defname === "schemas") {
+      for (const name of parts(entry.arg)) report(identifier(name), entry.location, true);
     }
-    return qualifier(
-      names,
-      typeof objectType === "string" && tableMemberKinds.has(objectType) ? 2 : 1,
-    );
-  };
-  report(objectSchema(node.object), location, true);
-  for (const object of list(node.objects)) report(objectSchema(object), location, true);
+  }
+}
 
+function inspectStatementSchemas(
+  node: SqlNode,
+  tag: string,
+  schemaObject: boolean,
+  report: SchemaReport,
+): void {
+  const { location } = node;
   if (tag === "CreateSchemaStmt") {
     report(node.schemaname ?? record(node.authrole)?.rolename, location, true);
   }
@@ -122,14 +121,33 @@ function inspectNames(
   report(node.newschema, location, true);
   if (tag === "ImportForeignSchemaStmt") report(node.local_schema, location, true);
   if (tag === "CreateExtensionStmt" || tag === "AlterDefaultPrivilegesStmt") {
-    for (const option of list(node.options)) {
-      const entry = record(record(option)?.DefElem);
-      if (entry?.defname === "schema") report(identifier(entry.arg), entry.location, true);
-      if (entry?.defname === "schemas") {
-        for (const name of parts(entry.arg)) report(identifier(name), entry.location, true);
-      }
-    }
+    inspectOptionSchemas(node, report);
   }
+}
+
+function inspectNames(value: unknown, report: SchemaReport, tag = "", ownOnly = false) {
+  if (Array.isArray(value)) {
+    for (const item of value) inspectNames(item, report, tag, ownOnly);
+    return;
+  }
+  const node = record(value);
+  if (!node) return;
+  const { location } = node;
+  if (typeof node.relname === "string") report(node.schemaname, location, ownOnly);
+  inspectQualifiedFields(node, tag, report);
+  report(qualifier(node.typeName), location, true);
+  if (tag === "ColumnRef") report(qualifier(node.fields, 2), location);
+  if (tag === "A_Expr") report(qualifier(node.name), location);
+
+  // Non-relation DDL names are represented as identifier lists, often without a location.
+  const objectType = node.objtype ?? node.objectType ?? node.removeType ?? node.renameType;
+  const schemaObject =
+    objectType === "OBJECT_SCHEMA" || node.targtype === "ACL_TARGET_ALL_IN_SCHEMA";
+  report(objectSchemaOf(node.object, objectType, schemaObject), location, true);
+  for (const object of list(node.objects)) {
+    report(objectSchemaOf(object, objectType, schemaObject), location, true);
+  }
+  inspectStatementSchemas(node, tag, schemaObject, report);
 
   const writesRelation = relationWrites.has(tag) || (tag === "CopyStmt" && node.is_from === true);
   for (const [key, child] of Object.entries(node)) {

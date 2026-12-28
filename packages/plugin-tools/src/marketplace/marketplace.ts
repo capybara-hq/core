@@ -208,193 +208,224 @@ function refreshDisplay(raw: unknown, d: Display): Record<string, unknown> | und
  * {@link SyncMarketplaceOptions.base}. The file is written formatted as Biome formats it
  * ({@link formatMarketplaceJson}); nothing is written when there is any other finding.
  */
-export async function syncMarketplace(
-  opts: SyncMarketplaceOptions,
-): Promise<SyncMarketplaceResult> {
-  const findings: Finding[] = [];
-  const at = (rule: string, message: string) =>
-    findings.push({ file: opts.file, line: 1, rule, message });
-  const none = (): SyncMarketplaceResult => ({ added: [], removed: [], refreshed: [], findings });
-  if (!existsSync(opts.file)) {
+type AddMarketplaceFinding = (rule: string, message: string) => void;
+
+function readMarketplaceInput(
+  file: string,
+  at: AddMarketplaceFinding,
+):
+  | {
+      raw: unknown;
+      parsed: Exclude<ReturnType<typeof parseMarketplaceManifest>, { errors: string[] }>;
+    }
+  | undefined {
+  if (!existsSync(file)) {
     at(
       "marketplace-invalid",
-      `${opts.file} does not exist: create it with schemaVersion, name, owner and "plugins": []`,
+      `${file} does not exist: create it with schemaVersion, name, owner and "plugins": []`,
     );
-    return none();
+    return undefined;
   }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(opts.file, "utf8"));
+    raw = JSON.parse(readFileSync(file, "utf8"));
   } catch (e) {
     at("marketplace-invalid", `not valid JSON: ${e instanceof Error ? e.message : String(e)}`);
-    return none();
+    return undefined;
   }
   const parsed = parseMarketplaceManifest(raw);
   if ("errors" in parsed) {
     at("marketplace-invalid", parsed.errors.join("; "));
-    return none();
+    return undefined;
   }
+  return { raw, parsed };
+}
 
-  // The parser keeps the order, so parsed.plugins[i] is rawEntries[i].
-  const rawEntries = isObj(raw) && Array.isArray(raw.plugins) ? (raw.plugins as unknown[]) : [];
-  /** `name@version` of the entries the base lists (undefined without a base). */
-  let baseKeys: Set<string> | undefined;
-  if (opts.base !== undefined) {
-    const baseEntries = entriesAt(opts.root, opts.file, opts.base);
-    findings.push(...publishedRules(baseEntries, rawEntries, opts.file));
-    baseKeys = new Set(baseEntries.map(keyOfRaw));
+function parseMinKernel(
+  pkg: Record<string, unknown>,
+  pkgFile: string,
+  findings: Finding[],
+): { ok: true; minKernel: string | undefined } | { ok: false } {
+  const config = pkg.capybara;
+  const minKernel = isObj(config) ? config.minKernel : undefined;
+  const invalidConfig = config !== undefined && !isObj(config);
+  const invalidMinKernel =
+    minKernel !== undefined &&
+    (typeof minKernel !== "string" || minKernel.length > 256 || !SEMVER_VERSION_RE.test(minKernel));
+  if (invalidConfig || invalidMinKernel) {
+    findings.push({
+      file: pkgFile,
+      line: 1,
+      rule: "marketplace-invalid",
+      message: "capybara.minKernel must be an exact semver version of at most 256 characters",
+    });
+    return { ok: false };
   }
+  return { ok: true, minKernel };
+}
 
-  const updates: PluginUpdate[] = [];
-  const out = await mkdtemp(join(tmpdir(), "capybara-marketplace-"));
-  try {
-    for (const dir of discoverPlugins(opts.root, opts.plugins)) {
-      const pkgFile = join(dir, "package.json");
-      const manifestFile = join(dir, PLUGIN_MANIFEST_FILE);
-      if (!existsSync(pkgFile) || !existsSync(manifestFile)) continue;
-      const pkg = JSON.parse(await readFile(pkgFile, "utf8")) as Record<string, unknown>;
-      if (pkg.private === true) continue;
-      const source = JSON.parse(await readFile(manifestFile, "utf8")) as { name?: unknown };
-      // (the display fields of a listed entry are refreshed from this source plugin.json)
-      const name = String(source.name);
-      const version = String(pkg.version);
-      const config = pkg.capybara;
-      const minKernel = isObj(config) ? config.minKernel : undefined;
-      if (
-        (config !== undefined && !isObj(config)) ||
-        (minKernel !== undefined &&
-          (typeof minKernel !== "string" ||
-            minKernel.length > 256 ||
-            !SEMVER_VERSION_RE.test(minKernel)))
-      ) {
-        findings.push({
-          file: pkgFile,
-          line: 1,
-          rule: "marketplace-invalid",
-          message: "capybara.minKernel must be an exact semver version of at most 256 characters",
-        });
-        continue;
-      }
-      const minimum = minKernel === undefined ? {} : { minKernel };
-      const mine = parsed.plugins.flatMap((e, i) => (e.name === name ? [{ e, i }] : []));
-      const listed = mine.filter(({ e }) => versionOf(e) === version);
-      const dropped = mine
-        .filter(({ e }) => versionOf(e) !== version)
-        .map(({ e }) => `${name}@${versionOf(e) ?? "(no version)"}`);
-      // A version already listed is published (or about to be): its bytes are the release gate's
-      // business, so a later source or toolchain change at the same version is not a finding here.
-      // Only an entry added since the base is compared with the tree's pack.
-      const toCompare = listed.filter(({ e }) => baseKeys !== undefined && !baseKeys.has(keyOf(e)));
-      const kept = listed[0];
-      /** Keeps the listed entry: drops the other versions, refreshes its display fields. */
-      const keep = (raw: unknown, resourced = false) => {
-        const display = displayOf(source, opts.root, dir);
-        const fresh = display === undefined ? undefined : refreshDisplay(raw, display);
-        if (dropped.length > 0 || fresh !== undefined || resourced) {
-          const entry = fresh ?? raw;
-          updates.push({
-            name,
-            version,
-            entry,
-            isNew: false,
-            dropped,
-            refreshed: !!fresh || resourced,
-          });
-        }
-      };
-      if (kept !== undefined && toCompare.length === 0) {
-        keep(rawEntries[kept.i]);
-        continue;
-      }
-      // Packed: the plugin is not listed at its version, or its entry is new since the base.
-      const r = await packPlugin(dir, out);
-      const bytes = new Uint8Array(await readFile(r.file));
-      const npm = {
-        package: String(pkg.name),
-        version: r.manifest.version,
-        integrity: integrityOf(bytes),
-      };
-      let resourced = false;
-      for (const { e } of toCompare) {
-        if (e.minKernel !== minKernel) {
-          if (opts.write) resourced = true;
-          else
-            at(
-              "marketplace-integrity",
-              `${name}@${version} must match package.json capybara.minKernel`,
-            );
-        }
-        const src = "npm" in e.source ? e.source.npm : undefined;
-        if (src?.package !== npm.package || src.integrity !== npm.integrity) {
-          if (opts.write) {
-            // --write fixes what --check --base would flag: the entry takes the tree's pack.
-            resourced = true;
-            continue;
-          }
-          const was =
-            src === undefined
-              ? `a ${Object.keys(e.source)[0]} source`
-              : `npm ${src.package} with integrity ${src.integrity}`;
-          at(
-            "marketplace-integrity",
-            `${name}@${npm.version} is added as ${was}, but ${dir} packs npm ${npm.package} ` +
-              `with integrity ${npm.integrity}: run capybara-plugin marketplace --write`,
-          );
-        }
-      }
-      if (kept !== undefined) {
-        const was = rawEntries[kept.i];
-        if (resourced && isObj(was)) {
-          const { minKernel: _old, ...rest } = was;
-          keep({ ...rest, ...minimum, source: { npm } }, true);
-        } else keep(was);
-        continue;
-      }
-      const entry: MarketplaceEntry = {
-        name: r.manifest.name,
-        version: npm.version,
-        ...minimum,
-        summary: summaryOf(r.manifest.description),
-        ...(r.manifest.displayName !== undefined && { displayName: r.manifest.displayName }),
-        ...(r.manifest.icon !== undefined && {
-          icon: repoIconPath(opts.root, dir, r.manifest.icon),
-        }),
-        ...(r.manifest.homepage !== undefined && { homepage: r.manifest.homepage }),
-        permissions: await permissionsOf(bytes, r.manifest.extension !== undefined),
-        source: { npm },
-      };
-      updates.push({ name, version, entry, isNew: true, dropped, refreshed: false });
-    }
-  } finally {
-    await rm(out, { recursive: true, force: true });
-  }
-
-  const added = updates.filter((u) => u.isNew).map((u) => u.entry as MarketplaceEntry);
-  const removed = updates.flatMap((u) => u.dropped);
-  const refreshed = updates.filter((u) => u.refreshed).map((u) => `${u.name}@${u.version}`);
-  if (!opts.write) {
-    for (const u of updates) {
-      if (u.refreshed) {
+function compareAddedEntries(
+  toCompare: { e: MarketplaceEntry; i: number }[],
+  name: string,
+  version: string,
+  dir: string,
+  minKernel: string | undefined,
+  npm: { package: string; version: string; integrity: string },
+  write: boolean,
+  at: AddMarketplaceFinding,
+): boolean {
+  let resourced = false;
+  for (const { e } of toCompare) {
+    if (e.minKernel !== minKernel) {
+      if (write) resourced = true;
+      else {
         at(
-          "marketplace-display-stale",
-          `${u.name}@${u.version} has a summary or displayName other than its plugin.json's: ` +
-            "run capybara-plugin marketplace --write",
+          "marketplace-integrity",
+          `${name}@${version} must match package.json capybara.minKernel`,
         );
       }
-      if (!u.isNew && u.dropped.length === 0) continue;
-      const also = u.dropped.map((d) => d.slice(u.name.length + 1)).join(", ");
+    }
+    const src = "npm" in e.source ? e.source.npm : undefined;
+    if (src?.package !== npm.package || src.integrity !== npm.integrity) {
+      if (write) {
+        // --write fixes what --check --base would flag: the entry takes the tree's pack.
+        resourced = true;
+        continue;
+      }
+      const was =
+        src === undefined
+          ? `a ${Object.keys(e.source)[0]} source`
+          : `npm ${src.package} with integrity ${src.integrity}`;
       at(
-        "marketplace-missing",
-        u.isNew
-          ? `${u.name}@${u.version} is not listed${also === "" ? "" : ` (the marketplace lists ${also})`}: ` +
-              "one entry per plugin, its current version; run capybara-plugin marketplace --write"
-          : `${u.name}@${u.version} is not the plugin's only entry (also ${also}): ` +
-              "one entry per plugin, its current version; run capybara-plugin marketplace --write",
+        "marketplace-integrity",
+        `${name}@${npm.version} is added as ${was}, but ${dir} packs npm ${npm.package} ` +
+          `with integrity ${npm.integrity}: run capybara-plugin marketplace --write`,
       );
     }
-    return { added, removed, refreshed, findings };
   }
-  if (findings.length > 0 || updates.length === 0) return { added, removed, refreshed, findings };
+  return resourced;
+}
+
+interface SyncPluginContext {
+  opts: SyncMarketplaceOptions;
+  parsedPlugins: MarketplaceEntry[];
+  rawEntries: unknown[];
+  baseKeys: Set<string> | undefined;
+  out: string;
+  findings: Finding[];
+  updates: PluginUpdate[];
+  at: AddMarketplaceFinding;
+}
+
+async function syncPluginDir(dir: string, ctx: SyncPluginContext): Promise<void> {
+  const pkgFile = join(dir, "package.json");
+  const manifestFile = join(dir, PLUGIN_MANIFEST_FILE);
+  if (!existsSync(pkgFile) || !existsSync(manifestFile)) return;
+  const pkg = JSON.parse(await readFile(pkgFile, "utf8")) as Record<string, unknown>;
+  if (pkg.private === true) return;
+  const source = JSON.parse(await readFile(manifestFile, "utf8")) as { name?: unknown };
+  // (the display fields of a listed entry are refreshed from this source plugin.json)
+  const name = String(source.name);
+  const version = String(pkg.version);
+  const minKernelResult = parseMinKernel(pkg, pkgFile, ctx.findings);
+  if (!minKernelResult.ok) return;
+  const { minKernel } = minKernelResult;
+  const minimum = minKernel === undefined ? {} : { minKernel };
+  const mine = ctx.parsedPlugins.flatMap((e, i) => (e.name === name ? [{ e, i }] : []));
+  const listed = mine.filter(({ e }) => versionOf(e) === version);
+  const dropped = mine
+    .filter(({ e }) => versionOf(e) !== version)
+    .map(({ e }) => `${name}@${versionOf(e) ?? "(no version)"}`);
+  // A version already listed is published (or about to be): its bytes are the release gate's
+  // business, so a later source or toolchain change at the same version is not a finding here.
+  // Only an entry added since the base is compared with the tree's pack.
+  const toCompare = listed.filter(
+    ({ e }) => ctx.baseKeys !== undefined && !ctx.baseKeys.has(keyOf(e)),
+  );
+  const kept = listed[0];
+  /** Keeps the listed entry: drops the other versions, refreshes its display fields. */
+  const keep = (raw: unknown, resourced = false) => {
+    const display = displayOf(source, ctx.opts.root, dir);
+    const fresh = display === undefined ? undefined : refreshDisplay(raw, display);
+    if (dropped.length > 0 || fresh !== undefined || resourced) {
+      ctx.updates.push({
+        name,
+        version,
+        entry: fresh ?? raw,
+        isNew: false,
+        dropped,
+        refreshed: !!fresh || resourced,
+      });
+    }
+  };
+  if (kept !== undefined && toCompare.length === 0) {
+    keep(ctx.rawEntries[kept.i]);
+    return;
+  }
+  // Packed: the plugin is not listed at its version, or its entry is new since the base.
+  const r = await packPlugin(dir, ctx.out);
+  const bytes = new Uint8Array(await readFile(r.file));
+  const npm = {
+    package: String(pkg.name),
+    version: r.manifest.version,
+    integrity: integrityOf(bytes),
+  };
+  const resourced = compareAddedEntries(
+    toCompare,
+    name,
+    version,
+    dir,
+    minKernel,
+    npm,
+    ctx.opts.write,
+    ctx.at,
+  );
+  if (kept !== undefined) {
+    const was = ctx.rawEntries[kept.i];
+    if (resourced && isObj(was)) {
+      const { minKernel: _old, ...rest } = was;
+      keep({ ...rest, ...minimum, source: { npm } }, true);
+    } else keep(was);
+    return;
+  }
+  const entry: MarketplaceEntry = {
+    name: r.manifest.name,
+    version: npm.version,
+    ...minimum,
+    summary: summaryOf(r.manifest.description),
+    ...(r.manifest.displayName !== undefined && { displayName: r.manifest.displayName }),
+    ...(r.manifest.icon !== undefined && {
+      icon: repoIconPath(ctx.opts.root, dir, r.manifest.icon),
+    }),
+    ...(r.manifest.homepage !== undefined && { homepage: r.manifest.homepage }),
+    permissions: await permissionsOf(bytes, r.manifest.extension !== undefined),
+    source: { npm },
+  };
+  ctx.updates.push({ name, version, entry, isNew: true, dropped, refreshed: false });
+}
+
+function reportCheckFindings(updates: PluginUpdate[], at: AddMarketplaceFinding): void {
+  for (const u of updates) {
+    if (u.refreshed) {
+      at(
+        "marketplace-display-stale",
+        `${u.name}@${u.version} has a summary or displayName other than its plugin.json's: ` +
+          "run capybara-plugin marketplace --write",
+      );
+    }
+    if (!u.isNew && u.dropped.length === 0) continue;
+    const also = u.dropped.map((d) => d.slice(u.name.length + 1)).join(", ");
+    const detail = u.isNew
+      ? `${u.name}@${u.version} is not listed${also === "" ? "" : ` (the marketplace lists ${also})`}`
+      : `${u.name}@${u.version} is not the plugin's only entry (also ${also})`;
+    at(
+      "marketplace-missing",
+      `${detail}: one entry per plugin, its current version; run capybara-plugin marketplace --write`,
+    );
+  }
+}
+
+function mergeUpdatedPlugins(rawEntries: unknown[], updates: PluginUpdate[]): unknown[] {
   const byName = new Map(updates.map((u) => [u.name, u]));
   const placed = new Set<string>();
   const plugins: unknown[] = [];
@@ -409,8 +440,59 @@ export async function syncMarketplace(
     }
   }
   for (const u of updates) if (!placed.has(u.name)) plugins.push(u.entry);
+  return plugins;
+}
+
+export async function syncMarketplace(
+  opts: SyncMarketplaceOptions,
+): Promise<SyncMarketplaceResult> {
+  const findings: Finding[] = [];
+  const at: AddMarketplaceFinding = (rule, message) =>
+    findings.push({ file: opts.file, line: 1, rule, message });
+  const loaded = readMarketplaceInput(opts.file, at);
+  if (loaded === undefined) return { added: [], removed: [], refreshed: [], findings };
+  const { raw, parsed } = loaded;
+
+  // The parser keeps the order, so parsed.plugins[i] is rawEntries[i].
+  const rawEntries = isObj(raw) && Array.isArray(raw.plugins) ? (raw.plugins as unknown[]) : [];
+  /** `name@version` of the entries the base lists (undefined without a base). */
+  let baseKeys: Set<string> | undefined;
+  if (opts.base !== undefined) {
+    const baseEntries = entriesAt(opts.root, opts.file, opts.base);
+    findings.push(...publishedRules(baseEntries, rawEntries, opts.file));
+    baseKeys = new Set(baseEntries.map(keyOfRaw));
+  }
+
+  const updates: PluginUpdate[] = [];
+  const out = await mkdtemp(join(tmpdir(), "capybara-marketplace-"));
+  try {
+    const ctx: SyncPluginContext = {
+      opts,
+      parsedPlugins: parsed.plugins,
+      rawEntries,
+      baseKeys,
+      out,
+      findings,
+      updates,
+      at,
+    };
+    for (const dir of discoverPlugins(opts.root, opts.plugins)) {
+      await syncPluginDir(dir, ctx);
+    }
+  } finally {
+    await rm(out, { recursive: true, force: true });
+  }
+
+  const added = updates.filter((u) => u.isNew).map((u) => u.entry as MarketplaceEntry);
+  const removed = updates.flatMap((u) => u.dropped);
+  const refreshed = updates.filter((u) => u.refreshed).map((u) => `${u.name}@${u.version}`);
+  if (!opts.write) {
+    reportCheckFindings(updates, at);
+    return { added, removed, refreshed, findings };
+  }
+  if (findings.length > 0 || updates.length === 0) return { added, removed, refreshed, findings };
   const next = isObj(raw) ? { ...raw } : {};
-  next.plugins = plugins;
+  next.plugins = mergeUpdatedPlugins(rawEntries, updates);
   const check = parseMarketplaceManifest(next);
   if ("errors" in check) {
     at("marketplace-invalid", `the new entries do not parse: ${check.errors.join("; ")}`);
@@ -478,33 +560,49 @@ function semverOfRaw(e: unknown): string | undefined {
  * fields (summary, displayName, permissions, homepage) may change, entries may move, and a
  * plugin's older versions may go (one entry per plugin).
  */
-function publishedRules(base: unknown[], current: unknown[], file: string): Finding[] {
-  const out: Finding[] = [];
-  const finding = (rule: string, message: string) => out.push({ file, line: 1, rule, message });
-  const baseByKey = new Map(base.map((b) => [keyOfRaw(b), b] as const));
+function newestVersionsByPlugin(entries: unknown[]): Map<string, string> {
   const newest = new Map<string, string>();
-  for (const b of base) {
-    const v = semverOfRaw(b);
-    const name = isObj(b) ? String(b.name) : "?";
+  for (const entry of entries) {
+    const v = semverOfRaw(entry);
+    const name = isObj(entry) ? String(entry.name) : "?";
     const top = newest.get(name);
     if (v !== undefined && (top === undefined || compareSemver(v, top) > 0)) newest.set(name, v);
   }
+  return newest;
+}
+
+function checkPublishedBaseEntry(
+  c: unknown,
+  b: unknown,
+  key: string,
+  finding: AddMarketplaceFinding,
+): void {
+  const src = (e: unknown) => (isObj(e) ? e.source : undefined);
+  if (isObj(c) && isObj(b) && c.minKernel !== b.minKernel) {
+    finding("marketplace-integrity", `${key} must keep its published minKernel`);
+  }
+  if (canonical(src(c)) !== canonical(src(b))) {
+    finding(
+      "marketplace-integrity",
+      `${key} is published at the base with the source ${canonical(src(b))}, now ` +
+        `${canonical(src(c))}: a published version keeps its integrity (bump the version instead)`,
+    );
+  }
+}
+
+function publishedRules(base: unknown[], current: unknown[], file: string): Finding[] {
+  const out: Finding[] = [];
+  const finding: AddMarketplaceFinding = (rule, message) =>
+    out.push({ file, line: 1, rule, message });
+  const baseByKey = new Map(base.map((b) => [keyOfRaw(b), b] as const));
+  const newest = newestVersionsByPlugin(base);
   /** `name@version` of the entries reported as `marketplace-version-decrease`. */
   const decreased = new Set<string>();
   for (const c of current) {
     const key = keyOfRaw(c);
     const b = baseByKey.get(key);
-    const src = (e: unknown) => (isObj(e) ? e.source : undefined);
     if (b !== undefined) {
-      if (isObj(c) && isObj(b) && c.minKernel !== b.minKernel)
-        finding("marketplace-integrity", `${key} must keep its published minKernel`);
-      if (canonical(src(c)) !== canonical(src(b))) {
-        finding(
-          "marketplace-integrity",
-          `${key} is published at the base with the source ${canonical(src(b))}, now ` +
-            `${canonical(src(c))}: a published version keeps its integrity (bump the version instead)`,
-        );
-      }
+      checkPublishedBaseEntry(c, b, key, finding);
       continue;
     }
     const v = semverOfRaw(c);
@@ -513,14 +611,7 @@ function publishedRules(base: unknown[], current: unknown[], file: string): Find
   }
   // A plugin's newest listed version may not fall below the newest the base lists, also when it
   // moves back to an older version the base lists too (a base in the older form).
-  const newestNow = new Map<string, string>();
-  for (const c of current) {
-    const v = semverOfRaw(c);
-    const name = isObj(c) ? String(c.name) : "?";
-    const top = newestNow.get(name);
-    if (v !== undefined && (top === undefined || compareSemver(v, top) > 0)) newestNow.set(name, v);
-  }
-  for (const [name, v] of newestNow) {
+  for (const [name, v] of newestVersionsByPlugin(current)) {
     const top = newest.get(name);
     if (top !== undefined && compareSemver(v, top) < 0) decreased.add(`${name}@${v}`);
   }
