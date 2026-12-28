@@ -1555,10 +1555,6 @@
   "packages/kernel/src/extensions/isolated/authorization.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/extensions/isolated/broker.ts": {
-    "lines": 1633,
-    "complexFunctions": 3
-  },
   "packages/kernel/src/extensions/isolated/callback-scheduler.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
