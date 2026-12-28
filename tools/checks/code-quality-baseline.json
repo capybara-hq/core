@@ -1728,11 +1728,6 @@
     "lines": 1070,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/extensions/revision-grants.ts": {
-    "lines": 1507,
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/extensions/revision-review.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 16
