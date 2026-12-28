@@ -1658,9 +1658,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/extensions/permissions.service.ts": {
-    "lines": 1235
-  },
   "packages/kernel/src/extensions/plugin-guides.ts": {
     "lines": 870
   },
