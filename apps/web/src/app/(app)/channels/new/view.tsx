@@ -166,26 +166,28 @@ function NewChannel({
     // has but keeps off is switched on on its extension page in Plugins (the list when several);
     // none at all means the platform has no channel plugin yet, which only a super admin can
     // import (from the plugin market).
-    const empty =
-      channels.length > 0
-        ? {
-            text: t("form.noExtensions"),
-            action: {
-              label: t("form.openExtensions"),
-              variant: "primary" as const,
-              href: channels.length === 1 && channels[0] ? extensionHref(channels[0]) : "/plugins",
-            },
-          }
-        : superAdmin
-          ? {
-              text: t("form.noChannelPluginSuperAdmin"),
-              action: {
-                label: t("form.openMarket"),
-                variant: "primary" as const,
-                href: "/admin/marketplace",
-              },
-            }
-          : { text: t("form.noChannelPluginAskSuperAdmin") };
+    let empty: Parameters<typeof EmptyState>[0];
+    if (channels.length > 0) {
+      empty = {
+        text: t("form.noExtensions"),
+        action: {
+          label: t("form.openExtensions"),
+          variant: "primary" as const,
+          href: channels.length === 1 && channels[0] ? extensionHref(channels[0]) : "/plugins",
+        },
+      };
+    } else if (superAdmin) {
+      empty = {
+        text: t("form.noChannelPluginSuperAdmin"),
+        action: {
+          label: t("form.openMarket"),
+          variant: "primary" as const,
+          href: "/admin/marketplace",
+        },
+      };
+    } else {
+      empty = { text: t("form.noChannelPluginAskSuperAdmin") };
+    }
     return (
       <OverviewPage header={header}>
         <EmptyState {...empty} />
@@ -203,6 +205,87 @@ function NewChannel({
           : agents.data.agents.filter((a) => a.ownerAccountId === member.accountId)
       }
       member={member !== null}
+    />
+  );
+}
+
+type InboundStatus = {
+  webhookSupported: boolean;
+  webhookAvailable: boolean;
+  webhookPublic: boolean;
+};
+
+type ChannelsT = ReturnType<typeof useTranslations<"channels">>;
+
+function resolveInboundSelection(
+  plugin: string,
+  picked: { plugin: string; mode: string } | undefined,
+  shown: { plugin: string; mode: string | null } | undefined,
+  webhook: InboundStatus | undefined,
+  t: ChannelsT,
+) {
+  let requested: string | undefined;
+  if (picked?.plugin === plugin) {
+    requested = picked.mode;
+  } else if (webhook !== undefined && !webhook.webhookPublic) {
+    requested = "long_connection";
+  }
+  const shownMode = shown?.plugin === plugin ? shown.mode : null;
+  const mode: InboundMode =
+    (requested ?? shownMode) === "webhook" && shownMode !== null ? "webhook" : "long_connection";
+  const modeBlocked = mode === "webhook" && webhook?.webhookAvailable !== true;
+  let modeNote: { tone: "warn" | "muted"; text: string } | null = null;
+  if (webhook !== undefined) {
+    if (modeBlocked) {
+      modeNote = {
+        tone: "warn",
+        text: webhook.webhookSupported
+          ? t("form.webhookUnavailable")
+          : t("detail.inboundUnsupported"),
+      };
+    } else if (!webhook.webhookPublic) {
+      modeNote = {
+        tone: "muted",
+        text: t(mode === "webhook" ? "form.webhookNotPublic" : "form.webhookDefaultLong"),
+      };
+    }
+  }
+  return { requested, mode, modeBlocked, modeNote };
+}
+
+function ChannelConfigBody({
+  plugin,
+  schemaError,
+  schemaLoaded,
+  formSchema,
+  issues,
+  pending,
+  onChange,
+}: {
+  plugin: string;
+  schemaError: unknown;
+  schemaLoaded: boolean;
+  formSchema: ReturnType<typeof channelSchemaForMode>;
+  issues: ConfigIssue[];
+  pending: boolean;
+  onChange: (value: Record<string, unknown>, ok: boolean) => void;
+}) {
+  const t = useTranslations("channels");
+  const errorMessage = useErrorMessage();
+  if (plugin === "") return <Text tone="muted">{t("form.pickPluginFirst")}</Text>;
+  if (schemaError !== null && !schemaLoaded)
+    return <FormError message={errorMessage(schemaError)} />;
+  if (!schemaLoaded) return <Skeleton rows={3} />;
+  return (
+    <ConfigForm
+      key={plugin}
+      schema={formSchema}
+      value={{}}
+      issues={issues}
+      disabled={pending}
+      onChange={(value, _entries, state) =>
+        onChange(channelConfig(value), state.problems.length === 0)
+      }
     />
   );
 }
@@ -268,32 +351,13 @@ function NewChannelForm({
   const [picked, setPicked] = useState<{ plugin: string; mode: string }>();
   const [shown, setShown] = useState<{ plugin: string; mode: string | null }>();
   const webhook = inbound.data;
-  const requested =
-    picked?.plugin === plugin
-      ? picked.mode
-      : webhook !== undefined && !webhook.webhookPublic
-        ? "long_connection"
-        : undefined;
-  const shownMode = shown?.plugin === plugin ? shown.mode : null;
-  const mode: InboundMode =
-    (requested ?? shownMode) === "webhook" && shownMode !== null ? "webhook" : "long_connection";
-  const modeBlocked = mode === "webhook" && webhook?.webhookAvailable !== true;
-  const modeNote =
-    webhook === undefined
-      ? null
-      : modeBlocked
-        ? {
-            tone: "warn" as const,
-            text: webhook.webhookSupported
-              ? t("form.webhookUnavailable")
-              : t("detail.inboundUnsupported"),
-          }
-        : !webhook.webhookPublic
-          ? {
-              tone: "muted" as const,
-              text: t(mode === "webhook" ? "form.webhookNotPublic" : "form.webhookDefaultLong"),
-            }
-          : null;
+  const { requested, mode, modeBlocked, modeNote } = resolveInboundSelection(
+    plugin,
+    picked,
+    shown,
+    webhook,
+    t,
+  );
   // A new connection invalidates the org's connections (the list, an agent's channels section).
   const create = useAppMutation({
     fn: (input: Parameters<typeof createChannel>[1]) => createChannel(orgId, input),
@@ -389,24 +453,15 @@ function NewChannelForm({
         </FormSection>
       ) : null}
       <FormSection id="config" title={t("form.configSection")} description={t("form.configHint")}>
-        {plugin === "" ? (
-          <Text tone="muted">{t("form.pickPluginFirst")}</Text>
-        ) : schema.error !== null && schema.data === undefined ? (
-          <FormError message={errorMessage(schema.error)} />
-        ) : schema.data === undefined ? (
-          <Skeleton rows={3} />
-        ) : (
-          <ConfigForm
-            key={plugin}
-            schema={formSchema}
-            value={{}}
-            issues={error?.issues ?? []}
-            disabled={pending}
-            onChange={(value, _entries, state) =>
-              setForm({ plugin, config: channelConfig(value), ok: state.problems.length === 0 })
-            }
-          />
-        )}
+        <ChannelConfigBody
+          plugin={plugin}
+          schemaError={schema.error}
+          schemaLoaded={schema.data !== undefined}
+          formSchema={formSchema}
+          issues={error?.issues ?? []}
+          pending={pending}
+          onChange={(nextConfig, ok) => setForm({ plugin, config: nextConfig, ok })}
+        />
       </FormSection>
       <FormSection
         id="agent"

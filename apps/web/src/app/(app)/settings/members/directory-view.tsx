@@ -25,6 +25,12 @@ export default function DirectoryView({ orgId, onMembers }: { orgId: string; onM
   const read = usePageQuery(orgExtensionsQuery(orgId));
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   const directories = read.kind === "ready" ? orgDirectories(read.data.extensions) : [];
+  let content = <DirectorySections orgId={orgId} directories={directories} />;
+  if (read.kind === "loading") {
+    content = <FormSection id="directory-loading" title={t("title")} loading={{ fields: 3 }} />;
+  } else if (directories.length === 0) {
+    content = <EmptyState text={t("empty")} />;
+  }
   return (
     <SettingsPage
       nav={nav}
@@ -39,13 +45,7 @@ export default function DirectoryView({ orgId, onMembers }: { orgId: string; onM
         activeTab: "directory",
       }}
     >
-      {read.kind === "loading" ? (
-        <FormSection id="directory-loading" title={t("title")} loading={{ fields: 3 }} />
-      ) : directories.length === 0 ? (
-        <EmptyState text={t("empty")} />
-      ) : (
-        <DirectorySections orgId={orgId} directories={directories} />
-      )}
+      {content}
     </SettingsPage>
   );
 }

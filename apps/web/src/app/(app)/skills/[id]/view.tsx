@@ -180,6 +180,18 @@ function SkillDetailView({
     forgetsOnLeave: () => [keys.org(orgId).skill(skill.id), previewKey],
   });
   const deletable = canUpdateOrg(me) && skill.origin !== "platform";
+  let tabContent = (
+    <VersionsTab
+      versions={skill.versions}
+      current={skill.currentVersion}
+      onOpen={files.openVersion}
+    />
+  );
+  if (tab === "content") {
+    tabContent = <ContentTab skill={skill} />;
+  } else if (tab === "files") {
+    tabContent = <FilesTab orgId={orgId} skill={skill} address={files} />;
+  }
   return (
     <>
       <DetailPage
@@ -213,19 +225,7 @@ function SkillDetailView({
           </Stack>
         }
       >
-        <Stack gap={16}>
-          {tab === "content" ? (
-            <ContentTab skill={skill} />
-          ) : tab === "files" ? (
-            <FilesTab orgId={orgId} skill={skill} address={files} />
-          ) : (
-            <VersionsTab
-              versions={skill.versions}
-              current={skill.currentVersion}
-              onOpen={files.openVersion}
-            />
-          )}
-        </Stack>
+        <Stack gap={16}>{tabContent}</Stack>
       </DetailPage>
       {deletable && confirm && (
         <SkillDeleteDialog

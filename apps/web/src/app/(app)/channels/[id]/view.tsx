@@ -169,11 +169,31 @@ function Channel({
   }
   // another person's connection: a member sees it only in the list
   if (member !== null && read.data.createdBy !== member) return <NoAccess need="admin" />;
+  const resolvedSchema = schema.data ?? (schema.error !== null ? null : undefined);
   const data: ChannelData = {
     channel: read.data,
-    schema: schema.data !== undefined ? schema.data : schema.error !== null ? null : undefined,
+    schema: resolvedSchema,
     agents: agents.data?.agents ?? [],
   };
+  const tabProps = { channel: data.channel, schema: data.schema, update, manage: member === null };
+  let tabContent: ReactNode;
+  if (tab === "overview") tabContent = <OverviewTab orgId={orgId} {...tabProps} />;
+  else if (tab === "credentials") {
+    tabContent = <CredentialsTab key={data.channel.updatedAt} {...tabProps} />;
+  } else {
+    tabContent = (
+      <SettingsTab
+        key={data.channel.updatedAt}
+        orgId={orgId}
+        channel={data.channel}
+        agents={
+          member === null ? data.agents : data.agents.filter((a) => a.ownerAccountId === member)
+        }
+        update={update}
+        manage={member === null}
+      />
+    );
+  }
   return (
     <DetailPage
       header={{
@@ -189,35 +209,7 @@ function Channel({
       tabs={tabs}
       facts={<ChannelFacts data={data} />}
     >
-      {tab === "overview" ? (
-        <OverviewTab
-          orgId={orgId}
-          channel={data.channel}
-          schema={data.schema}
-          update={update}
-          manage={member === null}
-        />
-      ) : tab === "credentials" ? (
-        <CredentialsTab
-          key={data.channel.updatedAt}
-          channel={data.channel}
-          schema={data.schema}
-          update={update}
-          manage={member === null}
-        />
-      ) : (
-        <SettingsTab
-          key={data.channel.updatedAt}
-          orgId={orgId}
-          channel={data.channel}
-          // a member moves their connection only to an agent they own
-          agents={
-            member === null ? data.agents : data.agents.filter((a) => a.ownerAccountId === member)
-          }
-          update={update}
-          manage={member === null}
-        />
-      )}
+      {tabContent}
     </DetailPage>
   );
 }
@@ -278,23 +270,26 @@ function OverviewTab({
     }
   }
 
+  let lastErrorNode: ReactNode = <Text tone="muted">{t("detail.noError")}</Text>;
+  if (channel.lastError === channel.consumedEvents?.reason) lastErrorNode = null;
+  else if (channel.lastError !== null) {
+    lastErrorNode = (
+      <Stack gap={4}>
+        <Text variant="small" tone="muted">
+          {t("detail.lastError")}
+        </Text>
+        <Text tone="fail" icon="circle-x">
+          {lastError}
+        </Text>
+      </Stack>
+    );
+  }
+
   return (
     <Stack gap={16}>
       <Card title={t("detail.statusTitle")} actions={<ChannelStatusMark connection={channel} />}>
         <Stack gap={12}>
-          {channel.lastError === channel.consumedEvents?.reason ? null : channel.lastError !==
-            null ? (
-            <Stack gap={4}>
-              <Text variant="small" tone="muted">
-                {t("detail.lastError")}
-              </Text>
-              <Text tone="fail" icon="circle-x">
-                {lastError}
-              </Text>
-            </Stack>
-          ) : (
-            <Text tone="muted">{t("detail.noError")}</Text>
-          )}
+          {lastErrorNode}
           {channel.consumedEvents && (
             <KeyValue
               rows={[

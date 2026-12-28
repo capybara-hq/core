@@ -136,12 +136,10 @@ function PluginList({
   const locale = useLocale();
   const componentsLabel = useComponentsLabel();
   const query = search.trim();
-  const availability = (i: OrgCatalogItem) =>
-    ownedBy(i, orgId)
-      ? t("availability.ownUpload")
-      : i.scope === "all"
-        ? t("availability.all")
-        : t("availability.choice");
+  const availability = (i: OrgCatalogItem) => {
+    if (ownedBy(i, orgId)) return t("availability.ownUpload");
+    return i.scope === "all" ? t("availability.all") : t("availability.choice");
+  };
   const statusOf = usePluginStatus();
   // The plugin's own extension (the one it ships as its canonical source), by item
   const own = new Map(
@@ -170,22 +168,24 @@ function PluginList({
       ? { label: t("action.enable"), href: `${href}/enable`, desktopOnly: true }
       : undefined;
   };
+  let emptyProps: Partial<Pick<Parameters<typeof ListPage>[0], "empty">> = {};
+  if (items.length === 0) {
+    emptyProps = { empty: { text: t("empty") } };
+  } else if (shown.length === 0) {
+    emptyProps = {
+      empty: {
+        text: t("noResults", { query }),
+        action: { label: t("clearSearch"), variant: "default", onSelect: clearSearch },
+      },
+    };
+  }
   return (
     <ListPage
       header={header}
       sectionNav={sectionNav}
       variant="cards"
       listLabel={t("title")}
-      {...(items.length === 0
-        ? { empty: { text: t("empty") } }
-        : shown.length === 0
-          ? {
-              empty: {
-                text: t("noResults", { query }),
-                action: { label: t("clearSearch"), variant: "default", onSelect: clearSearch },
-              },
-            }
-          : {})}
+      {...emptyProps}
     >
       {shown.map((i) => {
         const name = displayNameOf(i, locale);

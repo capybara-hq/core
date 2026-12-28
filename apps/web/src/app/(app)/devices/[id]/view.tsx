@@ -130,6 +130,54 @@ const TAB_LABEL = {
 const tabItems = (t: ReturnType<typeof useTranslations<"devices">>) =>
   TABS.map((id) => ({ id, label: t(TAB_LABEL[id]) }));
 
+function nameplateStateOf(state: ReturnType<typeof deviceState>): DeviceNameplateState {
+  if (state === "running") return "running";
+  if (state === "suspended") return "suspended";
+  if (state === "online") return "online";
+  return "offline";
+}
+
+function DeviceStatusCallouts({
+  device: e,
+  state,
+  provider,
+}: {
+  device: Device;
+  state: ReturnType<typeof deviceState>;
+  provider: string;
+}) {
+  const t = useTranslations("devices");
+  return (
+    <>
+      {!e.available && (
+        <Callout tone="warn">
+          {e.unavailableReason === "incompatible_extension_point"
+            ? t("pluginIncompatible")
+            : t("detail.providerOffNote", { provider })}
+        </Callout>
+      )}
+      {e.available && state === "loggedOut" && (
+        <Stack gap={8}>
+          <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
+          <Disclosure summary={t("detail.loggedOutHelp")}>
+            <Text variant="prose" tone="muted">
+              {t("detail.loggedOutDetails")}
+            </Text>
+          </Disclosure>
+        </Stack>
+      )}
+      {e.machine?.debtKeyUnavailable === true && (
+        <Callout tone="warn">{t("detail.debtKeyUnavailable")}</Callout>
+      )}
+      {e.available && e.filesLost && (
+        <Callout tone="warn">
+          {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}
+        </Callout>
+      )}
+    </>
+  );
+}
+
 function Detail({
   orgId,
   device: e,
@@ -173,14 +221,7 @@ function Detail({
     e.report?.reset === true &&
     e.available &&
     (e.filesLost || e.sandbox?.pendingFilesReset === true);
-  const npState: DeviceNameplateState =
-    state === "running"
-      ? "running"
-      : state === "suspended"
-        ? "suspended"
-        : state === "online"
-          ? "online"
-          : "offline";
+  const npState = nameplateStateOf(state);
   return (
     <>
       <DetailPage
@@ -221,31 +262,7 @@ function Detail({
         }
       >
         <Stack gap={16}>
-          {!e.available && (
-            <Callout tone="warn">
-              {e.unavailableReason === "incompatible_extension_point"
-                ? t("pluginIncompatible")
-                : t("detail.providerOffNote", { provider })}
-            </Callout>
-          )}
-          {e.available && state === "loggedOut" && (
-            <Stack gap={8}>
-              <Callout tone="info">{t("detail.loggedOutNote")}</Callout>
-              <Disclosure summary={t("detail.loggedOutHelp")}>
-                <Text variant="prose" tone="muted">
-                  {t("detail.loggedOutDetails")}
-                </Text>
-              </Disclosure>
-            </Stack>
-          )}
-          {e.machine?.debtKeyUnavailable === true && (
-            <Callout tone="warn">{t("detail.debtKeyUnavailable")}</Callout>
-          )}
-          {e.available && e.filesLost && (
-            <Callout tone="warn">
-              {t(e.report?.reset === true ? "detail.filesLostNote" : "detail.filesLostNoReset")}
-            </Callout>
-          )}
+          <DeviceStatusCallouts device={e} state={state} provider={provider} />
           {tab === "overview" ? (
             <Stack gap={12}>
               <DeviceOverviewSection orgId={orgId} device={e} />
