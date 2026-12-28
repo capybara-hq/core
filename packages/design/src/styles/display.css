@@ -704,12 +704,24 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cb-kv[data-wrap="true"] .cb-status {
+  white-space: normal;
+}
+/* Center the 12px status icon on the first line when the label wraps. */
+.cb-kv[data-wrap="true"] .cb-status > .cb-icon {
+  align-self: flex-start;
+  margin-block-start: calc(0.5lh - 6px);
+}
 .cb-kv[data-wrap="true"] .cb-kv-key {
   max-width: 54%;
 }
 .cb-kv[data-wrap="true"] :is(.cb-kv-key, .cb-kv-value) {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* Let the keyboard ring clear the value box without changing the row height. */
+.cb-kv[data-wrap="true"] .cb-kv-value:has(:focus-visible) {
+  overflow: visible;
 }
 /* An open item's facts in a list-detail region (spec §6.47): small type, mono keys, prose values
    (a tool key stays mono). */

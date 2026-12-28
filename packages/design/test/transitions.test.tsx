@@ -135,6 +135,22 @@ describe("goBack settles on the new route, not on a frame", () => {
     window.requestAnimationFrame = (() => 0) as typeof window.requestAnimationFrame;
   };
 
+  // Wait for jsdom to traverse history, then run only the zero-delay task after popstate.
+  const backThroughPopstate = async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const settled = vi.fn();
+    const popped = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    void goBack().then(settled);
+    await popped;
+    // Drain promise reactions from later popstate listeners before the next task.
+    await Promise.resolve();
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    return settled;
+  };
+
   it("resolves once the shell commits the route the back landed on", async () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     noFrames();
@@ -142,13 +158,12 @@ describe("goBack settles on the new route, not on a frame", () => {
     const { rerender } = render(shell("/"));
     window.history.pushState(null, "", "/inbox");
     rerender(shell("/inbox"));
-    // the router: a popstate renders the page the history now points at
-    const onPop = () => act(() => rerender(shell(window.location.pathname)));
-    window.addEventListener("popstate", onPop, { once: true });
-    const t0 = performance.now();
-    await goBack();
+    const settled = await backThroughPopstate();
     expect(window.location.pathname).toBe("/");
-    expect(performance.now() - t0).toBeLessThan(SETTLE_LIMIT_MS / 2);
+    expect(settled).not.toHaveBeenCalled();
+    rerender(shell(window.location.pathname));
+    await Promise.resolve();
+    expect(settled).toHaveBeenCalledOnce();
   });
 
   it("resolves after the popstate when the back changed no route", async () => {
@@ -157,10 +172,9 @@ describe("goBack settles on the new route, not on a frame", () => {
     window.history.replaceState(null, "", "/agents");
     render(shell("/agents"));
     window.history.pushState(null, "", "/agents#x");
-    const t0 = performance.now();
-    await goBack();
+    const settled = await backThroughPopstate();
+    expect(settled).toHaveBeenCalledOnce();
     expect(window.location.hash).toBe("");
-    expect(performance.now() - t0).toBeLessThan(SETTLE_LIMIT_MS / 2);
   });
 
   it("still resolves at the bound when no popstate comes", async () => {

@@ -125,6 +125,16 @@ describe("Sandbox settings", () => {
     });
   });
 
+  it.each(LOCALES)("sizes network labels for the translated field names (%s)", async (locale) => {
+    stub({});
+    await renderRouteWithCache("/settings/sandbox", lastStubRoutes(), { locale });
+    const network = msgs[locale].orgSettings.deviceNetwork;
+    const section = await sectionOf(network.title);
+    for (const label of [network.platform, network.effective]) {
+      expect(within(section).getByText(label).style.width).toBe(locale === "zh" ? "12ch" : "16ch");
+    }
+  });
+
   it.each(LOCALES)(
     "an admin explicitly blocks public access without changing other settings (%s)",
     async (locale) => {

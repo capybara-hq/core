@@ -1,5 +1,13 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.161
+
+### Patch Changes
+
+- 6551543: Add standalone binary codecs and a batch capacity helper for local process observations.
+- d232373: Allow local targets to report context tokens used and effective capacity on a completed turn bound to a process tree and message.
+- 274fb04: Recognize the optional local observation agreement on ready frames and check the current device hello for an explicit offer. No device traffic is enabled.
+
 ## 0.1.0-rc.160
 
 ### Patch Changes

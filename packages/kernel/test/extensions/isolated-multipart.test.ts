@@ -299,6 +299,19 @@ it.each([
   "release-timeout",
   "bad-input",
 ] as const)("owns the %s Create through terminal settlement", async (kind) => {
+  // Exercise settlement order while the claim evidence is fresh. The loopback socket
+  // stays real, but host scheduling must not consume the 100 ms evidence window.
+  // Advance both clocks on observable events so cancellation ordering remains testable.
+  const wall = Date.now();
+  const start = performance.now();
+  let elapsed = 0;
+  using _wall = vi.spyOn(Date, "now").mockImplementation(() => wall + elapsed);
+  using _monotonic = vi.spyOn(performance, "now").mockImplementation(() => start + elapsed);
+  const mark = () => {
+    const at = performance.now();
+    elapsed++;
+    return at;
+  };
   const pendingComplete = kind === "completing" || kind === "late-failure" || kind === "both";
   const releaseFails = kind === "release-timeout" || kind === "both";
   const releaseGate = gate(),
@@ -367,7 +380,7 @@ it.each([
     maxTimeoutMs: 60000,
     maxReferences: 1,
   });
-  const cancel = vi.fn(() => performance.now());
+  const cancel = vi.fn(mark);
   const log = { warn: vi.fn() };
   let input!: ReadableStreamDefaultController<Uint8Array>;
   const completing = gate(),
@@ -405,6 +418,7 @@ it.each([
   const events: Record<string, unknown>[] = [];
   const ownerCounts: number[] = [];
   const observe = (event: unknown) => {
+    elapsed++;
     const record = event as Record<string, unknown>;
     events.push(record);
     if (record.phase === "terminal") {
@@ -414,7 +428,7 @@ it.each([
   };
   storageDiagnostics.subscribe(observe);
   const sending = vi.spyOn(ReservedMultipart.prototype, "create");
-  const rejected = vi.fn(() => performance.now());
+  const rejected = vi.fn(mark);
   try {
     const result = storageInvocation(binding, undefined, owner.stop.signal, async () => {
       await step("beginMultipart");

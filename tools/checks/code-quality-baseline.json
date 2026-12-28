@@ -576,7 +576,6 @@
     "nestedTernaries": 1
   },
   "apps/web/src/components/plugins/ExtensionTab.tsx": {
-    "lines": 845,
     "nestedTernaries": 6
   },
   "apps/web/src/components/plugins/PackagePermissions.tsx": {
@@ -682,9 +681,6 @@
   "apps/web/src/lib/query/paged.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "apps/web/src/lib/query/routes.ts": {
-    "lines": 2093
   },
   "apps/web/src/lib/query/who-waits.ts": {
     "nestedTernaries": 1
@@ -1117,10 +1113,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 3
   },
-  "packages/device/src/services/supervisor.ts": {
-    "lines": 2483,
-    "complexFunctions": 5
-  },
   "packages/device/src/staged-connect.ts": {
     "complexFunctions": 1
   },
@@ -1267,11 +1259,6 @@
     "complexFunctions": 3,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/catalog/marketplaces.service.ts": {
-    "lines": 2351,
-    "complexFunctions": 3,
-    "nestedTernaries": 5
-  },
   "packages/kernel/src/catalog/org-catalog.service.ts": {
     "complexFunctions": 1
   },
@@ -1286,11 +1273,6 @@
   "packages/kernel/src/catalog/plugin-package.ts": {
     "lines": 830,
     "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/catalog/plugin-upgrade.ts": {
-    "lines": 2473,
-    "complexFunctions": 3,
     "nestedTernaries": 2
   },
   "packages/kernel/src/catalog/requests.service.ts": {
@@ -1329,11 +1311,6 @@
   "packages/kernel/src/channels/lark-socket.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/channels/outbound.ts": {
-    "lines": 2314,
-    "complexFunctions": 4,
-    "nestedTernaries": 4
   },
   "packages/kernel/src/channels/progress.ts": {
     "complexFunctions": 1,
@@ -1389,11 +1366,6 @@
   },
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/external/external-conversations.service.ts": {
-    "lines": 2353,
-    "complexFunctions": 3,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/conversations/files.ts": {
     "nestedTernaries": 5
@@ -2244,11 +2216,6 @@
     "lines": 966,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/sandbox/provider-transports/docker.ts": {
-    "lines": 2502,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/sandbox/provider-transports/e2b-endpoint.ts": {
     "complexFunctions": 2
   },
@@ -2583,11 +2550,6 @@
   },
   "packages/plugin-tools/src/check/deps.ts": {
     "complexFunctions": 2
-  },
-  "packages/plugin-tools/src/check/egress-routing.ts": {
-    "lines": 2099,
-    "complexFunctions": 9,
-    "nestedTernaries": 19
   },
   "packages/plugin-tools/src/check/egress.ts": {
     "complexFunctions": 3,

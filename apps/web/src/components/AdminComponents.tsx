@@ -265,14 +265,21 @@ export function ComponentCard({ c, orgId }: { c: PlatformComponent; orgId: strin
   );
 }
 
+/** Keep the loading keys aligned with the translated labels in all component details. */
+export function useComponentFactWidth() {
+  return useLocale() === "zh" ? "8ch" : "14ch";
+}
+
 /** The detail's facts, a KeyValue in its single column: 来自, 归属, 范围, 在用组织, 版本, 状态. */
 export function ComponentFacts({ c }: { c: PlatformComponent }) {
+  const keyWidth = useComponentFactWidth();
   const t = useTranslations("adminComponents");
   const scopeText = useComponentScopeText();
   const ownerText = useOwnerText();
   return (
     <KeyValue
-      keyWidth="8ch"
+      wrap
+      keyWidth={keyWidth}
       rows={[
         { k: t("detail.fields.from"), v: <ComponentFrom c={c} /> },
         { k: t("detail.fields.owner"), v: ownerText(c) },
