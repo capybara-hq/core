@@ -938,11 +938,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/design/src/shell/sidebar.tsx": {
-    "lines": 1419,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
-  },
   "packages/design/src/shell/size-class.ts": {
     "nestedTernaries": 1
   },
