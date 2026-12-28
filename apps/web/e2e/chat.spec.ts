@@ -287,6 +287,47 @@ test("a failed compaction leaves the usage panel and retry action in place", asy
   expect(await geometry()).toEqual(before);
 });
 
+test.describe("touch compaction", () => {
+  test.use({ hasTouch: true, viewport: { width: 320, height: 540 }, reducedMotion: "reduce" });
+
+  test("the dense action keeps a full touch target above and below its visible border", async ({
+    page,
+  }) => {
+    await signIn(page);
+    const org = await currentOrg(page);
+    const agent = await createAgent(page, org, "Touch compaction");
+    const id = await openConversation(page, org, agent);
+    await composer(page).fill("echo:usage check");
+    await page.getByRole("button", { name: designZh("composer.send"), exact: true }).tap();
+    await expect(page.locator('[data-run-status="ok"] [data-part="run-row"]')).toBeVisible();
+    await page.route(`**/api/v1/orgs/${org}/conversations/${id}/compact`, (route) =>
+      route.abort("failed"),
+    );
+    await page.locator(".cb-composer-usage").tap();
+    const panel = page.locator('[data-part="composer-usage-details"]');
+    const action = panel.getByRole("button", { name: designZh("composer.compactNow") });
+    await expect(action).toBeInViewport({ ratio: 1 });
+    await expect(action).toHaveCSS("height", "32px");
+    await expect
+      .poll(() =>
+        action.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          return [-21, 21].every((offset) =>
+            el.contains(
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2 + offset),
+            ),
+          );
+        }),
+      )
+      .toBe(true);
+    const box = await action.boundingBox();
+    if (!box) throw new Error("Missing compaction action");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 21);
+    await expect(panel.getByRole("alert")).toHaveText(designZh("composer.compactFailed"));
+    await expect(action).toBeEnabled();
+  });
+});
+
 test("completed reply shares a stable footer with its usage popover", async ({ page, context }) => {
   await signIn(page);
   const org = await currentOrg(page);

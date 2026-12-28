@@ -85,6 +85,24 @@
 .cb-usage-line {
   margin-bottom: var(--cb-space-2);
 }
+/* Keep the inline action compact while retaining a full touch target between
+   the heading and the meter. Neither neighbor is interactive. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-usage-line > .cb-btn[data-density="dense"] {
+    position: relative;
+    height: var(--cb-space-7);
+    padding-inline: var(--cb-pad-dense-x);
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-usage-line > .cb-btn[data-density="dense"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: var(--cb-touch-hit);
+    transform: translateY(-50%);
+  }
+}
 .cb-usage-body small {
   color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
