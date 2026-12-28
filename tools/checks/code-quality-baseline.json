@@ -576,7 +576,6 @@
     "nestedTernaries": 1
   },
   "apps/web/src/components/plugins/ExtensionTab.tsx": {
-    "lines": 845,
     "nestedTernaries": 6
   },
   "apps/web/src/components/plugins/PackagePermissions.tsx": {

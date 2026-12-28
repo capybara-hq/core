@@ -79,12 +79,8 @@ import {
   dbLoginNotReady,
   dbLoginWord,
 } from "./ExtensionDbLogin";
-import {
-  ExtensionConfigSection,
-  ExtensionDetailsFacts,
-  ExtensionStatusSection,
-  type StatusLine,
-} from "./ExtensionTab";
+import { ExtensionDetailsFacts } from "./ExtensionDetailsFacts";
+import { ExtensionConfigSection, ExtensionStatusSection, type StatusLine } from "./ExtensionTab";
 import { type RealmMode, realmsOfEntry, revisionGrants } from "./PackagePermissions";
 import { PendingRevisionCallout } from "./review/PendingRevision";
 
@@ -631,6 +627,10 @@ function DeploymentStatus({
     }
   };
   const replicas = replicaSummary(p);
+  const replicaStatus =
+    replicas.total === 0
+      ? t("replicas.none")
+      : tt("replicasHealthy", { ok: replicas.inSync, n: replicas.total });
   const newer = pkg === undefined ? null : newerPackageVersion(pkg);
   const lines: StatusLine[] = [];
   if (p.error !== undefined)
@@ -699,19 +699,14 @@ function DeploymentStatus({
         }
       >
         <KeyValue
-          keyWidth="10ch"
+          wrap
+          keyWidth={locale === "zh" ? "8ch" : "16ch"}
           rows={[
             {
               k: tt("stateKey"),
               v: <ExtensionStatusMark status={p.status} orgsNeedingConfig={orgsNeedingConfig} />,
             },
-            {
-              k: tt("details.replicas"),
-              v:
-                replicas.total === 0
-                  ? t("replicas.none")
-                  : tt("replicasHealthy", { ok: replicas.inSync, n: replicas.total }),
-            },
+            { k: tt("details.replicas"), v: replicaStatus },
             { k: tt("version"), v: versionLabel(p.version), mono: true },
             ...(runMode !== null ? [{ k: te("runMode"), v: runModeText(runMode) }] : []),
             ...(pkg !== undefined

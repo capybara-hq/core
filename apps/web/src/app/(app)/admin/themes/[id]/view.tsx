@@ -11,6 +11,7 @@ import {
   ComponentVersions,
   StateBadges,
   useComponentActions,
+  useComponentFactWidth,
   usePlatformDefaultTheme,
 } from "../../../../../components/AdminComponents";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
@@ -48,6 +49,7 @@ function AdminThemeRead({ id, orgId }: { id: string; orgId: string | null }) {
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("adminComponents.detail");
+  const keyWidth = useComponentFactWidth();
   const list = usePageQuery(adminComponentsQuery("theme"));
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
@@ -64,7 +66,7 @@ function AdminThemeRead({ id, orgId }: { id: string; orgId: string | null }) {
           value: "versions",
           onChange: () => {},
         }}
-        loading={{ content: [{ kind: "key-value", rows: 6, keyWidth: "8ch" }, { kind: "list" }] }}
+        loading={{ content: [{ kind: "key-value", rows: 6, keyWidth }, { kind: "list" }] }}
       />
     );
   }
