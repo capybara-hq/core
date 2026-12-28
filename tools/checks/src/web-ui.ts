@@ -23,13 +23,13 @@ import {
   dialogFooterTreeFindings,
   filtersScopeTreeFindings,
   loadMoreTreeFindings,
-  resolveWebModule,
   SIZE_BRANCH_ALLOWED,
   type SizeBranchAllowed,
   sizeBranchTreeFindings,
   tableLoadMoreTreeFindings,
   templateOnlyPropsTreeFindings,
 } from "./web-ui-responsive.js";
+import { routeTableClientImportFindings } from "./web-ui-route-client.js";
 
 export { DUAL_RENDER_PENDING, type DualRenderPending } from "./design-dual-render.js";
 export { SIZE_BRANCH_ALLOWED, type SizeBranchAllowed } from "./web-ui-responsive.js";
@@ -1135,29 +1135,6 @@ function queryFindings(
   return out;
 }
 
-/** Value imports of a client module become client references when the server prefetches a route. */
-function routeTableClientImportFindings(p: ParsedFile, webSrcDir: string): Finding[] {
-  const out: Finding[] = [];
-  for (const st of (p.program.body as Node[] | undefined) ?? []) {
-    if (st.type !== "ImportDeclaration" || st.importKind === "type") continue;
-    const specifiers = st.specifiers as Node[];
-    if (specifiers.length > 0 && specifiers.every((sp) => sp.importKind === "type")) continue;
-    const spec = String((st.source as Node).value);
-    const target = resolveWebModule(spec, p.file, webSrcDir);
-    if (target === undefined) continue;
-    const imported = parseFile(target);
-    if (!isParseError(imported) && isUseClient(imported)) {
-      out.push({
-        file: p.file,
-        line: p.lineOf(st.start),
-        rule: QUERY_RULES.routeClientImport,
-        message: `${spec} starts with "use client": the route table runs on the server. Move query definitions into a shared module and keep hooks in a client module.`,
-      });
-    }
-  }
-  return out;
-}
-
 /** The `pattern` / `none` of every entry of `lib/query/routes.ts`, read from the source. */
 function routeEntries(p: ParsedFile): Map<string, { none: Node | undefined }> {
   const entries = new Map<string, { none: Node | undefined }>();
@@ -1179,7 +1156,7 @@ function routeTableFindings(webSrcDir: string): Finding[] {
   const p = parseFile(routesFile);
   if (isParseError(p)) return [];
   const entries = routeEntries(p);
-  const out = routeTableClientImportFindings(p, webSrcDir);
+  const out = routeTableClientImportFindings(p, webSrcDir, QUERY_RULES.routeClientImport);
   for (const { file, isTest } of listSourceFiles(webSrcDir)) {
     const segs = relative(webSrcDir, file).split(sep);
     if (isTest || segs[0] !== "app" || (segs[1] !== "(app)" && segs[1] !== "(auth)")) continue;

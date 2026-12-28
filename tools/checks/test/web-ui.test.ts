@@ -285,12 +285,18 @@ describe("checkWebUi", () => {
       expect(f[1]?.file).toContain("/z/");
       expect(f[1]?.message).toContain("/z");
     });
-    it("web-query-route-client-import flags value imports from client modules in the route table", () => {
+    it("web-query-route-client-import flags direct and transitive value imports/re-exports from client modules", () => {
       const findings = run("query-route-client-import");
       expect(
         findings.map((finding) => [finding.rule, finding.file.split("/").at(-1), finding.line]),
-      ).toEqual([["web-query-route-client-import", "routes.ts", 3]]);
+      ).toEqual([
+        ["web-query-route-client-import", "routes.ts", 3],
+        ["web-query-route-client-import", "sub.ts", 4],
+        ["web-query-route-client-import", "sub.ts", 5],
+      ]);
       expect(findings[0]?.message).toContain("./client-query");
+      expect(findings[1]?.message).toContain("../client-query");
+      expect(findings[2]?.message).toContain("../client-query");
     });
     it("query-ok passes", () => expect(run("query-ok")).toEqual([]));
   });
