@@ -1259,10 +1259,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/channels/connections.service.ts": {
-    "lines": 1489,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/channels/inbound.ts": {
     "complexFunctions": 1
   },
