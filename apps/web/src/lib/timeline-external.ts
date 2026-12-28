@@ -80,6 +80,7 @@ export function buildExternalTimeline(
           text: e.payload.text,
           streaming: false,
           narration: false,
+          ...(e.payload.text.trim() !== "" ? { responseSeq: e.seq } : {}),
           at: Date.parse(e.createdAt),
         });
         break;

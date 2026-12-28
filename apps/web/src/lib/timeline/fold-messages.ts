@@ -273,6 +273,7 @@ export function applyAssistantMessage(
       text,
       streaming: false,
       narration,
+      ...(!narration && text.trim() !== "" ? { responseSeq: e.seq } : {}),
       at: Date.parse(e.createdAt),
       ...(at !== undefined ? { step: at } : {}),
     });
