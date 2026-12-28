@@ -70,6 +70,7 @@ export * from "./identity.js";
 export * from "./inbox.js";
 export * from "./local-command-catalog.js";
 export type { LocalCommandUnavailableReason } from "./local-command-fields.js";
+export * from "./local-command-receipts.js";
 export * from "./local-goal-values.js";
 export * from "./local-observation.js";
 export * from "./marketplace.js";

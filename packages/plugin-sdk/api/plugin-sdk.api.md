@@ -4299,6 +4299,34 @@ export interface LocalCommandEntry {
 }
 
 // @public
+export type LocalCommandReceipt = {
+    kind: LocalGoalAction["kind"];
+    state: "queued";
+} | {
+    kind: LocalGoalAction["kind"];
+    state: "dispatching";
+} | LocalCommandResult;
+
+// @public
+export type LocalCommandResult = {
+    kind: LocalGoalAction["kind"];
+    state: "refused" | "expired";
+} | {
+    kind: Exclude<LocalGoalAction["kind"], "goal.stop">;
+    state: "confirmed" | "unknown";
+} | {
+    kind: "goal.stop";
+    state: "confirmed";
+    goal: "paused" | "no-goal";
+    turn: "interrupted" | "ended";
+} | {
+    kind: "goal.stop";
+    state: "unknown";
+    goal: LocalGoalStatus | "no-goal" | "absent" | "changed" | "unknown";
+    turn: "interrupted" | "ended" | "unchanged" | "successor" | "unknown";
+};
+
+// @public
 export type LocalCommandUnavailableReason = "unsupported" | "disconnected" | "stale" | "pending-decision" | "denied";
 
 // @public
@@ -5306,6 +5334,12 @@ export function parseHostServiceStop(value: unknown, expected?: HostServiceStop)
 
 // @public
 export function parseLocalCommandCatalogObservation(value: unknown): LocalCommandCatalogObservation | undefined;
+
+// @public
+export function parseLocalCommandReceipt(value: unknown): LocalCommandReceipt | undefined;
+
+// @public
+export function parseLocalCommandResult(value: unknown): LocalCommandResult | undefined;
 
 // @public
 export function parseLocalGoalAction(value: unknown): LocalGoalAction | undefined;
