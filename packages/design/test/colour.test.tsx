@@ -216,4 +216,7 @@ it("distinguishes composer menu focus from the selected effort in forced colors"
   expect(forced).toMatch(
     /\.cb-cmenu-segment\[aria-checked="true"\] \{[^}]*text-decoration: underline;/,
   );
+  expect(forced).toMatch(
+    /\.cb-cmenu-item\[data-disabled\],\s*\.cb-cmenu-item\[data-disabled\] \.cb-cmenu-desc,\s*\.cb-cmenu-segment\[data-disabled\] \{[^}]*color: GrayText;/,
+  );
 });
