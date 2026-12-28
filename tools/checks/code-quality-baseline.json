@@ -295,11 +295,6 @@
   "apps/web/src/components/ConnectorPermissions.tsx": {
     "nestedTernaries": 3
   },
-  "apps/web/src/components/ConnectorWizard.tsx": {
-    "lines": 1203,
-    "complexFunctions": 1,
-    "nestedTernaries": 2
-  },
   "apps/web/src/components/DeviceApprovalsSection.tsx": {
     "nestedTernaries": 1
   },
