@@ -28,6 +28,86 @@ test("an unavailable invitation retains the public layout and a route back to lo
   await expect(page).toHaveURL(/\/login$/);
 });
 
+test.describe("Settings controls", () => {
+  test.use({ hasTouch: true });
+
+  test("settings search and filters share one touch scale", async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 600, height: 800 });
+    await surface(page, "/settings/audit?range=custom", "SettingsPage");
+    const filters = page.locator('[data-part="list-filters"]:visible');
+    const inputs = filters.locator(".cb-input");
+    const selects = filters.locator(".cb-select");
+    for (const width of [600, 840, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(inputs).toHaveCount(3);
+      await expect(selects).toHaveCount(3);
+      for (const field of await filters.locator(".cb-input, .cb-select").all()) {
+        await expect(field).toHaveCSS("height", "32px");
+      }
+    }
+    const first = selects.first();
+    const box = await first.boundingBox();
+    if (!box) throw new Error("Missing time range selector");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 21);
+    await expect(first).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(first).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("the role selector fits every option in grouped rows and the table", async ({ page }) => {
+    await signIn(page);
+    await surface(page, "/settings/members", "SettingsPage");
+    for (const width of [320, 390, 600, 720]) {
+      await page.setViewportSize({ width, height: 800 });
+      const row = page
+        .locator(width < 600 ? '[data-part="compact-row"]:visible' : "tbody tr:visible")
+        .filter({ has: page.locator('[data-part="select"]') })
+        .first();
+      const select = row.locator('[data-part="select"]');
+      await expect(select).toBeVisible();
+      await page.evaluate(() => document.fonts.ready);
+      const avatar = row.locator(".cb-person-trigger .cb-avatar");
+      await expect(avatar).toHaveCount(1);
+      if (width === 320) await expect(avatar).toBeHidden();
+      else await expect(avatar).toBeVisible();
+      // Select measures every option in one grid cell, even on the owner's disabled row.
+      await expect
+        .poll(() =>
+          select.evaluate((field) => {
+            const labels = field.querySelectorAll('[data-part="select-label"]');
+            return (
+              labels.length > 0 &&
+              Array.from(labels).every(
+                (label) => label.clientWidth > 0 && label.scrollWidth <= label.clientWidth,
+              )
+            );
+          }),
+        )
+        .toBe(true);
+      await expect(select).toBeInViewport({ ratio: 1 });
+      const actions = row.locator(".cb-icon-btn");
+      if (width >= 600) {
+        const joined = row.locator("time");
+        // At the narrowest table width the table scrolls underneath the sticky name.
+        await actions.focus();
+        await expect(actions).toBeFocused();
+        await expect(joined).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() =>
+            joined.evaluate(
+              (time) =>
+                time.getBoundingClientRect().width <= (time.parentElement?.clientWidth ?? 0) + 1,
+            ),
+          )
+          .toBe(true);
+      }
+      await expect(actions).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    }
+  });
+});
+
 test.describe("Management with a fine pointer", () => {
   test.use({ hasTouch: false });
 

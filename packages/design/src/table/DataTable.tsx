@@ -1,7 +1,6 @@
 import {
   Fragment,
   isValidElement,
-  type JSX,
   type KeyboardEvent,
   type MouseEvent,
   type ReactNode,
@@ -16,7 +15,6 @@ import { Checkbox } from "../controls/toggles";
 import { ListEnd, type ListMoreProps } from "../display/list-end";
 import { Pagination } from "../display/pagination";
 import { rowActionsLabel } from "../display/row-actions-label";
-import { useScrollbarRelayout } from "../display/scrollbar-relayout";
 import { SkeletonBox, SkeletonText } from "../display/skeleton";
 import { Icon } from "../icons/icon";
 import { useInBox } from "../layout/box";
@@ -35,6 +33,7 @@ import {
   declaresCompact,
 } from "./compact-rows";
 import { EmptyArea } from "./empty";
+import { revealRowControl, TableScroll } from "./table-scroll";
 import type { DataTableProps, TablePaging } from "./types";
 
 /** The per-page choices of a paged table (table pagination spec §2.2). */
@@ -131,6 +130,7 @@ export function DataTable<T>({
   isDisabled,
   rowLabel,
   compactLead,
+  compactLabels,
   sort,
   pagination,
   paging,
@@ -448,7 +448,10 @@ export function DataTable<T>({
                     aria-current={key === activeKey ? "true" : undefined}
                     tabIndex={key === tabKey ? 0 : -1}
                     // Focus entering any control in the row (a checkbox click) also makes it the Tab-stop row
-                    onFocus={() => setFocusKey(key)}
+                    onFocus={(event) => {
+                      setFocusKey(key);
+                      revealRowControl(event.currentTarget, event.target);
+                    }}
                     onKeyDown={(e) => onRowKey(e, row, idx)}
                     onClick={(e) => onRowClick(e, row)}
                   >
@@ -548,9 +551,22 @@ export function DataTable<T>({
     </TableScroll>
   );
 
+  const labels =
+    compactLead ||
+    onOpen ||
+    expand ||
+    (compactLabels === "columns" && !compactRoles(columns).trailing)
+      ? undefined
+      : compactLabels;
   const compactList = (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the explicit table role is spread (ROLE)
-    <div className="cb-table-compact" {...ROLE.table} aria-label={label} data-part="table-compact">
+    <div
+      className="cb-table-compact"
+      {...ROLE.table}
+      aria-label={label}
+      data-part="table-compact"
+      data-labels={labels}
+    >
       <CompactHeader columns={columns} menuLabel={rowMenu ? t("table.rowActions") : undefined} />
       <div {...ROLE.rowgroup}>
         {rows.map((row) => {
@@ -566,6 +582,7 @@ export function DataTable<T>({
               rowKey={key}
               columns={columns}
               lead={compactLead?.(row)}
+              labelFields={labels === "fields"}
               state={
                 [key === activeKey ? "active" : "", disabled ? "disabled" : ""]
                   .filter(Boolean)
@@ -607,7 +624,14 @@ export function DataTable<T>({
       </div>
     </div>
   );
-  const tableArea = mapped ? <ClassForms compact={compactList} wide={wideTable} /> : wideTable;
+  const tableArea = mapped ? (
+    <ClassForms
+      compact={<DensityContext value="dense">{compactList}</DensityContext>}
+      wide={wideTable}
+    />
+  ) : (
+    wideTable
+  );
   const sheetRow = sheetKey === null ? undefined : rows.find((r) => rowKey(r) === sheetKey);
   const sheetName =
     sheetRow === undefined
@@ -747,19 +771,6 @@ export function DataTable<T>({
           items={sheetRow === undefined ? [] : (rowMenu(sheetRow) ?? [])}
         />
       ) : null}
-    </div>
-  );
-}
-/**
- * The table's sideways (and capped vertical) scroller, kept sized to its scrollbar in WebKit
- * ({@link useScrollbarRelayout}). Its own component: it mounts only once there are rows.
- */
-function TableScroll({ children }: { children: ReactNode }): JSX.Element {
-  const ref = useRef<HTMLDivElement>(null);
-  useScrollbarRelayout(ref);
-  return (
-    <div className="cb-table-scroll" ref={ref}>
-      {children}
     </div>
   );
 }

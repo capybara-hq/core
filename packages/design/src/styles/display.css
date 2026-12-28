@@ -1879,6 +1879,88 @@ a.cb-attachment:hover {
   line-height: var(--cb-type-small-line);
 }
 
+.cb-person-trigger {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--cb-control-default);
+  align-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-person-trigger {
+    min-width: var(--cb-touch-hit);
+    min-height: var(--cb-touch-hit);
+  }
+}
+
+.cb-person-trigger:is(:hover, :focus-visible, [data-state="open"]) {
+  background: var(--cb-hover);
+}
+.cb-person-trigger:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: -2px;
+}
+.cb-person-trigger .cb-person-name-text {
+  text-decoration: underline dotted var(--cb-muted);
+  text-underline-offset: 3px;
+}
+/* When a single action carries both lines, center the avatar on the pair. */
+.cb-person-trigger:has(.cb-person-address) {
+  width: 100%;
+  min-height: var(--cb-touch-hit);
+}
+.cb-person-trigger .cb-person-name:has(.cb-person-address) {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 0;
+
+  &:has(.cb-person-name-secondary) {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  & > .cb-avatar {
+    grid-row: 1 / 3;
+  }
+  & > .cb-person-name-text {
+    text-decoration: none;
+  }
+  & > .cb-person-address {
+    grid-column: 2 / -1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--cb-muted);
+    font-size: var(--cb-type-small-size);
+    line-height: var(--cb-type-small-line);
+    font-weight: 400;
+  }
+}
+.cb-popover[data-part="person-details"] {
+  width: min(296px, calc(100vw - 2 * var(--cb-space-4)));
+  max-height: var(--radix-popover-content-available-height, 100dvh);
+  padding: var(--cb-space-3);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: text;
+}
+.cb-popover[data-part="person-details"] > :first-child {
+  font-weight: 600;
+}
+.cb-popover[data-part="person-details"] > :nth-child(2) {
+  margin-top: var(--cb-space-1);
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+}
+
 /* AvatarPicker (spec §6.30): 48 px tiles (40 avatar, 3 padding, 1 border), space.2 apart. */
 .cb-avatar-picker {
   display: flex;

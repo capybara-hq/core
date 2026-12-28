@@ -76,7 +76,12 @@ describe("org settings tables at 390", () => {
     });
     await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: admin });
     await screen.findByText("Bob");
-    expect(part("subtitle")).toContain("bob@corp.example");
+    const identity = compact().getByRole("button", {
+      name: "Bob",
+      description: "bob@corp.example",
+    });
+    expect(within(identity).getByText("bob@corp.example")).toBeTruthy();
+    expect(part("subtitle")).toEqual([]);
     const trailing = document.querySelector('[data-part="compact-trailing"]') as HTMLElement;
     expect(within(trailing).getByRole("combobox")).toBeTruthy();
     expect(part("trailing").join()).toContain(en.members.roles.member);

@@ -92,6 +92,8 @@ export function useLongPress(
   if (!enabled) return NONE;
   return {
     onPointerDown(e) {
+      // Events from portalled content bubble through React, outside the row's DOM.
+      if (!e.currentTarget.contains(e.target as Node)) return;
       fired.current = false;
       // a long press whose release sent no click: the next press clicks normally
       unswallow();
@@ -112,6 +114,7 @@ export function useLongPress(
     onPointerUp: clear,
     onPointerCancel: clear,
     onContextMenu(e) {
+      if (!e.currentTarget.contains(e.target as Node)) return;
       e.preventDefault();
       // A touch long press also sends contextmenu (Android): the timer has fired or is about to.
       const pending = timer.current !== null;

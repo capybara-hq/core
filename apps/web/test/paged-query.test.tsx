@@ -163,6 +163,43 @@ describe("usePagedQuery", () => {
     expect(window.location.search).toBe("?tab=x&size=50&actor=a1");
   });
 
+  it("protects cached rows only while switching pages, not during a same-page refresh", async () => {
+    const s = server();
+    const { result, qc } = mount(s);
+    await waitFor(() => expect(result.current.state).toBe("ready"));
+    act(() => result.current.setFilters({ actor: "a1" }));
+    await waitFor(() => expect(result.current.paging.loading).toBe(false));
+    await act(async () => {
+      await qc.invalidateQueries({ refetchType: "none" });
+    });
+    let release = () => {};
+    s.state.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      act(() => result.current.setFilters({ actor: "" }));
+      expect(result.current.paging.loading).toBe(false);
+      expect(result.current.replacingRows).toBe(true);
+    } finally {
+      act(() => release());
+      s.state.hold = null;
+    }
+    await waitFor(() => expect(result.current.replacingRows).toBe(false));
+    s.state.hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    try {
+      act(() => {
+        void qc.invalidateQueries();
+      });
+      await waitFor(() => expect(result.current.pageReads()[0]?.isFetching).toBe(true));
+      expect(result.current.replacingRows).toBe(false);
+    } finally {
+      act(() => release());
+      s.state.hold = null;
+    }
+  });
+
   it("keeps the rows shown while another page is read", async () => {
     const s = server();
     const { result } = mount(s);
@@ -173,6 +210,7 @@ describe("usePagedQuery", () => {
     });
     act(() => result.current.paging.onPage(3));
     expect(result.current.paging).toMatchObject({ page: 3, first: 3, loading: true });
+    expect(result.current.replacingRows).toBe(true);
     expect(ids(result.current.rows)[0]).toBe(45);
     act(() => release());
     s.state.hold = null;
@@ -190,6 +228,7 @@ describe("usePagedQuery", () => {
     expect(result.current.state).toBe("ready");
     expect(result.current.paging.loading).toBe(false);
     expect(result.current.paging.error?.code).toBe("internal");
+    expect(result.current.replacingRows).toBe(true);
     expect(ids(result.current.rows)[0]).toBe(45);
     s.state.fail.clear();
     act(() => result.current.paging.error?.retry());
@@ -241,6 +280,7 @@ describe("usePagedQuery", () => {
     });
     act(() => result.current.paging.onPage(2, "append"));
     expect(result.current.paging).toMatchObject({ page: 1, first: 1, loading: true });
+    expect(result.current.replacingRows).toBe(false);
     expect(result.current.rows).toHaveLength(20);
     act(() => release());
     s.state.hold = null;

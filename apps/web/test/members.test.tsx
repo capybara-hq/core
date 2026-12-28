@@ -1,4 +1,4 @@
-import { cleanup, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -20,6 +20,7 @@ import { personAvatarSrc, personInitial } from "./support/person";
 import { preloadRoute, renderRouteWithCache } from "./support/query";
 import { ME } from "./support/render";
 import { pickOption } from "./support/select";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -133,6 +134,72 @@ describe("成员页（SettingsPage）", () => {
       expect(within(bob).getByRole("button", { name: ROW_ACTIONS[locale] })).toBeTruthy();
     },
   );
+
+  it.each([320, 720])("keeps roles unavailable until the search settles at %ipx", async (width) => {
+    stubWindowWidth(width);
+    let answer!: (r: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const requested = vi.fn(() => pending);
+    const calls = stubApi({
+      [`GET ${BASE}/members`]: ({ url }) =>
+        url.includes("q=Bob") ? requested() : json(200, kernelPage(MEMBERS)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
+    });
+    await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: asRole("admin") });
+    const role = () =>
+      screen.getByRole("combobox", { name: en.members.roleOf.replace("{name}", "Bob") });
+    await screen.findByText("Bob");
+    expect(role()).toHaveProperty("disabled", false);
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(screen.getByRole("searchbox", { name: en.members.search }), {
+        target: { value: "Bob" },
+      });
+      expect(requested).not.toHaveBeenCalled();
+      expect(role()).toHaveProperty("disabled", true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS);
+      });
+      expect(requested).toHaveBeenCalled();
+      expect(role()).toHaveProperty("disabled", true);
+      fireEvent.click(role());
+      expect(screen.queryByRole("listbox")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      answer(json(200, kernelPage(MEMBERS.filter((m) => m.account.id === "a2"))));
+    }
+    await vi.waitFor(() => expect(screen.queryByText("IM visitor")).toBeNull());
+    expect(role()).toHaveProperty("disabled", false);
+    await userEvent.setup().click(role());
+    expect(await screen.findByRole("listbox")).toBeTruthy();
+    expect(calls.filter((c) => c.method !== "GET")).toHaveLength(0);
+  });
+
+  it("groups the email with its name action only when the separate email column is absent", async () => {
+    const win = stubWindowWidth(390);
+    stubApi({
+      [`GET ${BASE}/members`]: () => json(200, kernelPage(MEMBERS)),
+      [`GET ${BASE}/invitations`]: () => json(200, kernelPage([])),
+    });
+    await renderRouteWithCache("/settings/members", lastStubRoutes(), { me: asRole("admin") });
+    const email = "bob@corp.example";
+    const button = await screen.findByRole("button", { name: "Bob" });
+    const address = screen.getByText(email);
+    expect(button.contains(address)).toBe(true);
+    expect(button.getAttribute("aria-describedby")).toBe(address.id);
+    const user = userEvent.setup();
+    await user.click(address);
+    const dialog = await screen.findByRole("dialog", { name: "Bob" });
+    expect(within(dialog).getByText(email)).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await vi.waitFor(() => expect(document.activeElement === button).toBe(true));
+    win.setWidth(600);
+    const cell = await screen.findByText(email);
+    expect(cell.closest("td")).toBeTruthy();
+    expect(cell.closest("button")).toBeNull();
+  });
 
   it("each member row leads with the avatar image, or the initial without one", async () => {
     stubApi({
@@ -407,9 +474,15 @@ describe("成员页（SettingsPage）", () => {
         "tr",
       ) as HTMLElement;
       expect(within(row).getByText(m.roles.guest)).toBeTruthy();
+      expect(row.querySelectorAll('td[data-fit="true"]')).toHaveLength(4);
       await user.click(within(row).getByRole("button", { name: ROW_ACTIONS[locale] }));
       await user.click(await screen.findByRole("menuitem", { name: m.invitations.revoke }));
-      expect(await screen.findByText(new RegExp(`${m.invitations.status.revoked}$`))).toBeTruthy();
+      const revoked = (
+        await screen.findByText(new RegExp(`${m.invitations.status.revoked}$`))
+      ).closest("tr");
+      expect(revoked).toBeTruthy();
+      expect(revoked?.getAttribute("data-state") ?? "").not.toContain("disabled");
+      expect(revoked?.querySelector("button")).toBeNull();
       expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
     },
   );
@@ -541,6 +614,12 @@ describe("members page: server paging (table pagination spec §2.3, §2.5)", () 
     expect(reads(browser, "invitations")).toContain("page=1&size=20");
     expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
     expect(reads(browser, "members")).toHaveLength(before);
+  });
+
+  it("enables settled roles for a shared search URL containing surrounding spaces", async () => {
+    await load("?q=%20Member%2041%20");
+    const role = within(rowOf("Member 41")).getByRole("combobox");
+    expect(role).toHaveProperty("disabled", false);
   });
 
   it("the head's search reads page 1 of the matches on the server and leaves the page", async () => {

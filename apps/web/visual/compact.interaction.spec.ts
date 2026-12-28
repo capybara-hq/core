@@ -107,8 +107,11 @@ for (const javaScriptEnabled of [true, false]) {
 
           // the primary action is inside the window after the scroll (the inbox's decision row is
           // under the open item only: with the list showing it is not drawn)
-          const primary = page.locator('[data-part="action-primary"]:visible').first();
-          if ((await primary.count()) > 0) {
+          // The action slot can use display: contents. Measure the actual button.
+          const slot = page.locator('[data-part="action-primary"]:visible').first();
+          if (route === "templates/settings" || (await slot.count()) > 0) {
+            const primary = slot.getByRole("button");
+            await expect(primary).toBeVisible();
             const box = await primary.boundingBox();
             expect(box, "the primary action has a box").not.toBeNull();
             if (box) {

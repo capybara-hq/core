@@ -935,7 +935,7 @@
   "packages/design/src/templates/frame.tsx": {
     "lines": 937,
     "complexFunctions": 1,
-    "nestedTernaries": 6
+    "nestedTernaries": 5
   },
   "packages/design/src/templates/inbox-page.tsx": {
     "complexFunctions": 1,

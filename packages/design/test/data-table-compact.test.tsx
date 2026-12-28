@@ -3,7 +3,14 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type Column, DataTable, DesignProvider, type NativeHandlers } from "../src/index";
+import {
+  type Column,
+  DataTable,
+  DesignProvider,
+  type NativeHandlers,
+  PersonName,
+  Select,
+} from "../src/index";
 import { css, parseCss } from "./css-rules";
 import { renderAtClass } from "./width";
 
@@ -39,6 +46,93 @@ const plain: Column<Row>[] = [col("name", "Name"), col("role", "Role"), col("ema
 const base = { rows: ROWS, rowKey: (r: Row) => r.id, label: "Members" };
 
 describe("DataTable grouped rows", () => {
+  it.each([320, 599, 600, 720])("keeps role selectors dense at %i px", (width) => {
+    const columns: Column<Row>[] = [
+      col("name", "Name", "title"),
+      {
+        ...col("role", "Role", "trailing"),
+        cell: (row) => (
+          <Select
+            aria-label={row.name}
+            value={row.role}
+            options={[{ value: row.role, label: row.role }]}
+            onChange={() => {}}
+          />
+        ),
+      },
+    ];
+    const { container } = renderAtClass(width, <DataTable {...base} columns={columns} />);
+    const selectors = container.querySelectorAll('[data-part="select"]');
+    expect(selectors).toHaveLength(ROWS.length);
+    for (const selector of selectors) expect(selector.getAttribute("data-density")).toBe("dense");
+  });
+
+  it("keeps title and trailing column names without duplicating accessible headers", () => {
+    const { container, resize } = renderAtClass(
+      320,
+      <DataTable {...base} columns={declared} compactLabels="columns" rowMenu={() => []} />,
+    );
+    const table = container.querySelector('[data-labels="columns"]');
+    expect(table?.querySelector('[data-column="title"]')?.textContent).toBe("Name");
+    expect(table?.querySelector('[data-column="trailing"]')?.textContent).toBe("State");
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+    resize(600);
+    expect(container.querySelector('[data-labels="columns"]')).toBeNull();
+  });
+
+  it("names secondary values inline and leaves empty values blank", () => {
+    const { container } = renderAtClass(
+      320,
+      <DataTable
+        {...base}
+        columns={declared}
+        compactLabels="fields"
+        rows={ROWS.slice(0, 1).map((row) => ({ ...row, email: "" }))}
+      />,
+    );
+    const labels = container.querySelectorAll('[data-part="compact-label"]');
+    expect(Array.from(labels, (label) => label.textContent)).toEqual(["Role"]);
+    expect(labels[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector('[data-part="compact-meta"]')?.textContent).toBe("");
+  });
+
+  it.each(["contextmenu", "touch"])(
+    "leaves %s on a portalled email to the browser",
+    async (gesture) => {
+      const user = userEvent.setup();
+      const columns: Column<Row>[] = [
+        {
+          ...col("name", "Name", "title"),
+          cell: (row) => (
+            <PersonName name={row.name} size={24} avatarUrl={null} details={{ email: row.email }} />
+          ),
+        },
+      ];
+      renderAtClass(
+        320,
+        <DataTable
+          {...base}
+          columns={columns}
+          rowMenu={() => [{ label: "Remove", onSelect: vi.fn() }]}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Ada" }));
+      const email = screen.getByText("ada@x.io");
+      if (gesture === "contextmenu") {
+        expect(fireEvent.contextMenu(email)).toBe(true);
+      } else {
+        vi.useFakeTimers();
+        fireEvent(
+          email,
+          Object.assign(new MouseEvent("pointerdown", { bubbles: true }), { pointerType: "touch" }),
+        );
+        act(() => vi.advanceTimersByTime(500));
+        fireEvent.pointerUp(email);
+      }
+      expect(screen.queryByText("Remove")).toBeNull();
+    },
+  );
+
   it("declared columns map to title subtitle trailing at 390", () => {
     const { container } = renderAtClass(
       390,

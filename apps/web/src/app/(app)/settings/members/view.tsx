@@ -127,6 +127,8 @@ function Members({
     initial,
   );
   const search = usePagedSearch(read, MEMBER_BLANK, t("search"));
+  // Replacing the rows can move a different role under the pointer in an open menu.
+  const rolesPending = search.search.value.trim() !== read.filters.q.trim() || read.replacingRows;
   const countOf = usePagedCount();
   const [pending, setPending] = useState<Pending | null>(null);
   const [inviting, setInviting] = useState(false);
@@ -174,27 +176,36 @@ function Members({
   const editable = (m: Member) =>
     manage && !m.anonymous && m.account.id !== me.account.id && (owner || m.role !== "owner");
 
+  const identity = (m: Member, showEmail: boolean) => (
+    <Stack direction="row" gap={8}>
+      <PersonName
+        name={m.account.displayName}
+        details={{ email: m.account.email ?? null, showEmail }}
+        avatarUrl={m.account.avatarUrl}
+        size={24}
+        {...(m.account.id === me.account.id ? { secondary: `(${t("you")})` } : {})}
+      />
+      {m.anonymous && <Badge>{t("anonymous")}</Badge>}
+    </Stack>
+  );
   const columns: Column<Member>[] = [
     {
       key: "name",
       header: t("columns.name"),
+      compact: "hidden",
+      cell: (m) => identity(m, false),
+    },
+    {
+      key: "identity",
+      header: t("columns.name"),
       compact: "title",
-      cell: (m) => (
-        <Stack direction="row" gap={8}>
-          <PersonName
-            name={m.account.displayName}
-            avatarUrl={m.account.avatarUrl}
-            size={24}
-            {...(m.account.id === me.account.id ? { secondary: `(${t("you")})` } : {})}
-          />
-          {m.anonymous && <Badge>{t("anonymous")}</Badge>}
-        </Stack>
-      ),
+      compactOnly: true,
+      cell: (m) => identity(m, true),
     },
     {
       key: "email",
       header: t("columns.email"),
-      compact: "subtitle",
+      compact: "hidden",
       tone: "muted",
       cell: (m) => m.account.email ?? "—",
     },
@@ -203,13 +214,14 @@ function Members({
       header: t("columns.role"),
       // The role select is a control: the grouped rows carry it as their trailing cell
       compact: "trailing",
-      ...(manage ? { interactive: true } : {}),
+      fit: true,
+      interactive: manage,
       cell: (m) =>
         manage ? (
           <Select
             aria-label={t("roleOf", { name: m.account.displayName })}
             value={m.role}
-            disabled={!editable(m)}
+            disabled={rolesPending || !editable(m)}
             onChange={(e) => void change(m, e.target.value as OrgRole)}
             // 授予 owner 只有所有者能做；所有者行总要能显示自己的角色
             options={ORG_ROLES.filter((r) => r !== "owner" || owner || m.role === "owner").map(
@@ -222,6 +234,7 @@ function Members({
     },
     {
       key: "joined",
+      fit: true,
       header: t("columns.joined"),
       compact: "hidden",
       tone: "muted",
@@ -259,6 +272,7 @@ function Members({
       <Stack gap={24}>
         <DataTable
           label={t("title")}
+          compactLabels="columns"
           columns={columns}
           rows={read.rows}
           {...(read.state === "ready" ? { paging: read.paging } : {})}
@@ -426,12 +440,14 @@ function Invitations({
   const columns: Column<Invitation>[] = [
     {
       key: "role",
+      fit: true,
       header: t("invitations.columns.role"),
       compact: "title",
       cell: (i) => t(`roles.${i.role}`),
     },
     {
       key: "status",
+      fit: true,
       header: t("invitations.columns.status"),
       compact: "trailing",
       cell: (i) => (
@@ -445,6 +461,7 @@ function Invitations({
     },
     {
       key: "created",
+      fit: true,
       header: t("invitations.columns.created"),
       compact: "subtitle",
       tone: "muted",
@@ -452,6 +469,7 @@ function Invitations({
     },
     {
       key: "expires",
+      fit: true,
       header: t("invitations.columns.expires"),
       compact: "meta",
       tone: "muted",
@@ -466,6 +484,7 @@ function Invitations({
       </Text>
       <DataTable
         label={t("invitations.title")}
+        compactLabels="fields"
         columns={columns}
         rows={read.rows}
         {...(read.state === "ready" ? { paging: read.paging } : {})}
@@ -476,7 +495,6 @@ function Invitations({
         state={read.state === "ready" ? "ready" : read.state === "loading" ? "loading" : "error"}
         error={{ code: read.code || "unknown", onRetry: read.retry }}
         empty={{ title: t("invitations.empty") }}
-        isDisabled={(i) => i.status !== "pending"}
         rowMenu={(i) =>
           i.status === "pending"
             ? [{ label: t("invitations.revoke"), danger: true, onSelect: () => void revoke(i) }]

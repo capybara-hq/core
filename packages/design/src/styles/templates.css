@@ -298,8 +298,7 @@
 }
 /* A filtered section's field filters (SettingsPage `filters`): the row from 600, the Filter button
    below, space.3 above the table they filter; the button sits on the column's edge. */
-.cb-settings-content .cb-list-filters,
-.cb-settings-content .cb-body-tools {
+.cb-settings-content .cb-list-filters {
   margin-bottom: calc(var(--cb-space-3) - var(--cb-space-6));
 }
 .cb-settings-content .cb-body-tools {
@@ -513,6 +512,90 @@
   }
 }
 
+/* A touch pointer needs a larger target, independent of the window width.
+   Reserve the target in normal flow, keeping the field and its focus ring compact. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-native-nav]) .cb-template[data-template="SettingsPage"] {
+    &
+      :is(.cb-pageheader-actions, .cb-list-filters)
+      .cb-btn:not(.cb-icon-btn)[data-density="default"],
+    & .cb-list-filters .cb-input[data-density="default"],
+    & .cb-list-filters .cb-select-root > .cb-select[data-density="default"],
+    & .cb-table-cell > .cb-select-root > .cb-select[data-density="dense"],
+    & .cb-table-compact-trailing > .cb-select-root > .cb-select[data-density="dense"] {
+      --cb-control-default: 32px;
+      --cb-control-dense: 28px;
+      --cb-visible-height: var(--cb-control-default);
+      position: relative;
+      margin-block: calc((var(--cb-touch-hit) - var(--cb-visible-height)) / 2);
+      font-size: var(--cb-type-small-size);
+
+      &[data-density="dense"] {
+        --cb-visible-height: var(--cb-control-dense);
+      }
+
+      &:is(.cb-btn, .cb-select)::after {
+        position: absolute;
+        inset-inline: 0;
+        top: 50%;
+        height: var(--cb-touch-hit);
+        transform: translateY(-50%);
+        content: "";
+      }
+    }
+
+    &
+      :is(.cb-pageheader-actions, .cb-list-filters)
+      .cb-btn:not(.cb-icon-btn)[data-density="default"] {
+      min-width: var(--cb-touch-hit);
+      padding-inline: var(--cb-space-3);
+    }
+
+    & .cb-list-filters .cb-input[data-density="default"] input {
+      height: var(--cb-touch-hit);
+      margin-block: calc((var(--cb-field-height) - 2px - var(--cb-touch-hit)) / 2);
+      padding-inline: var(--cb-space-2);
+      font-size: max(16px, 1em);
+    }
+
+    & .cb-list-search input::placeholder {
+      font-size: var(--cb-type-body-size);
+    }
+
+    & .cb-list-search .cb-input-affix:first-child {
+      padding-inline-start: var(--cb-space-2);
+    }
+  }
+}
+
+/* Keep the title and action together while both fit. A long label wraps below
+   the title without stretching the button across the viewport. */
+@media not all and (min-width: 600px) {
+  :root:not([data-shell="desktop"], [data-native-nav])
+    .cb-template[data-template="SettingsPage"]
+    .cb-pageheader-row:not([data-avatar="true"]) {
+    align-items: center;
+    row-gap: var(--cb-space-1);
+    column-gap: var(--cb-space-2);
+
+    & > .cb-pageheader-text {
+      flex: 1 1 7em;
+    }
+
+    & > .cb-pageheader-actions {
+      flex: 0 1 auto;
+      max-width: 100%;
+      margin-inline-start: auto;
+    }
+  }
+
+  .cb-settings-content .cb-list-search {
+    flex: 1 1 10em;
+    min-width: 0;
+    max-width: 240px;
+  }
+}
+
 /* Phones: the sub-nav is one row of items that scrolls sideways (no group labels), above the
    content, so the content starts on the first screen. It sticks to the top of the scrolling body
    (right under the fixed head) on the page ground with its hairline, so the sections stay one tap
@@ -538,16 +621,15 @@
   .cb-settings-nav-group {
     display: none;
   }
-  /* A tab of the row (spec §2.5 "Mobile sizes"): touch.hit high, padded wider than tall. */
-  .cb-settings-nav-item {
+  :root[data-native-nav] .cb-settings-nav-item {
     flex: none;
     gap: var(--cb-space-2);
     height: var(--cb-touch-hit);
-    padding: 0 var(--cb-space-4);
+    padding-inline: var(--cb-space-4);
     white-space: nowrap;
   }
   /* In the row a disabled item keeps the row's height: its reason beside the label. */
-  .cb-settings-nav-item[data-disabled="true"] {
+  :root[data-native-nav] .cb-settings-nav-item[data-disabled="true"] {
     height: var(--cb-touch-hit);
     padding-block: 0;
   }
@@ -559,6 +641,26 @@
   /* The row clips (it scrolls), so the focus ring is drawn inside the item, as on tabs. */
   .cb-settings-nav-item:focus-visible {
     outline-offset: -2px;
+  }
+}
+
+/* Keep the same visible sub-navigation at both ends of the 600 px breakpoint.
+   Leave the full touch target in flow so adjacent links cannot overlap. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-native-nav]) .cb-settings-nav-item {
+    position: relative;
+    min-width: var(--cb-touch-hit);
+    margin-block: calc((var(--cb-touch-hit) - 30px) / 2);
+    font-size: var(--cb-type-small-size);
+
+    &::before {
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: var(--cb-touch-hit);
+      transform: translateY(-50%);
+      content: "";
+    }
   }
 }
 
@@ -2072,6 +2174,71 @@ a.cb-object-name:hover {
 @media not all and (min-width: 600px) {
   .cb-actionrow .cb-actionrow-primary {
     display: flex;
+  }
+}
+
+/* Browser settings retain the desktop action order. Keep a full hit area in flow
+   for each wrapped line, including above the compact keyboard inset. */
+@media not all and (min-width: 600px), (pointer: coarse),
+  (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-shell])
+    .cb-template[data-template="SettingsPage"]
+    .cb-actionrow:not([data-consent]) {
+    height: auto;
+    padding-block: var(--cb-space-1)
+      calc(var(--cb-space-1) + var(--cb-inset-bottom) + var(--cb-keyboard-inset, 0px));
+
+    & .cb-actionrow-frame,
+    & .cb-actionrow-actions {
+      flex-flow: row wrap;
+      align-items: center;
+      gap: 0 var(--cb-space-2);
+    }
+
+    & .cb-actionrow-info {
+      flex: 1 0 auto;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    & .cb-actionrow-actions {
+      margin-inline-start: auto;
+      max-width: 100%;
+      justify-content: flex-end;
+    }
+
+    & :is(.cb-actionrow-others, .cb-actionrow-primary) {
+      display: contents;
+    }
+
+    & .cb-actionrow-actions .cb-btn {
+      --cb-control-default: 28px;
+      position: relative;
+      flex: none;
+      width: auto;
+      min-width: var(--cb-touch-hit);
+      max-width: 100%;
+      height: auto;
+      min-height: var(--cb-control-default);
+      margin-block: calc((var(--cb-touch-hit) - var(--cb-control-default)) / 2);
+      padding-inline: var(--cb-space-3);
+      font-size: var(--cb-type-body-size);
+
+      @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+        font-size: var(--cb-type-small-size);
+      }
+
+      white-space: normal;
+      overflow-wrap: anywhere;
+
+      &::after {
+        position: absolute;
+        inset-inline: 0;
+        inset-block: calc((var(--cb-control-default) - var(--cb-touch-hit)) / 2 - 1px);
+        content: "";
+      }
+    }
   }
 }
 

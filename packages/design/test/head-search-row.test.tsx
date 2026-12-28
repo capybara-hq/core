@@ -1,7 +1,7 @@
 // The search leads the filter row (design spec §4.2 row 4, §5.1 "Filters", SettingsPage §5.8
 // "Filters"; maintainer decisions 2026-12-05, acceptance items #47 and #54 option A): from 600 the
 // search is the row's first item, left-aligned above the list, and never in a tab row; tabs stay
-// alone on theirs (a head without tabs draws none). Below 600 nothing changes.
+// alone on theirs (a head without tabs draws none). Settings retain that order below 600.
 import { cleanup, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { renderToString } from "react-dom/server";
@@ -83,14 +83,16 @@ const row = (c: HTMLElement) => c.querySelector<HTMLElement>('[data-part="list-f
 
 /** The row's items in order: the search, then each control. */
 function items(r: HTMLElement): string[] {
-  return [...r.children].map((el) =>
-    el.getAttribute("data-part") === "list-search"
-      ? "search"
-      : (el.getAttribute("aria-label") ??
-        el.querySelector("[aria-label]")?.getAttribute("aria-label") ??
-        el.textContent ??
-        ""),
-  );
+  return [...r.children]
+    .flatMap((el) => (el.matches(".cb-class-form") ? [...el.children] : [el]))
+    .map((el) =>
+      el.getAttribute("data-part") === "list-search"
+        ? "search"
+        : (el.getAttribute("aria-label") ??
+          el.querySelector("[aria-label]")?.getAttribute("aria-label") ??
+          el.textContent ??
+          ""),
+    );
 }
 
 /** The server markup at a window `width` px wide, before hydration. */
@@ -218,8 +220,7 @@ describe("SettingsPage without section tabs", () => {
     expect(items(r)).toEqual(["search", "时间", "操作者", "清除筛选"]);
     expect(screen.getAllByRole("searchbox")).toHaveLength(1);
     const head = container.querySelector('[data-part="template-head"]') as HTMLElement;
-    // a tab row for the head's rhythm below 600 only (the attribute is the same at every width)
-    expect(head.getAttribute("data-tabs")).toBe("compact");
+    expect(head.hasAttribute("data-tabs")).toBe(false);
   });
 
   it("without filters the row holds the search alone", () => {
@@ -227,27 +228,49 @@ describe("SettingsPage without section tabs", () => {
     expect(items(row(container) as HTMLElement)).toEqual(["search"]);
   });
 
-  it("below 600 the head keeps the search line; the filters are behind the 筛选 button", () => {
-    const { container } = renderAtClass(390, settings());
-    expect(row(container)).toBeNull();
-    const head = container.querySelector('[data-part="template-head"]') as HTMLElement;
-    const line = head.querySelector('[data-part="page-header-tabs"]') as HTMLElement;
-    expect(within(line).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
-    // the head's rhythm counts the line as a tab row below 600 only
-    expect(head.getAttribute("data-tabs")).toBe("compact");
-    expect(screen.getByRole("button", { name: /^筛选/ })).toBeTruthy();
+  it("keeps the search focused while the filters move into a sheet", () => {
+    const { container, resize } = renderAtClass(
+      720,
+      settings({
+        header: head({ search: { ...search, value: "Ada" } }),
+      }),
+    );
+    const input = screen.getByRole("searchbox", { name: "搜索对象" }) as HTMLInputElement;
+    input.focus();
+    input.setSelectionRange(1, 2);
+    for (const width of [599, 320, 600, 720]) {
+      resize(width);
+      expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+      expect(row(container)?.contains(input)).toBe(true);
+      expect(document.activeElement).toBe(input);
+      expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Ada", 1, 2]);
+      expect(!!screen.queryByRole("button", { name: /^筛选/ })).toBe(width < 600);
+      expect(!!screen.queryByLabelText("操作者")).toBe(width >= 600);
+    }
   });
 
-  it("the server render draws the compact line and the wide row, each in its class form", () => {
-    const el = serverMarkup(1440, settings());
-    expect(within(pageHeader(el)).queryByRole("searchbox")).toBeNull();
-    expect(
-      el.querySelector('[data-class-form="compact"] [data-part="page-header-search"] input'),
-    ).not.toBeNull();
-    expect(
-      el.querySelector('[data-class-form="wide"] [data-part="list-search"] input'),
-    ).not.toBeNull();
+  it("renders one search field in the content before hydration", () => {
+    const el = serverMarkup(390, settings());
+    expect(el.querySelectorAll('input[type="search"]')).toHaveLength(1);
+    expect(row(el)?.querySelector('input[type="search"]')).toBeTruthy();
+  });
+
+  it.each([390, 720])("preserves search focus and selection across loading at %i", (width) => {
+    const header = head({ search: { ...search, value: "Ada" } });
+    const { rerender } = renderAtClass(width, settings({ header }));
+    const input = screen.getByRole("searchbox") as HTMLInputElement;
+    input.focus();
+    input.setSelectionRange(1, 2);
+    for (const loading of [true, false]) {
+      rerender(
+        <DesignProvider locale="zh">
+          {settings({ header, ...(loading && { loading: { sections: [{ fields: 2 }] } }) })}
+        </DesignProvider>,
+      );
+      expect(screen.getByRole("searchbox")).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Ada", 1, 2]);
+    }
   });
 
   it("while loading the row keeps the search", () => {
@@ -267,7 +290,7 @@ describe("SettingsPage with section tabs (item #54, option A)", () => {
       filters: undefined,
     });
 
-  it.each([768, 1440])(
+  it.each([320, 599, 600, 768, 1440])(
     "at %i the tabs are alone; the search leads the row under the description",
     (w) => {
       const { container } = renderAtClass(w, withTabs());
@@ -282,14 +305,6 @@ describe("SettingsPage with section tabs (item #54, option A)", () => {
       expect(screen.getAllByRole("searchbox")).toHaveLength(1);
     },
   );
-
-  it("below 600 the head keeps the search line", () => {
-    const { container } = renderAtClass(390, withTabs());
-    const head = container.querySelector('[data-part="template-head"]') as HTMLElement;
-    expect(within(head).getByRole("searchbox", { name: "搜索对象" })).toBeTruthy();
-    expect(row(container)).toBeNull();
-    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
-  });
 
   it("the tabs fill their row, so the divider spans the whole content column", () => {
     const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
@@ -355,19 +370,12 @@ describe("section tab rows beside a section nav span the content column", () => 
 });
 
 describe("the row's search", () => {
-  it("is the toolbar search's 240 wide; the compact head line counts as a tab row below 600", () => {
+  it("uses the toolbar search width", () => {
     const rules = parseCss(css("templates.css")).filter((r) => r.at === null);
     expect(rules.find((r) => r.selector === ".cb-list-search")?.decls).toMatchObject({
       flex: "none",
       width: "240px",
     });
-    const shell = parseCss(css("shell.css"));
-    const compact = shell.find(
-      (r) =>
-        r.at === "not all and (min-width: 600px)" &&
-        r.selector === '.cb-template-head[data-tabs="compact"]',
-    );
-    expect(compact?.decls["padding-bottom"]).toBe("var(--cb-layout-head-tabs-content)");
   });
 });
 
