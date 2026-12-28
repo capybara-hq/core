@@ -14,6 +14,8 @@ export interface ExternalRef {
 
 /** Private identifiers for the initial local exchange, pinned to its launch at dispatch. */
 export interface LocalTitleCandidate {
+  /** Only fresh conversations created after the worker rollout may enter a title job. */
+  rollout?: "first_exchange";
   completion?: { terminalSeq: number; messageIds: string[] };
   accountId: string;
   deviceId: string;

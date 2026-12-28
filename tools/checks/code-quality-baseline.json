@@ -1770,7 +1770,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/models/purposes.ts": {
-    "lines": 812
+    "lines": 802
   },
   "packages/kernel/src/net/model-routes.ts": {
     "complexFunctions": 1,
@@ -1946,7 +1946,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/runtime/providers.ts": {
-    "lines": 1159,
+    "lines": 1141,
     "complexFunctions": 1,
     "nestedTernaries": 2
   },

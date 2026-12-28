@@ -8,17 +8,22 @@ import { TARGET_POINT } from "../../src/conversations/external/external-calls.js
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { createConversationTx } from "../../src/conversations/external/service/create.js";
 import { hasTitleAuthority } from "../../src/conversations/external/service/title-authority.js";
+import {
+  claimLocalTitle,
+  recheckLocalTitleClaim,
+} from "../../src/conversations/external/service/title-claim.js";
 import { hasSettledTitleAuthority } from "../../src/conversations/external/service/title-postclaim.js";
-import type { LocalTitleCandidate } from "../../src/db/kernel-schema.js";
-import { mirrorDecision } from "../../src/device-access/host-decisions.js";
+import { LocalTitleWriter } from "../../src/conversations/local-title-write.js";
 import { DeviceProjectsService } from "../../src/devices/device-projects.service.js";
 import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
+import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { UsageReportJobs, usageReportJobId } from "../../src/runtime/usage-report-jobs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
 import {
   createAgent,
@@ -29,8 +34,10 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
-import { localHost, localLaunch, observationReservations } from "./action-fixture.js";
+import { localHost } from "./action-fixture.js";
+import { accepted, localTitleFixture } from "./local-title-fixture.js";
 
+let fixture: ReturnType<typeof localTitleFixture>;
 let pg: TestContainer, redis: TestContainer, k: TestKernel;
 let db: KernelDb, conversations: ConversationsService;
 let agentId: string, accountId: string, orgId: string, deviceId: string, oldId: string;
@@ -49,6 +56,7 @@ beforeAll(async () => {
   ).id;
   const owner = await session(k, "owner");
   orgId = await createOrgWithProviders(k, owner);
+  fixture = localTitleFixture(k, orgId, accountId);
   agentId = await createAgent(owner, orgId);
   const host = await withOrgScope(orgId, () => localHost(db, orgId, accountId));
   deviceId = host.who.deviceId;
@@ -218,46 +226,9 @@ it("rolls back the candidate with the start and lets a later attempt own the fir
   });
 });
 
-const accepted = JSON.stringify({ outcome: "accepted", launch: true });
-
-async function admission() {
-  const f = await localLaunch(db, orgId, accountId);
-  const { id, modeId, machineId, treeId, turnId, messageId, placement_id: placementId } = f;
-  const { deviceId } = f.who;
-  const placement = await db
-    .selectFrom("device_service_placements")
-    .select(["digest", "epoch"])
-    .where("placement_id", "=", placementId)
-    .executeTakeFirstOrThrow();
-  const { reserve } = await observationReservations(
-    db,
-    k.app.get(OutboxService),
-    { orgId, accountId, deviceId, machineId, placementId, instanceId: deviceId, ...placement },
-    id,
-    modeId,
-    f.bindingId,
-  );
-  const { key, row } = await reserve(treeId);
-  const binding = { decisionId: messageId, bindingId: row.bindingId, placementId, treeId };
-  const candidate = { accountId, deviceId, modeId, turnId, binding };
-  const message = () => db.updateTable("device_host_decisions").where("id", "=", messageId);
-  const scope = {
-    agent: "claude",
-    mode: "manual",
-    initiator: "person",
-    root: `~/.capybara/workspace/${deviceId}`,
-  };
-  await message()
-    .set({ scope: JSON.stringify(scope), decision: accepted })
-    .execute();
-  const check = (value: LocalTitleCandidate = candidate) => hasTitleAuthority(db, orgId, id, value);
-  const confirm = async () => expect(await confirmTree(db.db, key, 1)).toBe(true);
-  return { ...f, message, check, confirm, candidate, reserve, scope };
-}
-
 it("requires both accepted receipts and a confirmed, open launch before cleanup", async () => {
   await withOrgScope(orgId, async () => {
-    const { message, check, confirm, launch, id, scope } = await admission();
+    const { message, check, confirm, launch, id, scope } = await fixture.admission();
     expect(await check()).toBe(false);
     await confirm();
     expect(await check()).toBe(true);
@@ -295,7 +266,7 @@ it("requires both accepted receipts and a confirmed, open launch before cleanup"
 
 it("pins the original owner, device, mode, message and tree across a replacement", async () => {
   await withOrgScope(orgId, async () => {
-    const { id, candidate, check, confirm, reserve } = await admission();
+    const { id, candidate, check, confirm, reserve } = await fixture.admission();
     await confirm();
     expect(await check()).toBe(true);
     expect(await hasTitleAuthority(db, randomUUID(), id, candidate)).toBe(false);
@@ -318,7 +289,7 @@ it("pins the original owner, device, mode, message and tree across a replacement
 
 it("rejects a dead tree, acknowledged stop, invalid machine ceiling or revoked person mode", async () => {
   await withOrgScope(orgId, async () => {
-    const { confirm, check, launch, modeId, machineId } = await admission();
+    const { confirm, check, launch, modeId, machineId } = await fixture.admission();
     await confirm();
     expect(await check()).toBe(true);
     await launch().set({ death_reported: true }).execute();
@@ -347,30 +318,10 @@ it("rejects a dead tree, acknowledged stop, invalid machine ceiling or revoked p
   });
 });
 
-async function settledAdmission() {
-  const f = await admission();
-  const { id, who, treeId, turnId, candidate, confirm } = f;
-  await confirm();
-  const sealed = { ...candidate, completion: { terminalSeq: 3, messageIds: [randomUUID()] } };
-  const conversation = () => db.updateTable("conversations").where("id", "=", id);
-  await conversation()
-    .set({ local_title_candidate: JSON.stringify(sealed), last_seq: 3, title_source: "generated" })
-    .execute();
-  const recheck = (value: LocalTitleCandidate = sealed) =>
-    hasSettledTitleAuthority(db, orgId, id, value);
-  expect(await recheck()).toBe(false);
-  await mirrorDecision(db.db, who, {
-    type: "external_turn",
-    payload: { state: "ended", treeId, turnId },
-  });
-  expect(await f.check()).toBe(false);
-  expect(await recheck()).toBe(true);
-  return { ...f, conversation, recheck, sealed };
-}
-
 it("requires the same sealed first exchange after terminal cleanup and on later turns", async () => {
   await withOrgScope(orgId, async () => {
-    const { id, sealed, candidate, message, conversation, recheck } = await settledAdmission();
+    const { id, sealed, candidate, message, conversation, recheck } =
+      await fixture.settledAdmission();
     expect(await recheck(candidate)).toBe(false);
     expect(await recheck({ ...sealed, completion: { ...sealed.completion, terminalSeq: 4 } })).toBe(
       false,
@@ -391,7 +342,7 @@ it("requires the same sealed first exchange after terminal cleanup and on later 
 
 it("rejects incomplete evidence even when it matches the stored marker", async () => {
   await withOrgScope(orgId, async () => {
-    const { conversation, candidate, recheck, sealed } = await settledAdmission();
+    const { conversation, candidate, recheck, sealed } = await fixture.settledAdmission();
     const messageIds = sealed.completion.messageIds;
     for (const invalid of [
       candidate,
@@ -411,7 +362,7 @@ it("rejects incomplete evidence even when it matches the stored marker", async (
 
 it("rejects oversized first turns even when the log has advanced", async () => {
   await withOrgScope(orgId, async () => {
-    const { conversation, recheck, sealed } = await settledAdmission();
+    const { conversation, recheck, sealed } = await fixture.settledAdmission();
     const atLimit = { ...sealed, completion: { ...sealed.completion, terminalSeq: 128 } };
     await conversation()
       .set({ local_title_candidate: JSON.stringify(atLimit), last_seq: 130 })
@@ -427,7 +378,7 @@ it("rejects oversized first turns even when the log has advanced", async () => {
 
 it("rejects stale title work after a rename, archive, deletion or marker loss", async () => {
   await withOrgScope(orgId, async () => {
-    const { conversation, recheck } = await settledAdmission();
+    const { conversation, recheck } = await fixture.settledAdmission();
     await conversation().set({ title_source: "manual" }).execute();
     expect(await recheck()).toBe(false);
     await conversation().set({ title_source: "generated", archived_at: new Date() }).execute();
@@ -443,7 +394,7 @@ it("rejects stale title work after a rename, archive, deletion or marker loss", 
 
 it("rechecks the active owner and live membership before releasing title inputs", async () => {
   await withOrgScope(orgId, async () => {
-    const { recheck } = await settledAdmission();
+    const { recheck } = await fixture.settledAdmission();
     const rollback = new Error("rollback membership changes");
     await expect(
       k.app.get(TransactionHost).run(async () => {
@@ -481,7 +432,7 @@ it("rechecks the active owner and live membership before releasing title inputs"
 
 it("rejects a changed binding, a closed device ceiling and a revoked original mode", async () => {
   await withOrgScope(orgId, async () => {
-    const { sealed, modeId, machineId, recheck, conversation } = await settledAdmission();
+    const { sealed, modeId, machineId, recheck, conversation } = await fixture.settledAdmission();
     const changed = { ...sealed, binding: { ...sealed.binding, bindingId: randomUUID() } };
     await conversation()
       .set({ local_title_candidate: JSON.stringify(changed) })
@@ -501,5 +452,271 @@ it("rejects a changed binding, a closed device ceiling and a revoked original mo
       .where("id", "=", modeId)
       .execute();
     expect(await recheck()).toBe(false);
+  });
+});
+
+it("claims the bounded committed exchange once across competing title jobs", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts, candidate } = await fixture.claimFixture();
+    const results = await Promise.all([claimLocalTitle(deps, key), claimLocalTitle(deps, key)]);
+    const claim = results.find((result) => result !== null);
+    expect(results.filter((result) => result === null)).toHaveLength(1);
+    expect(claim).toStrictEqual({
+      ...key,
+      candidate,
+      prompt: "😀".repeat(256),
+      reply: "R".repeat(256),
+    });
+    expect(await attempts()).toBe(1);
+    expect(await claimLocalTitle(deps, key)).toBeNull();
+    if (!claim) throw new Error("Expected a claimed title");
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(true);
+    expect(await recheckLocalTitleClaim(db, { ...claim, accountId: randomUUID() })).toBe(false);
+    expect(await recheckLocalTitleClaim(db, { ...claim, turnId: randomUUID() })).toBe(false);
+    await conversations.rename(orgId, key.conversationId, accountId, "External");
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+    expect(await claimLocalTitle(deps, key)).toBeNull();
+  });
+});
+
+it.each(["legacy", "mode", "turn", "fragment", "missing"] as const)(
+  "rejects a local title claim without a fresh, complete prefix (%s)",
+  async (fault) => {
+    await withOrgScope(orgId, async () => {
+      const { deps, key, attempts } = await fixture.claimFixture(fault);
+      expect(await claimLocalTitle(deps, key)).toBeNull();
+      expect(await attempts()).toBe(0);
+    });
+  },
+);
+
+it("ignores stale title jobs and rechecks the exact attempt and sealed marker", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts, conversation, candidate } = await fixture.claimFixture();
+    for (const field of ["accountId", "orgId", "conversationId", "turnId"]) {
+      expect(await claimLocalTitle(deps, { ...key, [field]: randomUUID() })).toBeNull();
+    }
+    expect(await attempts()).toBe(0);
+    const claim = await claimLocalTitle(deps, key);
+    if (!claim) throw new Error("Expected a claimed title");
+    await conversation().set({ title_attempts: 2 }).execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+    await conversation().set({ title_attempts: 1 }).execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(true);
+    await conversation()
+      .set({
+        local_title_candidate: JSON.stringify({
+          ...candidate,
+          completion: { terminalSeq: 3, messageIds: [randomUUID()] },
+        }),
+      })
+      .execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+  });
+});
+
+it("does not hand out a title claim when its transaction rolls back", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts } = await fixture.claimFixture();
+    const rollback = new Error("rollback title attempt");
+    const txHost: Pick<TransactionHost, "run"> = {
+      run: (fn, options) =>
+        deps.txHost.run(async () => {
+          expect(options?.propagation).toBe("requires_new");
+          expect(await fn()).toBeTruthy();
+          expect(await attempts()).toBe(1);
+          throw rollback;
+        }, options),
+    };
+    await expect(claimLocalTitle({ ...deps, txHost }, key)).rejects.toBe(rollback);
+    expect(await attempts()).toBe(0);
+    expect(await claimLocalTitle(deps, key)).toBeTruthy();
+    expect(await attempts()).toBe(1);
+  });
+});
+
+const billed = {
+  provider: "model-fake",
+  model: "fake-1",
+  usage: {
+    inputTokens: 17,
+    outputTokens: 4,
+    cacheReadTokens: 2,
+    cacheWriteTokens: 3,
+    cacheWriteByTtl: [{ ttl: 300, tokens: 3 }],
+  },
+};
+
+async function titleWriteFixture() {
+  const f = await fixture.claimFixture();
+  const claim = await claimLocalTitle(f.deps, f.key);
+  if (!claim) throw new Error("Expected title attempt");
+  const { txHost } = f.deps;
+  const outbox = k.app.get(OutboxService);
+  const jobs = new UsageReportJobs(
+    db,
+    outbox,
+    { any: async () => true },
+    txHost,
+    k.app.get(KernelConfigService),
+  );
+  const append = jobs.oweEvents.bind(jobs);
+  const owe = vi.spyOn(jobs, "oweEvents");
+  const writer = new LocalTitleWriter(db, k.app.get(EventLog), jobs, txHost);
+  const usage = () =>
+    db
+      .selectFrom("conversation_events")
+      .select(["seq", "payload", "idem_key", "run_id"])
+      .where("conversation_id", "=", f.id)
+      .where("type", "=", "usage")
+      .execute();
+  return { ...f, writer, claim, owe, usage, append };
+}
+
+it("publishes one suggestion and owes usage once across concurrent results", async () => {
+  await withOrgScope(orgId, async () => {
+    const { claim, writer, owe, usage, id } = await titleWriteFixture();
+    const titles = ["Original summary", "Late summary"];
+    // A provider cannot add text or replace the accounting fields with extra usage properties.
+    const output = {
+      ...billed,
+      usage: {
+        ...billed.usage,
+        prompt: claim.prompt,
+        reply: claim.reply,
+        step: 7,
+        purpose: "chat",
+      },
+    };
+    const results = await Promise.all(
+      titles.map((title) => writer.writeLocalTitle(claim, output, title)),
+    );
+    expect(results.filter((r) => r.written)).toHaveLength(1);
+    expect(results.find((r) => !r.written)).toStrictEqual({ written: false, usage: undefined });
+    const winner = results.findIndex((r) => r.written);
+    expect(await row(id)).toStrictEqual({
+      title: titles[winner],
+      title_source: "generated",
+      local_title_candidate: null,
+    });
+    expect(owe).toHaveBeenCalledExactlyOnceWith(id, [results[winner]?.usage]);
+    const events = await usage();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      idem_key: "usage_title:0",
+      run_id: null,
+      payload: {
+        step: 0,
+        purpose: "title",
+        provider: billed.provider,
+        model: billed.model,
+        ...billed.usage,
+      },
+    });
+    expect(JSON.stringify(events)).not.toMatch(/Original summary|Late summary|😀|RRRR/);
+  });
+});
+
+it.each(["manual", "archived", "deleted", "revoked", "native", "replaced", "failed"])(
+  "retains the sent title cost without replacing a stale result (%s)",
+  async (reason) => {
+    await withOrgScope(orgId, async () => {
+      const { claim, writer, owe, usage, id, conversation, modeId } = await titleWriteFixture();
+      if (reason === "manual") await conversations.rename(orgId, id, accountId, "Chosen");
+      if (reason === "archived")
+        await conversation()
+          .set({ archived_at: new Date(), local_title_candidate: null })
+          .execute();
+      if (reason === "deleted")
+        await conversation().set({ deleted_at: new Date(), local_title_candidate: null }).execute();
+      if (reason === "revoked") {
+        await db
+          .updateTable("device_person_modes")
+          .set({ revoked_at: new Date(), revoked_reason: "archived" })
+          .where("id", "=", modeId)
+          .execute();
+      }
+      if (reason === "replaced") {
+        const replacement = {
+          ...claim.candidate,
+          completion: { terminalSeq: 3, messageIds: [randomUUID()] },
+        };
+        await conversation()
+          .set({ local_title_candidate: JSON.stringify(replacement) })
+          .execute();
+      }
+      if (reason === "native")
+        await conversation().set({ title: "Tool title", local_title_candidate: null }).execute();
+      const prior = await row(id);
+      const result = await writer.writeLocalTitle(
+        claim,
+        billed,
+        reason === "failed" ? null : "Summary",
+      );
+      expect(result.written).toBe(false);
+      expect(result.usage?.type).toBe("usage");
+      expect(await writer.writeLocalTitle(claim, billed, "Replay")).toStrictEqual({
+        written: false,
+        usage: undefined,
+      });
+      expect(await row(id)).toStrictEqual(prior);
+      expect(await usage()).toHaveLength(1);
+      expect(owe).toHaveBeenCalledTimes(1);
+    });
+  },
+);
+
+it("does not bill a different owner, org, exchange or unclaimed conversation", async () => {
+  await withOrgScope(orgId, async () => {
+    const { claim, writer, owe, usage, conversation } = await titleWriteFixture();
+    const other = await titleWriteFixture();
+    for (const wrong of [
+      { ...claim, orgId: randomUUID() },
+      { ...claim, accountId: randomUUID() },
+      { ...claim, conversationId: other.id },
+      { ...claim, turnId: randomUUID() },
+      { ...claim, candidate: other.claim.candidate },
+      { ...claim, candidate: { ...claim.candidate, modeId: randomUUID() } },
+    ]) {
+      expect(await writer.writeLocalTitle(wrong, billed, "Wrong")).toStrictEqual({
+        written: false,
+        usage: undefined,
+      });
+    }
+    await conversation().set({ title_attempts: 0 }).execute();
+    expect(await writer.writeLocalTitle(claim, billed, "Unclaimed")).toStrictEqual({
+      written: false,
+      usage: undefined,
+    });
+    expect(await usage()).toEqual([]);
+    expect(await other.usage()).toEqual([]);
+    expect(owe).not.toHaveBeenCalled();
+  });
+});
+
+it("rolls the usage and outbox row back together and permits the same result to finish", async () => {
+  await withOrgScope(orgId, async () => {
+    const { claim, writer, owe, usage, append, id } = await titleWriteFixture();
+    const initial = await row(id);
+    const job = () =>
+      db
+        .selectFrom("outbox")
+        .select("data")
+        .where("job_id", "=", usageReportJobId(id, 5))
+        .executeTakeFirst();
+    owe.mockImplementationOnce(async (conversationId, events) => {
+      await append(conversationId, events);
+      expect(await job()).toStrictEqual({ data: { conversationId: id, seq: 5 } });
+      throw new Error("rollback local title");
+    });
+    await expect(writer.writeLocalTitle(claim, billed, "Draft")).rejects.toThrow(
+      "rollback local title",
+    );
+    expect(await job()).toBeUndefined();
+    expect(await usage()).toEqual([]);
+    expect(await row(id)).toStrictEqual(initial);
+    expect((await writer.writeLocalTitle(claim, billed, "Final")).written).toBe(true);
+    expect(await usage()).toHaveLength(1);
+    expect((await row(id)).title).toBe("Final");
   });
 });

@@ -379,7 +379,7 @@ export class UsageReporter {
     }
   }
 
-  /** The payload of one usage event, read from the log; null when the event no longer exists. */
+  /** Read the durable usage identity. Missing and unsupported events have no hook payload. */
   // org-filter: called inside withOrgScope(orgId) after resolveConversationOrg for the usage job
   private async payloadOf(conversationId: string, seq: number): Promise<UsageReportPayload | null> {
     const row = await this.db
@@ -388,6 +388,7 @@ export class UsageReporter {
       .leftJoin("runs as r", "r.id", "e.run_id")
       .select([
         "e.payload",
+        "e.idem_key",
         "e.run_id",
         "e.created_at",
         "e.type",
@@ -395,6 +396,7 @@ export class UsageReporter {
         "c.agent_id",
         "c.account_id",
         "c.kind",
+        sql<string | null>`c.external ->> 'extension'`.as("external_extension"),
         "r.trigger_account_id",
       ])
       .where("e.conversation_id", "=", conversationId)
@@ -402,6 +404,7 @@ export class UsageReporter {
       .executeTakeFirst();
     if (row?.type !== "usage") return null;
     const p = row.payload as {
+      step: number;
       purpose?:
         | "compaction"
         | "title"
@@ -421,30 +424,10 @@ export class UsageReporter {
       /** A `GenerateImage` call's images (image generation spec §7). */
       outputImages?: number;
     };
-    // a sub-agent's run: where it was dispatched from (spec §11), its own dispatch, else (a wake
-    // run nobody dispatched, agent map spec §5.3) its conversation's latest one
-    const parent =
-      row.kind === "subagent" && row.run_id !== null
-        ? await deliveryRowOfChildRun(this.db, row.run_id)
-        : null;
-    return {
+    const report = {
       eventId: `${conversationId}/${seq}`,
-      purpose: p.purpose ?? "step",
       orgId: row.org_id,
-      accountId: row.trigger_account_id ?? row.account_id,
-      // an external conversation has no agent (and records no usage: it never calls a model)
-      ...(row.agent_id !== null && { agentId: row.agent_id }),
       conversationId,
-      // a sub-agent's calls report "chat" (spec §11: the SDK union is not widened)
-      conversationKind: row.kind === "eval" ? "eval" : "chat",
-      runId: row.run_id ?? "",
-      ...(parent !== null && {
-        parent: {
-          conversationId: parent.parentConversationId,
-          runId: parent.parentRunId,
-          callId: parent.parentCallId,
-        },
-      }),
       provider: p.provider,
       model: p.model,
       usage: {
@@ -456,6 +439,46 @@ export class UsageReporter {
         ...(typeof p.outputImages === "number" && { outputImages: p.outputImages }),
       },
       occurredAt: new Date(row.created_at).toISOString(),
+    };
+    if (row.kind === "external") {
+      // A local title has one platform attempt. Its usage remains owed after a
+      // rename or archive clears title eligibility, even if the suggestion lost.
+      if (
+        row.external_extension !== "local-agents" ||
+        row.agent_id !== null ||
+        row.run_id !== null ||
+        row.idem_key !== "usage_title:0" ||
+        p.purpose !== "title" ||
+        p.step !== 0
+      )
+        return null;
+      return {
+        ...report,
+        purpose: "title",
+        accountId: row.account_id,
+        conversationKind: "local",
+        runId: "",
+      };
+    }
+    // A sub-agent reports its own dispatch, or the latest one for a wake without a dispatcher.
+    const parent =
+      row.kind === "subagent" && row.run_id !== null
+        ? await deliveryRowOfChildRun(this.db, row.run_id)
+        : null;
+    return {
+      ...report,
+      purpose: p.purpose ?? "step",
+      accountId: row.trigger_account_id ?? row.account_id,
+      ...(row.agent_id !== null && { agentId: row.agent_id }),
+      conversationKind: row.kind === "eval" ? "eval" : "chat",
+      runId: row.run_id ?? "",
+      ...(parent !== null && {
+        parent: {
+          conversationId: parent.parentConversationId,
+          runId: parent.parentRunId,
+          callId: parent.parentCallId,
+        },
+      }),
     };
   }
 
@@ -496,7 +519,7 @@ export class UsageReporter {
 
   private async deliver(j: Job<UsageReportJob>, token: string | undefined): Promise<void> {
     const payload = await this.payloadOfJob(j.data);
-    // conversation deleted meanwhile: nothing to report
+    // Missing or inapplicable identity: never dispatch it under another scope.
     if (payload === null) return;
     const subscribers = await this.subscribers(payload.orgId);
     if (j.data.pending === undefined) {

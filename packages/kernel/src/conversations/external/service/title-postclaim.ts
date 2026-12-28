@@ -16,6 +16,7 @@ export async function hasSettledTitleAuthority(
   orgId: string,
   conversationId: string,
   candidate: LocalTitleCandidate,
+  expectedAttempts: 0 | 1 = 0,
 ): Promise<boolean> {
   const { binding, completion, turnId } = candidate;
   if (!binding || !completion) return false;
@@ -41,6 +42,7 @@ export async function hasSettledTitleAuthority(
       JOIN capybara.orgs org ON org.id=pinned.org_id AND org.deleted_at IS NULL
       JOIN capybara.memberships member ON member.org_id=org.id AND member.account_id=owner.id
       WHERE pinned.id=c.id AND pinned.org_id=c.org_id
+        AND pinned.agent_id IS NULL AND pinned.title_attempts=${expectedAttempts}
         AND pinned.local_title_candidate=${JSON.stringify(candidate)}::jsonb
         AND pinned.title_source IS DISTINCT FROM 'manual'
         AND pinned.last_seq>=${terminalSeq}

@@ -1,11 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import {
-  type ContentBlock,
   type LocalizedName,
   type Logger,
   type ModelRequest,
   type ModelUsage,
   type ParamValue,
-  type StopReason,
   sanitizeParams,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -23,8 +22,12 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
-import type { HookDenial } from "../runtime/hook-calls.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
+import type {
+  ModelAttempt,
+  PurposeChatOptions,
+  PurposeChatResult,
+} from "../runtime/model-request-policy.js";
 import {
   type ChatRequestSite,
   type ListedModelInfo,
@@ -34,18 +37,11 @@ import {
   prepareModelStream,
 } from "../runtime/providers.js";
 import { StorageService } from "../storage/storage.service.js";
-import type { ModelBudgetSite } from "./budget-admission.js";
 import { IMAGE_PURPOSE, imagePurposeState } from "./image-usable.js";
 
 /**
- * 模型用途映射（C9）：内核与插件按「用途」取模型，不在代码里写死模型。
- * - 用途 = 内核用途 {@link KERNEL_PURPOSES}（目前只有评委 `eval`），或已加载插件 `permissions.models` 声明的；
- * - 映射 = 部署默认（`org_id` 为 null，超级管理员设）+ 组织覆盖（组织管理员设，`org.models.manage`）；
- *   生效的映射先取组织覆盖、再取部署默认，都没有 → `model.unconfigured`；
- * - a target's kind must equal the purpose's kind; an org's override must be enabled in the org on
- *   save (a deployment default: not disabled on the platform), and an effective target disabled in
- *   the org (by either layer) counts as unconfigured there (spec B §5.3)；参数按目标模型自己的声明严格校验；
- * - 每次都查 PG，不在进程内缓存（多副本下改映射立即生效）。`ctx.models` 仍预留，插件暂不能调用。
+ * Kernel and plugin purposes use the org override or deployment default read from PG each time.
+ * Validate model kind, parameters and enablement in the scope that owns the mapping (spec B §5.3).
  */
 
 /** The kinds a purpose can need: the callable model kinds. */
@@ -103,14 +99,14 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
       en: "When enabled, checks for stalled runs using repetition patterns and tool success flags. If unset, only rule-based detection runs.",
     },
   },
-  /** Conversation titles (UI refresh B); unmapped → the conversation's current chat model. */
+  /** Only native chats can fall back to the current chat model. */
   {
     purpose: "title",
     kind: "chat",
     label: { zh: "会话标题", en: "Conversation titles" },
     description: {
-      zh: "为新会话起标题。未设置时，使用会话当前的模型。",
-      en: "Generates titles for new conversations. If unset, the conversation's current model is used.",
+      zh: "为新会话起标题。未设置时，普通会话使用当前模型，本地智能体会话保留原有标题。",
+      en: "Generates titles for new conversations. If unset, chats use their current model and local conversations keep their existing title.",
     },
   },
   /**
@@ -639,27 +635,12 @@ export class ModelPurposesService {
   }
 
   /**
-   * 生效的映射：组织覆盖，否则部署默认；都没有 → `model.unconfigured`；用途未声明 → `model.purpose_unknown`。
-   * An effective target the org cannot use counts as unconfigured there (spec B §5.3): checked in
-   * the registry's org view, so a model the platform or the org disabled, a provider off or needing
-   * configuration in the org, a model gone from the org's list or of another kind than the purpose
-   * all give `model.unconfigured`. A provider whose list fails (`ProviderListError`) keeps the
-   * mapping: the call that follows resolves the model again and fails there, retryably, so paths
-   * that only read the mapping (sub-agent tiers, eval start, `ctx.models.describe`) do not fail on
-   * a transient list error.
+   * Missing or unusable targets give model.unconfigured. Keep mappings on transient list
+   * errors so only callers dispatching a request need to handle a retryable listing failure.
    */
   async resolve(orgId: string, purpose: string): Promise<PurposeTarget> {
     const decl = this.find(purpose);
-    const rows = await this.rows([purpose], orgId);
-    const def = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === null));
-    const ovr = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === orgId));
-    const effective = ovr ?? def;
-    if (!effective) {
-      throw new ApiError(
-        "model.unconfigured",
-        `No model is configured for the "${purpose}" purpose`,
-      );
-    }
+    const effective = await this.mappedTarget(orgId, purpose);
     try {
       const { info } = await this.providers.resolve(orgId, effective.model, {
         kind: decl.kind,
@@ -679,6 +660,20 @@ export class ModelPurposesService {
         );
       }
       throw e;
+    }
+    return effective;
+  }
+
+  private async mappedTarget(orgId: string, purpose: string): Promise<PurposeTarget> {
+    const rows = await this.rows([purpose], orgId);
+    const def = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === null));
+    const ovr = targetOf(rows.find((r) => r.purpose === purpose && r.org_id === orgId));
+    const effective = ovr ?? def;
+    if (!effective) {
+      throw new ApiError(
+        "model.unconfigured",
+        `No model is configured for the "${purpose}" purpose`,
+      );
     }
     return effective;
   }
@@ -713,59 +708,55 @@ export class ModelPurposesService {
   }
 
   /**
-   * 按用途发一次对话请求：解析映射、按目标模型的声明宽松处理参数（补默认值，与运行时一致），用 `consumeModelStream`
-   * 收完（只有流空闲看门狗）。输出上限取 `min(req.maxOutputTokens, 目标模型的 maxOutputTokens)`。
-   * 请求发出之前的失败原样抛出；发出之后的失败包成 {@link PurposeAttemptError}（带估算用量）。
-   * `opts.fallback`: the target used when the purpose is not mapped (`model.unconfigured`).
-   * `opts.beforeSend`: called with the resolved target and the final request just before sending;
-   * what it throws is thrown as is (a pre-send failure, e.g. a denied `model.request` hook).
-   * `opts.paramDefaults`: values for parameters the target does not set, kept only where the
-   * target model declares the key and the value fits it (e.g. `thinking: "off"` for a short call).
+   * Apply declared parameter defaults and cap output. Errors through beforeSend pass through.
+   * Only sent failures yield PurposeAttemptError. Local titles require the same explicit
+   * mapping and current owner at dispatch. Other calls may use opts.fallback when unmapped.
    */
   async chat(
     orgId: string,
     purpose: ChatRequestSite["purpose"],
     req: Omit<ModelRequest, "model" | "params">,
     signal: AbortSignal,
-    opts: {
-      fallback?: PurposeTarget;
-      hooks: ChatRequestSite["hooks"];
-      scope?: ChatRequestSite["scope"];
-      budgetSite?: ModelBudgetSite;
-      step?: number;
-      onDenied?: (verdict: HookDenial) => Promise<void>;
-      beforeSend?: (target: ModelRef, request: ModelRequest) => Promise<void>;
-      paramDefaults?: Record<string, ParamValue>;
-    },
-  ): Promise<{
-    content: ContentBlock[];
-    stopReason: StopReason;
-    usage: ModelUsage;
-    provider: string;
-    model: string;
-  }> {
+    options: PurposeChatOptions,
+  ): Promise<PurposeChatResult> {
+    const opts = { ...options };
+    const local = !!opts.scope && "conversationKind" in opts.scope;
+    if (local && opts.fallback !== undefined)
+      throw new Error("Local titles require a mapped model");
     const target = await this.chatTarget(orgId, purpose, opts.fallback);
-    const { provider, info } = await this.providers.resolve(orgId, target.model);
+    const ref = local ? { ...target.model } : target.model;
+    // Compare the full mapping, including parameters, so an edit cannot silently change
+    // the request approved by policy. Never reroute a local excerpt to a new target.
+    const binding = local
+      ? {
+          assertTitleMapping: async () => {
+            if (!isDeepStrictEqual(await this.mappedTarget(orgId, "title"), target))
+              throw new ApiError("model.unconfigured", "The title mapping changed");
+          },
+        }
+      : undefined;
+    const { provider, info } = await this.providers.resolve(orgId, ref, binding);
     const request: ModelRequest = {
       ...req,
       model: info.id,
       // undeclared or unfitting defaults are dropped like any other parameter
       params: sanitizeParams(info.parameters, { ...opts.paramDefaults, ...target.params }).value,
-      // 输出上限不超过目标模型自己的上限（与运行时 assembleModelRequest 一致）
       maxOutputTokens: Math.min(req.maxOutputTokens, info.maxOutputTokens),
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
     // A persisted loop check intent can outlive a cancelled wait for the final claim.
-    const attempt = purpose === "loop_check" ? { started: false } : undefined;
+    const attempt: ModelAttempt | undefined =
+      local || purpose === "loop_check" ? { started: false } : undefined;
     const stream = await prepareModelStream(
       provider,
       request,
       {
-        ...target.model,
+        ...ref,
         orgId,
         purpose,
         hooks: opts.hooks,
         scope: opts.scope,
+        localTitleAccess: opts.localTitleAccess,
         budgetSite: opts.budgetSite,
         step: opts.step ?? 0,
         attempt: 1,
@@ -777,7 +768,9 @@ export class ModelPurposesService {
       if (error instanceof ModelRequestDenied) await opts.onDenied?.(error.verdict);
       throw error;
     });
-    await opts.beforeSend?.(target.model, request);
+    // Keep the binding and failure estimate independent of the observer's copies.
+    if (local) await opts.beforeSend?.({ ...ref }, structuredClone(request));
+    else await opts.beforeSend?.(ref, request);
     let chars = 0;
     try {
       const out = await consumeModelStream(
@@ -794,19 +787,15 @@ export class ModelPurposesService {
         content: out.content,
         stopReason: out.stopReason,
         usage: out.usage,
-        provider: target.model.provider,
-        model: target.model.model,
+        provider: ref.provider,
+        model: ref.model,
       };
     } catch (err) {
       if (attempt && !attempt.started) throw err;
-      const input = estimateTokens(request.messages, request.system, request.tools);
-      throw new PurposeAttemptError(
-        err,
-        input,
-        target.model.provider,
-        target.model.model,
-        Math.ceil(chars / 4),
-      );
+      const input =
+        attempt?.authorizedInputTokens ??
+        estimateTokens(request.messages, request.system, request.tools);
+      throw new PurposeAttemptError(err, input, ref.provider, ref.model, Math.ceil(chars / 4));
     }
   }
 }
