@@ -288,19 +288,25 @@ export class DeviceConnection implements ConnectionHandle, ConnectionContext {
       if (this.state === "closed") return;
       this.inOrg(() => this.traffic());
       if (isBinary) {
-        this.inOrg(() => handleBinaryFrame(this, data)).catch((e: unknown) =>
-          this.failed("a frame", e),
-        );
+        this.inOrg(() => this.onBinary(data)).catch((e: unknown) => this.failed("a frame", e));
         return;
       }
       const text = rawDataToBuffer(data).toString("utf8");
-      this.inOrg(() => handleTextFrame(this, text)).catch((e: unknown) =>
-        this.failed("a frame", e),
-      );
+      this.inOrg(() => this.onFrame(text)).catch((e: unknown) => this.failed("a frame", e));
     });
     socket.on("close", () => {
       this.inOrg(() => this.shutdown()).catch((e: unknown) => this.failed("the close", e));
     });
+  }
+
+  /** @internal Routes a binary WebSocket message through the connection's frame handler. */
+  onBinary(data: Buffer | ArrayBuffer | Buffer[]): Promise<void> {
+    return handleBinaryFrame(this, data);
+  }
+
+  /** @internal Routes a JSON text WebSocket message through the connection's frame handler. */
+  onFrame(text: string): Promise<void> {
+    return handleTextFrame(this, text);
   }
 
   /**
