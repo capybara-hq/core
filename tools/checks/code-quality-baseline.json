@@ -517,11 +517,6 @@
   "apps/web/src/components/conversation/SubagentWait.tsx": {
     "nestedTernaries": 2
   },
-  "apps/web/src/components/conversation/Thread.tsx": {
-    "lines": 2066,
-    "complexFunctions": 3,
-    "nestedTernaries": 15
-  },
   "apps/web/src/components/conversation/useConversation.ts": {
     "nestedTernaries": 4
   },
