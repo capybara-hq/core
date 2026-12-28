@@ -19,13 +19,10 @@ import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
+import { callLocalReadProvider } from "../../src/conversations/external/service/local-reads.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import {
-  issueLocalReadPerson,
-  type LocalReadMethod,
-  revokeLocalReadPerson,
-} from "../../src/device-access/local-read-person.js";
+import type { LocalReadMethod } from "../../src/device-access/local-read-person.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -505,22 +502,28 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         deviceId,
         signal: new AbortController().signal,
       };
-      const person = ordinary
-        ? issuePersonHandle(
-            orgId,
-            accountId,
-            deviceId,
-            undefined,
-            accountAuthority({ accountId, conversationId }),
-          )
-        : issueLocalReadPerson({ ...input, method, extension: name, check: () => {} });
+      if (!ordinary) {
+        return withOrgScope(orgId, () =>
+          callLocalReadProvider(
+            provider,
+            { ...input, method, extension: name, check: () => true },
+            30_000,
+          ),
+        );
+      }
+      const person = issuePersonHandle(
+        orgId,
+        accountId,
+        deviceId,
+        undefined,
+        accountAuthority({ accountId, conversationId }),
+      );
       try {
         return await withOrgScope(orgId, async () =>
           callback({ ...input, person, config: provider.config }),
         );
       } finally {
-        if (ordinary) revokePersonHandle(person);
-        else revokeLocalReadPerson(person);
+        revokePersonHandle(person);
       }
     };
     expect(await read(a, "readLocalCommands")).toEqual({

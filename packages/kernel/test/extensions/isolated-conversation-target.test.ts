@@ -507,7 +507,7 @@ const goal = {
 function localCall(method: LocalReadMethod = "readLocalCommands") {
   const controller = new AbortController();
   const signal = controller.signal;
-  const check = vi.fn();
+  const check = vi.fn(() => true);
   const person = issueLocalReadPerson({ ...fields, method, extension: "ext", signal, check });
   return { controller, check, args: { ...fields, person, signal, config: { setting: 1 } } };
 }
