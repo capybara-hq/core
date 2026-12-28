@@ -1792,18 +1792,11 @@
     "lines": 1095,
     "nestedTernaries": 6
   },
-  "packages/kernel/src/platform/ops/connectors.ops.ts": {
-    "lines": 1114,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/platform/ops/evals.ops.ts": {
     "lines": 857
   },
   "packages/kernel/src/platform/ops/extension-permissions.ops.ts": {
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/extensions-admin.ops.ts": {
-    "lines": 1197
   },
   "packages/kernel/src/platform/ops/extensions.ops.ts": {
     "nestedTernaries": 2
