@@ -1238,11 +1238,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/catalog/requests.service.ts": {
-    "lines": 1647,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/catalog/reserved-names.ts": {
     "nestedTernaries": 1
   },
