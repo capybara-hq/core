@@ -245,11 +245,6 @@
   "apps/web/src/components/AppIconSection.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/ApprovalCard.tsx": {
-    "lines": 975,
-    "complexFunctions": 1,
-    "nestedTernaries": 8
-  },
   "apps/web/src/components/AutomationCalendarView.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 4
@@ -433,11 +428,6 @@
   "apps/web/src/components/client-ext/reports.ts": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/config-form/ConfigForm.tsx": {
-    "lines": 1139,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
   "apps/web/src/components/config-form/org.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -470,11 +460,6 @@
   },
   "apps/web/src/components/conversation/PropertiesSections.tsx": {
     "nestedTernaries": 3
-  },
-  "apps/web/src/components/conversation/RightArea.tsx": {
-    "lines": 820,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
   },
   "apps/web/src/components/conversation/SubagentPanel.tsx": {
     "complexFunctions": 1,
