@@ -217,12 +217,13 @@ function AttributionReadOnly({
   const done = effective(agent, platform);
   const off = t("form.attributionNone");
   // a requested link cannot be added without a public URL: say so instead of showing "Yes"
-  const link =
-    done.sessionUrl && publicUrl === false
-      ? t("form.attributionSessionUrlNeedsPublicUrl")
-      : done.sessionUrl
-        ? t("form.attributionSessionUrlOn")
-        : off;
+  let link = off;
+  if (done.sessionUrl) {
+    link =
+      publicUrl === false
+        ? t("form.attributionSessionUrlNeedsPublicUrl")
+        : t("form.attributionSessionUrlOn");
+  }
   return (
     <AgentSectionFrame>
       <FormSection id="attribution" title={t("form.attributionSection")}>

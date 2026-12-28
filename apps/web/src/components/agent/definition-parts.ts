@@ -34,12 +34,16 @@ export function decodeModel(v: string): ModelRef | null {
 }
 
 /** A turned-off entry's identity (one entry per builtin, extension and connector). */
-const entryKey = (r: DisabledToolRef) =>
-  r.kind === "builtin"
-    ? `builtin:${r.name}`
-    : r.kind === "connector"
-      ? `connector:${r.connectorId}`
-      : `plugin:${r.plugin}`;
+function entryKey(r: DisabledToolRef): string {
+  switch (r.kind) {
+    case "builtin":
+      return `builtin:${r.name}`;
+    case "connector":
+      return `connector:${r.connectorId}`;
+    default:
+      return `plugin:${r.plugin}`;
+  }
+}
 
 /**
  * The saved turned-off entries with the ones a section manages (`managed`) replaced by `next`:

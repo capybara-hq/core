@@ -293,7 +293,9 @@ export function useHostServices(plugin: string, contribution: string | null): Ho
   const viewportSegments = useViewportSegments();
   const scheme = useSyncExternalStore(subscribeScheme, schemeNow, () => "dark" as const);
   const member = me?.memberships.find((m) => m.orgId === orgId)?.role;
-  const role: ClientRole = scope === "admin" ? "superAdmin" : isOrgRole(member) ? member : "guest";
+  let role: ClientRole = "guest";
+  if (scope === "admin") role = "superAdmin";
+  else if (isOrgRole(member)) role = member;
   const item = controls.item(plugin);
   const build = item?.build ?? "";
   // Components render only for items of the document's set, so `item` is there; if it ever is

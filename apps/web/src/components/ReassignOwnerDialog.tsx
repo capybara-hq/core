@@ -51,6 +51,31 @@ export function ReassignOwnerDialog({
   const value =
     picked ?? (members.some((m) => m.accountId === ownerAccountId) ? ownerAccountId : "");
   const error = reassign.error ? errorMessage(reassign.error) : null;
+  let body: React.ReactNode;
+  if (membersQ.data === undefined && membersQ.error === null) {
+    body = <Skeleton rows={2} />;
+  } else if (membersQ.data === undefined) {
+    body = <FormError message={errorMessage(membersQ.error)} />;
+  } else if (members.length === 0) {
+    body = <EmptyState size="panel" text={t("none")} />;
+  } else {
+    body = (
+      <Field label={t("owner")} help={t("help")}>
+        <Select
+          value={value}
+          onChange={(e) => setPicked(e.target.value)}
+          options={[
+            ...(value === "" ? [{ value: "", label: "—" }] : []),
+            ...members.map((m) => ({
+              value: m.accountId,
+              label: m.email ? `${m.displayName} · ${m.email}` : m.displayName,
+              person: { avatarUrl: m.avatarUrl },
+            })),
+          ]}
+        />
+      </Field>
+    );
+  }
   return (
     <Dialog
       open
@@ -74,28 +99,7 @@ export function ReassignOwnerDialog({
         </>
       }
     >
-      {membersQ.data === undefined && membersQ.error === null ? (
-        <Skeleton rows={2} />
-      ) : membersQ.data === undefined ? (
-        <FormError message={errorMessage(membersQ.error)} />
-      ) : members.length === 0 ? (
-        <EmptyState size="panel" text={t("none")} />
-      ) : (
-        <Field label={t("owner")} help={t("help")}>
-          <Select
-            value={value}
-            onChange={(e) => setPicked(e.target.value)}
-            options={[
-              ...(value === "" ? [{ value: "", label: "—" }] : []),
-              ...members.map((m) => ({
-                value: m.accountId,
-                label: m.email ? `${m.displayName} · ${m.email}` : m.displayName,
-                person: { avatarUrl: m.avatarUrl },
-              })),
-            ]}
-          />
-        </Field>
-      )}
+      {body}
       {error !== null && <FormError message={error} />}
     </Dialog>
   );

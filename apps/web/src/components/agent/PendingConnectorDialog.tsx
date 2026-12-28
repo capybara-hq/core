@@ -148,13 +148,15 @@ export function PendingConnectorDialog({
   const single = initialKey !== undefined;
 
   const afterBind = (key: string, label: string, dropped: string[] | null) => {
-    toast.success(
-      dropped === null
-        ? t("alreadyBound", { name: label })
-        : dropped.length > 0
-          ? t("boundDropped", { name: label, n: dropped.length })
-          : t("bound", { name: label }),
-    );
+    let message: string;
+    if (dropped === null) {
+      message = t("alreadyBound", { name: label });
+    } else if (dropped.length > 0) {
+      message = t("boundDropped", { name: label, n: dropped.length });
+    } else {
+      message = t("bound", { name: label });
+    }
+    toast.success(message);
     const next = new Set(bound).add(key);
     setBound(next);
     setOpen(undefined);
@@ -222,6 +224,57 @@ export function PendingConnectorDialog({
 
 type Mode = "existing" | "create";
 
+function resolveEntryMode(
+  createOff: boolean,
+  mode: Mode | null,
+  connectorsLoaded: boolean,
+  candidateCount: number,
+): Mode {
+  if (createOff) return "existing";
+  if (mode !== null) return mode;
+  return connectorsLoaded && candidateCount === 0 ? "create" : "existing";
+}
+
+function ExistingConnectorPicker({
+  loaded,
+  hasError,
+  candidates,
+  createOff,
+  template,
+  connectorId,
+  onPick,
+}: {
+  loaded: boolean;
+  hasError: boolean;
+  candidates: readonly { id: string; name: string; slug: string }[];
+  createOff: boolean;
+  template: boolean;
+  connectorId: string;
+  onPick(id: string): void;
+}) {
+  const t = useTranslations("agents.pending");
+  if (!loaded) {
+    return hasError ? <FormError message={t("connectorsFailed")} /> : <Skeleton rows={1} />;
+  }
+  if (candidates.length === 0) {
+    let emptyText: string;
+    if (createOff) emptyText = t("noCandidatesOff");
+    else if (template) emptyText = t("noCandidatesTemplate");
+    else emptyText = t("noCandidatesNeeds");
+    return <EmptyState size="panel" text={emptyText} />;
+  }
+  return (
+    <Field label={t("connectorLabel")}>
+      <Select
+        name="connector"
+        value={connectorId}
+        onChange={(e) => onPick(e.target.value)}
+        options={candidates.map((c) => ({ value: c.id, label: `${c.name} · ${c.slug}` }))}
+      />
+    </Field>
+  );
+}
+
 function EntryDialog({
   orgId,
   agentId,
@@ -264,9 +317,7 @@ function EntryDialog({
       ?.on !== true;
   const [mode, setMode] = useState<Mode | null>(null);
   // Without a connector to pick, creating one is the way (once the list answered).
-  const shown: Mode = createOff
-    ? "existing"
-    : (mode ?? (connectors.data !== undefined && candidates.length === 0 ? "create" : "existing"));
+  const shown = resolveEntryMode(createOff, mode, connectors.data !== undefined, candidates.length);
   const [picked, setPicked] = useState<string>("");
   const connectorId = picked !== "" ? picked : (candidates[0]?.id ?? "");
   const [error, setError] = useState<{ error: unknown; connectorId: string | null } | null>(null);
@@ -335,34 +386,17 @@ function EntryDialog({
           options={options}
         />
       )}
-      {shown === "existing" &&
-        (connectors.data === undefined ? (
-          connectors.error !== null ? (
-            <FormError message={t("connectorsFailed")} />
-          ) : (
-            <Skeleton rows={1} />
-          )
-        ) : candidates.length === 0 ? (
-          <EmptyState
-            size="panel"
-            text={
-              createOff
-                ? t("noCandidatesOff")
-                : template
-                  ? t("noCandidatesTemplate")
-                  : t("noCandidatesNeeds")
-            }
-          />
-        ) : (
-          <Field label={t("connectorLabel")}>
-            <Select
-              name="connector"
-              value={connectorId}
-              onChange={(e) => setPicked(e.target.value)}
-              options={candidates.map((c) => ({ value: c.id, label: `${c.name} · ${c.slug}` }))}
-            />
-          </Field>
-        ))}
+      {shown === "existing" && (
+        <ExistingConnectorPicker
+          loaded={connectors.data !== undefined}
+          hasError={connectors.error !== null}
+          candidates={candidates}
+          createOff={createOff}
+          template={template}
+          connectorId={connectorId}
+          onPick={setPicked}
+        />
+      )}
       {shown === "create" && !template && (
         <Text variant="prose" tone="muted">
           {t("customHint")}

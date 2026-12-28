@@ -107,20 +107,24 @@ function FileDiff({
   const unreadable =
     (before !== undefined && before.content === null) ||
     (after !== undefined && after.content === null);
+  let diffBody: React.ReactNode = null;
+  if (change !== "unchanged") {
+    diffBody = unreadable ? (
+      <Text variant="small" tone="faint">
+        {t("contentUnavailable")}
+      </Text>
+    ) : (
+      <section aria-label={t("diffLabel", { path })}>
+        <CodeBlock language="diff" text={lineDiff(before?.content ?? "", after?.content ?? "")} />
+      </section>
+    );
+  }
   return (
     <Stack gap={4}>
       <Text variant="small" tone={change === "unchanged" ? "faint" : "muted"}>
         {`${path} · ${t(change)}`}
       </Text>
-      {change === "unchanged" ? null : unreadable ? (
-        <Text variant="small" tone="faint">
-          {t("contentUnavailable")}
-        </Text>
-      ) : (
-        <section aria-label={t("diffLabel", { path })}>
-          <CodeBlock language="diff" text={lineDiff(before?.content ?? "", after?.content ?? "")} />
-        </section>
-      )}
+      {diffBody}
     </Stack>
   );
 }
@@ -156,6 +160,16 @@ function SkillChangeCard({
   const { me } = useSession();
   // the proposing conversation is the requester's own: anyone else would land on a 404
   const conversationPath = change.requestedBy === me.account.id ? change.conversationPath : null;
+  let filesBody: React.ReactNode;
+  if (detail !== undefined) {
+    filesBody = pairFiles(detail.files, detail.current?.files ?? []).map((f) => (
+      <FileDiff key={f.path} {...f} />
+    ));
+  } else if (error !== null) {
+    filesBody = <FormError message={errorMessage(error)} />;
+  } else {
+    filesBody = <Skeleton rows={4} />;
+  }
   return (
     <div data-skill-change-id={change.id}>
       <Card
@@ -202,15 +216,7 @@ function SkillChangeCard({
             <Text variant="small" tone="muted">
               {t("files")}
             </Text>
-            {detail !== undefined ? (
-              pairFiles(detail.files, detail.current?.files ?? []).map((f) => (
-                <FileDiff key={f.path} {...f} />
-              ))
-            ) : error !== null ? (
-              <FormError message={errorMessage(error)} />
-            ) : (
-              <Skeleton rows={4} />
-            )}
+            {filesBody}
           </Stack>
         </Stack>
       </Card>

@@ -72,11 +72,10 @@ function QuickActionsEdit() {
   };
   const items = draft.draft.items;
   const invalid = quickActionInvalid;
-  const errors = checked
-    ? items.filter((e) => invalid(e).title || invalid(e).body).length + (error ? 1 : 0)
-    : error
-      ? 1
-      : 0;
+  const invalidCount = checked
+    ? items.filter((e) => invalid(e).title || invalid(e).body).length
+    : 0;
+  const errors = invalidCount + (error ? 1 : 0);
   const savedJson = JSON.stringify(actionsOf(saved));
   const unsaved = draft.dirty && JSON.stringify(actionsOf(draft.draft)) !== savedJson ? 1 : 0;
 
@@ -114,6 +113,16 @@ function QuickActionsEdit() {
   }
 
   const conflict = error instanceof ApiClientError && CONFLICT_CODES.has(error.code);
+  let errorNotice: React.ReactNode = null;
+  if (error) {
+    errorNotice = conflict ? (
+      <Callout tone="fail" action={{ label: t("reload"), onSelect: () => void reload() }}>
+        {errorMessage(error)}
+      </Callout>
+    ) : (
+      <FormError message={errorMessage(error)} />
+    );
+  }
   return (
     <AgentSectionFrame
       dirty={unsaved > 0}
@@ -134,15 +143,7 @@ function QuickActionsEdit() {
       }
     >
       <Stack gap={16}>
-        {error ? (
-          conflict ? (
-            <Callout tone="fail" action={{ label: t("reload"), onSelect: () => void reload() }}>
-              {errorMessage(error)}
-            </Callout>
-          ) : (
-            <FormError message={errorMessage(error)} />
-          )
-        ) : null}
+        {errorNotice}
         <FormSection
           id="quick-actions"
           title={t("sections.quick-actions")}
