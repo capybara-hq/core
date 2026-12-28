@@ -32,7 +32,7 @@ import { renderRouteEmptyCache, renderRouteWithCache } from "./support/query";
 import { ME, renderPage } from "./support/render";
 import { expectNoFirstPaintFetch, type Routes } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubPointer, stubWindowWidth } from "./support/width";
+import { stubMobileTouch, stubPointer, stubWindowWidth } from "./support/width";
 
 // the request config fills {product} with the platform name; unset here: the built-in one
 const en = withProductName(enCatalog, null);
@@ -526,9 +526,9 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/plugins/extensions/crm"));
   });
 
-  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
-  it("on touch an org admin reads the cards without upload, Fix or the admin sections", async () => {
-    stubPointer(true);
+  // Native mobile shell (design §6.72): readable, no admin configuration
+  it("in the mobile shell an org admin reads the cards without upload, Fix or the admin sections", async () => {
+    stubMobileTouch();
     const ON = { version: "1.0.0", upgradeAvailable: null };
     stubApi({
       [`GET ${ORG}/catalog`]: () =>
@@ -544,20 +544,23 @@ describe("/plugins: the org's plugins as cards (#1766)", () => {
     expect(screen.queryByText(en.filePreviewers.title)).toBeNull();
   });
 
-  it("with a fine pointer an org admin has the upload and Fix", async () => {
-    stubPointer(false);
-    const ON = { version: "1.0.0", upgradeAvailable: null };
-    stubApi({
-      [`GET ${ORG}/catalog`]: () =>
-        json(200, {
-          items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
-        }),
-    });
-    await renderPlugins();
-    const list = await screen.findByRole("list", { name: en.plugins.title });
-    expect(within(list).getByRole("link", { name: en.plugins.action.fix })).toBeTruthy();
-    expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
-  });
+  it.each([true, false])(
+    "on Web (touch %s) an org admin has the upload and Fix",
+    async (coarse) => {
+      stubPointer(coarse);
+      const ON = { version: "1.0.0", upgradeAvailable: null };
+      stubApi({
+        [`GET ${ORG}/catalog`]: () =>
+          json(200, {
+            items: [orgItem({ id: "h", name: "broken", state: "needs_config", installed: ON })],
+          }),
+      });
+      await renderPlugins();
+      const list = await screen.findByRole("list", { name: en.plugins.title });
+      expect(within(list).getByRole("link", { name: en.plugins.action.fix })).toBeTruthy();
+      expect(screen.getByRole("button", { name: en.plugins.upload.action })).toBeTruthy();
+    },
+  );
 
   it("a member reads the cards without upload, the market tab, actions or the admin sections", async () => {
     const browser = stubApi({ [`GET ${ORG}/catalog`]: () => json(200, { items: [orgItem()] }) });
@@ -4045,6 +4048,24 @@ describe("/admin/plugins and marketplace entries", () => {
     importedAt: "2026-10-22T00:00:00.000Z",
   });
 
+  it("lets the plugin owner badge wrap long organization names", async () => {
+    const name = "ResearchAndDevelopmentInternationalWorkspace";
+    params.current = { itemId: ID };
+    stubApi({
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
+        json(200, {
+          item: item({ owner: { kind: "org", orgId: "o1", name }, deletedAt: null }),
+          versions: [version("1.0.0")],
+          hasIcon: false,
+        }),
+      "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
+      "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
+    const badge = await screen.findByText(new RegExp(name), { selector: ".cb-badge" });
+    expect(badge.getAttribute("data-wrap")).toBe("true");
+  });
+
   it.each(LOCALES)(
     "the item detail shows the description in the UI language (%s)",
     async (locale) => {
@@ -6067,8 +6088,11 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
     expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(LONG);
     const block = document.querySelector('[data-part="detail-facts"]');
     expect(block?.textContent).not.toContain("Use when a meeting ends.");
-    // The facts are one KeyValue in that block
+    // Keep package metadata together, with prose values and an intrinsic label column.
+    expect(block?.querySelector(".cb-card")).toBeTruthy();
     const facts = block?.querySelector('[data-part="key-value"]');
+    expect(facts?.getAttribute("data-variant")).toBe("facts");
+    expect(facts?.getAttribute("data-columns")).toBe("2");
     expect(facts?.textContent).toContain(d.fields.publisher);
     expect(facts?.textContent).toContain(d.fields.owner);
     // 删除 is a destructive item of the head's ⋯ menu, not a button in the page

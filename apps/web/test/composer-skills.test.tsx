@@ -167,7 +167,7 @@ function api(extra: Record<string, (c: Call) => Response | Promise<Response>> = 
   });
 }
 
-const input = () => screen.getByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+const input = () => screen.getByLabelText(en.chat.inputLabel, { selector: "[contenteditable]" });
 /** Empties the draft's text, character by character from its end. */
 function clearComposer() {
   for (let i = draftText().length; i > 0 && draftText() !== ""; i--) backspaceComposer();

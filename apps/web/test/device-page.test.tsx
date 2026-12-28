@@ -160,7 +160,7 @@ describe("one device page for every provider", () => {
     expect(findNestedBoxes(document.body)).toEqual([]);
   });
 
-  it("概览 shows the provider's description and its limits read only", async () => {
+  it("the overview shows the provider's description and its limits read only", async () => {
     await renderDevice(
       dev({
         report: {
@@ -170,6 +170,7 @@ describe("one device page for every provider", () => {
       }),
     );
     expect(await screen.findByText(REPORT.description.en)).toBeTruthy();
+    expect(factRow("Network")?.closest("dl")?.dataset.wrap).toBe("true");
     expect(factRow("Network")?.textContent).toContain("github.com");
     // The report remains read-only.
     const about = document.getElementById("about") as HTMLElement;
@@ -372,6 +373,7 @@ describe("one device page for every provider", () => {
       },
     });
     await screen.findByText("Local agents");
+    expect(factRow(E.declarations.hostServices)?.closest("dl")?.dataset.wrap).toBe("true");
     expect(factRow(E.declarations.hostServices)?.textContent).toContain(E.declarations.no);
     expect(screen.getByText(en.owner.serviceDetails)).toBeTruthy();
     expect(findNestedBoxes(document.body)).toEqual([]);
@@ -914,6 +916,7 @@ describe("Public access evidence", () => {
       const section = document.getElementById("network") as HTMLElement;
       expect(within(section).queryByRole("radio")).toBeNull();
       expect(within(section).queryByRole("button")).toBeNull();
+      expect(factRow(E.network.target)?.closest("dl")?.dataset.wrap).toBe("true");
       expect(factRow(E.network.target)?.querySelector("dd")?.textContent).toBe(hosts.join(", "));
       expect(factRow(E.network.applied)?.querySelector("dd")?.textContent).toBe(
         installed.join(", "),

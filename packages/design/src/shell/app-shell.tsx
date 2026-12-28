@@ -33,7 +33,7 @@ import { useShellEnvironment } from "./shell-environment";
 import { type ShellPage, ShellPageContext } from "./shell-page";
 import { COLLAPSE_SHORTCUT, Sidebar, type SidebarProps, useSidebarWidthMode } from "./sidebar";
 import { useShortWindow, useSizeClass } from "./size-class";
-import { useTouch } from "./touch";
+import { useManagementHandoff } from "./touch";
 import { useHydrated } from "./use-media-query";
 
 export type AppShellProps = {
@@ -94,9 +94,9 @@ export type AppShellProps = {
   /** Draw the shell as the rail of the medium class whatever the window width (reference set only). */
   reference?: { rail: true };
   /**
-   * The route is a management page that is desktop-only on touch (mobile touch plan Task 29): the
-   * shell draws the notice beside the page, the touch query shows one of them, and after hydration
-   * only the one that applies is mounted (so the page's queries never run on touch). Presentation
+   * The route is a management page that is desktop-only in the mobile shell (mobile touch plan Task 29): the
+   * shell draws the notice beside the page, the native touch rule shows one of them, and after hydration
+   * only the one that applies is mounted (so the page's queries never run during handoff). Presentation
    * only: the kernel decides access.
    */
   desktopOnly?: DesktopOnlyNoticeProps;
@@ -153,7 +153,7 @@ export function AppShell({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const railRef = reference !== undefined && "rail" in reference;
   const hydrated = useHydrated();
-  const touch = useTouch();
+  const handoff = useManagementHandoff();
   const sizeClass = useSizeClass();
   const short = useShortWindow();
   // Inside a native shell (mobile layout spec §9.3): its kind, after hydration; null in a browser.
@@ -499,7 +499,7 @@ export function AppShell({
     headActionEntries(
       page.actions ?? [],
       (href) => (onNavigate ? onNavigate(href) : window.location.assign(href)),
-      touch === true,
+      handoff === true,
     ),
   );
   const Link = useDesignLink();
@@ -518,6 +518,20 @@ export function AppShell({
   const topRowDrawerToggle =
     shellKind === "desktop" && reference === undefined && sizeClass === "medium";
 
+  const pageBody = desktopOnly ? (
+    // The server and the hydrating render draw both (CSS shows one in the native touch
+    // query); once the handoff is known only the one that applies is mounted.
+    <>
+      {handoff === false ? null : (
+        <div className="cb-desktop-only-notice" data-part="desktop-only-gate">
+          <DesktopOnlyNotice {...desktopOnly} />
+        </div>
+      )}
+      {handoff === true ? null : <div className="cb-desktop-only-page">{children}</div>}
+    </>
+  ) : (
+    children
+  );
   return (
     <ShellPageContext.Provider value={registerPage}>
       <div
@@ -646,7 +660,7 @@ export function AppShell({
             {setup !== null ? (
               <>
                 <div className="cb-setup-body" data-steps-open={stepsOpen ? "true" : "false"}>
-                  {children}
+                  {pageBody}
                 </div>
                 {stepsOpen ? (
                   <div className="cb-setup-steps-page" data-open="true">
@@ -654,19 +668,8 @@ export function AppShell({
                   </div>
                 ) : null}
               </>
-            ) : desktopOnly ? (
-              // The server and the hydrating render draw both (CSS shows one under the touch
-              // query); once the pointer is known only the one that applies is mounted.
-              <>
-                {touch === false ? null : (
-                  <div className="cb-desktop-only-notice" data-part="desktop-only-gate">
-                    <DesktopOnlyNotice {...desktopOnly} />
-                  </div>
-                )}
-                {touch === true ? null : <div className="cb-desktop-only-page">{children}</div>}
-              </>
             ) : (
-              children
+              pageBody
             )}
           </main>
         </div>
@@ -737,14 +740,14 @@ function joinOverflow(menu: ConvMenuEntry[], actions: ConvMenuEntry[]): ConvMenu
 /**
  * The head's secondary actions as the floating row's overflow entries (responsive system spec
  * §2.5): a link calls `go(href)` after its own `onSelect`; a submenu becomes a labelled run of its
- * items between separators; a desktop-only entry is left out on touch (as a menu hides it there),
+ * items between separators; a desktop-only entry is left out in the native touch shell (as a menu hides it there),
  * and a submenu left with no item draws no label.
  * Separators at either end or doubled are dropped.
  */
 function headActionEntries(
   items: readonly MenuItem[],
   go: (href: string) => void,
-  touch: boolean,
+  handoff: boolean,
 ): ConvMenuEntry[] {
   const out: ConvMenuEntry[] = [];
   const separate = () => {
@@ -757,14 +760,14 @@ function headActionEntries(
         separate();
         return;
       }
-      if (item.desktopOnly && touch) return;
+      if (item.desktopOnly && handoff) return;
       if (item.submenu) {
         const before = out.length;
         separate();
         const labelAt = out.length;
         out.push({ kind: "label", label: item.label });
         walk(item.submenu, `${prefix}${i}-`);
-        // nothing left in the run (every item desktop-only on touch): no bare label
+        // nothing left in the run (every item desktop-only in the mobile shell): no bare label
         if (!out.slice(labelAt + 1).some((e) => e.kind === "item")) {
           out.length = before;
           return;

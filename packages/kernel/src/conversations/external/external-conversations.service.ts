@@ -324,7 +324,12 @@ function projectExternal(
     case "external_turn": {
       const { state, treeId, turnId } = e.payload;
       const ids = { ...(treeId && { treeId }), ...(turnId && { turnId }) };
-      if (state === "ended") return { type: e.type, payload: { state, ...ids } };
+      if (state === "ended") {
+        if (!treeId || !turnId || !e.payload.contextWindow)
+          return { type: e.type, payload: { state, ...ids } };
+        const { used, total } = e.payload.contextWindow;
+        return { type: e.type, payload: { state, treeId, turnId, contextWindow: { used, total } } };
+      }
       const { code, diagnostic } = e.payload;
       return {
         type: e.type,

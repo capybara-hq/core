@@ -148,14 +148,28 @@ describe("/admin/p/[plugin]/[id]", () => {
       slots: [{ slot: "platform.page", source: "platform", items: [{ ...home, hidden: true }] }],
     });
 
-  it("an unknown page says so", async () => {
+  it("offers retry when reading the platform arrangement fails", async () => {
+    stubApi({
+      [`GET ${ADMIN}/ui/contributions`]: () => json(200, { items: [] }),
+      [`GET ${ADMIN}/ui/arrangement`]: () =>
+        json(502, { error: { code: "internal", message: "Unavailable" } }),
+    });
+    resetNavigation("/admin/p/fake-tools-ui/platform-home");
+    await renderRouteWithCache("/admin/p/fake-tools-ui/platform-home", lastStubRoutes());
+    expect(await screen.findByRole("button", { name: en.errors.page.retry })).toBeTruthy();
+    expect(screen.queryByText(en.notFound.description)).toBeNull();
+  });
+
+  it("an unknown page offers the standard way back home", async () => {
     stubApi({
       [`GET ${ADMIN}/ui/contributions`]: () => json(200, { items: [] }),
       [`GET ${ADMIN}/ui/arrangement`]: hiddenHome,
     });
     resetNavigation("/admin/p/fake-tools-ui/nope");
     await renderRouteWithCache("/admin/p/fake-tools-ui/nope", lastStubRoutes());
-    expect(await screen.findByText(en.errors.ui.not_found)).toBeTruthy();
+    expect(await screen.findByText(en.notFound.description)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.notFound.back })).toBeTruthy();
+    expect(screen.queryByText(en.errors.ui.not_found)).toBeNull();
   });
 
   it("a page the platform arrangement hides still renders by its direct link", async () => {

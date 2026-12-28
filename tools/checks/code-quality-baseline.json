@@ -863,7 +863,7 @@
     "nestedTernaries": 1
   },
   "packages/design/src/display/card-grid.tsx": {
-    "lines": 881,
+    "lines": 878,
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
@@ -947,7 +947,7 @@
   },
   "packages/design/src/shell/app-shell.tsx": {
     "complexFunctions": 2,
-    "nestedTernaries": 8
+    "nestedTernaries": 7
   },
   "packages/design/src/shell/body.tsx": {
     "complexFunctions": 1,
@@ -1283,11 +1283,6 @@
     "lines": 1086,
     "complexFunctions": 2
   },
-  "packages/kernel/src/catalog/plugin-import.ts": {
-    "lines": 2762,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/plugin-install.ts": {
     "lines": 2712,
     "complexFunctions": 3,
@@ -1398,10 +1393,6 @@
     "lines": 985
   },
   "packages/kernel/src/conversations/event-log.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/events.ts": {
-    "lines": 2617,
     "complexFunctions": 1
   },
   "packages/kernel/src/conversations/external/external-conversations.service.ts": {
@@ -2396,10 +2387,6 @@
   },
   "packages/kernel/src/tools/connector-account-policies.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/tools/connectors.service.ts": {
-    "lines": 2896,
-    "complexFunctions": 6
   },
   "packages/kernel/src/tools/credentials.ts": {
     "lines": 1042,

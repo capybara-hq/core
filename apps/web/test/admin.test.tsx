@@ -1001,9 +1001,11 @@ describe("/admin 概览（OverviewPage）", () => {
       // the product version (the web app's, as the status bar shows it), then the kernel package's
       expect(kvValue(box, h.kernel.version).textContent).toBe("v9.9.9");
       expect(kvValue(box, h.kernel.kernelVersion).textContent).toBe("v0.1.0");
-      expect(kvValue(box, h.kernel.replicas).textContent).toBe(
-        `${h.roles.api} 2 · ${h.roles.worker} 1 · ${h.roles.gateway} 1`,
-      );
+      expect(
+        [...(kvValue(box, h.kernel.replicas).firstElementChild?.children ?? [])].map(
+          (node) => node.textContent,
+        ),
+      ).toEqual([`${h.roles.api} 2`, `${h.roles.worker} 1`, `${h.roles.gateway} 1`]);
       // every role has a replica, every replica the same version: no fail or warn line
       expect(within(box).queryByText(h.noReplicas.worker)).toBeNull();
       expect(within(box).queryByText(h.kernel.mixedVersions)).toBeNull();
@@ -1090,7 +1092,11 @@ describe("/admin 概览（OverviewPage）", () => {
     expect(within(box).queryByText(h.noReplicas.api)).toBeNull();
     // the zero counts in the roles line are fail too
     const roles = kvValue(box, h.kernel.replicas);
-    expect(roles.textContent).toBe(`${h.roles.api} 2 · ${h.roles.worker} 0 · ${h.roles.gateway} 0`);
+    expect([...(roles.firstElementChild?.children ?? [])].map((node) => node.textContent)).toEqual([
+      `${h.roles.api} 2`,
+      `${h.roles.worker} 0`,
+      `${h.roles.gateway} 0`,
+    ]);
     expect(roles.querySelectorAll('[data-tone="fail"]')).toHaveLength(2);
     expect(within(box).getByText(h.kernel.mixedVersions).getAttribute("data-tone")).toBe("warn");
   });

@@ -70,6 +70,7 @@
     "none": "None",
     "unconfirmedMode": "{mode} (unconfirmed)",
     "modeUnavailable": "Unavailable in this conversation",
+    "modeUnavailableTag": "Can't switch here",
     "resumeMode": "Confirm the mode used before archiving",
     "confirmSend": "Confirm and send",
     "switchMode": "Switch mode",
@@ -6759,6 +6760,7 @@
           "scope": "Scope"
         },
         "deleted": "This plugin was deleted. Organizations can no longer see it; installed components are not affected.",
+        "packageInfo": "Package details",
         "fields": {
           "package": "Package",
           "publisher": "Publisher",
@@ -6766,7 +6768,7 @@
           "updated": "Updated",
           "origin": "Origin",
           "scope": "Scope",
-          "orgs": "Organizations using it",
+          "orgs": "Active orgs",
           "owner": "Owner"
         },
         "delete": "Delete plugin",

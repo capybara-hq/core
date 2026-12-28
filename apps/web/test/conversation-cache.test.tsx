@@ -592,7 +592,7 @@ describe("the conversation page from the cache", () => {
     });
     expect(page.querySelector("[aria-busy='true']")).not.toBeNull();
     // the composer is real while the thread loads: it can be typed in, not sent from
-    const box = screen.getByRole("combobox", { name: en.chat.inputLabel, hidden: true });
+    const box = screen.getByLabelText(en.chat.inputLabel, { selector: "[contenteditable]" });
     typeComposer("early", box);
     const send = screen.getByRole("button", { name: en.chat.send, hidden: true });
     expect(send).toHaveProperty("disabled", true);

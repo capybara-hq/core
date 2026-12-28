@@ -99,5 +99,12 @@ export {
   useSizeClass,
 } from "./size-class";
 export { useThemeColorMeta } from "./theme-color";
-export { COMPACT_QUERY, MOBILE_SIZE_QUERY, TOUCH_QUERY, useMobileSizes, useTouch } from "./touch";
+export {
+  COMPACT_QUERY,
+  MOBILE_SIZE_QUERY,
+  TOUCH_QUERY,
+  useManagementHandoff,
+  useMobileSizes,
+  useTouch,
+} from "./touch";
 export { withViewTransition } from "./view-transition";

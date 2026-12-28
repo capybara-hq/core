@@ -90,7 +90,7 @@ export function EmptyState({ text, hint, action, reason, size = "page" }: EmptyS
       {action === undefined ? null : isValidElement(action) ? (
         <span className="cb-empty-state-action">{action}</span>
       ) : (action as HeaderButtonAction).desktopOnly === true ? (
-        // An admin's configuration action: absent on a touch device (§6.72)
+        // An admin's configuration action: absent in the native touch shell (§6.72)
         <DesktopOnly>
           <span className="cb-empty-state-action">
             {renderAction(action as HeaderButtonAction, Link, dense)}

@@ -25,7 +25,7 @@ import { ClassForms, useClassForm } from "./class-forms";
 import { DesktopOnly, menuWithoutDesktopOnly, withoutDesktopOnly } from "./desktop-only";
 import { DragFill } from "./drag-fill";
 import { useHasShell, useRegisterShellPage } from "./shell-page";
-import { useTouch } from "./touch";
+import { useManagementHandoff } from "./touch";
 
 type HeaderButton = {
   label: string;
@@ -37,7 +37,7 @@ type HeaderButton = {
   loading?: boolean;
   /** Another action's call is running (spec §6.17: never a click that seems to do nothing). */
   disabled?: boolean;
-  /** An admin's configuration action: absent on a touch device (§6.72, `DesktopOnly`). */
+  /** An admin's configuration action: absent in the native touch shell (§6.72, `DesktopOnly`). */
   desktopOnly?: boolean;
 };
 
@@ -353,7 +353,7 @@ export function PageHeader(p: PageHeaderProps) {
   const Link = useDesignLink();
   const hasShell = useHasShell();
   const form = useClassForm();
-  const touch = useTouch();
+  const handoff = useManagementHandoff();
   const announces = useSkeletonAnnounces();
   // A tab's route stands at its head's first tab's level (headPath).
   const segments = headPath(p.path, p.tabs, p.activeTab);
@@ -363,9 +363,9 @@ export function PageHeader(p: PageHeaderProps) {
   const isPrimary = (a: HeaderAction) => "variant" in a && a.variant === "primary";
   // No menu of one (spec §6.7): a menu action with one safe item is that item, with none it is
   // dropped; a lone destructive item stays in its menu.
-  // A touch device gets no desktop-only action (§6.72), nor a desktop-only menu item
-  const offered = withoutDesktopOnly(p.actions ?? [], touch).map((a) =>
-    "menu" in a ? { ...a, menu: menuWithoutDesktopOnly(a.menu, touch) } : a,
+  // The native touch shell gets no desktop-only action (§6.72), nor a desktop-only menu item
+  const offered = withoutDesktopOnly(p.actions ?? [], handoff).map((a) =>
+    "menu" in a ? { ...a, menu: menuWithoutDesktopOnly(a.menu, handoff) } : a,
   );
   const given = offered.flatMap((a): HeaderAction[] => {
     if (!("menu" in a)) return [a];
@@ -421,9 +421,9 @@ export function PageHeader(p: PageHeaderProps) {
         {a.label}
       </>
     );
-  // Before hydration a desktop-only action is in the markup, hidden on touch by CSS (§6.72)
+  // Before hydration a desktop-only action is in the markup, hidden in the native touch shell by CSS (§6.72)
   const gate = (a: HeaderAction, node: ReactNode): ReactNode =>
-    a.desktopOnly === true && touch === null ? (
+    a.desktopOnly === true && handoff === null ? (
       <DesktopOnly key={`desktop-only-${a.label}`}>{node}</DesktopOnly>
     ) : (
       node

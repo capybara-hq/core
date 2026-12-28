@@ -19,7 +19,7 @@
   inset-block-start: 0;
   inset-inline: 0;
   overflow: hidden;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   font-family: var(--cb-font-prose);
   font-size: var(--cb-type-prose-size);
   line-height: var(--cb-type-prose-line);

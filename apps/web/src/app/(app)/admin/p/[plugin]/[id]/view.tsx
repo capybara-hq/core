@@ -1,8 +1,8 @@
 "use client";
 
-import { DetailPage, Text } from "@capybara-hq/design";
+import { DetailPage } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
-import { useLocale, useTranslations } from "next-intl";
+import { useLocale } from "next-intl";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { ExtensionSlot } from "../../../../../../components/extension-ui/ExtensionSlot";
 import { NoAccess } from "../../../../../../components/NoAccess";
@@ -34,7 +34,6 @@ export default function PlatformPageView({ plugin, id }: { plugin: string; id: s
 
 function PlatformPageData({ plugin, id }: { plugin: string; id: string }) {
   const scope = usePagePath("admin");
-  const _t = useTranslations();
   const read = usePageQuery(adminUiContributionsQuery());
   if (read.kind === "notFound") return <NotFound />;
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
@@ -69,7 +68,8 @@ function PlatformPageHidden({
   });
   // A 404 is final: the designed not-found, no further read.
   if (listed === undefined && arrangement.error?.status === 404) return <NotFound />;
-  if (listed === undefined && arrangement.data === undefined && arrangement.error === null) {
+  if (listed === undefined && arrangement.data === undefined) {
+    if (arrangement.error) return <ErrorFrame reset={() => void arrangement.refetch()} />;
     return null;
   }
   const hidden = listed
@@ -77,11 +77,13 @@ function PlatformPageHidden({
     : arrangement.data
         ?.find((s): s is UiArrangementListSlot => s.slot === "platform.page" && "items" in s)
         ?.items.find((c) => c.plugin === plugin && c.id === id && c.hidden);
+  const contribution = listed ?? hidden;
+  if (!contribution) return <NotFound />;
   return (
     <PlatformPage
       plugin={plugin}
       id={id}
-      contribution={listed ?? hidden}
+      contribution={contribution}
       direct={hidden !== undefined}
     />
   );
@@ -95,26 +97,20 @@ function PlatformPage({
 }: {
   plugin: string;
   id: string;
-  /** Undefined when the platform has no such page. */
-  contribution: UiContributionItem | undefined;
+  contribution: UiContributionItem;
   /** The page is hidden from the lists: the slot gets it as `args.direct`. */
   direct: boolean;
 }) {
   const scope = usePagePath("admin");
-  const t = useTranslations();
   const locale = uiLocale(useLocale());
-  const title = contribution?.title[locale] ?? id;
+  const title = contribution.title[locale];
   return (
     <DetailPage header={{ path: [...scope, { label: title }], title }}>
-      {contribution ? (
-        <ExtensionSlot
-          slot="platform.page"
-          args={direct ? { direct: contribution } : {}}
-          select={{ plugin, id }}
-        />
-      ) : (
-        <Text tone="muted">{t("errors.ui.not_found")}</Text>
-      )}
+      <ExtensionSlot
+        slot="platform.page"
+        args={direct ? { direct: contribution } : {}}
+        select={{ plugin, id }}
+      />
     </DetailPage>
   );
 }

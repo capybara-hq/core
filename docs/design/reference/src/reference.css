@@ -1338,6 +1338,7 @@ div.r-textarea textarea {
   padding: var(--cb-space-2) var(--cb-space-3);
   border-radius: var(--cb-radius-md);
   background: var(--cb-panel);
+  box-shadow: inset 0 0 0 1px var(--cb-line-card);
 }
 .r-stat[data-state="hover"] {
   background: var(--cb-hover);
@@ -1756,11 +1757,13 @@ div.r-textarea textarea {
   }
 }
 
-/* List variants keep view tabs in the header and the search field in the body. */
+/* Overview and list pages reserve the scrollbar gutter outside the content column. */
+.r-overview-content,
 .r-list-content {
   overflow: hidden;
   scrollbar-gutter: stable;
 }
+.r-overview-content :is(.r-tpl-head, .r-tpl-main),
 .r-list-content :is(.r-tpl-head, .r-tpl-main) {
   padding-inline: 0;
 }
@@ -3196,7 +3199,7 @@ div.r-textarea textarea {
   line-height: var(--cb-type-prose-line);
 }
 .r-composer-input::placeholder {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
 }
 /* Phase D: the skill chip before the text (design spec §6.16.2, state `skill`). */
 .r-composer-line {
@@ -3371,9 +3374,12 @@ div.r-textarea textarea {
   align-items: center;
   gap: var(--cb-space-1);
 }
-/* The model picker's effort word (§6.16.2): faint after the model's name. */
+/* Keep the enabled model name distinct from the secondary effort (§6.16.2). */
+.r-model-value {
+  color: var(--cb-ink);
+}
 .r-picker-detail {
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   white-space: nowrap;
 }
 .r-picker[data-locked]:not([data-part="mode-button"]) {
@@ -4720,13 +4726,12 @@ div.r-textarea textarea {
 }
 .r-stack-label {
   flex: none;
-  width: 10ch;
-  overflow: hidden;
+  width: min(14ch, 42%);
   color: var(--cb-muted);
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .r-titlebar[data-narrow] {
   padding: 0 var(--cb-space-1) 0 var(--cb-space-4);
