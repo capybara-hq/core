@@ -919,21 +919,11 @@
     "complexFunctions": 1,
     "nestedTernaries": 2
   },
-  "packages/device/src/exec/linux-overlay.ts": {
-    "lines": 1102,
-    "complexFunctions": 1,
-    "nestedTernaries": 2
-  },
   "packages/device/src/exec/mac-operation-backend.ts": {
     "complexFunctions": 1
   },
   "packages/device/src/exec/mac-orphans.ts": {
     "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/device/src/exec/runtime-manifest.ts": {
-    "lines": 884,
-    "complexFunctions": 2,
     "nestedTernaries": 1
   },
   "packages/device/src/exec/shared.ts": {
