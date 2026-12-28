@@ -1,16 +1,20 @@
 import type {
+  ContentBlock,
   HookScope,
   LocalTitleHookScope,
   Logger,
   ModelCallRequestHookPayload,
   ModelRequest,
   ModelRequestHookPayload,
+  ModelUsage,
   ParamValue,
+  StopReason,
 } from "@capybara-hq/plugin-sdk";
 import type { ModelRef } from "../agents/definition.js";
 import { ApiError } from "../errors.js";
 import type { ModelBudgetSite } from "../models/budget-admission.js";
 import type { PurposeTarget } from "../models/purposes.js";
+import { estimateTokens } from "./context/tokens.js";
 import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
 import { currentExecutionClaim } from "./run-execution.js";
 
@@ -36,6 +40,19 @@ export interface ChatRequestSite {
   localTitleAccess?: LocalTitleAccess | undefined;
   step: number;
   attempt: number;
+}
+
+export interface PurposeChatResult {
+  content: ContentBlock[];
+  stopReason: StopReason;
+  usage: ModelUsage;
+  provider: string;
+  model: string;
+}
+
+export interface ModelAttempt {
+  started: boolean;
+  authorizedInputTokens?: number;
 }
 
 export type PurposeChatOptions = {
@@ -157,6 +174,7 @@ export async function authorizeChat(
   signal: AbortSignal,
   boundOrg: string | undefined,
   log?: Pick<Logger, "warn">,
+  attempt?: ModelAttempt,
 ): Promise<{
   request: ModelRequest;
   budgetSite: ModelBudgetSite | undefined;
@@ -187,6 +205,8 @@ export async function authorizeChat(
       }),
       signal,
     );
+    if (attempt)
+      attempt.authorizedInputTokens = estimateTokens(copy.messages, copy.system, copy.tools);
     return { request: copy, budgetSite: { conversationId: owner.conversationId }, check };
   }
   if (localTitleAccess !== undefined) invalid();

@@ -1,11 +1,9 @@
 import {
-  type ContentBlock,
   type LocalizedName,
   type Logger,
   type ModelRequest,
   type ModelUsage,
   type ParamValue,
-  type StopReason,
   sanitizeParams,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
@@ -24,7 +22,11 @@ import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
-import type { PurposeChatOptions } from "../runtime/model-request-policy.js";
+import type {
+  ModelAttempt,
+  PurposeChatOptions,
+  PurposeChatResult,
+} from "../runtime/model-request-policy.js";
 import {
   type ChatRequestSite,
   type ListedModelInfo,
@@ -727,19 +729,14 @@ export class ModelPurposesService {
     req: Omit<ModelRequest, "model" | "params">,
     signal: AbortSignal,
     options: PurposeChatOptions,
-  ): Promise<{
-    content: ContentBlock[];
-    stopReason: StopReason;
-    usage: ModelUsage;
-    provider: string;
-    model: string;
-  }> {
+  ): Promise<PurposeChatResult> {
     const opts = { ...options };
     const local = !!opts.scope && "conversationKind" in opts.scope;
     if (local && opts.fallback !== undefined)
       throw new Error("Local titles require a mapped model");
     const target = await this.chatTarget(orgId, purpose, opts.fallback);
-    const { provider, info } = await this.providers.resolve(orgId, target.model);
+    const ref = local ? { ...target.model } : target.model;
+    const { provider, info } = await this.providers.resolve(orgId, ref);
     const request: ModelRequest = {
       ...req,
       model: info.id,
@@ -749,12 +746,13 @@ export class ModelPurposesService {
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
     // A persisted loop check intent can outlive a cancelled wait for the final claim.
-    const attempt = local || purpose === "loop_check" ? { started: false } : undefined;
+    const attempt: ModelAttempt | undefined =
+      local || purpose === "loop_check" ? { started: false } : undefined;
     const stream = await prepareModelStream(
       provider,
       request,
       {
-        ...target.model,
+        ...ref,
         orgId,
         purpose,
         hooks: opts.hooks,
@@ -771,7 +769,9 @@ export class ModelPurposesService {
       if (error instanceof ModelRequestDenied) await opts.onDenied?.(error.verdict);
       throw error;
     });
-    await opts.beforeSend?.(target.model, request);
+    // Keep the binding and failure estimate independent of the observer's copies.
+    if (local) await opts.beforeSend?.({ ...ref }, structuredClone(request));
+    else await opts.beforeSend?.(ref, request);
     let chars = 0;
     try {
       const out = await consumeModelStream(
@@ -788,19 +788,15 @@ export class ModelPurposesService {
         content: out.content,
         stopReason: out.stopReason,
         usage: out.usage,
-        provider: target.model.provider,
-        model: target.model.model,
+        provider: ref.provider,
+        model: ref.model,
       };
     } catch (err) {
       if (attempt && !attempt.started) throw err;
-      const input = estimateTokens(request.messages, request.system, request.tools);
-      throw new PurposeAttemptError(
-        err,
-        input,
-        target.model.provider,
-        target.model.model,
-        Math.ceil(chars / 4),
-      );
+      const input =
+        attempt?.authorizedInputTokens ??
+        estimateTokens(request.messages, request.system, request.tools);
+      throw new PurposeAttemptError(err, input, ref.provider, ref.model, Math.ceil(chars / 4));
     }
   }
 }

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import type { ModelRequest } from "@capybara-hq/plugin-sdk";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,6 +16,7 @@ import {
   type PurposeView,
   withDeclaredByNames,
 } from "../../src/models/purposes.js";
+import { estimateTokens } from "../../src/runtime/context/tokens.js";
 import { ProviderListError, ProviderRegistry } from "../../src/runtime/providers.js";
 import { StorageService } from "../../src/storage/storage.service.js";
 import { ToolRegistry } from "../../src/tools/registry.js";
@@ -1129,4 +1131,41 @@ describe("local title requests", () => {
     await expect(send()).rejects.not.toBeInstanceOf(PurposeAttemptError);
     expect(evalModelState().requests).toHaveLength(1);
   });
+
+  it.each(["success", "failure"])(
+    "keeps the mapped model and authorized estimate after a mutable callback (%s)",
+    async (outcome) => {
+      await put(ent, adminUrl("title"), J);
+      const { send, req } = fixture();
+      const inputTokens = estimateTokens(req.messages, req.system, req.tools);
+      const availability = vi.spyOn(k.app.get(ProviderRegistry), "platformAllows");
+      const beforeSend = async (ref: { provider: string; model: string }, copy: ModelRequest) => {
+        availability.mockClear();
+        ref.provider = "switched";
+        ref.model = "different";
+        copy.model = "different";
+        copy.system.splice(0, 1, { text: "x".repeat(1000), cache: false });
+        req.messages.push({ role: "user", content: [{ type: "text", text: "y".repeat(1000) }] });
+      };
+      if (outcome === "failure") {
+        evalModelState().failures.push(new Error("failed after dispatch"));
+        await expect(send({ beforeSend })).rejects.toMatchObject({
+          name: "PurposeAttemptError",
+          ...J.model,
+          usage: { inputTokens },
+        });
+      } else {
+        await expect(send({ beforeSend })).resolves.toMatchObject(J.model);
+      }
+      expect(availability).toHaveBeenCalledWith("model-eval");
+      expect(availability).not.toHaveBeenCalledWith("switched");
+      expect(evalModelState().requests).toMatchObject([
+        {
+          model: "eval-j",
+          system: [{ text: "Title" }],
+          messages: [{ role: "user", content: [{ type: "text", text: "First exchange" }] }],
+        },
+      ]);
+    },
+  );
 });

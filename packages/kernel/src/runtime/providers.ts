@@ -61,11 +61,12 @@ import {
   authorizeModelRequest,
   type ChatRequestSite,
   type LocalTitleDispatch,
+  type ModelAttempt,
 } from "./model-request-policy.js";
 
-export { type ChatRequestSite, ModelRequestDenied } from "./model-request-policy.js";
-
 import { RunExecution } from "./run-execution.js";
+
+export { type ChatRequestSite, ModelRequestDenied } from "./model-request-policy.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
 const MODELS_TTL_SECONDS = 600;
@@ -362,17 +363,12 @@ export async function prepareModelStream(
   site: ChatRequestSite,
   signal: AbortSignal,
   log?: Pick<Logger, "warn">,
-  attempt?: { started: boolean },
+  attempt?: ModelAttempt,
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
   await RunExecution.assertClaim();
   const { purpose } = site;
-  const authorized = await authorizeChat(
-    site,
-    request,
-    signal,
-    provider.checkBudget && provider[localTitleOrg],
-    log,
-  );
+  const boundOrg = provider.checkBudget && provider[localTitleOrg];
+  const authorized = await authorizeChat(site, request, signal, boundOrg, log, attempt);
   await provider.checkBudget?.(authorized.budgetSite);
   signal.throwIfAborted();
   const open = async function* (callSignal: AbortSignal) {
