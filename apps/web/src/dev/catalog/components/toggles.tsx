@@ -15,7 +15,7 @@ import { Row, Section } from "../frame";
 
 const noop = () => {};
 
-/** spec §6.3：复选 / 单选 / 开关 / 选项卡片，全部方形。 */
+/** Checkbox, radio group, switch and choice card states (spec §6.3). */
 export function TogglesSection() {
   const [choice, choose] = useState("查看详情");
   const [plain, setPlain] = useState("webhook");
@@ -23,7 +23,7 @@ export function TogglesSection() {
   const [on, setOn] = useState(true);
   const [off, setOff] = useState(false);
   return (
-    <Section title="选择控件" note="全部方形，与字符网格对齐">
+    <Section title="选择控件" note="复选框支持多选和半选，单选组只选一项，开关用于切换状态。">
       <Row label="复选框">
         <Checkbox checked={false} onChange={noop} label="未选" />
         <Checkbox checked onChange={noop} label="选中" />

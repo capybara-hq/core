@@ -1,4 +1,14 @@
-import { Field, Grid, Input, Kbd, Select, Slider, Stepper, Textarea } from "@capybara-hq/design";
+import {
+  Field,
+  Grid,
+  Input,
+  Kbd,
+  Select,
+  SIZES,
+  Slider,
+  Stepper,
+  Textarea,
+} from "@capybara-hq/design";
 import { LONG_MODELS_FIXTURE, SELECT_GROUPS_FIXTURE } from "@capybara-hq/design/fixtures";
 import { useState } from "react";
 import { FORM_MODELS, FORM_PROMPT } from "../fixtures";
@@ -16,7 +26,10 @@ export function InputsSection() {
   const [topP, setTopP] = useState<number | undefined>(undefined);
   const [maxTokens, setMaxTokens] = useState<number | undefined>(4096);
   return (
-    <Section title="输入 Input / Select / Textarea" note="高 28；标签在上；错误信息在下">
+    <Section
+      title="输入 Input / Select / Textarea"
+      note={`单行输入框和下拉框的默认基础高度为 ${SIZES.control.default} px。标签在上，错误提示在下。`}
+    >
       <Grid columns={4} gap={16}>
         <Field label="智能体名称" help="默认">
           <Input placeholder="support-triage" />
