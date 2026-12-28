@@ -793,11 +793,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 2
   },
-  "packages/design/src/conversation/hitl.tsx": {
-    "lines": 1964,
-    "complexFunctions": 5,
-    "nestedTernaries": 22
-  },
   "packages/design/src/conversation/image-viewer.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 2
