@@ -477,6 +477,20 @@ export interface AgentMembersTable {
 /** PG bigint：pg 驱动读出为字符串，读取方自行 `Number()`。 */
 type Int8 = ColumnType<string, number | string | undefined, number | string>;
 
+/** Private identifiers for the initial local exchange, pinned to its launch at dispatch. */
+export interface LocalTitleCandidate {
+  accountId: string;
+  deviceId: string;
+  modeId: string;
+  turnId: string;
+  binding?: {
+    decisionId: string;
+    bindingId: string;
+    treeId: string;
+    placementId: string;
+  };
+}
+
 /** 0006_conversations.sql：会话；`last_seq` 为已分配的最大事件序号。 */
 export interface ConversationsTable {
   external_event_day: Generated<number>;
@@ -505,6 +519,12 @@ export interface ConversationsTable {
   subagent_type: ColumnType<string | null, string | null | undefined, string | null>;
   /** 0057: who wrote `title` (null = nobody yet). */
   title_source: ColumnType<TitleSource | null, TitleSource | null | undefined, TitleSource | null>;
+  /** 0313: only the creation transaction can open eligibility. Null is final. */
+  local_title_candidate: ColumnType<
+    LocalTitleCandidate | null,
+    string | null | undefined,
+    string | null
+  >;
   /** 0057: title-generation attempts made. */
   title_attempts: ColumnType<number, number | undefined, number>;
   /** 0057: the first message's clientMessageId (idempotent create on first send). */
