@@ -1853,9 +1853,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/plugin-client/src/design.ts": {
-    "lines": 828
-  },
   "packages/plugin-client/src/testing/index.ts": {
     "nestedTernaries": 3
   },
