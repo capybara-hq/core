@@ -452,9 +452,10 @@ test("the shared picker gates a local mode change on owner review and restart (l
   const deviceId = "12345678-1234-1234-1234-123456789012";
   const prefix = `**/api/v1/orgs/${orgId}`;
   const recorded = "只读会话（本地开发工作区）";
+  const writable = "允许写入本地开发工作区和可选目录";
   const modes = ["read-only", "full-access"].map((id, index) => ({
     id,
-    label: { en: id, zh: index ? "允许写入" : recorded },
+    label: { en: id, zh: index ? writable : recorded },
     launch: { agent: "codex", mode: id },
     policy: {
       tier: index ? "full" : "read-only",
@@ -527,8 +528,12 @@ test("the shared picker gates a local mode change on owner review and restart (l
     await expect(current).toHaveAccessibleName(`${recorded} ${zh.owner.modeUnavailableTag}`);
     await expect(current).toHaveAccessibleDescription(zh.chat.modeTier["read-only"]);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    for (const text of [recorded, zh.owner.modeUnavailableTag, zh.chat.modeTier["read-only"]]) {
-      const part = current.getByText(text, { exact: true });
+    for (const part of [
+      current.getByText(recorded, { exact: true }),
+      current.getByText(zh.owner.modeUnavailableTag, { exact: true }),
+      current.getByText(zh.chat.modeTier["read-only"], { exact: true }),
+      page.getByRole("menuitemradio", { checked: false }).getByText(writable, { exact: true }),
+    ]) {
       await expect(part).toBeInViewport();
       const overflow = await part.evaluate((el) => {
         const row = el.closest('[role="menuitemradio"]')?.getBoundingClientRect();
@@ -547,7 +552,7 @@ test("the shared picker gates a local mode change on owner review and restart (l
   await picker.click();
   await expectRecordedMode();
   await expect(page.getByText(zh.chat.modeTier.full, { exact: true })).toBeVisible();
-  await page.getByText("允许写入", { exact: true }).click();
+  await page.getByText(writable, { exact: true }).click();
   const review = page.getByRole("dialog");
   await expect(review).toContainText(zh.owner.restartSession);
   await expect(review).toContainText(zh.owner.yolo);
@@ -555,7 +560,7 @@ test("the shared picker gates a local mode change on owner review and restart (l
   await expect(review).toHaveCount(0);
   expect(attempts).toEqual([]);
   await picker.click();
-  await page.getByText("允许写入", { exact: true }).click();
+  await page.getByText(writable, { exact: true }).click();
   await review.getByRole("button", { name: zh.owner.confirm }).click();
   await expect(page.getByText(zh.owner.waiting)).toBeVisible();
   expect(attempts).toEqual([
