@@ -28,8 +28,32 @@ test("an unavailable invitation retains the public layout and a route back to lo
   await expect(page).toHaveURL(/\/login$/);
 });
 
-test.describe("Member role readability", () => {
+test.describe("Settings controls", () => {
   test.use({ hasTouch: true });
+
+  test("settings search and filters share one touch scale", async ({ page }) => {
+    await signIn(page);
+    await page.setViewportSize({ width: 600, height: 800 });
+    await surface(page, "/settings/audit?range=custom", "SettingsPage");
+    const filters = page.locator('[data-part="list-filters"]:visible');
+    const inputs = filters.locator(".cb-input");
+    const selects = filters.locator(".cb-select");
+    for (const width of [600, 840, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await expect(inputs).toHaveCount(3);
+      await expect(selects).toHaveCount(3);
+      for (const field of await filters.locator(".cb-input, .cb-select").all()) {
+        await expect(field).toHaveCSS("height", "32px");
+      }
+    }
+    const first = selects.first();
+    const box = await first.boundingBox();
+    if (!box) throw new Error("Missing time range selector");
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 21);
+    await expect(first).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(first).toHaveAttribute("aria-expanded", "false");
+  });
 
   test("the role selector fits every option in grouped rows and the table", async ({ page }) => {
     await signIn(page);

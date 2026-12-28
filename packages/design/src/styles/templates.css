@@ -552,7 +552,8 @@
     &
       :is(.cb-pageheader-actions, .cb-list-filters)
       .cb-btn:not(.cb-icon-btn)[data-density="default"],
-    & .cb-list-search .cb-input,
+    & .cb-list-filters .cb-input[data-density="default"],
+    & .cb-list-filters .cb-select-root > .cb-select[data-density="default"],
     & .cb-table-cell > .cb-select-root > .cb-select[data-density="dense"],
     & .cb-table-compact-trailing > .cb-select-root > .cb-select[data-density="dense"] {
       --cb-control-default: 32px;
@@ -583,7 +584,7 @@
       padding-inline: var(--cb-space-3);
     }
 
-    & .cb-list-search .cb-input input {
+    & .cb-list-filters .cb-input[data-density="default"] input {
       height: var(--cb-touch-hit);
       margin-block: calc((var(--cb-field-height) - 2px - var(--cb-touch-hit)) / 2);
       padding-inline: var(--cb-space-2);
