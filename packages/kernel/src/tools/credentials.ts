@@ -1,10 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
-import { type Expression, type SqlBool, sql } from "kysely";
-import { z } from "zod";
+import { sql } from "kysely";
 import { createSecrets, type Keyring } from "../ctx/secrets.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
@@ -14,22 +12,38 @@ import { Transactional } from "../infra/database/transactional.decorator.js";
 import { LockService } from "../infra/lock/lock.service.js";
 import { KERNEL_LOGGER, KEYRING, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import { canonicalJson } from "./canonical-json.js";
 import { ConnectorDisabled } from "./connector-disabled.js";
 import { ConnectorEgress } from "./connector-egress.js";
 import { type SetupNeed, setupNeed } from "./connector-setup.js";
+import { collectConnectorCheckMaterial } from "./credentials/check-material.js";
+import { preparePersonalUse } from "./credentials/personal-use.js";
+import { buildAuthInjection, validateStaticCredential } from "./credentials/static.js";
+import {
+  type AuthInjection,
+  type ConnectorAuth,
+  CREDENTIALS_NAMESPACE,
+  CredentialMissing,
+  type CredentialOwner,
+  clearAccountCredentials,
+  clientKey,
+  isOAuth,
+  keyOf,
+  type OAuthAuth,
+  orgKey,
+  ownerOf,
+  type StaticSecret,
+  statusKey,
+  userKey,
+} from "./credentials/types.js";
 import {
   auditPersonalUse,
   confirmConnectorDelegate,
   confirmPersonalActor,
-  oauthAudience,
   type PersonalCredentialUse,
   staticCredentialAudience,
-  verifyPersonalDestination,
 } from "./oauth/delegated-use.js";
 import { oauthHttpOptions } from "./oauth/discovery.js";
 import {
-  basicClientAuth,
   type OAuthClientRecord,
   OAuthReconnectRequired,
   type OAuthStore,
@@ -38,177 +52,29 @@ import {
 } from "./oauth/tokens.js";
 import { injectionSecrets } from "./redact.js";
 
-/**
- * The credential of one connector request as the kernel holds it: the headers and query parameters
- * it attaches. It never reaches connector code: connectors get a one-use reference
- * (`connector-references.ts`) that `ctx.net` resolves on the kernel side.
- */
-export interface AuthInjection {
-  headers: Record<string, string>;
-  query?: Record<string, string>;
-}
+export {
+  type AuthInjection,
+  type ConnectorAuth,
+  CredentialMissing,
+  type CredentialOwner,
+  clearAccountCredentials,
+  connectorCredentialExists,
+  isOAuth,
+  type OAuthAuth,
+  type Ownership,
+  type StaticAuth,
+  type StaticSecret,
+} from "./credentials/types.js";
 
-export type Ownership = "org" | "personal";
-
-/** 静态认证方式（连接器安装时选定）；`headers` 的值本身就是凭据。 */
-export type StaticAuth =
-  | { type: "none" }
-  | { type: "bearer"; ownership: Ownership }
-  | { type: "api_key"; ownership: Ownership; in: "header" | "query"; name: string }
-  | { type: "basic"; ownership: Ownership }
-  | { type: "headers"; ownership: Ownership; names: string[] };
+const NAMESPACE = CREDENTIALS_NAMESPACE;
 
 /**
- * OAuth 认证方式。授权码流为个人凭据（每个成员自己连接），`discovery: "mcp"` 时端点经 MCP OAuth 发现得到，
- * `client: "dcr"` 时安装时动态注册客户端（只能配合 MCP 发现）；客户端凭据流为组织凭据。
- */
-export type OAuthAuth =
-  | {
-      type: "oauth_code";
-      ownership: "personal";
-      discovery: "mcp" | "manual";
-      authorizationUrl?: string | undefined;
-      tokenUrl?: string | undefined;
-      scopes?: string[] | undefined;
-      client: "dcr" | "manual";
-      /** 令牌端点的客户端认证方式（有密钥时），默认 client_secret_basic。 */
-      tokenAuthMethod?: "client_secret_basic" | "client_secret_post" | undefined;
-      /** More `token_type` values accepted as bearer tokens (besides Bearer and `user`). */
-      tokenTypes?: string[] | undefined;
-      /** Extra query parameters of the authorize request only (never the token endpoint). */
-      authorizationParams?: Record<string, string> | undefined;
-    }
-  | {
-      type: "oauth_client";
-      ownership: "org";
-      tokenUrl: string;
-      scopes?: string[] | undefined;
-      tokenAuthMethod?: "client_secret_basic" | "client_secret_post" | undefined;
-      tokenTypes?: string[] | undefined;
-    };
-
-export type ConnectorAuth = StaticAuth | OAuthAuth;
-
-export const isOAuth = (auth: ConnectorAuth): auth is OAuthAuth =>
-  auth.type === "oauth_code" || auth.type === "oauth_client";
-
-/** 静态凭据的存储形态（JSON 序列化后信封加密）。 */
-export type StaticSecret =
-  | { token: string }
-  | { username: string; password: string }
-  | { headers: Record<string, string> };
-
-export type CredentialOwner = { kind: "org" } | { kind: "user"; accountId: string };
-
-/** 缺凭据：只带连接器 id 与归属，绝不带值。 */
-export class CredentialMissing extends ApiError {
-  constructor(
-    readonly connectorId: string,
-    readonly ownership: Ownership,
-    code:
-      | "credential.missing"
-      | "credential.reconnect_required"
-      | "oauth.reconnect_required" = "credential.missing",
-  ) {
-    super(
-      code,
-      code !== "credential.missing"
-        ? "Reconnect the connector to approve the current credential destination"
-        : `No credential configured for connector ${connectorId} (${ownership})`,
-    );
-    this.name = "CredentialMissing";
-  }
-
-  get reconnect(): boolean {
-    return this.code !== "credential.missing";
-  }
-}
-
-/**
- * 内核自己的 secrets 命名空间：plugin-sdk 把 `kernel` 列为保留插件名，而 `credentials` 是合法插件名，
- * 会与某个同名插件的 ctx.secrets 相撞，所以凭据用 `kernel` 命名空间加 `credentials:` 键前缀。
- */
-const NAMESPACE = "kernel";
-
-/* secrets 键沿用改名前的 `credentials:app:<connectorId>:…`（D17 / C27：已存数据不迁移）。 */
-
-const NO_COLON = (label: string, v: string) => {
-  if (v.length === 0 || v.includes(":")) throw new Error(`credentials: invalid ${label}`);
-};
-const orgKey = (connectorId: string) => {
-  NO_COLON("connectorId", connectorId);
-  return `credentials:app:${connectorId}:org`;
-};
-const userKey = (connectorId: string, accountId: string) => {
-  NO_COLON("connectorId", connectorId);
-  NO_COLON("accountId", accountId);
-  return `credentials:app:${connectorId}:user:${accountId}`;
-};
-const keyOf = (connectorId: string, owner: CredentialOwner) =>
-  owner.kind === "org" ? orgKey(connectorId) : userKey(connectorId, owner.accountId);
-/** OAuth 客户端（组织级，按连接器一条）。 */
-const clientKey = (connectorId: string) => {
-  NO_COLON("connectorId", connectorId);
-  return `credentials:app:${connectorId}:client`;
-};
-const ownerOf = (auth: ConnectorAuth, accountId: string): CredentialOwner =>
-  auth.type !== "none" && auth.ownership === "personal"
-    ? { kind: "user", accountId }
-    : { kind: "org" };
-
-/** An indexed presence check for a connector credential, without reading its ciphertext. */
-export function connectorCredentialExists(
-  db: KernelSchemaDb,
-  orgId: string,
-  connectorId: Expression<string>,
-  entry: "org" | "client" | { accountId: string },
-): Expression<SqlBool> {
-  const suffix = typeof entry === "string" ? entry : `user:${entry.accountId}`;
-  return sql<SqlBool>`exists (${db
-    .selectFrom("secrets")
-    .select("key")
-    .where("namespace", "=", NAMESPACE)
-    .where("org_id", "=", orgId)
-    .where(
-      "key",
-      "=",
-      sql<string>`'credentials:app:' || ${connectorId} || ':' || ${suffix}::text`,
-    )})`;
-}
-
-const nonEmpty = z.string().min(1);
-const secretSchemas = {
-  token: z.strictObject({ token: nonEmpty }),
-  basic: z.strictObject({ username: nonEmpty, password: nonEmpty }),
-};
-
-/**
- * 删除某账号在该组织所有连接器上的个人凭据（`credentials:app:<connectorId>:user:<accountId>`，含已删除连接器残留的），
- * 成员离职时在其事务内调用（不解密，不需要密钥环）。返回删除条数。
- */
-export async function clearAccountCredentials(
-  db: KernelSchemaDb,
-  orgId: string,
-  accountId: string,
-): Promise<number> {
-  NO_COLON("accountId", accountId);
-  const prefix = "credentials:app:";
-  const suffix = `:user:${accountId}`;
-  const r = await db
-    .deleteFrom("secrets")
-    .where("namespace", "=", NAMESPACE)
-    .where("org_id", "=", orgId)
-    .where(sql<string>`left(key, ${prefix.length})`, "=", prefix)
-    .where(sql<string>`right(key, ${suffix.length})`, "=", suffix)
-    .executeTakeFirst();
-  return Number(r.numDeletedRows);
-}
-
-/**
- * 连接器凭据：信封加密存入 capybara.secrets，解密后只在构造注入头时出现。OAuth 连接器的 token 也存在这里
- * （个人 / 组织键，同静态凭据），OAuth 客户端存组织级的 `:client` 键；刷新见 oauth/tokens.ts（锁在 Redis，
- * 往返限时与本机 http 放行取自配置）。Writes and deletes run on the context's handle (`KernelDb`): inside a
- * caller's `@Transactional` they join its transaction (they live and die with the connector row and audit).
+ * Connector credentials: envelope-encrypted in `capybara.secrets` and decrypted only when building
+ * auth injections. OAuth connector tokens live here too (personal / org keys, same as static
+ * credentials), and OAuth clients live under the org-level `:client` key; refresh logic is in
+ * `oauth/tokens.ts` (Redis-locked, timeouts and local HTTP policy from config). Writes and deletes
+ * run on the context's handle (`KernelDb`): inside a caller's `@Transactional` they join its
+ * transaction (they live and die with the connector row and audit).
  */
 @Injectable()
 export class Credentials {
@@ -262,7 +128,7 @@ export class Credentials {
     return this.tokens;
   }
 
-  /** 读一条 JSON 凭据；不存在 / 解不开 → null（日志不带内容）。 */
+  /** Reads one JSON credential; returns null if missing or corrupted (without logging content). */
   private async readJson(orgId: string, key: string, connectorId: string): Promise<unknown> {
     const raw = await this.secrets().get(orgId, key);
     if (raw === null) return null;
@@ -274,7 +140,7 @@ export class Credentials {
     }
   }
 
-  /** OAuth 客户端与令牌里的密钥值登记日志打码（logger 只收 ≥ 12 的值）。 */
+  /** Registers OAuth client and token secrets for log redaction (logger keeps values >= 12 chars). */
   private registerSecrets(values: (string | undefined)[]): void {
     this.log.addOrgSecrets(values.filter((v): v is string => typeof v === "string" && v !== ""));
   }
@@ -394,60 +260,15 @@ export class Credentials {
   }
 
   /**
-   * 按认证方式校验凭据形状与归属；错误（`validation_failed`）只含路径与英文说明，不回显值。
-   * 连接器创建时先用它校验、再拿内存中的值连接，连上之后才落库。
+   * Validates credential shape and ownership for the auth method (`validation_failed` carries
+   * only paths and English messages, never values). Used during connector creation before persisting.
    */
   validate(
     auth: ConnectorAuth,
     owner: CredentialOwner,
     value: unknown,
   ): asserts value is StaticSecret {
-    const fail = (issues: { path: string; message: string }[]) =>
-      new ApiError("validation_failed", "Invalid credential", issues);
-    if (auth.type === "none")
-      throw fail([{ path: "", message: "Auth type none takes no credential" }]);
-    if (isOAuth(auth)) {
-      throw fail([
-        {
-          path: "",
-          message:
-            "OAuth connectors get their tokens through the connect flow; credentials cannot be set directly",
-        },
-      ]);
-    }
-    const want = auth.ownership === "org" ? "org" : "user";
-    if (owner.kind !== want) {
-      throw fail([
-        {
-          path: "owner",
-          message: `Credential owner must be ${want} for ${auth.ownership} ownership`,
-        },
-      ]);
-    }
-    let schema: z.ZodType;
-    if (auth.type === "bearer" || auth.type === "api_key") schema = secretSchemas.token;
-    else if (auth.type === "basic") schema = secretSchemas.basic;
-    else {
-      const names = auth.names;
-      schema = z.strictObject({ headers: z.record(z.string(), nonEmpty) }).superRefine((v, ctx) => {
-        for (const n of names) {
-          if (!(n in v.headers))
-            ctx.addIssue({
-              code: "custom",
-              path: ["headers", n],
-              message: "Required header is missing",
-            });
-        }
-        for (const n of Object.keys(v.headers)) {
-          if (!names.includes(n))
-            ctx.addIssue({ code: "custom", path: ["headers", n], message: "Unexpected header" });
-        }
-      });
-    }
-    const r = schema.safeParse(value);
-    if (!r.success) {
-      throw fail(r.error.issues.map((i) => ({ path: i.path.join("."), message: i.message })));
-    }
+    validateStaticCredential(auth, owner, value);
   }
 
   async setStatic(
@@ -523,7 +344,7 @@ export class Credentials {
     this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
-  /** 删除某连接器的全部凭据（组织凭据与所有成员的个人凭据），连接器删除时调用。 */
+  /** Deletes all credentials of a connector (org credential and all personal credentials). */
   async clearConnector(orgId: string, connectorId: string): Promise<void> {
     const prefix = orgKey(connectorId).slice(0, -"org".length);
     await this.db
@@ -535,7 +356,7 @@ export class Credentials {
     this.egress.fenceAfterCommit({ orgId, connectorId });
   }
 
-  /** 删除某账号在该组织所有连接器上的个人凭据，见 {@link clearAccountCredentials}。 */
+  /** Deletes all personal credentials of an account in the org; see {@link clearAccountCredentials}. */
   async clearAccount(orgId: string, accountId: string): Promise<number> {
     const removed = await clearAccountCredentials(this.db.db, orgId, accountId);
     this.egress.fenceAfterCommit({ orgId, accountId });
@@ -587,58 +408,12 @@ export class Credentials {
       .where("org_id", "=", orgId)
       .where(sql<string>`left(key, ${prefix.length})`, "=", prefix)
       .execute();
-    const secrets = new Set<string>();
-    const push = (...vs: unknown[]) => {
-      for (const v of vs) {
-        if (typeof v !== "string" || v === "") continue;
-        // the value and the forms an injection carries it in (`Bearer`, query, percent-encoded)
-        for (const s of injectionSecrets({ headers: { a: `Bearer ${v}` }, query: { q: v } })) {
-          secrets.add(s);
-        }
-      }
-    };
-    const pushBasic = (user: string, password: string) => {
-      const header = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
-      for (const s of injectionSecrets({ headers: { a: header } })) secrets.add(s);
-    };
-    let clientId: string | null = null;
-    for (const r of rows) {
-      const v = (await this.readJson(orgId, r.key, connectorId)) as Record<string, unknown> | null;
-      if (v === null || typeof v !== "object") continue;
-      if (r.key === clientKey(connectorId)) {
-        // the client id is not a secret (a plugin check gets it); the secret and DCR token are
-        if (typeof v.clientId === "string") clientId = v.clientId;
-        push(
-          v.clientSecret,
-          (v.registration as { accessToken?: unknown } | undefined)?.accessToken,
-        );
-        if (typeof v.clientId === "string" && typeof v.clientSecret === "string") {
-          // as the token request sends it (both parts form-encoded), and as typed
-          const header = basicClientAuth(v.clientId, v.clientSecret);
-          for (const s of injectionSecrets({ headers: { a: header } })) secrets.add(s);
-          pushBasic(v.clientId, v.clientSecret);
-        }
-      } else if (typeof v.access_token === "string") {
-        push(v.access_token, v.refresh_token);
-      } else {
-        push(v.token, v.password);
-        if (typeof v.username === "string" && typeof v.password === "string") {
-          pushBasic(v.username, v.password);
-        }
-        if (typeof v.headers === "object" && v.headers !== null) {
-          const headers = Object.fromEntries(
-            Object.entries(v.headers).filter(
-              (e): e is [string, string] => typeof e[1] === "string",
-            ),
-          );
-          for (const s of injectionSecrets({ headers })) secrets.add(s);
-        }
-      }
-    }
-    return { secrets: [...secrets], clientId };
+    return collectConnectorCheckMaterial(rows, connectorId, (key) =>
+      this.readJson(orgId, key, connectorId),
+    );
   }
 
-  /** 只看与 auth.ownership 对应的那一条凭据是否存在（不解密）；none 恒为 connected。 */
+  /** Checks only whether the credential matching `auth.ownership` exists (no decryption); `none` is always connected. */
   async status(
     orgId: string,
     connectorId: string,
@@ -646,13 +421,7 @@ export class Credentials {
     accountId: string,
   ): Promise<"connected" | "missing"> {
     if (auth.type === "none") return "connected";
-    // 客户端凭据流：有客户端即可按需取 token
-    const key =
-      auth.type === "oauth_client"
-        ? clientKey(connectorId)
-        : auth.ownership === "personal"
-          ? userKey(connectorId, accountId)
-          : orgKey(connectorId);
+    const key = statusKey(connectorId, auth, accountId);
     return (await this.hasKey(orgId, key)) ? "connected" : "missing";
   }
 
@@ -732,41 +501,19 @@ export class Credentials {
     owner: CredentialOwner,
     use: PersonalCredentialUse | undefined,
   ) {
-    if (owner.kind === "org") return undefined;
-    if (!use)
-      throw new ApiError("forbidden", "Personal credentials require a kernel-bound operation");
-    await confirmPersonalActor(this.db.db, orgId, owner.accountId);
-    const endpoint = await verifyPersonalDestination(this.db.db, orgId, connectorId, auth, use);
-    const delegate =
-      use.operation !== "git"
-        ? await confirmConnectorDelegate(this.db.db, this.extensions, orgId, use.connector)
-        : undefined;
-    const client = auth.type === "oauth_code" ? await this.oauthClient(orgId, connectorId) : null;
-    if (auth.type === "oauth_code" && !client) throw new CredentialMissing(connectorId, "org");
-    return {
-      audience: client ? { endpoint, binding: oauthAudience(endpoint, client) } : undefined,
-      staticAudience: staticCredentialAudience(endpoint, auth),
-      finish: async () => {
-        await confirmPersonalActor(this.db.db, orgId, owner.accountId);
-        const current = await verifyPersonalDestination(this.db.db, orgId, connectorId, auth, use);
-        if (canonicalJson(current) !== canonicalJson(endpoint)) {
-          throw new ApiError("oauth.audience_mismatch", "The credential destination changed");
-        }
-        if (client) {
-          const currentClient = await this.oauthClient(orgId, connectorId);
-          if (
-            !currentClient ||
-            oauthAudience(current, currentClient) !== oauthAudience(endpoint, client)
-          ) {
-            throw new CredentialMissing(connectorId, "personal", "oauth.reconnect_required");
-          }
-        }
-        if (use.operation !== "git") {
-          await confirmConnectorDelegate(this.db.db, this.extensions, orgId, use.connector);
-        }
-        await this.recordPersonalUse(orgId, owner.accountId, connectorId, use.operation, delegate);
+    return preparePersonalUse(
+      {
+        db: this.db.db,
+        extensions: this.extensions,
+        oauthClient: (o, c) => this.oauthClient(o, c),
+        recordPersonalUse: (o, a, c, op, d) => this.recordPersonalUse(o, a, c, op, d),
       },
-    };
+      orgId,
+      connectorId,
+      auth,
+      owner,
+      use,
+    );
   }
 
   @Transactional()
@@ -802,7 +549,7 @@ export class Credentials {
     return this.injectionFor(connectorId ?? "preview", auth, secret);
   }
 
-  /** 返回本次请求要注入的头 / 查询参数；缺凭据抛 CredentialMissing。 */
+  /** Returns the headers / query params to inject for this request; throws CredentialMissing if absent. */
   async injection(
     orgId: string,
     connectorId: string,
@@ -828,7 +575,7 @@ export class Credentials {
     try {
       value = JSON.parse(raw);
     } catch {
-      // 密文解开后不是合法 JSON：按缺失处理，日志不带内容
+      // Decrypted ciphertext is not valid JSON: treat as missing without logging content.
       this.log.warn("credential payload is corrupted", { connectorId });
       throw missing();
     }
@@ -841,8 +588,9 @@ export class Credentials {
   }
 
   /**
-   * 连接器收到 401 时调用（`stale` 为那次请求注入的鉴权）：OAuth 连接器在刷新锁内强制刷新，之后的 `injection()`
-   * 返回新 token；refresh 被拒 → 凭据删除并抛 CredentialMissing。静态凭据无事可做。
+   * Called when a connector receives 401 (`stale` is the injection used for that request): OAuth
+   * connectors force-refresh under the refresh lock so the next `injection()` returns a new token;
+   * a rejected refresh deletes the credential and throws CredentialMissing. No-op for static auth.
    */
   async onUnauthorized(
     orgId: string,
@@ -899,36 +647,50 @@ export class Credentials {
         this.oauth().accessToken(orgId, connectorId, auth, owner, personal?.audience),
       );
     } else {
-      const missing = () => new CredentialMissing(connectorId, auth.ownership);
-      const value = (await this.readJson(
+      const staticPair = await this.readStaticGitPair(
         orgId,
-        keyOf(connectorId, owner),
         connectorId,
-      )) as Partial<{
-        token: unknown;
-        username: unknown;
-        password: unknown;
-        audience: string;
-      }> | null;
-      if (value === null || typeof value !== "object") throw missing();
-      if (personal && value.audience !== personal.staticAudience) {
-        throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
-      }
-      if (auth.type === "basic") {
-        if (typeof value.username !== "string" || typeof value.password !== "string") {
-          throw missing();
-        }
-        user = value.username;
-        password = value.password;
-      } else {
-        if (typeof value.token !== "string" || value.token === "") throw missing();
-        password = value.token;
-      }
+        auth,
+        owner,
+        username,
+        personal?.staticAudience,
+      );
+      user = staticPair.user;
+      password = staticPair.password;
     }
     const header = `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
     this.log.addOrgSecrets(injectionSecrets({ headers: { Authorization: header } }));
     await personal?.finish();
     return header;
+  }
+
+  private async readStaticGitPair(
+    orgId: string,
+    connectorId: string,
+    auth: Exclude<ConnectorAuth, { type: "none" } | { type: "headers" } | OAuthAuth>,
+    owner: CredentialOwner,
+    defaultUser: string,
+    expectedAudience: string | undefined,
+  ): Promise<{ user: string; password: string }> {
+    const missing = () => new CredentialMissing(connectorId, auth.ownership);
+    const value = (await this.readJson(orgId, keyOf(connectorId, owner), connectorId)) as Partial<{
+      token: unknown;
+      username: unknown;
+      password: unknown;
+      audience: string;
+    }> | null;
+    if (value === null || typeof value !== "object") throw missing();
+    if (expectedAudience !== undefined && value.audience !== expectedAudience) {
+      throw new CredentialMissing(connectorId, "personal", "credential.reconnect_required");
+    }
+    if (auth.type === "basic") {
+      if (typeof value.username !== "string" || typeof value.password !== "string") {
+        throw missing();
+      }
+      return { user: value.username, password: value.password };
+    }
+    if (typeof value.token !== "string" || value.token === "") throw missing();
+    return { user: defaultUser, password: value.token };
   }
 
   /**
@@ -965,7 +727,7 @@ export class Credentials {
     );
   }
 
-  /** 「需要重新连接」→ CredentialMissing（个人凭据由管线转成 connection_required）。 */
+  /** Maps OAuth reconnect errors to CredentialMissing (personal ones become connection_required). */
   private async oauthCall<T>(
     connectorId: string,
     auth: OAuthAuth,
@@ -986,57 +748,19 @@ export class Credentials {
   }
 
   /**
-   * 由凭据值构造注入（不读库）；值登记日志打码。连接器创建时用请求里带的、尚未落库的凭据连接。
-   * 值缺字段 → CredentialMissing。
+   * Builds an auth injection from a credential value without reading the database, and registers
+   * its secret forms for log redaction. Used during connector creation with an unsaved credential.
+   * Throws CredentialMissing when required fields are absent.
    */
   injectionFor(connectorId: string, auth: ConnectorAuth, secret: StaticSecret): AuthInjection {
     const inj = this.build(connectorId, auth, secret);
-    // 与工具结果打码同一套展开（含 scheme 后的 token、Basic 解码串、百分号编码形式）；logger 只收 ≥ 12 的值
+    // Expand the same secret forms used for tool-result redaction (bearer tokens, Basic decoded
+    // pairs, percent-encoded forms); the logger keeps values >= 12 chars.
     this.log.addOrgSecrets(injectionSecrets(inj));
     return inj;
   }
 
   private build(connectorId: string, auth: ConnectorAuth, secret: StaticSecret): AuthInjection {
-    if (auth.type === "none") return { headers: {} };
-    if (isOAuth(auth)) {
-      const token = (secret as { token?: unknown }).token;
-      if (typeof token !== "string" || token === "")
-        throw new CredentialMissing(connectorId, auth.ownership);
-      return { headers: { Authorization: `Bearer ${token}` } };
-    }
-    const missing = () => new CredentialMissing(connectorId, auth.ownership);
-    if (typeof secret !== "object" || secret === null) throw missing();
-    const value = secret as Partial<{
-      token: string;
-      username: string;
-      password: string;
-      headers: Record<string, string>;
-    }>;
-    switch (auth.type) {
-      case "bearer": {
-        if (!value.token) throw missing();
-        return { headers: { Authorization: `Bearer ${value.token}` } };
-      }
-      case "api_key": {
-        if (!value.token) throw missing();
-        return auth.in === "header"
-          ? { headers: { [auth.name]: value.token } }
-          : { headers: {}, query: { [auth.name]: value.token } };
-      }
-      case "basic": {
-        if (value.username === undefined || value.password === undefined) throw missing();
-        const encoded = Buffer.from(`${value.username}:${value.password}`).toString("base64");
-        return { headers: { Authorization: `Basic ${encoded}` } };
-      }
-      case "headers": {
-        const headers: Record<string, string> = {};
-        for (const name of auth.names) {
-          const v = value.headers?.[name];
-          if (v === undefined) throw missing();
-          headers[name] = v;
-        }
-        return { headers };
-      }
-    }
+    return buildAuthInjection(connectorId, auth, secret);
   }
 }
