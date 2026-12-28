@@ -496,11 +496,6 @@
   "apps/web/src/components/settings/MemberBudgetDialog.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/shell/AppFrame.tsx": {
-    "lines": 919,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "apps/web/src/components/shell/OrgChooser.tsx": {
     "nestedTernaries": 2
   },
@@ -526,10 +521,6 @@
   },
   "apps/web/src/lib/admin-inbox.ts": {
     "nestedTernaries": 1
-  },
-  "apps/web/src/lib/automations.ts": {
-    "lines": 1018,
-    "nestedTernaries": 6
   },
   "apps/web/src/lib/capability-sections.ts": {
     "nestedTernaries": 3
@@ -561,12 +552,6 @@
   "apps/web/src/lib/process.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "apps/web/src/lib/query/conversation.ts": {
-    "lines": 917
-  },
-  "apps/web/src/lib/query/keys.ts": {
-    "lines": 1082
   },
   "apps/web/src/lib/query/paged.ts": {
     "complexFunctions": 1,
