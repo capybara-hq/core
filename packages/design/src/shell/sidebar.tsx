@@ -50,7 +50,7 @@ export type SidebarNavItem = {
   /** Shown as a count (`99+` above 99, `n+` with `countMore`); the accessible name includes it. */
   count?: number;
   countMore?: boolean;
-  /** A desktop-only page's entry (plan Task 29): `data-desktop-only`, hidden under the touch query. */
+  /** The native mobile touch shell hides this entry before hydration. */
   desktopOnly?: boolean;
 };
 

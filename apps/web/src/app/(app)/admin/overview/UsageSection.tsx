@@ -264,7 +264,7 @@ function rankColumns(
       key: "cost",
       header: t("ranking.cost"),
       align: "right",
-      fit: true,
+      wrap: true,
       cell: (r) => fmt?.costText(r.cost) ?? "",
     },
   ];

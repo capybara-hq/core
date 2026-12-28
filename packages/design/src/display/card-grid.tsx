@@ -22,8 +22,8 @@ import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
 import { useLongPress } from "../overlays/long-press";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import { useClassForm } from "../shell/class-forms";
-import { menuWithoutDesktopOnly } from "../shell/desktop-only";
-import { useTouch } from "../shell/touch";
+import { DesktopOnly, menuWithoutDesktopOnly } from "../shell/desktop-only";
+import { useManagementHandoff } from "../shell/touch";
 import { Avatar, type AvatarValue } from "./avatar";
 import { AvatarStack, type AvatarStackItem } from "./avatar-stack";
 import { EmptyState, type EmptyStateProps } from "./empty-state";
@@ -31,6 +31,7 @@ import { useFocusFallback } from "./focus-fallback";
 import { ListEnd, ListMoreButton, type ListMoreProps } from "./list-end";
 import { MarkImage } from "./object-mark";
 import { type PersonLike, PersonName } from "./person-name";
+import { promotedAction } from "./promoted-action";
 import { SkeletonBox, SkeletonText, useSkeletonAnnounces } from "./skeleton";
 
 /** A card's one primary action (spec §6.34): a `dense` `default` button, or a link. */
@@ -40,7 +41,7 @@ export type ObjectCardAction = {
   onSelect?(): void;
   /** The action is running: the Button's loading state, and the card's other buttons wait. */
   loading?: boolean;
-  /** An admin's configuration action: absent on a touch device (§6.72). */
+  /** An admin's configuration action: absent in the native touch shell (§6.72). */
   desktopOnly?: boolean;
 };
 
@@ -546,10 +547,10 @@ function LoadedCard({
 }: ObjectCardLoaded) {
   const Link = useDesignLink();
   const t = useDesignT();
-  // A touch device gets no desktop-only action or menu item (§6.72)
-  const touch = useTouch();
-  const primary = givenPrimary?.desktopOnly === true && touch === true ? undefined : givenPrimary;
-  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, touch);
+  // The native touch shell gets no desktop-only action or menu item (§6.72)
+  const handoff = useManagementHandoff();
+  const primary = givenPrimary?.desktopOnly === true && handoff === true ? undefined : givenPrimary;
+  const menu = givenMenu === undefined ? undefined : menuWithoutDesktopOnly(givenMenu, handoff);
   const slot = useContext(SlotContext);
   const cardKey = useContext(CardKey);
   const nameId = useId();
@@ -593,14 +594,7 @@ function LoadedCard({
   const menuLoading = busy && !primaryLoading && primary === undefined;
   const buttons: ObjectCardAction[] = [];
   if (primary) buttons.push(primary);
-  if (lone) {
-    buttons.push({
-      label: lone.label,
-      ...(menuLoading ? { loading: true } : {}),
-      ...(lone.href !== undefined ? { href: lone.href } : {}),
-      ...(lone.onSelect ? { onSelect: lone.onSelect } : {}),
-    });
-  }
+  if (lone) buttons.push(promotedAction(lone, menuLoading));
   const form = useClassForm();
   const host = useContext(SheetHostContext);
   // Outside a grid the card keeps its own sheet; in a grid it uses the grid's one sheet.
@@ -677,32 +671,35 @@ function LoadedCard({
     if (e.button === 0) link.click();
   };
   /** A button of the card, keyed by its slot: 0 the primary (else the lone item), 1 the lone item. */
-  const button = (a: ObjectCardAction, i: number) =>
-    a.href !== undefined && !busy ? (
-      <LinkButton
-        key={i}
-        href={a.href}
-        variant="default"
-        density="dense"
-        aria-describedby={nameId}
-        {...(tabIndex !== undefined ? { tabIndex } : {})}
-      >
-        {a.label}
-      </LinkButton>
-    ) : (
-      <Button
-        key={i}
-        variant="default"
-        density="dense"
-        loading={a.loading === true || (busy && i === 0 && primary !== undefined)}
-        disabled={waiting}
-        tabIndex={tabIndex}
-        aria-describedby={nameId}
-        {...(a.onSelect ? { onClick: a.onSelect } : {})}
-      >
-        {a.label}
-      </Button>
-    );
+  const button = (a: ObjectCardAction, i: number) => {
+    const control =
+      a.href !== undefined && !busy ? (
+        <LinkButton
+          key={i}
+          href={a.href}
+          variant="default"
+          density="dense"
+          aria-describedby={nameId}
+          {...(tabIndex !== undefined ? { tabIndex } : {})}
+        >
+          {a.label}
+        </LinkButton>
+      ) : (
+        <Button
+          key={i}
+          variant="default"
+          density="dense"
+          loading={a.loading === true || (busy && i === 0 && primary !== undefined)}
+          disabled={waiting}
+          tabIndex={tabIndex}
+          aria-describedby={nameId}
+          {...(a.onSelect ? { onClick: a.onSelect } : {})}
+        >
+          {a.label}
+        </Button>
+      );
+    return a.desktopOnly ? <DesktopOnly key={i}>{control}</DesktopOnly> : control;
+  };
   const controls = (
     <>
       {buttons.map(button)}

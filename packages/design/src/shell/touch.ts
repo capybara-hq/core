@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { useShellKind } from "./shell-environment";
 
 /** The queries a touch device is made of (design spec §4.3); `TOUCH_QUERY` is their one spelling. */
 export const POINTER_COARSE = "(pointer: coarse)";
@@ -50,3 +51,13 @@ export function useTouch(): boolean | null {
 /** Retain the public names used by controls and plugin consumers. */
 export const readMobileSizes = readTouch;
 export const useMobileSizes = useTouch;
+
+/** Only a native mobile shell can substitute a handoff for management UI.
+ * A browser's pointer controls target sizing, never access to a page or its actions.
+ * Keep the initial server snapshot until hydration resolves both signals.
+ */
+export function useManagementHandoff(): boolean | null {
+  const shell = useShellKind();
+  const touch = useTouch();
+  return touch === null ? null : shell === "mobile" && touch;
+}

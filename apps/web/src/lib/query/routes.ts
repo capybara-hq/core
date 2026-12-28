@@ -260,7 +260,7 @@ export interface RouteEntry {
   /** Why the entry prefetches nothing. */
   none?: string;
   /**
-   * A management page that is desktop-only on touch (mobile touch plan Task 29): the shell shows
+   * A management page that is handed off in the native touch shell (mobile touch plan Task 29): the shell shows
    * "Manage this on a computer" in its place. Set from {@link DESKTOP_ONLY_PREFIXES}; presentation only, the
    * kernel still decides access. `"orgAdmins"`: only for an org admin, who manages there; a member
    * reads the page on touch ({@link MEMBER_READABLE_ON_TOUCH}, decided by {@link desktopOnlyFor}).
@@ -1958,7 +1958,7 @@ const ROUTE_TABLE: readonly RouteEntry[] = [
 ];
 
 /**
- * The route prefixes that are desktop-only on touch: a plugin's detail, enabling and extension
+ * The route prefixes that are handed off in the native touch shell: a plugin's detail, enabling and extension
  * pages (management), organization settings, evals and runs, and the admin console (mobile layout
  * spec §15, decision 4). The plugins list and the channel pages are readable on touch (workspace
  * nav spec §5, decision 5); so are a plugin's package and extension pages for members, who read
@@ -1983,8 +1983,8 @@ const underPrefix = (pattern: string, prefix: string) =>
 
 /**
  * The pages under {@link DESKTOP_ONLY_PREFIXES} a member reads (plugin package and extension spec §1
- * "Members": read-only, no configuration): desktop-only on touch for org admins alone. Enabling a
- * plugin (`/plugins/[itemId]/enable`) stays desktop-only for everyone.
+ * "Members": read-only, no configuration): handed off in the native touch shell for org admins alone. Enabling a
+ * plugin (`/plugins/[itemId]/enable`) uses the native handoff for every role.
  */
 export const MEMBER_READABLE_ON_TOUCH = [
   "/plugins/[itemId]",
@@ -2005,7 +2005,7 @@ export const ROUTES: readonly RouteEntry[] = ROUTE_TABLE.map((entry) =>
     : entry,
 );
 
-/** Whether the route is desktop-only on touch for this session (the shell's notice). */
+/** Whether the route is handed off in the native touch shell for this session (the shell's notice). */
 export const desktopOnlyFor = (entry: RouteEntry, me: Me | null): boolean =>
   entry.desktopOnly === true || (entry.desktopOnly === "orgAdmins" && atLeast(me, "admin"));
 

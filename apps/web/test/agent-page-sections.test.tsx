@@ -13,7 +13,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, sessionRoutes } from "./support/server";
 import { NOT_READY } from "./support/shell";
-import { stubPointer } from "./support/width";
+import { stubMobileTouch, stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({
@@ -818,8 +818,8 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     expect(router.push).toHaveBeenCalledWith("/channels/new?agentId=ag1&returnTo=%2Fagents%2Fag1");
   });
 
-  it("on touch an admin has no Connect channel (design §6.72); the member owner keeps it", async () => {
-    stubPointer(true);
+  it("in the mobile shell an admin has no Connect channel (design §6.72); the member owner keeps it", async () => {
+    stubMobileTouch();
     stubApi(channelRoutes());
     await renderEditAgent({ section: "channels" });
     let section = await screen.findByRole("region", { name: en.agents.channels.title });
@@ -833,8 +833,8 @@ describe("the agent page lists its channels (spec 3.3.1)", () => {
     expect(within(section).getByRole("button", { name: en.agents.channels.connect })).toBeTruthy();
   });
 
-  it("on touch an admin's empty channels state has no Connect channel; a fine pointer has it", async () => {
-    stubPointer(true);
+  it("in the mobile shell an admin's empty channels state has no Connect channel; a fine pointer has it", async () => {
+    stubMobileTouch();
     stubApi({ ...channelRoutes(), [`GET ${ORG}/channels`]: ok({ channels: [] }) });
     await renderEditAgent({ section: "channels" });
     let section = await screen.findByRole("region", { name: en.agents.channels.title });

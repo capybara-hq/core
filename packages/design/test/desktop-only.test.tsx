@@ -102,13 +102,23 @@ describe("the gate in AppShell", () => {
     const rules = parseCss(css("templates.css"));
     const at = (a: string | null, s: string) => rules.find((r) => r.at === a && r.selector === s);
     expect(at(null, ".cb-desktop-only-notice")?.decls).toMatchObject({ display: "none" });
-    expect(at(TOUCH_QUERY, ".cb-desktop-only-notice")?.decls).toMatchObject({ display: "block" });
+    expect(
+      at(TOUCH_QUERY, 'html[data-shell="mobile"] .cb-desktop-only-notice')?.decls,
+    ).toMatchObject({ display: "block" });
     expect(at(null, ".cb-desktop-only-page")?.decls).toMatchObject({ display: "contents" });
-    expect(at(TOUCH_QUERY, ".cb-desktop-only-page")?.decls).toMatchObject({ display: "none" });
+    expect(at(TOUCH_QUERY, 'html[data-shell="mobile"] .cb-desktop-only-page')?.decls).toMatchObject(
+      { display: "none" },
+    );
   });
 
   it("after hydration on touch only the notice is mounted and the page's effect never ran", async () => {
     const onEffect = vi.fn();
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     touchWindow(true);
     render(shell({ desktopOnly: notice(), onEffect }));
     await act(async () => {});

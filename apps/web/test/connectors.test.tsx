@@ -15,7 +15,7 @@ import { ME } from "./support/render";
 import { pickOption } from "./support/select";
 import { expectNoFirstPaintFetch, onServer, type renderRoute } from "./support/server";
 import { NOT_READY, renderFrame, shellOf } from "./support/shell";
-import { stubPointer } from "./support/width";
+import { stubMobileTouch, stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -220,13 +220,13 @@ describe("/connectors: a card per connector and per template of a plugin on in t
     },
   );
 
-  // Workspace nav decision 2026-12-05 (design §6.72): readable on touch, no admin configuration
-  it("on touch an org admin has no New, Enable or configuration items; a fine pointer has them", async () => {
+  // Native mobile shell (design §6.72): readable, no admin configuration
+  it("in the mobile shell an org admin has no New, Enable or configuration items; a fine pointer has them", async () => {
     const routes = {
       "GET /api/v1/orgs/o1/connectors": () => json(200, { connectors: [summary()] }),
       [COMPONENTS]: () => json(200, { components: [template()] }),
     };
-    stubPointer(true);
+    stubMobileTouch();
     await renderRouteWithCache("/connectors", routes);
     const card = await cardOf("Slack workspace");
     expect(within(card).queryByRole("button", { name: en.orgComponents.action.enable })).toBeNull();

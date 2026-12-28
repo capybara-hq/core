@@ -1,7 +1,4 @@
-// Desktop-only actions (spec §6.72, workspace nav decision 2026-12-05: on a touch device the admins'
-// configuration actions are absent, not disabled): DesktopOnly, and the `desktopOnly` flag of the
-// head's actions, the card's and row's actions, menu items and the empty state's action. The pointer
-// decides, never the width: a narrow desktop window keeps them.
+// Native mobile management actions and pre-paint visibility (§6.72).
 import { cleanup, render, screen } from "@testing-library/react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,6 +86,12 @@ const row = () => (
 
 describe("DesktopOnly", () => {
   it("is absent on a touch device and draws its fallback there", () => {
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     pointer(true, 1024);
     draw(
       <DesktopOnly fallback={<span>On</span>}>
@@ -99,8 +102,8 @@ describe("DesktopOnly", () => {
     expect(screen.getByText("On")).toBeTruthy();
   });
 
-  it("is there with a fine pointer, also in a narrow window", () => {
-    pointer(false, 390);
+  it.each([true, false])("keeps Web management actions at 390px (touch %s)", (coarse) => {
+    pointer(coarse, 390);
     draw(
       <DesktopOnly fallback={<span>On</span>}>
         {<button type="button">Turn off</button>}
@@ -133,13 +136,21 @@ describe("DesktopOnly", () => {
             .map((s) => s.trim())
             .includes(sel) && r.at === query,
       );
-    expect(at("[data-desktop-only]", TOUCH_QUERY).at(-1)?.decls.display).toBe("none");
+    expect(
+      at('html[data-shell="mobile"] [data-desktop-only]', TOUCH_QUERY).at(-1)?.decls.display,
+    ).toBe("none");
     expect(at(".cb-desktop-only", null).at(-1)?.decls.display).toBe("contents");
   });
 });
 
 describe("desktop-only actions", () => {
   it("the head's desktop-only actions are absent on touch, the others stay", () => {
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     pointer(true, 1024);
     draw(page());
     expect(screen.queryByRole("button", { name: /Upload plugin/ })).toBeNull();
@@ -161,6 +172,12 @@ describe("desktop-only actions", () => {
   });
 
   it("a card's desktop-only primary and menu items are absent on touch", () => {
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     pointer(true, 1024);
     draw(card());
     expect(screen.queryByRole("button", { name: "Configure" })).toBeNull();
@@ -176,6 +193,12 @@ describe("desktop-only actions", () => {
   });
 
   it("a row's desktop-only action and menu items are absent on touch", () => {
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     pointer(true, 1024);
     draw(row());
     expect(screen.queryByRole("button", { name: "Turn off" })).toBeNull();
@@ -201,6 +224,12 @@ describe("desktop-only actions", () => {
         }}
       />
     );
+    vi.stubGlobal("capybaraShell", {
+      version: 1,
+      kind: "mobile",
+      platform: "ios",
+      on: () => () => {},
+    });
     pointer(true, 1024);
     const { unmount } = draw(empty);
     expect(screen.queryByRole("link", { name: "New connection" })).toBeNull();
@@ -209,4 +238,32 @@ describe("desktop-only actions", () => {
     draw(empty);
     expect(screen.getByRole("link", { name: "New connection" })).toBeTruthy();
   });
+});
+
+it("marks both direct and promoted management actions before hydration", () => {
+  const item = { label: "Enable", href: "/enable", desktopOnly: true };
+  const html = renderToString(
+    <DesignProvider locale="en">
+      {card()}
+      {row()}
+      <CardGrid label="Plugins">
+        <ObjectCard title="A" menu={[item]} />
+      </CardGrid>
+      <ObjectList label="Models">
+        <ObjectRow mark={{ text: "B" }} name="B" menu={[item]} />
+      </ObjectList>
+    </DesignProvider>,
+  );
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  // Rows render both compact and expanded controls before hydration.
+  const controls = [...doc.querySelectorAll("a, button")];
+  for (const [label, copies] of [
+    ["Configure", 1],
+    ["Turn off", 2],
+    ["Enable", 3],
+  ] as const) {
+    const matches = controls.filter((node) => node.textContent === label);
+    expect(matches).toHaveLength(copies);
+    for (const node of matches) expect(node.closest("[data-desktop-only]")).not.toBeNull();
+  }
 });

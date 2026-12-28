@@ -275,7 +275,7 @@ Every page (except auth pages, §5 T10) is **navigation | content area**, drawn 
 | Navigation | The **drawer** from the floating menu button on a chat surface (§4.6, §6.54) | **Navigation rail**: the icon rail (`layout.sidebar-rail`), the conversations behind a rail button (§4.1) | **The full sidebar**, collapsible to the rail by the person (§4.1) |
 | Ground and paper | None: the page is full-bleed paper | The rail on the ground, one paper | The sidebar on the ground, one paper (two on a conversation with the right panel inline, from 1280) |
 | Page | Full screen; every page but a chat surface is **pushed** (back in the floating row, §4.6, §6.56) | One pane, or two panes when both fit (§6.47) | Today's layouts (§4.3) |
-| Sidebar content (org switcher, 更多, account, admin entry) | The drawer (§6.54) and its account sheet (§6.55); the management pages are not in touch navigation | Rail popovers | The sidebar |
+| Sidebar content (org switcher, 更多, account, admin entry) | Web uses the workspace sidebar in a drawer (§4.6) with all role-permitted management entries. The native mobile touch shell uses §6.54 and §6.55 | Rail popovers | The sidebar |
 | Right area (conversation) | A full-screen page pushed over the conversation (§5.4) | A side sheet with a follow-finger dismiss (§6.7) | Inline paper from 1280, a side sheet below (§5.4) |
 | Floating row | The **floating row** (§6.56): menu or back, the page's centre and trailing controls | None | None |
 | ActionRow | Sticky at the bottom, above the safe area and the keyboard | As today | As today |
@@ -1183,7 +1183,7 @@ A framed collection shares one surface for filter actions, the toolbar or bulk c
   - **From 600**: Pagination (§6.4) under the table, where the toolbar's counterpart stands, with the per-page select; drawn under the rows and under a failed page (so the person can step back), never under the first load or an empty table, nor on page 1 while the rows fit the smallest page size (no capped total, no next page: a table that never outgrows one page shows no pager, and the per-page select stays wherever a smaller size would page). **Between pages** (`loading`) the rows shown stay, dimmed to half opacity (`motion.hover`), under the table's loading bar: 2px `accent` along the panel's top edge, sweeping as the link-pending mark (§6.13, `motion.cursor`; still under reduced motion), the panel `aria-busy`; no skeleton between pages. **A failed page** (`error`) is the table's error state (the Error empty state below: 「加载失败」, the code · request id when given, 重试 calling `error.retry`). **Changing the page** brings the table's top into view when it is above the viewport (`scrollIntoView`, block start); a page that is in view does not move.
   - **Below 600**: no Pagination; the rows continue by infinite scroll (D6): the end of the rows is the same end as "More pages" below, armed while a page follows (`hasNext`, else `page` before the last), and calls `onPage(page + 1)` as it comes within the sentinel margin; the caller appends the rows it read and `page` is then the last page read. A page in flight is the end's skeleton row; a failed one the end's retry row (`error.message`, default 「加载失败」; 重试 calls `error.retry`).
   - `paging` is never given with `pagination` (a development error). `pagination` (a `PaginationProps`, drawn as given at every width) stays for a list paged by hand. DataTable takes no load-more props (`ListMoreProps`, table pagination spec §2.6): a table read page by page passes `paging`.
-- **Narrow (below 600): stacked rows.** Every table becomes rows; it is the table's own behaviour. A table whose columns declare a compact role draws the **grouped rows** by the row mapping below (maintainer decision 2026-11-22); one without declarations draws the stacked rows described here, the fallback. The header row is hidden from sight (also above an empty state) but stays for screen readers: every table element carries its explicit role (`table`, `rowgroup`, `row`, `columnheader`, `cell`), because the stacked display drops the implicit table semantics in WebKit, and the hidden header holds plain text, no controls. What the header did moves to a compact bar above the rows, drawn only when there is something to do: a 全选 checkbox (with row selection) and a 排序 select listing each sortable column both ways (「名称 升序」, 「名称 降序」). Each row is a card, `space.2` padding above and below, a `line-soft` line between rows: the first column's cell is its title line (500, at least `row.dense` high), with the row checkbox before it and the row menu after it on the same line; every other cell is one `label value` line, the label being the column header (`small` `muted`, 10ch, one line with an ellipsis; a column without a header has no label) and the value one line with an ellipsis (the full text in `title`). Cells keep the `space.3` edge padding. Nothing sticks; the selected row keeps its 2px accent bar on the card's left; the row-menu button is a 40 px square (tap target). The toolbar wraps and its search takes the full width.
+- **Narrow (below 600): stacked rows.** Every table becomes rows; it is the table's own behaviour. A table whose columns declare a compact role draws the **grouped rows** by the row mapping below (maintainer decision 2026-11-22); one without declarations draws the stacked rows described here, the fallback. The header row is hidden from sight (also above an empty state) but stays for screen readers: every table element carries its explicit role (`table`, `rowgroup`, `row`, `columnheader`, `cell`), because the stacked display drops the implicit table semantics in WebKit, and the hidden header holds plain text, no controls. What the header did moves to a compact bar above the rows, drawn only when there is something to do: a 全选 checkbox (with row selection) and a 排序 select listing each sortable column both ways (「名称 升序」, 「名称 降序」). Each row is a card, `space.2` padding above and below, a `line-soft` line between rows: the first column's cell is its title line (500, at least `row.dense` high), with the row checkbox before it and the row menu after it on the same line; every other cell is one `label value` line, the label being the column header (`small` `muted`, up to 14ch or 42% of the line, wrapping long labels; a column without a header has no label) and the value one line with an ellipsis (the full text in `title`). Cells keep the `space.3` edge padding. Nothing sticks; the selected row keeps its 2px accent bar on the card's left; the row-menu button is a 40 px square (tap target). The toolbar wraps and its search takes the full width.
 - **Row mapping (compact)** (maintainer decision 2026-11-22; responsive system spec §4.2): `Column.compact` is `"title" | "subtitle" | "meta" | "trailing" | "hidden"`, and `DataTable.compactLead(row)` returns an avatar or mark for the row. Below 600 a table where any column declares `compact` draws one **grouped list** in one rounded card (§6.34's look, from the same values, `--cb-grouped-*`: a 1px `line-soft` line when framed, none inside a box; rows padded `space.3` `space.4`; the 40 lead; hairlines inset `space.4`, or `space.4` + 40 + `space.3` past a lead): each row is exactly 64 high with a lead and up to two text lines (the text column fits the 40 lead, as §6.34's rows; a meta line adds its height) and at least 52 without, the lead, then the text column, then the trailing slot and a `chevron-right` when the row opens (`onOpen` / `href`), the hairlines inset to the text column. `title`: the one column drawn on the first line (500, `ink`, one line with an ellipsis; when none is declared, the first column without a role, never an `interactive` one; an `interactive` declared title does not open the row); `subtitle`: one muted line (several are joined with 「 · 」); `meta`: a faint `small` line (joined with 「 · 」); `trailing`: at most one, a state label, a count or a time, at the end before the chevron; `hidden`: not drawn (bulk checkboxes, wide numbers the detail shows). `Column.compactOnly: true` makes a column exist only here: it needs a role other than `hidden` (development error otherwise) and the wide table draws no header, cell or sort entry for it, so a plain-text line (a run's reason) can be the subtitle while a richer wide column shows the same fact once. An `interactive` column is drawn only when it is `trailing`, otherwise its action must be in `rowMenu`. The row's `rowMenu` and selection are not drawn: the menu items open as an ActionSheet on long press or context menu (§6.61, §6.66), titled with `rowLabel` or else the title cell; a row that opens nothing (a disabled row of an opening table included) but has menu items draws one trailing ⋯ `IconButton` labelled with the row's name (「行操作：{row name}」 / "Row actions: {name}"; 「行操作」 / "Row actions" when the row has no name) that opens the same sheet, so its actions stay reachable by keyboard; row selection and bulk actions are hidden (decision D5), so bulk work stays desktop work. The two forms are one DataTable on two DOMs (§6.64); the header stays for assistive tech as in the stacked form, one header per drawn slot (a slot of several columns names them joined with 「 · 」) plus the actions header when the table has a `rowMenu`, and every row draws each declared slot's cell, empty or not, so each cell sits under its header.
 - Inline controls: a column marked `interactive` holds its own control (the 扩展 pages' enable switch); a click inside it works the control and never opens the row (`onOpen`), like the checkbox and the row menu.
 - Keyboard: ↑↓ move focus, Space checks, ↵ opens, Esc deselects.
@@ -4652,14 +4652,22 @@ States: `default`, `current`, `badge`
 - **Trailing**: a page's registered overflow menu as a round floating `more-horizontal` button; none on the home. The overflow is the page's registered menu **plus the head's secondary actions** (`ShellPage.actions`, maintainer decision 2026-11-22; the template registers them, links navigate through the shell's `onNavigate`), the one place for "more" on every pushed page.
 - **Row**: `control.prominent` high outside the mobile sizes, `touch.float` (48) under `MOBILE_SIZE_QUERY` (compact or touch); it lets taps through between its controls; not selectable, no long-press callout. A conversation's title pill and overflow (§6.16.1) share the row after the lead.
 
-### 6.57 Desktop-only notice (请在电脑上管理)
+### 6.57 Management pages and the native mobile notice
 
-`DesktopOnlyNotice({ title, description, url, copyLabel, backLabel, backHref, onCopy })` is the `StatusPage` form (§5, `kind="desktop-only"`) a management page shows on a touch device (mobile touch plan Task 29, layout spec §15 decision 4): the logo, a 16 px `cpu` in `faint` in the code's place, the title 「请在电脑上管理」 / "Manage this on a computer" (`h2`), one sentence in `muted` (「插件、扩展、渠道、组织设置和管理后台这类配置，只在电脑上提供。」), the page's full URL in the code font (`font-code`, `muted`, wrapping anywhere, selectable), then 复制链接 (a `Button`) and 回到对话 (a `LinkButton`, primary, to the conversation home).
+Web uses the same role-checked routes, commands, sidebar and actions on a touch screen as
+with a mouse. Window width controls layout. Pointer input controls target sizes. A sheet may
+replace a popover when space requires it, retaining the same actions and type hierarchy.
+This includes phones, landscape browsers, tablets and touch laptops.
 
-- **The gate**: `AppShell`'s `desktopOnly` draws the notice and the page in the server render; the touch query (`TOUCH_QUERY`) shows the notice and hides the page, every other pointer the reverse. After hydration only one is mounted (`useTouch()`): on touch the page's components never mount, so its queries never run. Detection is the pointer media query, never the user agent; a wide window with a fine pointer is unchanged.
-- **Flagged entries**: the sidebar's, rail's and 更多 flyout's items and the command palette's commands of these pages carry `data-desktop-only` and are hidden under `TOUCH_QUERY`; the compact drawer has none of them.
-- **Held queries**: the web wraps a gated page in react-query's restoring state while the pointer is unknown or touch, so even the hydration commit starts no read. On touch the palette also drops the flagged commands in code (a hardware keyboard opens it).
-- Presentation only: the kernel's answers are unchanged. The server render may ship the gated page's own authorized data to a touch device (wasted bytes, not a leak), and the prefetch is kept so the desktop paints fast.
+Only the native mobile shell with touch input substitutes `DesktopOnlyNotice` for a marked
+route. Before hydration, CSS requires both the mobile shell attribute and the coarse pointer
+query. During hydration the query client holds reads until `useManagementHandoff()` resolves.
+In a browser the page resumes normal reads. The mobile handoff keeps the page unmounted
+and omits the corresponding commands even when a hardware keyboard opens the palette.
+Keep desktop window controls and drag regions intact.
+
+This is presentation only. The route prefetch, page and kernel must still enforce the user's
+permissions. Neither a pointer nor a shell identity grants permission.
 
 ### 6.58 CopyCode
 
@@ -4935,9 +4943,8 @@ States: `default`, `overflow`, `sizes`
 
 ### 6.72 Desktop-only actions (DesktopOnly)
 
-Workspace nav decision 2026-12-05 (「手机上可以没有管理员的配置操作」): on a touch device the
-admins' configuration actions are **absent, not disabled**, on pages that are otherwise readable
-there (the 个性化 pages). It extends §6.57, where whole pages are desktop-only.
+The native mobile handoff in §6.57 also applies to individual configuration actions
+on otherwise readable pages. Browsers keep every action permitted for that role.
 
 - **The flag.** `desktopOnly: true` is accepted on:
   - a head action (`HeaderAction`, buttons, links and the ⋯ kind);
@@ -4945,18 +4952,12 @@ there (the 个性化 pages). It extends §6.57, where whole pages are desktop-on
   - any `MenuItem` (head, card and row menus, submenus included; an emptied submenu is dropped);
   - the empty state's `action`.
 - **Arbitrary content.** `DesktopOnly({ children, fallback? })` takes any other content: a form
-  card, an `ActionRow`, a switch in a table cell. On touch it draws `fallback`, a read-only value
+  card, an `ActionRow`, a switch in a table cell. In the native mobile touch shell it draws `fallback`, a read-only value
   such as the plain state text, or nothing.
-- **The rule.** The pointer decides (`TOUCH_QUERY`, `useTouch()`), never the width: a narrow
-  desktop window keeps every action, and an iPad at expanded width has none of them.
-  - After hydration, a touch device does not mount desktop-only actions. A head's ⋯ and the
-    "no menu of one" rule (§6.7) see only what remains.
-  - The server render and the hydration render draw desktop-only actions and `DesktopOnly`
-    content inside `data-desktop-only` wrappers, which `touch.css` hides under `TOUCH_QUERY`.
-    The wrapper draws no box (`display: contents`). A touch device mounts the fallback once
-    hydrated, so the two forms are never in the document together: a reader or a test meets
-    one text, not two.
-  - Card and row actions are dropped on hydration; their menu items are hidden by CSS before that.
+- **The rule.** Use the same management handoff as the route. In the native mobile
+  touch shell, omit marked actions, prune empty submenus, and show a read-only fallback
+  where supplied. The server marks wrappers with `data-desktop-only` for shell-scoped
+  pre-paint hiding. Browsers must never hide them because of pointer capability alone.
 - **Where it is decided.** Only here. A page marks an action or wraps content; it never branches
   on a size class or the pointer (`web-ui-size-branch`). It is presentation only: the kernel
   still decides access.

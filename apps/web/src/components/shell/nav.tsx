@@ -59,7 +59,7 @@ const NAV: readonly {
   hrefFor?: Partial<Record<NavLevel, string>>;
   /** Every route the entry stands for (its tabs' routes); just `href` when absent. */
   routes?: readonly string[];
-  /** A management page that is desktop-only on touch: hidden there, never in the drawer. */
+  /** A management destination omitted by the native mobile touch shell only. */
   desktopOnly?: true;
 }[] = [
   {
@@ -483,8 +483,7 @@ export function useNav(
   const admin = superAdmin
     ? [{ id: "admin", label: t("nav.admin"), href: "/admin", desktopOnly: true }]
     : [];
-  // ⌘K reaches the Customize pages one by one (readable on touch) and the org settings (the gear,
-  // desktop-only on touch)
+  // The native mobile touch shell filters the organization settings command.
   const subPages = [
     ...personalizeCommandPagesOf(level).map((id) => ({
       id,
@@ -568,13 +567,12 @@ export type DrawerNav = Pick<
 > & { menuBadge?: NavBadge };
 
 /**
- * The compact drawer's navigation (design spec §6.53; workspace nav spec §5) from the same `NAV`
+ * The native mobile drawer's navigation (design spec §6.53; workspace nav spec §5) from the same `NAV`
  * data and role levels as the sidebar: the sections Inbox (with the pending count), Agents and
  * Automations, then the first-level rows (Customize, then the org's primary plugin pages), and the
  * "Files, devices…" level with the org's other plugin pages, Files and Devices (those not hidden on
- * compact). Evals & runs, the org settings and the admin console never enter it: on touch they are
- * managed on a computer; super admins see a short non-interactive hint above the account row where
- * the wide sidebar's admin entry sits.
+ * compact). The native drawer omits evals, organization settings and the admin console.
+ * Web reuses the workspace sidebar and keeps all destinations permitted for the role.
  */
 export function useDrawerNav(
   level: NavLevel,
