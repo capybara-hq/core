@@ -1117,10 +1117,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 3
   },
-  "packages/device/src/services/supervisor.ts": {
-    "lines": 2483,
-    "complexFunctions": 5
-  },
   "packages/device/src/staged-connect.ts": {
     "complexFunctions": 1
   },
