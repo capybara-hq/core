@@ -127,6 +127,27 @@ export function DetailViewport({
   const tall = choice ?? own ?? false;
   const expanded = tall || (paused && !!preview);
   const gap = preview?.tail !== undefined;
+  const keyboardToggle = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const button = keyboardToggle.current;
+    keyboardToggle.current = null;
+    const output = ref.current;
+    if (!button || !output || button !== document.activeElement) return;
+    const bounds = button.getBoundingClientRect();
+    const viewport = output.getBoundingClientRect();
+    if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return;
+    if (expanded) {
+      // The disclosure moved below the last line. Start at the first line even
+      // if a wrapped preview was scrolled, with collapse next in the tab order.
+      output.scrollTop = 0;
+      // A bottom-anchored thread can otherwise hide the first lines above its top edge.
+      output.scrollIntoView({ block: "start", inline: "nearest" });
+      output.focus({ preventScroll: true });
+    } else {
+      // A wrapped tail can push the focused disclosure above the collapsed view.
+      button.scrollIntoView({ block: "nearest" });
+    }
+  }, [expanded]);
   const toggle = () => {
     anchor.current = undefined;
     setPaused(false);
@@ -190,6 +211,7 @@ export function DetailViewport({
         className={className}
         data-part={part}
         data-viewport=""
+        tabIndex={gap && expanded ? -1 : undefined}
         data-expanded={tall ? "" : undefined}
         data-live={live ? "" : undefined}
         onScroll={(event) => {
@@ -210,7 +232,10 @@ export function DetailViewport({
             type="button"
             aria-expanded={expanded}
             aria-controls={id}
-            onClick={toggle}
+            onClick={(event) => {
+              keyboardToggle.current = event.detail === 0 ? event.currentTarget : null;
+              toggle();
+            }}
           >
             {expanded ? (labels?.collapse ?? t("tool.detailCollapse")) : preview.label}
           </button>

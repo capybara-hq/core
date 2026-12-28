@@ -183,7 +183,13 @@ export function useFollowBottom<T extends HTMLElement>(
     const offsetOf = (a: HTMLElement) =>
       a.getBoundingClientRect().top - el.getBoundingClientRect().top;
     const remember = () => {
-      following = gap() <= FOLLOW_SLACK;
+      // A keyboard reader may need even the last few pixels to see the first line.
+      const active = el.ownerDocument.activeElement;
+      const reading =
+        active instanceof HTMLElement &&
+        active.dataset.part === "tool-output" &&
+        el.contains(active);
+      following = gap() <= (reading ? 0 : FOLLOW_SLACK);
       if (following) setUnseen(false);
       fromTop = range() - gap();
       if (reversed && !anchoring && !following) {
@@ -211,6 +217,14 @@ export function useFollowBottom<T extends HTMLElement>(
     if (!reversed) el.scrollTop = el.scrollHeight;
     remember();
     el.addEventListener("scroll", remember, { passive: true });
+    // Keyboard expansion scrolls to the beginning of a tool result before focusing it.
+    // Record that position before the mutation observer can follow the thread to its end.
+    const onOutputFocus = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement && event.target.dataset.part === "tool-output") {
+        remember();
+      }
+    };
+    el.addEventListener("focusin", onOutputFocus);
     const mutations = new MutationObserver(onGrow);
     mutations.observe(el, { childList: true, subtree: true, characterData: true });
     // The viewport getting shorter (window resize, a taller composer) and the content growing
@@ -250,6 +264,7 @@ export function useFollowBottom<T extends HTMLElement>(
     return () => {
       setUnseen(false);
       el.removeEventListener("scroll", remember);
+      el.removeEventListener("focusin", onOutputFocus);
       mutations.disconnect();
       resize?.disconnect();
       lighten();
