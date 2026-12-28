@@ -27,7 +27,7 @@ import { INSET_SETTLE_MS, KEYBOARD_INSET_SETTLED_EVENT } from "./keyboard-settle
 import { useNativeStrip } from "./native-strip";
 import type { DrawerNavData } from "./nav-drawer";
 import type { OnboardingChecklistProps } from "./onboarding-checklist";
-import { keyboardInset } from "./pointer";
+import { readShellKeyboardInset } from "./pointer";
 import { SetupSteps } from "./setup-steps";
 import { useShellEnvironment } from "./shell-environment";
 import { type ShellPage, ShellPageContext } from "./shell-page";
@@ -409,20 +409,12 @@ export function AppShell({
     let frame = 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     let lastInset = 0;
-    // During a window resize the layout viewport can shrink before 100dvh catches up.
-    // Only the part inside the layout viewport can be covered by a keyboard.
-    const visibleBottom = (bottom: number) =>
-      Math.min(bottom, document.documentElement.clientHeight || bottom);
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (vv) {
           const shell = shellRef.current;
-          const rect = shell?.getBoundingClientRect();
-          const inset = keyboardInset(
-            vv,
-            visibleBottom(rect && rect.height > 0 ? rect.bottom : window.innerHeight),
-          );
+          const inset = readShellKeyboardInset(vv, shell?.getBoundingClientRect());
           if (shell) {
             shell.style.setProperty("--cb-keyboard-inset", `${inset}px`);
             // The root carries the state too: sheets portal to the body, outside the shell.
@@ -461,8 +453,7 @@ export function AppShell({
       vv && shell && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             const rect = shell.getBoundingClientRect();
-            if (rect.height > 0 && keyboardInset(vv, visibleBottom(rect.bottom)) !== lastInset)
-              update();
+            if (rect.height > 0 && readShellKeyboardInset(vv, rect) !== lastInset) update();
           })
         : null;
     if (shell) observer?.observe(shell);

@@ -17,3 +17,10 @@ export function isTouchPointer(): boolean {
 export function keyboardInset(vv: { height: number; offsetTop: number }, bottom: number): number {
   return Math.max(0, Math.round(bottom - vv.height - vv.offsetTop));
 }
+
+/** On resize the layout viewport can shrink before the shell's 100dvh catches up.
+ * Only the part inside the layout viewport can be covered by the keyboard. */
+export function readShellKeyboardInset(vv: VisualViewport, rect?: DOMRect): number {
+  const bottom = rect && rect.height > 0 ? rect.bottom : window.innerHeight;
+  return keyboardInset(vv, Math.min(bottom, document.documentElement.clientHeight || bottom));
+}
