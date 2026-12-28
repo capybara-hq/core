@@ -388,40 +388,56 @@ function errorProblems(n: Node): string[] {
 }
 
 interface Exclusion {
+  file: string;
   route: string;
   category: string | undefined;
   reason: string | undefined;
   line: number;
 }
 
-function readExclusions(p: ParsedFile, findings: Finding[]): Exclusion[] {
+function readExclusionElements(
+  p: ParsedFile,
+  init: Node | undefined,
+  findings: Finding[],
+  out: Exclusion[],
+): void {
+  let expr = init;
+  while (expr && (expr.type === "TSAsExpression" || expr.type === "TSSatisfiesExpression")) {
+    expr = expr.expression as Node;
+  }
+  if (expr?.type !== "ArrayExpression") return;
+  for (const e of expr.elements as Node[]) {
+    if (e?.type !== "ObjectExpression") continue;
+    const route = stringValue(prop(e, "route")?.value);
+    if (route === undefined) {
+      findings.push({
+        file: p.file,
+        line: p.lineOf(e.start),
+        rule: "platform-op-literal",
+        message: "an exclusion's `route` must be a string literal",
+      });
+      continue;
+    }
+    out.push({
+      file: p.file,
+      route,
+      category: stringValue(prop(e, "category")?.value),
+      reason: stringValue(prop(e, "reason")?.value),
+      line: p.lineOf(e.start),
+    });
+  }
+}
+
+function readExclusions(
+  p: ParsedFile,
+  findings: Finding[],
+  onlyPlatformExclusions: boolean,
+): Exclusion[] {
   const out: Exclusion[] = [];
   walk(p.program, (n) => {
-    if (n.type !== "VariableDeclarator" || nameOf(n.id) !== "PLATFORM_EXCLUSIONS") return;
-    let init = n.init as Node | undefined;
-    while (init && (init.type === "TSAsExpression" || init.type === "TSSatisfiesExpression")) {
-      init = init.expression as Node;
-    }
-    if (init?.type !== "ArrayExpression") return;
-    for (const e of init.elements as Node[]) {
-      if (e?.type !== "ObjectExpression") continue;
-      const route = stringValue(prop(e, "route")?.value);
-      if (route === undefined) {
-        findings.push({
-          file: p.file,
-          line: p.lineOf(e.start),
-          rule: "platform-op-literal",
-          message: "an exclusion's `route` must be a string literal",
-        });
-        continue;
-      }
-      out.push({
-        route,
-        category: stringValue(prop(e, "category")?.value),
-        reason: stringValue(prop(e, "reason")?.value),
-        line: p.lineOf(e.start),
-      });
-    }
+    if (n.type !== "VariableDeclarator") return;
+    if (onlyPlatformExclusions && nameOf(n.id) !== "PLATFORM_EXCLUSIONS") return;
+    readExclusionElements(p, n.init as Node | undefined, findings, out);
   });
   return out;
 }
@@ -473,22 +489,25 @@ export function checkPlatformOps(root: string): Finding[] {
   const src = join(root, KERNEL_SRC);
   const routes = new Map<string, Route>();
   const ops: Op[] = [];
-  let exclusions: Exclusion[] = [];
+  const exclusions: Exclusion[] = [];
   const exclusionsFile = join(src, "platform/exclusions.ts");
 
   for (const { file, isTest } of listSourceFiles(src)) {
     if (isTest) continue;
     const isOps = /\/platform\/ops\/[^/]+\.ops\.ts$/.test(file);
-    const isExclusions = file === exclusionsFile;
+    const isExclusionsMain = file === exclusionsFile;
+    const isExclusionsPart = /\/platform\/exclusions\/[^/]+\.ts$/.test(file);
     const isController = mayDeclareRoutes(file);
-    if (!isOps && !isExclusions && !isController) continue;
+    if (!isOps && !isExclusionsMain && !isExclusionsPart && !isController) continue;
     const p = parseFile(file);
     if (isParseError(p)) {
       out.push(p);
       continue;
     }
     if (isOps) ops.push(...readOps(p, out));
-    if (isExclusions) exclusions = readExclusions(p, out);
+    if (isExclusionsMain || isExclusionsPart) {
+      exclusions.push(...readExclusions(p, out, isExclusionsMain));
+    }
     for (const r of readRoutes(p, out)) routes.set(r.key, r);
   }
 
@@ -551,7 +570,7 @@ export function checkPlatformOps(root: string): Finding[] {
   const excluded = new Set<string>();
   for (const e of exclusions) {
     excluded.add(e.route);
-    const at = { file: exclusionsFile, line: e.line };
+    const at = { file: e.file, line: e.line };
     const by = mirrored.get(e.route);
     if (by !== undefined) {
       out.push({
