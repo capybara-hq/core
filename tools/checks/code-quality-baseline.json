@@ -636,11 +636,6 @@
   "apps/web/src/lib/capability-sections.ts": {
     "nestedTernaries": 3
   },
-  "apps/web/src/lib/catalog.ts": {
-    "lines": 2071,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
   "apps/web/src/lib/components.ts": {
     "nestedTernaries": 2
   },
