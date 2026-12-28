@@ -71,6 +71,9 @@ export function Slider({
   };
   const ratio = value === undefined ? 0.5 : (value - min) / (max - min || 1);
   const filled = value === undefined ? 0 : Math.round(ratio * CELLS);
+  let state: "disabled" | "unset" | "set" = "set";
+  if (disabled) state = "disabled";
+  else if (value === undefined) state = "unset";
   return (
     <div className="cb-slider-wrap" data-with-input={withInput ? "true" : undefined}>
       <div
@@ -87,7 +90,7 @@ export function Slider({
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={value}
-        data-state={disabled ? "disabled" : value === undefined ? "unset" : "set"}
+        data-state={state}
         onKeyDown={onKeyDown}
       >
         <div className="cb-slider-track" aria-hidden="true">

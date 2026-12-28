@@ -73,6 +73,11 @@ export type ToolPolicyListProps = {
  * `control: "switch"` the use control is a switch at the row's end and the select stays on; with
  * `readOnly` the policy is text and nothing can be changed.
  */
+function rowCheckState(hasCheck: boolean, checked: boolean): "checked" | "unchecked" | undefined {
+  if (!hasCheck) return undefined;
+  return checked ? "checked" : "unchecked";
+}
+
 export function ToolPolicyList({
   label,
   rows,
@@ -92,7 +97,9 @@ export function ToolPolicyList({
   const q = query.trim().toLowerCase();
   const visible = q === "" ? rows : rows.filter((r) => r.label.toLowerCase().includes(q));
   const on = visible.filter((r) => r.checked).length;
-  const allState = on === 0 ? false : on === visible.length ? true : "indeterminate";
+  let allState: boolean | "indeterminate" = "indeterminate";
+  if (on === 0) allState = false;
+  else if (on === visible.length) allState = true;
   /** The checkbox left of the title, the switch at the row's end; neither when read-only. */
   const checkbox = onCheck !== undefined && control === "checkbox" && !readOnly;
   const toggle = onCheck !== undefined && control === "switch" && !readOnly;
@@ -147,7 +154,7 @@ export function ToolPolicyList({
             key={r.id}
             className="cb-tool-policy-row"
             data-part="tool-policy-row"
-            data-state={onCheck ? (r.checked ? "checked" : "unchecked") : undefined}
+            data-state={rowCheckState(onCheck !== undefined, r.checked)}
           >
             <span className="cb-tool-policy-text" data-check={checkbox ? undefined : "none"}>
               {checkbox && onCheck ? (

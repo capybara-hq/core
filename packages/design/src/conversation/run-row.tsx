@@ -52,40 +52,25 @@ const MARK: Record<RunRowStatus, IconName> = {
   warning: "circle-alert",
 };
 
-/**
- * A run row (spec §6.16.23): the quiet mono line that closes a run, "运行 · <model> · <duration> ·
- * <tokens>" and its status mark, a disclosure whose detail holds the failure, facts and actions.
- */
-export function RunRow({
+function RunRowLine({
   status,
   label,
   parts,
   statusText,
-  completion,
-  defaultOpen,
-  open: controlledOpen,
-  onOpenChange,
-  detailsLabel,
-  children,
-  error,
-  facts,
-  onRetry,
-  retryLabel,
-  links,
-}: RunRowProps): JSX.Element {
+  success,
+  hasDetail,
+  open,
+}: {
+  status: RunRowStatus;
+  label?: string | undefined;
+  parts: string[];
+  statusText?: ReactNode;
+  success: RunRowProps["completion"];
+  hasDetail: boolean;
+  open: boolean;
+}): JSX.Element {
   const t = useDesignT();
-  const [localOpen, setLocalOpen] = useState(defaultOpen ?? status === "failed");
-  const open = controlledOpen ?? localOpen;
-  const id = useId();
-  const success = status === "ok" ? completion : undefined;
-  const hasActions = onRetry !== undefined || (links !== undefined && links.length > 0);
-  const hasDetail =
-    !success &&
-    (error !== undefined ||
-      (facts !== undefined && facts.length > 0) ||
-      hasActions ||
-      children !== undefined);
-  const line: ReactNode = (
+  return (
     <>
       <span className="cb-tool-label">
         {success && !label && parts.length > 0 ? (
@@ -106,6 +91,110 @@ export function RunRow({
       </span>
       {hasDetail ? <Icon name={open ? "chevron-down" : "chevron-right"} size={12} /> : null}
     </>
+  );
+}
+
+function RunDetailSection({
+  id,
+  detailsLabel,
+  error,
+  children,
+  facts,
+  hasActions,
+  onRetry,
+  retryLabel,
+  links,
+}: {
+  id: string;
+  detailsLabel?: string | undefined;
+  error?: { summary: string; detail?: string } | undefined;
+  children?: ReactNode;
+  facts?: string[] | undefined;
+  hasActions: boolean;
+  onRetry?: (() => void) | undefined;
+  retryLabel?: string | undefined;
+  links?: { label: string; href: string }[] | undefined;
+}): JSX.Element {
+  const t = useDesignT();
+  return (
+    <section
+      id={id}
+      className="cb-run-detail"
+      data-part="run-detail"
+      aria-label={detailsLabel ?? t("run.details")}
+    >
+      {error !== undefined ? (
+        <ErrorDetail
+          summary={error.summary}
+          {...(error.detail !== undefined ? { detail: error.detail } : {})}
+        />
+      ) : null}
+      {children}
+      {facts?.map((f) => (
+        <div key={f} className="cb-run-fact">
+          {f}
+        </div>
+      ))}
+      {hasActions ? (
+        <div className="cb-run-actions">
+          {onRetry !== undefined ? (
+            <Button density="dense" onClick={onRetry}>
+              {retryLabel ?? t("conv.retry")}
+            </Button>
+          ) : null}
+          {links?.map((l) => (
+            <LinkButton key={l.href} href={l.href} density="dense">
+              {l.label}
+            </LinkButton>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+/**
+ * A run row (spec §6.16.23): the quiet mono line that closes a run, "Run · <model> · <duration> ·
+ * <tokens>" and its status mark, a disclosure whose detail holds the failure, facts and actions.
+ */
+export function RunRow({
+  status,
+  label,
+  parts,
+  statusText,
+  completion,
+  defaultOpen,
+  open: controlledOpen,
+  onOpenChange,
+  detailsLabel,
+  children,
+  error,
+  facts,
+  onRetry,
+  retryLabel,
+  links,
+}: RunRowProps): JSX.Element {
+  const [localOpen, setLocalOpen] = useState(defaultOpen ?? status === "failed");
+  const open = controlledOpen ?? localOpen;
+  const id = useId();
+  const success = status === "ok" ? completion : undefined;
+  const hasActions = onRetry !== undefined || (links !== undefined && links.length > 0);
+  const hasDetail =
+    !success &&
+    (error !== undefined ||
+      (facts !== undefined && facts.length > 0) ||
+      hasActions ||
+      children !== undefined);
+  const line = (
+    <RunRowLine
+      status={status}
+      label={label}
+      parts={parts}
+      statusText={statusText}
+      success={success}
+      hasDetail={hasDetail}
+      open={open}
+    />
   );
   return (
     <div className="cb-run-row" data-status={status}>
@@ -129,39 +218,18 @@ export function RunRow({
         </div>
       )}
       {open && hasDetail ? (
-        <section
+        <RunDetailSection
           id={id}
-          className="cb-run-detail"
-          data-part="run-detail"
-          aria-label={detailsLabel ?? t("run.details")}
+          detailsLabel={detailsLabel}
+          error={error}
+          facts={facts}
+          hasActions={hasActions}
+          onRetry={onRetry}
+          retryLabel={retryLabel}
+          links={links}
         >
-          {error !== undefined ? (
-            <ErrorDetail
-              summary={error.summary}
-              {...(error.detail !== undefined ? { detail: error.detail } : {})}
-            />
-          ) : null}
           {children}
-          {facts?.map((f) => (
-            <div key={f} className="cb-run-fact">
-              {f}
-            </div>
-          ))}
-          {hasActions ? (
-            <div className="cb-run-actions">
-              {onRetry !== undefined ? (
-                <Button density="dense" onClick={onRetry}>
-                  {retryLabel ?? t("conv.retry")}
-                </Button>
-              ) : null}
-              {links?.map((l) => (
-                <LinkButton key={l.href} href={l.href} density="dense">
-                  {l.label}
-                </LinkButton>
-              ))}
-            </div>
-          ) : null}
-        </section>
+        </RunDetailSection>
       ) : null}
     </div>
   );

@@ -265,58 +265,61 @@ export function Repeater({
         }
       : {};
 
-  const addButton =
-    onAdd === undefined ? null : presets && presets.length > 0 ? (
-      <Menu
-        label={addLabel}
-        onCloseAutoFocus={(e) => {
-          // After an add the new item's first field takes focus, not the trigger.
-          if (!addedFromMenu.current) return;
-          e.preventDefault();
-          addedFromMenu.current = false;
-          menuFocus.current?.focus();
-          menuFocus.current = null;
-        }}
-        items={[
-          ...presets.map(
-            (p): MenuItem => ({
-              label: p.label,
-              ...(p.help ? { description: p.help } : {}),
+  let addButton: ReactNode = null;
+  if (onAdd !== undefined) {
+    addButton =
+      presets && presets.length > 0 ? (
+        <Menu
+          label={addLabel}
+          onCloseAutoFocus={(e) => {
+            // After an add the new item's first field takes focus, not the trigger.
+            if (!addedFromMenu.current) return;
+            e.preventDefault();
+            addedFromMenu.current = false;
+            menuFocus.current?.focus();
+            menuFocus.current = null;
+          }}
+          items={[
+            ...presets.map(
+              (p): MenuItem => ({
+                label: p.label,
+                ...(p.help ? { description: p.help } : {}),
+                onSelect: () => {
+                  addedFromMenu.current = true;
+                  add(p.id);
+                },
+              }),
+            ),
+            "separator",
+            {
+              label: t("repeater.blank"),
               onSelect: () => {
                 addedFromMenu.current = true;
-                add(p.id);
+                add();
               },
-            }),
-          ),
-          "separator",
-          {
-            label: t("repeater.blank"),
-            onSelect: () => {
-              addedFromMenu.current = true;
-              add();
             },
-          },
-        ]}
-        trigger={
-          <Button ref={addRef} density="dense" disabled={!canAdd} part="repeater-add">
-            <Icon name="plus" size={14} />
-            {addLabel}
-            <Icon name="chevron-down" size={14} />
-          </Button>
-        }
-      />
-    ) : (
-      <Button
-        ref={addRef}
-        density="dense"
-        disabled={!canAdd}
-        part="repeater-add"
-        onClick={() => add()}
-      >
-        <Icon name="plus" size={14} />
-        {addLabel}
-      </Button>
-    );
+          ]}
+          trigger={
+            <Button ref={addRef} density="dense" disabled={!canAdd} part="repeater-add">
+              <Icon name="plus" size={14} />
+              {addLabel}
+              <Icon name="chevron-down" size={14} />
+            </Button>
+          }
+        />
+      ) : (
+        <Button
+          ref={addRef}
+          density="dense"
+          disabled={!canAdd}
+          part="repeater-add"
+          onClick={() => add()}
+        >
+          <Icon name="plus" size={14} />
+          {addLabel}
+        </Button>
+      );
+  }
 
   const actions = (item: RepeaterItem, index: number, name: string) => (
     <div className="cb-repeater-actions">
@@ -383,13 +386,12 @@ export function Repeater({
       data-variant={drawn}
       data-disabled={disabled ? "true" : undefined}
     >
-      {items.length === 0 ? (
-        empty ? (
-          <p className="cb-repeater-empty" data-part="repeater-empty">
-            {empty}
-          </p>
-        ) : null
-      ) : (
+      {items.length === 0 && empty ? (
+        <p className="cb-repeater-empty" data-part="repeater-empty">
+          {empty}
+        </p>
+      ) : null}
+      {items.length > 0 ? (
         <ul className="cb-repeater-list">
           {items.map((item, index) => {
             const name = nameOf(item, index, t);
@@ -476,7 +478,7 @@ export function Repeater({
             );
           })}
         </ul>
-      )}
+      ) : null}
       {addButton === null ? null : (
         <div className="cb-repeater-foot" data-part="repeater-foot">
           {addButton}

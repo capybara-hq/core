@@ -14,15 +14,16 @@ import { fillCopy } from "./tool-copy";
  */
 export type AgentMapStatus = "running" | "waiting" | "completed" | "limit" | "failed" | "aborted";
 
+function formatShortTokens(v: number): string {
+  if (v < 1000) return String(v);
+  if (v < 1_000_000) return `${(Math.round(v / 100) / 10).toFixed(1)}k`;
+  return `${(Math.round(v / 100_000) / 10).toFixed(1)}M`;
+}
+
 /** "392.7k tokens", "950 tokens", "1.3M tokens". */
 export function agentMapTokens(n: number, locale: Locale): string {
   const v = Math.max(0, Math.round(n));
-  const short =
-    v < 1000
-      ? String(v)
-      : v < 1_000_000
-        ? `${(Math.round(v / 100) / 10).toFixed(1)}k`
-        : `${(Math.round(v / 100_000) / 10).toFixed(1)}M`;
+  const short = formatShortTokens(v);
   return fillCopy(messages[locale]["agentMap.tokens"], { n: short });
 }
 

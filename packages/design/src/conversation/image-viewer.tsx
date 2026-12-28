@@ -125,6 +125,118 @@ export function ImageViewer({
   );
 }
 
+function wheelLineMultiplier(deltaMode: number): number {
+  if (deltaMode === 1) return 16;
+  if (deltaMode === 2) return 400;
+  return 1;
+}
+
+function ViewerStageContent({
+  failed,
+  safe,
+  image,
+  natural,
+  view,
+  scale,
+  onLoad,
+  onError,
+  onRetry,
+}: {
+  failed: boolean;
+  safe: boolean;
+  image: ImageViewerImage;
+  natural: Size | null;
+  view: View;
+  scale: number;
+  onLoad: (size: Size) => void;
+  onError: () => void;
+  onRetry?: (() => void) | undefined;
+}): JSX.Element | null {
+  if (failed) {
+    return (
+      <div className="cb-viewer-failed" data-viewer-item>
+        <LoadFailed name={image.name} {...(onRetry ? { onRetry } : {})} />
+      </div>
+    );
+  }
+  if (!safe) return null;
+  return (
+    <img
+      className="cb-viewer-img"
+      data-viewer-item
+      data-sized={natural ? "true" : undefined}
+      src={image.src}
+      alt={image.name}
+      referrerPolicy="no-referrer"
+      draggable={false}
+      style={
+        natural
+          ? {
+              width: natural.w,
+              height: natural.h,
+              transform: `translate(${view.fit ? 0 : view.x}px, ${view.fit ? 0 : view.y}px) scale(${scale})`,
+            }
+          : undefined
+      }
+      onLoad={(e) => onLoad({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
+      onError={onError}
+    />
+  );
+}
+
+function ViewerTopBar({
+  image,
+  index,
+  total,
+  onOpenInNewTab,
+  onDownload,
+  onClose,
+}: {
+  image: ImageViewerImage;
+  index: number;
+  total: number;
+  onOpenInNewTab(): void;
+  onDownload(): void;
+  onClose(): void;
+}): JSX.Element {
+  const t = useDesignT();
+  return (
+    <div className="cb-viewer-top" data-part="image-viewer-top">
+      <div className="cb-viewer-bar">
+        <RD.Title className="cb-viewer-name" title={image.name}>
+          {image.name}
+        </RD.Title>
+        {image.size !== undefined ? <span className="cb-muted">{image.size}</span> : null}
+        {total > 1 ? (
+          <span className="cb-muted" data-part="image-viewer-count">
+            {index + 1} / {total}
+          </span>
+        ) : null}
+      </div>
+      <div className="cb-viewer-bar">
+        <IconButton
+          label={t("viewer.openInNewTab")}
+          icon={<Icon name="external-link" size={14} />}
+          density="dense"
+          onClick={onOpenInNewTab}
+        />
+        <IconButton
+          label={t("files.download")}
+          icon={<Icon name="download" size={14} />}
+          density="dense"
+          onClick={onDownload}
+        />
+        <IconButton
+          label={t("overlay.close")}
+          icon={<Icon name="x" size={14} />}
+          density="dense"
+          onClick={onClose}
+        />
+      </div>
+    </div>
+  );
+}
+
 function ViewerBody({
   keysRef,
   image,
@@ -242,7 +354,7 @@ function ViewerBody({
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const lines = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+      const lines = wheelLineMultiplier(e.deltaMode);
       // A trackpad pinch arrives as a ctrl-wheel with small deltas: it zooms faster.
       const rate = e.ctrlKey ? 0.01 : 0.002;
       const c = centerOf();
@@ -377,69 +489,27 @@ function ViewerBody({
         onDoubleClick={onDoubleClick}
       >
         <div className="cb-viewer-box" ref={boxRef}>
-          {failed ? (
-            <div className="cb-viewer-failed" data-viewer-item>
-              <LoadFailed name={image.name} {...(onRetry ? { onRetry } : {})} />
-            </div>
-          ) : safe ? (
-            <img
-              className="cb-viewer-img"
-              data-viewer-item
-              data-sized={natural ? "true" : undefined}
-              src={image.src}
-              alt={image.name}
-              referrerPolicy="no-referrer"
-              draggable={false}
-              style={
-                natural
-                  ? {
-                      width: natural.w,
-                      height: natural.h,
-                      transform: `translate(${view.fit ? 0 : view.x}px, ${view.fit ? 0 : view.y}px) scale(${scale})`,
-                    }
-                  : undefined
-              }
-              onLoad={(e) =>
-                setNatural({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
-              }
-              onError={() => setFailed(true)}
-            />
-          ) : null}
-        </div>
-      </div>
-      <div className="cb-viewer-top" data-part="image-viewer-top">
-        <div className="cb-viewer-bar">
-          <RD.Title className="cb-viewer-name" title={image.name}>
-            {image.name}
-          </RD.Title>
-          {image.size !== undefined ? <span className="cb-muted">{image.size}</span> : null}
-          {total > 1 ? (
-            <span className="cb-muted" data-part="image-viewer-count">
-              {index + 1} / {total}
-            </span>
-          ) : null}
-        </div>
-        <div className="cb-viewer-bar">
-          <IconButton
-            label={t("viewer.openInNewTab")}
-            icon={<Icon name="external-link" size={14} />}
-            density="dense"
-            onClick={onOpenInNewTab}
-          />
-          <IconButton
-            label={t("files.download")}
-            icon={<Icon name="download" size={14} />}
-            density="dense"
-            onClick={onDownload}
-          />
-          <IconButton
-            label={t("overlay.close")}
-            icon={<Icon name="x" size={14} />}
-            density="dense"
-            onClick={onClose}
+          <ViewerStageContent
+            failed={failed}
+            safe={safe}
+            image={image}
+            natural={natural}
+            view={view}
+            scale={scale}
+            onLoad={setNatural}
+            onError={() => setFailed(true)}
+            onRetry={onRetry}
           />
         </div>
       </div>
+      <ViewerTopBar
+        image={image}
+        index={index}
+        total={total}
+        onOpenInNewTab={onOpenInNewTab}
+        onDownload={onDownload}
+        onClose={onClose}
+      />
       {total > 1 ? (
         <>
           <div className="cb-viewer-side" data-side="prev">

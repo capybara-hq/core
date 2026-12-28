@@ -87,6 +87,118 @@ export type SelectProps = {
   referenceOpen?: boolean | undefined;
 };
 
+function selectState(disabled?: boolean, invalid?: boolean): "disabled" | "error" | undefined {
+  if (disabled) return "disabled";
+  if (invalid) return "error";
+  return undefined;
+}
+
+function SelectValueLabels({
+  options,
+  chosen,
+  placeholder,
+}: {
+  options: SelectOption[];
+  chosen: SelectOption | undefined;
+  placeholder: string | undefined;
+}) {
+  return (
+    <span className="cb-select-value" data-part="input-control">
+      {options.map((o) => (
+        <span
+          key={o.value}
+          className="cb-select-label"
+          data-part="select-label"
+          data-current={o === chosen ? "true" : undefined}
+          data-person={o.person ? "true" : undefined}
+          aria-hidden={o === chosen ? undefined : "true"}
+        >
+          {o.person ? (
+            <>
+              {optionAvatar(o)}
+              <span className="cb-select-label-text">{o.label}</span>
+            </>
+          ) : (
+            o.label
+          )}
+        </span>
+      ))}
+      {placeholder !== undefined ? (
+        <span
+          className="cb-select-label"
+          data-part="select-label"
+          data-placeholder="true"
+          data-current={chosen ? undefined : "true"}
+          aria-hidden={chosen ? "true" : undefined}
+        >
+          {placeholder}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function SelectFormProxy({
+  name,
+  required,
+  form,
+  disabled,
+  current,
+  chosen,
+  options,
+  onFocusTrigger,
+}: {
+  name?: string | undefined;
+  required?: boolean | undefined;
+  form?: string | undefined;
+  disabled?: boolean | undefined;
+  current: string;
+  chosen: SelectOption | undefined;
+  options: SelectOption[];
+  onFocusTrigger: () => void;
+}) {
+  return (
+    // the form's copy: submits the value, validates `required`; its options carry no text
+    <select
+      aria-hidden="true"
+      tabIndex={-1}
+      className="cb-sr-only"
+      name={name}
+      required={required}
+      form={form}
+      disabled={disabled}
+      value={chosen ? current : ""}
+      onChange={() => {}}
+      // a failed validation focuses it: the person lands on the field
+      onFocus={onFocusTrigger}
+    >
+      {chosen ? null : <option value="" />}
+      {options.map((o) => (
+        <option key={o.value} value={o.value} disabled={o.disabled} />
+      ))}
+    </select>
+  );
+}
+
+function buildSelectMenuEntries(
+  entries: SelectEntry[],
+  chosen: SelectOption | undefined,
+  pick: (v: string) => void,
+): ConvMenuEntry[] {
+  const item = (o: SelectOption): ConvMenuItem => ({
+    kind: "item",
+    id: o.value,
+    label: o.label,
+    ...(o.person ? { icon: optionAvatar(o) } : {}),
+    checked: o === chosen,
+    ...(o.disabled ? { disabled: true } : {}),
+    onSelect: () => pick(o.value),
+  });
+  return entries.map((e) =>
+    isGroup(e) ? { kind: "group", label: e.group, items: e.options.map(item) } : item(e),
+  );
+}
+
 /**
  * A form select (spec §6.2): a field-like button (`combobox`) that opens the design system's own
  * list instead of the browser's popup: the anchored menu of §6.16.3 as a `listbox` (below the
@@ -174,7 +286,7 @@ export function Select({
       data-part="select"
       data-cap-part="input"
       data-density={step}
-      data-state={disabled ? "disabled" : isInvalid ? "error" : undefined}
+      data-state={selectState(disabled, isInvalid)}
       // a click on the Field's label reaches the button as a click without a pointer (detail 0):
       // it focuses the field, as a native select's label does (Radix opens on pointerdown)
       onClick={(e) => {
@@ -190,56 +302,14 @@ export function Select({
     >
       {/* every label in one grid cell, only the current one shown: the field is as wide as its
           widest option, as a native select, and does not jump when the value changes */}
-      <span className="cb-select-value" data-part="input-control">
-        {options.map((o) => (
-          <span
-            key={o.value}
-            className="cb-select-label"
-            data-part="select-label"
-            data-current={o === chosen ? "true" : undefined}
-            data-person={o.person ? "true" : undefined}
-            aria-hidden={o === chosen ? undefined : "true"}
-          >
-            {o.person ? (
-              <>
-                {optionAvatar(o)}
-                <span className="cb-select-label-text">{o.label}</span>
-              </>
-            ) : (
-              o.label
-            )}
-          </span>
-        ))}
-        {placeholder !== undefined ? (
-          <span
-            className="cb-select-label"
-            data-part="select-label"
-            data-placeholder="true"
-            data-current={chosen ? undefined : "true"}
-            aria-hidden={chosen ? "true" : undefined}
-          >
-            {placeholder}
-          </span>
-        ) : null}
-      </span>
+      <SelectValueLabels options={options} chosen={chosen} placeholder={placeholder} />
       <span className="cb-input-affix" aria-hidden="true">
         <Icon name="chevron-down" size={14} />
       </span>
     </button>
   );
 
-  const item = (o: SelectOption): ConvMenuItem => ({
-    kind: "item",
-    id: o.value,
-    label: o.label,
-    ...(o.person ? { icon: optionAvatar(o) } : {}),
-    checked: o === chosen,
-    ...(o.disabled ? { disabled: true } : {}),
-    onSelect: () => pick(o.value),
-  });
-  const menuEntries: ConvMenuEntry[] = entries.map((e) =>
-    isGroup(e) ? { kind: "group", label: e.group, items: e.options.map(item) } : item(e),
-  );
+  const menuEntries = buildSelectMenuEntries(entries, chosen, pick);
 
   return (
     <div className="cb-select-root">
@@ -258,25 +328,16 @@ export function Select({
         {...(referenceOpen ? { inline: true } : {})}
       />
       {name !== undefined || required || form !== undefined ? (
-        // the form's copy: submits the value, validates `required`; its options carry no text
-        <select
-          aria-hidden="true"
-          tabIndex={-1}
-          className="cb-sr-only"
+        <SelectFormProxy
           name={name}
           required={required}
           form={form}
           disabled={disabled}
-          value={chosen ? current : ""}
-          onChange={() => {}}
-          // a failed validation focuses it: the person lands on the field
-          onFocus={() => triggerRef.current?.focus()}
-        >
-          {chosen ? null : <option value="" />}
-          {options.map((o) => (
-            <option key={o.value} value={o.value} disabled={o.disabled} />
-          ))}
-        </select>
+          current={current}
+          chosen={chosen}
+          options={options}
+          onFocusTrigger={() => triggerRef.current?.focus()}
+        />
       ) : null}
     </div>
   );

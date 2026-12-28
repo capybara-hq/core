@@ -160,7 +160,10 @@ export function Avatar({
       </span>
     );
   }
-  const src = value?.kind === "image" ? (dark && darkSrc ? darkSrc : value.src) : undefined;
+  let src: string | undefined;
+  if (value?.kind === "image") {
+    src = dark && darkSrc ? darkSrc : value.src;
+  }
   if (src !== undefined && failed !== src) {
     return (
       <span {...common} data-kind="image">
