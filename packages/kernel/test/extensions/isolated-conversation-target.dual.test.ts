@@ -21,6 +21,11 @@ import { ExternalConversationsService } from "../../src/conversations/external/e
 import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
+import {
+  issueLocalReadPerson,
+  type LocalReadMethod,
+  revokeLocalReadPerson,
+} from "../../src/device-access/local-read-person.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
@@ -163,6 +168,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       },
     };
   });
+  const probeDevice = randomUUID();
   const bytes = await pluginTgz({
     manifest: { name, version: "1.0.0" },
     extension: {
@@ -172,7 +178,32 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         setup(ctx){
           const base=a=>({orgId:a.orgId,conversationId:a.conversationId});
           const draft=(a,text)=>ctx.conversations.streamExternalText({...base(a),messageId:a.messageId,text});
+          const checkRead=async a=>{
+            if(a.person.kind!=="device-person" || Object.keys(a.person).length!==1) throw Error("bad read facade");
+            if(a.deviceId!=="${probeDevice}") return;
+            const denied=async write=>{
+              try { await write(); }
+              catch(e){ if(e.code==="refused") return; throw e; }
+              throw Error("read received a mirror");
+            };
+            await denied(()=>ctx.conversations.setExternalState({...base(a),state:"waiting"}));
+            await denied(()=>ctx.conversations.appendExternal({...base(a),events:[{
+              type:"external_message",payload:{messageId:"read",role:"assistant",text:"unexpected"}
+            }]}));
+            await denied(()=>draft({...a,messageId:"read"},"unexpected"));
+          };
           ctx.provide("conversation-target@1",{
+            async readLocalCommands(a){
+              await checkRead(a);
+              if(a.deviceId==="${probeDevice}") return {state:"unknown"};
+              return {state:"reported",source:"acp",commands:[{name:"/find",acceptsInput:true,hint:"<path>"}]};
+            },
+            async readLocalGoal(a){
+              await checkRead(a);
+              if(a.deviceId==="${probeDevice}") return {state:"absent"};
+              return {state:"present",status:"budgetLimited",objective:" Keep spacing ",tokensUsed:10,
+                tokenBudget:10,timeUsedSeconds:2};
+            },
             async targets(a){
               if(a.person.kind!=="device-person" || Object.keys(a.person).length!==1) throw Error("bad facade");
               return Array.from({length:180},(_,i)=>({key:"agent-"+i,label:{en:String(process.pid),zh:"可用"},icon:"x".repeat(1700),devices:[]}));
@@ -324,7 +355,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await sub.subscribe(`cap:kernel:conv.${conversationId}`);
     const invoke = async (
       { provider }: typeof a,
-      method: Exclude<TargetMethod, "targets">,
+      method: Exclude<TargetMethod, "targets" | LocalReadMethod>,
       text = "third",
     ) => {
       const person = issuePersonHandle(
@@ -363,14 +394,16 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       }
     };
     await invoke(a, "start", "\u0001".repeat(60000));
-    const events = await withOrgScope(orgId, () =>
-      db
-        .selectFrom("conversation_events")
-        .select("type")
-        .where("conversation_id", "=", conversationId)
-        .where("type", "=", "external_message")
-        .execute(),
-    );
+    const messages = () =>
+      withOrgScope(orgId, () =>
+        db
+          .selectFrom("conversation_events")
+          .select("type")
+          .where("conversation_id", "=", conversationId)
+          .where("type", "=", "external_message")
+          .execute(),
+      );
+    const events = await messages();
     expect(events).toHaveLength(6);
     await invoke(b, "send");
     await vi.waitFor(() => expect(seen).toEqual(["first", "second", "third"]));
@@ -456,6 +489,60 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await invoke(b, "stop");
     await invoke(b, "deleted");
     expect((await state()).external_state).toBe("idle");
+    const device = randomUUID();
+    const read = async (
+      { provider }: typeof a,
+      method: LocalReadMethod,
+      deviceId = device,
+      ordinary = false,
+    ) => {
+      const callback = provider.impl[method];
+      if (!callback) throw Error(`Missing ${method} on the isolated target`);
+      const input = {
+        orgId,
+        accountId,
+        conversationId,
+        deviceId,
+        signal: new AbortController().signal,
+      };
+      const person = ordinary
+        ? issuePersonHandle(
+            orgId,
+            accountId,
+            deviceId,
+            undefined,
+            accountAuthority({ accountId, conversationId }),
+          )
+        : issueLocalReadPerson({ ...input, method, extension: name, check: () => {} });
+      try {
+        return await withOrgScope(orgId, async () =>
+          callback({ ...input, person, config: provider.config }),
+        );
+      } finally {
+        if (ordinary) revokePersonHandle(person);
+        else revokeLocalReadPerson(person);
+      }
+    };
+    expect(await read(a, "readLocalCommands")).toEqual({
+      state: "reported",
+      source: "acp",
+      commands: [{ name: "find", acceptsInput: true, hint: "<path>" }],
+    });
+    expect(await read(b, "readLocalGoal")).toEqual({
+      state: "present",
+      status: "budgetLimited",
+      objective: " Keep spacing ",
+      tokensUsed: 10,
+      tokenBudget: 10,
+      timeUsedSeconds: 2,
+    });
+    await expect(read(a, "readLocalCommands", device, true)).rejects.toThrow();
+    await expect(read(b, "readLocalGoal", device, true)).rejects.toThrow();
+    // Only these calls try mirror writes. Each must observe refusal and still return its own result.
+    expect(await read(a, "readLocalCommands", probeDevice)).toEqual({ state: "unknown" });
+    expect(await read(b, "readLocalGoal", probeDevice)).toEqual({ state: "absent" });
+    expect((await state()).external_state).toBe("idle");
+    expect(await messages()).toEqual(events);
     await asPlatform("Withdraw the target fixture", () =>
       a.app.get(ExtensionRevocations).revoke(grant.revision, { accountId: null }),
     );
@@ -465,6 +552,8 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       "target withdrawn on the sibling",
     );
     await expect(invoke(b, "send", "late")).rejects.toThrow();
+    await expect(read(a, "readLocalCommands")).rejects.toThrow();
+    await expect(read(b, "readLocalGoal")).rejects.toThrow();
     expect(seen).toEqual(["first", "second", "third", "fourth", "fifth"]);
   } finally {
     sub.disconnect();
