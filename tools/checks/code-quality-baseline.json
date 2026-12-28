@@ -793,23 +793,8 @@
     "complexFunctions": 1,
     "nestedTernaries": 2
   },
-  "packages/design/src/conversation/tool-row.tsx": {
-    "lines": 1035,
-    "complexFunctions": 3,
-    "nestedTernaries": 7
-  },
   "packages/design/src/display/avatar.tsx": {
     "nestedTernaries": 1
-  },
-  "packages/design/src/display/board.tsx": {
-    "lines": 866,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/design/src/display/card-grid.tsx": {
-    "lines": 878,
-    "complexFunctions": 1,
-    "nestedTernaries": 4
   },
   "packages/design/src/display/chat.tsx": {
     "nestedTernaries": 3
