@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
 import { parseTreeStop, type TreeStop } from "./device-controls.js";
-import { endedFields, treeResume } from "./external-display.js";
+import { treeResume } from "./external-display.js";
+import { denseEntries, endedFields } from "./external-event-fields.js";
 import { findMode, selectLocalAgentMode } from "./local-agent-mode.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { sortedJson } from "./sorted-json.js";
@@ -531,18 +532,22 @@ export type ExternalEvent =
         error?: never;
       } & (
         | ({ state: "ended"; code?: never; diagnostic?: never } & (
-            | { contextWindow?: never }
+            | { contextWindow?: never; completedReply?: never }
             | {
                 treeId: string;
                 turnId: string;
                 /** Tokens used and effective capacity at completion. Display only. */
                 contextWindow?: { used: number; total: number };
+                /** Assert success and list all fragments of the first visible assistant reply
+                 * in order. Omit on cancellation or ambiguous attribution. Grants no authority. */
+                completedReply?: { messageIds: string[] };
               }
           ))
         | {
             state: "failed";
             code: ExternalTurnFailureCode;
             contextWindow?: never;
+            completedReply?: never;
             /** Optional plain text. Remove sensitive material before sending. */
             diagnostic?: string;
           }
@@ -660,21 +665,6 @@ function treeError(value: unknown, at: string): string | undefined {
     throw new TypeError(`${at}.error must be text of at most ${limit} bytes`);
   // Remove control, directional and separator characters, including unpaired surrogates.
   return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
-}
-
-// Snapshot bounded own data entries before mapping. Array methods supplied by a caller
-// can bypass validation, and even an ordinary map skips holes preserved by structuredClone.
-function denseEntries(value: unknown, at: string, max: number): unknown[] {
-  if (!Array.isArray(value)) throw new TypeError(`${at} must be an array`);
-  const length: number = value.length;
-  if (length > max) throw new TypeError(`${at} has more than ${max} items`);
-  const entries: unknown[] = [];
-  for (let i = 0; i < length; i++) {
-    const entry = Object.getOwnPropertyDescriptor(value, i);
-    if (!entry || !("value" in entry)) throw new TypeError(`${at}[${i}] must be an array entry`);
-    entries.push(entry.value);
-  }
-  return entries;
 }
 
 /** Host hooks for secrets known only at the storage boundary and body-free warnings. */
@@ -830,7 +820,13 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
       if (state === "ended") {
         if (p.code !== undefined || p.diagnostic !== undefined)
           throw new TypeError(`${pa}.code and diagnostic require a failed turn`);
-        return { type: "external_turn", payload: { state, ...endedFields(p, ids) } };
+        return {
+          type: "external_turn",
+          payload: {
+            state,
+            ...endedFields(p, ids, EXTERNAL_EVENT_ID_RE, EXTERNAL_EVENT_LIMITS.events),
+          },
+        };
       }
       const code = oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
       const diagnostic = turnDiagnostic(p.diagnostic, pa, code, policy);
