@@ -62,3 +62,4 @@ intact. Never trigger a fresh suggestion on archive restoration or later turns.
 - Runtime. Review the two model-visible excerpts against the replay rules.
   No synthetic local run or general chat prompt change.
 - Tests. Cover deterministic races and policy boundaries on two replicas.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
