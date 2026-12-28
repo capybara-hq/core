@@ -12,14 +12,22 @@ export interface MirrorScope {
   readonly check: () => void;
 }
 
-const current = new AsyncLocalStorage<MirrorScope>();
+const denied = Symbol("local read");
+const current = new AsyncLocalStorage<MirrorScope | typeof denied>();
+
+/** An absent scope permits in-process writes. Keep an explicit denial in detached continuations. */
+export function withoutMirrorWrites<T>(run: () => T): T {
+  return current.run(denied, run);
+}
 
 export function withMirrorScope<T>(scope: MirrorScope, run: () => T): T {
-  return current.run(scope, run);
+  return current.getStore() === denied ? run() : current.run(scope, run);
 }
 
 export function mirrorScope(extension: string, orgId: string, conversationId: string) {
   const scope = current.getStore();
+  if (scope === denied)
+    throw new CtxReadError("invalid_args", "Local reads cannot write external conversations");
   if (!scope) return;
   scope.signal.throwIfAborted();
   scope.check();
