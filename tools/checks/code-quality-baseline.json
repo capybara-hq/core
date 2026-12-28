@@ -1024,19 +1024,11 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/automations/events/acceptance.ts": {
-    "lines": 1046
-  },
   "packages/kernel/src/automations/events/guards.ts": {
     "complexFunctions": 1
   },
   "packages/kernel/src/automations/events/trigger-events.service.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/automations/fire.ts": {
-    "lines": 1000,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
   },
   "packages/kernel/src/automations/run-tracker.ts": {
     "complexFunctions": 1
