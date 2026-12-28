@@ -718,11 +718,6 @@
   "packages/design/src/conversation/composer-editor/segments.ts": {
     "nestedTernaries": 1
   },
-  "packages/design/src/conversation/composer.tsx": {
-    "lines": 967,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
   "packages/design/src/conversation/diff-block.tsx": {
     "nestedTernaries": 1
   },
@@ -736,11 +731,6 @@
   "packages/design/src/conversation/image-viewer.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "packages/design/src/conversation/menu.tsx": {
-    "lines": 938,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
   },
   "packages/design/src/conversation/panels.tsx": {
     "complexFunctions": 1,
@@ -761,11 +751,6 @@
   },
   "packages/design/src/conversation/run-row.tsx": {
     "complexFunctions": 1
-  },
-  "packages/design/src/conversation/subagents.tsx": {
-    "lines": 939,
-    "complexFunctions": 1,
-    "nestedTernaries": 3
   },
   "packages/design/src/conversation/task-output-panel.tsx": {
     "nestedTernaries": 2
