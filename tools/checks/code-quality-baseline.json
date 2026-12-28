@@ -2334,10 +2334,6 @@
   "packages/testing/src/fake-openapi-server.ts": {
     "complexFunctions": 1
   },
-  "packages/testing/src/fake-slack.ts": {
-    "lines": 1066,
-    "complexFunctions": 2
-  },
   "packages/testing/src/isolation-load/arm.ts": {
     "complexFunctions": 1
   },
@@ -2405,10 +2401,6 @@
   },
   "packages/testing/src/isolation/replica-ops.ts": {
     "complexFunctions": 1
-  },
-  "packages/testing/src/kernel-helpers.ts": {
-    "lines": 969,
-    "nestedTernaries": 1
   },
   "packages/testing/src/sse.ts": {
     "complexFunctions": 1
