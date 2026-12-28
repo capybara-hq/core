@@ -1952,11 +1952,6 @@
   "packages/kernel/src/retention/purge-batch.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/context/build.ts": {
-    "lines": 1555,
-    "complexFunctions": 4,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/runtime/context/compaction.ts": {
     "lines": 857,
     "complexFunctions": 1,
