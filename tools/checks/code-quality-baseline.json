@@ -1367,20 +1367,8 @@
   "packages/kernel/src/errors.ts": {
     "lines": 934
   },
-  "packages/kernel/src/evals/reconstruct.ts": {
-    "lines": 833,
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/evals/recorded-tools.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/evals/run-replay.ts": {
-    "lines": 902,
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/evals/sets.service.ts": {
-    "lines": 827
   },
   "packages/kernel/src/evals/step-replay.ts": {
     "nestedTernaries": 1
