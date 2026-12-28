@@ -4272,7 +4272,75 @@ export function localAgentSpecs(): readonly LocalAgentSpec[];
 export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
 
 // @public
+export type LocalCodexControl = "goal.read" | "goal.set" | "goal.pause" | "goal.resume" | "goal.clear";
+
+// @public
+export type LocalCommandCatalogObservation = {
+    state: "unknown";
+} | {
+    state: "unavailable";
+    reason: LocalCommandUnavailableReason;
+} | {
+    state: "reported";
+    source: "acp" | "claude";
+    commands: readonly LocalCommandEntry[];
+} | {
+    state: "reported";
+    source: "codex";
+    controls: readonly LocalCodexControl[];
+};
+
+// @public
+export interface LocalCommandEntry {
+    acceptsInput?: boolean;
+    description?: string;
+    hint?: string;
+    name: string;
+}
+
+// @public
+export type LocalCommandUnavailableReason = "unsupported" | "disconnected" | "stale" | "pending-decision" | "denied";
+
+// @public
 export type Locale = "zh" | "en";
+
+// @public
+export type LocalGoalAction = (LocalGoalInput & {
+    kind: "goal.set";
+}) | {
+    kind: "goal.pause";
+} | {
+    kind: "goal.resume";
+} | {
+    kind: "goal.clear";
+    confirm: true;
+} | {
+    kind: "goal.stop";
+};
+
+// @public
+export interface LocalGoalInput {
+    objective: string;
+    tokenBudget?: number;
+}
+
+// @public
+export type LocalGoalObservation = {
+    state: "unknown";
+} | {
+    state: "unavailable";
+    reason: LocalCommandUnavailableReason;
+} | {
+    state: "absent";
+} | (LocalGoalInput & {
+    state: "present";
+    status: LocalGoalStatus;
+    timeUsedSeconds: number;
+    tokensUsed: number;
+});
+
+// @public
+export type LocalGoalStatus = "active" | "paused" | "complete" | "blocked" | "usageLimited" | "budgetLimited";
 
 // @public
 export interface LocalizedName {
@@ -5235,6 +5303,15 @@ export function parseGitSource(git: unknown): GitSource | {
 
 // @public
 export function parseHostServiceStop(value: unknown, expected?: HostServiceStop): HostServiceStop;
+
+// @public
+export function parseLocalCommandCatalogObservation(value: unknown): LocalCommandCatalogObservation | undefined;
+
+// @public
+export function parseLocalGoalAction(value: unknown): LocalGoalAction | undefined;
+
+// @public
+export function parseLocalGoalObservation(value: unknown): LocalGoalObservation | undefined;
 
 // @public
 export function parseLowerCeiling(value: unknown): LowerCeiling;

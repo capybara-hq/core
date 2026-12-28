@@ -4,7 +4,7 @@ import {
   type LocalGoalAction,
   type LocalGoalObservation,
   parseLocalGoalObservation as observation,
-} from "../src/local-goal-values.js";
+} from "../src/index.js";
 
 const goal = {
   state: "present",

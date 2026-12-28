@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   type LocalCommandCatalogObservation,
   parseLocalCommandCatalogObservation as parse,
-} from "../src/local-command-catalog.js";
+} from "../src/index.js";
 
 const acp = (commands: unknown) => ({ state: "reported", source: "acp", commands });
 const codex = (controls: unknown) => ({ state: "reported", source: "codex", controls });

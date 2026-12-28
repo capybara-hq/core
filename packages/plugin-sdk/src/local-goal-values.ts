@@ -1,3 +1,18 @@
+import {
+  type LocalCommandUnavailableReason,
+  member,
+  reasons,
+  record,
+  requireValid,
+} from "./local-command-fields.js";
+
+export type LocalGoalStatus =
+  | "active"
+  | "paused"
+  | "complete"
+  | "blocked"
+  | "usageLimited"
+  | "budgetLimited";
 const statuses = [
   "active",
   "paused",
@@ -5,10 +20,9 @@ const statuses = [
   "blocked",
   "usageLimited",
   "budgetLimited",
-] as const;
-const reasons = ["unsupported", "disconnected", "stale", "pending-decision", "denied"] as const;
+] as const satisfies readonly LocalGoalStatus[];
 
-interface GoalInput {
+export interface LocalGoalInput {
   objective: string;
   tokenBudget?: number;
 }
@@ -16,60 +30,29 @@ interface GoalInput {
 /** Owner-visible evidence only. The driver retains thread and goal identity. */
 export type LocalGoalObservation =
   | { state: "unknown" }
-  | { state: "unavailable"; reason: (typeof reasons)[number] }
+  | { state: "unavailable"; reason: LocalCommandUnavailableReason }
   | { state: "absent" }
-  | (GoalInput & {
+  | (LocalGoalInput & {
       state: "present";
-      status: (typeof statuses)[number];
+      status: LocalGoalStatus;
       timeUsedSeconds: number;
       tokensUsed: number;
     });
 
 /** A normalized value alone grants no authority to perform an action. */
 export type LocalGoalAction =
-  | (GoalInput & { kind: "goal.set" })
+  | (LocalGoalInput & { kind: "goal.set" })
   | { kind: "goal.pause" }
   | { kind: "goal.resume" }
   | { kind: "goal.clear"; confirm: true }
   | { kind: "goal.stop" };
-
-function requireValid(test: unknown): asserts test {
-  if (!test) throw new TypeError("Invalid local goal value");
-}
-
-// Snapshot only enumerable own data. Undefined and hidden fields disappear in transit.
-function data(value: object, key: PropertyKey): unknown {
-  const d = Object.getOwnPropertyDescriptor(value, key);
-  requireValid(d?.enumerable && Object.hasOwn(d, "value") && d.value !== undefined);
-  return d.value;
-}
-
-function record(value: unknown, allowed: readonly string[]): Record<string, unknown> {
-  requireValid(value !== null && typeof value === "object" && !Array.isArray(value));
-  const proto = Object.getPrototypeOf(value);
-  requireValid(proto === Object.prototype || proto === null);
-  const keys = Reflect.ownKeys(value);
-  requireValid(keys.length <= allowed.length);
-  const result: Record<string, unknown> = Object.create(null);
-  for (const key of keys) {
-    requireValid(typeof key === "string" && allowed.includes(key));
-    result[key] = data(value, key);
-  }
-  return result;
-}
-
-function member<T extends string>(value: unknown, allowed: readonly T[]): T {
-  const match = allowed.find((item) => item === value);
-  requireValid(match);
-  return match;
-}
 
 function count(value: unknown): number {
   requireValid(typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
   return value;
 }
 
-function input({ objective, tokenBudget }: Record<string, unknown>): GoalInput {
+function input({ objective, tokenBudget }: Record<string, unknown>): LocalGoalInput {
   requireValid(
     typeof objective === "string" &&
       objective.length <= 4096 &&
