@@ -2125,23 +2125,11 @@
   "packages/plugin-sdk/src/client-section.ts": {
     "complexFunctions": 1
   },
-  "packages/plugin-sdk/src/config-ui.ts": {
-    "lines": 947,
-    "complexFunctions": 2,
-    "nestedTernaries": 3
-  },
   "packages/plugin-sdk/src/config-url-fetch.ts": {
     "nestedTernaries": 1
   },
-  "packages/plugin-sdk/src/conversation-target.ts": {
-    "lines": 874
-  },
   "packages/plugin-sdk/src/define-extension.ts": {
     "complexFunctions": 1
-  },
-  "packages/plugin-sdk/src/device-protocol.ts": {
-    "lines": 999,
-    "nestedTernaries": 1
   },
   "packages/plugin-sdk/src/dial-in.ts": {
     "complexFunctions": 1,
