@@ -1785,16 +1785,6 @@
   "packages/kernel/src/platform/ops/agent-skills.ops.ts": {
     "nestedTernaries": 2
   },
-  "packages/kernel/src/platform/ops/catalog-admin.ops.ts": {
-    "lines": 886
-  },
-  "packages/kernel/src/platform/ops/components.ops.ts": {
-    "lines": 1095,
-    "nestedTernaries": 6
-  },
-  "packages/kernel/src/platform/ops/evals.ops.ts": {
-    "lines": 857
-  },
   "packages/kernel/src/platform/ops/extension-permissions.ops.ts": {
     "nestedTernaries": 2
   },
