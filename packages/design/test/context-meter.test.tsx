@@ -242,7 +242,11 @@ describe("ComposerUsageButton", () => {
     wrap(<ComposerUsageButton usage={{ context: { pct: 0, over: false }, onCompact }} />);
     fireEvent.click(screen.getByRole("button"));
     fireEvent.click(await screen.findByRole("button", { name: "立即压缩" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("操作失败，请重试");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("压缩失败");
+    const panel = screen.getByRole("dialog", { name: "用量详情" });
+    expect(alert.parentElement).toBe(screen.getByText("用量详情").parentElement);
+    expect(panel.textContent).not.toContain("private");
     fireEvent.click(screen.getByRole("button", { name: "立即压缩" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onCompact).toHaveBeenCalledTimes(2);

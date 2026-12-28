@@ -193,7 +193,10 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
       }
     >
       <div className="cb-usage-body">
-        <strong id={heading}>{t("composer.usageDetails")}</strong>
+        <span className="cb-usage-heading">
+          <strong id={heading}>{t("composer.usageDetails")}</strong>
+          {context && failed ? <span role="alert">{t("composer.compactFailed")}</span> : null}
+        </span>
         {context ? (
           <div data-tone={context.over || context.pct > 100 ? "fail" : undefined}>
             <div className="cb-usage-line">
@@ -218,7 +221,6 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
               ) : null}
             </div>
             <UsageMeter label={used} valueText={used} pct={context.pct} />
-            {failed ? <div role="alert">{t("overlay.actionFailed")}</div> : null}
           </div>
         ) : null}
         {windows.map(({ id, label, remainingRatio, resetsAt }) => (

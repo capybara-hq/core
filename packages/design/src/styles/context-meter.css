@@ -74,12 +74,15 @@
   border-top: 1px solid var(--cb-line);
   padding-top: var(--cb-space-3);
 }
+.cb-usage-heading,
 .cb-usage-line {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--cb-space-1);
+}
+.cb-usage-line {
   margin-bottom: var(--cb-space-2);
 }
 .cb-usage-body small {
@@ -91,7 +94,8 @@
   background: var(--cb-fail);
 }
 .cb-usage-body [role="alert"] {
-  margin-top: var(--cb-space-2);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
   color: var(--cb-fail);
 }
 .cb-usage-body .cb-meter:last-child {
