@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { NEW_CHAT_URL } from "./nav";
 import { selectOption } from "./select";
@@ -8,12 +8,17 @@ export const zh = JSON.parse(
   readFileSync(new URL("../../messages/zh.json", import.meta.url), "utf8"),
 ) as typeof import("../../messages/zh.json");
 
-/** A design message (`packages/design/src/i18n.ts`, zh), read from the source by key. */
+/** A design message (`packages/design/src/i18n/zh-*.ts`, zh), read from the source by key. */
 export function designZh(key: string): string {
-  const src = readFileSync(
-    new URL("../../../../packages/design/src/i18n.ts", import.meta.url),
-    "utf8",
-  );
+  const dir = new URL("../../../../packages/design/src/i18n/", import.meta.url);
+  const files = readdirSync(dir)
+    .filter((f) => f.startsWith("zh-") && f.endsWith(".ts"))
+    .sort()
+    .map((f) => readFileSync(new URL(f, dir), "utf8"));
+  const src = [
+    readFileSync(new URL("../../../../packages/design/src/i18n.ts", import.meta.url), "utf8"),
+    ...files,
+  ].join("\n");
   const m = new RegExp(`"${key.replace(/\./g, "\\.")}":\\s*"([^"]*)"`).exec(src);
   if (!m?.[1]) throw new Error(`design message ${key} not found`);
   return m[1];
