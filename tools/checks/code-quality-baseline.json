@@ -165,11 +165,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 6
   },
-  "apps/web/src/app/(app)/inbox/view.tsx": {
-    "lines": 1771,
-    "complexFunctions": 3,
-    "nestedTernaries": 33
-  },
   "apps/web/src/app/(app)/marketplace/view.tsx": {
     "nestedTernaries": 3
   },
