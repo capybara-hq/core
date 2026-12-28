@@ -14,7 +14,11 @@ import { startEnginePeerProbe } from "../../src/extensions/isolated/engine-peer-
 import { openDeviceEngineCli } from "../../src/infra/cli/device-engine.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
-import { currentStore, TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  currentStore,
+  TransactionHost,
+  withTransactionFence,
+} from "../../src/infra/database/transaction-host.js";
 import { LockService } from "../../src/infra/lock/lock.service.js";
 import { createLogger } from "../../src/log.js";
 import { startDeviceEngineGuard } from "../../src/sandbox/device-engine-guard/guard.js";
@@ -1351,11 +1355,27 @@ describe("enrollment", () => {
         FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'capybara'
           AND tablename NOT IN ('device_engine_pairings', 'audit_events') LOOP
           EXECUTE format('CREATE TRIGGER test_untouchable BEFORE INSERT OR UPDATE OR DELETE ON capybara.%I
-            FOR EACH STATEMENT EXECUTE FUNCTION capybara.test_untouchable()', t);
+            FOR EACH STATEMENT WHEN (current_setting(''test.reenrolling'', true) = ''on'')
+            EXECUTE FUNCTION capybara.test_untouchable()', t);
         END LOOP;
       END $$`);
     try {
-      await pairings().reenroll(answer, DEPLOYMENT);
+      // The app's periodic lease renewal can overlap this check. Guard only the
+      // operation's transactions and keep the lease table covered in those transactions.
+      const guard = vi.fn(async () => {
+        await sql`SET LOCAL test.reenrolling = 'on'`.execute(db());
+      });
+      const touchLease = () =>
+        k.app
+          .get(TransactionHost)
+          .run(() => sql`DELETE FROM capybara.extension_profile_leases WHERE false`.execute(db()));
+      await touchLease();
+      await expect(withTransactionFence(guard, touchLease)).rejects.toThrow(
+        "touched extension_profile_leases",
+      );
+      guard.mockClear();
+      await withTransactionFence(guard, () => pairings().reenroll(answer, DEPLOYMENT));
+      expect(guard).toHaveBeenCalled();
     } finally {
       await owner.query(`DO $$
         DECLARE t text;

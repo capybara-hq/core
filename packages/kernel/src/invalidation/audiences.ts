@@ -51,6 +51,14 @@ export function publishPlatformCapabilities(hints: HintPublisher): void {
   hints.publishAfterCommit([PLATFORM_CAPS_TOPIC], { kind: "capabilities" });
 }
 
+/**
+ * Notify the owner's streams when displayed conversation state changes. Each open org
+ * refreshes its own groups. Repeated changes for the same owner coalesce at commit.
+ */
+export function publishConversationState(hints: HintPublisher, accountId: string): void {
+  hints.publishAfterCommit([acctTopic(accountId)], { kind: "conversation-state" });
+}
+
 /** Publishes `inbox` to the streams of each account in `accountIds` (one call). */
 export function publishAccountInbox(hints: HintPublisher, accountIds: Iterable<string>): void {
   const topics = [...new Set(accountIds)].map((a) => acctTopic(a));

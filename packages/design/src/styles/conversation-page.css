@@ -660,6 +660,16 @@ span.cb-title-btn {
   white-space: nowrap;
   font-weight: 500;
 }
+/* Mode names and disabled reasons must both fit beside the selection mark. */
+.cb-cmenu[data-compact-sheet="true"] .cb-cmenu-head {
+  flex-wrap: wrap;
+  row-gap: var(--cb-space-1);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cb-cmenu[data-compact-sheet="true"] .cb-cmenu-head > .cb-cmenu-tag {
+  max-width: 100%;
+}
 .cb-cmenu-desc {
   color: var(--cb-muted);
   font-family: var(--cb-font-prose);
@@ -1014,9 +1024,12 @@ span.cb-title-btn {
   max-width: 100%;
   min-width: 0;
 }
+.cb-picker.cb-btn:enabled .cb-model-summary:has(> .cb-picker-detail) > .cb-picker-value {
+  color: var(--cb-ink);
+}
 .cb-picker-detail {
   flex: none;
-  color: var(--cb-faint);
+  color: var(--cb-muted);
   white-space: nowrap;
 }
 /* A short value (an effort, 「高」) never gives way: the long labels take the ellipsis, so one

@@ -1,4 +1,4 @@
-export const SDK_VERSION = "0.1.0-rc.158";
+export const SDK_VERSION = "0.1.0-rc.160";
 export * from "./agent-template.js";
 export * from "./agents-ctx.js";
 export * from "./automation-template.js";
@@ -68,6 +68,7 @@ export * from "./host-rules.js";
 export * from "./http-access.js";
 export * from "./identity.js";
 export * from "./inbox.js";
+export * from "./local-observation.js";
 export * from "./marketplace.js";
 export * from "./model.js";
 export * from "./model-params.js";

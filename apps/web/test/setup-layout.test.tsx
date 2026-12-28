@@ -20,6 +20,7 @@ import {
   renderFrame as render,
   shellOf,
 } from "./support/shell";
+import { stubMobileTouch, stubPointer } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("../src/lib/browser", () => ({ navigateBrowser: vi.fn() }));
@@ -689,3 +690,16 @@ describe("the checklist by role", () => {
     }
   });
 });
+
+it.each([true, false])(
+  "respects the management gate during setup on touch (native %s)",
+  (native) => {
+    if (native) stubMobileTouch(390);
+    else stubPointer(true, 390);
+    resetNavigation("/settings/organization");
+    renderFrame();
+    expect(setupPage()).not.toBeNull();
+    expect(Boolean(document.querySelector('[data-part="desktop-only-gate"]'))).toBe(native);
+    expect(Boolean(screen.queryByText("page body"))).toBe(!native);
+  },
+);

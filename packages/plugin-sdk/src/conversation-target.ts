@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DevicePersonHandle } from "./ctx.js";
 import { strictRecord } from "./device-control-fields.js";
 import { parseTreeStop, type TreeStop } from "./device-controls.js";
+import { endedFields, treeResume } from "./external-display.js";
 import { findMode, selectLocalAgentMode } from "./local-agent-mode.js";
 import type { LocalizedName } from "./plugin-package.js";
 import { sortedJson } from "./sorted-json.js";
@@ -512,6 +513,9 @@ export type ExternalEvent =
       type: "tree_ended";
       payload: TreeStop & {
         reason: "exited" | "expired" | "interrupted" | "failed";
+        /** Display only, absent means unknown. An attempt requires durable state for the bound
+         * directory and a separately authorized send. Continuity is never guaranteed. */
+        resume?: "attempt" | "new_conversation" | "unknown";
         /** Short, user-safe diagnostic only. Omit credentials, prompts and process output. */
         error?: string;
       };
@@ -526,10 +530,19 @@ export type ExternalEvent =
         /** @deprecated Historical log entries only. New failures require code. */
         error?: never;
       } & (
-        | { state: "ended"; code?: never; diagnostic?: never }
+        | ({ state: "ended"; code?: never; diagnostic?: never } & (
+            | { contextWindow?: never }
+            | {
+                treeId: string;
+                turnId: string;
+                /** Tokens used and effective capacity at completion. Display only. */
+                contextWindow?: { used: number; total: number };
+              }
+          ))
         | {
             state: "failed";
             code: ExternalTurnFailureCode;
+            contextWindow?: never;
             /** Optional plain text. Remove sensitive material before sending. */
             diagnostic?: string;
           }
@@ -642,14 +655,9 @@ function oneOf<T extends string>(
 
 function treeError(value: unknown, at: string): string | undefined {
   if (value === undefined) return;
-  if (
-    typeof value !== "string" ||
-    value.length > EXTERNAL_EVENT_LIMITS.treeErrorBytes ||
-    bytes(value) > EXTERNAL_EVENT_LIMITS.treeErrorBytes
-  )
-    throw new TypeError(
-      `${at}.error must be text of at most ${EXTERNAL_EVENT_LIMITS.treeErrorBytes} bytes`,
-    );
+  const limit = EXTERNAL_EVENT_LIMITS.treeErrorBytes;
+  if (typeof value !== "string" || value.length > limit || bytes(value) > limit)
+    throw new TypeError(`${at}.error must be text of at most ${limit} bytes`);
   // Remove control, directional and separator characters, including unpaired surrogates.
   return value.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
 }
@@ -798,36 +806,31 @@ function parseOne(raw: unknown, at: string, policy?: ExternalDiagnosticPolicy): 
       };
     case "tree_ended": {
       strictRecord(e, ["type", "payload"], at);
-      const payload = strictRecord(p, ["service", "placementId", "treeId", "reason", "error"], pa);
+      const fields = ["service", "placementId", "treeId", "reason", "error", "resume"];
+      const payload = strictRecord(p, fields, pa);
       const { service, placementId, treeId } = payload;
       const tree = parseTreeStop({ service, placementId, treeId });
-      const reason = oneOf(payload, "reason", pa, [
-        "exited",
-        "expired",
-        "interrupted",
-        "failed",
-      ] as const);
+      const reasons = ["exited", "expired", "interrupted", "failed"] as const;
+      const reason = oneOf(payload, "reason", pa, reasons);
       const error = treeError(payload.error, pa);
+      const hint = treeResume(payload);
       return {
         type: "tree_ended",
-        payload: { ...tree, reason, ...(error !== undefined && { error }) },
+        payload: { ...tree, reason, ...(error !== undefined && { error }), ...hint },
       };
     }
     case "external_turn": {
       const state = oneOf(p, "state", pa, ["ended", "failed"] as const);
       if (p.error !== undefined) throw new TypeError(`${pa}.error is read-only`);
+      const eventId = (key: string) => id(p, key, pa, EXTERNAL_EVENT_ID_RE, idChars);
       const ids = {
-        ...(p.treeId !== undefined && {
-          treeId: id(p, "treeId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-        }),
-        ...(p.turnId !== undefined && {
-          turnId: id(p, "turnId", pa, EXTERNAL_EVENT_ID_RE, idChars),
-        }),
+        ...(p.treeId !== undefined && { treeId: eventId("treeId") }),
+        ...(p.turnId !== undefined && { turnId: eventId("turnId") }),
       };
       if (state === "ended") {
         if (p.code !== undefined || p.diagnostic !== undefined)
           throw new TypeError(`${pa}.code and diagnostic require a failed turn`);
-        return { type: "external_turn", payload: { state, ...ids } };
+        return { type: "external_turn", payload: { state, ...endedFields(p, ids) } };
       }
       const code = oneOf(p, "code", pa, EXTERNAL_TURN_FAILURE_CODES);
       const diagnostic = turnDiagnostic(p.diagnostic, pa, code, policy);

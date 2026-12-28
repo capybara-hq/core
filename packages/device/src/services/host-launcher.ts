@@ -16,6 +16,7 @@ import {
 } from "../exec/mac-orphans.js";
 import { mkdirDurable, writePrivate } from "../state.js";
 import { HostContainment, type HostGroup } from "./host-containment.js";
+import * as observation from "./host-observation.js";
 import type { ServiceLaunch, ServiceLauncher, ServiceProcess } from "./supervisor.js";
 
 /** The service output kept for a failed start's error message. */
@@ -80,7 +81,7 @@ export const REAPER_SOURCE =
  * launch's token ends the guard as a comment, so the service's command line carries it
  * ({@link sweepHostLeftovers}). The guard never holds the event loop open by itself.
  */
-function lifelineGuard(graceMs: number, token: string): string {
+function lifelineGuard(graceMs: number, token: string, observe: boolean): string {
   const ms = Math.max(0, Math.floor(graceMs));
   return (
     'import{Socket}from"node:net";import{spawn,execFileSync}from"node:child_process";' +
@@ -96,13 +97,18 @@ function lifelineGuard(graceMs: number, token: string): string {
     'try{process.kill(-g,"SIGTERM")}catch{}' +
     `setTimeout(()=>{try{process.kill(-g,"SIGKILL")}catch{}process.exit(1)},${ms}).unref()};` +
     'l.once("end",end);l.once("close",end);l.resume();l.unref();' +
+    (observe ? observation.MARKER : "") +
     `//${token}`
   );
 }
 
 /** The node option that loads the lifeline guard before the service's entry. */
-export function lifelineImport(graceMs: number = HOST_GROUP_GRACE_MS, token = ""): string {
-  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs, token))}`;
+export function lifelineImport(
+  graceMs: number = HOST_GROUP_GRACE_MS,
+  token = "",
+  observe = false,
+): string {
+  return `--import=data:text/javascript,${encodeURIComponent(lifelineGuard(graceMs, token, observe))}`;
 }
 
 export interface HostServiceLauncherOptions {
@@ -799,26 +805,15 @@ export function sweptHostLauncher(
 }
 
 /**
- * The host service launcher (local agents spec, Part 1): a host service is a plain child process
- * of this program, `node <entry>` as the machine's user, outside the device sandbox: no grant, no
- * roots, the machine's network. Its environment is the owner's login environment (so the agents'
- * CLIs on the login PATH and the real HOME are found) plus what the supervisor sets
- * (`CAPYBARA_SERVICE_SOCKET`, the state, install and workspace directories; never env from the
- * request), and its working directory is its state directory. Only the supervisor calls it, and
- * only for a spec whose files the owner allowed (`HostConsent`).
+ * Only the supervisor launches owner-approved code ({@link HostConsent}). The service runs
+ * outside the sandbox with the owner's login PATH, HOME and network, in its state directory.
+ * The supervisor supplies its socket and directories. Requests cannot supply environment.
  *
- * It runs in its own process group, and the group is what ends. However the service ends (a stop,
- * a revoke, a reconcile, the program's end, its own exit, the lifeline closing), a recorded
- * sole leader is killed while stopped so a shutdown handler cannot fork. Otherwise the group gets
- * SIGTERM and then, after the grace, SIGKILL if any member is left, whether or not the service
- * process itself is still alive. A descendant that ignores SIGTERM never outlives it.
- *
- * Lifetime: the placement stays owed through verified exit. The child gets a lifeline (fd 3, a pipe only
- * this program writes) watched by a guard loaded before its entry ({@link lifelineImport}): when
- * this program dies, even by SIGKILL, the pipe closes and the guard ends the group. Each running
- * process is also recorded (pid, group, start time, entry, launch token) in the connection's
- * directory. The next program start kills what still carries a recorded token
- * ({@link sweepHostLeftovers}).
+ * Stop a proven sole leader while frozen to prevent forks. Otherwise terminate the whole
+ * group with SIGTERM and then SIGKILL after grace, even if its leader already exited.
+ * The placement remains owed through verified exit. On parent death the fd 3 lifeline
+ * guard ends the group. Persist pid, group, start time, entry and token before release
+ * so {@link sweepHostLeftovers} can find survivors on the next program start.
  */
 export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLauncher {
   const groupGraceMs = o.groupGraceMs ?? HOST_GROUP_GRACE_MS;
@@ -837,7 +832,8 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       // proves at the next start that a process left running belongs to this launch
       const token = randomBytes(16).toString("hex");
       // the guard runs first: a node option, set here, never from the request
-      const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token);
+      const observe = observation.enabled(req);
+      const guard = lifelineImport(o.lifelineGraceMs ?? groupGraceMs, token, observe);
       req.verifyBeforeSpawn?.();
       if (req.hostLifecycle && !o.recordDir)
         throw Error("Missing durable host registration directory");
@@ -849,8 +845,10 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
           return spawn(command, [guard, ...args], {
             cwd: req.cwd,
             // A login preload must never run before the registration gate.
-            env: { ...login, ...req.env, NODE_OPTIONS: undefined, [HOST_SERVICE_TOKEN_ENV]: token },
-            stdio: ["ignore", "pipe", "pipe", "pipe"],
+            env: { ...observation.nodeEnv(login, req, observe), [HOST_SERVICE_TOKEN_ENV]: token },
+            stdio: observe
+              ? ["ignore", "pipe", "pipe", "pipe", "pipe"]
+              : ["ignore", "pipe", "pipe", "pipe"],
             detached: true,
           });
         } catch (error) {
@@ -860,6 +858,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
       })();
       const lifeline = child.stdio[3] as Writable | undefined;
       lifeline?.on("error", () => {});
+      const localObservation = observation.pipe(child);
       let registered: HostProcessRecord | undefined;
       let tail = "";
       const keep = (chunk: Buffer) => {
@@ -1122,6 +1121,7 @@ export function hostServiceLauncher(o: HostServiceLauncherOptions): ServiceLaunc
         );
       }
       return {
+        ...(localObservation && { localObservation }),
         exited: ended,
         async stop(graceMs) {
           await reapGroup(graceMs);

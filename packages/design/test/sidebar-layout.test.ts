@@ -50,6 +50,7 @@ describe("the conversation section", () => {
     expect(decls(".cb-sidebar-count")).toContain("flex: none;");
     expect(decls(".cb-sidebar-agent")).toContain("flex: none;");
     expect(decls(".cb-sidebar-agent .cb-sidebar-dot")).toContain("position: absolute;");
+    expect(decls(".cb-sidebar-agent .cb-sidebar-stopped")).toContain("position: absolute;");
   });
 
   it("shares the same row space between time and actions on hover, focus and menu open", () => {

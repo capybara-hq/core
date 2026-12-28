@@ -470,7 +470,17 @@ describe("management pages on touch (Task 29)", () => {
     expect(within(memberPanel).queryByText("管理后台请在电脑上打开")).toBeNull();
   });
 
-  it("on touch at /settings/members the notice replaces the page and no members request is made", async () => {
+  it.each([320, 1024])("keeps the admin page on touch Web at %ipx", async (width) => {
+    phone(true, width);
+    resetNavigation("/admin");
+    stubApi({});
+    renderFrame(shellOf(ME, pending), <p>Admin overview</p>);
+    expect(await screen.findByText("Admin overview")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "请在电脑上管理" })).toBeNull();
+  });
+
+  it("on native touch at /settings/members the notice replaces the page and no members request is made", async () => {
+    mobileShell();
     phone(true);
     resetNavigation("/settings/members");
     window.history.replaceState(null, "", "/settings/members");
@@ -488,8 +498,8 @@ describe("management pages on touch (Task 29)", () => {
     );
   });
 
-  it("with a fine pointer the page is the page (and does read its data)", async () => {
-    phone(false);
+  it.each([false, true])("reads the members page on Web (touch %s)", async (coarse) => {
+    phone(coarse);
     resetNavigation("/settings/members");
     const calls = stubApi({
       "GET /api/v1/orgs/o1/members/directory": () => new Response("{}", { status: 500 }),
@@ -508,7 +518,8 @@ describe("management pages on touch (Task 29)", () => {
     expect(screen.queryByRole("heading", { name: "请在电脑上管理" })).toBeNull();
   });
 
-  it("hydrating on touch over a stale cache fires no query of the gated page", async () => {
+  it("hydrating on native touch over a stale cache fires no query of the gated page", async () => {
+    mobileShell();
     phone(true);
     resetNavigation("/settings/members");
     window.history.replaceState(null, "", "/settings/members");
@@ -543,7 +554,22 @@ describe("management pages on touch (Task 29)", () => {
     host.remove();
   });
 
-  it("on touch the palette (hardware keyboard) lists no desktop-only command", async () => {
+  it("keeps management commands on touch Web with a keyboard", async () => {
+    phone(true, 1440);
+    renderFrame(shellOf(ME, pending));
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const labels = [...document.querySelectorAll('[data-part="palette-item"]')].map(
+      (i) => i.textContent,
+    );
+    for (const label of ["组织设置", "管理后台"])
+      expect(
+        labels.some((x) => x?.includes(label)),
+        label,
+      ).toBe(true);
+  });
+
+  it("on native touch the palette (hardware keyboard) lists no desktop-only command", async () => {
+    mobileShell();
     phone(true, 1440);
     renderFrame(shellOf(ME, pending));
     await userEvent.keyboard("{Control>}k{/Control}");

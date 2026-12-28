@@ -869,6 +869,8 @@ type EventBody =
         state: "ended" | "failed";
         turnId?: string;
         treeId?: string;
+        /** Context tokens reported at the end of a successful, bound turn. */
+        contextWindow?: { used: number; total: number };
         code?: ExternalTurnFailureCode;
         diagnostic?: string;
         error?: string;
@@ -1372,6 +1374,8 @@ export interface ConversationAgent {
  * agent became invisible between the kernel's two reads).
  */
 export type ConversationListRow = Conversation & {
+  /** Confirmed by the kernel independently of the target's reported activity. */
+  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
   agent: ConversationAgent | null;
   pendingActions?: ("approval" | "question" | "unknown")[];
 };
@@ -1408,6 +1412,7 @@ const searchQuery = (s: ConversationSearch) => {
 export const listConversationGroups = (
   orgId: string,
   opts: { perGroup?: number; limit?: number; after?: string } & ConversationSearch = {},
+  signal?: AbortSignal,
 ) =>
   apiFetch<ConversationGroupsPage>(
     `${base(orgId)}/groups${query({
@@ -1416,6 +1421,7 @@ export const listConversationGroups = (
       after: opts.after,
       ...searchQuery(opts),
     })}`,
+    signal ? { signal } : {},
   );
 
 /** History reads request counts and chips on the first page only. */

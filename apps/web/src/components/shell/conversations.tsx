@@ -9,7 +9,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "../../i18n/navigation";
 import { avatarValue } from "../../lib/agents";
 import { targetAvatar } from "../../lib/conversation-targets";
@@ -21,7 +21,7 @@ import {
   type ConversationSearch,
   deleteConversation,
 } from "../../lib/conversations";
-import { retryOnMountOf } from "../../lib/query/client";
+import { invalidateLive, retryOnMountOf } from "../../lib/query/client";
 import { renameWithRow } from "../../lib/query/conversation";
 import { keys } from "../../lib/query/keys";
 import { useAppMutation } from "../../lib/query/mutation";
@@ -29,6 +29,7 @@ import { conversationGroupsQuery, drawerRecentQuery, groupsViewKey } from "../..
 import { useWarm } from "../../lib/query/warm";
 import { HOME_PATH, locationConversationPath } from "../../lib/routes";
 import { useMobileShell } from "../../lib/shell";
+import { isVisibleReturn, onForeground } from "../../lib/sse";
 import { useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
@@ -105,6 +106,15 @@ export type ConversationGroupsOptions = {
 
 /** The periodic reload of the groups (state dots of background conversations). */
 const GROUPS_POLL_MS = 30_000;
+
+/** Only a page seen fresh in this uninterrupted view may retain stops as it ages
+ * through a poll. Reopening a stale cached filter must wait for its own answer. */
+function useObservedStops(version: string | undefined, stale: boolean) {
+  const [observed, setObserved] = useState<string>();
+  const current = stale && observed !== version ? undefined : version;
+  if (current !== observed) setObserved(current);
+  return current !== undefined;
+}
 
 /** The archived flag of a view key (`groupsViewKey`). */
 const archivedOfKey = (k: unknown): boolean =>
@@ -200,6 +210,27 @@ export function useConversationGroups(
         ? prev
         : undefined,
   });
+  // A suspended tab can miss a hint even if the account stream stays open.
+  useEffect(
+    () =>
+      onForeground((event) => {
+        if (
+          !isVisibleReturn(event) ||
+          (event.type === "pageshow" && !(event as PageTransitionEvent).persisted)
+        )
+          return;
+        invalidateLive(qc, keys.org(orgId).conversationGroupsAll());
+      }),
+    [qc, orgId],
+  );
+  // A routine poll leaves confirmed stops intact. Invalidation can arrive mid-poll,
+  // when neither isStale nor isFetching changes, so observe that flag directly.
+  const subscribe = useCallback((notify: () => void) => qc.getQueryCache().subscribe(notify), [qc]);
+  const invalidated = useSyncExternalStore(
+    subscribe,
+    () => qc.getQueryState(query.queryKey)?.isInvalidated ?? false,
+    () => false,
+  );
   const first = q.isError ? undefined : q.data;
   const { page, more, rechecking } = useLocationPages(
     orgId,
@@ -276,10 +307,23 @@ export function useConversationGroups(
   // Loading shows the skeleton: the first answer of this list (live or archived) is on its way.
   const pending = q.error !== null ? ("error" as const) : ("loading" as const);
   const state = first ? "ready" : pending;
-  // A previous filter can supply placeholder titles, never the new filter's action summary.
-  const currentActions = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
-  const toRow = (c: ConversationListRow) => ({
-    ...(currentActions && c.pendingActions && { pendingActions: c.pendingActions }),
+  // A previous filter can supply placeholder titles, never current actions or process state.
+  const currentView = !q.isPlaceholderData && filter.q === settledQ && !view.archived;
+  const showStops = useObservedStops(
+    currentView && first && !invalidated && !q.isPaused
+      ? `${owner}.${key}.${q.dataUpdatedAt}`
+      : undefined,
+    q.isStale,
+  );
+  const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => ({
+    ...(showStops &&
+      c.kind === "external" &&
+      c.external?.extension === "local-agents" &&
+      location.kind !== "unbound" &&
+      location.deviceAvailable &&
+      c.deviceId === location.deviceId &&
+      c.localProcess?.state === "stopped" && { localProcess: c.localProcess }),
+    ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
     agentName: c.agent?.name ?? c.external?.label ?? "",
     agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
     updatedAt: new Date(c.updatedAt),
@@ -288,6 +332,7 @@ export function useConversationGroups(
     startedAt: new Date(c.createdAt),
     href: `/chat/${encodeURIComponent(c.id)}`,
     activity: c.activity,
+    suppressRunning: c.kind === "external" && c.external?.extension === "local-agents",
     // a touch device's row warms its conversation when it first scrolls into view (mobile spec
     // §7.3); a pointer device warms on hover and press only, so a desktop reload reads nothing
     onVisible: warmOnTouch,
@@ -302,8 +347,8 @@ export function useConversationGroups(
       title: titles[i] ?? "",
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,
-      ...(currentActions && g.pendingActions && { pendingActions: g.pendingActions }),
-      conversations: g.conversations.map(toRow),
+      ...(currentView && g.pendingActions && { pendingActions: g.pendingActions }),
+      conversations: g.conversations.map((c) => toRow(c, g.location)),
       more: g.next !== null,
       moreCount: Math.max(0, g.total - g.conversations.length),
       onMore: () => more(g.key),

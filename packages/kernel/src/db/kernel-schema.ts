@@ -1553,11 +1553,8 @@ export interface DeviceMachinesTable {
 }
 
 /** 0268: one current owner decision per subject, retained on withdrawal. */
-interface DeviceOwnerDecision {
+interface DeviceOwnerDecision extends DeviceOwnerColumns {
   id: string;
-  org_id: string;
-  device_id: string;
-  account_id: string;
   revision: Generated<number>;
   decision: ColumnType<unknown, string, string>;
   revoked_at: TsNullable;
@@ -1608,15 +1605,12 @@ export interface DeviceDockerServiceTagsTable {
 }
 
 /** 0268: dispatch identity and outstanding delivery survive deletion of the grant or target. */
-export interface DeviceWorkBindingsTable {
+export interface DeviceWorkBindingsTable extends DeviceOwnerColumns {
   docker_allocation_id: NullableText;
   e2b_allocation_id: NullableText;
   machine_id: NullableText;
   epoch: NullableText;
   id: string;
-  org_id: string;
-  device_id: string;
-  account_id: string;
   instance_id: string;
   conversation_id: NullableText;
   task_id: NullableText;
@@ -1640,13 +1634,8 @@ export interface DeviceWorkBindingsTable {
   updated_at: Ts;
 }
 
-export interface DeviceEnrollmentDebtsTable {
+export interface DeviceEnrollmentDebtsTable extends DeviceEnrollmentColumns {
   boot_id: NullableText;
-  org_id: string;
-  device_id: string;
-  account_id: string;
-  machine_id: string;
-  epoch: string;
   id: string;
   placement_id: NullableText;
   service: NullableText;
@@ -3130,6 +3119,7 @@ export interface KernelDatabase {
   device_private_hosts: DevicePrivateHostsTable;
   conversation_device_directories: ConversationDeviceDirectoriesTable;
   device_service_placements: DeviceServicePlacementsTable;
+  device_local_launches: DeviceLocalLaunchesTable;
   device_host_decisions: DeviceHostDecisionsTable;
   device_host_services: DeviceHostServicesTable;
   device_host_service_starts: DeviceHostServiceStartsTable;
@@ -3909,15 +3899,10 @@ export function kernelDb(db: Kysely<any>): KernelSchemaDb {
 }
 
 /** 0271. One full replacement per device service, bound to its authenticated enrollment. */
-export interface DeviceServiceNetworksTable {
+export interface DeviceServiceNetworksTable extends DeviceEnrollmentColumns {
   confirmed: Json<{ conversationId: string; scopeId: string; idleExpiresAt: number }[]>;
   confirmed_until: TsNullable;
   attempts: Generated<number>;
-  org_id: string;
-  device_id: string;
-  account_id: string;
-  machine_id: string;
-  epoch: string;
   service: string;
   generation: string;
   revision: Int8;
@@ -3937,14 +3922,16 @@ export interface DeviceServiceNetworksTable {
   >;
 }
 
-export interface ServiceNetworkOwner {
+export interface DeviceOwnerColumns {
   org_id: string;
   device_id: string;
   account_id: string;
 }
-export interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
+interface DeviceEnrollmentColumns extends DeviceOwnerColumns {
   machine_id: string;
   epoch: string;
+}
+export interface ServiceNetworkHistoryTable extends DeviceEnrollmentColumns {
   first_revision: Int8;
   last_revision: Int8;
   issued_ms: Json<number[]>;
@@ -3952,14 +3939,12 @@ export interface ServiceNetworkHistoryTable extends ServiceNetworkOwner {
   bytes: number;
   last_issued_at: Ts;
 }
-export interface ServiceAccessMinutesTable extends ServiceNetworkOwner {
+export interface ServiceAccessMinutesTable extends DeviceOwnerColumns {
   minute: Int8;
   count: number;
   flushed: Generated<boolean>;
 }
-export interface ServiceAccessEventsTable extends ServiceNetworkOwner {
-  machine_id: string;
-  epoch: string;
+export interface ServiceAccessEventsTable extends DeviceEnrollmentColumns {
   revision: Int8;
   scope_id: string;
   host_index: number;
@@ -3969,15 +3954,10 @@ export interface ServiceAccessEventsTable extends ServiceNetworkOwner {
   host: string;
 }
 
-export interface DeviceServicePlacementsTable {
+export interface DeviceServicePlacementsTable extends DeviceEnrollmentColumns {
   install_dispatched_at: TsNullable;
-  org_id: string;
-  device_id: string;
   extension: string;
   service: string;
-  account_id: string;
-  machine_id: string;
-  epoch: string;
   digest: string;
   placement_id: string;
   generation: number;
@@ -3989,11 +3969,28 @@ export interface DeviceServicePlacementsTable {
   updated_at: Ts;
 }
 
-export interface DeviceHostDecisionsTable {
+export interface DeviceLocalLaunchesTable extends DeviceEnrollmentColumns {
+  conversation_id: string;
+  instance_id: string;
+  service: string;
+  digest: string;
+  placement_id: string;
+  tree_id: string;
+  binding_id: string;
+  mode_id: string;
+  mode_revision: number;
+  host_consent_id: string;
+  host_consent_revision: number;
+  service_consent_id: string;
+  service_consent_revision: number;
+  outcome: string | null;
+  death_reported: boolean;
+  stop_acknowledged: boolean;
+  resume: "attempt" | "new_conversation" | "unknown" | null;
+}
+
+export interface DeviceHostDecisionsTable extends DeviceOwnerColumns {
   id: string;
-  org_id: string;
-  device_id: string;
-  account_id: string;
   kind: "start" | "request" | "message";
   conversation_id: NullableText;
   placement_id: NullableText;

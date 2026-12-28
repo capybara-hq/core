@@ -78,6 +78,7 @@ import { runJob } from "../infra/queue/run-job.js";
 import { KernelScheduleModule } from "../infra/schedule/schedule.module.js";
 import { ScheduledRuns } from "../infra/schedule/scheduled-runs.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import type { KernelLogger } from "../log.js";
 import { DIRECTORY_SYNC_JOB, DirectorySync, type SyncJobData } from "../orgs/directory-sync.js";
 import { Offboarding, RUN_STOP_JOB, type RunStopJobData } from "../orgs/offboarding.js";
@@ -578,6 +579,7 @@ export class MaintenanceProcessor extends WorkerHost<Worker> {
  */
 @Module({
   imports: [
+    InvalidationHintsModule,
     // the periodic jobs' bodies (a periodic job's name enqueued here runs it once)
     KernelScheduleModule,
     ExtensionsModule,

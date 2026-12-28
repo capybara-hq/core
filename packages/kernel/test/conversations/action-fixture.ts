@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { deviceServiceFilesDigest, type TargetOption } from "@capybara-hq/plugin-sdk";
 import { LOCAL_SERVICE, mirrorDecision } from "../../src/device-access/host-decisions.js";
+import { replaceLocalLaunch } from "../../src/device-access/local-launches.js";
 import type { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { approveFixture, hostCeiling } from "../device-access/host-fixture.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -11,6 +12,7 @@ export async function externalConversation(
   accountId: string,
   extension: string,
   deviceId?: string,
+  targetKey = "chat",
 ) {
   const id = randomUUID();
   await db
@@ -24,7 +26,7 @@ export async function externalConversation(
       source: "web",
       device_id: deviceId ?? null,
       title: "External",
-      external: JSON.stringify({ extension, targetKey: "chat", label: "External" }),
+      external: JSON.stringify({ extension, targetKey, label: "External" }),
     })
     .execute();
   let seq = 0;
@@ -81,7 +83,14 @@ export async function localHost(db: KernelDb, orgId: string, accountId: string) 
     .execute();
   const spec = echoHostServiceSpec();
   await approveFixture(db.db, orgId, deviceId, accountId, LOCAL_SERVICE, spec);
-  const { id, append } = await externalConversation(db, orgId, accountId, "local-agents", deviceId);
+  const { id, append } = await externalConversation(
+    db,
+    orgId,
+    accountId,
+    "local-agents",
+    deviceId,
+    "claude",
+  );
   const who = { orgId, accountId, deviceId, conversationId: id };
   const placement_id = randomUUID(),
     tree_id = randomUUID(),
@@ -110,8 +119,8 @@ export async function localHost(db: KernelDb, orgId: string, accountId: string) 
       revision: 1,
       agent: "claude",
       mode: "manual",
-      root: "/work",
-      decision: "{}",
+      root: `~/.capybara/workspace/${deviceId}`,
+      decision: JSON.stringify({ initiator: "person" }),
     })
     .execute();
   await db
@@ -176,8 +185,60 @@ export async function localHost(db: KernelDb, orgId: string, accountId: string) 
     machineId,
     messageId,
     modeId,
+    bindingId,
     treeId: tree_id,
     turnId: turn_id,
     placement_id,
   };
+}
+
+export async function localLaunch(db: KernelDb, orgId: string, accountId: string) {
+  const fixture = await localHost(db, orgId, accountId);
+  const { id, who, treeId, modeId, bindingId, placement_id } = fixture;
+  const owner = { org_id: orgId, device_id: who.deviceId };
+  const placement = await db
+    .selectFrom("device_service_placements")
+    .selectAll()
+    .where("placement_id", "=", placement_id)
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto("device_host_services")
+    .values({
+      ...owner,
+      placement_id,
+      extension: "local-agents",
+      service: "agents",
+      digest: placement.digest,
+      started_at: new Date(),
+    })
+    .execute();
+  await db
+    .insertInto("device_instances")
+    .values({
+      ...owner,
+      provider: "@owner",
+      handle: JSON.stringify({ id: who.deviceId }),
+      status: "running",
+    })
+    .execute();
+  await db
+    .updateTable("conversations")
+    .where("id", "=", id)
+    .set({ external_delivered_seq: 1 })
+    .execute();
+  const consents = await db
+    .selectFrom("device_owner_consents")
+    .selectAll()
+    .where("device_id", "=", who.deviceId)
+    .execute();
+  await replaceLocalLaunch(
+    db.db,
+    { ...who, service: LOCAL_SERVICE, instanceId: who.deviceId, placementId: placement_id, treeId },
+    bindingId,
+    placement,
+    consents,
+    [{ kind: "person-mode", id: modeId, revision: 1 }],
+  );
+  const launch = () => db.updateTable("device_local_launches").where("conversation_id", "=", id);
+  return { ...fixture, launch };
 }

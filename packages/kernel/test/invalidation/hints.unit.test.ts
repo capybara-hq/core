@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { publishConversationState } from "../../src/invalidation/audiences.js";
 import {
   acctTopic,
   HINT_KINDS,
@@ -25,6 +26,7 @@ describe("hint schema", () => {
   it("rejects extra fields, unknown kinds and non-objects", () => {
     for (const bad of [
       { kind: "inbox", orgId: "o1" },
+      { kind: "conversation-state", conversationId: "c1" },
       { kind: "requests", id: "r1" },
       { kind: "inbox", count: 3 },
       { kind: "nope" },
@@ -47,6 +49,31 @@ describe("hint schema", () => {
     await expect(hints.publish([acctTopic("a1")], forged)).rejects.toThrow();
     expect(() => hints.publishAfterCommit([acctTopic("a1")], forged)).toThrow();
     expect(published).toEqual([]);
+  });
+
+  it("routes conversation changes only to the owner's account after commit", () => {
+    const queued: unknown[] = [];
+    publishConversationState(
+      {
+        publishAfterCommit: (topics, hint) => void queued.push([topics, hint]),
+      },
+      "a1",
+    );
+    expect(queued).toEqual([[["acct.a1"], { kind: "conversation-state" }]]);
+  });
+
+  it("rejects conversation changes on shared topics before publishing anything", async () => {
+    const published: unknown[] = [];
+    const hints = new InvalidationHints(
+      { publish: async (t, p) => void published.push([t, p]) },
+      { warn() {} },
+    );
+    const hint = { kind: "conversation-state" } as const;
+    const topics = [acctTopic("a1"), orgRoleTopic("o1", "member")];
+    expect(() => hints.publishAfterCommit(topics, hint)).toThrow();
+    await expect(hints.publish(topics, hint)).rejects.toThrow();
+    await hints.publish([acctTopic("a1"), acctTopic("a1")], hint);
+    expect(published).toEqual([["acct.a1", hint]]);
   });
 
   it("publishes the bare kind once per topic and swallows bus failures", async () => {

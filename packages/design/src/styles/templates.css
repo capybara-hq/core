@@ -851,7 +851,7 @@
   }
 }
 
-/* 「请在电脑上管理」: the notice of a desktop-only page, shown on touch in the page's place */
+/* 「请在电脑上管理」: the notice of a desktop-only page, shown in a native mobile touch shell */
 .cb-desktop-only-notice {
   display: none;
 }
@@ -859,10 +859,10 @@
   display: contents;
 }
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
-  .cb-desktop-only-notice {
+  html[data-shell="mobile"] .cb-desktop-only-notice {
     display: block;
   }
-  .cb-desktop-only-page {
+  html[data-shell="mobile"] .cb-desktop-only-page {
     display: none;
   }
 }

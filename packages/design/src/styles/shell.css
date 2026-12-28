@@ -595,6 +595,15 @@ a.cb-pageheader-path-seg:hover {
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+/* Keep the name visible when the version and status cannot fit beside it. */
+[data-template="DetailPage"] .cb-pageheader-titleline {
+  flex-wrap: wrap;
+  row-gap: var(--cb-space-1);
+}
+[data-template="DetailPage"] .cb-pageheader-count {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
 .cb-pageheader-disclosure {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

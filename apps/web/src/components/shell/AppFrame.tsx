@@ -15,8 +15,8 @@ import {
   type SidebarBrandVariant,
   type SidebarContext,
   type SidebarConversations,
+  useManagementHandoff,
   useToast,
-  useTouch,
 } from "@capybara-hq/design";
 import { IsRestoringProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
@@ -164,13 +164,12 @@ function useCapState(): string {
 }
 
 /**
- * The children of a desktop-only route: while the pointer is unknown (the server render and the
- * hydration commit) or touch, their queries are held (react-query's restoring state), so a gated
- * page fires no read on a touch device; a fine pointer lets them run.
+ * Hold page queries until hydration resolves the native handoff. A touch browser
+ * resumes the same role-checked queries as a mouse browser.
  */
 function GatedChildren({ children }: { children: ReactNode }) {
-  const touch = useTouch();
-  return <IsRestoringProvider value={touch !== false}>{children}</IsRestoringProvider>;
+  const handoff = useManagementHandoff();
+  return <IsRestoringProvider value={handoff !== false}>{children}</IsRestoringProvider>;
 }
 
 /**
@@ -445,16 +444,15 @@ function ShellFrame({
   }
   const timeZone = useTimeZoneLabel();
   useConnectResultToast();
-  // A touch device with a hardware keyboard still opens the palette: its desktop-only commands
-  // are left out in JS too, not only hidden by CSS.
-  const touch = useTouch();
+  // Keep hardware keyboard commands consistent with the shell navigation.
+  const handoff = useManagementHandoff();
   const paletteCommands =
-    touch === true
+    handoff === true
       ? commands.map((g) => ({ ...g, items: g.items.filter((i) => i.desktopOnly !== true) }))
       : commands;
-  // A management page is desktop-only on touch (plan Task 29): the shell shows the notice there.
+  // Only the native touch shell substitutes the management notice.
   const notice = useDesktopOnlyNotice(pathname);
-  // role-aware: a page members read is desktop-only for org admins alone
+  // Some routes allow native member reads but hand off admin configuration.
   const route = matchRoute(pathname);
   const desktopOnly: DesktopOnlyNoticeProps | undefined =
     route !== null && desktopOnlyFor(route.entry, me) ? notice : undefined;
@@ -769,6 +767,7 @@ function ShellFrame({
       <SessionContext.Provider value={session}>
         <SetupContext.Provider value={{ active: true, readiness: setupState, recheck: reload }}>
           <SetupPage
+            {...(!home && desktopOnly ? { desktopOnly } : {})}
             sidebar={{
               org: sidebarOrg(multiOrg ? orgItems : []),
               home: { href: HOME_PATH },
@@ -811,7 +810,7 @@ function ShellFrame({
               </OverviewPage>
             ) : (
               <PageLevelContext.Provider value={pathLevel(pathname)}>
-                {children}
+                {desktopOnly === undefined ? children : <GatedChildren>{children}</GatedChildren>}
               </PageLevelContext.Provider>
             )}
           </SetupPage>

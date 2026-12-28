@@ -523,7 +523,7 @@
     "nestedTernaries": 15
   },
   "apps/web/src/components/conversation/useConversation.ts": {
-    "nestedTernaries": 5
+    "nestedTernaries": 4
   },
   "apps/web/src/components/conversation/useSelection.ts": {
     "complexFunctions": 1,
@@ -863,7 +863,7 @@
     "nestedTernaries": 1
   },
   "packages/design/src/display/card-grid.tsx": {
-    "lines": 881,
+    "lines": 878,
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
@@ -947,7 +947,7 @@
   },
   "packages/design/src/shell/app-shell.tsx": {
     "complexFunctions": 2,
-    "nestedTernaries": 8
+    "nestedTernaries": 7
   },
   "packages/design/src/shell/body.tsx": {
     "complexFunctions": 1,
@@ -1130,7 +1130,7 @@
   "packages/device/src/staged-session.ts": {
     "lines": 847,
     "complexFunctions": 1,
-    "nestedTernaries": 3
+    "nestedTernaries": 2
   },
   "packages/device/src/state.ts": {
     "complexFunctions": 1
@@ -1283,11 +1283,6 @@
     "lines": 1086,
     "complexFunctions": 2
   },
-  "packages/kernel/src/catalog/plugin-import.ts": {
-    "lines": 2762,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/plugin-install.ts": {
     "lines": 2712,
     "complexFunctions": 3,
@@ -1400,10 +1395,6 @@
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/conversations/events.ts": {
-    "lines": 2617,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/conversations/external/external-conversations.service.ts": {
     "lines": 2353,
     "complexFunctions": 3,
@@ -1509,7 +1500,7 @@
     "nestedTernaries": 2
   },
   "packages/kernel/src/dial-in/gateway.ts": {
-    "lines": 2569,
+    "lines": 2513,
     "complexFunctions": 3,
     "nestedTernaries": 4
   },
@@ -2397,10 +2388,6 @@
   "packages/kernel/src/tools/connector-account-policies.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/connectors.service.ts": {
-    "lines": 2896,
-    "complexFunctions": 6
-  },
   "packages/kernel/src/tools/credentials.ts": {
     "lines": 1042,
     "complexFunctions": 1,
@@ -2838,11 +2825,6 @@
   "tools/checks/src/i18n.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
-  },
-  "tools/checks/src/kernel-conventions.ts": {
-    "lines": 2774,
-    "complexFunctions": 11,
-    "nestedTernaries": 4
   },
   "tools/checks/src/org-filter.ts": {
     "complexFunctions": 2,

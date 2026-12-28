@@ -4,13 +4,14 @@ import {
   Sidebar,
   type SidebarProps,
 } from "@capybara-hq/design";
-import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import zh from "../messages/zh.json";
 import { noOrgConversations, useConversationGroups } from "../src/components/shell/conversations";
+import { hintKeys } from "../src/components/shell/use-invalidation-stream";
 import { sidebarProps } from "../src/dev/catalog/shell-fixture";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
@@ -118,6 +119,291 @@ it("counts only waiting conversations in the filtered catalog and hides More", (
     [1, 1, false],
     [1, 1, false],
   ]);
+});
+
+describe("confirmed local process stops", () => {
+  const url = "GET /api/v1/orgs/o1/conversations/groups";
+  const overflow = "GET /api/v1/orgs/o1/conversations?locationKey=mac&after=Recent.123";
+  const local = (id: string, resume?: string) => ({
+    ...conv(id, "x", id),
+    kind: "external",
+    agentId: null,
+    agent: null,
+    deviceId: "mac",
+    external: {
+      extension: "local-agents",
+      label: "Code",
+      icon: { light: "/logo.svg" },
+      state: "ended",
+    },
+    pendingActions: ["question"],
+    localProcess: resume ? { state: "stopped", resume } : undefined,
+  });
+  const mac = group("mac", "Mac", [conv("Recent", "a")], true);
+  const marks = () => section().querySelectorAll('[data-icon="power"]');
+
+  it("retains a stop during a routine poll and clears it if invalidated mid-poll", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const replies: ((response: Response) => void)[] = [];
+      const page = (resume?: string) =>
+        json(200, {
+          groups: [
+            { ...mac, conversations: [{ ...local("Recent", resume), activity: "running" }] },
+          ],
+          next: null,
+        });
+      stubApi({ [url]: () => new Promise<Response>((resolve) => replies.push(resolve)) });
+      show("o1");
+      await act(async () => replies[0]?.(page("attempt")));
+      const row = await screen.findByRole("link", { name: "Recent" });
+      expect(marks()).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_100);
+      });
+      expect(replies).toHaveLength(2);
+      expect(marks()).toHaveLength(1);
+      expect(row.querySelector('[data-activity="running"]')).toBeNull();
+      await act(async () => {
+        void client.invalidateQueries({ queryKey: keys.org("o1").conversationGroupsAll() });
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(replies).toHaveLength(3);
+      expect(marks()).toHaveLength(0);
+      expect(row.querySelector('[data-activity="running"]')).toBeNull();
+      await act(async () => replies[2]?.(page()));
+      await act(async () => replies[1]?.(page("attempt")));
+      await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+      expect(marks()).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([true, false])(
+    "does not revive an expired stop when returning to a filter (online %s)",
+    async (online) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      try {
+        const page = (title: string, resume?: string) =>
+          json(200, {
+            groups: [
+              {
+                ...mac,
+                conversations: [{ ...local("Recent", resume), title, activity: "waiting" }],
+              },
+            ],
+            next: null,
+          });
+        let confirmed = true;
+        let release: (response: Response) => void = () => {};
+        const waitingUrl = `${url}?state=waiting`;
+        const calls = stubApi({
+          [url]: () => page("All", confirmed ? "attempt" : undefined),
+          [waitingUrl]: () =>
+            confirmed
+              ? page("Filtered", "attempt")
+              : new Promise<Response>((resolve) => {
+                  release = resolve;
+                }),
+        });
+        show("o1");
+        await screen.findByRole("link", { name: "All" });
+        const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+        await user.click(screen.getByRole("button", { name: "筛选会话" }));
+        const select = (name: string) => user.click(screen.getByRole("radio", { name }));
+        await select("等待中");
+        await screen.findByRole("link", { name: "Filtered" });
+        expect(marks()).toHaveLength(1);
+        await select("全部");
+        await screen.findByRole("link", { name: "All" });
+        confirmed = false;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(30_100);
+        });
+        expect(marks()).toHaveLength(0);
+        onlineManager.setOnline(online);
+        await select("等待中");
+        await screen.findByRole("link", { name: "Filtered" });
+        expect(marks()).toHaveLength(0);
+        if (!online) {
+          expect(calls).toHaveLength(3);
+          await act(async () => onlineManager.setOnline(true));
+        }
+        await vi.waitFor(() => expect(calls).toHaveLength(4));
+        expect(marks()).toHaveLength(0);
+        await act(async () => release(page("Fresh", "new_conversation")));
+        await screen.findByRole("link", { name: "Fresh", description: /请新建会话/ });
+        expect(marks()).toHaveLength(1);
+      } finally {
+        onlineManager.setOnline(true);
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps unverified local turns filterable without announcing them as running", async () => {
+    const running = { ...local("Local"), activity: "running" };
+    const rows = [
+      running,
+      { ...local("Wait"), activity: "waiting" },
+      { ...conv("Native", "a", "Native"), activity: "running" },
+      {
+        ...running,
+        id: "Other",
+        title: "Other",
+        external: { ...running.external, extension: "other" },
+      },
+    ];
+    stubApi({
+      [url]: () =>
+        json(200, { groups: [{ ...mac, total: rows.length, conversations: rows }], next: null }),
+    });
+    show("o1");
+    const row = await screen.findByRole("link", { name: "Local" });
+    expect(row.querySelector('[data-part="state-dot"]')).toBeNull();
+    expect(
+      screen.getByRole("link", {
+        name: "Local",
+        description: (s) => s.includes("待回答") && !s.includes("运行中"),
+      }),
+    ).toBe(row);
+    expect(section().querySelectorAll('[data-activity="running"]')).toHaveLength(2);
+    expect(section().querySelectorAll('[data-activity="waiting"]')).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "筛选会话" }));
+    await user.click(screen.getByRole("radio", { name: "运行中" }));
+    expect(screen.getByRole("link", { name: "Local" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Wait" })).toBeNull();
+  });
+
+  it("rechecks a fresh grouped list when the tab returns without a stream event", async () => {
+    let confirmed = true;
+    const calls = stubApi({
+      [url]: () =>
+        json(200, {
+          groups: [{ ...mac, conversations: [local("Recent", confirmed ? "attempt" : undefined)] }],
+          next: null,
+        }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "Recent" });
+    expect(marks()).toHaveLength(1);
+    confirmed = false;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([url, url]);
+  });
+
+  it("refreshes grouped and expanded stops on the account hint without probing a device", async () => {
+    let confirmed = true;
+    const calls = stubApi({
+      [url]: () =>
+        json(200, {
+          groups: [{ ...mac, conversations: [local("Recent", confirmed ? "attempt" : undefined)] }],
+          next: null,
+        }),
+      [overflow]: () =>
+        json(200, {
+          conversations: [local("Older", confirmed ? "new_conversation" : undefined)],
+          next: null,
+        }),
+    });
+    show("o1");
+    const recent = await screen.findByRole("link", { name: "Recent" });
+    expect(recent.querySelector("img")?.getAttribute("src")).toBe("/logo.svg");
+    expect(within(recent).getByText("待回答")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+    await screen.findByRole("link", { name: "Older" });
+    expect(marks()).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Recent", description: /尝试恢复/ })).toBe(recent);
+    expect(screen.getByRole("link", { name: "Older", description: /请新建会话/ })).toBeTruthy();
+    confirmed = false;
+    await act(async () => {
+      for (const queryKey of hintKeys("o1", "conversation-state")) {
+        await client.invalidateQueries({ queryKey });
+      }
+    });
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+    await screen.findByRole("link", { name: "Older" });
+    expect(marks()).toHaveLength(0);
+    expect(within(section()).getAllByText("待回答")).toHaveLength(2);
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([url, overflow, url, overflow]);
+  });
+
+  it("drops invalidated evidence and ignores native, moved and unavailable devices", async () => {
+    let available = true;
+    const page = () =>
+      json(200, {
+        groups: [
+          {
+            ...mac,
+            location: { ...mac.location, deviceAvailable: available },
+            total: 3,
+            conversations: [
+              local("Recent", "unknown"),
+              { ...local("Moved", "attempt"), deviceId: "other" },
+              {
+                ...conv("Native", "a", "Native"),
+                deviceId: "mac",
+                localProcess: { state: "stopped", resume: "attempt" },
+              },
+            ],
+          },
+        ],
+        next: null,
+      });
+    let release: (response: Response) => void = () => {};
+    stubApi({
+      [url]: () =>
+        available
+          ? page()
+          : new Promise<Response>((resolve) => {
+              release = resolve;
+            }),
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "Recent" });
+    expect(marks()).toHaveLength(1);
+    available = false;
+    await act(async () => {
+      void client.invalidateQueries({ queryKey: keys.org("o1").conversationGroupsAll() });
+    });
+    await vi.waitFor(() => expect(marks()).toHaveLength(0));
+    await act(async () => release(page()));
+    await screen.findByRole("button", { name: "设备不可用" });
+    expect(marks()).toHaveLength(0);
+  });
+
+  it("keeps placeholder and archived titles without a previous view's marks", async () => {
+    const page = () =>
+      json(200, {
+        groups: [{ ...mac, conversations: [local("Recent", "unknown")] }],
+        next: null,
+        archivedCount: 1,
+      });
+    const calls = stubApi({
+      [url]: page,
+      [`${url}?q=Rec`]: () => new Promise<Response>(() => {}),
+      [`${url}?q=Rec&archived=1`]: page,
+    });
+    show("o1");
+    await screen.findByRole("link", { name: "Recent" });
+    expect(marks()).toHaveLength(1);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "筛选会话" }));
+    await user.type(screen.getByRole("textbox", { name: "按标题搜索" }), "Rec");
+    expect(marks()).toHaveLength(0);
+    await vi.waitFor(() => expect(calls.at(-1)?.url).toContain("?q=Rec"));
+    expect(screen.getByRole("link", { name: "Recent" })).toBeTruthy();
+    expect(marks()).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "已归档 · 1" }));
+    await screen.findByRole("button", { name: "返回会话列表：已归档 · 1" });
+    await screen.findByRole("link", { name: "Recent" });
+    expect(marks()).toHaveLength(0);
+  });
 });
 
 describe("revalidating expanded locations", () => {

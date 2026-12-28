@@ -1560,6 +1560,12 @@ export function decodeDialInStreamData(message: Uint8Array): {
 };
 
 // @public
+export function decodeLocalObservationKernelFrame(message: Uint8Array, maxBytes: number): LocalObservationKernelFrame;
+
+// @public
+export function decodeLocalObservationMachineFrame(message: Uint8Array, maxBytes: number): LocalObservationMachineFrame;
+
+// @public
 export function decodeServiceNetworkAck(body: Uint8Array, expected: ServiceNetworkAck): ServiceNetworkAck | null;
 
 // @public
@@ -2189,6 +2195,7 @@ export type DialInKernelFrame = DebtChallenge
     connectionId: string;
     maxFrameBytes: number;
     binaryStreamData?: true;
+    localObservationV1?: true;
 }
 /**
 * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
@@ -2552,6 +2559,12 @@ export function encodeConversationDeleted(conversationId: string): Uint8Array;
 
 // @public
 export function encodeDialInStreamData(streamId: string, data: Uint8Array): Uint8Array;
+
+// @public
+export function encodeLocalObservationKernelFrame(frame: LocalObservationKernelFrame, maxBytes: number): Uint8Array;
+
+// @public
+export function encodeLocalObservationMachineFrame(frame: LocalObservationMachineFrame, maxBytes: number): Uint8Array;
 
 // @public
 export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array;
@@ -3281,6 +3294,7 @@ export type ExternalEvent = {
     type: "tree_ended";
     payload: TreeStop & {
         reason: "exited" | "expired" | "interrupted" | "failed";
+        resume?: "attempt" | "new_conversation" | "unknown";
         error?: string;
     };
 } | {
@@ -3289,13 +3303,23 @@ export type ExternalEvent = {
         treeId?: string;
         turnId?: string;
         error?: never;
-    } & ({
+    } & (({
         state: "ended";
         code?: never;
         diagnostic?: never;
+    } & ({
+        contextWindow?: never;
     } | {
+        treeId: string;
+        turnId: string;
+        contextWindow?: {
+            used: number;
+            total: number;
+        };
+    })) | {
         state: "failed";
         code: ExternalTurnFailureCode;
+        contextWindow?: never;
         diagnostic?: string;
     });
 };
@@ -4188,6 +4212,12 @@ export function lintPermissionPurposes(input: PermissionKeyInput, inline?: Reado
 export const LOCAL_AGENT_PLACEMENT_TREE_LIMIT = 4096;
 
 // @public
+export const LOCAL_OBSERVATION_TAG = 2;
+
+// @public
+export const LOCAL_OBSERVATION_VERSION = 1;
+
+// @public
 export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
 
 // @public
@@ -4247,6 +4277,41 @@ export type LocalizedText = {
     zh: string;
     en: string;
 } | string;
+
+// @public
+export type LocalObservationKernelFrame = {
+    generation: number;
+    incarnation: string;
+} & {
+    type: "challenge";
+    challenge: string;
+    index: number;
+    total: number;
+    treeIds: readonly string[];
+};
+
+// @public
+export type LocalObservationMachineFrame = {
+    generation: number;
+    incarnation: string;
+} & ({
+    type: "register";
+    placementId: string;
+    digest: string;
+} | {
+    type: "retire";
+} | {
+    type: "report";
+    challenge: string;
+    seq: number;
+    rows: readonly {
+        treeId: string;
+        state: "running" | "idle" | "withdrawn";
+    }[];
+});
+
+// @public
+export function localObservationMaxRows(maxBytes: number): number;
 
 // @public
 export interface Logger {
@@ -4886,6 +4951,9 @@ export interface ObjectStore {
     }): Promise<ObjectHead>;
     uri?(key: string): Promise<string>;
 }
+
+// @public
+export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean;
 
 // @public
 export function oklabL(hex: string): number;
@@ -6427,7 +6495,7 @@ export const SCOPED_SECRET_DECLARATIONS_MAX = 64;
 export const SCOPED_SECRET_NAME_RE: RegExp;
 
 // @public
-export const SDK_VERSION = "0.1.0-rc.158";
+export const SDK_VERSION = "0.1.0-rc.160";
 
 // @public
 export function secret<T extends z.ZodTypeAny>(schema: T): T;

@@ -533,14 +533,22 @@ it("keeps the reviewed revision on retry when the server receipt was lost", asyn
 });
 
 it("reports stale permissions and keeps the draft if the reviewed revision expires during send", async () => {
+  let attempt = 0;
   const { user } = await setup({
     ...archived,
-    send: () => json(409, { error: { code: "conversation.request_closed", message: "closed" } }),
+    send: () => {
+      if (++attempt === 1)
+        return json(409, { error: { code: "conversation.request_closed", message: "closed" } });
+      throw new TypeError("Lost response");
+    },
   });
   const review = await reviewSend();
   await user.click(review.getByRole("button", { name: en.owner.confirmSend }));
   await screen.findByText(en.owner.stale);
   expect(draftText()).toBe("resume");
+  sendComposer();
+  await screen.findByText(en.chat.deliveryUnknown);
+  expect(screen.queryByText(en.owner.stale)).toBeNull();
 });
 
 it("uses an ordinary send after the owner chooses a different mode", async () => {

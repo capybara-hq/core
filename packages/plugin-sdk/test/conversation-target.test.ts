@@ -38,6 +38,96 @@ const request: ExternalEvent = {
 };
 const turn: ExternalEvent = { type: "external_turn", payload: { state: "ended" } };
 
+describe("external turn context window", () => {
+  const ids = { treeId: "tree", turnId: "turn" };
+  const ended = { state: "ended", ...ids } as const;
+  const pair = { used: 310, total: 9500 };
+  const parse = (payload: unknown) =>
+    parseExternalEvents([{ type: "external_turn", payload }])[0]?.payload;
+
+  it("restricts the typed reading to successful turns with both IDs", () => {
+    type Payload = Extract<ExternalEvent, { type: "external_turn" }>["payload"];
+    type Reading = { contextWindow: typeof pair };
+    expectTypeOf<typeof ended & Reading>().toExtend<Payload>();
+    expectTypeOf<{ state: "ended"; treeId: string } & Reading>().not.toExtend<Payload>();
+    expectTypeOf<{ state: "ended"; turnId: string } & Reading>().not.toExtend<Payload>();
+    expectTypeOf<
+      typeof ids & { state: "failed"; code: "stopped" } & Reading
+    >().not.toExtend<Payload>();
+  });
+
+  it("keeps only the two token counts, including zero and overage", () => {
+    for (const used of [0, 310, 9501, Number.MAX_SAFE_INTEGER]) {
+      const contextWindow = { ...pair, used };
+      const event: ExternalEvent = { type: "external_turn", payload: { ...ended, contextWindow } };
+      expect(
+        parse({ ...ended, contextWindow: { ...contextWindow, extra: { unknown: true } } }),
+      ).toStrictEqual(event.payload);
+    }
+  });
+
+  it("drops malformed metadata without losing the terminal", () => {
+    const invalid = [
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      NaN,
+      Infinity,
+      "1",
+      true,
+      null,
+      { value: 1 },
+    ];
+    for (const contextWindow of [
+      undefined,
+      null,
+      [],
+      Object.assign([], pair),
+      1,
+      "1",
+      { used: 1 },
+      { total: 1 },
+      { ...pair, total: 0 },
+      Object.create(pair),
+      {
+        ...pair,
+        get used() {
+          throw new Error("getter");
+        },
+      },
+      ...invalid.flatMap((value) => [
+        { ...pair, used: value },
+        { ...pair, total: value },
+      ]),
+    ]) {
+      expect(parse({ ...ended, contextWindow })).toStrictEqual(ended);
+    }
+    expect(
+      parse({
+        ...ended,
+        get contextWindow() {
+          throw new Error("getter");
+        },
+      }),
+    ).toStrictEqual(ended);
+    expect(parse(ended)).toStrictEqual(ended);
+  });
+
+  it("requires a successful bound turn and preserves existing validation", () => {
+    for (const payload of [
+      turn.payload,
+      { state: "ended", treeId: "tree" },
+      { state: "ended", turnId: "turn" },
+      { ...ids, state: "failed", code: "stopped" },
+    ]) {
+      expect(parse({ ...payload, contextWindow: pair })).toStrictEqual(payload);
+    }
+    for (const extra of [{ treeId: "" }, { turnId: "" }, { admission: {} }, { code: "stopped" }]) {
+      expect(() => parse({ ...ended, ...extra, contextWindow: pair })).toThrow(TypeError);
+    }
+  });
+});
+
 describe("parseExternalEvents", () => {
   it("accepts closed notice and failure codes and rejects mixed turn formats", () => {
     const notices = [
@@ -425,6 +515,36 @@ describe("terminal tree handoff", () => {
       const event = { type: "tree_ended", payload: { ...tree, reason } };
       expect(parseExternalEvents([turn, event, event])).toEqual([turn, event, event]);
     }
+  });
+
+  it("keeps each resume hint on its own terminal receipt in mixed and repeated batches", () => {
+    for (const resume of ["attempt", "new_conversation", "unknown"] as const) {
+      const event: ExternalEvent = { ...ended, payload: { ...ended.payload, resume } };
+      const batch = [turn, event, event, ended];
+      expect(parseExternalEvents(batch)).toStrictEqual(batch);
+    }
+  });
+
+  it("drops malformed hints without losing the receipt or coercing the value", () => {
+    const receipt = { ...ended, payload: { ...ended.payload, error: "driver exited" } };
+    for (const resume of [
+      undefined,
+      null,
+      false,
+      1,
+      "",
+      "Attempt",
+      "attempt ",
+      "resume",
+      ["attempt"],
+      { toString: () => "attempt" },
+    ]) {
+      const event = { ...receipt, payload: { ...receipt.payload, resume } };
+      expect(parseExternalEvents([turn, event])).toStrictEqual([turn, receipt]);
+    }
+    expect(() =>
+      parseExternalEvents([{ ...ended, payload: { ...ended.payload, resume: null, tag: "tag" } }]),
+    ).toThrow(/tag/);
   });
 
   it("refuses partial, malformed or over-specified terminal identities", () => {

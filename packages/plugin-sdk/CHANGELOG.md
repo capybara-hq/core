@@ -1,5 +1,17 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.160
+
+### Patch Changes
+
+- 0ee0e1c: Allow conversation targets to report a display-only resume hint on `tree_ended`. Missing or invalid hints mean unknown. Stop acknowledgements and restart permissions are unchanged.
+
+## 0.1.0-rc.159
+
+### Patch Changes
+
+- 13d7092: Let conversation targets label a pending request as a question or an approval for display. Omit the purpose when unknown. The label does not change who may answer or which answers are allowed.
+
 ## 0.1.0-rc.158
 
 ### Patch Changes

@@ -140,6 +140,8 @@ export interface ConversationAgent {
 /** One row of `ConversationsService.listMine`: the conversation and its agent. */
 export interface ConversationListRow extends ConversationView {
   pendingActions?: PendingAction[];
+  /** Display only, on interactive location pages. Absence conveys no process state. */
+  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
   /** Null only when the agent stopped being visible between the page read and the agent read. */
   agent: ConversationAgent | null;
 }

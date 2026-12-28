@@ -116,6 +116,7 @@ const rules: Rule[] = [
       "directory_exclusions",
       "device_defaults",
       "device_delegations",
+      "device_local_launches",
       "inbox_items",
       "model_budget_member_usage",
       "tool_grants",
@@ -575,7 +576,9 @@ export async function accountRootBlocker(db: KernelSchemaDb, orgId: string, acco
     UNION SELECT c.id,c.account_id,c.org_id FROM capybara.conversations c JOIN tree t ON c.parent_conversation_id=t.id
   ) SELECT EXISTS(SELECT FROM tree WHERE org_id<>${orgId} OR account_id<>${accountId}) OR EXISTS(SELECT FROM capybara.conversations c JOIN capybara.conversations parent
       ON c.parent_conversation_id=parent.id WHERE c.org_id=${orgId} AND c.account_id=${accountId}
-      AND (parent.org_id<>${orgId} OR parent.account_id<>${accountId})) AS mixed,
+      AND (parent.org_id<>${orgId} OR parent.account_id<>${accountId}))
+    OR EXISTS(SELECT FROM capybara.device_local_launches l JOIN tree t
+      ON l.org_id=t.org_id AND l.conversation_id=t.id WHERE l.account_id<>t.account_id) AS mixed,
     EXISTS(SELECT FROM capybara.eval_cases e WHERE e.source_conversation_id IN (SELECT id FROM tree)
       OR e.source_run_id IN (SELECT r.id FROM capybara.runs r JOIN tree t ON r.conversation_id=t.id))
     OR EXISTS(SELECT FROM capybara.eval_results WHERE eval_conversation_id IN (SELECT id FROM tree)) AS eval`.execute(

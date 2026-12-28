@@ -431,6 +431,7 @@ describe("binding controls", () => {
     expect(parse("stopTree", tree).args).toEqual(tree);
     expect(parseOpResult("stopTree", tree)).toEqual(tree);
     expect(parseTreeStop(tree, tree)).toEqual(tree);
+    expect(() => parseTreeStop({ ...tree, resume: "attempt" }, tree)).toThrow(/resume/);
     for (const bad of [{ treeId: "other" }, { placementId: "other" }, { service: "other.service" }])
       expect(() => parseTreeStop({ ...tree, ...bad }, tree)).toThrow(/match/);
     for (const args of [

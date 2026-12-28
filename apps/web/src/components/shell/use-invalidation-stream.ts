@@ -13,7 +13,7 @@ export const HINT_COALESCE_MS = 250;
 
 /**
  * An inbox hint also refreshes pending actions across the viewer's conversation groups.
- * Catalog requests, capabilities and deployment-level hints keep their own cache scopes.
+ * Conversation state reaches all of the account's streams. Each refreshes only its org's groups.
  */
 export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] {
   const k = keys.org(orgId);
@@ -21,6 +21,8 @@ export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] 
   switch (kind) {
     case "inbox":
       return [...inboxChangeKeys(orgId), k.conversationGroupsAll()];
+    case "conversation-state":
+      return [k.conversationGroupsAll()];
     case "requests":
       return [...enableAskKeys(orgId), k.agentTemplates()];
     case "capabilities":
@@ -58,7 +60,7 @@ function invalidate(qc: QueryClient, queryKeys: (readonly unknown[])[]): void {
 }
 
 /**
- * Refreshes the inbox, request and capability queries from the account invalidation stream
+ * Refreshes the queries mapped by {@link hintKeys} from the account invalidation stream
  * (`lib/me-stream.ts`; one stream per browser per org), mounted once in the workspace frame. Hints
  * are coalesced in a {@link HINT_COALESCE_MS} window, then their keys are invalidated. When the
  * stream opens again after a drop every live key is invalidated once, so a hint missed while it

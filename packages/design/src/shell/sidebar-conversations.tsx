@@ -13,6 +13,7 @@ import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../
 import { ConversationHeader } from "./sidebar-conversation-header";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
+import { useSidebarStatus } from "./sidebar-status";
 
 export { useRoving };
 
@@ -40,6 +41,9 @@ export type SidebarConversation = {
   agentAvatar?: AvatarValue;
   href: string;
   activity: SidebarActivity;
+  /** Keep the reported activity for filtering when execution is unconfirmed. */
+  suppressRunning?: boolean;
+  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
   pendingActions?: PendingActions;
   /** Warm the route once per mounted row when it first becomes visible. */
   onVisible?(href: string): void;
@@ -587,17 +591,7 @@ function Row({
         { label: t("sidebar.archive"), onSelect: () => archive(true) },
         { label: t("sidebar.delete"), danger: true, onSelect: onDelete },
       ];
-  const activity =
-    x.activity && t(x.activity === "running" ? "sidebar.stateRunning" : "sidebar.stateWaiting");
-  const dot = activity ? (
-    <span
-      className="cb-sidebar-dot"
-      data-part="state-dot"
-      data-activity={x.activity}
-      role="img"
-      aria-label={activity}
-    />
-  ) : null;
+  const { description, hint, mark } = useSidebarStatus(x);
   return (
     <div
       ref={rowRef}
@@ -619,7 +613,7 @@ function Row({
       ) : (
         <>
           <span className="cb-sr-only" id={descriptionId}>
-            {[x.agentName, activity, ...actions, formatDateTime(x.updatedAt, "full", timeZone)]
+            {[x.agentName, description, ...actions, formatDateTime(x.updatedAt, "full", timeZone)]
               .filter(Boolean)
               .join(" · ")}
           </span>
@@ -636,9 +630,12 @@ function Row({
             title={text}
             {...(current ? { "aria-current": "page" as const } : {})}
           >
-            <span className="cb-sidebar-agent" title={x.agentName}>
+            <span
+              className="cb-sidebar-agent"
+              title={hint ? `${x.agentName} · ${hint}` : x.agentName}
+            >
               <Avatar name={x.agentName} value={x.agentAvatar ?? null} size={16} />
-              {dot}
+              {mark}
             </span>
             <span className="cb-sidebar-label">{text}</span>
             {actions.length > 0 && <span className="cb-sidebar-action">{actions[0]}</span>}
@@ -649,6 +646,8 @@ function Row({
             onOpenChange={setMenuOpen}
             density="dense"
             items={items}
+            head={hint && <span className="cb-sidebar-stop-hint">{hint}</span>}
+            {...(hint ? { label: hint } : {})}
             onCloseAutoFocus={(e) => {
               if (!keepFocus.current) return;
               keepFocus.current = false;

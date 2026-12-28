@@ -983,6 +983,75 @@ describe("Sidebar conversations", () => {
     expect(p.conversations.onRetry).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [
+      "en",
+      "attempt",
+      "Local process stopped. Send a message to try to resume the session.",
+      "Needs approval",
+    ],
+    [
+      "en",
+      "new_conversation",
+      "Local process stopped. Start a new conversation to continue.",
+      "Needs approval",
+    ],
+    [
+      "en",
+      "unknown",
+      "Local process stopped. It’s unclear if the session can resume on your next message.",
+      "Needs approval",
+    ],
+    ["zh", "attempt", "本地进程已停止。发送下一条消息时会尝试恢复会话。", "待审批"],
+    ["zh", "new_conversation", "本地进程已停止。请新建会话以继续。", "待审批"],
+    ["zh", "unknown", "本地进程已停止。尚不确定发送下一条消息能否恢复会话。", "待审批"],
+  ] as const)(
+    "explains a confirmed stop on the link and in the row menu (%s, %s)",
+    async (locale, resume, hint, approval) => {
+      const user = userEvent.setup();
+      const p = props();
+      const g = group("device", "Work", 2);
+      const row = g.conversations[1];
+      if (!row?.title) throw new Error("Expected a titled row");
+      p.conversations.groups = [g];
+      p.conversations.activeId = row.id;
+      row.activity = "running";
+      row.pendingActions = ["approval"];
+      const sidebar = () => (
+        <DesignProvider locale={locale}>
+          <Sidebar {...p} />
+        </DesignProvider>
+      );
+      const { rerender } = render(sidebar());
+      const link = screen.getByRole("link", { name: row.title });
+      expect(link.querySelector('[data-icon="power"]')).toBeNull();
+      row.localProcess = { state: "stopped", resume };
+      rerender(sidebar());
+      expect(
+        screen.getByRole("link", {
+          name: row.title,
+          description: (s) => s.includes(hint) && s.includes(approval),
+        }),
+      ).toBe(link);
+      expect(link.querySelector('[data-part="state-dot"]')).toBeNull();
+      const avatar = link.querySelector(".cb-sidebar-agent");
+      expect(avatar?.querySelector('[data-icon="power"]')).toBeTruthy();
+      expect(avatar?.getAttribute("title")).toContain(hint);
+      expect(within(link).getByText(approval)).toBeTruthy();
+      link.focus();
+      await user.tab();
+      await user.keyboard("{Enter}");
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getByText(hint)).toBeTruthy();
+      expect(within(menu).getAllByRole("menuitem")).toHaveLength(3);
+      await user.keyboard("{Escape}");
+      delete row.localProcess;
+      rerender(sidebar());
+      expect(link.querySelector('[data-icon="power"]')).toBeNull();
+      expect(link.querySelector('[data-activity="running"]')).toBeTruthy();
+    },
+  );
+
   it("row state dot only for running and waiting", () => {
     const g = group("agt_a", "研究助手", 3);
     const [c1, c2, c3] = g.conversations as [

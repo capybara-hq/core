@@ -29,6 +29,7 @@ import {
   setFakeTargetOnCall,
 } from "../../../testing/fixtures/extensions/fake-conversation-target/src/index.js";
 import { EventLog } from "../../src/conversations/event-log.js";
+import { externalTurnEvent } from "../../src/conversations/events/external.js";
 import * as actionReader from "../../src/conversations/external/external-actions.js";
 import {
   EXTERNAL_CALLS_QUEUE,
@@ -790,6 +791,154 @@ describe("later calls", () => {
     await release();
     await waitFor(async () => (await echoes(id)).includes("echo: y"), 30_000, "the next send");
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["x", "y"]);
+  });
+
+  it("mirrors only bound completed context readings to the owner without deduplicating turns", async () => {
+    const id = await startConversation("context");
+    const first = (await eventsOf(id)).find((e) => e.type === "external_user_message");
+    if (!first) throw new Error("Missing admission");
+    const { messageId: turnId } = first.payload as { messageId: string };
+    const treeId = "tree";
+    const bound = { treeId, turnId };
+    const ended = { state: "ended" as const, ...bound };
+    const zero = { used: 0, total: 100 };
+    const over = { used: 105, total: 100 };
+    const failed = { ...bound, state: "failed" as const, code: "start_failed" as const };
+    const unbound = { state: "ended" as const, treeId };
+    const append = (events: ExternalEvent[]) =>
+      withOrgScope(orgId, () =>
+        fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
+      );
+    const completed: ExternalEvent = {
+      type: "external_turn",
+      payload: { ...ended, contextWindow: zero },
+    };
+    await append([completed]);
+    await append([completed]);
+    await append([
+      { type: "external_turn", payload: { ...ended, contextWindow: { ...over, extra: "drop" } } },
+      { type: "external_turn", payload: { ...failed, contextWindow: over } },
+      { type: "external_turn", payload: { ...unbound, contextWindow: over } },
+    ] as unknown as ExternalEvent[]);
+    const url = `/api/v1/orgs/${orgId}/conversations/${id}/events`;
+    expect((await other({ method: "GET", url })).statusCode).toBe(404);
+    const replay = await owner({ method: "GET", url });
+    expect(replay.statusCode, replay.body).toBe(200);
+    const { events } = replay.json() as { events: { type: string; payload: unknown }[] };
+    for (const rows of [await eventsOf(id), events]) {
+      expect(rows.filter((e) => e.type === "external_turn").map((e) => e.payload)).toStrictEqual([
+        { state: "ended" },
+        completed.payload,
+        completed.payload,
+        { ...ended, contextWindow: over },
+        failed,
+        unbound,
+      ]);
+    }
+  });
+
+  it("keeps permission closure and terminal delivery when optional context is malformed", async () => {
+    const id = await startConversation("close without usage");
+    const ids = { treeId: "tree", turnId: "turn" };
+    const requestId = "pending";
+    await withOrgScope(orgId, () =>
+      fakeTargetConversations().appendExternal({
+        orgId,
+        conversationId: id,
+        events: [
+          {
+            type: "external_request",
+            payload: {
+              ...ids,
+              requestId,
+              title: "Continue?",
+              options: [{ id: "yes", label: { zh: "是", en: "Yes" } }],
+            },
+          },
+          { type: "external_request_closed", payload: { requestId, reason: "turn_ended" } },
+          {
+            type: "external_turn",
+            payload: { ...ids, state: "ended", contextWindow: { used: 1, total: 0 } },
+          },
+        ],
+      }),
+    );
+    expect((await eventsOf(id)).slice(-2).map((e) => e.payload)).toStrictEqual([
+      { requestId, reason: "turn_ended" },
+      { ...ids, state: "ended" },
+    ]);
+    const late = await owner({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/${id}/external-requests/${requestId}`,
+      payload: { optionId: "yes" },
+    });
+    expect(errCode(late)).toBe("conversation.request_closed");
+  });
+
+  it("reads historical context through the events API without changing stored turns", async () => {
+    const id = await startConversation("history");
+    const ended = { state: "ended", treeId: "tree", turnId: "turn" };
+    const failed = { ...ended, state: "failed", code: "start_failed", diagnostic: "Unavailable" };
+    const unbound = { state: "ended", turnId: "turn" };
+    const valid = { used: 7, total: 8 };
+    const stored = [
+      { ...ended, contextWindow: { ...valid, extra: "drop" } },
+      { ...ended, contextWindow: { ...valid, used: "7" } },
+      { ...failed, contextWindow: valid },
+      { ...unbound, contextWindow: valid },
+    ];
+    // Seed the serialized rows directly to exercise reads independently of today's writer.
+    await sql`INSERT INTO capybara.conversation_events (conversation_id, org_id, seq, type, payload)
+      SELECT ${id}, ${orgId}, c.last_seq + n, 'external_turn', item
+      FROM capybara.conversations c,
+        jsonb_array_elements(${JSON.stringify(stored)}::jsonb) WITH ORDINALITY AS t(item, n)
+      WHERE c.id = ${id}`.execute(db);
+    const url = `/api/v1/orgs/${orgId}/conversations/${id}/events`;
+    const replay = await owner({ method: "GET", url });
+    expect(replay.statusCode, replay.body).toBe(200);
+    const { events } = replay.json() as { events: { payload: unknown }[] };
+    expect(events.slice(-stored.length).map((event) => event.payload)).toStrictEqual([
+      { ...ended, contextWindow: valid },
+      ended,
+      failed,
+      unbound,
+    ]);
+    expect((await eventsOf(id)).slice(-stored.length).map((event) => event.payload)).toStrictEqual(
+      stored,
+    );
+  });
+
+  it("decodes older and malformed stored terminals without inventing a context reading", () => {
+    const decode = (payload: unknown) =>
+      externalTurnEvent.parse({ type: "external_turn", payload }).payload;
+    const ended = { state: "ended", treeId: "tree", turnId: "turn" };
+    const valid = { used: 42, total: 40 };
+    expect(decode({ ...ended, contextWindow: { ...valid, extra: true } })).toStrictEqual({
+      ...ended,
+      contextWindow: valid,
+    });
+    for (const payload of [
+      { ...ended, state: "failed", code: "start_failed" },
+      { state: "ended", treeId: "tree" },
+      { state: "ended", turnId: "turn" },
+    ]) {
+      expect(decode({ ...payload, contextWindow: valid })).toStrictEqual(payload);
+    }
+    expect(decode(ended)).toStrictEqual(ended);
+    for (const contextWindow of [
+      null,
+      [],
+      "42",
+      { used: 0 },
+      Object.create(valid),
+      { ...valid, used: "42" },
+      { ...valid, used: -1 },
+      { ...valid, used: 1.5 },
+      { ...valid, total: 0 },
+      { ...valid, total: Number.MAX_SAFE_INTEGER + 1 },
+    ]) {
+      expect(decode({ ...ended, contextWindow })).toStrictEqual(ended);
+    }
   });
 
   it("replays the original request purpose only to its owner after duplicate delivery", async () => {

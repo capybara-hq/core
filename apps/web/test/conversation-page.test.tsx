@@ -76,7 +76,8 @@ function sidebarRefreshes() {
   const groups = JSON.stringify(keys.org("o1").conversationGroupsAll());
   return () => spy.mock.calls.filter(([f]) => JSON.stringify(f?.queryKey) === groups).length;
 }
-const input = (m = en) => screen.getByRole("combobox", { name: m.chat.inputLabel, hidden: true });
+const input = (m = en) =>
+  screen.getByLabelText(m.chat.inputLabel, { selector: "[contenteditable]" });
 const posts = (calls: Call[], path: string) =>
   calls.filter((c) => c.method === "POST" && c.url.split("?")[0] === path);
 
@@ -1159,6 +1160,78 @@ describe("the conversation page (ConversationPage)", () => {
       expect(writes[1]).toEqual(writes[0]);
     },
   );
+
+  it("a new ambiguous send retires the previous draft rejection", async () => {
+    let attempt = 0;
+    api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () => {
+        if (++attempt === 1)
+          return json(400, { error: { code: "validation_failed", message: "Invalid" } });
+        throw new TypeError("Connection reset");
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("draft");
+    await screen.findByText(en.errors.validation_failed);
+    await waitFor(() => expect(draftText()).toBe("draft"));
+    sendComposer(" revised");
+    await screen.findByText(en.chat.deliveryUnknown);
+    expect(screen.queryByText(en.errors.validation_failed)).toBeNull();
+    expect(attempt).toBe(2);
+  });
+
+  it("an ambiguous send leaves an independent stream failure visible", async () => {
+    api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: () => {
+        throw new TypeError("Connection reset");
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    act(() => FakeEventSource.instances[0]?.emit("error", { code: "auth.session_revoked" }));
+    await screen.findByText(en.errors.auth.session_revoked);
+    sendComposer("draft");
+    await screen.findByText(en.chat.deliveryUnknown);
+    expect(screen.getByText(en.errors.auth.session_revoked)).toBeTruthy();
+  });
+
+  it("retrying an older pending bubble does not clear the newer draft rejection", async () => {
+    let attempt = 0;
+    api({
+      [`GET ${BASE}/events`]: () => json(200, { events: [userMsg(1, "hi")] }),
+      [`POST ${BASE}/messages`]: (c) => {
+        if (++attempt === 1) throw new TypeError("Connection reset");
+        if (attempt === 2)
+          return json(400, { error: { code: "validation_failed", message: "Invalid" } });
+        if (attempt < 5) return json(403, { error: { code: "forbidden", message: "Forbidden" } });
+        const { clientMessageId } = bodyOf(c) as { clientMessageId: string };
+        return json(202, { event: userMsg(2, "original", { clientMessageId }) });
+      },
+    });
+    await renderChat();
+    await screen.findByText("hi");
+    sendComposer("original");
+    await screen.findByText(en.chat.deliveryUnknown);
+    sendComposer("newer");
+    await screen.findByText(en.errors.validation_failed);
+    const user = userEvent.setup();
+    for (const count of [3, 4]) {
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await screen.findByRole("button", { name: "Dismiss failed message" });
+      expect(attempt).toBe(count);
+      expect(screen.getByText(en.errors.forbidden).closest("[data-pending]")).toBeTruthy();
+      expect(screen.getByText(en.errors.validation_failed).closest("[data-pending]")).toBeNull();
+      expect(draftText()).toBe("newer");
+    }
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector("[data-pending]")).toBeNull());
+    expect(attempt).toBe(5);
+    expect(screen.getByText(en.errors.validation_failed)).toBeTruthy();
+    expect(draftText()).toBe("newer");
+  });
 
   it("an unconfirmed submission retries with the original id and leaves later text alone", async () => {
     let received = false;

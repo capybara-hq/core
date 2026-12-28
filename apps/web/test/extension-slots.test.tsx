@@ -146,7 +146,7 @@ describe("extension slots fail alone (review focus 3)", () => {
       es.emit("delta", { runId: "r1", step: 0, delta: "text", text: "streaming" });
     });
     expect(await screen.findByText("still streaming")).toBeTruthy();
-    expect(screen.getByRole("combobox", { name: "消息" }).getAttribute("contenteditable")).toBe(
+    expect(screen.getByRole("textbox", { name: "消息" }).getAttribute("contenteditable")).toBe(
       "true",
     );
     fail = false;

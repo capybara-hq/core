@@ -748,6 +748,11 @@
   column-gap: var(--cb-space-3);
   row-gap: var(--cb-space-1);
 }
+/* In a facts grid the available width depends on both label columns. Preserve full values. */
+.cb-kv[data-columns="2"][data-variant="facts"] .cb-kv-value {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .cb-kv[data-columns="2"] > .cb-kv-row {
   display: contents;
 }
@@ -2064,6 +2069,19 @@ a.cb-attachment:hover {
 }
 .cb-subsection[data-variant="flush"] > .cb-subsection-head {
   padding: var(--cb-space-3);
+}
+/* Long extension names wrap within the content column. Keep the action group intact. */
+.cb-subsection[data-variant="flush"] > .cb-subsection-head > .cb-subsection-heading {
+  flex-wrap: wrap;
+  row-gap: var(--cb-space-1);
+}
+.cb-subsection[data-variant="flush"] > .cb-subsection-head .cb-subsection-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cb-subsection[data-variant="flush"] > .cb-subsection-head .cb-subsection-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .cb-subsection[data-variant="flush"] + .cb-subsection[data-variant="flush"] {
   border-top: 1px solid var(--cb-line-soft);

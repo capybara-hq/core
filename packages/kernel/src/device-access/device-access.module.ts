@@ -1,6 +1,7 @@
 import { Module } from "@nestjs/common";
 import { DevicesModule } from "../devices/devices.module.js";
 import { ExtensionRegistryModule } from "../extensions/registry.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { PermissionAuthorityModule } from "../sandbox/permission-authority.module.js";
 import { SandboxProviderRegistryModule } from "../sandbox/providers.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
@@ -27,6 +28,7 @@ import { DEVICE_ACCESS_BACKEND, LISTING_HISTORY_BACKEND } from "./token.js";
   // PermissionAuthorityModule: the locks and the published config the host gate's admission reads
   // under
   imports: [
+    InvalidationHintsModule,
     SandboxModule,
     SandboxProviderRegistryModule,
     DevicesModule,

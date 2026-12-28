@@ -8,7 +8,6 @@ import {
   ItemList,
   ItemListItem,
   KeyValue,
-  LinkButton,
   Stack,
   Subsection,
   Text,
@@ -164,12 +163,22 @@ export function ExtensionBlock({
   // A subsection, not a card (spec §6.32): the contents sit on pages and in Dialogs, and the
   // permission rows already group with hairlines.
   return (
-    <Subsection title={extension.name} {...rowEnd(extension.mark, extension.end)}>
+    <Subsection
+      variant={stage === "detail" ? "flush" : "guide"}
+      title={extension.name}
+      {...rowEnd(extension.mark, extension.end)}
+    >
       <Stack gap={8}>
         {extension.keptVersion !== undefined && (
           <Text>{t("action.keep", { version: versionLabel(extension.keptVersion) })}</Text>
         )}
-        {rows.length > 0 && <KeyValue rows={rows} keyWidth="8ch" />}
+        {rows.length > 0 && (
+          <KeyValue
+            rows={rows}
+            keyWidth="8ch"
+            {...(stage === "detail" ? { variant: "facts" as const } : {})}
+          />
+        )}
         {note !== null && (
           <Text variant="small" tone="muted">
             {note}
@@ -213,9 +222,7 @@ export function ExtensionRowLink({
           {state}
         </Text>
       )}
-      <LinkButton density="dense" href={href}>
-        {t("open")}
-      </LinkButton>
+      <TextLink href={href}>{t("open")}</TextLink>
     </Stack>
   );
 }

@@ -526,7 +526,9 @@ describe("/p/[plugin]/[id]", () => {
   it("an unknown contribution says so", async () => {
     const browser = expectNoFirstPaintFetch();
     await renderRouteWithCache("/p/board/ghost", ROUTES);
-    expect(screen.getByText(en.errors.ui.not_found)).toBeTruthy();
+    expect(screen.getByText(en.notFound.description)).toBeTruthy();
+    expect(screen.getByRole("button", { name: en.notFound.back })).toBeTruthy();
+    expect(screen.queryByText(en.errors.ui.not_found)).toBeNull();
     await settle();
     expect(browser).toEqual([]);
   });

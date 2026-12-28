@@ -11,6 +11,7 @@
   "composer-editor.interaction.spec.ts": 29,
   "composer-frame.interaction.spec.ts": 8,
   "composer-menu-lead.interaction.spec.ts": 4,
+  "composer-usage.interaction.spec.ts": 5,
   "conversation.interaction.spec.ts": 92,
   "duo.spec.ts": 11,
   "fidelity.spec.ts": 224,
@@ -32,5 +33,6 @@
   "sidebar.interaction.spec.ts": 26,
   "silent-tool-disclosure.spec.ts": 18,
   "skeleton-alignment.spec.ts": 19,
-  "stream-rows.interaction.spec.ts": 6
+  "stream-rows.interaction.spec.ts": 6,
+  "touch-toast.interaction.spec.ts": 5
 }

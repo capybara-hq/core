@@ -162,7 +162,7 @@ function Harness({
 
 /** The composer's editor; a key reaches it with a caret (at the end unless a test placed one). */
 const textarea = () => {
-  const box = screen.getByRole("combobox", { name: "消息" });
+  const box = screen.getByLabelText("消息");
   if (
     editorOf(box)
       .getEditorState()
@@ -220,13 +220,26 @@ describe("ComposerMenu (anchored)", () => {
     expect(active()?.getAttribute("aria-selected")).toBe("true");
   });
 
-  it("closed: the textarea stays a collapsed combobox without an active row", () => {
+  it("closed: the editor is a multiline textbox without listbox attributes", () => {
     wrap(<Harness groups={slashGroups()} initial="" />);
     const ta = textarea();
-    expect(ta.getAttribute("aria-expanded")).toBe("false");
+    expect(ta.getAttribute("role")).toBe("textbox");
+    expect(ta.hasAttribute("aria-expanded")).toBe(false);
+    expect(ta.getAttribute("aria-multiline")).toBe("true");
     expect(ta.hasAttribute("aria-activedescendant")).toBe(false);
     expect(ta.hasAttribute("aria-controls")).toBe(false);
     expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
+  it("keeps one visual placeholder when the empty editor closes its attachment menu", () => {
+    wrap(<Harness kind="plus" groups={slashGroups()} initial="" />);
+    const editor = textarea();
+    expect(editor.getAttribute("role")).toBe("combobox");
+    expect(screen.getAllByText("输入消息")).toHaveLength(1);
+    key("Escape");
+    expect(textarea()).toBe(editor);
+    expect(editor.getAttribute("aria-placeholder")).toBe("输入消息");
+    expect(screen.getAllByText("输入消息")).toHaveLength(1);
   });
 
   it("↑↓ move the active row, skipping disabled rows and wrapping", () => {

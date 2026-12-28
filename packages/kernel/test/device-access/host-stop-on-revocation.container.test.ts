@@ -33,7 +33,7 @@ import {
 } from "../../src/device-access/device-access.service.js";
 import { hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
-import { LocalAdmissions } from "../../src/device-access/local-admissions.js";
+import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
@@ -48,8 +48,13 @@ import {
   type RevisionIdentity,
 } from "../../src/extensions/revision-grants.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { publishConversationState } from "../../src/invalidation/audiences.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -61,6 +66,7 @@ import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
 import {
   createOrgWithProviders,
   enableExtensions,
+  gate,
   PW,
   runConfig,
   session,
@@ -658,7 +664,7 @@ async function localStart(reply: (admission: ServiceAdmission) => unknown = () =
     received.push(admission);
     return {
       ok: true,
-      result: { body: Buffer.from(JSON.stringify(reply(admission))).toString("base64") },
+      result: { body: Buffer.from(JSON.stringify(await reply(admission))).toString("base64") },
     };
   };
   m.machine.onRequest(respond);
@@ -974,6 +980,360 @@ it.each(["deny", "expire"])("closes the first start without dispatch on %s", asy
   await checkState("ended");
 });
 
+function latestLaunch(conversationId: string) {
+  return db
+    .selectFrom("device_local_launches")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .executeTakeFirst();
+}
+
+function stateHints() {
+  const spies = [a, b].map((k) => vi.spyOn(k.app.get(InvalidationHints), "publish"));
+  onTestFinished(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+  return () =>
+    spies.flatMap((spy) =>
+      spy.mock.calls
+        .filter(([, hint]) => hint.kind === "conversation-state")
+        .map(([topics]) => topics),
+    );
+}
+
+function reportDeath(
+  { conversationId, service, placementId, treeId }: ServiceAdmission,
+  resume?: unknown,
+) {
+  return withOrgScope(orgId, () =>
+    a.app.get(ExternalConversationsService).appendExternal(
+      "local-agents",
+      {
+        orgId,
+        conversationId,
+        events: [
+          {
+            type: "tree_ended",
+            payload: {
+              treeId,
+              service,
+              placementId,
+              reason: "exited",
+              ...(resume !== undefined && { resume }),
+            },
+          },
+        ],
+      },
+      () => {},
+    ),
+  );
+}
+
+it("keeps death before acceptance and ignores a late death during a replacement launch", async () => {
+  const gates = [gate(), gate()];
+  let attempt = 0;
+  const { first, second, decisions, pending, conversationId, received, url, delivered } =
+    await localStart(async () => {
+      await gates[attempt++]?.promise;
+      return { ok: true };
+    });
+  const hints = stateHints();
+  try {
+    const approved = await second({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: true },
+    });
+    expect(approved.statusCode, approved.body).toBe(201);
+    const launch = await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
+    await reportDeath(launch);
+    await reportDeath(launch, "attempt");
+    expect(hints()).toEqual([]);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      tree_id: launch.treeId,
+      outcome: null,
+      resume: "unknown",
+      death_reported: true,
+    });
+    gates[0]?.open();
+    await waitFor(() => delivered(1), 30000, "first receipt");
+    await waitFor(
+      async () => (await latestLaunch(conversationId))?.stop_acknowledged,
+      30000,
+      "exact stop",
+    );
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      outcome: "accepted",
+      death_reported: true,
+    });
+    const owner = [acctTopic(launch.accountId)];
+    expect(hints()).toEqual([owner]);
+    const sent = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text: "next", clientMessageId: randomUUID() },
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const next = await waitFor(async () => received[1] ?? null, 30000, "replacement dispatch");
+    expect(next.treeId).not.toBe(launch.treeId);
+    await reportDeath(launch);
+    const pendingLaunch = {
+      tree_id: next.treeId,
+      resume: null,
+      outcome: null,
+      death_reported: false,
+      stop_acknowledged: false,
+    };
+    expect(await latestLaunch(conversationId)).toMatchObject(pendingLaunch);
+    gates[1]?.open();
+    await Promise.all([
+      reportDeath(launch),
+      waitFor(() => delivered(2), 30000, "replacement receipt"),
+    ]);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      ...pendingLaunch,
+      outcome: "accepted",
+    });
+    expect(hints()).toEqual([owner, owner]);
+    await reportDeath(next, "attempt");
+    await reportDeath(next, "new_conversation");
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      resume: "attempt",
+      death_reported: true,
+    });
+    expect(hints()).toEqual([owner, owner, owner]);
+  } finally {
+    for (const g of gates) g.open();
+  }
+});
+
+async function acknowledgedLaunch() {
+  const start = await localStart();
+  const { first, decisions, pending, delivered, conversationId, received, accountId } = start;
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "initial admission");
+  const launch = received[0];
+  if (!launch) throw Error("No launch");
+  const hints = stateHints();
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      await endLocalTree(a.app.get(KernelDb).db, a.app.get(OutboxService), launch, launch);
+    }),
+  );
+  await waitFor(
+    async () => (await latestLaunch(conversationId))?.stop_acknowledged && hints().length > 0,
+    30000,
+    "exact stop hint",
+  );
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  const owner = [acctTopic(accountId)];
+  expect(hints()).toEqual([owner]);
+  return { ...start, launch, hints, owner };
+}
+
+async function pruneStoppedBinding(treeId: string) {
+  await db
+    .updateTable("device_work_bindings")
+    .set({ stopped_at: sql<Date>`clock_timestamp()-interval '1 hour'` })
+    .where("org_id", "=", orgId)
+    .where("tree_id", "=", treeId)
+    .execute();
+  await withOrgScope(orgId, () => b.app.get(GrantRepair).repair(orgId));
+  expect(
+    await db
+      .selectFrom("device_work_bindings")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("tree_id", "=", treeId)
+      .execute(),
+  ).toHaveLength(0);
+}
+
+it("keeps the stop acknowledgement without a resume hint when the first death arrives after pruning", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  await pruneStoppedBinding(launch.treeId);
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: launch.treeId,
+    outcome: "accepted",
+    stop_acknowledged: true,
+    death_reported: false,
+    resume: null,
+  });
+  expect(hints()).toEqual([owner]);
+});
+
+it("publishes a late disposition after commit only and freezes the first matched report", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  const queued = vi.spyOn(a.app.get(InvalidationHints), "publishAfterCommit");
+  onTestFinished(() => {
+    queued.mockRestore();
+  });
+  const report = (rollback: boolean) =>
+    withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        queued.mockClear();
+        await reportDeath(launch, "new_conversation");
+        expect(queued).toHaveBeenCalledWith(owner, { kind: "conversation-state" });
+        expect(hints()).toEqual([owner]);
+        if (rollback) throw Error("rollback");
+        publishConversationState(a.app.get(InvalidationHints), launch.accountId);
+      }),
+    );
+  await expect(report(true)).rejects.toThrow("rollback");
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  expect(hints()).toEqual([owner]);
+  await report(false);
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    death_reported: true,
+    resume: "new_conversation",
+  });
+  expect(hints()).toEqual([owner, owner]);
+});
+
+it("freezes invalid resume evidence as unknown after acknowledgement without another hint", async () => {
+  const { launch, conversationId, hints, owner } = await acknowledgedLaunch();
+  await reportDeath({ ...launch, placementId: randomUUID() }, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({ death_reported: false, resume: null });
+  await reportDeath(launch, { resume: "attempt" });
+  await reportDeath(launch, "attempt");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    death_reported: true,
+    resume: "unknown",
+    stop_acknowledged: true,
+  });
+  expect(hints()).toEqual([owner]);
+});
+
+it("serializes a first delayed death with a replacement on another replica", async () => {
+  const { launch, conversationId, hints, owner, first, url, delivered, received } =
+    await acknowledgedLaunch();
+  const admissions = b.app.get(LocalAdmissions);
+  const prepare = admissions.prepare.bind(admissions);
+  const spy = vi.spyOn(admissions, "prepare");
+  onTestFinished(() => {
+    spy.mockRestore();
+  });
+  let holder: number | undefined;
+  const release = gate();
+  spy.mockImplementationOnce((...args) =>
+    b.app.get(TransactionHost).run(async () => {
+      const result = await prepare(...args);
+      holder = (
+        await sql<{ pid: number }>`select pg_backend_pid() pid`.execute(b.app.get(KernelDb).db)
+      ).rows[0]?.pid;
+      await release.promise;
+      return result;
+    }),
+  );
+  try {
+    const sent = await first({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text: "next", clientMessageId: randomUUID() },
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const pid = await waitFor(async () => holder, 30000, "replacement before commit");
+    const death = reportDeath(launch, "attempt");
+    await waitFor(
+      async () =>
+        (
+          await sql`SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%conversations%'`.execute(
+            raw,
+          )
+        ).rows.length > 0,
+      10000,
+      "mirror blocked on reservation",
+    );
+    expect(hints()).toEqual([owner]);
+    release.open();
+    await Promise.all([death, waitFor(() => delivered(2), 30000, "replacement")]);
+    expect(received[1]?.treeId).not.toBe(launch.treeId);
+    expect(await latestLaunch(conversationId)).toMatchObject({
+      tree_id: received[1]?.treeId,
+      death_reported: false,
+      resume: null,
+      stop_acknowledged: false,
+    });
+    expect(hints()).toEqual([owner, owner]);
+  } finally {
+    release.open();
+  }
+});
+
+it("clears stale launch evidence atomically when an older writer replaces a tree", async () => {
+  const { first, decisions, pending, conversationId, delivered } = await localStart();
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "admitted launch");
+  const before = await latestLaunch(conversationId);
+  if (!before) throw Error("Missing local launch");
+  const replace = async (rollback: boolean) =>
+    raw.transaction().execute(async (tx) => {
+      const scoped = legacyDbFor(tx);
+      const read = () =>
+        scoped
+          .selectFrom("device_local_launches")
+          .selectAll()
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .executeTakeFirst();
+      await scoped
+        .updateTable("device_work_bindings")
+        .set({ status: "stopped", stopped_at: new Date() })
+        .where("org_id", "=", orgId)
+        .where("id", "=", before.binding_id)
+        .execute();
+      expect(await read()).toEqual(before);
+      const {
+        org_id,
+        device_id,
+        account_id,
+        instance_id,
+        conversation_id,
+        machine_id,
+        epoch,
+        placement_id,
+        service,
+      } = before;
+      await scoped
+        .insertInto("device_work_bindings")
+        .values({
+          org_id,
+          device_id,
+          account_id,
+          instance_id,
+          conversation_id,
+          machine_id,
+          epoch,
+          placement_id,
+          service,
+          id: randomUUID(),
+          tree_id: randomUUID(),
+          required_scope: "{}",
+          status: "dispatching",
+        })
+        .execute();
+      expect(await read()).toBeUndefined();
+      if (rollback) throw Error("abort reservation");
+    });
+  await expect(replace(true)).rejects.toThrow("abort reservation");
+  expect(await latestLaunch(conversationId)).toEqual(before);
+  await replace(false);
+  expect(await latestLaunch(conversationId)).toBeUndefined();
+});
+
 it("allows one settled tree_gone relaunch and closes the second refusal", async () => {
   let launched = false;
   const { second, decisions, pending, received, delivered, redeliver, url, conversationId } =
@@ -1008,6 +1368,11 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   await redeliver(2);
   expect(received.map((a) => a.action.kind)).toEqual(["launch", "turn", "launch"]);
   expect(received[2]?.treeId).not.toBe(received[1]?.treeId);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: received[2]?.treeId,
+    outcome: "tree_gone",
+    death_reported: false,
+  });
   const refused = received[1]?.action;
   if (refused?.kind !== "turn") throw Error("Missing refused turn");
   expect(received[2]?.action).toMatchObject({ messageId: refused.messageId });
@@ -1277,6 +1642,11 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .where("placement_id", "=", wrongPlacement)
       .execute(),
   ).toEqual([]);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: launch.treeId,
+    death_reported: false,
+    stop_acknowledged: false,
+  });
   const send = await second({
     method: "POST",
     url: `${url}/${conversationId}/messages`,
@@ -1472,21 +1842,7 @@ it("delivers the owner's exact local launch and answer across replicas and fence
         30000,
         "terminal tree settlement",
       );
-      await db
-        .updateTable("device_work_bindings")
-        .set({ stopped_at: sql<Date>`clock_timestamp()-interval '1 hour'` })
-        .where("org_id", "=", orgId)
-        .where("tree_id", "=", treeId)
-        .execute();
-      await withOrgScope(orgId, () => b.app.get(GrantRepair).repair(orgId));
-      expect(
-        await db
-          .selectFrom("device_work_bindings")
-          .select("id")
-          .where("org_id", "=", orgId)
-          .where("tree_id", "=", treeId)
-          .execute(),
-      ).toHaveLength(0);
+      await pruneStoppedBinding(treeId);
     }
     await withOrgScope(orgId, () =>
       mirror.appendExternal(
@@ -1547,6 +1903,12 @@ it("delivers the owner's exact local launch and answer across replicas and fence
       .where("request_id", "=", staleId)
       .execute(),
   ).toEqual([]);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: treeId,
+    outcome: "accepted",
+    death_reported: true,
+    stop_acknowledged: true,
+  });
   // Once the old tree has stopped, only a new explicit decision restores authority.
   // Archiving a waiting_for_stop marker must not promote the rejected choice.
   for (const archived of [true, false]) {
@@ -1571,8 +1933,18 @@ it("delivers the owner's exact local launch and answer across replicas and fence
 });
 
 it("retains only the archived personal choice and pins the next message to its fresh confirmation", async () => {
-  const { first, second, deviceId, url, conversationId, decisions, pending, delivered, service } =
-    await localStart();
+  const {
+    first,
+    second,
+    deviceId,
+    url,
+    conversationId,
+    decisions,
+    pending,
+    delivered,
+    service,
+    received,
+  } = await localStart();
   const approved = await first({
     method: "POST",
     url: decisions,
@@ -1611,6 +1983,12 @@ it("retains only the archived personal choice and pins the next message to its f
     30000,
     "archived tree settlement",
   );
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    mode_revision: 1,
+    outcome: "accepted",
+    death_reported: false,
+    stop_acknowledged: true,
+  });
   const restored = await detail();
   expect(restored).toMatchObject({
     modeRevision: 2,
@@ -1647,6 +2025,18 @@ it("retains only the archived personal choice and pins the next message to its f
     .where("type", "=", "external_user_message")
     .execute();
   expect(events).toHaveLength(2);
+  await waitFor(() => delivered(2), 30000, "authorized replacement");
+  const previous = received[0];
+  if (!previous) throw Error("Missing archived tree");
+  // Its first death notice arrives after a different tree has taken over.
+  await reportDeath(previous);
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: received[1]?.treeId,
+    mode_revision: 4,
+    outcome: "accepted",
+    death_reported: false,
+    stop_acknowledged: false,
+  });
 });
 
 it("does not offer a retained mode when archive dropped the initial launch", async () => {
@@ -1658,6 +2048,7 @@ it("does not offer a retained mode when archive dropped the initial launch", asy
   }
   await redeliver(1);
   await waitFor(() => delivered(-1), 30000, "dropped start");
+  expect(await latestLaunch(conversationId)).toBeUndefined();
   const detail = await second({ method: "GET", url: path });
   expect(detail.json().conversation.external).toMatchObject({
     modeRevision: 2,

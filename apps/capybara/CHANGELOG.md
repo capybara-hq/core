@@ -1,5 +1,25 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.270
+
+### Patch Changes
+
+- c2a8645: Sort organization extensions by page language so the browser preserves the server's card order during hydration.
+- 6204019: Retain the latest local agent launch and its confirmed end across replicas and cleanup of stopped work.
+- Updated dependencies [6204019]
+  - @capybara-hq/kernel@0.1.0-rc.236
+
+## 0.1.0-rc.269
+
+### Patch Changes
+
+- a675907: Show pending approvals and questions on conversations and collapsed locations for the person who can act. Keep unclassified requests generic and preserve the existing permission checks when answering.
+- c8d5893: Group conversations across agents by device and working directory. Start a new chat from a group with its location preselected and rechecked before sending.
+- Updated dependencies [a675907]
+- Updated dependencies [c8d5893]
+- Updated dependencies [15c84a5]
+  - @capybara-hq/kernel@0.1.0-rc.235
+
 ## 0.1.0-rc.268
 
 ### Patch Changes

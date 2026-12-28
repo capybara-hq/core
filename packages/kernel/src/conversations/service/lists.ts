@@ -17,7 +17,7 @@ import {
   visibleConversations,
 } from "../conversation-lists.js";
 import { TARGET_POINT } from "../external/external-calls.js";
-import { attachPendingActions } from "../list-actions.js";
+import { attachSidebarHints } from "../list-actions.js";
 import { toUsage, toView, usageSums } from "./sql-helpers.js";
 import {
   COLUMNS,
@@ -106,7 +106,7 @@ export async function listMineConversations(
   const page = rows.slice(0, opts.limit);
   const conversations = await listRows(host, orgId, accountId, page);
   if (opts.locationKey) {
-    await attachPendingActions(host.db, scope, opts, { conversations });
+    await attachSidebarHints(host.db, scope, opts, { conversations });
   }
   const last = page.at(-1);
   const next = rows.length > opts.limit ? (last?.row_cursor ?? last?.id ?? null) : null;
@@ -186,7 +186,7 @@ export async function listConversationGroups(
       .executeTakeFirst();
     if (!anchor) return { ...summary, groups, next: null, cursorMissing: true };
   }
-  await attachPendingActions(host.db, scope, opts, { groups });
+  await attachSidebarHints(host.db, scope, opts, { groups });
   return { ...summary, groups, next };
 }
 

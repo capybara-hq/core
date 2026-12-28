@@ -6,7 +6,9 @@ import { ExtensionDeviceAccessModule } from "../device-access/device-access.modu
 import { DeviceStreamViewers } from "../device-access/viewer.js";
 import { DialInModule } from "../dial-in/dial-in.module.js";
 import { DialInGateway } from "../dial-in/gateway.js";
+import { GatewayObservations } from "../dial-in/gateway-observations.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
+import { InvalidationHintsModule } from "../invalidation/invalidation-hints.module.js";
 import { SandboxModule } from "../sandbox/sandbox.module.js";
 import { ServiceNetworksModule } from "../sandbox/service-networks.js";
 import { GatewayRole } from "./gateway-role.js";
@@ -24,11 +26,19 @@ import { GatewayRole } from "./gateway-role.js";
     ChannelsModule,
     ExtensionsModule,
     DialInModule,
+    InvalidationHintsModule,
     SandboxModule,
     ServiceNetworksModule,
     ExtensionDeviceAccessModule,
   ],
-  providers: [ChannelSupervisor, ChannelWebhooks, DialInGateway, DeviceStreamViewers, GatewayRole],
+  providers: [
+    ChannelSupervisor,
+    ChannelWebhooks,
+    GatewayObservations,
+    DialInGateway,
+    DeviceStreamViewers,
+    GatewayRole,
+  ],
   exports: [GatewayRole],
 })
 export class GatewayModule {}

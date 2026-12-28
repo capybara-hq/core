@@ -532,6 +532,25 @@
   font: inherit;
   cursor: pointer;
 }
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-toast-msg {
+    overflow-wrap: anywhere;
+  }
+  .cb-toast-action {
+    min-width: var(--cb-touch-hit);
+    min-height: var(--cb-touch-hit);
+    padding-inline: var(--cb-space-4);
+  }
+  /* Compact Web can place the first page action 52px below the toast's top.
+     Let the 44px targets use the vertical padding, leaving 2px at either edge
+     including the border. Text keeps its inset and can grow to more lines. */
+  @media (width < 600px) {
+    .cb-toast:not([data-kind="progress"]) .cb-toast-close,
+    .cb-toast-action {
+      margin-block: -7px;
+    }
+  }
+}
 .cb-toast-bar {
   display: flex;
   grid-column: 2;
