@@ -1004,7 +1004,7 @@ export class ProviderRegistry {
         info.embedding?.maxInputTokens,
         assertTitleMapping &&
           (async (checkOwner, signal) => {
-            // Listing may wait on a vendor. Finish it before checking the owner one last time.
+            // Listing may wait on a vendor. Recheck ownership before refreshing the binding.
             const current = await this.lookup(orgId, ref, "chat");
             await checkOwner(signal);
             const live = this.providers().find((entry) => entry.plugin === ref.provider);
@@ -1016,6 +1016,8 @@ export class ProviderRegistry {
               this.assertProviderAvailable(ref.provider),
               this.assertModelEnabled(orgId, ref.provider, ref.model),
             ]);
+            // Seal admission after the final config read. Only synchronous checks remain.
+            await checkOwner(signal);
             // list() wraps implementations per call, so compare the owning instance instead.
             // Cache digests mask credentials. Compare effective config privately as well.
             if (

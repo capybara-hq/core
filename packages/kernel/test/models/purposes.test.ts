@@ -1017,7 +1017,7 @@ describe("local title requests", () => {
     await put(ent, adminUrl("title"), J);
     const { send, order, budget, scope, run, localTitleAccess } = fixture();
     await expect(send()).resolves.toMatchObject({ model: "eval-j", usage: { inputTokens: 100 } });
-    expect(order).toEqual(["access", "policy", "budget", "beforeSend", "access"]);
+    expect(order).toEqual(["access", "policy", "budget", "beforeSend", "access", "access"]);
     expect(budget.mock.calls).toEqual([[orgId, { conversationId: scope.conversationId }]]);
     expect(localTitleAccess).toHaveBeenCalledWith(scope, expect.any(AbortSignal));
     expect(run).toHaveBeenCalledWith(
@@ -1140,6 +1140,23 @@ describe("local title requests", () => {
     expect(evalModelState().requests).toHaveLength(0);
   });
 
+  it("does not send or bill if the final config read outlives owner access", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, localTitleAccess } = fixture();
+    localTitleAccess.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      const configs = k.app.get(EffectiveConfigs);
+      const get = configs.get.bind(configs);
+      vi.spyOn(configs, "get").mockImplementationOnce(async (org, plugin) => {
+        const config = await get(org, plugin);
+        localTitleAccess.mockResolvedValue(false);
+        return config;
+      });
+      return true;
+    });
+    await expect(send()).rejects.toThrow("Local title access withdrawn");
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
   it("does not send or bill when the same provider changes config during the owner check", async () => {
     await put(ent, adminUrl("title"), J);
     const { send, localTitleAccess } = fixture();
@@ -1155,7 +1172,7 @@ describe("local title requests", () => {
     expect(evalModelState().requests).toHaveLength(0);
   });
 
-  it("does not send or bill a model disabled during the final owner check", async () => {
+  it("does not send or bill a model disabled during the post-listing owner check", async () => {
     await put(ent, adminUrl("title"), J);
     const { send, localTitleAccess } = fixture();
     localTitleAccess.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
