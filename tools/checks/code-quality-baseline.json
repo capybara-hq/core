@@ -1139,10 +1139,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/db/extension-login-provisioner.ts": {
-    "lines": 831,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/db/kernel-schema.ts": {
     "lines": 4222
   },
@@ -1158,11 +1154,6 @@
   },
   "packages/kernel/src/device-access/local-admissions.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/device-access/viewer.ts": {
-    "lines": 1065,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
   },
   "packages/kernel/src/devices/delegations.service.ts": {
     "complexFunctions": 1
@@ -1214,9 +1205,6 @@
   },
   "packages/kernel/src/erasure/e2b-inventory.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/errors.ts": {
-    "lines": 934
   },
   "packages/kernel/src/evals/recorded-tools.ts": {
     "complexFunctions": 1
