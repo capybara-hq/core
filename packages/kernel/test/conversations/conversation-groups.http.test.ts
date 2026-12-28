@@ -5,6 +5,7 @@ import { sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { KernelConfigSchema } from "../../src/config/schema.js";
 import { ConversationsService } from "../../src/conversations/conversations.service.js";
+import { type AppendEvent, EventLog } from "../../src/conversations/event-log.js";
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { Account, AccountsService } from "../../src/identity/accounts.js";
@@ -214,6 +215,16 @@ describe("GET /conversations/groups", () => {
     const older = await createConv(req, orgId, agent);
     const newer = await createConv(req, orgId, agent);
     const elsewhere = await createConv(req, orgId, agent);
+    const seq = await withOrgScope(orgId, async () => {
+      const log = k.app.get(EventLog);
+      const answer: AppendEvent = {
+        type: "assistant_message",
+        payload: { step: 0, content: [{ type: "text", text: "done" }], stopReason: "end_turn" },
+      };
+      await log.append(elsewhere, [answer]);
+      return (await log.append(older, [answer]))[0]?.seq;
+    });
+    expect(seq).toBeDefined();
     for (const [i, id] of [older, newer, elsewhere].entries()) {
       await bind(id, laptop, id === elsewhere ? "/other" : "/repo");
       await db
@@ -238,21 +249,32 @@ describe("GET /conversations/groups", () => {
     );
 
     const first = await groups(req, orgId, "?perGroup=1&limit=1");
-    expect(first.groups[0]?.conversations[0]?.id).toBe(elsewhere);
+    expect(first.groups[0]?.conversations[0]).toMatchObject({ id: elsewhere, unread: true });
     expect(JSON.stringify(first)).not.toContain("pendingActions");
     const query = `?perGroup=1&limit=1&after=${first.next}`;
     const page = await groups(req, orgId, query);
     const group = page.groups[0];
     expect(group).toMatchObject({
       pendingActions: ["approval", "question"],
-      conversations: [{ id: newer }],
+      conversations: [{ id: newer, unread: false }],
     });
     expect(group?.conversations[0]).not.toHaveProperty("pendingActions");
     const more = `?locationKey=${group?.key}&after=${group?.next}`;
     const overflow = await list(req, orgId, more);
     expect(overflow.conversations).toMatchObject([
-      { id: older, pendingActions: ["approval", "question"] },
+      { id: older, unread: true, pendingActions: ["approval", "question"] },
     ]);
+    const receipt = await req({
+      method: "POST",
+      url: `/api/v1/orgs/${orgId}/conversations/${older}/read-position`,
+      payload: { seq },
+    });
+    expect(receipt.statusCode, receipt.body).toBe(204);
+    expect(await groups(req, orgId, query)).toEqual(page);
+    expect(await list(req, orgId, more)).toEqual({
+      ...overflow,
+      conversations: [{ ...overflow.conversations[0], unread: false }],
+    });
     expect(JSON.stringify(overflow)).not.toContain("Not for the sidebar");
     expect(JSON.stringify(await groups(req, orgId, "?q=Latest"))).not.toContain("pendingActions");
     expect((await groups(req, orgId, "?state=waiting")).groups).toMatchObject([
@@ -275,6 +297,7 @@ describe("GET /conversations/groups", () => {
       expect(pat.statusCode, pat.body).toBe(200);
       expect(pat.body).toContain(suffix === more ? older : newer);
       expect(pat.body).not.toContain("pendingActions");
+      expect(pat.body).not.toContain('"unread"');
     }
     await sql`UPDATE capybara.approvals SET status='cancelled' WHERE run_id=${run}`.execute(db);
     expect((await groups(req, orgId, query)).groups[0]).toMatchObject({
@@ -730,6 +753,34 @@ describe("GET /conversations/groups", () => {
       true,
     );
     expect(large.count).toBeLessThanOrEqual(small.count);
+    const expanded = async (key: string, after: string, limit: number) => {
+      let count = 0;
+      const sink = (value: unknown) => {
+        const event = value as KernelQueryDiagnostic;
+        if (event.callId === "expanded" && !event.wait) count++;
+      };
+      kernelQueryDiagnostics.subscribe(sink);
+      try {
+        const page = await traceKernelQueries("expanded", () =>
+          withOrgScope(orgId, () =>
+            k.app
+              .get(ConversationsService)
+              .listMine(orgId, owner.id, { limit, after, locationKey: key, interactive: true }),
+          ),
+        );
+        expect(page.conversations).toHaveLength(limit);
+        expect(page.conversations.every((c) => c.unread === false)).toBe(true);
+        return count;
+      } finally {
+        kernelQueryDiagnostics.unsubscribe(sink);
+      }
+    };
+    for (const g of large.page.groups.slice(0, 3)) {
+      if (!g.next) throw new Error("Missing overflow cursor");
+      const one = await expanded(g.key, g.next, 1);
+      expect(one).toBeGreaterThan(0);
+      expect(await expanded(g.key, g.next, 45)).toBeLessThanOrEqual(one);
+    }
   });
 
   it("the partial index exists (migration)", async () => {

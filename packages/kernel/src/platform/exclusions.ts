@@ -1,11 +1,8 @@
 export type ExclusionCategory = "human-only" | "secret" | "transport" | "internal";
 
+type Exclusion = { route: string; category: ExclusionCategory; reason: string };
 /** Permanent route exclusions for the Platform tool, enforced by check:platform-ops (spec §9). */
-export const PLATFORM_EXCLUSIONS: readonly {
-  route: string;
-  category: ExclusionCategory;
-  reason: string;
-}[] = [
+export const PLATFORM_EXCLUSIONS: readonly Exclusion[] = [
   {
     route: "POST /api/v1/orgs/:orgId/devices/:id/machines/:machineId/revoke",
     category: "human-only",
@@ -80,13 +77,17 @@ export const PLATFORM_EXCLUSIONS: readonly {
   {
     route: "PUT /api/v1/admin/capability-availability/:point/:extension",
     category: "human-only",
-    reason:
-      "Provider switches change what deployments can execute and require a super admin session",
+    reason: "Changing which providers can run requires a super admin session.",
   },
   {
     route: "PUT /api/v1/orgs/:orgId/capability-availability/:point/:extension",
     category: "human-only",
     reason: "Provider switches change what the org can execute and require an org admin session",
+  },
+  {
+    route: "POST /api/v1/orgs/:orgId/conversations/:id/read-position",
+    category: "human-only",
+    reason: "Only the interactive owner's UI can report seeing a reply.",
   },
   {
     route: "GET /api/v1/orgs/:orgId/conversations/:id/permissions",
@@ -137,8 +138,7 @@ export const PLATFORM_EXCLUSIONS: readonly {
   {
     route: "GET /api/v1/admin/account-erasures/:workId",
     category: "human-only",
-    reason:
-      "Only the super admin's human session can read a receipt. The status operation opens its web page.",
+    reason: "Only a signed-in super admin can view the receipt linked from status.",
   },
   {
     route: "GET /api/v1/admin/erasure-requests/:workId",
