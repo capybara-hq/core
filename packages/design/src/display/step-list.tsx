@@ -20,8 +20,28 @@ export type Step = {
  * centered with the row: 已完成 when done, else the step's `action` (a button or the reason it
  * waits); there is no "to do" label (the mark and the action say it).
  */
-export function StepList({ steps, inset = "page" }: { steps: Step[]; inset?: "page" | "card" }) {
+function StepEnd({ step }: { step: Step }) {
   const t = useDesignT();
+  if (step.done) {
+    return (
+      <span className="cb-checklist-end" data-part="checklist-end">
+        <Text variant="small" tone="muted">
+          {t("template.done")}
+        </Text>
+      </span>
+    );
+  }
+  if (step.action) {
+    return (
+      <span className="cb-checklist-end" data-part="checklist-end">
+        {step.action}
+      </span>
+    );
+  }
+  return <span className="cb-sr-only">{t("template.todo")}</span>;
+}
+
+export function StepList({ steps, inset = "page" }: { steps: Step[]; inset?: "page" | "card" }) {
   return (
     <ol className="cb-checklist" data-inset={inset}>
       {steps.map((s, i) => (
@@ -41,19 +61,7 @@ export function StepList({ steps, inset = "page" }: { steps: Step[]; inset?: "pa
               {s.description}
             </Text>
           </span>
-          {s.done ? (
-            <span className="cb-checklist-end" data-part="checklist-end">
-              <Text variant="small" tone="muted">
-                {t("template.done")}
-              </Text>
-            </span>
-          ) : s.action ? (
-            <span className="cb-checklist-end" data-part="checklist-end">
-              {s.action}
-            </span>
-          ) : (
-            <span className="cb-sr-only">{t("template.todo")}</span>
-          )}
+          <StepEnd step={s} />
         </li>
       ))}
     </ol>

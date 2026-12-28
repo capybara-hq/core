@@ -1,5 +1,12 @@
 import * as RD from "@radix-ui/react-dialog";
-import { type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { Segmented } from "../display/tabs";
 import { Icon } from "../icons/icon";
@@ -135,30 +142,7 @@ export function AccountSheet({
   const signOut = () => {
     if (!popOverlaysThen(data.onSignOut)) data.onSignOut();
   };
-  const orgRow =
-    data.orgName === null ? null : data.orgMenu && data.orgMenu.length > 0 ? (
-      <Menu
-        items={closingAfter(data.orgMenu, done)}
-        label={t("account.org")}
-        trigger={
-          <SheetRow
-            icon="building"
-            label={t("account.org")}
-            value={data.orgName}
-            chevron
-            part="account-org"
-          />
-        }
-      />
-    ) : (
-      <SheetRow
-        static
-        icon="building"
-        label={t("account.org")}
-        value={data.orgName}
-        part="account-org"
-      />
-    );
+  const orgRow = renderAccountOrgRow(data, done, t);
   return (
     <RD.Root open={open} onOpenChange={onOpenChange}>
       <BottomSheetContent
@@ -167,34 +151,12 @@ export function AccountSheet({
         onDismiss={() => onOpenChange(false)}
       >
         {level && hasMore ? (
-          // biome-ignore lint/a11y/noStaticElementInteractions: the rows inside are the controls; this only observes their clicks
-          // biome-ignore lint/a11y/useKeyWithClickEvents: a row's Enter fires the same click
-          <div className="cb-account" data-part="account-more-level" onClick={onClick}>
-            <SheetGroup part="account-more-back-group">
-              <SheetRow
-                ref={levelBack}
-                icon="arrow-left"
-                label={t("account.back")}
-                part="account-more-back"
-                // the level's way back stays in the sheet: not a pick that closes it
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setLevel(false);
-                }}
-              />
-            </SheetGroup>
-            <SheetGroup label={t("account.more")} part="account-more-items">
-              {more.map((m) => (
-                <SheetRow
-                  key={m.id}
-                  href={m.href}
-                  icon={m.icon}
-                  label={m.label}
-                  part="account-more-item"
-                />
-              ))}
-            </SheetGroup>
-          </div>
+          <AccountMoreLevel
+            more={more}
+            levelBack={levelBack}
+            onBack={() => setLevel(false)}
+            onClick={onClick}
+          />
         ) : (
           /* biome-ignore lint/a11y/noStaticElementInteractions: the rows inside are the controls; this only observes their clicks */
           /* biome-ignore lint/a11y/useKeyWithClickEvents: a row's Enter fires the same click */
@@ -240,43 +202,7 @@ export function AccountSheet({
                 ) : null}
               </SheetGroup>
             ) : null}
-            {data.language || data.theme ? (
-              <SheetGroup part="account-preferences">
-                {data.language ? (
-                  <Menu
-                    items={closingAfter(data.language.items, done)}
-                    label={data.language.label}
-                    trigger={
-                      <SheetRow
-                        icon="languages"
-                        label={t("account.language")}
-                        value={data.language.value}
-                        chevron
-                        part="account-language"
-                      />
-                    }
-                  />
-                ) : null}
-                {data.theme ? (
-                  <SheetRow
-                    icon="sun"
-                    label={t("account.theme")}
-                    part="account-theme"
-                    control={
-                      <Segmented
-                        label={data.theme.label}
-                        value={data.theme.value}
-                        options={[
-                          { value: "light", label: data.theme.lightLabel },
-                          { value: "dark", label: data.theme.darkLabel },
-                        ]}
-                        onChange={(v) => data.theme?.onChange(v === "light" ? "light" : "dark")}
-                      />
-                    }
-                  />
-                ) : null}
-              </SheetGroup>
-            ) : null}
+            <AccountPreferencesGroup data={data} done={done} />
             {data.installHint ? <div className="cb-account-slot">{data.installHint}</div> : null}
             <SheetGroup part="account-sign-out-group">
               <SheetRow
@@ -300,5 +226,131 @@ export function AccountSheet({
         )}
       </BottomSheetContent>
     </RD.Root>
+  );
+}
+
+function renderAccountOrgRow(
+  data: AccountSheetProps["data"],
+  done: () => void,
+  t: ReturnType<typeof useDesignT>,
+): ReactNode {
+  if (data.orgName === null) return null;
+  if (data.orgMenu && data.orgMenu.length > 0) {
+    return (
+      <Menu
+        items={closingAfter(data.orgMenu, done)}
+        label={t("account.org")}
+        trigger={
+          <SheetRow
+            icon="building"
+            label={t("account.org")}
+            value={data.orgName}
+            chevron
+            part="account-org"
+          />
+        }
+      />
+    );
+  }
+  return (
+    <SheetRow
+      static
+      icon="building"
+      label={t("account.org")}
+      value={data.orgName}
+      part="account-org"
+    />
+  );
+}
+
+function AccountMoreLevel({
+  more,
+  levelBack,
+  onBack,
+  onClick,
+}: {
+  more: NonNullable<AccountSheetProps["more"]>;
+  levelBack: RefObject<HTMLButtonElement | null>;
+  onBack: () => void;
+  onClick: (e: MouseEvent<HTMLDivElement>) => void;
+}) {
+  const t = useDesignT();
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the rows inside are the controls; this only observes their clicks
+    // biome-ignore lint/a11y/useKeyWithClickEvents: a row's Enter fires the same click
+    <div className="cb-account" data-part="account-more-level" onClick={onClick}>
+      <SheetGroup part="account-more-back-group">
+        <SheetRow
+          ref={levelBack}
+          icon="arrow-left"
+          label={t("account.back")}
+          part="account-more-back"
+          // the level's way back stays in the sheet: not a pick that closes it
+          onClick={(e) => {
+            e.stopPropagation();
+            onBack();
+          }}
+        />
+      </SheetGroup>
+      <SheetGroup label={t("account.more")} part="account-more-items">
+        {more.map((m) => (
+          <SheetRow
+            key={m.id}
+            href={m.href}
+            icon={m.icon}
+            label={m.label}
+            part="account-more-item"
+          />
+        ))}
+      </SheetGroup>
+    </div>
+  );
+}
+
+function AccountPreferencesGroup({
+  data,
+  done,
+}: {
+  data: AccountSheetProps["data"];
+  done: () => void;
+}) {
+  const t = useDesignT();
+  if (!data.language && !data.theme) return null;
+  return (
+    <SheetGroup part="account-preferences">
+      {data.language ? (
+        <Menu
+          items={closingAfter(data.language.items, done)}
+          label={data.language.label}
+          trigger={
+            <SheetRow
+              icon="languages"
+              label={t("account.language")}
+              value={data.language.value}
+              chevron
+              part="account-language"
+            />
+          }
+        />
+      ) : null}
+      {data.theme ? (
+        <SheetRow
+          icon="sun"
+          label={t("account.theme")}
+          part="account-theme"
+          control={
+            <Segmented
+              label={data.theme.label}
+              value={data.theme.value}
+              options={[
+                { value: "light", label: data.theme.lightLabel },
+                { value: "dark", label: data.theme.darkLabel },
+              ]}
+              onChange={(v) => data.theme?.onChange(v === "light" ? "light" : "dark")}
+            />
+          }
+        />
+      ) : null}
+    </SheetGroup>
   );
 }

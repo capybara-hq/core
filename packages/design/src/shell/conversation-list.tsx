@@ -252,12 +252,9 @@ function Row({
   const t = useDesignT();
   const Link = useDesignLink();
   const press = useLongPress(() => onActions?.(), { enabled: onActions !== null });
-  const stateKey =
-    x.activity === "running"
-      ? "convlist.running"
-      : x.activity === "waiting"
-        ? "convlist.waiting"
-        : null;
+  let stateKey: "convlist.running" | "convlist.waiting" | null = null;
+  if (x.activity === "running") stateKey = "convlist.running";
+  else if (x.activity === "waiting") stateKey = "convlist.waiting";
   return (
     <li
       className="cb-convlist-row"
@@ -337,7 +334,8 @@ function End({ end }: { end: NonNullable<ConversationListProps["end"]> }) {
             {t("sidebar.retry")}
           </Button>
         </>
-      ) : end.loading ? (
+      ) : null}
+      {!end.error && end.loading ? (
         <span className="cb-convlist-end-loading" role="status">
           {t("convlist.loadingMore")}
         </span>

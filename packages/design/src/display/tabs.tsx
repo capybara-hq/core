@@ -26,7 +26,8 @@ function TabExtras({ it }: { it: TabItem }) {
         <span className="cb-tab-count" data-pending="true">
           –
         </span>
-      ) : it.count !== undefined ? (
+      ) : null}
+      {!it.pending && it.count !== undefined ? (
         <span className="cb-tab-count">{it.count}</span>
       ) : null}
       {it.badge !== undefined ? <span className="cb-tab-badge">{it.badge}</span> : null}

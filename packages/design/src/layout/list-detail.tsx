@@ -213,21 +213,7 @@ export function ListDetailList({
             aria-current={it.id === current ? "true" : undefined}
             onClick={() => onOpen(it.id)}
           >
-            {it.waiting ? (
-              <span
-                className="cb-ld-dot"
-                data-part="list-dot"
-                data-state="warn"
-                role="img"
-                aria-label={t("listDetail.waiting")}
-              />
-            ) : it.icon ? (
-              <span className="cb-ld-icon" data-part="list-icon" aria-hidden="true">
-                <Icon name={it.icon} size={16} />
-              </span>
-            ) : (
-              <span className="cb-ld-dot" data-part="list-dot" aria-hidden="true" />
-            )}
+            <ListRowMarker item={it} waitingLabel={t("listDetail.waiting")} />
             <span className="cb-ld-text">
               <span className="cb-ld-head">
                 <span className="cb-ld-title" data-part="list-title" title={it.title}>
@@ -370,4 +356,26 @@ export function ListDetailItem({
       {actions}
     </div>
   );
+}
+
+function ListRowMarker({ item, waitingLabel }: { item: ListDetailListItem; waitingLabel: string }) {
+  if (item.waiting) {
+    return (
+      <span
+        className="cb-ld-dot"
+        data-part="list-dot"
+        data-state="warn"
+        role="img"
+        aria-label={waitingLabel}
+      />
+    );
+  }
+  if (item.icon) {
+    return (
+      <span className="cb-ld-icon" data-part="list-icon" aria-hidden="true">
+        <Icon name={item.icon} size={16} />
+      </span>
+    );
+  }
+  return <span className="cb-ld-dot" data-part="list-dot" aria-hidden="true" />;
 }

@@ -118,20 +118,7 @@ export function InboxPage({
   children,
 }: InboxPageProps) {
   const t = useDesignT();
-  const shape = loading?.facts;
-  const rail = loading ? (
-    <>
-      {filters}
-      <LoadingList rows={loading.rows} />
-    </>
-  ) : filters != null ? (
-    <>
-      {filters}
-      {list}
-    </>
-  ) : (
-    list
-  );
+  const rail = renderInboxRail(loading, filters, list);
   if (empty && !loading) {
     return (
       <div className="cb-template" data-template="InboxPage" data-width="content">
@@ -148,13 +135,7 @@ export function InboxPage({
       status={loading ? undefined : status}
       facts={loading ? [] : (facts ?? [])}
       factsLabel={factsLabel}
-      aside={
-        shape ? (
-          <LoadingInspector variant="facts" {...(typeof shape === "object" ? shape : {})} />
-        ) : loading ? undefined : (
-          aside
-        )
-      }
+      aside={renderInboxAside(loading, aside)}
       actions={
         actionRow ? (
           <ActionRow {...(loading ? loadingActionRow(actionRow) : actionRow)} />
@@ -188,13 +169,51 @@ export function InboxPage({
   );
   return (
     <div className="cb-template" data-template="InboxPage" data-width="content">
-      {loading ? (
-        <SkeletonGroup label={header.title || t("table.loading")}>{page}</SkeletonGroup>
-      ) : onRefresh ? (
-        <PullToRefresh onRefresh={onRefresh}>{page}</PullToRefresh>
-      ) : (
-        page
-      )}
+      {wrapInboxPage(page, loading, header.title || t("table.loading"), onRefresh)}
     </div>
   );
+}
+
+function renderInboxRail(
+  loading: InboxPageProps["loading"],
+  filters: ReactNode,
+  list: ReactNode,
+): ReactNode {
+  if (loading) {
+    return (
+      <>
+        {filters}
+        <LoadingList rows={loading.rows} />
+      </>
+    );
+  }
+  if (filters != null) {
+    return (
+      <>
+        {filters}
+        {list}
+      </>
+    );
+  }
+  return list;
+}
+
+function renderInboxAside(loading: InboxPageProps["loading"], aside: ReactNode): ReactNode {
+  const shape = loading?.facts;
+  if (shape) {
+    return <LoadingInspector variant="facts" {...(typeof shape === "object" ? shape : {})} />;
+  }
+  if (loading) return undefined;
+  return aside;
+}
+
+function wrapInboxPage(
+  page: ReactNode,
+  loading: InboxPageProps["loading"],
+  label: string,
+  onRefresh: InboxPageProps["onRefresh"],
+): ReactNode {
+  if (loading) return <SkeletonGroup label={label}>{page}</SkeletonGroup>;
+  if (onRefresh) return <PullToRefresh onRefresh={onRefresh}>{page}</PullToRefresh>;
+  return page;
 }

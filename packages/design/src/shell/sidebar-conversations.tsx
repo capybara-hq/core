@@ -3,14 +3,19 @@ import { useNow, useTimeZone } from "../clock";
 import { Button, IconButton, Input } from "../controls/index";
 import { Avatar, type AvatarValue } from "../display/avatar";
 import { daysAgo, formatDateTime, formatListTime } from "../display/date-time";
-import { EmptyState } from "../display/empty-state";
-import { Segmented } from "../display/tabs";
 import { type Locale, messages } from "../i18n";
 import { Icon } from "../icons/icon";
 import { Dialog, Menu, type MenuItem, useLongPress } from "../overlays/index";
 import { LinkPendingMark, useDesignLink, useDesignLocale, useDesignT } from "../provider";
 
 import { ConversationHeader, useArchiveNavigation } from "./sidebar-conversation-header";
+import {
+  ConversationsEmpty,
+  ConversationsError,
+  ConversationsFilterBar,
+  ConversationsLoading,
+  collectRovingKeys,
+} from "./sidebar-conversations-helpers";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
 import { SidebarTitle, useActionLabels, useSidebarStatus } from "./sidebar-status";
@@ -107,13 +112,6 @@ export function untitledLabel(startedAt: Date, locale: Locale, timeZone?: string
   return `${messages[locale]["sidebar.untitled"]} · ${at}`;
 }
 
-/** Loading: three groups of skeleton bars (widths in %), as the reference set draws them. */
-const SKELETON = [
-  [64, 88, 72],
-  [56, 80],
-  [60, 76],
-] as const;
-
 const fill = (s: string, vars: Record<string, string | number>) =>
   s.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? String(vars[k]) : m));
 
@@ -170,20 +168,7 @@ export function Conversations({
     setRenaming(null);
   }, [archivedList, f.q, f.state, c.scope]);
 
-  const keys: string[] = [];
-  // The way back from the archived list is there in every state (loading, error too).
-  if (archivedList) keys.push("ab");
-  if (c.state === "ready") {
-    for (const g of groups) {
-      keys.push(`t:${g.key}`);
-      if (!archivedList && g.kind !== "unbound" && g.onNew) keys.push(`n:${g.key}`);
-      if (!collapsed.has(g.key)) {
-        keys.push(...g.conversations.map((x) => `c:${x.id}`));
-        if (g.more) keys.push(`m:${g.key}`);
-      }
-    }
-    if (c.moreGroups) keys.push("mg");
-  }
+  const keys = collectRovingKeys(archivedList, c.state, groups, collapsed, c.moreGroups);
   const roving = useRoving(c.activeId === undefined ? undefined : `c:${c.activeId}`);
   const tab = (key: string) => roving.tabIndexOf(key, keys);
   const holder = roving.holderOf(keys);
@@ -195,62 +180,17 @@ export function Conversations({
 
   let body: ReactNode;
   if (c.state === "loading") {
-    body = (
-      <div className="cb-sidebar-loading">
-        {SKELETON.map((group, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: a fixed skeleton
-          <div key={i} className="cb-sidebar-skeleton-group">
-            {group.map((w) => (
-              <span key={w} className="cb-sidebar-skeleton" data-part="skeleton-bar" data-w={w} />
-            ))}
-          </div>
-        ))}
-      </div>
-    );
+    body = <ConversationsLoading />;
   } else if (c.state === "error") {
-    body = (
-      <div className="cb-sidebar-error" role="alert">
-        <span className="cb-sidebar-error-text">
-          <Icon name="circle-alert" size={14} />
-          {t("sidebar.loadFailed")}
-        </span>
-        <span className="cb-sidebar-retry" data-part="retry">
-          <Button variant="ghost" density="dense" onClick={c.onRetry}>
-            <Icon name="refresh" size={14} />
-            {t("sidebar.retry")}
-          </Button>
-        </span>
-      </div>
-    );
+    body = <ConversationsError onRetry={c.onRetry} />;
   } else if (groups.length === 0) {
     body = (
-      <div
-        className="cb-sidebar-empty"
-        data-part="empty-hint"
-        data-state={filtering ? "no-match" : undefined}
-      >
-        {filtering ? (
-          <EmptyState
-            size="panel"
-            text={t("sidebar.noMatch")}
-            action={{
-              label: t("sidebar.clearFilter"),
-              variant: "default",
-              onSelect: () => f.onChange({ q: "", state: "all" }),
-            }}
-          />
-        ) : archivedList ? (
-          <EmptyState size="panel" text={t("sidebar.archivedEmpty")} />
-        ) : (
-          <EmptyState
-            size="panel"
-            text={t("sidebar.empty")}
-            {...(newHref !== undefined
-              ? { action: { label: t("sidebar.new"), variant: "default", href: newHref } }
-              : {})}
-          />
-        )}
-      </div>
+      <ConversationsEmpty
+        filtering={filtering}
+        archivedList={archivedList}
+        newHref={newHref}
+        onClearFilter={() => f.onChange({ q: "", state: "all" })}
+      />
     );
   } else {
     body = (
@@ -304,36 +244,7 @@ export function Conversations({
         open={filterOpen}
         toggle={() => (filterOpen ? closeFilter() : setFilterOpen(true))}
       />
-      {filterOpen ? (
-        <div className="cb-sidebar-filter" data-part="filter">
-          <Input
-            density="dense"
-            aria-label={t("sidebar.filterQuery")}
-            placeholder={t("sidebar.filterQuery")}
-            prefix={<Icon name="search" size={14} />}
-            value={f.q}
-            onChange={(e) => f.onChange({ q: e.target.value, state: f.state })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                closeFilter();
-              }
-            }}
-          />
-          <Segmented
-            density="dense"
-            fill
-            label={t("sidebar.filterState")}
-            value={f.state}
-            options={[
-              { value: "all", label: t("sidebar.stateAll") },
-              { value: "running", label: t("sidebar.stateRunning") },
-              { value: "waiting", label: t("sidebar.stateWaiting") },
-            ]}
-            onChange={(v) => f.onChange({ q: f.q, state: v as SidebarFilter["state"] })}
-          />
-        </div>
-      ) : null}
+      {filterOpen ? <ConversationsFilterBar filter={f} onClose={closeFilter} /> : null}
       {archivedList ? (
         <button
           type="button"

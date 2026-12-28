@@ -37,7 +37,8 @@ export function CellTitle({
         <span className="cb-cell-initial" data-kind="image" aria-hidden="true">
           <MarkImage src={image} text={initial ?? title} size={20} />
         </span>
-      ) : initial ? (
+      ) : null}
+      {!image && initial ? (
         <span className="cb-cell-initial" aria-hidden="true">
           {initial}
         </span>

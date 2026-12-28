@@ -115,6 +115,24 @@ export type ThemeSwatchGroupProps = {
  * (the selected card, else the first); the arrow keys, Home and End move to a card and select it,
  * as a radio group does.
  */
+function nextRadioIndex(key: string, at: number, n: number): number | null {
+  if (key === "ArrowRight" || key === "ArrowDown") return (at + 1) % n;
+  if (key === "ArrowLeft" || key === "ArrowUp") return (at - 1 + n) % n;
+  if (key === "Home") return 0;
+  if (key === "End") return n - 1;
+  return null;
+}
+
+function resolveSwatchScheme(
+  swatches: ThemeSwatchGroupItem["swatches"],
+  scheme: ThemeScheme,
+): ThemeScheme {
+  if (swatches[scheme] !== undefined) return scheme;
+  if (swatches.dark !== undefined) return "dark";
+  if (swatches.light !== undefined) return "light";
+  return scheme;
+}
+
 export function ThemeSwatchGroup({
   label,
   value,
@@ -131,17 +149,7 @@ export function ThemeSwatchGroup({
     const radios = Array.from(root.current?.querySelectorAll<HTMLElement>("[role=radio]") ?? []);
     const at = radios.indexOf(e.target as HTMLElement);
     if (at === -1) return;
-    const n = items.length;
-    const next =
-      e.key === "ArrowRight" || e.key === "ArrowDown"
-        ? (at + 1) % n
-        : e.key === "ArrowLeft" || e.key === "ArrowUp"
-          ? (at - 1 + n) % n
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? n - 1
-              : null;
+    const next = nextRadioIndex(e.key, at, items.length);
     if (next === null) return;
     e.preventDefault();
     const item = items[next] as ThemeSwatchGroupItem;
@@ -159,14 +167,7 @@ export function ThemeSwatchGroup({
       onKeyDown={move}
     >
       {items.map((item, i) => {
-        const own: ThemeScheme =
-          item.swatches[scheme] !== undefined
-            ? scheme
-            : item.swatches.dark !== undefined
-              ? "dark"
-              : item.swatches.light !== undefined
-                ? "light"
-                : scheme;
+        const own = resolveSwatchScheme(item.swatches, scheme);
         return (
           <ThemeSwatch
             key={item.value}

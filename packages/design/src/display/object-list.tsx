@@ -235,7 +235,6 @@ export function ObjectRow({
   menu: givenMenu,
   busy,
 }: ObjectRowProps) {
-  const Link = useDesignLink();
   const t = useDesignT();
   // The native touch shell gets no desktop-only action or menu item (§6.72)
   const handoff = useManagementHandoff();
@@ -258,19 +257,78 @@ export function ObjectRow({
   // (the action, else the lone menu item) and offers the rest of its menu there. A running action
   // makes every item wait, as the wide buttons do.
   const compactButton = href === undefined ? (action ?? single) : undefined;
-  const listed: MenuItem[] =
-    href !== undefined
-      ? actionSheetItems({ ...(action ? { primary: action } : {}), items: menu ?? [] })
-      : action === undefined && single !== undefined
-        ? []
-        : actionSheetItems({ items: menu ?? [] });
-  const sheetItems = waiting
-    ? listed.map((i) => (i === "separator" ? i : { ...i, disabled: true }))
-    : listed;
+  const sheetItems = resolveRowSheetItems(href, action, single, menu, waiting);
   // A row that opens nothing keeps a labelled ⋯ whenever its sheet has items (beside its one
   // button, if any), so its menu is reachable without a gesture.
   const compactMenu = href === undefined && sheetItems.length > 0;
   const pressRow = href !== undefined || sheetItems.length > 0;
+  const { host, ownSheetOpen, setOwnSheetOpen, pressable, openSheet } = useObjectRowSheet(
+    name,
+    sheetItems,
+  );
+  const press = useLongPress(openSheet, { enabled: pressable });
+  return (
+    <>
+      <li
+        className="cb-object-row"
+        data-part="object-row"
+        data-open={href !== undefined ? "true" : undefined}
+        data-press={pressRow ? "true" : undefined}
+        {...press}
+      >
+        <ObjectRowMark mark={mark} name={name} />
+        <ObjectRowText
+          href={href}
+          mono={mono}
+          name={name}
+          chips={chips}
+          description={description}
+          meta={meta}
+          hasMeta={hasMeta}
+          state={state}
+        />
+        {state ? (
+          <span className="cb-object-state" data-tone={state.tone}>
+            {state.label}
+          </span>
+        ) : null}
+        {trailing ? <span className="cb-object-trailing">{trailing}</span> : null}
+        {href === undefined ? null : (
+          <span className="cb-object-chevron" data-part="object-row-chevron" aria-hidden="true">
+            <Icon name="chevron-right" size={16} />
+          </span>
+        )}
+        {/* Interaction differs per class (spec §6.64): buttons from 600, the action sheet below. */}
+        <ObjectRowControls
+          compactButton={compactButton}
+          compactMenu={compactMenu}
+          action={action}
+          single={single}
+          slots={slots}
+          actions={actions}
+          lone={lone}
+          menu={menu}
+          name={name}
+          waiting={waiting}
+          menuLoading={menuLoading}
+          openSheet={openSheet}
+          t={t}
+        />
+      </li>
+      {host === null && (pressable || ownSheetOpen) ? (
+        // Beside the row, not inside it: the sheet's own presses never reach the row's long press.
+        <ActionSheet
+          open={ownSheetOpen}
+          onOpenChange={setOwnSheetOpen}
+          title={name}
+          items={sheetItems}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function useObjectRowSheet(name: string, sheetItems: MenuItem[]) {
   const form = useClassForm();
   const host = useContext(SheetHostContext);
   const rowKey = useId();
@@ -311,210 +369,277 @@ export function ObjectRow({
     if (host !== null) host.choose(rowKey, hosted());
     else setOwnSheetOpen(true);
   };
-  const press = useLongPress(openSheet, { enabled: pressable });
-  const button = (a: RowButton, i: number) => {
-    const control =
-      a.href !== undefined ? (
-        <LinkButton key={i} href={a.href} variant="default" density="dense">
-          {a.label}
-        </LinkButton>
-      ) : (
-        <Button
-          key={i}
-          variant="default"
-          density="dense"
-          loading={a.loading === true}
-          disabled={waiting}
-          {...(a.onSelect ? { onClick: a.onSelect } : {})}
-        >
-          {a.label}
-        </Button>
-      );
-    return a.desktopOnly ? <DesktopOnly key={i}>{control}</DesktopOnly> : control;
-  };
+  return { host, ownSheetOpen, setOwnSheetOpen, pressable, openSheet };
+}
+
+function resolveRowSheetItems(
+  href: string | undefined,
+  action: RowButton | undefined,
+  single: RowButton | undefined,
+  menu: MenuItem[] | undefined,
+  waiting: boolean,
+): MenuItem[] {
+  let listed: MenuItem[];
+  if (href !== undefined) {
+    listed = actionSheetItems({ ...(action ? { primary: action } : {}), items: menu ?? [] });
+  } else if (action === undefined && single !== undefined) {
+    listed = [];
+  } else {
+    listed = actionSheetItems({ items: menu ?? [] });
+  }
+  if (!waiting) return listed;
+  return listed.map((i) => (i === "separator" ? i : { ...i, disabled: true }));
+}
+
+function ObjectRowText({
+  href,
+  mono,
+  name,
+  chips,
+  description,
+  meta,
+  hasMeta,
+  state,
+}: {
+  href: ObjectRowProps["href"];
+  mono: ObjectRowProps["mono"];
+  name: ObjectRowProps["name"];
+  chips: ObjectRowProps["chips"];
+  description: ObjectRowProps["description"];
+  meta: ObjectRowProps["meta"];
+  state: ObjectRowProps["state"];
+  hasMeta: boolean;
+}) {
+  const Link = useDesignLink();
   return (
-    <>
-      <li
-        className="cb-object-row"
-        data-part="object-row"
-        data-open={href !== undefined ? "true" : undefined}
-        data-press={pressRow ? "true" : undefined}
-        {...press}
-      >
-        {mark.avatar !== undefined ? (
-          <span
-            className="cb-object-mark"
-            data-part="object-row-mark"
-            data-kind="avatar"
-            aria-hidden="true"
-          >
-            <Avatar value={mark.avatar} name={mark.text ?? name} size={28} />
-          </span>
+    <span className="cb-object-text">
+      <span className="cb-object-line">
+        {href ? (
+          <Link href={href} className="cb-object-name" data-mono={mono ? "true" : undefined}>
+            {name}
+            <LinkPendingMark />
+          </Link>
         ) : (
-          <span
-            className="cb-object-mark"
-            data-part="object-row-mark"
-            data-tone={mark.tone ?? "neutral"}
-            data-kind={mark.image ? "image" : undefined}
-            aria-hidden="true"
-          >
-            {mark.icon ? (
-              <Icon name={mark.icon} size={16} />
-            ) : (
-              <MarkImage
-                {...(mark.image ? { src: mark.image } : {})}
-                text={mark.text ?? ""}
-                size={24}
-              />
-            )}
+          <span className="cb-object-name" data-mono={mono ? "true" : undefined}>
+            {name}
           </span>
         )}
-        <span className="cb-object-text">
-          <span className="cb-object-line">
-            {href ? (
-              <Link href={href} className="cb-object-name" data-mono={mono ? "true" : undefined}>
-                {name}
-                <LinkPendingMark />
-              </Link>
-            ) : (
-              <span className="cb-object-name" data-mono={mono ? "true" : undefined}>
-                {name}
-              </span>
-            )}
-            {chips?.map((c) => (
-              <span key={c.label} className="cb-object-chip" data-tone={c.tone ?? "neutral"}>
-                {c.label}
-              </span>
-            ))}
+        {chips?.map((c) => (
+          <span key={c.label} className="cb-object-chip" data-tone={c.tone ?? "neutral"}>
+            {c.label}
           </span>
-          {description ? <span className="cb-object-desc">{description}</span> : null}
-          {hasMeta || state ? (
-            // Below 600 the state is drawn at the end of this line (spec §4.3, §6.17): the CSS reads
-            // it from `data-state` / `data-state-tone`, so the label stays one node in the DOM (the
-            // row's own state label, hidden on phones). A row with a state and no meta keeps an
-            // empty meta line for it, drawn only on phones.
-            <span
-              className="cb-object-meta"
-              data-empty={hasMeta ? undefined : "true"}
-              data-state={state?.label}
-              data-state-tone={state?.tone}
-            >
-              {hasMeta && meta !== undefined ? (
-                <span className="cb-object-meta-text">
-                  {typeof meta === "string"
-                    ? meta
-                    : meta.map((m, i) => (
-                        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positional
-                        <Fragment key={i}>
-                          {i > 0 ? " · " : null}
-                          {typeof m === "string" ? (
-                            m
-                          ) : "person" in m ? (
-                            <span className="cb-object-meta-person" data-part="object-row-person">
-                              <PersonName
-                                name={m.person.name}
-                                avatarUrl={m.person.avatarUrl}
-                                initialFrom={m.person.initialFrom}
-                                size={16}
-                              />
-                            </span>
-                          ) : (
-                            <span className="cb-object-meta-part" data-tone={m.tone}>
-                              {m.label}
-                            </span>
-                          )}
-                        </Fragment>
-                      ))}
-                </span>
-              ) : null}
+        ))}
+      </span>
+      {description ? <span className="cb-object-desc">{description}</span> : null}
+      {hasMeta || state ? <ObjectRowMeta meta={meta} hasMeta={hasMeta} state={state} /> : null}
+    </span>
+  );
+}
+
+function ObjectRowMark({ mark, name }: { mark: ObjectRowProps["mark"]; name: string }) {
+  if (mark.avatar !== undefined) {
+    return (
+      <span
+        className="cb-object-mark"
+        data-part="object-row-mark"
+        data-kind="avatar"
+        aria-hidden="true"
+      >
+        <Avatar value={mark.avatar} name={mark.text ?? name} size={28} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className="cb-object-mark"
+      data-part="object-row-mark"
+      data-tone={mark.tone ?? "neutral"}
+      data-kind={mark.image ? "image" : undefined}
+      aria-hidden="true"
+    >
+      {mark.icon ? (
+        <Icon name={mark.icon} size={16} />
+      ) : (
+        <MarkImage {...(mark.image ? { src: mark.image } : {})} text={mark.text ?? ""} size={24} />
+      )}
+    </span>
+  );
+}
+
+function ObjectRowMetaPart({
+  part,
+}: {
+  part: string | { label: string; tone: "warn" } | { person: PersonLike };
+}) {
+  if (typeof part === "string") return <>{part}</>;
+  if ("person" in part) {
+    return (
+      <span className="cb-object-meta-person" data-part="object-row-person">
+        <PersonName
+          name={part.person.name}
+          avatarUrl={part.person.avatarUrl}
+          initialFrom={part.person.initialFrom}
+          size={16}
+        />
+      </span>
+    );
+  }
+  return (
+    <span className="cb-object-meta-part" data-tone={part.tone}>
+      {part.label}
+    </span>
+  );
+}
+
+function ObjectRowMeta({
+  meta,
+  hasMeta,
+  state,
+}: {
+  meta: ObjectRowProps["meta"];
+  hasMeta: boolean;
+  state: ObjectRowProps["state"];
+}) {
+  return (
+    // Below 600 the state is drawn at the end of this line (spec §4.3, §6.17): the CSS reads
+    // it from `data-state` / `data-state-tone`, so the label stays one node in the DOM (the
+    // row's own state label, hidden on phones). A row with a state and no meta keeps an
+    // empty meta line for it, drawn only on phones.
+    <span
+      className="cb-object-meta"
+      data-empty={hasMeta ? undefined : "true"}
+      data-state={state?.label}
+      data-state-tone={state?.tone}
+    >
+      {hasMeta && meta !== undefined ? (
+        <span className="cb-object-meta-text">
+          {typeof meta === "string"
+            ? meta
+            : meta.map((m, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the parts are positional
+                <Fragment key={i}>
+                  {i > 0 ? " · " : null}
+                  <ObjectRowMetaPart part={m} />
+                </Fragment>
+              ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function ObjectRowButton({ action, waiting }: { action: RowButton; waiting: boolean }) {
+  const control =
+    action.href !== undefined ? (
+      <LinkButton href={action.href} variant="default" density="dense">
+        {action.label}
+      </LinkButton>
+    ) : (
+      <Button
+        variant="default"
+        density="dense"
+        loading={action.loading === true}
+        disabled={waiting}
+        {...(action.onSelect ? { onClick: action.onSelect } : {})}
+      >
+        {action.label}
+      </Button>
+    );
+  return action.desktopOnly ? <DesktopOnly>{control}</DesktopOnly> : control;
+}
+
+function MenuTriggerIcon({ loading }: { loading: boolean }) {
+  if (loading) {
+    return (
+      <span className="cb-btn-spin" aria-hidden="true">
+        <Icon name="spinner" size={14} />
+      </span>
+    );
+  }
+  return <Icon name="more-horizontal" />;
+}
+
+function ObjectRowControls({
+  compactButton,
+  compactMenu,
+  action,
+  single,
+  slots,
+  actions,
+  lone,
+  menu,
+  name,
+  waiting,
+  menuLoading,
+  openSheet,
+  t,
+}: {
+  compactButton: RowButton | undefined;
+  compactMenu: boolean;
+  action: RowButton | undefined;
+  single: RowButton | undefined;
+  slots: (RowButton | undefined)[];
+  actions: MenuItem[];
+  lone: MenuItem | undefined;
+  menu: MenuItem[] | undefined;
+  name: string;
+  waiting: boolean;
+  menuLoading: boolean;
+  openSheet: () => void;
+  t: ReturnType<typeof useDesignT>;
+}) {
+  return (
+    <ClassForms
+      compact={
+        <>
+          {compactButton !== undefined ? (
+            <span className="cb-object-actions">
+              <ObjectRowButton action={compactButton} waiting={waiting} />
             </span>
           ) : null}
-        </span>
-        {state ? (
-          <span className="cb-object-state" data-tone={state.tone}>
-            {state.label}
-          </span>
-        ) : null}
-        {trailing ? <span className="cb-object-trailing">{trailing}</span> : null}
-        {href === undefined ? null : (
-          <span className="cb-object-chevron" data-part="object-row-chevron" aria-hidden="true">
-            <Icon name="chevron-right" size={16} />
-          </span>
-        )}
-        {/* Interaction differs per class (spec §6.64): buttons from 600, the action sheet below. */}
-        <ClassForms
-          compact={
-            <>
-              {compactButton !== undefined ? (
-                <span className="cb-object-actions">{button(compactButton, 0)}</span>
-              ) : null}
-              {compactMenu ? (
+          {compactMenu ? (
+            <IconButton
+              label={rowActionsLabel(t, name)}
+              icon={<MenuTriggerIcon loading={menuLoading} />}
+              density="dense"
+              variant="default"
+              className="cb-object-menu"
+              disabled={waiting}
+              aria-busy={menuLoading ? true : undefined}
+              onClick={openSheet}
+            />
+          ) : null}
+        </>
+      }
+      wide={
+        <>
+          {action || single ? (
+            // The row's buttons in one group (`display: contents`: the row lays them out).
+            <span className="cb-object-actions">
+              {slots.map((a, i) =>
+                // biome-ignore lint/suspicious/noArrayIndexKey: two fixed action slots
+                a === undefined ? null : <ObjectRowButton key={i} action={a} waiting={waiting} />,
+              )}
+            </span>
+          ) : null}
+          {actions.length > 0 && lone === undefined ? (
+            <Menu
+              items={menu ?? []}
+              trigger={
                 <IconButton
-                  label={rowActionsLabel(t, name)}
-                  icon={
-                    menuLoading ? (
-                      <span className="cb-btn-spin" aria-hidden="true">
-                        <Icon name="spinner" size={14} />
-                      </span>
-                    ) : (
-                      <Icon name="more-horizontal" />
-                    )
-                  }
+                  label={t("shell.moreActions")}
+                  icon={<MenuTriggerIcon loading={menuLoading} />}
                   density="dense"
                   variant="default"
                   className="cb-object-menu"
                   disabled={waiting}
                   aria-busy={menuLoading ? true : undefined}
-                  onClick={openSheet}
                 />
-              ) : null}
-            </>
-          }
-          wide={
-            <>
-              {action || single ? (
-                // The row's buttons in one group (`display: contents`: the row lays them out).
-                <span className="cb-object-actions">
-                  {slots.map((a, i) => (a === undefined ? null : button(a, i)))}
-                </span>
-              ) : null}
-              {actions.length > 0 && lone === undefined ? (
-                <Menu
-                  items={menu ?? []}
-                  trigger={
-                    <IconButton
-                      label={t("shell.moreActions")}
-                      icon={
-                        menuLoading ? (
-                          <span className="cb-btn-spin" aria-hidden="true">
-                            <Icon name="spinner" size={14} />
-                          </span>
-                        ) : (
-                          <Icon name="more-horizontal" />
-                        )
-                      }
-                      density="dense"
-                      variant="default"
-                      className="cb-object-menu"
-                      disabled={waiting}
-                      aria-busy={menuLoading ? true : undefined}
-                    />
-                  }
-                />
-              ) : null}
-            </>
-          }
-        />
-      </li>
-      {host === null && (pressable || ownSheetOpen) ? (
-        // Beside the row, not inside it: the sheet's own presses never reach the row's long press.
-        <ActionSheet
-          open={ownSheetOpen}
-          onOpenChange={setOwnSheetOpen}
-          title={name}
-          items={sheetItems}
-        />
-      ) : null}
-    </>
+              }
+            />
+          ) : null}
+        </>
+      }
+    />
   );
 }
