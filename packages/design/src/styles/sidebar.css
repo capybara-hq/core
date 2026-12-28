@@ -470,6 +470,27 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   text-align: left;
   cursor: pointer;
 }
+.cb-sidebar-folder,
+.cb-sidebar-directory {
+  display: flex;
+  align-items: center;
+}
+.cb-sidebar-folder span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+}
+/* Shrink the device first. Leave it some space even for a long directory with a path. */
+.cb-sidebar-directory {
+  flex: none;
+  max-width: 72%;
+}
+/* A long path must not squeeze a repeated directory name out of view. */
+.cb-sidebar-directory > :first-child:not(:only-child) {
+  flex: none;
+  max-width: 60%;
+}
 .cb-sidebar-group-head:not(:has(.cb-icon-btn)) .cb-sidebar-group-toggle {
   font-weight: 400;
 }

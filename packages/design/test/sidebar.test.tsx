@@ -656,6 +656,7 @@ describe("Sidebar conversations", () => {
   it("puts mixed agents under a single location without totals and keeps keyboard creation", () => {
     const p = props();
     const folder = group("opaque", "MacBook Pro · core", 2, true);
+    folder.folderLabel = { device: "MacBook Pro", directory: "core" };
     const device = group("laptop", "MacBook Pro", 1);
     device.kind = "device";
     delete device.onNew;
@@ -679,6 +680,9 @@ describe("Sidebar conversations", () => {
       const header = within(sec).getByRole("button", { name: folder.title });
       expect(header.querySelector('[data-icon="folder"]')).toBeTruthy();
       expect(header.textContent).toBe(folder.title);
+      expect(header.title).toBe(folder.title);
+      expect(within(header).getByText("MacBook Pro")).toBeTruthy();
+      expect(within(header).getByText("· core")).toBeTruthy();
       expect(header.getAttribute("aria-describedby")).toBeNull();
       expect(header.querySelectorAll(".cb-sidebar-group-icon .cb-icon")).toHaveLength(2);
       expect(header.querySelector('[data-part="avatar"]')).toBeNull();

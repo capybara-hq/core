@@ -22,6 +22,16 @@ function decls(sel: string, css = sidebar): string {
 }
 
 describe("the conversation section", () => {
+  it("shrinks the device before the directory and bounds long folder labels", () => {
+    expect(decls(".cb-sidebar-folder")).toContain("display: flex;");
+    expect(decls(".cb-sidebar-directory")).toContain("flex: none;");
+    expect(decls(".cb-sidebar-directory")).toContain("max-width: 72%;");
+    expect(decls(".cb-sidebar-directory > :first-child:not(:only-child)")).toContain(
+      "max-width: 60%;",
+    );
+    expect(decls(".cb-sidebar-folder span")).toContain("text-overflow: ellipsis;");
+  });
+
   it("scrolls in a box that runs to the sidebar's edges, so its scrollbar sits on the border; the rows keep their inset", () => {
     const convs = decls(".cb-sidebar-convs");
     expect(convs).toContain("overflow-y: auto;");

@@ -49,6 +49,8 @@ export type SidebarGroup = {
   /** Opaque and scoped. Never use a display name or filesystem path. */
   key: string;
   title: string;
+  /** Optional display parts. The full title still labels the toggle and the new chat action. */
+  folderLabel?: { device: string; directory: string; qualifier?: string };
   kind: "folder" | "device" | "unbound";
   /** All matching conversations, including unloaded pages. */
   count: number;
@@ -415,7 +417,17 @@ function Group({
             <Icon name={locationIcons[g.kind]} size={14} />
             <Icon name={collapsed ? "chevron-right" : "chevron-down"} size={12} />
           </span>
-          <span className="cb-sidebar-label">{g.title}</span>
+          {g.folderLabel ? (
+            <span className="cb-sidebar-label cb-sidebar-folder">
+              <span>{g.folderLabel.device}</span>
+              <span className="cb-sidebar-directory">
+                <span> · {g.folderLabel.directory}</span>
+                {g.folderLabel.qualifier && <span>{g.folderLabel.qualifier}</span>}
+              </span>
+            </span>
+          ) : (
+            <span className="cb-sidebar-label">{g.title}</span>
+          )}
           {actions.length > 0 && (
             <>
               <span className="cb-sidebar-action">{actions[0]}</span>

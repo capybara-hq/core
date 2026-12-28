@@ -1068,10 +1068,41 @@ describe("useConversationGroups", () => {
     expect(row.querySelector("img")?.getAttribute("src")).toBe("/logo.svg");
     const headers = screen.getAllByRole("button", { name: /^Mac · core/ });
     expect(new Set(headers.map((h) => h.title)).size).toBe(2);
-    for (const header of headers) expect(header.textContent).toBe(header.title);
+    for (const header of headers) {
+      expect(header.textContent).toBe(header.title);
+      expect(within(header).getByText("· core")).toBeTruthy();
+      expect(within(header).getByText(/^· \/(one|two)\/core$/)).toBeTruthy();
+    }
     await userEvent.click(screen.getByRole("button", { name: /^在 Mac .*one/ }));
     expect(router.push).toHaveBeenCalledWith("/?locationKey=abc&conversationId=e");
     expect(calls).toHaveLength(1);
+  });
+
+  it("keeps separators inside both names and retains the directory on deleted devices", async () => {
+    const project = (key: string, available: boolean) => ({
+      ...group(key, "Mac", [conv(key, "a", key)]),
+      canNew: available,
+      location: {
+        kind: "project",
+        deviceName: available ? "Mac · Pro" : null,
+        deviceId: key,
+        deviceAvailable: available,
+        project: { name: "core · ui", path: "/src/core · ui" },
+      },
+    });
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, { groups: [project("abc", true), project("def", false)], next: null }),
+    });
+    show("o1");
+    for (const device of ["Mac · Pro", "设备不可用"]) {
+      const name = `${device} · core · ui`;
+      const toggle = await screen.findByRole("button", { name });
+      expect(toggle.title).toBe(name);
+      expect(within(toggle).getByText(device)).toBeTruthy();
+      expect(within(toggle).getByText("· core · ui")).toBeTruthy();
+    }
+    expect(screen.queryByRole("button", { name: /^在 设备不可用/ })).toBeNull();
   });
 
   it("keeps deleted devices separate from Unbound and offers no plus", async () => {

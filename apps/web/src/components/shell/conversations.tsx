@@ -90,24 +90,32 @@ function useLocationTitles(groups: ConversationGroup[]) {
   const names = new Map<string, Set<string>>();
   const titles = new Map<string, number>();
   const labels = groups.map(({ location }) => {
-    if (location.kind === "unbound") return t("locationUnbound");
+    if (location.kind === "unbound") return { title: t("locationUnbound") };
     const device = location.deviceAvailable
       ? nameOf({ name: location.deviceName })
       : t("locationUnavailable");
-    const label = location.kind === "project" ? `${device} · ${location.project.name}` : device;
+    const folderLabel =
+      location.kind === "project" ? { device, directory: location.project.name } : undefined;
+    const label = folderLabel ? `${device} · ${folderLabel.directory}` : device;
     const ids = names.get(label) ?? new Set<string>();
     ids.add(location.deviceId);
     names.set(label, ids);
     titles.set(label, (titles.get(label) ?? 0) + 1);
-    return label;
+    return { title: label, ...(folderLabel && { folderLabel }) };
   });
   return groups.map(({ location }, i) => {
-    const label = labels[i] ?? "";
-    if (location.kind === "unbound" || titles.get(label) === 1) return label;
+    const entry = labels[i];
+    if (!entry || location.kind === "unbound") return entry;
+    const label = entry.title;
+    if (titles.get(label) === 1) return entry;
     const devices = [...(names.get(label) ?? [])].sort();
     const suffix = devices.length > 1 ? ` (${devices.indexOf(location.deviceId) + 1})` : "";
     const path = location.kind === "project" ? ` · ${location.project.path}` : "";
-    return label + suffix + path;
+    const qualifier = suffix + path;
+    return {
+      title: label + qualifier,
+      ...(entry.folderLabel && { folderLabel: { ...entry.folderLabel, qualifier } }),
+    };
   });
 }
 
@@ -405,7 +413,7 @@ export function useConversationGroups(
       g.canNew && g.location.kind !== "unbound" && g.location.deviceAvailable && !view.archived;
     return {
       key: g.key,
-      title: titles[i] ?? "",
+      ...(titles[i] ?? { title: "" }),
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,
       ...(currentView && g.pendingActions && { pendingActions: g.pendingActions }),
