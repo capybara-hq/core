@@ -339,6 +339,9 @@ describe("planFromFiles: by diff", () => {
       // and the kernel readers it unpacks and reads a pin with
       "packages/kernel/src/extensions/package.ts",
       "packages/kernel/src/extensions/bootstrap-packages.ts",
+      "packages/kernel/src/extensions/bootstrap-review.ts",
+      "packages/kernel/src/extensions/bootstrap-review/hash.ts",
+      "packages/kernel/src/extensions/bootstrap-review/approve.ts",
       "packages/kernel/src/catalog/plugin-package.ts",
       "packages/kernel/src/packages/tgz.ts",
     ]) {
