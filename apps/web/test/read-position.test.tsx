@@ -21,6 +21,8 @@ const receipt = `${base}/read-position`;
 const current = keys.org("o1").conversationGroups("default");
 const other = keys.org("o2").conversationGroups("default");
 const initialPath = location.href;
+const disconnected = vi.fn();
+let observer: unknown;
 let target: Element | undefined;
 let visible: (() => void) | undefined;
 
@@ -34,6 +36,7 @@ beforeEach(() => {
       constructor(private readonly cb: IntersectionObserverCallback) {}
       observe(node: Element) {
         if (node.getAttribute("data-cap-part") !== "message.assistant") return;
+        observer = this;
         target = node;
         Object.defineProperty(node, "getBoundingClientRect", {
           value: () => new DOMRect(10, 10, 100, 80),
@@ -45,7 +48,9 @@ beforeEach(() => {
             this as unknown as IntersectionObserver,
           );
       }
-      disconnect() {}
+      disconnect() {
+        disconnected(this);
+      }
       unobserve() {}
     },
   );
@@ -59,6 +64,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  disconnected.mockClear();
   target = undefined;
   visible = undefined;
   history.replaceState(null, "", initialPath);
@@ -193,4 +199,50 @@ it("cancels a stale background warmup when a newer reply can supersede the recei
   release();
   await warm;
   expect(client.getQueryData(key)).toEqual({ unread: true });
+});
+
+it("only submits an offline view on reconnect if the reply is still visible", async () => {
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const { writes, client } = await open();
+  const frame = () =>
+    act(async () => {
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+  visible?.();
+  await frame();
+  expect(writes()).toHaveLength(0);
+  expect(client.isMutating()).toBe(0);
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  online.mockReturnValue(true);
+  window.dispatchEvent(new Event("online"));
+  await frame();
+  expect(writes()).toHaveLength(0);
+  focus.mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(bodyOf(writes()[0])).toEqual({ seq: 4 });
+});
+
+it("does not invalidate another owner's groups when a reply changes hands mid-request", async () => {
+  let finish!: (r: Response) => void;
+  const held = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const { client, writes } = await open({}, () => held);
+  const oldObserver = observer;
+  visible?.();
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  act(() => {
+    client.setQueryData(
+      keys.org("o1").conversation("c1").row(),
+      CONV("c1", { accountId: "other" }).conversation,
+    );
+  });
+  await waitFor(() => expect(disconnected).toHaveBeenCalledWith(oldObserver));
+  await act(async () => {
+    finish(noContent());
+    await held;
+  });
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+  expect(client.getQueryState(current)?.isInvalidated).toBe(false);
 });
