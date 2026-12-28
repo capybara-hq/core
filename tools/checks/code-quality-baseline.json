@@ -1652,11 +1652,6 @@
   "packages/kernel/src/retention/purge-batch.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/context/compaction.ts": {
-    "lines": 857,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/runtime/context/fit.ts": {
     "complexFunctions": 1
   },
@@ -1720,10 +1715,6 @@
   },
   "packages/kernel/src/runtime/subagents/deliveries.ts": {
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/runtime/subagents/dispatch.ts": {
-    "lines": 864,
-    "complexFunctions": 1
   },
   "packages/kernel/src/runtime/subagents/messages.ts": {
     "complexFunctions": 1
