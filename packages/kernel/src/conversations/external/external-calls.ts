@@ -55,12 +55,19 @@ const idPart = (s: string): string =>
 /**
  * The outbox job of an owed call, under `ext-<call>-<conversationId>-<seq or requestId>`; a
  * message owed again adds a suffix: `next` (chained by the delivery before it), `tail` (after a
- * delivery released the conversation's lock) or `stall<window>` (the stall sweep). See
+ * delivery released the conversation's lock), `stall<window>` (the stall sweep), or
+ * `rotation-<wake>` (a local first message waiting for approved files). See
  * `ExternalConversationsService.deliver`.
  */
 export function externalCallJob(
   d: ExternalCallJobData,
-  suffix?: "next" | "tail" | `stall${number}` | `consent-${string}` | `held-${number}`,
+  suffix?:
+    | "next"
+    | "tail"
+    | `stall${number}`
+    | `consent-${string}`
+    | `held-${number}`
+    | `rotation-${number}`,
 ): OutboxJob<ExternalCallJobData> {
   const key = d.call === "answer" ? idPart(d.requestId ?? "") : String(d.seq ?? 0);
   return {

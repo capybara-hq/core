@@ -1383,9 +1383,6 @@
   "packages/kernel/src/devices/device-project-files.service.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/devices/devices.service.ts": {
-    "lines": 1625
-  },
   "packages/kernel/src/devices/grant-worker.ts": {
     "complexFunctions": 1
   },
@@ -2622,11 +2619,6 @@
   },
   "packages/testing/src/isolation-load/replica-worker.ts": {
     "complexFunctions": 1
-  },
-  "packages/testing/src/isolation-load/report.ts": {
-    "lines": 1646,
-    "complexFunctions": 4,
-    "nestedTernaries": 1
   },
   "packages/testing/src/isolation-load/rolling.ts": {
     "complexFunctions": 1

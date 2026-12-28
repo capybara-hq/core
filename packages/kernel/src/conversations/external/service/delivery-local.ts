@@ -1,8 +1,13 @@
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
-import { currentTurn, recoverMessage } from "../../../device-access/host-decisions.js";
+import {
+  currentTurn,
+  LOCAL_SERVICE,
+  recoverMessage,
+} from "../../../device-access/host-decisions.js";
 import { firstConsent } from "../../../device-access/host-intents.js";
 import type { SkippedHostStart } from "../../../device-access/person-handles.js";
+import { readEnrollment, serverAllows } from "../../../devices/owner-consent.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import { type ExternalCallJobData, externalCallJob } from "../external-calls.js";
@@ -68,7 +73,7 @@ export async function localReceipt(
   if (!row) {
     if (d.call === "start") {
       const consent = await firstConsent(db.db, d.orgId, d.conversationId, messageId);
-      if (consent?.state === "approved") return "approved";
+      if (consent?.state === "approved") return consent.live ? "approved" : "denied";
       if (consent?.state === "pending") return "pending";
       if (consent?.state === "denied") return "denied";
     }
@@ -174,6 +179,91 @@ export async function isLocalAnswerDecisionDeliverable(
       decision.turn_id,
     )) === decision.placement_id
   );
+}
+
+/**
+ * A target listing personal devices may return without asking to ensure the host service.
+ * Wait before entering it, only for an approved first message with no message claim.
+ * The start intent's own dispatch is independent of the message dispatch.
+ */
+export async function holdRotatingStartTx(
+  db: KernelDb,
+  outbox: Pick<OutboxService, "add">,
+  d: ExternalCallJobData,
+  conv: LocalDeliveryConversation,
+  messageId: string,
+): Promise<"clear" | "expired" | "held"> {
+  if (d.call !== "start" || d.seq !== 1 || !conv.device_id) return "clear";
+  const consent = await firstConsent(db.db, d.orgId, d.conversationId, messageId);
+  if (!consent?.live || consent.state !== "approved") return "expired";
+  if (consent.deviceId !== conv.device_id || consent.accountId !== conv.account_id) return "clear";
+  const who = { orgId: d.orgId, deviceId: conv.device_id, accountId: conv.account_id };
+  const current = await readEnrollment(db.db, who);
+  if (
+    current?.machineId !== consent.machineId ||
+    current.ceiling.epoch !== consent.epoch ||
+    current.ceiling.revision !== consent.ceilingRevision ||
+    !(await serverAllows(db.db, who, "service", LOCAL_SERVICE, consent.digest))
+  )
+    return "clear";
+
+  // Compare the approved plan in Postgres. A stopped predecessor can also lead to an
+  // install advertised as restarting (generation > 1 even without rotation_from).
+  const rotation = await db
+    .selectFrom("device_service_placements as p")
+    .innerJoin("device_host_decisions as c", (join) =>
+      join
+        .onRef("c.org_id", "=", "p.org_id")
+        .onRef("c.device_id", "=", "p.device_id")
+        .onRef("c.account_id", "=", "p.account_id"),
+    )
+    .select(
+      sql<Date | null>`CASE WHEN c.expires_at > clock_timestamp() THEN date_bin(interval '5 seconds', clock_timestamp(), timestamptz 'epoch')
+      + interval '10 seconds' END`.as("wake"),
+    )
+    .where("c.org_id", "=", d.orgId)
+    .where("c.id", "=", consent.id)
+    .where("p.org_id", "=", d.orgId)
+    .where("p.extension", "=", "local-agents")
+    .where("p.service", "=", "agents")
+    .where("p.machine_id", "=", consent.machineId)
+    .where("p.epoch", "=", consent.epoch)
+    .where(sql<boolean>`(p.status IN ('sealed', 'retiring', 'retired')
+      OR (p.status = 'stopped' AND p.next_spec IS NOT NULL)
+      OR (p.status = 'installing' AND p.generation > 1))`)
+    .where(sql<boolean>`(
+      p.next_spec - 'revisions' = c.scope - 'revisions'
+      OR (p.next_spec IS NULL AND p.digest = ${consent.digest}
+          AND p.spec = c.scope - 'revisions' - 'machineId' - 'epoch' - 'ceilingRevision')
+    )`)
+    .where((eb) =>
+      eb.not(
+        eb.exists(
+          eb
+            .selectFrom("device_host_decisions")
+            .select("id")
+            .where("org_id", "=", d.orgId)
+            .where("conversation_id", "=", d.conversationId)
+            .where("kind", "=", "message")
+            .where("turn_id", "=", messageId),
+        ),
+      ),
+    )
+    .executeTakeFirst();
+  if (!rotation) return "clear";
+
+  // One five-second window ahead, even near expiry. The independent expiry job remains
+  // owed and the wake never reuses the id of the job that is currently running.
+  const wake = rotation.wake;
+  if (!wake) return "expired";
+  await outbox.add({
+    ...externalCallJob(
+      { orgId: d.orgId, conversationId: d.conversationId, call: "start", seq: 1 },
+      `rotation-${wake.getTime()}`,
+    ),
+    runAt: wake,
+  });
+  return "held";
 }
 
 export async function hasRestartingPlacement(
