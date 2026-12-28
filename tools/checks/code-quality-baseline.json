@@ -1411,11 +1411,6 @@
     "lines": 902,
     "complexFunctions": 1
   },
-  "packages/kernel/src/evals/runs.service.ts": {
-    "lines": 1218,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/evals/sets.service.ts": {
     "lines": 827
   },
