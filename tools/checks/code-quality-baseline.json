@@ -1383,9 +1383,6 @@
   "packages/kernel/src/devices/device-project-files.service.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/devices/devices.service.ts": {
-    "lines": 1625
-  },
   "packages/kernel/src/devices/grant-worker.ts": {
     "complexFunctions": 1
   },
