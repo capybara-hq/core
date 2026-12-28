@@ -1288,11 +1288,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/catalog/plugin-upgrade.ts": {
-    "lines": 2473,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/requests.service.ts": {
     "lines": 1647,
     "complexFunctions": 2,
