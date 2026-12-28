@@ -409,6 +409,10 @@ export function AppShell({
     let frame = 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
     let lastInset = 0;
+    // During a window resize the layout viewport can shrink before 100dvh catches up.
+    // Only the part inside the layout viewport can be covered by a keyboard.
+    const visibleBottom = (bottom: number) =>
+      Math.min(bottom, document.documentElement.clientHeight || bottom);
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
@@ -417,7 +421,7 @@ export function AppShell({
           const rect = shell?.getBoundingClientRect();
           const inset = keyboardInset(
             vv,
-            rect && rect.height > 0 ? rect.bottom : window.innerHeight,
+            visibleBottom(rect && rect.height > 0 ? rect.bottom : window.innerHeight),
           );
           if (shell) {
             shell.style.setProperty("--cb-keyboard-inset", `${inset}px`);
@@ -457,7 +461,8 @@ export function AppShell({
       vv && shell && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => {
             const rect = shell.getBoundingClientRect();
-            if (rect.height > 0 && keyboardInset(vv, rect.bottom) !== lastInset) update();
+            if (rect.height > 0 && keyboardInset(vv, visibleBottom(rect.bottom)) !== lastInset)
+              update();
           })
         : null;
     if (shell) observer?.observe(shell);
