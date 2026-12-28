@@ -449,24 +449,9 @@
   "apps/web/src/components/conversation/BackgroundSection.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/conversation/ConversationView.tsx": {
-    "lines": 1014,
-    "complexFunctions": 1,
-    "nestedTernaries": 13
-  },
   "apps/web/src/components/conversation/LocalMode.tsx": {
     "complexFunctions": 2,
     "nestedTernaries": 1
-  },
-  "apps/web/src/components/conversation/NewConversation.tsx": {
-    "lines": 815,
-    "complexFunctions": 3,
-    "nestedTernaries": 4
-  },
-  "apps/web/src/components/conversation/PermissionPicker.tsx": {
-    "lines": 861,
-    "complexFunctions": 2,
-    "nestedTernaries": 15
   },
   "apps/web/src/components/conversation/PropertiesSections.tsx": {
     "nestedTernaries": 3
