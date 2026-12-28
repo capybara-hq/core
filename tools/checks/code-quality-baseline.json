@@ -2727,11 +2727,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 2
   },
-  "tools/checks/src/web-ui.ts": {
-    "lines": 1458,
-    "complexFunctions": 5,
-    "nestedTernaries": 4
-  },
   "tools/checks/src/workspace-deps.ts": {
     "complexFunctions": 1
   },
