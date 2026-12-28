@@ -76,6 +76,7 @@ import { NetworkAccessQueue } from "./network-access.js";
 import { createNetworkProxy, loadNetworkGuard } from "./network-proxy.js";
 import { NetworkScopes } from "./network-scopes.js";
 import { Placements } from "./placements.js";
+import { type LocalObservationSink, SupervisedHost } from "./supervised-observation.js";
 
 /**
  * The longest unix socket path a service is given, in bytes: macOS's `sun_path` holds 104 bytes
@@ -312,7 +313,7 @@ export class ServiceSpecError extends Error {
 }
 
 interface Running {
-  hostToken?: string;
+  hostLaunch?: SupervisedHost;
   hostBinding?: string | undefined;
   proc: ServiceProcess;
   /** The effective network it was started with ({@link ServiceLauncher.networkKey}). */
@@ -370,6 +371,7 @@ export interface ServiceSupervisorOptions {
    * The local host ceiling. Every host spec requires it.
    */
   hostConsent?: HostConsent;
+  localObservation?: LocalObservationSink;
   /** The poll interval of the consent watch ({@link HOST_CONSENT_POLL_MS}). */
   hostConsentPollMs?: number;
   /** A test seam: false runs no consent watch (the reconcile and connection checks remain). */
@@ -1034,6 +1036,7 @@ export class ServiceSupervisor {
     const r = this.running.get(name);
     if (r?.retiring) return r.retiring;
     if (!r || (await isSocket(join(r.stateDir, SOCKET_NAME)))) return;
+    r.hostLaunch?.retire();
     const graceMs = this.o.exitingGraceMs ?? SERVICE_EXITING_GRACE_MS;
     let timer: NodeJS.Timeout | undefined;
     const exited = await Promise.race([
@@ -1212,7 +1215,7 @@ export class ServiceSupervisor {
       !!this.o.hostConsent &&
       !!r.hostBinding &&
       this.o.hostConsent.binding() === r.hostBinding &&
-      this.placements.read(name)?.digest === r.filesDigest
+      r.hostLaunch?.approvedDigest(name, r.filesDigest) === true
     );
   }
 
@@ -1231,6 +1234,7 @@ export class ServiceSupervisor {
     graceMs = SERVICE_STOP_GRACE_MS,
   ) {
     r.stopping = true;
+    r.hostLaunch?.retire();
     try {
       const b = this.placements.read(name);
       if (!b) throw Error("Missing host placement");
@@ -1469,7 +1473,7 @@ export class ServiceSupervisor {
       const prior = this.placements.read(name)?.launch;
       if (
         typeof prior !== "object" ||
-        prior.token !== r.hostToken ||
+        prior.token !== r.hostLaunch?.token ||
         this.running.has(name) ||
         this.starting.has(name) ||
         !r.stopping ||
@@ -2052,18 +2056,15 @@ export class ServiceSupervisor {
     const realInstall = await resolvedInside(install.dir, o.installRoot);
     const events =
       eventSocket !== undefined ? await this.hostEvents.listen(spec.name, eventSocket) : undefined;
-    let hostToken: string | undefined;
+    let hostLaunch: SupervisedHost | undefined;
     let proc: ServiceProcess;
     let sandboxAlias: string | undefined;
     try {
       signal.throwIfAborted();
       if (spec.host) {
         this.requireConsent(spec.name, o.filesDigest ?? this.placements.read(spec.name)?.digest);
-        if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
-          throw Error("Host authority withdrawn");
-        const current = this.placements.read(spec.name);
-        if (!current) throw Error("Missing placement");
-        env[DEVICE_SERVICE_PLACEMENT_ENV] = current.placementId;
+        hostLaunch = new SupervisedHost(spec.name, this.placements, this.o, o.hostBinding);
+        env[DEVICE_SERVICE_PLACEMENT_ENV] = hostLaunch.placementId;
       }
       // Even a fresh transfer can wait for an install lease. Check from the
       // device directory again under the service lock before using the tree.
@@ -2091,24 +2092,7 @@ export class ServiceSupervisor {
         {
           name: spec.name,
           ...(o.launchSignal && { launchSignal: o.launchSignal }),
-          ...(spec.host && {
-            hostLifecycle: {
-              begin: (token: string) => {
-                this.placements.begin(
-                  spec.name,
-                  env[DEVICE_SERVICE_PLACEMENT_ENV] as string,
-                  token,
-                );
-                hostToken = token;
-              },
-              confirmExit: (name: string, token: string) =>
-                this.placements.confirmExit(name, token),
-            },
-            verifyBeforeSpawn: () => {
-              if (!o.hostBinding || o.hostBinding !== this.o.hostConsent?.binding())
-                throw Error("Host authority withdrawn");
-            },
-          }),
+          ...hostLaunch?.launch(),
           // the code directory exactly as the status reports it (the kernel reviews that path); it
           // was checked link-free above and resolves inside the code root
           argv: [process.execPath, join(codeDir, spec.entry), ...spec.args],
@@ -2141,7 +2125,7 @@ export class ServiceSupervisor {
     const { files: _files, ...launched } = spec;
     const record: Running = {
       proc,
-      ...(hostToken && { hostToken }),
+      ...(hostLaunch && { hostLaunch }),
       network: key,
       launchNetwork: network,
       hostBinding: o.hostBinding,
@@ -2166,6 +2150,7 @@ export class ServiceSupervisor {
     let exited = false;
     record.gone = record.gone.then(async () => {
       exited = true;
+      hostLaunch?.retire();
       record.scopes?.reset(true);
       for (const c of record.conns) c.destroy();
       record.events?.close();
@@ -2193,6 +2178,11 @@ export class ServiceSupervisor {
       );
     }
     if (spec.host === true) this.watchHostConsent();
+    hostLaunch?.ready(
+      proc.localObservation,
+      o.hostDigest,
+      () => !exited && !record.stopping && this.running.get(spec.name) === record,
+    );
     return this.status(spec.name);
   }
 
