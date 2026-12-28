@@ -1132,19 +1132,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/catalog/catalog-items.ts": {
-    "lines": 960,
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/catalog/catalog-scope.service.ts": {
-    "lines": 993,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/catalog/catalog.service.ts": {
-    "lines": 1088,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/catalog/component-scope.controller.ts": {
     "nestedTernaries": 1
   },
