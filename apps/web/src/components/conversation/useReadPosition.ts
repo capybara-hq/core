@@ -1,11 +1,12 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef } from "react";
-import { postReadPosition } from "../../lib/conversations";
+import { type ConversationGroupsPage, postReadPosition } from "../../lib/conversations";
 import type { ThreadEntry } from "../../lib/process";
 import { useAppMutation } from "../../lib/query/mutation";
 import { refreshReadPositions } from "../../lib/query/read-refresh";
+import { conversationGroupsQuery } from "../../lib/query/shell";
 import { useSession } from "../shell/session";
 import type { ConversationState } from "./useConversation";
 import { useReplyVisibility } from "./useReplyVisibility";
@@ -19,6 +20,27 @@ function latestReply(entries: ThreadEntry[]) {
       latest = entry.responseSeq;
   }
   return latest || undefined;
+}
+
+// The owner list and thread hydrate independently. A previous list can only
+// rule out another receipt for replies already within its event range.
+// lastSeq is a coverage bound, never the sequence submitted as a receipt.
+function alreadyRead(qc: QueryClient, owner: Scope, seq: number) {
+  const key = conversationGroupsQuery(owner.orgId).queryKey;
+  const state = qc.getQueryState<ConversationGroupsPage>(key);
+  if (state?.status !== "success" || state.fetchStatus !== "idle" || state.isInvalidated)
+    return false;
+  return state.data?.groups?.some((group) =>
+    group.conversations.some(
+      (row) =>
+        row.id === owner.conversationId &&
+        row.orgId === owner.orgId &&
+        row.accountId === owner.accountId &&
+        row.unread === false &&
+        Number.isSafeInteger(row.lastSeq) &&
+        row.lastSeq >= seq,
+    ),
+  );
 }
 
 /** The interactive owner view is the only reader. Child panels and previews never opt in. */
@@ -69,6 +91,7 @@ export function useReadPosition(
   const seq = useMemo(() => latestReply(entries), [entries]);
   const ref = useReplyVisibility(scope, seq, async (n) => {
     if (!scope || !navigator.onLine) throw new Error("Read position unavailable");
+    if (alreadyRead(qc, scope, n)) return;
     await write.mutateAsync({ owner: scope, seq: n });
   });
   return ref && seq ? { seq, ref } : undefined;

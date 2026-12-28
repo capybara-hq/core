@@ -249,3 +249,43 @@ it("does not invalidate another owner's groups when a reply changes hands mid-re
   await waitFor(() => expect(client.isMutating()).toBe(0));
   expect(client.getQueryState(current)?.isInvalidated).toBe(false);
 });
+
+it.each([{}, local])(
+  "skips a repeat receipt already covered by the owner's list %j",
+  async (extra) => {
+    const { client, writes } = await open(extra);
+    const row = CONV("c1", { ...extra, lastSeq: 5, unread: false }).conversation;
+    client.setQueryData(current, { groups: [{ conversations: [row] }] });
+    const previous = observer;
+    visible?.();
+    await waitFor(() => expect(disconnected).toHaveBeenCalledWith(previous));
+    expect(writes()).toHaveLength(0);
+    expect(client.getQueryState(current)?.isInvalidated).toBe(false);
+  },
+);
+
+it.each([
+  { lastSeq: 3 },
+  { lastSeq: undefined },
+  { unread: undefined },
+  { unread: true },
+  { id: "c2" },
+  { orgId: "o2" },
+  { accountId: "other" },
+])("still submits a visible reply not covered by the owner's list %j", async (extra) => {
+  const { client, writes } = await open();
+  const row = CONV("c1", { lastSeq: 5, unread: false, ...extra }).conversation;
+  client.setQueryData(current, { groups: [{ conversations: [row] }] });
+  visible?.();
+  await waitFor(() => expect(client.getQueryState(current)?.isInvalidated).toBe(true));
+  expect(writes().map(bodyOf)).toEqual([{ seq: 4 }]);
+});
+
+it("does not deduplicate a receipt against an invalidated owner list", async () => {
+  const { client, writes } = await open();
+  const row = CONV("c1", { lastSeq: 5, unread: false }).conversation;
+  client.setQueryData(current, { groups: [{ conversations: [row] }] });
+  await client.invalidateQueries({ queryKey: current, refetchType: "none" });
+  visible?.();
+  await waitFor(() => expect(writes().map(bodyOf)).toEqual([{ seq: 4 }]));
+});

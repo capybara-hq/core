@@ -59,6 +59,26 @@ async function titled(page: Page, id: string): Promise<void> {
   );
 }
 
+/** Establish a titled, read conversation before counting unrelated browser reads.
+ * The initial receipt and its account hint both refresh groups. Retire their
+ * document after the server commits so neither overlaps the measured action. */
+async function openReadExchange(page: Page, id: string, text: string) {
+  await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        r.url().endsWith(`/conversations/${id}/read-position`) &&
+        r.status() === 204,
+    ),
+    send(page, `echo:${text}`),
+  ]);
+  await expect(replies(page).last()).toContainText(text);
+  await titled(page, id);
+  await page.reload();
+  await hydrated(page);
+  await expect(replies(page).last()).toContainText(text);
+}
+
 /** The highest seq of the conversation's log. */
 async function lastSeq(page: Page, orgId: string, id: string): Promise<number> {
   const res = await page.request.get(`/api/v1/orgs/${orgId}/conversations/${id}/events?limit=500`);
@@ -77,12 +97,7 @@ async function twoConversations(page: Page, agentName: string) {
   const orgId = await currentOrg(page);
   const agentId = await createAgent(page, orgId, agentName);
   const a = await openConversation(page, orgId, agentId);
-  await send(page, "echo:alpha");
-  await expect(replies(page).last()).toHaveText(/alpha/);
-  await titled(page, a);
-  // A fresh document of A: everything A shows is read now, so the 30 s window starts here.
-  await page.reload();
-  await expect(replies(page).last()).toHaveText(/alpha/);
+  await openReadExchange(page, a, "alpha");
   await page
     .getByRole("navigation", { name: "主导航" })
     .getByRole("link", { name: designZh("sidebar.new") })
@@ -168,9 +183,7 @@ test("renaming a conversation updates the sidebar without a reload or an extra g
   const orgId = await currentOrg(page);
   const agentId = await createAgent(page, orgId, "QC rename");
   const id = await openConversation(page, orgId, agentId);
-  await send(page, "echo:rename me");
-  await expect(replies(page).last()).toHaveText(/rename me/);
-  await titled(page, id);
+  await openReadExchange(page, id, "rename me");
 
   const docs = recordDocuments(page);
   const gets = recordGets(page);
@@ -301,9 +314,7 @@ test("a reload paints complete with no skeleton and no browser read", async ({ p
   const orgId = await currentOrg(page);
   const agentId = await createAgent(page, orgId, "QC reload");
   const conversation = await openConversation(page, orgId, agentId);
-  await send(page, "echo:painted whole");
-  await expect(replies(page).last()).toHaveText(/painted whole/);
-  await titled(page, conversation);
+  await openReadExchange(page, conversation, "painted whole");
   // what the parsed document holds when DOMContentLoaded fires (before any client fetch answers)
   await page.addInitScript(() => {
     document.addEventListener("DOMContentLoaded", () => {
