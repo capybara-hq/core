@@ -101,6 +101,47 @@ catalog from a version check. Future mappings must cover more than one command.
    Real approvals and acceptance stay with the owner. Track design, protocol,
    rendering, actual invocation and device acceptance independently.
 
+## Stopping a Codex goal
+
+The owner chose a single Stop gesture. When an active Codex goal owns the
+current turn, pause the goal and interrupt that turn. Preserve the objective
+for explicit manual resume. Never clear the goal or automatically reactivate
+it after a reconnect, restart, refresh or canceled confirmation. An ordinary
+turn without a goal keeps its existing stop behavior. No other driver inherits
+these commands.
+
+In three isolated trials per case with Codex 0.180.0-alpha.5.1 on Linux ARM64
+and a loopback model, interrupting a turn left the goal active at both reads.
+No new turn appeared in the next 800 ms. That interval does not establish
+inactivity. A pause followed by an interrupt produced a paused goal and an
+interrupted turn. Activating a paused goal started work without a new user
+message. Clearing during a turn did not stop that turn. These are protocol
+observations, not Mac or platform acceptance.
+
+Treat the two effects as independently observable. Prefer pausing first to
+avoid scheduling more work. Bound the pause by the existing stop deadline,
+reserving time for interruption even if pausing fails. An unchanged live
+turn is still interruptible when the goal read fails. Never let a delayed
+stop hit a successor turn. Acknowledgement alone proves neither outcome.
+
+| Readback for the intended goal | Evidence for the pinned turn | Owner sees |
+| --- | --- | --- |
+| Paused | Interrupted | Paused and stopped, with a manual resume action |
+| Paused | Ended before interruption | Paused, turn already finished |
+| Paused | Still running or unknown | Paused, stop still unconfirmed |
+| Active | Interrupted | Turn stopped, goal still active and may continue |
+| Unknown or changed | Interrupted | Turn stopped, goal status needs a fresh read |
+| Any | Different turn running | The new turn is running, do not label the conversation stopped |
+
+Preserve real terminal, blocked and budget states. A missing goal after a
+pause is not proof of a successful pause. When no turn is running, pausing
+an active goal remains an explicit action. Resume can cause immediate work.
+It must honor the same owner, workspace, authorization and pending-request
+checks as starting a turn. Explicitly clearing a goal is a separate action.
+
+The [control plan](../plans/2026-12-28-codex-goal-controls.md) separates
+offline adapter verification from transport, UI and owner acceptance.
+
 ## AGENTS.md rules touched
 
 The plugin uses SDK boundaries only. The initial phase has no new kernel route,
