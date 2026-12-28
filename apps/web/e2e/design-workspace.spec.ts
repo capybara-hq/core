@@ -374,6 +374,71 @@ for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
 
+    test("settings keeps Cancel and Save together and reachable across the compact breakpoint", async ({
+      page,
+    }) => {
+      await openTemplate(page, "settings", 320);
+      const row = page.locator(".cb-actionrow");
+      const actions = row.getByRole("button");
+      await expect(actions).toHaveCount(2);
+      for (const width of [320, 599, 600, 720]) {
+        await page.setViewportSize({ width, height: 620 });
+        await expect
+          .poll(() =>
+            actions.evaluateAll((buttons, touch) => {
+              const [cancel, save] = buttons.map((button) => button.getBoundingClientRect());
+              if (!cancel || !save) return false;
+              return (
+                cancel.top === save.top &&
+                cancel.right < save.left &&
+                buttons.every((button) => {
+                  const rect = button.getBoundingClientRect();
+                  const x = rect.left + rect.width / 2;
+                  const y = rect.top + rect.height / 2;
+                  const offset = touch ? 21 : 12;
+                  return (
+                    rect.height === 28 &&
+                    [-offset, offset].every((dy) =>
+                      button.contains(document.elementFromPoint(x, y + dy)),
+                    )
+                  );
+                })
+              );
+            }, hasTouch),
+          )
+          .toBe(true);
+      }
+      await page.setViewportSize({ width: 320, height: 620 });
+      const label = actions.last().locator(".cb-btn-body");
+      await label.evaluate((body) => {
+        const text = body.firstChild;
+        if (text?.nodeType !== Node.TEXT_NODE) throw new Error("Expected the button label");
+        text.nodeValue = "Save changes and keep editing the current organization";
+      });
+      await expect(label).toBeInViewport({ ratio: 1 });
+      await expect
+        .poll(() =>
+          row.evaluate((element) => {
+            const buttons = Array.from(element.querySelectorAll("button"));
+            return (
+              (buttons.at(-1)?.offsetHeight ?? 0) > 28 &&
+              buttons.every((button) => {
+                // The invisible hit area extends outside the button. Check the label itself.
+                const body = button.querySelector<HTMLElement>(".cb-btn-body");
+                return (
+                  body &&
+                  body.scrollHeight <= button.clientHeight &&
+                  body.scrollWidth <= body.clientWidth &&
+                  button.scrollWidth <= button.clientWidth
+                );
+              }) &&
+              element.scrollWidth <= element.clientWidth
+            );
+          }),
+        )
+        .toBe(true);
+    });
+
     test("web conversation title clears the transcript and keeps its menu reachable", async ({
       page,
     }) => {

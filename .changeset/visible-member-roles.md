@@ -12,3 +12,4 @@ density for table rows at narrow and wide widths.
 
 Keep role menus closed while a search or page change replaces the member rows.
 Hide member avatars only in the narrowest column tables to leave room for names.
+Keep ordinary browser settings actions together at their natural width with full touch targets.
