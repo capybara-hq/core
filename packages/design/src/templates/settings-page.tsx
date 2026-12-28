@@ -185,11 +185,9 @@ export function SettingsPage({
   );
   return (
     <TemplateFrame template="SettingsPage">
-      {loading ? (
-        <SkeletonGroup label={header.title || t("table.loading")}>{page}</SkeletonGroup>
-      ) : (
-        page
-      )}
+      <SkeletonGroup label={header.title || t("table.loading")} active={loading !== undefined}>
+        {page}
+      </SkeletonGroup>
     </TemplateFrame>
   );
 }

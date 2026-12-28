@@ -255,6 +255,24 @@ describe("SettingsPage without section tabs", () => {
     expect(row(el)?.querySelector('input[type="search"]')).toBeTruthy();
   });
 
+  it.each([390, 720])("preserves search focus and selection across loading at %i", (width) => {
+    const header = head({ search: { ...search, value: "Ada" } });
+    const { rerender } = renderAtClass(width, settings({ header }));
+    const input = screen.getByRole("searchbox") as HTMLInputElement;
+    input.focus();
+    input.setSelectionRange(1, 2);
+    for (const loading of [true, false]) {
+      rerender(
+        <DesignProvider locale="zh">
+          {settings({ header, ...(loading && { loading: { sections: [{ fields: 2 }] } }) })}
+        </DesignProvider>,
+      );
+      expect(screen.getByRole("searchbox")).toBe(input);
+      expect(document.activeElement).toBe(input);
+      expect([input.value, input.selectionStart, input.selectionEnd]).toEqual(["Ada", 1, 2]);
+    }
+  });
+
   it("while loading the row keeps the search", () => {
     const { container } = renderAtClass(1440, settings({ loading: { sections: [{ fields: 2 }] } }));
     expect(items(row(container) as HTMLElement)[0]).toBe("search");
