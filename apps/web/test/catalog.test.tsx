@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { DesignProvider, PAGE_TEMPLATES, ToastProvider } from "@capybara-hq/design";
+import { DesignProvider, PAGE_TEMPLATES, SIZES, ToastProvider } from "@capybara-hq/design";
 import {
   missingStates,
   parseSizeTables,
@@ -66,6 +66,21 @@ function renderRoute(route: string) {
     </DesignProvider>,
   );
 }
+
+it("documents the button scale in the order of the density examples", () => {
+  const { container } = renderRoute("components");
+  const steps = ["dense", "default", "prominent"] as const;
+  const heights = steps.map((step) => SIZES.control[step]).join(" / ");
+  const radii = steps.map((step) => SIZES.radius[`control-${step}`]).join(" / ");
+  expect(container.textContent).toContain(`基础高度 ${heights} px，圆角 ${radii} px`);
+  const labels = ["表格内", "默认", "页面级"];
+  for (const [index, step] of steps.entries()) {
+    const button = Array.from(container.querySelectorAll("button")).find(
+      (node) => node.textContent === labels[index] && node.dataset.density === step,
+    );
+    expect(button).toBeDefined();
+  }
+});
 
 describe("/dev/ui 目录页", () => {
   it("路由覆盖 13 个模板（kebab 名去掉 Page 后缀）", () => {
