@@ -706,9 +706,6 @@
   "packages/design/src/controls/tool-policy-list.tsx": {
     "nestedTernaries": 2
   },
-  "packages/design/src/conversation/agent-map.tsx": {
-    "lines": 912
-  },
   "packages/design/src/conversation/agent-status.tsx": {
     "nestedTernaries": 1
   },
@@ -719,16 +716,6 @@
     "nestedTernaries": 1
   },
   "packages/design/src/conversation/composer-editor/segments.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/design/src/conversation/composer-menu.tsx": {
-    "lines": 980,
-    "complexFunctions": 1,
-    "nestedTernaries": 3
-  },
-  "packages/design/src/conversation/composer-options.tsx": {
-    "lines": 917,
-    "complexFunctions": 1,
     "nestedTernaries": 1
   },
   "packages/design/src/conversation/composer.tsx": {
