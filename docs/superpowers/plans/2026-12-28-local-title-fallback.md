@@ -61,7 +61,9 @@ message text. Require separate review of any new provider-facing disclosure.
    context readings. Regenerate the public report and add an SDK changeset.
 3. Kernel owner consumes the parsed field privately at appendExternalTx, before
    syncMirroredRequestsAndEvidence. Bind to an admitted message before cleanup.
-   Distinguish omitted events, deduplication and transaction rollback. Keep
+   Exercise same-batch tree death, revoked authority, synthetic closures, same
+   and cross-batch ID conflicts, identical replays, an exhausted budget with
+   zero fresh writes, a later valid terminal and transaction rollback. Keep
    event history, streaming payloads and authority unchanged. Integrate with
    step 2 storage before letting the first producer emit.
 4. After the SDK and host ship, pin the released artifacts. Pilot Codex with

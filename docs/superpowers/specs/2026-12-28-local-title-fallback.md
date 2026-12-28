@@ -99,6 +99,23 @@ must not reopen eligibility. Project only the existing display fields to the
 timeline. Do not copy the assertion into Web events or the title job. Persist
 only the private identifiers required to verify the selected range again.
 
+Process tree ends in the existing order. If the same tree ends in this batch,
+or its current authority cannot be established, abandon title selection.
+Treat a failed title-specific eligibility check as a negative result. Preserve
+the original transaction's authorization checks, terminal settlement and
+request closure. Do not swallow database failures.
+
+Retain an explicit in-memory association from each parsed input through tree
+processing, filtering and projection to its append index. Use that index in
+both the events and freshness arrays from appendInReport. Never zip incoming
+events with the filtered list of new writes. Synthetic closures and budget
+notices cannot supply evidence. Compare repeated message IDs to the committed
+role and exact text, even within a single batch. An identical replay contributes
+no new fragment. A conflict, missing association or dropped batch permanently
+invalidates a pending candidate in the same transaction, including when no
+event was written. Apply these checks to the entire batch before recording
+eligibility. A later terminal cannot undo invalidation or authorize a new job.
+
 Select the first reply from the contiguous committed prefix. The first listed
 ID must match the first assistant message and all listed fragments must be
 adjacent in order. A preceding blank message can be an omitted leading fragment.
