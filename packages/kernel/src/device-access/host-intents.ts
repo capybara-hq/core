@@ -94,6 +94,7 @@ export async function firstConsent(
       "scope",
       "decision",
       "closed_at",
+      "id",
       sql<boolean>`expires_at>clock_timestamp()`.as("live"),
     ])
     .where("org_id", "=", orgId)
@@ -106,14 +107,31 @@ export async function firstConsent(
   if (!row) return;
   const scope = row.scope as Start;
   const decision = row.decision as { actor: string; allow: boolean } | null;
+  // A fresh launch must still be live at ensure. An existing message claim is
+  // governed by recoverMessage, which alone can admit its exact refusal again.
+  const claimed =
+    !row.live &&
+    (await db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("turn_id", "=", messageId)
+      .where("device_id", "=", row.device_id)
+      .where("account_id", "=", row.account_id)
+      .where("kind", "=", "message")
+      .executeTakeFirst());
   const state =
-    decision?.allow === true && decision.actor === row.account_id
+    decision?.allow === true && decision.actor === row.account_id && (row.live || claimed)
       ? "approved"
       : !row.closed_at && row.live
         ? "pending"
         : "denied";
   return {
     state,
+    id: row.id,
+    live: row.live,
+    ceilingRevision: scope.ceilingRevision,
     digest: scope.digest,
     machineId: scope.machineId,
     epoch: scope.epoch,
