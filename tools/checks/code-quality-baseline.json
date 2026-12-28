@@ -1409,10 +1409,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 3
   },
-  "packages/kernel/src/evals/worker.ts": {
-    "lines": 1234,
-    "complexFunctions": 3
-  },
   "packages/kernel/src/extensions/admin-view.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
