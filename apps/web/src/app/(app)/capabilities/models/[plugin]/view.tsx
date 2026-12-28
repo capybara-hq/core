@@ -86,56 +86,6 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
   const configure = t("org.providers.configure");
   const status = provider?.status ?? (row.needsConfig ? "needs_config" : undefined);
 
-  let content = <EmptyState text={t("catalog.none")} />;
-  if (!row.ext.enabled) {
-    content = (
-      <Card>
-        <Stack gap={16} align="start">
-          <Text variant="prose">{t("org.detail.disabled", { provider: name })}</Text>
-          {!row.locked && (
-            <Button
-              variant="primary"
-              loading={pending}
-              disabled={pending}
-              onClick={() => void actions.toggle(row, true)}
-            >
-              {t("org.detail.enable")}
-            </Button>
-          )}
-        </Stack>
-      </Card>
-    );
-  } else if (status === "needs_config") {
-    content = (
-      <Card>
-        <Stack gap={16} align="start">
-          <Text variant="prose">{t("org.detail.needsConfig", { provider: name })}</Text>
-          {row.overrides && (
-            <LinkButton variant="primary" href={configHref}>
-              {configure}
-            </LinkButton>
-          )}
-        </Stack>
-      </Card>
-    );
-  } else if (provider?.status === "error") {
-    content = (
-      <Stack gap={16} align="start">
-        <ErrorDetail
-          summary={t("admin.providerError", { provider: name })}
-          {...(provider.error === undefined ? {} : { detail: provider.error })}
-        />
-        {row.overrides && (
-          <LinkButton variant="primary" href={configHref}>
-            {t("org.detail.checkConfig")}
-          </LinkButton>
-        )}
-      </Stack>
-    );
-  } else if (provider?.status === "ok") {
-    content = <OrgModelTables provider={provider} name={name} orgId={orgId} />;
-  }
-
   return (
     <DetailPage
       header={{
@@ -160,11 +110,94 @@ function OrgModelServiceDetail({ plugin, orgId }: { plugin: string; orgId: strin
     >
       <Stack gap={16}>
         {actions.problems}
-        {content}
+        <OrgModelServiceContent
+          row={row}
+          provider={provider}
+          status={status}
+          name={name}
+          orgId={orgId}
+          configHref={configHref}
+          configure={configure}
+          pending={pending}
+          onEnable={() => void actions.toggle(row, true)}
+        />
       </Stack>
       {actions.switchOffDialog}
     </DetailPage>
   );
+}
+
+type ServiceRow = ReturnType<typeof useOrgModelServiceActions>["rows"][number];
+
+function OrgModelServiceContent({
+  row,
+  provider,
+  status,
+  name,
+  orgId,
+  configHref,
+  configure,
+  pending,
+  onEnable,
+}: {
+  row: ServiceRow;
+  provider: OrgModelProvider | undefined;
+  status: OrgModelProvider["status"] | "needs_config" | undefined;
+  name: string;
+  orgId: string;
+  configHref: string;
+  configure: string;
+  pending: boolean;
+  onEnable(): void;
+}) {
+  const t = useTranslations("models");
+  if (!row.ext.enabled) {
+    return (
+      <Card>
+        <Stack gap={16} align="start">
+          <Text variant="prose">{t("org.detail.disabled", { provider: name })}</Text>
+          {!row.locked && (
+            <Button variant="primary" loading={pending} disabled={pending} onClick={onEnable}>
+              {t("org.detail.enable")}
+            </Button>
+          )}
+        </Stack>
+      </Card>
+    );
+  }
+  if (status === "needs_config") {
+    return (
+      <Card>
+        <Stack gap={16} align="start">
+          <Text variant="prose">{t("org.detail.needsConfig", { provider: name })}</Text>
+          {row.overrides && (
+            <LinkButton variant="primary" href={configHref}>
+              {configure}
+            </LinkButton>
+          )}
+        </Stack>
+      </Card>
+    );
+  }
+  if (provider?.status === "error") {
+    return (
+      <Stack gap={16} align="start">
+        <ErrorDetail
+          summary={t("admin.providerError", { provider: name })}
+          {...(provider.error === undefined ? {} : { detail: provider.error })}
+        />
+        {row.overrides && (
+          <LinkButton variant="primary" href={configHref}>
+            {t("org.detail.checkConfig")}
+          </LinkButton>
+        )}
+      </Stack>
+    );
+  }
+  if (provider?.status === "ok") {
+    return <OrgModelTables provider={provider} name={name} orgId={orgId} />;
+  }
+  return <EmptyState text={t("catalog.none")} />;
 }
 
 function OrgModelTables({

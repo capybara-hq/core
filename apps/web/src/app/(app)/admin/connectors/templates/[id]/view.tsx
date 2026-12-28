@@ -3,7 +3,7 @@
 import { Card, DetailPage, ObjectMark, Stack, Text, versionLabel } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   ComponentFacts,
   ComponentNotes,
@@ -112,6 +112,14 @@ function AdminConnectorTemplate({ c, orgId }: { c: PlatformComponent; orgId: str
   const guide = item === undefined ? null : templateGuideIn(item, c.name);
   const tabs: Tab[] = guide !== null ? [...TABS, "guide"] : [...TABS];
   const shown: Tab = tabs.includes(tab) ? tab : "versions";
+  let tabContent: ReactNode;
+  if (shown === "guide" && guide !== null) {
+    tabContent = <PlatformGuide guide={guide} templateId={c.name} />;
+  } else if (shown === "versions") {
+    tabContent = <ComponentVersions versions={versions ?? null} />;
+  } else {
+    tabContent = <ComponentOrgs c={c} />;
+  }
   return (
     <>
       <DetailPage
@@ -145,13 +153,7 @@ function AdminConnectorTemplate({ c, orgId }: { c: PlatformComponent; orgId: str
           )}
           <ComponentNotes c={c} />
           <ComponentFacts c={c} />
-          {shown === "guide" && guide !== null ? (
-            <PlatformGuide guide={guide} templateId={c.name} />
-          ) : shown === "versions" ? (
-            <ComponentVersions versions={versions ?? null} />
-          ) : (
-            <ComponentOrgs c={c} />
-          )}
+          {tabContent}
         </Stack>
       </DetailPage>
       {dialog}

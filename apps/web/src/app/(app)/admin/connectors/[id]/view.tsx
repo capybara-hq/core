@@ -131,12 +131,9 @@ function ConnectorFacts({ connector }: { connector: AdminConnectorDetail }) {
   const td = useTranslations("adminItems.connectors.detail");
   const authType = connector.auth.type;
   const authLabel = td.has(`auth.${authType}`) ? td(`auth.${authType}`) : authType;
-  const from =
-    connector.platformTemplateId !== null
-      ? t("fromPlatform")
-      : connector.catalogItemId !== null
-        ? t("fromCatalog")
-        : "—";
+  let from = "—";
+  if (connector.platformTemplateId !== null) from = t("fromPlatform");
+  else if (connector.catalogItemId !== null) from = t("fromCatalog");
   return (
     <KeyValue
       keyWidth="10ch"

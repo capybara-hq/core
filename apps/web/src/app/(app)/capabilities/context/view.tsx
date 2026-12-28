@@ -10,6 +10,7 @@ import {
   versionLabel,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgCapabilityFrame } from "../../../../components/org-capabilities/frame";
@@ -47,60 +48,66 @@ function ContextProviders({ orgId }: { orgId: string }) {
   const frame = useOrgCapabilityFrame("context");
   if (providers.kind === "error") return <ErrorFrame reset={providers.retry} />;
   const rows = providers.kind === "ready" ? providers.data.providers : [];
+  let content: ReactNode;
+  if (providers.kind === "loading") {
+    content = <FormSection id="providers" title={t("providers")} loading={{ providers: 2 }} />;
+  } else if (rows.length === 0) {
+    content = (
+      <EmptyState
+        text={t("empty")}
+        action={<LinkButton href="/plugins/extensions">{t("extensions")}</LinkButton>}
+      />
+    );
+  } else {
+    content = (
+      <FormSection id="providers" title={t("providers")} flush>
+        <ProviderList
+          label={t("providers")}
+          rows={rows.map((provider) => {
+            const extension =
+              extensions.kind === "ready"
+                ? extensions.data.extensions.find((item) => item.plugin === provider.extension)
+                : undefined;
+            const name = extensionLabel(
+              { name: provider.extension, displayName: extension?.displayName },
+              locale,
+            );
+            const paused = provider.enabled && !provider.effective;
+            return {
+              id: provider.extension,
+              mark: { text: name, image: extension?.icon ?? null },
+              title: name,
+              href: extensionHref({ plugin: provider.extension }),
+              meta: [
+                ...(extension === undefined ? [] : [versionLabel(extension.version)]),
+                ...(paused ? [{ text: t("paused"), tone: "warn" as const }] : []),
+              ],
+              ...(paused
+                ? { state: { label: platform("unavailable"), tone: "warn" as const } }
+                : {}),
+              toggle: {
+                checked: provider.enabled,
+                label: t("switch", { name }),
+                disabled: save.isPending,
+                onChange: (enabled: boolean) =>
+                  save.mutate(
+                    { name: provider.extension, enabled },
+                    { onError: (error) => toast.error(errorMessage(error)) },
+                  ),
+              },
+            };
+          })}
+        />
+      </FormSection>
+    );
+  }
   return (
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
       header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
-      {providers.kind === "loading" ? (
-        <FormSection id="providers" title={t("providers")} loading={{ providers: 2 }} />
-      ) : rows.length === 0 ? (
-        <EmptyState
-          text={t("empty")}
-          action={<LinkButton href="/plugins/extensions">{t("extensions")}</LinkButton>}
-        />
-      ) : (
-        <FormSection id="providers" title={t("providers")} flush>
-          <ProviderList
-            label={t("providers")}
-            rows={rows.map((provider) => {
-              const extension =
-                extensions.kind === "ready"
-                  ? extensions.data.extensions.find((item) => item.plugin === provider.extension)
-                  : undefined;
-              const name = extensionLabel(
-                { name: provider.extension, displayName: extension?.displayName },
-                locale,
-              );
-              const paused = provider.enabled && !provider.effective;
-              return {
-                id: provider.extension,
-                mark: { text: name, image: extension?.icon ?? null },
-                title: name,
-                href: extensionHref({ plugin: provider.extension }),
-                meta: [
-                  ...(extension === undefined ? [] : [versionLabel(extension.version)]),
-                  ...(paused ? [{ text: t("paused"), tone: "warn" as const }] : []),
-                ],
-                ...(paused
-                  ? { state: { label: platform("unavailable"), tone: "warn" as const } }
-                  : {}),
-                toggle: {
-                  checked: provider.enabled,
-                  label: t("switch", { name }),
-                  disabled: save.isPending,
-                  onChange: (enabled: boolean) =>
-                    save.mutate(
-                      { name: provider.extension, enabled },
-                      { onError: (error) => toast.error(errorMessage(error)) },
-                    ),
-                },
-              };
-            })}
-          />
-        </FormSection>
-      )}
+      {content}
     </SettingsPage>
   );
 }

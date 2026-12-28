@@ -138,6 +138,9 @@ function AdminInbox({
     );
   }
   const detail = active === undefined ? null : detailOf(active, t, locale);
+  let detailBody: ReactNode = null;
+  if (detail) detailBody = detail.content;
+  else if (rows.length > 0) detailBody = <Text tone="muted">{t("pick")}</Text>;
   return (
     <InboxPage
       header={{
@@ -199,7 +202,7 @@ function AdminInbox({
             {t("truncated")}
           </Text>
         )}
-        {detail ? detail.content : rows.length > 0 ? <Text tone="muted">{t("pick")}</Text> : null}
+        {detailBody}
       </Stack>
     </InboxPage>
   );

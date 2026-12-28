@@ -148,6 +148,24 @@ function OffTemplate({
   const enable = actionsOf(component).find((a) => a.id === "enable");
   const plugin = actionsOf(component).find((a) => a.id === "plugin");
   const owner = ownerSide(component.owner, orgId);
+  let hint: string;
+  if (enable !== undefined) hint = t("hintAdmin");
+  else if (plugin !== undefined) hint = t("hintPlugin");
+  else hint = admin ? t("hintLocked") : t("hintMember");
+  let action:
+    | { label: string; variant: "primary"; onSelect(): void; loading?: true }
+    | { label: string; variant: "default"; href: string }
+    | undefined;
+  if (enable?.onSelect !== undefined) {
+    action = {
+      label: enable.label,
+      variant: "primary",
+      onSelect: enable.onSelect,
+      ...(enable.loading === true && { loading: true }),
+    };
+  } else if (plugin?.href !== undefined) {
+    action = { label: plugin.label, variant: "default", href: plugin.href };
+  }
   return (
     <>
       <OverviewPage
@@ -172,30 +190,7 @@ function OffTemplate({
             : {}),
         }}
       >
-        <EmptyState
-          text={t("title")}
-          hint={
-            enable !== undefined
-              ? t("hintAdmin")
-              : plugin !== undefined
-                ? t("hintPlugin")
-                : admin
-                  ? t("hintLocked")
-                  : t("hintMember")
-          }
-          {...(enable?.onSelect !== undefined
-            ? {
-                action: {
-                  label: enable.label,
-                  variant: "primary" as const,
-                  onSelect: enable.onSelect,
-                  ...(enable.loading === true && { loading: true }),
-                },
-              }
-            : plugin?.href !== undefined
-              ? { action: { label: plugin.label, variant: "default" as const, href: plugin.href } }
-              : {})}
-        />
+        <EmptyState text={t("title")} hint={hint} {...(action ? { action } : {})} />
       </OverviewPage>
       {dialog}
     </>
