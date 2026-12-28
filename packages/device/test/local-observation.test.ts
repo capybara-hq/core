@@ -429,3 +429,154 @@ it("charges forged row counts and accepts no stale launch data on a replacement 
   expect(sent.at(-1)).toMatchObject({ ...b.ids(), challenge: two });
   expect(sent.filter((f) => f.type === "report")).toHaveLength(3);
 });
+
+it.each(["replace", "disconnect", "rotate"])(
+  "keeps all eight fresh reports when a full previous window arrives late on %s",
+  (mode) => {
+    const { attach, connect, sent } = fixture();
+    const a = attach();
+    a.register();
+    const first = connect(1024);
+    const old = randomUUID();
+    const fresh = randomUUID();
+    const groups = Array.from({ length: 8 }, () => Array.from({ length: 57 }, () => randomUUID()));
+    for (const [i, ids] of groups.entries()) first.challenge(a.challenge(old, ids, i, 8));
+    if (mode === "disconnect") first.close();
+    const next = mode === "rotate" ? first : connect(1024);
+    if (mode === "replace") first.close();
+    for (const [i, ids] of groups.entries()) next.challenge(a.challenge(fresh, ids, i, 8));
+    const batch = (id: typeof old) => groups.map((ids, i) => a.report(id, i + 1, ids));
+    a.incoming(...batch(old), ...batch(fresh), a.report(fresh, 9, groups[0]));
+    expect(sent.filter((f) => f.type === "report").map((f) => [f.challenge, f.seq])).toEqual(
+      groups.map((_, i) => [fresh, i + 1]),
+    );
+  },
+);
+
+it("keeps the original sequence and spent quota across the gap before a new challenge", () => {
+  const { attach, connect, sent } = fixture();
+  const a = attach();
+  a.register();
+  const first = connect();
+  const old = randomUUID(),
+    fresh = randomUUID();
+  first.challenge(a.challenge(old));
+  a.incoming(a.report(old, 1));
+  first.close();
+  a.incoming(a.report(old, 2));
+  const second = connect();
+  a.incoming(a.report(old, 3));
+  second.challenge(a.challenge(fresh));
+  a.incoming(a.report(old, 3));
+  // The replay debits both windows. Only four slots remain in the retired budget.
+  for (let seq = 4; seq <= 8; seq++) a.incoming(a.report(old, seq));
+  for (let seq = 1; seq <= 8; seq++) a.incoming(a.report(fresh, seq));
+  expect(sent.filter((f) => f.type === "report").map((f) => [f.challenge, f.seq])).toEqual([
+    [old, 1],
+    ...Array.from({ length: 6 }, (_, i) => [fresh, i + 1]),
+  ]);
+});
+
+it("charges unknown, malformed and misattributed traffic to the active window", () => {
+  const { attach, connect, sent } = fixture();
+  const a = attach();
+  a.register();
+  const first = connect(1024);
+  const old = randomUUID(),
+    fresh = randomUUID();
+  first.challenge(a.challenge(old));
+  const second = connect();
+  second.challenge(a.challenge(fresh));
+  const corrupt = a.report(old);
+  corrupt[corrupt.length - 1] = 0;
+  const foreign = a.report(old);
+  foreign.writeUInt32BE(7, 4 + 3);
+  a.incoming(a.report(randomUUID()), corrupt, foreign, a.report(old, 2, [randomUUID()]));
+  a.incoming(a.report(old, 3));
+  for (let seq = 1; seq <= 8; seq++) a.incoming(a.report(fresh, seq));
+  expect(sent.filter((f) => f.type === "report").map((f) => [f.challenge, f.seq])).toEqual(
+    Array.from({ length: 4 }, (_, i) => [fresh, i + 1]),
+  );
+});
+
+it("uses the original negotiated cap on delayed reports", () => {
+  const { attach, connect, sent } = fixture();
+  const a = attach();
+  a.register();
+  const old = randomUUID(),
+    fresh = randomUUID();
+  const group = Array.from({ length: 64 }, () => randomUUID());
+  connect().challenge(a.challenge(old, group));
+  connect(1024).challenge(a.challenge(fresh));
+  a.incoming(a.report(old, 1, group));
+  for (let seq = 1; seq <= 8; seq++) a.incoming(a.report(fresh, seq));
+  expect(sent.filter((f) => f.type === "report").map((f) => [f.challenge, f.seq])).toEqual(
+    Array.from({ length: 8 }, (_, i) => [fresh, i + 1]),
+  );
+});
+
+it("expires the retired selection from original receipt even when disconnect comes later", () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const { attach, connect, sent } = fixture();
+    const a = attach();
+    a.register();
+    const old = randomUUID(),
+      fresh = randomUUID();
+    connect().challenge(a.challenge(old));
+    clock.mockReturnValue(24_999);
+    connect().challenge(a.challenge(fresh));
+    clock.mockReturnValue(25_000);
+    for (let seq = 1; seq <= 8; seq++) a.incoming(a.report(old, seq));
+    a.incoming(a.report(fresh));
+    expect(sent.filter((f) => f.type === "report")).toHaveLength(0);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("charges forged row counts to both matching retired and current budgets", () => {
+  const { attach, connect, sent } = fixture();
+  const a = attach();
+  a.register();
+  const old = randomUUID(),
+    fresh = randomUUID();
+  connect().challenge(a.challenge(old));
+  connect().challenge(a.challenge(fresh));
+  const invalid = a.report(old);
+  invalid[4 + 43] = 255;
+  a.incoming(
+    invalid,
+    invalid,
+    a.report(old, 2),
+    a.report(fresh, 1),
+    a.report(fresh, 2),
+    a.report(fresh, 3),
+  );
+  expect(sent.filter((f) => f.type === "report").map((f) => f.seq)).toEqual([1, 2]);
+});
+
+it("retains only one old selection and never carries it to a replacement service", () => {
+  const { attach, connect, sent } = fixture();
+  const a = attach();
+  a.register();
+  const oldest = randomUUID(),
+    old = randomUUID(),
+    fresh = randomUUID();
+  connect().challenge(a.challenge(oldest));
+  connect().challenge(a.challenge(old));
+  const lane = connect();
+  lane.challenge(a.challenge(fresh));
+  a.incoming(a.report(oldest), a.report(old));
+  for (let i = 1; i <= 8; i++) a.incoming(a.report(fresh, i));
+  const b = attach();
+  b.register();
+  const replacement = randomUUID();
+  lane.challenge(b.challenge(replacement));
+  b.incoming(a.report(old, 2));
+  for (let i = 1; i <= 8; i++) b.incoming(b.report(replacement, i));
+  expect(sent.filter((f) => f.type === "report").map((f) => f.challenge)).toEqual([
+    ...Array(7).fill(fresh),
+    ...Array(7).fill(replacement),
+  ]);
+});
