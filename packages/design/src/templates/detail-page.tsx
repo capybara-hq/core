@@ -68,33 +68,12 @@ export function DetailPage({
   const band = header.titleHidden === true;
   // The band is the page's visible name: the one scroller's title (design spec §6.65).
   const [bandName, setBandName] = useState<HTMLDivElement | null>(null);
-  const shape = loading?.facts;
-  const factsNode = loading?.band ? (
-    <div className="cb-detail-band-skeleton" data-part="detail-band-skeleton" aria-hidden="true">
-      <div className="cb-detail-band-skeleton-main">
-        <SkeletonBox part="block" width={180} height={20} />
-        <SkeletonBox part="block" width={150} height={14} />
-      </div>
-      <div className="cb-detail-band-skeleton-figures">
-        <SkeletonBox part="block" width={70} height={14} />
-        <SkeletonBox part="block" width={90} height={14} />
-        <SkeletonBox part="block" width={90} height={14} />
-      </div>
-    </div>
-  ) : shape ? (
-    <LoadingFacts {...(typeof shape === "object" ? shape : {})} />
-  ) : (
-    facts
-  );
-  const content = loading ? (
-    loading.content ? (
-      <LoadingBlocks blocks={loading.content} />
-    ) : (
-      <LoadingCards count={loading.blocks ?? LOADING_BLOCKS} />
-    )
-  ) : (
-    children
-  );
+  const factsNode = resolveDetailFacts(loading, facts);
+  const content = resolveDetailContent(loading, children);
+  let headExtra: { band: true } | { tabs: TabsProps } | Record<string, never> = {};
+  if (band) headExtra = { band: true };
+  else if (tabs !== undefined) headExtra = { tabs };
+  const hasFacts = factsNode != null && factsNode !== false;
   const body = (
     <Body
       layout="single"
@@ -106,13 +85,13 @@ export function DetailPage({
           statsInHead
           primaryForm="block"
           loadingStats={loading?.stats ?? 0}
-          {...(band ? { band: true } : tabs !== undefined ? { tabs } : {})}
+          {...headExtra}
         />
       }
     >
       {band ? (
         <div className="cb-detail-band" data-tabs={tabs !== undefined ? "true" : undefined}>
-          {factsNode != null && factsNode !== false ? (
+          {hasFacts ? (
             <div ref={setBandName} className="cb-detail-band-facts" data-part="detail-facts">
               {factsNode}
             </div>
@@ -126,9 +105,7 @@ export function DetailPage({
         </div>
       ) : (
         <>
-          {factsNode != null && factsNode !== false ? (
-            <div data-part="detail-facts">{factsNode}</div>
-          ) : null}
+          {hasFacts ? <div data-part="detail-facts">{factsNode}</div> : null}
           {content}
         </>
       )}
@@ -143,4 +120,41 @@ export function DetailPage({
       )}
     </TemplateFrame>
   );
+}
+
+type DetailLoading = {
+  facts?: boolean | FactsShape;
+  band?: boolean;
+  blocks?: number;
+  content?: BlockShape[];
+  stats?: number;
+};
+
+function resolveDetailFacts(loading: DetailLoading | undefined, facts: ReactNode): ReactNode {
+  if (loading?.band) {
+    return (
+      <div className="cb-detail-band-skeleton" data-part="detail-band-skeleton" aria-hidden="true">
+        <div className="cb-detail-band-skeleton-main">
+          <SkeletonBox part="block" width={180} height={20} />
+          <SkeletonBox part="block" width={150} height={14} />
+        </div>
+        <div className="cb-detail-band-skeleton-figures">
+          <SkeletonBox part="block" width={70} height={14} />
+          <SkeletonBox part="block" width={90} height={14} />
+          <SkeletonBox part="block" width={90} height={14} />
+        </div>
+      </div>
+    );
+  }
+  const shape = loading?.facts;
+  if (shape) {
+    return <LoadingFacts {...(typeof shape === "object" ? shape : {})} />;
+  }
+  return facts;
+}
+
+function resolveDetailContent(loading: DetailLoading | undefined, children: ReactNode): ReactNode {
+  if (!loading) return children;
+  if (loading.content) return <LoadingBlocks blocks={loading.content} />;
+  return <LoadingCards count={loading.blocks ?? LOADING_BLOCKS} />;
 }

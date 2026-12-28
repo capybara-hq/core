@@ -36,12 +36,12 @@ export function SetupSteps({
         </li>
         {steps.map((step) => {
           const waiting = step.state === "waiting" || step.href === undefined;
+          let iconName = step.icon ?? "circle";
+          if (waiting) iconName = "clock";
+          else if (step.state === "done") iconName = "check";
           const body = (
             <>
-              <Icon
-                name={waiting ? "clock" : step.state === "done" ? "check" : (step.icon ?? "circle")}
-                size={14}
-              />
+              <Icon name={iconName} size={14} />
               <span className="cb-setup-step-text">
                 <span className="cb-setup-step-label">{step.label}</span>
                 {waiting ? (

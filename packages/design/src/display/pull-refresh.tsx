@@ -147,11 +147,10 @@ export function PullToRefresh({ onRefresh, children }: PullRefreshProps) {
 
   const shown = pending ? PULL_THRESHOLD : pull;
   const ready = !pending && pull >= PULL_THRESHOLD;
-  const label = pending
-    ? "pullRefresh.refreshing"
-    : ready
-      ? "pullRefresh.release"
-      : "pullRefresh.pull";
+  let label: "pullRefresh.refreshing" | "pullRefresh.release" | "pullRefresh.pull" =
+    "pullRefresh.pull";
+  if (pending) label = "pullRefresh.refreshing";
+  else if (ready) label = "pullRefresh.release";
   return (
     <div className="cb-pullrefresh" data-part="pull-refresh" ref={ref}>
       {/* always mounted while active, so the announcement of a refresh is heard */}

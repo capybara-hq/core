@@ -120,18 +120,19 @@ export function FloatingBar({ lead, trailing, title }: FloatingBarProps) {
     leading = <FloatingIconButton icon="menu" label={t("shell.steps")} onClick={lead.onOpen} />;
   } else if (lead?.kind === "back") {
     const target = lead.target;
-    leading =
-      typeof target === "function" ? (
-        <FloatingIconButton icon="chevron-left" label={t("shell.back")} onClick={target} />
-      ) : target === "history" ? (
+    if (typeof target === "function") {
+      leading = <FloatingIconButton icon="chevron-left" label={t("shell.back")} onClick={target} />;
+    } else if (target === "history") {
+      leading = (
         <FloatingIconButton
           icon="chevron-left"
           label={t("shell.back")}
           onClick={() => withViewTransition(goBack, "pop")}
         />
-      ) : (
-        <FloatingIconButton icon="chevron-left" label={t("shell.back")} href={target} />
       );
+    } else {
+      leading = <FloatingIconButton icon="chevron-left" label={t("shell.back")} href={target} />;
+    }
   }
   return (
     <div className="cb-floatbar" data-part="floating-bar" data-lead={lead?.kind}>

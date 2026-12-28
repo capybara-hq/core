@@ -38,7 +38,11 @@ export function WizardPage({
   steps: string[];
   current: number;
   actionRow: ActionRowProps;
-  loading?: { fields: number | FieldShape[] } | { content: BlockShape[] } | { keep: true };
+  loading?:
+    | { fields: number | FieldShape[] }
+    | { content: BlockShape[] }
+    | { keep: true }
+    | undefined;
   children?: ReactNode;
 }) {
   const t = useDesignT();
@@ -62,7 +66,9 @@ export function WizardPage({
             </p>
             <ol className="cb-steps" aria-label={t("shell.steps")}>
               {steps.map((label, i) => {
-                const state = i < current ? "done" : i === current ? "current" : "todo";
+                let state: "done" | "current" | "todo" = "todo";
+                if (i < current) state = "done";
+                else if (i === current) state = "current";
                 return (
                   <li
                     // biome-ignore lint/suspicious/noArrayIndexKey: static steps; labels may repeat
@@ -82,26 +88,7 @@ export function WizardPage({
             </ol>
           </>
         ) : null}
-        {!loading || "keep" in loading ? (
-          children
-        ) : "content" in loading ? (
-          <LoadingBlocks blocks={loading.content} />
-        ) : (
-          // The Card frame, its title slot taking the head's width (a bare slot in the Card's
-          // title would be an auto-width flex item, its percentage bar 0 px wide).
-          <section className="cb-card" data-part="card">
-            <header className="cb-card-head">
-              <div className="cb-card-title" data-loading="true">
-                <SkeletonText width="30%" />
-              </div>
-            </header>
-            <div className="cb-card-body">
-              <Stack gap={16}>
-                <LoadingFields fields={loading.fields} />
-              </Stack>
-            </div>
-          </section>
-        )}
+        <WizardBody loading={loading}>{children}</WizardBody>
       </Body>
       <ActionRow {...(loading ? loadingActionRow(actionRow) : actionRow)} />
     </>
@@ -114,5 +101,36 @@ export function WizardPage({
         page
       )}
     </TemplateFrame>
+  );
+}
+
+function WizardBody({
+  loading,
+  children,
+}: {
+  loading?:
+    | { fields: number | FieldShape[] }
+    | { content: BlockShape[] }
+    | { keep: true }
+    | undefined;
+  children?: ReactNode;
+}) {
+  if (!loading || "keep" in loading) return <>{children}</>;
+  if ("content" in loading) return <LoadingBlocks blocks={loading.content} />;
+  // The Card frame, its title slot taking the head's width (a bare slot in the Card's
+  // title would be an auto-width flex item, its percentage bar 0 px wide).
+  return (
+    <section className="cb-card" data-part="card">
+      <header className="cb-card-head">
+        <div className="cb-card-title" data-loading="true">
+          <SkeletonText width="30%" />
+        </div>
+      </header>
+      <div className="cb-card-body">
+        <Stack gap={16}>
+          <LoadingFields fields={loading.fields} />
+        </Stack>
+      </div>
+    </section>
   );
 }

@@ -194,226 +194,48 @@ export function ListPage({
   const loading = loadingProp !== false;
   const spec = typeof loadingProp === "object" ? loadingProp : {};
   const rootRef = useScrollRestore(!loading, form === "wide");
-  // While loading the head keeps its real layout: the tabs stay (a tab that counts shows a muted
-  // dash) and so does the search; only the data region shows skeleton rows.
-  const withTabs =
-    loading && header.tabs
-      ? {
-          ...header,
-          tabs: header.tabs.map((tab) =>
-            tab.count !== undefined ? { ...tab, pending: true } : tab,
-          ),
-        }
-      : header;
-  const emptyPrimary =
-    !loading &&
-    empty?.action !== undefined &&
-    !isValidElement(empty.action) &&
-    "variant" in empty.action &&
-    empty.action.variant === "primary";
-  const onePrimary =
-    emptyPrimary && withTabs.actions
-      ? {
-          ...withTabs,
-          actions: withTabs.actions.filter((a) => !("variant" in a && a.variant === "primary")),
-        }
-      : withTabs;
-  // Below 600 the head's primary is restyled as the floating action button (responsive system
-  // spec §2.5, §5.4): CSS only, keyed on `data-fab`, so nothing differs between renders.
-  const fab = (onePrimary.actions ?? []).some((a) => "variant" in a && a.variant === "primary");
-  // The Duo (interaction model §10.3, D10, D14): the head's primary is also the strip pill's, which
-  // the shell sends on compact only. It is registered whatever the class (server and first paint
-  // agree); with `nav@1` the compact stylesheet hides the FAB form. An empty state carrying the
-  // primary leaves it out above, so the pill keeps the new conversation (one primary per screen).
-  const primaryAction = (onePrimary.actions ?? []).find(
-    (a): a is Extract<HeaderAction, { variant: string }> =>
-      "variant" in a && a.variant === "primary",
-  );
-  useRegisterShellPage({
-    ...(primaryAction && !primaryAction.disabled && !primaryAction.loading
-      ? {
-          primary: {
-            id: "list-primary",
-            label: primaryAction.label,
-            icon: primaryAction.icon === "square-pen" ? "square-pen" : "plus",
-            // a link is followed by the shell's own navigation (the app's router)
-            ...(primaryAction.href !== undefined
-              ? { href: primaryAction.href }
-              : { run: () => primaryAction.onSelect?.() }),
-          },
-        }
-      : {}),
-  });
+  const { head, fab, primaryAction } = resolveListHeader(header, empty, loading);
+  useRegisterShellPage(buildListShellPage(primaryAction));
   const sectioned = sectionNav !== undefined;
-  // `callout` is the list's notice: it opens the content column under the tab row, never between
-  // the title and the tabs, so the tab row stands still from tab to tab (design spec §5.1 "Notices
-  // on a page with tabs"). A notice about the whole page is the header's `notice`, above the tabs.
-  const head = onePrimary;
-  // From 600 the search is never in the head's tab row: it leads the filter row above the list,
-  // left-aligned, before the scope and the field filters; the tabs stay alone on their row
-  // (design spec §4.2, §5.1 "Filters"; maintainer decisions 2026-12-05, #47 and #54 option A).
-  // Below 600 the search stays in the quick-return bar, as on every list.
-  // With a section nav the head keeps the path, title and actions; the rest opens the column
-  const wideHead = sectioned
-    ? (({ search: _s, tabs: _t, activeTab: _a, description: _d, ...rest }) => rest)(head)
-    : (({ search: _s, ...rest }) => rest)(head);
-
-  // One Select for a scope of more than SEGMENTED_MAX options, wide and compact alike (its filter
-  // input from ten options); a scope whose options carry avatars stays chips (§6.63).
-  const scopeAvatars = scope?.options.some((o) => o.avatar !== undefined) === true;
-  const scopeSelect = scope ? (
-    <Select
-      aria-label={scope.label}
-      value={scope.value}
-      onChange={(e) => scope.onChange(e.target.value)}
-      options={scope.options.map((o) => ({
-        value: o.value,
-        label: o.count !== undefined ? `${o.label} ${o.count}` : o.label,
-      }))}
-    />
-  ) : null;
-
-  // Wide (spec §2.2 level 2): a Segmented for five options or fewer, one Select for more
-  // (its filter input from ten options); a scope whose chips carry avatars (the conversations'
-  // agents) stays chips, since neither draws an avatar (§6.63).
-  const scopeControl = !scope ? null : scopeAvatars ? (
-    <ScopeChips
-      label={scope.label}
-      value={scope.value}
-      options={scope.options}
-      onChange={scope.onChange}
-    />
-  ) : scope.options.length <= SEGMENTED_MAX ? (
-    <Segmented
-      label={scope.label}
-      value={scope.value}
-      onChange={scope.onChange}
-      options={scope.options.map((o) => ({
-        value: o.value,
-        label: o.count !== undefined ? `${o.label} ${o.count}` : o.label,
-      }))}
-    />
-  ) : (
-    scopeSelect
-  );
-
-  // The compact bar: the search, the head's tabs and the shared scope control (spec §2.6).
   const tabItems = head.tabs ?? [];
   const tabSlots = tabItems.length === 0 ? (head.loading?.tabs ?? 0) : 0;
-  const hasBar =
-    tabItems.length > 0 || head.search !== undefined || scope !== undefined || tabSlots > 0;
+  const hasBar = hasListCompactBar(tabItems, head.search, scope, tabSlots);
   const search = head.search;
+  const scopeControl = scope ? <ListScopeControl scope={scope} /> : null;
   const compactBar = hasBar ? (
-    <div ref={setBar} className="cb-list-compact-bar" data-part="list-compact-bar">
-      {search ? (
-        <div className="cb-list-compact-search" data-part="list-compact-search">
-          <HeadSearch search={search} />
-        </div>
-      ) : null}
-      {tabItems.length > 0 ? (
-        <Tabs
-          look="segmented-compact"
-          label={t("shell.pageViews")}
-          items={tabItems.map(({ onSelect: _o, ...it }) => it)}
-          value={head.activeTab ?? tabItems[0]?.id ?? ""}
-          onChange={(id) => tabItems.find((x) => x.id === id)?.onSelect?.()}
-        />
-      ) : tabSlots > 0 ? (
-        <div className="cb-list-compact-tab-slots" data-part="list-compact-tab-slots">
-          {Array.from({ length: tabSlots }, (_, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
-            <SkeletonText key={i} width={56} />
-          ))}
-        </div>
-      ) : null}
-      {scopeControl}
-    </div>
+    <ListCompactBar
+      setBar={setBar}
+      search={search}
+      tabItems={tabItems}
+      activeTab={head.activeTab}
+      tabSlots={tabSlots}
+      scopeControl={scopeControl}
+    />
   ) : null;
-  // On compact after hydration the head gives its tab row up to the bar and keeps the first
-  // tab's count beside the title (D10); before hydration it keeps the row, which CSS hides.
-  const firstTab = tabItems[0];
-  const tabCount = firstTab && !firstTab.pending ? firstTab.count : undefined;
-  const compactHead = (): PageHeaderProps => {
-    const { tabs: _t, search: _s, activeTab: _a, loading: headLoading, ...withDescription } = head;
-    const { description: _d, ...withoutDescription } = withDescription;
-    const rest = sectioned ? withoutDescription : withDescription;
-    const count = head.count ?? tabCount;
-    const keep = headLoading ? (({ tabs: _x, ...l }) => l)(headLoading) : undefined;
-    return {
-      ...rest,
-      ...(count !== undefined ? { count } : {}),
-      ...(keep ? { loading: keep } : {}),
-    };
-  };
-  const shownHead = form === "compact" && hasBar ? compactHead() : wideHead;
-
-  const loadingList =
-    variant === "objects" ? (
-      <ObjectList label={listLabel ?? header.title} loading={spec.rows ?? true} />
-    ) : variant === "cards" ? (
-      <CardGrid label={listLabel ?? header.title} loading={spec.rows ?? true} />
-    ) : spec.table ? (
-      <DataTable<never>
-        label={spec.table.label}
-        state="loading"
-        columns={spec.table.columns}
-        rows={[]}
-        rowKey={() => ""}
-        {...(spec.table.rowHeight ? { rowHeight: spec.table.rowHeight } : {})}
-        {...(spec.table.framed !== undefined ? { framed: spec.table.framed } : {})}
-      />
-    ) : (
-      <Skeleton rows={4} />
-    );
-  const content = loading ? (
-    spec.keep ? (
-      children
-    ) : (
-      loadingList
-    )
-  ) : empty ? (
-    <EmptyState {...empty} />
-  ) : variant === "objects" ? (
-    <ObjectList label={listLabel ?? header.title} {...more}>
+  const shownHead = selectListHead(head, form, hasBar, sectioned, tabItems);
+  const content = (
+    <ListPageContent
+      loading={loading}
+      spec={spec}
+      empty={empty}
+      variant={variant}
+      listLabel={listLabel ?? header.title}
+      more={more}
+    >
       {children}
-    </ObjectList>
-  ) : variant === "cards" ? (
-    <CardGrid label={listLabel ?? header.title} {...more}>
-      {children}
-    </CardGrid>
-  ) : (
-    children
+    </ListPageContent>
   );
-  const slots = loading && (header.metrics ?? []).length === 0 ? (spec.stats ?? 0) : 0;
+  const slots = resolveLoadingStatsCount(loading, header.metrics, spec.stats);
   const hasFilters = filters != null && filters !== false;
   const results = (
-    <>
-      {scopeControl ? (
-        // The scope and the field filters share one row (they wrap when it is too narrow)
-        <ClassForms
-          compact={null}
-          wide={
-            <div
-              className="cb-list-filters cb-list-scope"
-              data-part="list-scope"
-              data-filters={hasFilters ? "true" : undefined}
-              data-search={search ? "true" : undefined}
-            >
-              {search ? (
-                <div className="cb-list-search" data-part="list-search">
-                  <HeadSearch search={search} />
-                </div>
-              ) : null}
-              {scopeControl}
-              {hasFilters ? filters : null}
-            </div>
-          }
-        />
-      ) : hasFilters || search ? (
-        <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />
-      ) : null}
-      {content}
-    </>
+    <ListResults
+      variant={variant}
+      scopeControl={scopeControl}
+      hasFilters={hasFilters}
+      search={search}
+      filters={filters}
+      content={content}
+    />
   );
   const page = (
     <>
@@ -435,11 +257,7 @@ export function ListPage({
         >
           <WithStats header={header}>
             <LoadingStats count={slots} />
-            {variant === "records" && (scopeControl || hasFilters || search) ? (
-              <div className="cb-list-records">{results}</div>
-            ) : (
-              results
-            )}
+            {results}
           </WithStats>
         </SectionColumn>
       </Body>
@@ -459,6 +277,317 @@ export function ListPage({
       </SkeletonGroup>
     </TemplateFrame>
   );
+}
+
+function resolveLoadingStatsCount(
+  loading: boolean,
+  metrics: PageHeaderProps["metrics"],
+  stats: number | undefined,
+): number {
+  if (!loading || (metrics ?? []).length > 0) return 0;
+  return stats ?? 0;
+}
+
+function hasListCompactBar(
+  tabItems: NonNullable<PageHeaderProps["tabs"]>,
+  search: PageHeaderProps["search"],
+  scope: ListScope | undefined,
+  tabSlots: number,
+): boolean {
+  return tabItems.length > 0 || search !== undefined || scope !== undefined || tabSlots > 0;
+}
+
+function ListResults({
+  variant,
+  scopeControl,
+  hasFilters,
+  search,
+  filters,
+  content,
+}: {
+  variant: "objects" | "records" | "cards";
+  scopeControl: ReactNode;
+  hasFilters: boolean;
+  search: PageHeaderProps["search"];
+  filters: ReactNode;
+  content: ReactNode;
+}) {
+  const inner = (
+    <>
+      <ListFilterRow
+        scopeControl={scopeControl}
+        hasFilters={hasFilters}
+        search={search}
+        filters={filters}
+      />
+      {content}
+    </>
+  );
+  if (variant === "records" && (scopeControl || hasFilters || search)) {
+    return <div className="cb-list-records">{inner}</div>;
+  }
+  return inner;
+}
+
+type ListPrimaryAction = Extract<HeaderAction, { variant: string }>;
+
+function resolveListHeader(
+  header: PageHeaderProps,
+  empty: EmptyStateProps | undefined,
+  loading: boolean,
+): { head: PageHeaderProps; fab: boolean; primaryAction: ListPrimaryAction | undefined } {
+  // While loading the head keeps its real layout: the tabs stay (a tab that counts shows a muted
+  // dash) and so does the search; only the data region shows skeleton rows.
+  const withTabs =
+    loading && header.tabs
+      ? {
+          ...header,
+          tabs: header.tabs.map((tab) =>
+            tab.count !== undefined ? { ...tab, pending: true } : tab,
+          ),
+        }
+      : header;
+  const emptyPrimary =
+    !loading &&
+    empty?.action !== undefined &&
+    !isValidElement(empty.action) &&
+    "variant" in empty.action &&
+    empty.action.variant === "primary";
+  const head =
+    emptyPrimary && withTabs.actions
+      ? {
+          ...withTabs,
+          actions: withTabs.actions.filter((a) => !("variant" in a && a.variant === "primary")),
+        }
+      : withTabs;
+  const primaryAction = (head.actions ?? []).find(
+    (a): a is ListPrimaryAction => "variant" in a && a.variant === "primary",
+  );
+  return { head, fab: primaryAction !== undefined, primaryAction };
+}
+
+function buildListShellPage(primaryAction: ListPrimaryAction | undefined) {
+  if (!primaryAction || primaryAction.disabled || primaryAction.loading) return {};
+  return {
+    primary: {
+      id: "list-primary",
+      label: primaryAction.label,
+      icon: (primaryAction.icon === "square-pen" ? "square-pen" : "plus") as "square-pen" | "plus",
+      ...(primaryAction.href !== undefined
+        ? { href: primaryAction.href }
+        : { run: () => primaryAction.onSelect?.() }),
+    },
+  };
+}
+
+function selectListHead(
+  head: PageHeaderProps,
+  form: ReturnType<typeof useClassForm>,
+  hasBar: boolean,
+  sectioned: boolean,
+  tabItems: NonNullable<PageHeaderProps["tabs"]>,
+): PageHeaderProps {
+  if (form === "compact" && hasBar) {
+    const firstTab = tabItems[0];
+    const tabCount = firstTab && !firstTab.pending ? firstTab.count : undefined;
+    const { tabs: _t, search: _s, activeTab: _a, loading: headLoading, ...withDescription } = head;
+    const { description: _d, ...withoutDescription } = withDescription;
+    const rest = sectioned ? withoutDescription : withDescription;
+    const count = head.count ?? tabCount;
+    const keep = headLoading ? (({ tabs: _x, ...l }) => l)(headLoading) : undefined;
+    return {
+      ...rest,
+      ...(count !== undefined ? { count } : {}),
+      ...(keep ? { loading: keep } : {}),
+    };
+  }
+  if (sectioned) {
+    const { search: _s, tabs: _t, activeTab: _a, description: _d, ...rest } = head;
+    return rest;
+  }
+  const { search: _s, ...rest } = head;
+  return rest;
+}
+
+function ListScopeControl({ scope }: { scope: ListScope }) {
+  const scopeAvatars = scope.options.some((o) => o.avatar !== undefined);
+  if (scopeAvatars) {
+    return (
+      <ScopeChips
+        label={scope.label}
+        value={scope.value}
+        options={scope.options}
+        onChange={scope.onChange}
+      />
+    );
+  }
+  const options = scope.options.map((o) => ({
+    value: o.value,
+    label: o.count !== undefined ? `${o.label} ${o.count}` : o.label,
+  }));
+  if (scope.options.length <= SEGMENTED_MAX) {
+    return (
+      <Segmented
+        label={scope.label}
+        value={scope.value}
+        onChange={scope.onChange}
+        options={options}
+      />
+    );
+  }
+  return (
+    <Select
+      aria-label={scope.label}
+      value={scope.value}
+      onChange={(e) => scope.onChange(e.target.value)}
+      options={options}
+    />
+  );
+}
+
+function ListCompactBar({
+  setBar,
+  search,
+  tabItems,
+  activeTab,
+  tabSlots,
+  scopeControl,
+}: {
+  setBar: (el: HTMLElement | null) => void;
+  search: PageHeaderProps["search"];
+  tabItems: NonNullable<PageHeaderProps["tabs"]>;
+  activeTab: string | undefined;
+  tabSlots: number;
+  scopeControl: ReactNode;
+}) {
+  const t = useDesignT();
+  let tabsNode: ReactNode = null;
+  if (tabItems.length > 0) {
+    tabsNode = (
+      <Tabs
+        look="segmented-compact"
+        label={t("shell.pageViews")}
+        items={tabItems.map(({ onSelect: _o, ...it }) => it)}
+        value={activeTab ?? tabItems[0]?.id ?? ""}
+        onChange={(id) => tabItems.find((x) => x.id === id)?.onSelect?.()}
+      />
+    );
+  } else if (tabSlots > 0) {
+    tabsNode = (
+      <div className="cb-list-compact-tab-slots" data-part="list-compact-tab-slots">
+        {Array.from({ length: tabSlots }, (_, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
+          <SkeletonText key={i} width={56} />
+        ))}
+      </div>
+    );
+  }
+  return (
+    <div ref={setBar} className="cb-list-compact-bar" data-part="list-compact-bar">
+      {search ? (
+        <div className="cb-list-compact-search" data-part="list-compact-search">
+          <HeadSearch search={search} />
+        </div>
+      ) : null}
+      {tabsNode}
+      {scopeControl}
+    </div>
+  );
+}
+
+function ListPageContent({
+  loading,
+  spec,
+  empty,
+  variant,
+  listLabel,
+  more,
+  children,
+}: {
+  loading: boolean;
+  spec: Exclude<ListLoading, boolean>;
+  empty: EmptyStateProps | undefined;
+  variant: "objects" | "records" | "cards";
+  listLabel: string;
+  more: ListMoreProps | undefined;
+  children: ReactNode;
+}) {
+  if (loading) {
+    if (spec.keep) return <>{children}</>;
+    if (variant === "objects") return <ObjectList label={listLabel} loading={spec.rows ?? true} />;
+    if (variant === "cards") return <CardGrid label={listLabel} loading={spec.rows ?? true} />;
+    if (spec.table) {
+      return (
+        <DataTable<never>
+          label={spec.table.label}
+          state="loading"
+          columns={spec.table.columns}
+          rows={[]}
+          rowKey={() => ""}
+          {...(spec.table.rowHeight ? { rowHeight: spec.table.rowHeight } : {})}
+          {...(spec.table.framed !== undefined ? { framed: spec.table.framed } : {})}
+        />
+      );
+    }
+    return <Skeleton rows={4} />;
+  }
+  if (empty) return <EmptyState {...empty} />;
+  if (variant === "objects") {
+    return (
+      <ObjectList label={listLabel} {...more}>
+        {children}
+      </ObjectList>
+    );
+  }
+  if (variant === "cards") {
+    return (
+      <CardGrid label={listLabel} {...more}>
+        {children}
+      </CardGrid>
+    );
+  }
+  return <>{children}</>;
+}
+
+function ListFilterRow({
+  scopeControl,
+  hasFilters,
+  search,
+  filters,
+}: {
+  scopeControl: ReactNode;
+  hasFilters: boolean;
+  search: PageHeaderProps["search"];
+  filters: ReactNode;
+}) {
+  if (scopeControl) {
+    // The scope and the field filters share one row (they wrap when it is too narrow)
+    return (
+      <ClassForms
+        compact={null}
+        wide={
+          <div
+            className="cb-list-filters cb-list-scope"
+            data-part="list-scope"
+            data-filters={hasFilters ? "true" : undefined}
+            data-search={search ? "true" : undefined}
+          >
+            {search ? (
+              <div className="cb-list-search" data-part="list-search">
+                <HeadSearch search={search} />
+              </div>
+            ) : null}
+            {scopeControl}
+            {hasFilters ? filters : null}
+          </div>
+        }
+      />
+    );
+  }
+  if (hasFilters || search) {
+    return <WideFilters {...(hasFilters ? { filters } : {})} {...(search ? { search } : {})} />;
+  }
+  return null;
 }
 
 /**

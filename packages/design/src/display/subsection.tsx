@@ -59,20 +59,19 @@ export function Subsection({
           ) : null}
           {actions ? <div className="cb-subsection-actions">{actions}</div> : null}
         </div>
-        {description ? (
-          typeof description === "string" ? (
-            <p className="cb-subsection-description" data-part="subsection-description">
-              {description}
-            </p>
-          ) : (
-            <div
-              className="cb-subsection-description"
-              data-part="subsection-description"
-              data-block="true"
-            >
-              {description}
-            </div>
-          )
+        {description && typeof description === "string" ? (
+          <p className="cb-subsection-description" data-part="subsection-description">
+            {description}
+          </p>
+        ) : null}
+        {description && typeof description !== "string" ? (
+          <div
+            className="cb-subsection-description"
+            data-part="subsection-description"
+            data-block="true"
+          >
+            {description}
+          </div>
         ) : null}
       </div>
       <div className="cb-subsection-body" data-part="subsection-body">

@@ -215,8 +215,9 @@ export function Text({
   title?: string;
   children?: ReactNode;
 }) {
-  const Tag: ElementType =
-    as ?? (variant === "h1" ? "h1" : variant === "h2" ? "h2" : variant === "h3" ? "h3" : "span");
+  const headingTag: ElementType =
+    variant === "h1" || variant === "h2" || variant === "h3" ? variant : "span";
+  const Tag: ElementType = as ?? headingTag;
   const title =
     titleText ??
     (truncate && (typeof children === "string" || typeof children === "number")

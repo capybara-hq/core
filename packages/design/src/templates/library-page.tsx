@@ -322,163 +322,34 @@ export function LibraryPage({
   const pushed = open && shownDetail !== null && !sheet;
 
   // The head: the upload joins the header's actions; a loading head marks its counted tabs pending.
-  const merged: PageHeaderProps = {
-    ...header,
-    ...(actions || header.actions
-      ? { actions: [...(header.actions ?? []), ...(actions ?? [])] }
-      : {}),
-  };
-  const emptyPrimary =
-    !loading &&
-    empty?.action !== undefined &&
-    !isValidElement(empty.action) &&
-    "variant" in empty.action &&
-    empty.action.variant === "primary";
-  const onePrimary: PageHeaderProps =
-    emptyPrimary && merged.actions
-      ? {
-          ...merged,
-          actions: merged.actions.filter((a) => !("variant" in a && a.variant === "primary")),
-        }
-      : merged;
-  const head: PageHeaderProps =
-    loading && onePrimary.tabs
-      ? {
-          ...onePrimary,
-          tabs: onePrimary.tabs.map((tab) =>
-            tab.count !== undefined ? { ...tab, pending: true } : tab,
-          ),
-        }
-      : onePrimary;
-  // The head's primary is the strip pill's on compact (interaction model §10.3, D10), as on a list.
-  const primaryAction = (head.actions ?? []).find(
-    (a): a is Extract<HeaderAction, { variant: string }> =>
-      "variant" in a && a.variant === "primary",
-  );
-  useRegisterShellPage({
-    ...(primaryAction && !primaryAction.disabled && !primaryAction.loading
-      ? {
-          primary: {
-            id: "library-primary",
-            label: primaryAction.label,
-            icon: "plus",
-            ...(primaryAction.href !== undefined
-              ? { href: primaryAction.href }
-              : { run: () => primaryAction.onSelect?.() }),
-          },
-        }
-      : {}),
-  });
+  const { head, primaryAction } = resolveLibraryHeader(header, actions, empty, loading);
+  useRegisterShellPage(buildLibraryShellPage(primaryAction));
   const fab = primaryAction !== undefined;
 
   // Compact: the head gives its tabs and search to the bar under it.
   const tabItems = head.tabs ?? [];
   const search = head.search;
   const hasBar = tabItems.length > 0 || search !== undefined || hasFilters;
-  const compactHead = (): PageHeaderProps => {
-    const { tabs: _t, search: _s, activeTab: _a, ...rest } = head;
-    return rest;
-  };
-  // From 600 the search leads the filter row above the panes, never the head's tab row (design
-  // spec §5.1 "Filters"; maintainer decision 2026-12-05, #54 option A).
-  const wideHead: PageHeaderProps = search ? (({ search: _s, ...rest }) => rest)(head) : head;
-  const shownHead = form === "compact" && hasBar ? compactHead() : wideHead;
+  const shownHead = selectLibraryHead(head, form, hasBar);
   const compactBar = hasBar ? (
-    <div className="cb-library-compact-bar" data-part="library-compact-bar">
-      {tabItems.length > 0 ? (
-        <Segmented
-          fill
-          label={t("shell.pageViews")}
-          value={head.activeTab ?? tabItems[0]?.id ?? ""}
-          onChange={(id) => tabItems.find((x) => x.id === id)?.onSelect?.()}
-          options={tabItems.map((x) => ({
-            value: x.id,
-            label: x.count !== undefined && !x.pending ? `${x.label} ${x.count}` : x.label,
-          }))}
-        />
-      ) : null}
-      {search !== undefined || hasFilters ? (
-        <div className="cb-library-compact-tools" data-part="library-compact-tools">
-          {search ? <CompactSearch search={search} /> : null}
-          {hasFilters ? (
-            <Button onClick={() => setFilterOpen(true)}>
-              <Icon name="sliders" size={14} />
-              {t("shell.filter")}
-              {(filterCount ?? 0) > 0 ? (
-                <span className="cb-body-tool-count" data-part="filter-count">
-                  <span aria-hidden="true">{filterCount}</span>
-                  <span className="cb-sr-only">
-                    {` ${t("shell.filterActive").replace("{n}", String(filterCount))}`}
-                  </span>
-                </span>
-              ) : null}
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+    <LibraryCompactBar
+      head={head}
+      tabItems={tabItems}
+      search={search}
+      hasFilters={hasFilters}
+      filterCount={filterCount}
+      onOpenFilter={() => setFilterOpen(true)}
+    />
   ) : null;
 
-  const listPane = (
-    <div className="cb-library-list" data-part="library-list">
-      <BoxScope kind="card">
-        {loading ? <LoadingRows rows={rows} /> : list}
-        {usage && !loading ? (
-          <p className="cb-library-usage" data-part="library-usage">
-            {usage}
-          </p>
-        ) : null}
-      </BoxScope>
-    </div>
-  );
-  const detailPane = (node: ReactNode) => (
-    <div className="cb-library-detail" data-part="library-detail">
-      <BoxScope kind="card">
-        {detailTitle !== undefined || detailActions.length > 0 ? (
-          <header className="cb-library-detail-head" data-part="library-detail-head">
-            {detailTitle !== undefined ? (
-              <h2 className="cb-library-detail-title" title={detailTitle}>
-                {detailTitle}
-              </h2>
-            ) : null}
-            {detailActions.length > 0 ? (
-              <ClassForms
-                compact={<DetailActions actions={detailActions} form="compact" />}
-                wide={<DetailActions actions={detailActions} form="wide" />}
-              />
-            ) : null}
-          </header>
-        ) : null}
-        <div className="cb-library-detail-body" data-part="library-detail-body">
-          {node}
-        </div>
-      </BoxScope>
-    </div>
-  );
-  const placeholder = loading ? (
-    <div className="cb-library-detail" data-part="library-detail">
-      <BoxScope kind="card">
-        <div className="cb-library-detail-body" data-part="library-detail-body">
-          {/* placeholder lines on the pane's own ground: the pane is the one box */}
-          <div className="cb-loading-stack" data-part="loading-preview">
-            <SkeletonText width="30%" />
-            <SkeletonText width="100%" />
-            <SkeletonText width="70%" />
-            <SkeletonText width="55%" />
-          </div>
-        </div>
-      </BoxScope>
-    </div>
-  ) : detailEmpty ? (
-    <div className="cb-library-detail" data-part="library-detail">
-      <BoxScope kind="card">
-        <div className="cb-library-detail-body" data-part="library-detail-body">
-          <EmptyState {...detailEmpty} size="panel" />
-        </div>
-      </BoxScope>
-    </div>
-  ) : null;
-  const opened = shownDetail !== null ? detailPane(shownDetail) : null;
+  const listPane = <LibraryListPane loading={loading} rows={rows} list={list} usage={usage} />;
+  const placeholder = renderLibraryPlaceholder(loading, detailEmpty);
+  const opened =
+    shownDetail !== null ? (
+      <LibraryDetailPane detailTitle={detailTitle} detailActions={detailActions}>
+        {shownDetail}
+      </LibraryDetailPane>
+    ) : null;
   // The selected file stands in the second pane only while two panes show (from 600, fitting):
   // in the stack (compact, or the side-sheet form) the pane is hidden, and a preview mounted
   // there would load a second time (an extra HTML token or embed) or load unseen. Before
@@ -494,21 +365,7 @@ export function LibraryPage({
       </div>
       <div className="cb-library-frame" data-part="library-frame">
         <div className="cb-library-content" data-part="content" data-width="content">
-          {hasFilters || search ? (
-            <ClassForms
-              compact={null}
-              wide={
-                <div className="cb-library-filters" data-part="library-filters">
-                  {search ? (
-                    <div className="cb-list-search" data-part="list-search">
-                      <HeadSearch search={search} />
-                    </div>
-                  ) : null}
-                  {hasFilters ? filters : null}
-                </div>
-              }
-            />
-          ) : null}
+          <LibraryWideFilters hasFilters={hasFilters} search={search} filters={filters} />
           {empty && !loading ? (
             <EmptyState {...empty} />
           ) : (
@@ -540,6 +397,106 @@ export function LibraryPage({
       <SkeletonGroup label={header.title || t("table.loading")} active={loading}>
         {page}
       </SkeletonGroup>
+      <LibrarySheets
+        form={form}
+        hasFilters={hasFilters}
+        filterOpen={filterOpen}
+        setFilterOpen={setFilterOpen}
+        filters={filters}
+        sheet={sheet}
+        open={open}
+        shownDetail={shownDetail}
+        onBack={onBack}
+        detailTitle={detailTitle}
+        headerTitle={header.title}
+        detailActions={detailActions}
+      />
+    </div>
+  );
+}
+
+function LibraryListPane({
+  loading,
+  rows,
+  list,
+  usage,
+}: {
+  loading: boolean;
+  rows: number;
+  list: ReactNode;
+  usage: ReactNode;
+}) {
+  return (
+    <div className="cb-library-list" data-part="library-list">
+      <BoxScope kind="card">
+        {loading ? <LoadingRows rows={rows} /> : list}
+        {usage && !loading ? (
+          <p className="cb-library-usage" data-part="library-usage">
+            {usage}
+          </p>
+        ) : null}
+      </BoxScope>
+    </div>
+  );
+}
+
+function LibraryWideFilters({
+  hasFilters,
+  search,
+  filters,
+}: {
+  hasFilters: boolean;
+  search: PageHeaderProps["search"];
+  filters: ReactNode;
+}) {
+  if (!hasFilters && !search) return null;
+  return (
+    <ClassForms
+      compact={null}
+      wide={
+        <div className="cb-library-filters" data-part="library-filters">
+          {search ? (
+            <div className="cb-list-search" data-part="list-search">
+              <HeadSearch search={search} />
+            </div>
+          ) : null}
+          {hasFilters ? filters : null}
+        </div>
+      }
+    />
+  );
+}
+
+function LibrarySheets({
+  form,
+  hasFilters,
+  filterOpen,
+  setFilterOpen,
+  filters,
+  sheet,
+  open,
+  shownDetail,
+  onBack,
+  detailTitle,
+  headerTitle,
+  detailActions,
+}: {
+  form: ReturnType<typeof useClassForm>;
+  hasFilters: boolean;
+  filterOpen: boolean;
+  setFilterOpen: (open: boolean) => void;
+  filters: ReactNode;
+  sheet: boolean;
+  open: boolean;
+  shownDetail: ReactNode;
+  onBack: () => void;
+  detailTitle: string | undefined;
+  headerTitle: string;
+  detailActions: LibraryAction[];
+}) {
+  const t = useDesignT();
+  return (
+    <>
       {form === "compact" && hasFilters ? (
         <BottomSheet
           open={filterOpen}
@@ -556,7 +513,7 @@ export function LibraryPage({
           onOpenChange={(o) => {
             if (!o) onBack();
           }}
-          title={detailTitle ?? header.title}
+          title={detailTitle ?? headerTitle}
           draggable
           {...(detailActions.length > 0
             ? { footer: <DetailActions actions={detailActions} form="wide" /> }
@@ -565,6 +522,204 @@ export function LibraryPage({
           {shownDetail}
         </Sheet>
       ) : null}
+    </>
+  );
+}
+
+type PrimaryHeaderAction = Extract<HeaderAction, { variant: string }>;
+
+function resolveLibraryHeader(
+  header: PageHeaderProps,
+  actions: HeaderAction[] | undefined,
+  empty: LibraryPageProps["empty"],
+  loading: boolean,
+): { head: PageHeaderProps; primaryAction: PrimaryHeaderAction | undefined } {
+  const merged: PageHeaderProps = {
+    ...header,
+    ...(actions || header.actions
+      ? { actions: [...(header.actions ?? []), ...(actions ?? [])] }
+      : {}),
+  };
+  const emptyPrimary =
+    !loading &&
+    empty?.action !== undefined &&
+    !isValidElement(empty.action) &&
+    "variant" in empty.action &&
+    empty.action.variant === "primary";
+  const onePrimary: PageHeaderProps =
+    emptyPrimary && merged.actions
+      ? {
+          ...merged,
+          actions: merged.actions.filter((a) => !("variant" in a && a.variant === "primary")),
+        }
+      : merged;
+  const head: PageHeaderProps =
+    loading && onePrimary.tabs
+      ? {
+          ...onePrimary,
+          tabs: onePrimary.tabs.map((tab) =>
+            tab.count !== undefined ? { ...tab, pending: true } : tab,
+          ),
+        }
+      : onePrimary;
+  // The head's primary is the strip pill's on compact (interaction model §10.3, D10), as on a list.
+  const primaryAction = (head.actions ?? []).find(
+    (a): a is PrimaryHeaderAction => "variant" in a && a.variant === "primary",
+  );
+  return { head, primaryAction };
+}
+
+function buildLibraryShellPage(primaryAction: PrimaryHeaderAction | undefined) {
+  if (!primaryAction || primaryAction.disabled || primaryAction.loading) return {};
+  return {
+    primary: {
+      id: "library-primary",
+      label: primaryAction.label,
+      icon: "plus" as const,
+      ...(primaryAction.href !== undefined
+        ? { href: primaryAction.href }
+        : { run: () => primaryAction.onSelect?.() }),
+    },
+  };
+}
+
+function selectLibraryHead(
+  head: PageHeaderProps,
+  form: ReturnType<typeof useClassForm>,
+  hasBar: boolean,
+): PageHeaderProps {
+  if (form === "compact" && hasBar) {
+    const { tabs: _t, search: _s, activeTab: _a, ...rest } = head;
+    return rest;
+  }
+  // From 600 the search leads the filter row above the panes, never the head's tab row (design
+  // spec §5.1 "Filters"; maintainer decision 2026-12-05, #54 option A).
+  if (head.search) {
+    const { search: _s, ...rest } = head;
+    return rest;
+  }
+  return head;
+}
+
+function LibraryCompactBar({
+  head,
+  tabItems,
+  search,
+  hasFilters,
+  filterCount,
+  onOpenFilter,
+}: {
+  head: PageHeaderProps;
+  tabItems: NonNullable<PageHeaderProps["tabs"]>;
+  search: PageHeaderProps["search"];
+  hasFilters: boolean;
+  filterCount: number | undefined;
+  onOpenFilter: () => void;
+}) {
+  const t = useDesignT();
+  return (
+    <div className="cb-library-compact-bar" data-part="library-compact-bar">
+      {tabItems.length > 0 ? (
+        <Segmented
+          fill
+          label={t("shell.pageViews")}
+          value={head.activeTab ?? tabItems[0]?.id ?? ""}
+          onChange={(id) => tabItems.find((x) => x.id === id)?.onSelect?.()}
+          options={tabItems.map((x) => ({
+            value: x.id,
+            label: x.count !== undefined && !x.pending ? `${x.label} ${x.count}` : x.label,
+          }))}
+        />
+      ) : null}
+      {search !== undefined || hasFilters ? (
+        <div className="cb-library-compact-tools" data-part="library-compact-tools">
+          {search ? <CompactSearch search={search} /> : null}
+          {hasFilters ? (
+            <Button onClick={onOpenFilter}>
+              <Icon name="sliders" size={14} />
+              {t("shell.filter")}
+              {(filterCount ?? 0) > 0 ? (
+                <span className="cb-body-tool-count" data-part="filter-count">
+                  <span aria-hidden="true">{filterCount}</span>
+                  <span className="cb-sr-only">
+                    {` ${t("shell.filterActive").replace("{n}", String(filterCount))}`}
+                  </span>
+                </span>
+              ) : null}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
+}
+
+function LibraryDetailPane({
+  detailTitle,
+  detailActions,
+  children,
+}: {
+  detailTitle: string | undefined;
+  detailActions: LibraryAction[];
+  children: ReactNode;
+}) {
+  return (
+    <div className="cb-library-detail" data-part="library-detail">
+      <BoxScope kind="card">
+        {detailTitle !== undefined || detailActions.length > 0 ? (
+          <header className="cb-library-detail-head" data-part="library-detail-head">
+            {detailTitle !== undefined ? (
+              <h2 className="cb-library-detail-title" title={detailTitle}>
+                {detailTitle}
+              </h2>
+            ) : null}
+            {detailActions.length > 0 ? (
+              <ClassForms
+                compact={<DetailActions actions={detailActions} form="compact" />}
+                wide={<DetailActions actions={detailActions} form="wide" />}
+              />
+            ) : null}
+          </header>
+        ) : null}
+        <div className="cb-library-detail-body" data-part="library-detail-body">
+          {children}
+        </div>
+      </BoxScope>
+    </div>
+  );
+}
+
+function renderLibraryPlaceholder(
+  loading: boolean,
+  detailEmpty: LibraryPageProps["detailEmpty"],
+): ReactNode {
+  if (loading) {
+    return (
+      <div className="cb-library-detail" data-part="library-detail">
+        <BoxScope kind="card">
+          <div className="cb-library-detail-body" data-part="library-detail-body">
+            {/* placeholder lines on the pane's own ground: the pane is the one box */}
+            <div className="cb-loading-stack" data-part="loading-preview">
+              <SkeletonText width="30%" />
+              <SkeletonText width="100%" />
+              <SkeletonText width="70%" />
+              <SkeletonText width="55%" />
+            </div>
+          </div>
+        </BoxScope>
+      </div>
+    );
+  }
+  if (detailEmpty) {
+    return (
+      <div className="cb-library-detail" data-part="library-detail">
+        <BoxScope kind="card">
+          <div className="cb-library-detail-body" data-part="library-detail-body">
+            <EmptyState {...detailEmpty} size="panel" />
+          </div>
+        </BoxScope>
+      </div>
+    );
+  }
+  return null;
 }
