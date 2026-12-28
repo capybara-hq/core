@@ -34,14 +34,13 @@ type Token =
 /** 一段：`globstar` 为整段 `**`，否则为 token 序列。 */
 type Segment = { globstar: true } | { globstar: false; tokens: Token[] };
 
-/** 展开 `{a,b}`（可嵌套）；分支数超过上限抛错。未闭合的 `{` 按字面。 */
-function expandBraces(p: string): string[] {
+function findTopLevelBraces(p: string): { open: number; close: number } | null {
   let depth = 0;
   let open = -1;
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
     if (c === "[") {
-      // 字符类里的花括号按字面
+      // Braces inside a character class are literal.
       const end = p.indexOf("]", i + 2);
       if (end !== -1) i = end;
       continue;
@@ -51,40 +50,85 @@ function expandBraces(p: string): string[] {
       depth++;
     } else if (c === "}" && depth > 0) {
       depth--;
-      if (depth === 0) {
-        const body = p.slice(open + 1, i);
-        const parts: string[] = [];
-        let d = 0;
-        let start = 0;
-        for (let j = 0; j < body.length; j++) {
-          if (body[j] === "{") d++;
-          else if (body[j] === "}") d--;
-          else if (body[j] === "," && d === 0) {
-            parts.push(body.slice(start, j));
-            start = j + 1;
-          }
+      if (depth === 0) return { open, close: i };
+    }
+  }
+  return null;
+}
+
+function splitBraceAlternatives(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let j = 0; j < body.length; j++) {
+    if (body[j] === "{") depth++;
+    else if (body[j] === "}") depth--;
+    else if (body[j] === "," && depth === 0) {
+      parts.push(body.slice(start, j));
+      start = j + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts;
+}
+
+function combineBraceAlternatives(
+  prefix: string,
+  parts: readonly string[],
+  rest: readonly string[],
+): string[] {
+  const out: string[] = [];
+  for (const part of parts) {
+    for (const inner of expandBraces(part)) {
+      for (const tail of rest) {
+        out.push(prefix + inner + tail);
+        if (out.length > MAX_ALTERNATIVES) {
+          throw new GlobPatternError(
+            `the pattern expands to more than ${MAX_ALTERNATIVES} alternatives`,
+          );
         }
-        parts.push(body.slice(start));
-        const prefix = p.slice(0, open);
-        const rest = expandBraces(p.slice(i + 1));
-        const out: string[] = [];
-        for (const part of parts) {
-          for (const inner of expandBraces(part)) {
-            for (const tail of rest) {
-              out.push(prefix + inner + tail);
-              if (out.length > MAX_ALTERNATIVES) {
-                throw new GlobPatternError(
-                  `the pattern expands to more than ${MAX_ALTERNATIVES} alternatives`,
-                );
-              }
-            }
-          }
-        }
-        return out;
       }
     }
   }
-  return [p];
+  return out;
+}
+
+/** Expands `{a,b}` (nestable); throws if alternatives exceed the cap. Unclosed `{` is literal. */
+function expandBraces(p: string): string[] {
+  const span = findTopLevelBraces(p);
+  if (span === null) return [p];
+  const parts = splitBraceAlternatives(p.slice(span.open + 1, span.close));
+  const prefix = p.slice(0, span.open);
+  const rest = expandBraces(p.slice(span.close + 1));
+  return combineBraceAlternatives(prefix, parts, rest);
+}
+
+function parseCharClass(
+  chars: readonly string[],
+  start: number,
+): { token: Token; end: number } | null {
+  let j = start + 1;
+  let negate = false;
+  if (chars[j] === "!" || chars[j] === "^") {
+    negate = true;
+    j++;
+  }
+  // A `]` immediately at the start of the class is literal.
+  const first = j;
+  while (j < chars.length && (chars[j] !== "]" || j === first)) j++;
+  if (j >= chars.length) return null;
+  const body = chars.slice(first, j);
+  const items: ([string, string] | string)[] = [];
+  for (let k = 0; k < body.length; k++) {
+    const a = body[k] as string;
+    if (body[k + 1] === "-" && k + 2 < body.length) {
+      items.push([a, body[k + 2] as string]);
+      k += 2;
+    } else {
+      items.push(a);
+    }
+  }
+  return { token: { kind: "class", negate, items }, end: j };
 }
 
 /** 解析一段（不含 `/`）为 token；连续的 `*` 合并为一个。 */
@@ -98,32 +142,13 @@ function parseSegment(seg: string): Token[] {
     } else if (c === "?") {
       out.push({ kind: "any" });
     } else if (c === "[") {
-      let j = i + 1;
-      let negate = false;
-      if (chars[j] === "!" || chars[j] === "^") {
-        negate = true;
-        j++;
-      }
-      // `]` 紧跟在开头时按字面
-      const first = j;
-      while (j < chars.length && (chars[j] !== "]" || j === first)) j++;
-      if (j >= chars.length) {
+      const parsed = parseCharClass(chars, i);
+      if (parsed === null) {
         out.push({ kind: "char", c });
-        continue;
+      } else {
+        out.push(parsed.token);
+        i = parsed.end;
       }
-      const body = chars.slice(first, j);
-      const items: ([string, string] | string)[] = [];
-      for (let k = 0; k < body.length; k++) {
-        const a = body[k] as string;
-        if (body[k + 1] === "-" && k + 2 < body.length) {
-          items.push([a, body[k + 2] as string]);
-          k += 2;
-        } else {
-          items.push(a);
-        }
-      }
-      out.push({ kind: "class", negate, items });
-      i = j;
     } else {
       out.push({ kind: "char", c });
     }

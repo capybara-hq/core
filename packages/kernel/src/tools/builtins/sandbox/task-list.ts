@@ -59,17 +59,16 @@ function taskState(task: BackgroundTaskRow, now: Date): string {
   return `${s}, after ${elapsed}`;
 }
 
+function taskOutputLabel(task: BackgroundTaskRow): string {
+  if (task.executionRef !== null) return task.outputPath;
+  if (task.status === "running") return "none yet (the task is still starting)";
+  if (task.lostReason === "stop_unconfirmed") return "unavailable (final state unknown)";
+  if (task.lostReason === "stop_confirmed") return "unavailable (command ended)";
+  return "none (not started)";
+}
+
 function taskEntry(task: BackgroundTaskRow, now: Date): string {
-  const output =
-    task.executionRef !== null
-      ? task.outputPath
-      : task.status === "running"
-        ? "none yet (the task is still starting)"
-        : task.lostReason === "stop_unconfirmed"
-          ? "unavailable (final state unknown)"
-          : task.lostReason === "stop_confirmed"
-            ? "unavailable (command ended)"
-            : "none (not started)";
+  const output = taskOutputLabel(task);
   return `- ${task.id} ${taskState(task, now)}: ${JSON.stringify(task.description)}\n  Output: ${output}`;
 }
 

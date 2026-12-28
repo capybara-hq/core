@@ -110,11 +110,16 @@ export function questionsForm(questions: Question[]): InputForm {
   };
 }
 
+function formatAnswerValue(v: unknown): string {
+  if (v === undefined) return "(no answer)";
+  if (Array.isArray(v)) return v.join(", ");
+  return String(v);
+}
+
 /** 答案 → 给模型的结果文本：`User answered: "<question>" = "<answer>"; …`。 */
 export function answerText(questions: Question[], answer: FormAnswer): string {
   const parts = questions.map((q, i) => {
-    const v = answer[fieldKey(i)];
-    const text = v === undefined ? "(no answer)" : Array.isArray(v) ? v.join(", ") : String(v);
+    const text = formatAnswerValue(answer[fieldKey(i)]);
     return `"${q.question}" = "${text}"`;
   });
   return `User answered: ${parts.join("; ")}`;

@@ -148,6 +148,219 @@ export function connectorPolicy(input: {
  * the ask (profiles govern every approval, R5): the pipeline asks for their values in a secure
  * input request after the consent. The pipeline refuses both before this in an unattended run.
  */
+type ConnectorPolicyResolution =
+  | { unavailable: string }
+  | {
+      connectorId: string;
+      connectorDefault: ToolPolicy;
+      hashCurrent: boolean;
+      personal: boolean;
+      memberSetting: ToolPolicy | undefined;
+    };
+
+async function resolveConnectorPolicyState(
+  db: KernelSchemaDb,
+  tool: ResolvedTool,
+  source: Extract<ResolvedTool["source"], { kind: "connector" }>,
+  ctx: { orgId: string; accountId: string },
+): Promise<ConnectorPolicyResolution> {
+  const app = await db
+    .selectFrom("connectors")
+    .select(["slug", "status", "deleted_at", "auth"])
+    .where("id", "=", source.connectorId)
+    .where("org_id", "=", ctx.orgId)
+    .executeTakeFirst();
+  // Return factual unavailability reasons (matching the registry) rather than policy denial.
+  if (!app) return { unavailable: "App does not exist" };
+  if (app.deleted_at !== null) return { unavailable: `App ${app.slug} was deleted` };
+  if (app.status !== "active") return { unavailable: `App ${app.slug} is disabled` };
+  const row = await db
+    .selectFrom("connector_tools")
+    .select(["default_policy", "spec_hash", "status", "missing_since"])
+    .where("connector_id", "=", source.connectorId)
+    .where("name", "=", source.name)
+    .executeTakeFirst();
+  if (!row || row.missing_since !== null) {
+    return { unavailable: `Tool no longer exists in app ${app.slug}` };
+  }
+  if (row.status === "disabled") return { unavailable: "Tool is disabled" };
+  if (row.status !== "enabled") return { unavailable: "Tool is pending review" };
+  // The call is made with the acting account's own connection (the credential the pipeline
+  // injects for `ctx.accountId`): that account's settings apply, never another's
+  const personal = personalAuth(app.auth);
+  let memberSetting: ToolPolicy | undefined;
+  if (personal) {
+    const mine = await db
+      .selectFrom("connector_tool_account_policies")
+      .select("policy")
+      .where("org_id", "=", ctx.orgId)
+      .where("connector_id", "=", source.connectorId)
+      .where("account_id", "=", ctx.accountId)
+      .where("tool_name", "=", source.name)
+      .executeTakeFirst();
+    memberSetting = mine?.policy;
+  }
+  return {
+    connectorId: source.connectorId,
+    connectorDefault: row.default_policy,
+    hashCurrent: row.spec_hash === tool.specHash,
+    personal,
+    memberSetting,
+  };
+}
+
+async function resolveAgentSetting(
+  db: KernelSchemaDb,
+  toolKey: string,
+  policyKey: string,
+  agentDef: Parameters<DecidePolicy>[1],
+  ctx: Parameters<DecidePolicy>[2],
+): Promise<ToolPolicy | undefined> {
+  // Runs may use a version saved before toolPolicies existed, so default to empty.
+  const runSetting = settingOf(
+    agentDef.toolPolicies as Record<string, unknown> | undefined,
+    toolKey,
+    policyKey,
+  );
+  const current = await db
+    .selectFrom("agents")
+    .innerJoin("agent_versions", (j) =>
+      j
+        .onRef("agent_versions.agent_id", "=", "agents.id")
+        .onRef("agent_versions.version", "=", "agents.current_version"),
+    )
+    .select(["agent_versions.definition"])
+    .where("agents.id", "=", ctx.agentId)
+    .where("agents.org_id", "=", ctx.orgId)
+    .executeTakeFirst();
+  const currentDef =
+    current === undefined ? undefined : normalizeStoredDefinition(current.definition);
+  const currentPolicies = currentDef?.toolPolicies as Record<string, unknown> | undefined;
+  const currentSetting = settingOf(currentPolicies, toolKey, policyKey);
+  // the run's version, the agent's current version and (a sub-agent) its parent agent's
+  // current version: the stricter of the ones that are set
+  // (an `allow` the owner removed since the run started no longer applies: removing it tightens)
+  const runKept =
+    runSetting === "allow" && current !== undefined && currentSetting === undefined
+      ? undefined
+      : runSetting;
+  let agentSetting = combine(runKept, currentSetting);
+  if (ctx.parentConversationId !== undefined && ctx.parentAgentDiffers !== false) {
+    agentSetting = combine(agentSetting, await parentAgentSetting(db, toolKey, policyKey, ctx));
+  }
+  return agentSetting;
+}
+
+function resolveAskPolicySource(opts: {
+  escalateTo: OrgRole | null;
+  orgAsk: boolean;
+  agentOverride: ToolPolicy | undefined;
+  decidedBy: ConnectorPolicySource | null;
+  connectorDefault: ToolPolicy;
+  isConnector: boolean;
+  fixedAsk: boolean;
+}): AskRequest["policy"] {
+  if (opts.escalateTo !== null) return "role";
+  if (opts.orgAsk) return "org";
+  if (
+    opts.agentOverride === "ask" ||
+    (opts.decidedBy === "agent" && opts.connectorDefault === "ask")
+  ) {
+    return "agent";
+  }
+  if (opts.decidedBy === "member" && opts.connectorDefault === "ask") return "member";
+  if (opts.isConnector && opts.connectorDefault === "ask") return "connector";
+  if (opts.fixedAsk) return "fixed";
+  return "default";
+}
+
+function unattendedFailDecision(
+  policyKey: string,
+  tool: ResolvedTool,
+  fixedAsk: boolean,
+  memberRole: OrgRole | null,
+  orgPolicy: ToolPolicy | undefined,
+): { refused: string; missingGrant?: string } {
+  // recorded as a missing grant only when the creator could grant it to the task (the task
+  // grants' own rule) or could once promoted (`needs_role`, which the inbox says); a fixed
+  // ask, a per-call key (a skill change among them) or a forbidden tool never can: refused as a fixed ask,
+  // not recorded, so the inbox never offers a grant that cannot be added
+  const why = fixedAsk
+    ? { code: "fixed_ask" as const }
+    : grantRefusalOf(policyKey, tool, {
+        // only `requiredRole` reads the role, and then it was read above
+        role: memberRole ?? "guest",
+        ...(orgPolicy !== undefined && { orgPolicy }),
+      });
+  if (why !== null && why.code !== "needs_role") {
+    return { refused: UNATTENDED_FIXED_ASK_ERROR(policyKey) };
+  }
+  return { refused: UNATTENDED_ASK_ERROR(policyKey), missingGrant: policyKey };
+}
+
+async function resolveRoleEscalation(
+  db: KernelSchemaDb,
+  tool: ResolvedTool,
+  ctx: { orgId: string; accountId: string },
+): Promise<"deny" | { escalateTo: OrgRole | null; memberRole: OrgRole | null }> {
+  if (tool.requiredRole === undefined) return { escalateTo: null, memberRole: null };
+  const m = await db
+    .selectFrom("memberships")
+    .select("role")
+    .where("org_id", "=", ctx.orgId)
+    .where("account_id", "=", ctx.accountId)
+    .executeTakeFirst();
+  if (!m) return "deny";
+  return {
+    escalateTo: roleAtLeast(m.role, tool.requiredRole) ? null : tool.requiredRole,
+    memberRole: m.role,
+  };
+}
+
+function isCallFixedAsk(
+  tool: ResolvedTool,
+  policyKey: string,
+  call: Parameters<DecidePolicy>[2]["callPolicy"] | null,
+  orgAsk: boolean,
+  agentOverride: ToolPolicy | undefined,
+  unattended: Parameters<DecidePolicy>[2]["unattended"] | undefined,
+): boolean {
+  // `remember: false` on a call that is not a plain allow (an org / platform operation, or a read
+  // an agent tightened to ask): every call asks, grants never apply. A read (`allow`) never asks.
+  // an unattended run never changes the agent's skills on its own (spec §7): a Platform call
+  // that registers, deletes or shares one asks, outside every grant
+  const unattendedSkillChange =
+    unattended !== undefined &&
+    tool.source.kind === "builtin" &&
+    tool.key === BUILTIN.Platform &&
+    changesAgentSkills(policyKey);
+  // a call only the person may confirm (its result is shown to them once, R6) asks every time,
+  // outside every grant, and no agent `allow` lifts it
+  return (
+    orgAsk ||
+    unattendedSkillChange ||
+    call?.personOnly === true ||
+    isFixedAsk(tool) ||
+    (call != null && !call.remember && (call.policy !== "allow" || agentOverride !== undefined))
+  );
+}
+
+async function resolveMatchingGrant(
+  db: KernelSchemaDb,
+  tool: ResolvedTool,
+  policyKey: string,
+  connectorId: string | null,
+  ctx: Parameters<DecidePolicy>[2],
+  unattended: NonNullable<Parameters<DecidePolicy>[2]["unattended"]> | undefined,
+): Promise<PolicyInput["grant"]> {
+  const grant = await findGrant(db, tool, policyKey, connectorId, ctx);
+  if (grant !== null || unattended === undefined) return grant;
+  // an unattended run: the task's grants, like a tool_grants entry (spec §7)
+  return (await findTaskGrant(db, unattended.taskId, policyKey, tool.specHash, connectorId))
+    ? "task"
+    : null;
+}
+
 export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
   return async (tool, agentDef, ctx) => {
     // a per-call policy (Platform tool spec §6.2): its key replaces the tool key for policies,
@@ -163,44 +376,9 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
     /** A personal-credential connector: calls use the acting account's own connection. */
     let personal = false;
     if (tool.source.kind === "connector") {
-      connectorId = tool.source.connectorId;
-      const app = await db
-        .selectFrom("connectors")
-        .select(["slug", "status", "deleted_at", "auth"])
-        .where("id", "=", tool.source.connectorId)
-        .where("org_id", "=", ctx.orgId)
-        .executeTakeFirst();
-      // 调用那一刻连接器 / 工具已不可用：给事实原因（与注册表的不可用说明一致），不说成「策略拒绝」
-      if (!app) return { unavailable: "App does not exist" };
-      if (app.deleted_at !== null) return { unavailable: `App ${app.slug} was deleted` };
-      if (app.status !== "active") return { unavailable: `App ${app.slug} is disabled` };
-      const row = await db
-        .selectFrom("connector_tools")
-        .select(["default_policy", "spec_hash", "status", "missing_since"])
-        .where("connector_id", "=", tool.source.connectorId)
-        .where("name", "=", tool.source.name)
-        .executeTakeFirst();
-      if (!row || row.missing_since !== null) {
-        return { unavailable: `Tool no longer exists in app ${app.slug}` };
-      }
-      if (row.status === "disabled") return { unavailable: "Tool is disabled" };
-      if (row.status !== "enabled") return { unavailable: "Tool is pending review" };
-      connectorDefault = row.default_policy;
-      hashCurrent = row.spec_hash === tool.specHash;
-      // The call is made with the acting account's own connection (the credential the pipeline
-      // injects for `ctx.accountId`): that account's settings apply, never another's
-      personal = personalAuth(app.auth);
-      if (personal) {
-        const mine = await db
-          .selectFrom("connector_tool_account_policies")
-          .select("policy")
-          .where("org_id", "=", ctx.orgId)
-          .where("connector_id", "=", tool.source.connectorId)
-          .where("account_id", "=", ctx.accountId)
-          .where("tool_name", "=", tool.source.name)
-          .executeTakeFirst();
-        memberSetting = mine?.policy;
-      }
+      const resolved = await resolveConnectorPolicyState(db, tool, tool.source, ctx);
+      if ("unavailable" in resolved) return resolved;
+      ({ connectorId, connectorDefault, hashCurrent, personal, memberSetting } = resolved);
     }
     const orgPolicy = await readOrgToolPolicy(
       db,
@@ -215,38 +393,7 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
       return { refused: UNATTENDED_QUESTION_ERROR };
     }
 
-    // 运行所用版本可能是加 toolPolicies 字段之前保存的：缺省为空
-    const runSetting = settingOf(
-      agentDef.toolPolicies as Record<string, unknown> | undefined,
-      tool.key,
-      policyKey,
-    );
-    const current = await db
-      .selectFrom("agents")
-      .innerJoin("agent_versions", (j) =>
-        j
-          .onRef("agent_versions.agent_id", "=", "agents.id")
-          .onRef("agent_versions.version", "=", "agents.current_version"),
-      )
-      .select(["agent_versions.definition"])
-      .where("agents.id", "=", ctx.agentId)
-      .where("agents.org_id", "=", ctx.orgId)
-      .executeTakeFirst();
-    const currentDef =
-      current === undefined ? undefined : normalizeStoredDefinition(current.definition);
-    const currentPolicies = currentDef?.toolPolicies as Record<string, unknown> | undefined;
-    const currentSetting = settingOf(currentPolicies, tool.key, policyKey);
-    // the run's version, the agent's current version and (a sub-agent) its parent agent's
-    // current version: the stricter of the ones that are set
-    // (an `allow` the owner removed since the run started no longer applies: removing it tightens)
-    const runKept =
-      runSetting === "allow" && current !== undefined && currentSetting === undefined
-        ? undefined
-        : runSetting;
-    let agentSetting = combine(runKept, currentSetting);
-    if (ctx.parentConversationId !== undefined && ctx.parentAgentDiffers !== false) {
-      agentSetting = combine(agentSetting, await parentAgentSetting(db, tool.key, policyKey, ctx));
-    }
+    const agentSetting = await resolveAgentSetting(db, tool.key, policyKey, agentDef, ctx);
     let agentOverride = tighteningOf(agentSetting);
     // A personal-credential connector's tool: the levels of `connectorPolicy` decide its base
     // policy (an agent's `allow` counts here, below the org's and the member's deny). A connector
@@ -264,38 +411,11 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
       agentOverride = undefined;
     }
 
-    let escalateTo: OrgRole | null = null;
-    /** The acting account's role, read only for a tool that declares `requiredRole`. */
-    let memberRole: OrgRole | null = null;
-    if (tool.requiredRole !== undefined) {
-      const m = await db
-        .selectFrom("memberships")
-        .select("role")
-        .where("org_id", "=", ctx.orgId)
-        .where("account_id", "=", ctx.accountId)
-        .executeTakeFirst();
-      if (!m) return "deny";
-      memberRole = m.role;
-      if (!roleAtLeast(m.role, tool.requiredRole)) escalateTo = tool.requiredRole;
-    }
+    const roleCheck = await resolveRoleEscalation(db, tool, ctx);
+    if (roleCheck === "deny") return "deny";
+    const { escalateTo, memberRole } = roleCheck;
 
-    // `remember: false` on a call that is not a plain allow (an org / platform operation, or a read
-    // an agent tightened to ask): every call asks, grants never apply. A read (`allow`) never asks.
-    // an unattended run never changes the agent's skills on its own (spec §7): a Platform call
-    // that registers, deletes or shares one asks, outside every grant
-    const unattendedSkillChange =
-      unattended !== undefined &&
-      tool.source.kind === "builtin" &&
-      tool.key === BUILTIN.Platform &&
-      changesAgentSkills(policyKey);
-    // a call only the person may confirm (its result is shown to them once, R6) asks every time,
-    // outside every grant, and no agent `allow` lifts it
-    const fixedAsk =
-      orgAsk ||
-      unattendedSkillChange ||
-      call?.personOnly === true ||
-      isFixedAsk(tool) ||
-      (call !== null && !call.remember && (call.policy !== "allow" || agentOverride !== undefined));
+    const fixedAsk = isCallFixedAsk(tool, policyKey, call, orgAsk, agentOverride, unattended);
     const input: PolicyInput = {
       connectorDefault,
       ...(agentOverride !== undefined && { agentOverride }),
@@ -305,38 +425,16 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
     const pre = decide(input);
     if (pre === "deny") return "deny";
     if (pre === "ask" && !fixedAsk && escalateTo === null && hashCurrent) {
-      input.grant = await findGrant(db, tool, policyKey, connectorId, ctx);
-      // an unattended run: the task's grants, like a tool_grants entry (spec §7)
-      if (
-        input.grant === null &&
-        unattended !== undefined &&
-        (await findTaskGrant(db, unattended.taskId, policyKey, tool.specHash, connectorId))
-      ) {
-        input.grant = "task";
-      }
+      input.grant = await resolveMatchingGrant(db, tool, policyKey, connectorId, ctx, unattended);
     }
     const result = decide(input);
     if (result === "allow" && escalateTo === null) {
-      // 记住的授权把 ask 放行：返回授权种类（审计链记录凭什么放行）
+      // A remembered grant allows an ask: return the grant kind for the audit chain.
       return pre === "ask" && input.grant !== null ? { grant: input.grant } : "allow";
     }
     // an ask outside the grants in an unattended run, `fail` mode: no approval (spec §7)
     if (unattended?.unattendedAsk === "fail") {
-      // recorded as a missing grant only when the creator could grant it to the task (the task
-      // grants' own rule) or could once promoted (`needs_role`, which the inbox says); a fixed
-      // ask, a per-call key (a skill change among them) or a forbidden tool never can: refused as a fixed ask,
-      // not recorded, so the inbox never offers a grant that cannot be added
-      const why = fixedAsk
-        ? { code: "fixed_ask" as const }
-        : grantRefusalOf(policyKey, tool, {
-            // only `requiredRole` reads the role, and then it was read above
-            role: memberRole ?? "guest",
-            orgPolicy: orgPolicy.policy,
-          });
-      if (why !== null && why.code !== "needs_role") {
-        return { refused: UNATTENDED_FIXED_ASK_ERROR(policyKey) };
-      }
-      return { refused: UNATTENDED_ASK_ERROR(policyKey), missingGrant: policyKey };
+      return unattendedFailDecision(policyKey, tool, fixedAsk, memberRole, orgPolicy.policy);
     }
     const ask: AskRequest = {
       toolKey: policyKey,
@@ -346,20 +444,15 @@ export function createDecidePolicy(db: KernelSchemaDb): DecidePolicy {
       approverRole: escalateTo,
       // the most specific rule that asked: role escalation, the agent's tightening, the connector,
       // an organization ceiling, a fixed ask, or the declaration default
-      policy:
-        escalateTo !== null
-          ? "role"
-          : orgAsk
-            ? "org"
-            : agentOverride === "ask" || (decidedBy === "agent" && connectorDefault === "ask")
-              ? "agent"
-              : decidedBy === "member" && connectorDefault === "ask"
-                ? "member"
-                : tool.source.kind === "connector" && connectorDefault === "ask"
-                  ? "connector"
-                  : fixedAsk
-                    ? "fixed"
-                    : "default",
+      policy: resolveAskPolicySource({
+        escalateTo,
+        orgAsk,
+        agentOverride,
+        decidedBy,
+        connectorDefault,
+        isConnector: tool.source.kind === "connector",
+        fixedAsk,
+      }),
       ...(orgAsk && { orgAskRevisions: orgPolicy.revisions }),
     };
     return { ask };

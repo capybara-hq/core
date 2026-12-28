@@ -488,48 +488,68 @@ export class OAuthTokens {
     };
     let next: OAuthTokenRecord;
     try {
-      if (auth.type === "oauth_code") {
-        if (rec?.refresh_token === undefined) throw new OAuthReconnectRequired(owner);
-        next = await tokenRequest(
-          client,
-          {
-            grant_type: "refresh_token",
-            refresh_token: rec.refresh_token,
-            resource: client.resource,
-          },
-          { ...this.http(), fetch },
-          { tokenTypes: auth.tokenTypes },
-        );
-        // 授权服务器不轮换时沿用旧 refresh token
-        if (next.refresh_token === undefined) next = { ...next, refresh_token: rec.refresh_token };
-        if (rec.audience !== undefined) next.audience = rec.audience;
-      } else {
-        const scopes = auth.scopes ?? client.scopes;
-        next = await tokenRequest(
-          client,
-          { grant_type: "client_credentials", scope: scopes?.join(" "), resource: client.resource },
-          { ...this.http(), fetch },
-          { tokenTypes: auth.tokenTypes },
-        );
-      }
+      next = await this.requestNextToken(client, auth, owner, rec, fetch);
     } catch (e) {
-      if (e instanceof OAuthGrantError) {
-        if (e.error === "invalid_client" || e.error === "unauthorized_client")
-          throw new OAuthClientMisconfigured();
-        // Only this branch submitted a refresh token. Access-token expiry prompts renewal.
-        if (auth.type === "oauth_code" && INVALIDATING_ERRORS.has(e.error)) return commit(null);
-        if (e.error === "token_expired") throw new OAuthUnavailable();
-        // invalid_scope / invalid_request 等：配置问题，凭据保留
-        this.log.warn("oauth token request rejected", { connectorId, error: e.error });
-        throw new OAuthUnavailable(
-          `Could not obtain an access token: the authorization server rejected the request (${e.error}). Ask an administrator to check the app.`,
-        );
-      }
-      if (e instanceof OAuthUnavailable || e instanceof OAuthReconnectRequired) throw e;
-      // URL 校验失败等（配置问题）：按不可用处理，不删凭据
-      this.log.warn("oauth token request failed", { connectorId, err: e });
-      throw new OAuthUnavailable();
+      return this.handleObtainError(e, auth, connectorId, commit);
     }
     return commit({ ...next, refreshed_at: Date.now() });
+  }
+
+  private async requestNextToken(
+    client: OAuthClientRecord,
+    auth: TokenAuth,
+    owner: OAuthOwner,
+    rec: OAuthTokenRecord | null,
+    fetch: ConnectorFetch,
+  ): Promise<OAuthTokenRecord> {
+    if (auth.type === "oauth_code") {
+      if (rec?.refresh_token === undefined) throw new OAuthReconnectRequired(owner);
+      let next = await tokenRequest(
+        client,
+        {
+          grant_type: "refresh_token",
+          refresh_token: rec.refresh_token,
+          resource: client.resource,
+        },
+        { ...this.http(), fetch },
+        { tokenTypes: auth.tokenTypes },
+      );
+      // Keep the existing refresh token when the authorization server does not rotate it.
+      if (next.refresh_token === undefined) next = { ...next, refresh_token: rec.refresh_token };
+      if (rec.audience !== undefined) next.audience = rec.audience;
+      return next;
+    }
+    const scopes = auth.scopes ?? client.scopes;
+    return tokenRequest(
+      client,
+      { grant_type: "client_credentials", scope: scopes?.join(" "), resource: client.resource },
+      { ...this.http(), fetch },
+      { tokenTypes: auth.tokenTypes },
+    );
+  }
+
+  private handleObtainError(
+    e: unknown,
+    auth: TokenAuth,
+    connectorId: string,
+    commit: (next: OAuthTokenRecord | null) => Promise<string>,
+  ): Promise<string> {
+    if (e instanceof OAuthGrantError) {
+      if (e.error === "invalid_client" || e.error === "unauthorized_client") {
+        throw new OAuthClientMisconfigured();
+      }
+      // Only this branch submitted a refresh token. Access-token expiry prompts renewal.
+      if (auth.type === "oauth_code" && INVALIDATING_ERRORS.has(e.error)) return commit(null);
+      if (e.error === "token_expired") throw new OAuthUnavailable();
+      // Configuration errors such as invalid_scope / invalid_request keep the stored credential.
+      this.log.warn("oauth token request rejected", { connectorId, error: e.error });
+      throw new OAuthUnavailable(
+        `Could not obtain an access token: the authorization server rejected the request (${e.error}). Ask an administrator to check the app.`,
+      );
+    }
+    if (e instanceof OAuthUnavailable || e instanceof OAuthReconnectRequired) throw e;
+    // Configuration errors such as URL validation failures are treated as unavailable without deleting credentials.
+    this.log.warn("oauth token request failed", { connectorId, err: e });
+    throw new OAuthUnavailable();
   }
 }

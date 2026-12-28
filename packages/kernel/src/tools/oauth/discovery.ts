@@ -230,12 +230,7 @@ const trimSlash = (s: string) => s.replace(/\/+$/, "");
  * 再取授权服务器元数据（RFC 8414 §3.1 的路径插入式，OpenID 发现作回退）。校验资源标识与端点匹配、
  * 元数据 `issuer` 与授权服务器标识一致、声明了 PKCE 方法时必须含 S256。
  */
-export async function discoverMcp(
-  endpointUrl: string,
-  http: OAuthHttpOptions,
-): Promise<McpAuthMetadata> {
-  const endpoint = checkOAuthUrl(endpointUrl, http);
-  let challenge: string | null = null;
+async function probeMcpChallenge(endpoint: URL, http: OAuthHttpOptions): Promise<string | null> {
   try {
     const probe = await oauthFetch(
       endpoint.toString(),
@@ -258,14 +253,23 @@ export async function discoverMcp(
       },
       http,
     );
-    if (probe.status === 401) challenge = probe.headers.get("www-authenticate");
+    return probe.status === 401 ? probe.headers.get("www-authenticate") : null;
   } catch (e) {
     if (e instanceof OAuthSetupError) throw e;
     // a redirect is not followed and carries no challenge: fall back to the well-known locations
     if (!(e instanceof NetDeniedError && e.code === "net.redirect")) {
       throw failed("Could not reach the connector's server for OAuth discovery");
     }
+    return null;
   }
+}
+
+export async function discoverMcp(
+  endpointUrl: string,
+  http: OAuthHttpOptions,
+): Promise<McpAuthMetadata> {
+  const endpoint = checkOAuthUrl(endpointUrl, http);
+  const challenge = await probeMcpChallenge(endpoint, http);
 
   const metadataUrl = challengeParam(challenge, "resource_metadata");
   const prmCandidates: string[] = [];

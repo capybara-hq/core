@@ -82,6 +82,24 @@ async function lastLinesOf(
  * The result text: what happened, the status line, the last lines and what the command's writes
  * became on the machine (`finishedMergeNotes`).
  */
+function endedTail(task: BackgroundTaskRow, lines: string | null): string {
+  if (task.sandboxCreatedAt === null) {
+    if (task.lostReason === "stop_unconfirmed") {
+      return "[No output: the device did not confirm the command's final state.]";
+    }
+    if (task.lostReason === "stop_confirmed") {
+      return "[No output: the device confirmed the command ended.]";
+    }
+    return "[No output: the command never started.]";
+  }
+  if (lines === null) {
+    return "[Last lines unavailable: the sandbox that ran this task is not running.]";
+  }
+  if (lines === LAST_LINES_UNAVAILABLE) return LAST_LINES_UNAVAILABLE;
+  if (lines === "") return "[No output.]";
+  return `Last lines:\n${lines.replace(/\n$/, "")}`;
+}
+
 async function ended(
   deps: SandboxToolDeps,
   env: TaskEnv,
@@ -90,20 +108,7 @@ async function ended(
   signal: AbortSignal,
 ): Promise<BuiltinResult> {
   const lines = await lastLinesOf(env, task, signal);
-  const tail =
-    task.sandboxCreatedAt === null
-      ? task.lostReason === "stop_unconfirmed"
-        ? "[No output: the device did not confirm the command's final state.]"
-        : task.lostReason === "stop_confirmed"
-          ? "[No output: the device confirmed the command ended.]"
-          : "[No output: the command never started.]"
-      : lines === null
-        ? "[Last lines unavailable: the sandbox that ran this task is not running.]"
-        : lines === LAST_LINES_UNAVAILABLE
-          ? LAST_LINES_UNAVAILABLE
-          : lines === ""
-            ? "[No output.]"
-            : `Last lines:\n${lines.replace(/\n$/, "")}`;
+  const tail = endedTail(task, lines);
   return text(
     task,
     [
@@ -128,14 +133,19 @@ function text(task: BackgroundTaskRow, body: string): BuiltinResult {
  * The result of a stop that is recorded but not applied yet (`cancel-pending`): why the last
  * attempt did not settle, and how the recorded stop proceeds.
  */
+function owedStopReason(task: BackgroundTaskRow): string {
+  if (task.cancelFailure === "unreachable") {
+    return `the device did not confirm it (${clip(task.cancelFailureDetail ?? "its machine is offline or not answering", 300)})`;
+  }
+  if (task.cancelFailure === "failed") {
+    return `the device's stop failed (${clip(task.cancelFailureDetail ?? "no detail", 300)})`;
+  }
+  return "the device recorded the cancellation and has not applied it yet";
+}
+
 function owedStopText(task: BackgroundTaskRow): string {
   const head = `Background task ${task.id} ("${task.description}") stop requested`;
-  const why =
-    task.cancelFailure === "unreachable"
-      ? `the device did not confirm it (${clip(task.cancelFailureDetail ?? "its machine is offline or not answering", 300)})`
-      : task.cancelFailure === "failed"
-        ? `the device's stop failed (${clip(task.cancelFailureDetail ?? "no detail", 300)})`
-        : "the device recorded the cancellation and has not applied it yet";
+  const why = owedStopReason(task);
   return (
     `${head}: ${why}. The stop is recorded and attempted again automatically until the device ` +
     "applies it; another TaskStop call changes nothing. The task's own time limit still ends it on " +
@@ -187,12 +197,9 @@ export function taskStopTool(deps: SandboxToolDeps): BuiltinTool {
           `Background task ${after.id} ("${after.description}") is stopping: it is still starting, or another stop is in progress. Call TaskOutput to see when it has ended.`,
         );
       }
-      const what =
-        after.status === "stopped"
-          ? "was stopped"
-          : after.status === "lost"
-            ? "is lost"
-            : "had already finished";
+      let what = "had already finished";
+      if (after.status === "stopped") what = "was stopped";
+      else if (after.status === "lost") what = "is lost";
       return ended(deps, env, after, what, ctx.signal);
     },
   };

@@ -132,12 +132,12 @@ export class ConnectorAccountPolicies {
     return tools.map((t) => {
       const spec = t.spec as ToolSpec;
       const key = connectorToolKey(c.slug, t.name);
-      const locked: MemberPolicyLock | null =
-        t.status !== "enabled" || t.missing_since !== null
-          ? "disabled"
-          : t.default_policy === "deny" || orgRules.get(key) === "deny"
-            ? "org_deny"
-            : null;
+      let locked: MemberPolicyLock | null = null;
+      if (t.status !== "enabled" || t.missing_since !== null) {
+        locked = "disabled";
+      } else if (t.default_policy === "deny" || orgRules.get(key) === "deny") {
+        locked = "org_deny";
+      }
       return {
         name: t.name,
         key,

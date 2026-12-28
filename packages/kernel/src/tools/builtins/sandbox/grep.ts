@@ -235,12 +235,14 @@ export function sandboxGrepTool(deps: SandboxToolDeps): BuiltinTool {
         });
         if (r.timedOut || r.exitCode === null) throw new ToolError(GREP_TIMEOUT);
         if (r.exitCode === 1) return { entries: [], warning: null };
-        const all =
-          mode === "files_with_matches"
-            ? parseFileList(r.stdout, base)
-            : mode === "count"
-              ? parseCounts(r.stdout, base)
-              : parseGrepNull(r.stdout, base, numbered);
+        let all: string[];
+        if (mode === "files_with_matches") {
+          all = parseFileList(r.stdout, base);
+        } else if (mode === "count") {
+          all = parseCounts(r.stdout, base);
+        } else {
+          all = parseGrepNull(r.stdout, base, numbered);
+        }
         // 退出码 2 = 有错误（如个别文件不可读）；有输出时照常返回并附上说明
         if (r.exitCode !== 0 && all.length === 0) throw new ToolError(failed(r.stderr));
         const warning = r.exitCode !== 0 ? clip(r.stderr, 300) : null;

@@ -175,8 +175,7 @@ export class ToolWatchService {
         rootConversationId,
         unattended,
         agentVersion: row.agent_version,
-        conversationKind:
-          row.kind === "eval" ? "eval" : row.kind === "subagent" ? "subagent" : "chat",
+        conversationKind: row.kind === "eval" || row.kind === "subagent" ? row.kind : "chat",
       },
       { watch: true },
     );
