@@ -209,3 +209,9 @@ it("breaks arbitrary argument strings only in conversation grids", () => {
   expect(css).not.toMatch(/\n\.cb-kv-value\s*\{[^}]*word-break:\s*break-all/);
   expect(rule(css, '.cb-kv[data-part="kv"] .cb-kv-value')).toContain("word-break: break-all");
 });
+
+it("keeps organization counts visible in wrapping detail rows", () => {
+  const css = style("display.css");
+  expect(rule(css, '.cb-kv[data-wrap="true"] .cb-status')).toContain("white-space: normal");
+  expect(rule(css, ".cb-status")).toContain("white-space: nowrap");
+});

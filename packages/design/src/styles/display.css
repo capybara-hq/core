@@ -704,6 +704,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cb-kv[data-wrap="true"] .cb-status {
+  white-space: normal;
+}
+/* Center the 12px status icon on the first line when the label wraps. */
+.cb-kv[data-wrap="true"] .cb-status > .cb-icon {
+  align-self: flex-start;
+  margin-block-start: calc(0.5lh - 6px);
+}
 .cb-kv[data-wrap="true"] .cb-kv-key {
   max-width: 54%;
 }
