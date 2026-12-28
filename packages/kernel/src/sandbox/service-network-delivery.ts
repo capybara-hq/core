@@ -59,6 +59,58 @@ function identity(grant: string | undefined, status: DeviceServiceStatus | undef
     : "";
 }
 
+function hasOutstandingPreviousEnrollment(
+  row: NetworkRow | undefined,
+  who: { machineId: string; epoch: string },
+): boolean {
+  if (!row) return false;
+  if (row.machine_id === who.machineId && row.epoch === who.epoch) return false;
+  return Boolean(row.pending || row.scopes.length) && row.expires_at.getTime() > Date.now();
+}
+
+function pruneExpiredPriorScopes(row: NetworkRow, prior: Replacement, now: number): void {
+  prior.scopes = prior.scopes.filter((s) => {
+    const confirmed = row.confirmed.find((c) => c.scopeId === s.scopeId);
+    return s.idleExpiresAt > now && (!confirmed || confirmed.idleExpiresAt > now);
+  });
+}
+
+function collectActiveConversationIds(
+  prior: Replacement | undefined,
+  same: boolean,
+  provenance: string,
+  requested: Decisions | undefined,
+  now: number,
+): Set<string> {
+  const activeIds =
+    prior && same && provenance && prior.snapshot.expiresAt > now
+      ? prior.scopes
+          .filter((s) => s.lastUsedAt > now - NETWORK_IDLE_MS)
+          .map((s) => s.conversationId)
+      : [];
+  const ids = new Set(activeIds);
+  if (requested?.decisions.length) ids.add(requested.conversationId);
+  return ids;
+}
+
+function isUnchangedLiveLease(
+  call: BrowserCall | undefined,
+  row: NetworkRow | undefined,
+  same: boolean,
+  next: Replacement,
+  now: number,
+): boolean {
+  if (!call || !row || !same || row.pending) return false;
+  if (row.expires_at.getTime() <= now + 10000) return false;
+  if (next.scopes.length !== row.scopes.length) return false;
+  return next.scopes.every(
+    (s, i) =>
+      s.scopeId === row.scopes[i]?.scopeId &&
+      s.idleExpiresAt === row.scopes[i]?.idleExpiresAt &&
+      isDeepStrictEqual(s.loopbackPorts, row.scopes[i]?.loopbackPorts),
+  );
+}
+
 type Work = { job: ServiceNetworkJob; dispatchBy: number } | { call: BrowserCall };
 
 @Injectable()
@@ -158,13 +210,7 @@ export class ServiceNetworkDelivery {
     if ("job" in work && row?.generation !== work.job.generation) return;
     if (call && (!call.trusted() || who.accountId !== call.accountId)) throw unavailable();
     // A replacement machine cannot settle a previous enrollment's outstanding lease.
-    if (
-      row &&
-      (row.machine_id !== who.machineId || row.epoch !== who.epoch) &&
-      (row.pending || row.scopes.length) &&
-      row.expires_at.getTime() > Date.now()
-    )
-      throw unavailable();
+    if (hasOutstandingPreviousEnrollment(row, who)) throw unavailable();
     const requested = call?.attended
       ? await this.authority.decisions(who, call.conversationId)
       : undefined;
@@ -176,33 +222,21 @@ export class ServiceNetworkDelivery {
     const prior = row && stored(row);
     // The device tombstones at the last published deadline. A lost receipt
     // cannot prove that a later deadline reached it before that cutoff.
-    if (row && prior) {
-      const now = Date.now();
-      prior.scopes = prior.scopes.filter((s) => {
-        const confirmed = row.confirmed.find((c) => c.scopeId === s.scopeId);
-        return s.idleExpiresAt > now && (!confirmed || confirmed.idleExpiresAt > now);
-      });
-    }
+    if (row && prior) pruneExpiredPriorScopes(row, prior, Date.now());
     const same =
-      prior &&
-      prior.epoch === who.epoch &&
-      prior.machineId === who.machineId &&
-      prior.provenance === provenance;
+      Boolean(prior) &&
+      prior?.epoch === who.epoch &&
+      prior?.machineId === who.machineId &&
+      prior?.provenance === provenance;
     // No reattachment to another enrollment or revision. A reviewed ensure is needed
     // to bind a fresh conversation after a roll. Never send hosts to a different digest.
-    const ids = new Set(
-      same && provenance && prior.snapshot.expiresAt > Date.now()
-        ? prior.scopes
-            .filter((s) => s.lastUsedAt > Date.now() - NETWORK_IDLE_MS)
-            .map((s) => s.conversationId)
-        : [],
-    );
-    if (requested?.decisions.length) ids.add(requested.conversationId);
+    const ids = collectActiveConversationIds(prior, same, provenance, requested, Date.now());
     const inputs: Decisions[] = [];
-    for (const id of ids)
+    for (const id of ids) {
       inputs.push(
         id === requested?.conversationId ? requested : await this.authority.decisions(who, id),
       );
+    }
     const live = boundedInputs(inputs, requested?.conversationId);
     if (grant?.loopback) await this.authority.ports(who, live);
     const next = buildReplacement(
@@ -212,21 +246,7 @@ export class ServiceNetworkDelivery {
       prior,
       requested?.conversationId,
     );
-    if (
-      call &&
-      row &&
-      same &&
-      !row.pending &&
-      row.expires_at.getTime() > Date.now() + 10000 &&
-      next.scopes.length === row.scopes.length &&
-      next.scopes.every(
-        (s, i) =>
-          s.scopeId === row.scopes[i]?.scopeId &&
-          s.idleExpiresAt === row.scopes[i]?.idleExpiresAt &&
-          isDeepStrictEqual(s.loopbackPorts, row.scopes[i]?.loopbackPorts),
-      )
-    )
-      return;
+    if (isUnchangedLiveLease(call, row, same, next, Date.now())) return;
     return this.ledger.stage(who, next);
   }
 

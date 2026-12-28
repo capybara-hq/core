@@ -278,8 +278,9 @@ export class PermissionConfigPublication {
     const stored = row.projection as { version?: unknown } | null;
     const version = stored?.version;
     if (version !== 4) {
-      const label =
-        version === undefined ? "1" : typeof version === "number" ? String(version) : "invalid";
+      let label = "invalid";
+      if (version === undefined) label = "1";
+      else if (typeof version === "number") label = String(version);
       throw new SandboxScopeDeniedError(`unsupported permission publication version ${label}`);
     }
     const projection = parsePermissionConfigProjection(row.projection);

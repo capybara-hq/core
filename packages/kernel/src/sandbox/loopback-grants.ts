@@ -321,16 +321,16 @@ export class LoopbackGrants {
   async refusalNow(orgId: string, deviceId: string): Promise<string | null> {
     const facts = await this.facts.deviceSandboxFacts(orgId, deviceId);
     const runtime = runtimeWhy(facts.availability);
-    const escalation =
-      runtime !== null
-        ? escalationRuntimeWhy(runtime)
-        : facts.box.outsideSandbox
-          ? null
-          : escalationCeilingWhy({
-              layer: facts.box.layer.outsideSandbox,
-              boundary: facts.box.boundary,
-              description: facts.description,
-            });
+    let escalation: string | null = null;
+    if (runtime !== null) {
+      escalation = escalationRuntimeWhy(runtime);
+    } else if (!facts.box.outsideSandbox) {
+      escalation = escalationCeilingWhy({
+        layer: facts.box.layer.outsideSandbox,
+        boundary: facts.box.boundary,
+        description: facts.description,
+      });
+    }
     return loopbackRefusal(facts.box, escalation);
   }
 

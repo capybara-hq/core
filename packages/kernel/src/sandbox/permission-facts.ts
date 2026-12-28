@@ -263,11 +263,10 @@ export class PermissionFacts {
     const workspace =
       applied?.roots.workspace ?? recorded ?? recordedRoot ?? DEFAULT_SANDBOX_ROOTS.workspace;
     const declarations = device && this.providers.forDevice(device.provider)?.impl.declarations;
-    const home = declarations?.owner
-      ? reported
-      : reported?.startsWith("/")
-        ? reported
-        : homeOf(workspace);
+    let home: string | null;
+    if (declarations?.owner) home = reported;
+    else if (reported?.startsWith("/")) home = reported;
+    else home = homeOf(workspace);
     return {
       workspace,
       home,

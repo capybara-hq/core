@@ -154,9 +154,7 @@ export async function assertWithinAuthority(
 
 /** The options object of a checked call, by the SDK's positional arguments. */
 export function authorityOptions(method: AuthorityCheckedMethod, positional: readonly unknown[]) {
-  return method === "resume"
-    ? positional[1]
-    : method === "ensureService"
-      ? positional[2]
-      : positional[0];
+  if (method === "resume") return positional[1];
+  if (method === "ensureService") return positional[2];
+  return positional[0];
 }

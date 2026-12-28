@@ -118,12 +118,11 @@ export function resolveDeviceSandboxSettings(
     source: ConfigSource | undefined,
     fromDb: T | undefined,
     fallback: T,
-  ): { value: T; source: DeviceSandboxSource } =>
-    value !== undefined && source !== undefined
-      ? { value, source }
-      : fromDb !== undefined
-        ? { value: fromDb, source: "db" }
-        : { value: fallback, source: "default" };
+  ): { value: T; source: DeviceSandboxSource } => {
+    if (value !== undefined && source !== undefined) return { value, source };
+    if (fromDb !== undefined) return { value: fromDb, source: "db" };
+    return { value: fallback, source: "default" };
+  };
   const defaults = DEVICE_SANDBOX_DEFAULTS.network;
   const mode = pick(
     configured.networkMode,

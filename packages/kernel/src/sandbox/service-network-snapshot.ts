@@ -201,9 +201,11 @@ export function buildReplacement(
         },
       ];
     })
-    .sort((a, b) =>
-      a.conversationId < b.conversationId ? -1 : a.conversationId > b.conversationId ? 1 : 0,
-    );
+    .sort((a, b) => {
+      if (a.conversationId < b.conversationId) return -1;
+      if (a.conversationId > b.conversationId) return 1;
+      return 0;
+    });
   const snapshot = parseServiceNetworkSnapshot({
     service: BROWSER_SERVICE,
     epoch: binding.epoch,

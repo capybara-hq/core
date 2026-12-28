@@ -55,63 +55,67 @@ export function parseStrictJson(bytes: Uint8Array, maxBytes: number): unknown {
     return value;
   }
 
-  function value(depth: number): unknown {
-    if (depth > MAX_DEPTH) refuse("json_invalid");
+  function parseObject(depth: number): StrictObject {
+    at++;
+    const object: StrictObject = Object.create(null);
+    const folded = new Set<string>();
     space();
-    const c = text[at];
-    if (c === "{") {
+    if (text[at] === "}") {
       at++;
-      const object: StrictObject = Object.create(null);
-      const folded = new Set<string>();
+      return object;
+    }
+    for (;;) {
       space();
+      const key = string();
+      const fold = key.toLowerCase();
+      if (!ASCII.test(key) || folded.has(fold)) refuse("json_invalid");
+      folded.add(fold);
+      space();
+      if (text[at] !== ":") refuse("json_invalid");
+      at++;
+      object[key] = value(depth + 1);
+      space();
+      if (text[at] === ",") {
+        at++;
+        continue;
+      }
       if (text[at] === "}") {
         at++;
         return object;
       }
-      for (;;) {
-        space();
-        const key = string();
-        const fold = key.toLowerCase();
-        if (!ASCII.test(key) || folded.has(fold)) refuse("json_invalid");
-        folded.add(fold);
-        space();
-        if (text[at] !== ":") refuse("json_invalid");
-        at++;
-        object[key] = value(depth + 1);
-        space();
-        if (text[at] === ",") {
-          at++;
-          continue;
-        }
-        if (text[at] === "}") {
-          at++;
-          return object;
-        }
-        refuse("json_invalid");
-      }
+      refuse("json_invalid");
     }
-    if (c === "[") {
+  }
+
+  function parseArray(depth: number): unknown[] {
+    at++;
+    const array: unknown[] = [];
+    space();
+    if (text[at] === "]") {
       at++;
-      const array: unknown[] = [];
+      return array;
+    }
+    for (;;) {
+      array.push(value(depth + 1));
       space();
+      if (text[at] === ",") {
+        at++;
+        continue;
+      }
       if (text[at] === "]") {
         at++;
         return array;
       }
-      for (;;) {
-        array.push(value(depth + 1));
-        space();
-        if (text[at] === ",") {
-          at++;
-          continue;
-        }
-        if (text[at] === "]") {
-          at++;
-          return array;
-        }
-        refuse("json_invalid");
-      }
+      refuse("json_invalid");
     }
+  }
+
+  function value(depth: number): unknown {
+    if (depth > MAX_DEPTH) refuse("json_invalid");
+    space();
+    const c = text[at];
+    if (c === "{") return parseObject(depth);
+    if (c === "[") return parseArray(depth);
     if (c === '"') return string();
     for (const [literal, result] of [
       ["true", true],

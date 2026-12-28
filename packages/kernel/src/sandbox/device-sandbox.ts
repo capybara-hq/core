@@ -55,6 +55,9 @@ export function ownerlessDeviceSandbox(
   org?: { hosts: readonly string[] },
 ): DeviceSandbox {
   const network = resolvePublicNetwork(platform, org);
+  let networkLayer: "org" | "platform" | null = null;
+  if (org) networkLayer = "org";
+  else if (platform.mode === "allowlist") networkLayer = "platform";
   return {
     boundary: "instance",
     networkMode: network.mode,
@@ -64,7 +67,7 @@ export function ownerlessDeviceSandbox(
     perCallHosts: false,
     loopbackPorts: false,
     layer: {
-      network: org ? "org" : platform.mode === "allowlist" ? "platform" : null,
+      network: networkLayer,
       outsideSandbox: "provider",
     },
   };

@@ -169,15 +169,7 @@ export class DockerAllocations {
     const origin = new URL(url).origin;
     const pair = await this.pairings.read();
     requireRow(pair && pair.deployment_id === settings.deployment.id);
-    const fs = workspace(call);
-    const create = call.method === "create" || call.method === "createFileSystem";
-    const destroy =
-      call.method === "destroy" ||
-      call.method === "destroyByName" ||
-      call.method === "destroyFileSystem" ||
-      call.method === "destroyFileSystemByName";
-    if (create || destroy || call.method === "suspend" || call.method === "resume")
-      requireRow(base.exclusive);
+    const { fs, create, destroy, cleanup } = classifyDockerCall(call, base.exclusive);
     const instance = () =>
       this.db
         .selectFrom("device_instances")
@@ -185,21 +177,7 @@ export class DockerAllocations {
         .where("org_id", "=", orgId)
         .where("device_id", "=", deviceId);
     const current = await instance().executeTakeFirstOrThrow();
-    requireRow(current.provider === provider);
-    // Before commitHandle, cleanup can use only the ID bound by the create below.
-    // validateAllocation checks it against the ledger even for this unpublished case.
-    if ("h" in call.args)
-      requireRow(
-        current.handle?.id === call.args.h.id ||
-          (call.method === "destroy" && current.status === "creating" && current.handle === null),
-      );
-    if (call.method === "create")
-      requireRow(
-        call.args.image === undefined &&
-          current.generation === call.args.fence.token &&
-          current.status === "creating" &&
-          current.fs_handle?.id === call.args.fileSystem.id,
-      );
+    validateDockerInstanceForCall(current, provider, call);
     const allocation = (role: string) =>
       this.db
         .selectFrom("device_provider_allocations")
@@ -218,43 +196,32 @@ export class DockerAllocations {
     const parent = fs
       ? undefined
       : await allocation("workspace").where("state", "=", "bound").executeTakeFirst();
-    if (!fs)
-      requireRow(
-        parent &&
-          parent.engine_resource_id === `cap-device-${deviceId}` &&
-          parent.engine_id === pair.engine_id &&
-          parent.deployment_id === pair.deployment_id,
-      );
+    validateDockerParent(fs, parent, deviceId, pair);
     // A deployment change may prevent new work, but must not strand an older allocation.
     // Cleanup still requires a well-formed ledger entry and the original dimensions.
-    const cleanup = destroy || call.method === "suspend" || call.method === "kill";
-    const limits = create
-      ? dockerResources({ docker: call.args.limits }, settings.sandbox.limits)
-      : fs
-        ? { cpu: 0, memoryMb: 0, diskMb: disk(row?.docker_disk_mb) }
-        : dockerResources(current.instance_limits, cleanup ? undefined : settings.sandbox.limits);
+    const limits = resolveDockerLimits(
+      call,
+      current.instance_limits,
+      row?.docker_disk_mb,
+      fs,
+      create,
+      cleanup,
+      settings.sandbox.limits,
+    );
     const hash = cleanup ? row?.profile_digest : digest(origin, config, limits, fs);
     requireRow(typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash));
     await base.check();
     if (create && !row) {
-      row = await this.fenced(base, current.generation, async () => {
-        requireRow(!(await allocation(role).executeTakeFirst()));
-        const reserved = await reserveDeviceAllocation(this.db, {
-          org_id: orgId,
-          device_id: deviceId,
-          provider,
-          engine_id: pair.engine_id,
-          deployment_id: pair.deployment_id,
-          resource_role: role,
-          profile_digest: hash,
-          instance_generation: randomUUID(),
-          fence: current.generation,
-          credential_origin: "keyless",
-          cleanup_credential_ref: null,
-          parent_fs_allocation_id: parent?.allocation_id ?? null,
-          ...(fs && { docker_disk_mb: limits.diskMb }),
-        });
-        return reserved.row;
+      row = await this.reserveNewAllocation({
+        base,
+        generation: current.generation,
+        role,
+        pair,
+        hash,
+        parent,
+        fs,
+        diskMb: limits.diskMb,
+        allocation,
       });
     }
     requireRow(
@@ -271,73 +238,21 @@ export class DockerAllocations {
     const allocationId = row.allocation_id;
     const binding = {
       generation: allocationId,
-      instanceId: fs
-        ? names.fileSystem
-        : create || call.method === "destroyByName"
-          ? names.container
-          : profile.identity.resourceId,
+      instanceId: resolveDockerInstanceId(
+        call.method,
+        fs,
+        create,
+        names,
+        profile.identity.resourceId,
+      ),
     };
     const live =
       call.method === "resume"
-        ? await this.db
-            .selectFrom("device_work_bindings")
-            .select("tag")
-            .where("org_id", "=", orgId)
-            .where("device_id", "=", deviceId)
-            .where("instance_id", "=", binding.instanceId)
-            .where("tag", "is not", null)
-            .where("status", "not in", ["stopped", "stopping"])
-            .limit(4097)
-            .execute()
+        ? await this.readResumeLiveTags(orgId, deviceId, binding.instanceId, allocationId)
         : [];
-    if (call.method === "resume") {
-      const keep = await this.db
-        .selectFrom("device_docker_service_tags as t")
-        .innerJoin("device_work_bindings as b", (j) =>
-          j.onRef("b.org_id", "=", "t.org_id").onRef("b.id", "=", "t.binding_id"),
-        )
-        .select("t.tag")
-        .where("t.org_id", "=", orgId)
-        .where("t.device_id", "=", deviceId)
-        .where("b.instance_id", "=", binding.instanceId)
-        .where("b.docker_allocation_id", "=", allocationId)
-        .where("b.status", "=", "running")
-        .limit(4097)
-        .execute();
-      live.push(...keep);
-    }
-    const change = async (
+    const change = (
       action: { state: "bound"; engine_resource_id: string } | { state: "retired" },
-    ) => {
-      await base.check();
-      await this.fenced(base, current.generation, async () => {
-        const result = await this.db
-          .updateTable("device_provider_allocations")
-          .set(action)
-          .where("org_id", "=", orgId)
-          .where("device_id", "=", deviceId)
-          .where("allocation_id", "=", allocationId)
-          .where("state", "=", action.state === "bound" ? "reserved" : "bound")
-          .executeTakeFirstOrThrow();
-        if (result.numUpdatedRows !== 1n)
-          throw new StaleFenceError("The Docker allocation changed.");
-        // Preserve pending network state. A crash before commitHandle must still leave
-        // enough evidence for the next lease holder to inspect and remove this instance.
-        if (!fs && action.state === "bound") {
-          const saved = await this.db
-            .updateTable("device_instances")
-            .set({
-              instance_limits: sql<string>`coalesce(instance_limits, '{}'::jsonb) || ${JSON.stringify({ docker: limits })}::jsonb`,
-            })
-            .where("org_id", "=", orgId)
-            .where("device_id", "=", deviceId)
-            .where("generation", "=", current.generation)
-            .where("status", "=", "creating")
-            .executeTakeFirstOrThrow();
-          requireRow(saved.numUpdatedRows === 1n);
-        }
-      });
-    };
+    ) => this.transitionAllocation(base, current.generation, allocationId, fs, limits, action);
     const boundAllocation = () =>
       allocation("instance")
         .where("allocation_id", "=", allocationId)
@@ -625,4 +540,202 @@ export class DockerAllocations {
       .execute();
     requireRow(key.provider === "device-docker" && key.holder === writer && !!writer);
   }
+
+  private async transitionAllocation(
+    base: Base,
+    generation: number,
+    allocationId: string,
+    fs: boolean,
+    limits: ReturnType<typeof dockerResources>,
+    action: { state: "bound"; engine_resource_id: string } | { state: "retired" },
+  ): Promise<void> {
+    await base.check();
+    await this.fenced(base, generation, async () => {
+      const result = await this.db
+        .updateTable("device_provider_allocations")
+        .set(action)
+        .where("org_id", "=", base.orgId)
+        .where("device_id", "=", base.deviceId)
+        .where("allocation_id", "=", allocationId)
+        .where("state", "=", action.state === "bound" ? "reserved" : "bound")
+        .executeTakeFirstOrThrow();
+      if (result.numUpdatedRows !== 1n) throw new StaleFenceError("The Docker allocation changed.");
+      // Preserve pending network state. A crash before commitHandle must still leave
+      // enough evidence for the next lease holder to inspect and remove this instance.
+      if (!fs && action.state === "bound") {
+        const saved = await this.db
+          .updateTable("device_instances")
+          .set({
+            instance_limits: sql<string>`coalesce(instance_limits, '{}'::jsonb) || ${JSON.stringify({ docker: limits })}::jsonb`,
+          })
+          .where("org_id", "=", base.orgId)
+          .where("device_id", "=", base.deviceId)
+          .where("generation", "=", generation)
+          .where("status", "=", "creating")
+          .executeTakeFirstOrThrow();
+        requireRow(saved.numUpdatedRows === 1n);
+      }
+    });
+  }
+
+  private async reserveNewAllocation(input: {
+    base: Base;
+    generation: number;
+    role: "workspace" | "instance";
+    pair: { engine_id: string; deployment_id: string };
+    hash: string;
+    parent: { allocation_id: string } | undefined;
+    fs: boolean;
+    diskMb: number;
+    allocation: (role: string) => { executeTakeFirst: () => Promise<unknown> };
+  }) {
+    const { base, generation, role, pair, hash, parent, fs, diskMb, allocation } = input;
+    return this.fenced(base, generation, async () => {
+      requireRow(!(await allocation(role).executeTakeFirst()));
+      const reserved = await reserveDeviceAllocation(this.db, {
+        org_id: base.orgId,
+        device_id: base.deviceId,
+        provider: base.provider,
+        engine_id: pair.engine_id,
+        deployment_id: pair.deployment_id,
+        resource_role: role,
+        profile_digest: hash,
+        instance_generation: randomUUID(),
+        fence: generation,
+        credential_origin: "keyless",
+        cleanup_credential_ref: null,
+        parent_fs_allocation_id: parent?.allocation_id ?? null,
+        ...(fs && { docker_disk_mb: diskMb }),
+      });
+      return reserved.row;
+    });
+  }
+
+  private async readResumeLiveTags(
+    orgId: string,
+    deviceId: string,
+    instanceId: string,
+    allocationId: string,
+  ) {
+    const live = await this.db
+      .selectFrom("device_work_bindings")
+      .select("tag")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("instance_id", "=", instanceId)
+      .where("tag", "is not", null)
+      .where("status", "not in", ["stopped", "stopping"])
+      .limit(4097)
+      .execute();
+    const keep = await this.db
+      .selectFrom("device_docker_service_tags as t")
+      .innerJoin("device_work_bindings as b", (j) =>
+        j.onRef("b.org_id", "=", "t.org_id").onRef("b.id", "=", "t.binding_id"),
+      )
+      .select("t.tag")
+      .where("t.org_id", "=", orgId)
+      .where("t.device_id", "=", deviceId)
+      .where("b.instance_id", "=", instanceId)
+      .where("b.docker_allocation_id", "=", allocationId)
+      .where("b.status", "=", "running")
+      .limit(4097)
+      .execute();
+    live.push(...keep);
+    return live;
+  }
+}
+
+function classifyDockerCall(
+  call: DeviceCall,
+  exclusive: boolean | undefined,
+): { fs: boolean; create: boolean; destroy: boolean; cleanup: boolean } {
+  const fs = workspace(call);
+  const create = call.method === "create" || call.method === "createFileSystem";
+  const destroy =
+    call.method === "destroy" ||
+    call.method === "destroyByName" ||
+    call.method === "destroyFileSystem" ||
+    call.method === "destroyFileSystemByName";
+  if (create || destroy || call.method === "suspend" || call.method === "resume") {
+    requireRow(exclusive);
+  }
+  const cleanup = destroy || call.method === "suspend" || call.method === "kill";
+  return { fs, create, destroy, cleanup };
+}
+
+function validateDockerInstanceForCall(
+  current: {
+    generation: number;
+    provider: string | null;
+    status: string;
+    handle: { id: string } | null;
+    fs_handle: { id: string } | null;
+  },
+  provider: string,
+  call: DeviceCall,
+): void {
+  requireRow(current.provider === provider);
+  // Before commitHandle, cleanup can use only the ID bound by the create below.
+  // validateAllocation checks it against the ledger even for this unpublished case.
+  if ("h" in call.args) {
+    requireRow(
+      current.handle?.id === call.args.h.id ||
+        (call.method === "destroy" && current.status === "creating" && current.handle === null),
+    );
+  }
+  if (call.method === "create") {
+    requireRow(
+      call.args.image === undefined &&
+        current.generation === call.args.fence.token &&
+        current.status === "creating" &&
+        current.fs_handle?.id === call.args.fileSystem.id,
+    );
+  }
+}
+
+function validateDockerParent(
+  fs: boolean,
+  parent:
+    | { engine_resource_id: string | null; engine_id: string; deployment_id: string }
+    | undefined,
+  deviceId: string,
+  pair: { engine_id: string; deployment_id: string },
+): void {
+  if (fs) return;
+  requireRow(
+    parent &&
+      parent.engine_resource_id === `cap-device-${deviceId}` &&
+      parent.engine_id === pair.engine_id &&
+      parent.deployment_id === pair.deployment_id,
+  );
+}
+
+function resolveDockerLimits(
+  call: DeviceCall,
+  instanceLimits: unknown,
+  rowDiskMb: number | null | undefined,
+  fs: boolean,
+  create: boolean,
+  cleanup: boolean,
+  sandboxLimits: Parameters<typeof dockerResources>[1],
+) {
+  if (create && "limits" in call.args) {
+    return dockerResources({ docker: call.args.limits }, sandboxLimits);
+  }
+  if (fs) {
+    return { cpu: 0, memoryMb: 0, diskMb: disk(rowDiskMb) };
+  }
+  return dockerResources(instanceLimits, cleanup ? undefined : sandboxLimits);
+}
+
+function resolveDockerInstanceId(
+  method: DeviceCall["method"],
+  fs: boolean,
+  create: boolean,
+  names: { fileSystem: string; container: string },
+  resourceId: string,
+): string {
+  if (fs) return names.fileSystem;
+  if (create || method === "destroyByName") return names.container;
+  return resourceId;
 }

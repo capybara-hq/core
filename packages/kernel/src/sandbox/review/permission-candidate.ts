@@ -205,12 +205,11 @@ export const ESCALATION_RETRY_HINT = ` If this command must reach outside the sa
  * for that call within the device's ceiling for running outside the sandbox.
  */
 export type PermissionApprover = "task" | "person" | "review-model" | "none";
-export const approverForProfile = (profile: PermissionProfile): PermissionApprover =>
-  profile === "request-approval"
-    ? "person"
-    : profile === "approve-for-me"
-      ? "review-model"
-      : "none";
+export const approverForProfile = (profile: PermissionProfile): PermissionApprover => {
+  if (profile === "request-approval") return "person";
+  if (profile === "approve-for-me") return "review-model";
+  return "none";
+};
 /**
  * The sensitive-command consents that touch credentials (`ask.credential-*`, `ask.ssh`,
  * `ask.secret-file`): an escalation carrying one is reviewed even under Full access.
@@ -333,6 +332,15 @@ function ownerWriteRefusal(
 }
 /** Why a device with an owner refuses a write root: the machine's reason, or a check that cannot run. */
 type OwnerRefusal = MachineWriteRootRefusal | "invalid" | "unknown-home";
+const OWNER_REFUSED_REASONS: Partial<Record<OwnerRefusal, string>> = {
+  denied:
+    "a credential location or the device's own state, which the device never opens to sandboxed work",
+  "home-ancestor":
+    "a directory above the home directory, which the device never lets sandboxed work write",
+  home: "the home directory itself, which the device never approves as a whole (a directory beneath it can be approved)",
+  invalid: "a path the device cannot check, which it never lets sandboxed work write",
+};
+
 /** The refusal text of a write a device with an owner never lets sandboxed work make. */
 function ownerRefusedText(
   target: string,
@@ -343,15 +351,8 @@ function ownerRefusedText(
   if (why === "unknown-home")
     return `${target} is outside this device's writable directories, and the device has not reported its home directory yet, so no directory can be approved on it and this call did not run. Keep the change inside the working directory, or try again once the device is connected.${protectedReach(escalationRefusal)}`;
   const what =
-    why === "denied"
-      ? "a credential location or the device's own state, which the device never opens to sandboxed work"
-      : why === "home-ancestor"
-        ? "a directory above the home directory, which the device never lets sandboxed work write"
-        : why === "home"
-          ? "the home directory itself, which the device never approves as a whole (a directory beneath it can be approved)"
-          : why === "invalid"
-            ? "a path the device cannot check, which it never lets sandboxed work write"
-            : "the file system root or a system directory, which the device never lets sandboxed work write";
+    OWNER_REFUSED_REASONS[why] ??
+    "the file system root or a system directory, which the device never lets sandboxed work write";
   return `${target} is ${what}, so no directory approval covers it and this call did not run. Keep the change inside the project, or ask the user to make it.${protectedReach(escalationRefusal)}`;
 }
 /** A refusal of a protected location: never proposed, and its text already names the escalation. */
@@ -416,40 +417,101 @@ function bindingOf(
     resolvedInputHash: permissionScopeHash(call.validatedInput),
   };
 }
-/**
- * Extract proposals from the actual validated call. Parsing proposes reach; it never grants it.
- * `homes` are the owner's home candidates (the provider's reported home, the workspace's home prefix): a
- * call reaching an owner-denied path under one is refused, never proposed.
- */
-export function buildPermissionCandidate(
-  call: { toolKey: string; specHash: string; rawInput: unknown; validatedInput: unknown },
+type CandidateCall = {
+  toolKey: string;
+  specHash: string;
+  rawInput: unknown;
+  validatedInput: unknown;
+};
+
+type CandidateBuildOpts = {
+  /** The deployment's background task maximum: the most a background escalation may run. */
+  backgroundMaxSeconds?: number;
+  /**
+   * A device with an owner: the nearest git root of a directory the call would write in, looked
+   * up on the device (absent, or a directory without one: the directory itself). The proposal
+   * is that root when the device lets sandboxed work write it, else the directory.
+   */
+  gitRoots?: ReadonlyMap<string, string>;
+  /** A device with an owner: the workspace it reports (`rootsOf(handle).workspace`). */
+  workspace?: string | undefined;
+};
+
+type CandidatePathChecks = {
+  refuseDenied: (target: string) => void;
+  refuseWriteDenied: (target: string) => void;
+  refuseOwner: (target: string) => void;
+  proposeWriteDirectory: (value: string, propose?: boolean) => void;
+};
+
+function buildEscalationCandidate(
+  call: CandidateCall,
   facts: PermissionReviewSnapshot,
-  homes: readonly (string | null | undefined)[] = [],
-  opts: {
-    /** The deployment's background task maximum: the most a background escalation may run. */
-    backgroundMaxSeconds?: number;
-    /**
-     * A device with an owner: the nearest git root of a directory the call would write in, looked
-     * up on the device (absent, or a directory without one: the directory itself). The proposal
-     * is that root when the device lets sandboxed work write it, else the directory.
-     */
-    gitRoots?: ReadonlyMap<string, string>;
-    /** A device with an owner: the workspace it reports (`rootsOf(handle).workspace`). */
-    workspace?: string | undefined;
-  } = {},
+  input: unknown,
+  backgroundMaxSeconds: number | undefined,
 ): PermissionCandidateResult {
-  const homeRoots = [
-    ...new Set(
-      homes.filter(
-        (h): h is string =>
-          typeof h === "string" && h.startsWith("/") && h !== "/" && path.posix.normalize(h) === h,
+  const justification = (input as { justification?: unknown }).justification;
+  if (typeof justification !== "string" || justification.trim() === "") {
+    return {
+      kind: "unsupported",
+      code: "escalation-unavailable",
+      message: ESCALATION_JUSTIFICATION_MISSING_TEXT,
+    };
+  }
+  if (justificationLength(justification) > ESCALATION_JUSTIFICATION_MAX_CHARS) {
+    return {
+      kind: "unsupported",
+      code: "escalation-unavailable",
+      message: ESCALATION_JUSTIFICATION_TOO_LONG_TEXT,
+    };
+  }
+  if ((facts.unattended && !facts.taskApproval) || facts.escalationRefusal) {
+    return {
+      kind: "unsupported",
+      code: "escalation-unavailable",
+      message: escalationRefusedText(
+        facts.unattended && !facts.taskApproval
+          ? ESCALATION_UNATTENDED_WHY
+          : (facts.escalationRefusal as string),
+        facts.workingRoot,
       ),
-    ),
-  ];
+    };
+  }
+  const candidate = {
+    binding: bindingOf(call, facts),
+    permissionScope: { writeDirectories: [], hosts: [] },
+    scopeKind: "sandbox-escalation" as const,
+    escalation: { justification, ...backgroundOf(input, backgroundMaxSeconds) },
+  };
+  return {
+    kind: "proposal",
+    candidate: Object.freeze({ ...candidate, candidateHash: permissionCandidateHash(candidate) }),
+  };
+}
+
+function resolveCandidateTargets(
+  call: CandidateCall,
+  input: { file_path?: unknown } | null,
+): string[] {
+  if (call.toolKey === "GenerateImage") return generateImagePaths(call.validatedInput);
+  if (["Read", "Write", "Edit"].includes(call.toolKey) && typeof input?.file_path === "string") {
+    return [input.file_path];
+  }
+  return [];
+}
+
+function createPathChecks(
+  facts: PermissionReviewSnapshot,
+  homeRoots: readonly string[],
+  owner: boolean,
+  opts: CandidateBuildOpts,
+  writes: string[],
+): CandidatePathChecks {
   const refuseDenied = (target: string) => {
     const denied = ownerDeniedPath(target, homeRoots);
-    if (denied)
+    if (denied) {
       throw new ProtectedPathError(ownerDeniedText(denied, target, facts.escalationRefusal));
+    }
   };
   // a write proposal never covers a location the sandbox refuses to write (the persistence
   // vectors, git internals): no approval could make it run inside the sandbox
@@ -457,64 +519,20 @@ export function buildPermissionCandidate(
     if (
       isSandboxWriteDenied(target) ||
       homeRoots.some((home) => isSandboxHomeWriteDenied(target, home))
-    )
+    ) {
       throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
+    }
   };
-  const input = call.validatedInput as { file_path?: unknown; command?: unknown } | null;
-  // a per-call sandbox escalation: one Bash call with full execution, never a directory or host
-  // expansion. Every profile proposes it: the profile only chooses who approves it (Full access
-  // grants it within the device's outside-sandbox ceiling, recorded and audited)
-  if (isEscalatedCall(call.toolKey, input)) {
-    const justification = (input as { justification?: unknown }).justification;
-    if (typeof justification !== "string" || justification.trim() === "")
-      return {
-        kind: "unsupported",
-        code: "escalation-unavailable",
-        message: ESCALATION_JUSTIFICATION_MISSING_TEXT,
-      };
-    if (justificationLength(justification) > ESCALATION_JUSTIFICATION_MAX_CHARS)
-      return {
-        kind: "unsupported",
-        code: "escalation-unavailable",
-        message: ESCALATION_JUSTIFICATION_TOO_LONG_TEXT,
-      };
-    if ((facts.unattended && !facts.taskApproval) || facts.escalationRefusal)
-      return {
-        kind: "unsupported",
-        code: "escalation-unavailable",
-        message: escalationRefusedText(
-          facts.unattended && !facts.taskApproval
-            ? ESCALATION_UNATTENDED_WHY
-            : (facts.escalationRefusal as string),
-          facts.workingRoot,
-        ),
-      };
-    const candidate = {
-      binding: bindingOf(call, facts),
-      permissionScope: { writeDirectories: [], hosts: [] },
-      scopeKind: "sandbox-escalation" as const,
-      escalation: { justification, ...backgroundOf(input, opts.backgroundMaxSeconds) },
-    };
-    return {
-      kind: "proposal",
-      candidate: Object.freeze({ ...candidate, candidateHash: permissionCandidateHash(candidate) }),
-    };
-  }
-  let targetPath: string | undefined;
-  const writes: string[] = [],
-    hosts: string[] = [];
-  // a write root outside the base write roots is proposed; a read is never proposed (what a
-  // sandboxed operation may read is the device provider's rule, which no approval widens)
-  const owner = facts.owner === true;
   // a device with an owner: a root its machine refuses whatever the kernel sends is never
   // proposed (protected paths, system directories, `/`, an ancestor of the home), refused instead
   const refuseOwner = (target: string) => {
     const why = owner ? ownerWriteRefusal(target, homeRoots, opts.workspace) : null;
-    if (why !== null)
+    if (why !== null) {
       throw new ProtectedPathError(
         ownerRefusedText(target, why, facts.escalationRefusal),
         why === "home" ? "home" : "protected-path",
       );
+    }
   };
   // what is proposed for a directory: on a device with an owner its nearest git root when that is
   // a root the device writes, else the directory itself
@@ -548,130 +566,214 @@ export function buildPermissionCandidate(
       if (propose) writes.push(proposalOf(normalized));
     }
   };
+  return { refuseDenied, refuseWriteDenied, refuseOwner, proposeWriteDirectory };
+}
+
+function collectFileTargetCrossings(
+  call: CandidateCall,
+  targets: readonly string[],
+  facts: PermissionReviewSnapshot,
+  owner: boolean,
+  homeRoots: readonly string[],
+  workspace: string | undefined,
+  checks: CandidatePathChecks,
+): { inScope: true } | { inScope: false; targetPath: string } {
+  const write = call.toolKey !== "Read";
+  for (const target of targets) {
+    if (target.length > 4096 || /[\0*?[\]{}]/.test(target)) throw new Error("Invalid target path");
+  }
+  // a `..` segment proposes nothing: the file tools refuse that path shape themselves. A `.`
+  // segment is normalized lexically like any other spelling (`/outside/./x` is `/outside/x`)
+  if (targets.some((target) => target.split("/").some((segment) => segment === ".."))) {
+    return { inScope: true };
+  }
+  const resolved = targets.map((target) => path.posix.resolve(facts.workingRoot, target));
+  // inside the base scope too: the credential consent it would get could never run there
+  for (const target of resolved) checks.refuseDenied(target);
+  // a read proposes nothing: the provider's read rule decides it
+  if (!write) return { inScope: true };
+  for (const target of resolved) {
+    if (!facts.baseWriteDirectories.some((root) => withinDirectory(target, root))) {
+      checks.refuseWriteDenied(target);
+      checks.refuseOwner(target);
+      checks.proposeWriteDirectory(path.posix.dirname(target));
+    } else if (owner && ownerWriteRefusal(target, homeRoots, workspace) === "protected") {
+      // inside a write root too (an approved directory holding `.zshrc`): the machine never
+      // writes a protected path, so the call is refused with that reason instead of failing
+      // there
+      throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
+    }
+  }
+  // what the person approves: every path the call writes
+  const targetPath = resolved.join(", ");
+  if (targetPath.length > 4096) throw new Error("Invalid target path");
+  return { inScope: false, targetPath };
+}
+
+function collectBashCrossings(
+  commandText: string,
+  facts: PermissionReviewSnapshot,
+  homeRoots: readonly string[],
+  proposeWriteDirectory: (value: string, propose?: boolean) => void,
+  hosts: string[],
+): void {
+  // a host is a crossing only while the sandbox network is not the open one: the open network
+  // already reaches every public host, and private ones only outside the sandbox
+  const allowlist = facts.network !== "open-public";
+  const parsed = parseCommand(commandText);
+  // a `cd` whose line only reads after it needs no write directory (#2353); its target is
+  // still refused where it always was (a credential location, a protected or runtime one)
+  const onlyReads = cdLeadsOnlyToReads(commandText, {
+    workspace: facts.workingRoot,
+    cwd: facts.workingRoot,
+    writeRoots: facts.baseWriteDirectories,
+    home: homeRoots[0] ?? null,
+    mode: "auto",
+    attended: true,
+  });
+  for (const command of parsed?.commands ?? []) {
+    if (command.argv[0] === "cd" && command.argv.length === 2 && command.argv[1]) {
+      proposeWriteDirectory(command.argv[1], !onlyReads);
+    }
+    if (!allowlist) continue;
+    for (const word of command.argv) collectBashWordHost(word, facts.baseHosts, hosts);
+  }
+}
+
+function collectBashWordHost(word: string, baseHosts: readonly string[], hosts: string[]): void {
+  if (!/^https?:\/\//i.test(word)) return;
+  const url = new URL(word);
+  // an IP literal or a loopback name is no grantable host (no per-call private endpoint
+  // grants): nothing is proposed, the enforced network decides and only running outside
+  // the sandbox reaches a private address
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    isIP(hostname.replace(/^\[|\]$/g, "")) !== 0 ||
+    hostname === "localhost" ||
+    hostname.endsWith(".localhost")
+  ) {
+    return;
+  }
+  if (
+    url.username ||
+    url.password ||
+    url.hostname.includes("*") ||
+    validateAllowHost(url.hostname).length
+  ) {
+    throw new Error("Invalid host");
+  }
+  if (!baseHosts.some((base) => coversHost(base, url.hostname))) {
+    hosts.push(url.hostname.toLowerCase());
+  }
+}
+
+function finalizeDirectoryHostCandidate(
+  call: CandidateCall,
+  facts: PermissionReviewSnapshot,
+  owner: boolean,
+  writes: string[],
+  hosts: string[],
+  targetPath: string | undefined,
+): PermissionCandidateResult {
+  // a host the applied cloud outer boundary does not cover is unreachable: never proposed,
+  // as admission and the recorded context cut it too (B-15)
+  const reachable = hostsWithinOuter(hosts, facts.outerNetwork ?? undefined);
+  hosts.splice(0, hosts.length, ...reachable);
+  if (!writes.length && !hosts.length) return { kind: "in-scope" };
+  // a device with an owner whose rules already carry the most write roots: an approved
+  // directory past the cap would be cut from the rules and asked about again without end
+  if (
+    owner &&
+    ruleCapRefusal({
+      writeRoots: [...facts.baseWriteDirectories, ...writes],
+      privateHosts: [],
+    }) !== null
+  ) {
+    return { kind: "unsupported", code: "rules-full", message: WRITE_ROOTS_FULL_TEXT };
+  }
+  const permissionScope = normalizePermissionExpansion({ writeDirectories: writes, hosts }, facts);
+  // a host beyond the per-call host ceiling is never proposed (so never auto-granted): the reply
+  // names who can add it
+  const refused = hosts.flatMap((host) => {
+    const why = perCallHostRefusal(facts, host);
+    return why ? [`${host}: ${why}`] : [];
+  });
+  if (refused.length) {
+    throw new Error(
+      `This call needs network access this device's sandbox cannot be granted per call, so it did not run (${refused.join(
+        "; ",
+      )}). Run it without those hosts, or ask the user to have the host added.`,
+    );
+  }
+  const candidate = {
+    binding: bindingOf(call, facts),
+    permissionScope,
+    ...(targetPath ? { targetPath } : {}),
+    scopeKind: "directories-and-hosts" as const,
+  };
+  return {
+    kind: "proposal",
+    candidate: Object.freeze({ ...candidate, candidateHash: permissionCandidateHash(candidate) }),
+  };
+}
+
+/**
+ * Extract proposals from the actual validated call. Parsing proposes reach; it never grants it.
+ * `homes` are the owner's home candidates (the provider's reported home, the workspace's home prefix): a
+ * call reaching an owner-denied path under one is refused, never proposed.
+ */
+export function buildPermissionCandidate(
+  call: CandidateCall,
+  facts: PermissionReviewSnapshot,
+  homes: readonly (string | null | undefined)[] = [],
+  opts: CandidateBuildOpts = {},
+): PermissionCandidateResult {
+  const input = call.validatedInput as { file_path?: unknown; command?: unknown } | null;
+  // a per-call sandbox escalation: one Bash call with full execution, never a directory or host
+  // expansion. Every profile proposes it: the profile only chooses who approves it (Full access
+  // grants it within the device's outside-sandbox ceiling, recorded and audited)
+  if (isEscalatedCall(call.toolKey, input)) {
+    return buildEscalationCandidate(call, facts, input, opts.backgroundMaxSeconds);
+  }
+  const homeRoots = [
+    ...new Set(
+      homes.filter(
+        (h): h is string =>
+          typeof h === "string" && h.startsWith("/") && h !== "/" && path.posix.normalize(h) === h,
+      ),
+    ),
+  ];
+  const writes: string[] = [];
+  const hosts: string[] = [];
+  // a write root outside the base write roots is proposed; a read is never proposed (what a
+  // sandboxed operation may read is the device provider's rule, which no approval widens)
+  const owner = facts.owner === true;
+  const checks = createPathChecks(facts, homeRoots, owner, opts, writes);
   // the paths a file call names: `file_path`, or every path a `GenerateImage` call writes into the
   // device (none without `file_path`; the suffixed paths of several images), each judged
-  const targets =
-    call.toolKey === "GenerateImage"
-      ? generateImagePaths(call.validatedInput)
-      : ["Read", "Write", "Edit"].includes(call.toolKey) && typeof input?.file_path === "string"
-        ? [input.file_path]
-        : [];
+  const targets = resolveCandidateTargets(call, input);
   try {
+    let targetPath: string | undefined;
     if (targets.length > 0) {
-      const write = call.toolKey !== "Read";
-      for (const target of targets)
-        if (target.length > 4096 || /[\0*?[\]{}]/.test(target))
-          throw new Error("Invalid target path");
-      // a `..` segment proposes nothing: the file tools refuse that path shape themselves. A `.`
-      // segment is normalized lexically like any other spelling (`/outside/./x` is `/outside/x`)
-      if (targets.some((target) => target.split("/").some((segment) => segment === "..")))
-        return { kind: "in-scope" };
-      const resolved = targets.map((target) => path.posix.resolve(facts.workingRoot, target));
-      // inside the base scope too: the credential consent it would get could never run there
-      for (const target of resolved) refuseDenied(target);
-      // a read proposes nothing: the provider's read rule decides it
-      if (!write) return { kind: "in-scope" };
-      for (const target of resolved) {
-        if (!facts.baseWriteDirectories.some((root) => withinDirectory(target, root))) {
-          refuseWriteDenied(target);
-          refuseOwner(target);
-          proposeWriteDirectory(path.posix.dirname(target));
-        } else if (owner && ownerWriteRefusal(target, homeRoots, opts.workspace) === "protected")
-          // inside a write root too (an approved directory holding `.zshrc`): the machine never
-          // writes a protected path, so the call is refused with that reason instead of failing
-          // there
-          throw new ProtectedPathError(protectedWriteText(target, facts.escalationRefusal));
-      }
-      // what the person approves: every path the call writes
-      targetPath = resolved.join(", ");
-      if (targetPath.length > 4096) throw new Error("Invalid target path");
-    } else if (call.toolKey === "Bash" && typeof input?.command === "string") {
-      // a host is a crossing only while the sandbox network is not the open one: the open network
-      // already reaches every public host, and private ones only outside the sandbox
-      const allowlist = facts.network !== "open-public";
-      const parsed = parseCommand(input.command);
-      // a `cd` whose line only reads after it needs no write directory (#2353); its target is
-      // still refused where it always was (a credential location, a protected or runtime one)
-      const onlyReads = cdLeadsOnlyToReads(input.command, {
-        workspace: facts.workingRoot,
-        cwd: facts.workingRoot,
-        writeRoots: facts.baseWriteDirectories,
-        home: homeRoots[0] ?? null,
-        mode: "auto",
-        attended: true,
-      });
-      for (const command of parsed?.commands ?? []) {
-        if (command.argv[0] === "cd" && command.argv.length === 2 && command.argv[1])
-          proposeWriteDirectory(command.argv[1], !onlyReads);
-        for (const word of command.argv) {
-          if (!allowlist || !/^https?:\/\//i.test(word)) continue;
-          const url = new URL(word);
-          // an IP literal or a loopback name is no grantable host (no per-call private endpoint
-          // grants): nothing is proposed, the enforced network decides and only running outside
-          // the sandbox reaches a private address
-          const hostname = url.hostname.toLowerCase().replace(/\.$/, "");
-          if (
-            isIP(hostname.replace(/^\[|\]$/g, "")) !== 0 ||
-            hostname === "localhost" ||
-            hostname.endsWith(".localhost")
-          )
-            continue;
-          if (
-            url.username ||
-            url.password ||
-            url.hostname.includes("*") ||
-            validateAllowHost(url.hostname).length
-          )
-            throw new Error("Invalid host");
-          if (!facts.baseHosts.some((base) => coversHost(base, url.hostname)))
-            hosts.push(url.hostname.toLowerCase());
-        }
-      }
-    }
-    // a host the applied cloud outer boundary does not cover is unreachable: never proposed,
-    // as admission and the recorded context cut it too (B-15)
-    const reachable = hostsWithinOuter(hosts, facts.outerNetwork ?? undefined);
-    hosts.splice(0, hosts.length, ...reachable);
-    if (!writes.length && !hosts.length) return { kind: "in-scope" };
-    // a device with an owner whose rules already carry the most write roots: an approved
-    // directory past the cap would be cut from the rules and asked about again without end
-    if (
-      owner &&
-      ruleCapRefusal({
-        writeRoots: [...facts.baseWriteDirectories, ...writes],
-        privateHosts: [],
-      }) !== null
-    )
-      return { kind: "unsupported", code: "rules-full", message: WRITE_ROOTS_FULL_TEXT };
-    const permissionScope = normalizePermissionExpansion(
-      { writeDirectories: writes, hosts },
-      facts,
-    );
-    // a host beyond the per-call host ceiling is never proposed (so never auto-granted): the reply
-    // names who can add it
-    const refused = hosts.flatMap((host) => {
-      const why = perCallHostRefusal(facts, host);
-      return why ? [`${host}: ${why}`] : [];
-    });
-    if (refused.length)
-      throw new Error(
-        `This call needs network access this device's sandbox cannot be granted per call, so it did not run (${refused.join(
-          "; ",
-        )}). Run it without those hosts, or ask the user to have the host added.`,
+      const outcome = collectFileTargetCrossings(
+        call,
+        targets,
+        facts,
+        owner,
+        homeRoots,
+        opts.workspace,
+        checks,
       );
-    const candidate = {
-      binding: bindingOf(call, facts),
-      permissionScope,
-      ...(targetPath ? { targetPath } : {}),
-      scopeKind: "directories-and-hosts" as const,
-    };
-    return {
-      kind: "proposal",
-      candidate: Object.freeze({ ...candidate, candidateHash: permissionCandidateHash(candidate) }),
-    };
+      if (outcome.inScope) return { kind: "in-scope" };
+      targetPath = outcome.targetPath;
+    } else if (call.toolKey === "Bash" && typeof input?.command === "string") {
+      collectBashCrossings(input.command, facts, homeRoots, checks.proposeWriteDirectory, hosts);
+    }
+    return finalizeDirectoryHostCandidate(call, facts, owner, writes, hosts, targetPath);
   } catch (error) {
-    if (error instanceof ProtectedPathError)
+    if (error instanceof ProtectedPathError) {
       return { kind: "unsupported", code: error.code, message: error.message };
+    }
     return {
       kind: "unsupported",
       code: "unbounded-scope",

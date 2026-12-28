@@ -379,20 +379,7 @@ export class E2bEndpoint {
         if (!started) {
           z.strictObject({ pid: z.int().positive() }).parse(event.start);
           started = true;
-          const parts = [connectFrame({ start: { process: { tag } } })];
-          for (let i = 0; i < frame.length; i += 65536)
-            parts.push(
-              connectFrame({
-                data: { input: { stdin: frame.subarray(i, i + 65536).toString("base64") } },
-              }),
-            );
-          const input = await send("StreamInput", Buffer.concat(parts));
-          let count = 0;
-          for await (const ack of connectMessages(input, call.signal)) {
-            z.strictObject({}).parse(ack);
-            count++;
-          }
-          if (count !== 1) throw new Error();
+          await streamAgentInput(send, tag, frame, call.signal);
         } else if (event.end) {
           z.object({
             exited: z.literal(true),
@@ -513,50 +500,15 @@ export class E2bEndpoint {
     templateBuild?: { idempotencyKey: string | undefined },
   ): Promise<E2bReply> {
     const { origin, method, path, headers, query, body } = parsed;
-    const envd = origin !== apiOrigin;
-    if (envd) {
-      const prefix = `https://${ENVD_PORT}-`;
-      const suffix = `.${domain}`;
-      const id =
-        origin.startsWith(prefix) && origin.endsWith(suffix)
-          ? origin.slice(prefix.length, -suffix.length)
-          : "";
-      if (!SANDBOX.test(id) || new URL(origin).origin !== origin)
-        throw new E2bEndpointError("wire");
-    }
-    // The API key goes only to the API origin; envd tokens only to a sandbox's envd host.
-    if (
-      envd
-        ? headers["X-API-Key"] !== undefined || headers["X-Access-Token"] === undefined
-        : headers["X-API-Key"] === undefined ||
-          headers["X-Access-Token"] !== undefined ||
-          headers.Authorization !== undefined
-    )
-      throw new E2bEndpointError("wire");
-    const type = headers["Content-Type"];
-    if ((type === undefined) !== (body === undefined) || (type && !CONTENT_TYPES.includes(type)))
-      throw new E2bEndpointError("wire");
+    const { envd, type } = validateSendWire(apiOrigin, domain, parsed);
     const url = new URL(path, origin);
     for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
     const sent: Record<string, string> = {};
     if (templateBuild?.idempotencyKey) sent["Idempotency-Key"] = templateBuild.idempotencyKey;
-    for (const [key, value] of Object.entries(headers))
+    for (const [key, value] of Object.entries(headers)) {
       if (value !== undefined && key !== "Content-Type") sent[key] = value;
-    let payload: string | Uint8Array | FormData | undefined;
-    if (type === "multipart/form-data") {
-      const files = upload.safeParse(body);
-      const file = files.data?.[0];
-      if (!file) throw new E2bEndpointError("wire");
-      const bytes = Buffer.from(file.data, file.encoding ?? "utf8");
-      if (bytes.length !== file.bytes || (file.encoding && bytes.toString("base64") !== file.data))
-        throw new E2bEndpointError("wire");
-      payload = new FormData();
-      payload.append(file.name, new Blob([Uint8Array.from(bytes)]), file.filename);
-    } else if (type) {
-      sent["Content-Type"] = type;
-      const json = Buffer.from(JSON.stringify(body));
-      payload = type === "application/connect+json" ? envelope(json) : json;
     }
+    const payload = buildSendPayload(type, body, sent);
     // At most 15 s per request, reading the body included: a replica without a device-e2b lease
     // has no revocation signal, so this bounds a request that outlives a revocation (#2343).
     const call = linkSignals([signal]);
@@ -572,44 +524,17 @@ export class E2bEndpoint {
         redirect: "manual",
         signal: call.signal,
       });
-      if (response.status >= 300 && response.status <= 399) {
-        await response.body?.cancel().catch(() => {});
-        throw new E2bEndpointError("redirect", response.status);
-      }
-      if (templateBuild && !response.ok) {
-        // A known rejection must never look like a lost create reply. Only a verified
-        // E2B 404 proves an alias is free, even when a proxy returns the same status.
-        const { status } = response;
-        if (status === 404 && method === "GET" && aliasPath.test(path)) {
-          const body = await json(response).catch(() => null);
-          return { status, body: isE2bError({ status, body }) ? { code: status } : null };
-        }
-        await response.body?.cancel().catch(() => {});
-        return { status, body: null };
-      }
-      if (envd && !response.ok) {
-        await response.body?.cancel().catch(() => {});
-        throw new E2bEndpointError("wire", undefined, false, true);
-      }
-      const nextToken = response.headers.get("x-next-token") ?? undefined;
-      const streamed =
-        type === "application/connect+json" &&
-        response.headers.get("content-type")?.startsWith("application/connect+json");
-      const decoded = streamed ? await firstMessage(response) : await json(response);
-      return {
-        status: response.status,
-        body: decoded,
-        ...(nextToken !== undefined && { nextToken }),
-      };
+      return await decodeSendResponse(response, method, path, type, envd, Boolean(templateBuild));
     } catch (error) {
       if (error instanceof E2bEndpointError) throw error;
-      if (error instanceof NetDeniedError)
+      if (error instanceof NetDeniedError) {
         throw new NetDeniedError(
           error.code,
           url.hostname,
           "The E2B request was refused.",
           error.status,
         );
+      }
       // A network failure can include request headers. Drop its message and cause.
       // Once fetch starts, the create may have committed even without a reply.
       throw new E2bEndpointError("wire", undefined, false, true);
@@ -617,6 +542,122 @@ export class E2bEndpoint {
       call.dispose();
     }
   }
+}
+
+async function streamAgentInput(
+  send: (method: "Start" | "StreamInput", body: Uint8Array) => Promise<Response>,
+  tag: string,
+  frame: Buffer,
+  signal: AbortSignal,
+): Promise<void> {
+  const parts = [connectFrame({ start: { process: { tag } } })];
+  for (let i = 0; i < frame.length; i += 65536) {
+    parts.push(
+      connectFrame({
+        data: { input: { stdin: frame.subarray(i, i + 65536).toString("base64") } },
+      }),
+    );
+  }
+  const input = await send("StreamInput", Buffer.concat(parts));
+  let count = 0;
+  for await (const ack of connectMessages(input, signal)) {
+    z.strictObject({}).parse(ack);
+    count++;
+  }
+  if (count !== 1) throw new Error();
+}
+
+function validateSendWire(
+  apiOrigin: string,
+  domain: string,
+  parsed: z.infer<typeof wire>,
+): { envd: boolean; type: string | undefined } {
+  const { origin, headers, body } = parsed;
+  const envd = origin !== apiOrigin;
+  if (envd) {
+    const prefix = `https://${ENVD_PORT}-`;
+    const suffix = `.${domain}`;
+    const id =
+      origin.startsWith(prefix) && origin.endsWith(suffix)
+        ? origin.slice(prefix.length, -suffix.length)
+        : "";
+    if (!SANDBOX.test(id) || new URL(origin).origin !== origin) {
+      throw new E2bEndpointError("wire");
+    }
+  }
+  // The API key goes only to the API origin; envd tokens only to a sandbox's envd host.
+  const badAuth = envd
+    ? headers["X-API-Key"] !== undefined || headers["X-Access-Token"] === undefined
+    : headers["X-API-Key"] === undefined ||
+      headers["X-Access-Token"] !== undefined ||
+      headers.Authorization !== undefined;
+  if (badAuth) throw new E2bEndpointError("wire");
+  const type = headers["Content-Type"];
+  if ((type === undefined) !== (body === undefined) || (type && !CONTENT_TYPES.includes(type))) {
+    throw new E2bEndpointError("wire");
+  }
+  return { envd, type };
+}
+
+function buildSendPayload(
+  type: string | undefined,
+  body: unknown,
+  sent: Record<string, string>,
+): Uint8Array | FormData | undefined {
+  if (type === "multipart/form-data") {
+    const file = upload.safeParse(body).data?.[0];
+    if (!file) throw new E2bEndpointError("wire");
+    const bytes = Buffer.from(file.data, file.encoding ?? "utf8");
+    if (bytes.length !== file.bytes || (file.encoding && bytes.toString("base64") !== file.data)) {
+      throw new E2bEndpointError("wire");
+    }
+    const payload = new FormData();
+    payload.append(file.name, new Blob([Uint8Array.from(bytes)]), file.filename);
+    return payload;
+  }
+  if (!type) return undefined;
+  sent["Content-Type"] = type;
+  const raw = Buffer.from(JSON.stringify(body));
+  return type === "application/connect+json" ? envelope(raw) : raw;
+}
+
+async function decodeSendResponse(
+  response: Response,
+  method: string,
+  path: string,
+  type: string | undefined,
+  envd: boolean,
+  isTemplateBuild: boolean,
+): Promise<E2bReply> {
+  if (response.status >= 300 && response.status <= 399) {
+    await response.body?.cancel().catch(() => {});
+    throw new E2bEndpointError("redirect", response.status);
+  }
+  if (isTemplateBuild && !response.ok) {
+    // A known rejection must never look like a lost create reply. Only a verified
+    // E2B 404 proves an alias is free, even when a proxy returns the same status.
+    const { status } = response;
+    if (status === 404 && method === "GET" && aliasPath.test(path)) {
+      const body = await json(response).catch(() => null);
+      return { status, body: isE2bError({ status, body }) ? { code: status } : null };
+    }
+    await response.body?.cancel().catch(() => {});
+    return { status, body: null };
+  }
+  if (envd && !response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new E2bEndpointError("wire", undefined, false, true);
+  }
+  const nextToken = response.headers.get("x-next-token") ?? undefined;
+  const streamed =
+    type === "application/connect+json" &&
+    response.headers.get("content-type")?.startsWith("application/connect+json");
+  const decoded = streamed ? await firstMessage(response) : await json(response);
+  return {
+    status: response.status,
+    body: decoded,
+    ...(nextToken !== undefined && { nextToken }),
+  };
 }
 
 /** E2B's own error body (`{ code, message }` with the status as its code): a bare status from a

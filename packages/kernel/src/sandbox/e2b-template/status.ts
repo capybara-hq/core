@@ -63,8 +63,11 @@ export class E2bTemplateStatus {
       (latest.config_version !== configVersion ||
         latest.endpoint_digest !== endpointDigest ||
         latest.recipe_digest !== E2B_RECIPE_DIGEST);
+    let resolvedState: "unavailable" | "outdated" | typeof state = state;
+    if (reason) resolvedState = "unavailable";
+    else if (stale) resolvedState = "outdated";
     return {
-      state: reason ? ("unavailable" as const) : stale ? ("outdated" as const) : state,
+      state: resolvedState,
       unavailable: reason,
       alias,
       release: installed?.recipe_release ?? null,
