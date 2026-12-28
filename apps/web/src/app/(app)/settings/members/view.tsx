@@ -268,6 +268,7 @@ function Members({
       <Stack gap={24}>
         <DataTable
           label={t("title")}
+          compactLabels="columns"
           columns={columns}
           rows={read.rows}
           {...(read.state === "ready" ? { paging: read.paging } : {})}
@@ -479,6 +480,7 @@ function Invitations({
       </Text>
       <DataTable
         label={t("invitations.title")}
+        compactLabels="fields"
         columns={columns}
         rows={read.rows}
         {...(read.state === "ready" ? { paging: read.paging } : {})}

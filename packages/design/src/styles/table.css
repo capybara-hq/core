@@ -684,9 +684,10 @@
 /* When the identity and a select no longer fit side by side, put the control and
    its menu together below the identity. Keep the DOM and keyboard order intact. */
 @container cb-body (max-width: 375px) {
-  .cb-table-compact-row:not([data-lead], [data-open]):has(> .cb-table-compact-menu):has(
-    > .cb-table-compact-trailing > .cb-select-root
-  ) {
+  .cb-table-compact:not([data-labels="columns"])
+    .cb-table-compact-row:not([data-lead], [data-open]):has(> .cb-table-compact-menu):has(
+      > .cb-table-compact-trailing > .cb-select-root
+    ) {
     row-gap: var(--cb-space-1);
 
     & > .cb-table-compact-text {
@@ -700,6 +701,115 @@
     }
   }
 }
+/* Two short columns use the same grid in the header and in every row. Reserve the
+   actions track even where the row menu is empty. */
+.cb-table-compact[data-labels="columns"] {
+  --cb-table-compact-tracks: minmax(0, 1fr) min(45%, 116px);
+
+  &:has(.cb-table-compact-menu) {
+    --cb-table-compact-tracks: minmax(0, 1fr) min(45%, 116px) var(--cb-touch-hit);
+  }
+
+  & .cb-table-compact-head {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    font-size: var(--cb-type-small-size);
+    color: var(--cb-muted);
+    border-bottom: 1px solid var(--cb-line-soft);
+  }
+
+  & .cb-table-compact-head > [role="row"],
+  & .cb-table-compact-row {
+    display: grid;
+    grid-template-columns: var(--cb-table-compact-tracks);
+    gap: var(--cb-space-1);
+    align-items: center;
+    padding: var(--cb-space-1) var(--cb-space-1) var(--cb-space-1) var(--cb-space-3);
+  }
+
+  &
+    .cb-table-compact-head
+    [role="columnheader"]:not([data-column="title"], [data-column="trailing"]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  & .cb-table-compact-row {
+    min-height: var(--cb-touch-hit);
+  }
+
+  & .cb-table-compact-trailing {
+    max-width: 100%;
+    overflow: visible;
+  }
+
+  & .cb-select-value {
+    padding-inline-start: var(--cb-space-2);
+  }
+
+  & .cb-select .cb-input-affix {
+    padding-inline: var(--cb-space-1) var(--cb-space-2);
+  }
+
+  & .cb-select {
+    font-size: var(--cb-type-small-size);
+  }
+
+  & .cb-table-compact-menu {
+    justify-content: center;
+    margin: 0;
+  }
+}
+
+.cb-table-compact[data-labels="fields"] {
+  & .cb-table-compact-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    column-gap: var(--cb-space-2);
+    row-gap: 0;
+    padding: var(--cb-space-2) var(--cb-space-1) var(--cb-space-2) var(--cb-space-3);
+  }
+
+  & .cb-table-compact-text {
+    display: contents;
+  }
+
+  & .cb-table-compact-title {
+    grid-area: 1 / 1;
+  }
+
+  & .cb-table-compact-trailing {
+    grid-area: 1 / 2;
+    max-width: none;
+  }
+
+  & .cb-table-compact-menu {
+    grid-area: 1 / 3 / span 3;
+    margin: 0;
+  }
+
+  & :is(.cb-table-compact-subtitle, .cb-table-compact-meta) {
+    grid-column: 1 / 3;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--cb-space-1);
+    color: var(--cb-muted);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  & .cb-datetime {
+    font-size: var(--cb-type-micro-size);
+    white-space: normal;
+  }
+}
+
 /* The actions cell: a ⋯ button on a row that opens nothing, else empty. */
 .cb-table-compact-menu {
   display: inline-flex;

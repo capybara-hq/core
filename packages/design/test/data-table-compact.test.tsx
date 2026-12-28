@@ -60,6 +60,35 @@ describe("DataTable grouped rows", () => {
     for (const selector of selectors) expect(selector.getAttribute("data-density")).toBe("dense");
   });
 
+  it("keeps title and trailing column names without duplicating accessible headers", () => {
+    const { container, resize } = renderAtClass(
+      320,
+      <DataTable {...base} columns={declared} compactLabels="columns" rowMenu={() => []} />,
+    );
+    const table = container.querySelector('[data-labels="columns"]');
+    expect(table?.querySelector('[data-column="title"]')?.textContent).toBe("Name");
+    expect(table?.querySelector('[data-column="trailing"]')?.textContent).toBe("State");
+    expect(screen.getAllByRole("columnheader")).toHaveLength(5);
+    resize(600);
+    expect(container.querySelector('[data-labels="columns"]')).toBeNull();
+  });
+
+  it("names secondary values inline and leaves empty values blank", () => {
+    const { container } = renderAtClass(
+      320,
+      <DataTable
+        {...base}
+        columns={declared}
+        compactLabels="fields"
+        rows={ROWS.slice(0, 1).map((row) => ({ ...row, email: "" }))}
+      />,
+    );
+    const labels = container.querySelectorAll('[data-part="compact-label"]');
+    expect(Array.from(labels, (label) => label.textContent)).toEqual(["Role"]);
+    expect(labels[0]?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector('[data-part="compact-meta"]')?.textContent).toBe("");
+  });
+
   it("declared columns map to title subtitle trailing at 390", () => {
     const { container } = renderAtClass(
       390,

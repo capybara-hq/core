@@ -114,6 +114,8 @@ export type DataTableProps<T> = {
   rowLabel?(row: T): string;
   /** The grouped rows' lead (an avatar or a mark, about 40 px) when a column declares `compact`. */
   compactLead?(row: T): ReactNode;
+  /** Keep the title and trailing headers on simple rows, or label secondary fields inline. */
+  compactLabels?: "columns" | "fields";
   sort?: { key: string; dir: SortDir; onChange(key: string, dir: SortDir): void };
   /**
    * Numbered pages, drawn as given at every width (a client-paged list that holds every row).

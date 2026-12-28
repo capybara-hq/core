@@ -131,6 +131,7 @@ export function DataTable<T>({
   isDisabled,
   rowLabel,
   compactLead,
+  compactLabels,
   sort,
   pagination,
   paging,
@@ -551,9 +552,22 @@ export function DataTable<T>({
     </TableScroll>
   );
 
+  const labels =
+    compactLead ||
+    onOpen ||
+    expand ||
+    (compactLabels === "columns" && !compactRoles(columns).trailing)
+      ? undefined
+      : compactLabels;
   const compactList = (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the explicit table role is spread (ROLE)
-    <div className="cb-table-compact" {...ROLE.table} aria-label={label} data-part="table-compact">
+    <div
+      className="cb-table-compact"
+      {...ROLE.table}
+      aria-label={label}
+      data-part="table-compact"
+      data-labels={labels}
+    >
       <CompactHeader columns={columns} menuLabel={rowMenu ? t("table.rowActions") : undefined} />
       <div {...ROLE.rowgroup}>
         {rows.map((row) => {
@@ -569,6 +583,7 @@ export function DataTable<T>({
               rowKey={key}
               columns={columns}
               lead={compactLead?.(row)}
+              labelFields={labels === "fields"}
               state={
                 [key === activeKey ? "active" : "", disabled ? "disabled" : ""]
                   .filter(Boolean)

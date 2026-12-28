@@ -84,6 +84,7 @@ export type CompactRowProps<T> = {
   rowKey: string;
   columns: readonly Column<T>[];
   lead?: ReactNode | undefined;
+  labelFields: boolean;
   state?: string | undefined;
   active: boolean;
   disabled: boolean;
@@ -102,6 +103,7 @@ export function CompactRow<T>({
   rowKey,
   columns,
   lead,
+  labelFields,
   state,
   active,
   disabled,
@@ -128,6 +130,11 @@ export function CompactRow<T>({
         data-part={`compact-${part}`}
         data-no-open={cols.length === 1 && cols[0]?.interactive ? "true" : undefined}
       >
+        {labelFields && shown(v) && (part === "subtitle" || part === "meta") ? (
+          <span data-part="compact-label" aria-hidden="true">
+            {cols.map((c) => c.header).join(" · ")}
+          </span>
+        ) : null}
         {shown(v) ? v : null}
       </span>
     );
@@ -203,7 +210,7 @@ export function CompactRow<T>({
 }
 
 /**
- * The header kept for assistive tech: plain text, no controls (visually hidden by CSS). One
+ * The plain-text header stays available to assistive technology even when visually hidden. One
  * header per drawn slot (a slot of several columns names them joined with a middle dot), and the
  * actions header when the table has a row menu, so every row cell sits under its header.
  */
@@ -218,7 +225,7 @@ export function CompactHeader<T>({
     <div className="cb-table-compact-head" {...ROLE.rowgroup}>
       <div {...ROLE.row}>
         {compactSlots(columns).map((s) => (
-          <span key={s.part} {...ROLE.columnheader}>
+          <span key={s.part} data-column={s.part} {...ROLE.columnheader}>
             {s.cols.map((c) => c.header).join(" · ")}
           </span>
         ))}
