@@ -840,7 +840,7 @@
     "complexFunctions": 1
   },
   "packages/design/src/shell/app-shell.tsx": {
-    "complexFunctions": 2,
+    "complexFunctions": 1,
     "nestedTernaries": 7
   },
   "packages/design/src/shell/body.tsx": {

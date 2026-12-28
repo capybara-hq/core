@@ -108,6 +108,33 @@ describe("the keyboard inset (spec §4.3)", () => {
     Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
   });
 
+  it("does not count a shrinking layout viewport twice while the shell catches up", () => {
+    const { container } = renderShell();
+    const shell = container.querySelector(".cb-shell");
+    if (!(shell instanceof HTMLElement)) throw new Error("Missing shell");
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 390, 844));
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(440);
+
+    act(() => vv.set(440, 0));
+    expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("0px");
+    expect(document.documentElement.dataset.keyboard).toBeUndefined();
+
+    // A keyboard overlay can still cover part of the smaller layout viewport.
+    act(() => vv.set(300, 20));
+    expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("120px");
+    expect(document.documentElement.dataset.keyboard).toBe("open");
+  });
+
+  it("keeps the lower shell edge and viewport offset when the keyboard overlays the page", () => {
+    const { container } = renderShell();
+    const shell = container.querySelector(".cb-shell");
+    if (!(shell instanceof HTMLElement)) throw new Error("Missing shell");
+    vi.spyOn(shell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 390, 804));
+    vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(844);
+    act(() => vv.set(500, 40));
+    expect(shell.style.getPropertyValue("--cb-keyboard-inset")).toBe("264px");
+  });
+
   it("clears a stale inset when the shell catches up after a viewport resize", () => {
     const observers = new Map<Element, () => void>();
     vi.stubGlobal(
