@@ -171,6 +171,69 @@ describe("ComposerUsageButton", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("keeps the in-flight button when the host withdraws the busy action", async () => {
+    let reject!: () => void;
+    const request = new Promise<void>((_, fail) => {
+      reject = fail;
+    });
+    const onCompact = vi.fn(() => request);
+    const view = (available: boolean) => (
+      <DesignProvider locale="zh">
+        <ComposerUsageButton
+          usage={{ context: { pct: 43, over: false }, ...(available ? { onCompact } : {}) }}
+        />
+      </DesignProvider>
+    );
+    const { rerender } = render(view(true));
+    fireEvent.click(screen.getByRole("button"));
+    const action = await screen.findByRole("button", { name: "立即压缩" });
+    action.focus();
+    fireEvent.click(action);
+    rerender(view(false));
+    expect(action.isConnected).toBe(true);
+    expect(action.hasAttribute("disabled")).toBe(true);
+    expect(action.getAttribute("aria-busy")).toBe("true");
+    fireEvent.click(action);
+    expect(onCompact).toHaveBeenCalledTimes(1);
+    const panel = screen.getByRole("dialog");
+    panel.focus();
+    panel.blur();
+    expect(document.activeElement).toBe(document.body);
+    reject();
+    await screen.findByRole("alert");
+    await waitFor(() => expect(document.activeElement === panel).toBe(true));
+    expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
+    rerender(view(true));
+    expect(document.activeElement).toBe(panel);
+    expect(screen.getByRole("button", { name: "立即压缩" }).hasAttribute("disabled")).toBe(false);
+  });
+
+  it.each([false, true])("restores lost retry focus unless moved (moved: %s)", async (moved) => {
+    let fail!: () => void;
+    const request = new Promise<void>((_, reject) => {
+      fail = () => reject(new Error("failed"));
+    });
+    wrap(
+      <ComposerUsageButton
+        usage={{ context: { pct: 43, over: false }, onCompact: () => request }}
+      />,
+    );
+    const trigger = screen.getByRole("button");
+    fireEvent.click(trigger);
+    const action = await screen.findByRole("button", { name: "立即压缩" });
+    action.focus();
+    fireEvent.click(action);
+    // Chromium blurs a native button when it becomes disabled. jsdom does not.
+    const panel = screen.getByRole("dialog");
+    panel.tabIndex = -1;
+    panel.focus();
+    if (!moved) panel.blur();
+    expect(document.activeElement).toBe(moved ? panel : document.body);
+    fail();
+    await screen.findByRole("alert");
+    await waitFor(() => expect(document.activeElement === (moved ? panel : action)).toBe(true));
+  });
+
   it("keeps an unsuccessful compression actionable without exposing host error details", async () => {
     const onCompact = vi
       .fn()
@@ -179,7 +242,11 @@ describe("ComposerUsageButton", () => {
     wrap(<ComposerUsageButton usage={{ context: { pct: 0, over: false }, onCompact }} />);
     fireEvent.click(screen.getByRole("button"));
     fireEvent.click(await screen.findByRole("button", { name: "立即压缩" }));
-    expect((await screen.findByRole("alert")).textContent).toBe("操作失败，请重试");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("压缩失败");
+    const panel = screen.getByRole("dialog", { name: "用量详情" });
+    expect(alert.parentElement).toBe(screen.getByText("用量详情").parentElement);
+    expect(panel.textContent).not.toContain("private");
     fireEvent.click(screen.getByRole("button", { name: "立即压缩" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(onCompact).toHaveBeenCalledTimes(2);

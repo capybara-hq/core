@@ -1,4 +1,4 @@
-import { type ComponentPropsWithRef, type JSX, useId, useRef, useState } from "react";
+import { type ComponentPropsWithRef, type JSX, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../controls/button";
 import { DateTime } from "../display/date-time";
 import { Tooltip } from "../display/tooltip";
@@ -115,6 +115,17 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const busy = useRef(false);
+  const retryFocus = useRef<{ action: HTMLButtonElement; panel: HTMLElement | null } | null>(null);
+  useEffect(() => {
+    if (pending) return;
+    const source = retryFocus.current;
+    retryFocus.current = null;
+    // Disabling the focused button can drop keyboard focus to the document.
+    if (failed && source && document.activeElement === document.body) {
+      const target = source.action.isConnected ? source.action : source.panel;
+      target?.focus({ preventScroll: true });
+    }
+  }, [pending, failed]);
   const context = reading(usage.context);
   const windows =
     usage.accountWindows?.filter(
@@ -139,8 +150,12 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
   const summary = [used, ...windows.map((w) => `${w.label} ${left(w.remainingRatio)}`)]
     .filter(Boolean)
     .join(" · ");
-  async function compact() {
+  async function compact(action: HTMLButtonElement) {
     if (!usage.onCompact || busy.current) return;
+    retryFocus.current =
+      document.activeElement === action
+        ? { action, panel: action.closest<HTMLElement>('[role="dialog"]') }
+        : null;
     busy.current = true;
     setPending(true);
     setFailed(false);
@@ -178,7 +193,10 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
       }
     >
       <div className="cb-usage-body">
-        <strong id={heading}>{t("composer.usageDetails")}</strong>
+        <span className="cb-usage-heading">
+          <strong id={heading}>{t("composer.usageDetails")}</strong>
+          {context && failed ? <span role="alert">{t("composer.compactFailed")}</span> : null}
+        </span>
         {context ? (
           <div data-tone={context.over || context.pct > 100 ? "fail" : undefined}>
             <div className="cb-usage-line">
@@ -190,20 +208,19 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
                   </small>
                 ) : null}
               </span>
-              {usage.onCompact ? (
+              {usage.onCompact || pending ? (
                 <Button
                   density="dense"
                   variant="secondary"
                   disabled={pending}
                   loading={pending}
-                  onClick={compact}
+                  onClick={(event) => compact(event.currentTarget)}
                 >
                   {t("composer.compactNow")}
                 </Button>
               ) : null}
             </div>
             <UsageMeter label={used} valueText={used} pct={context.pct} />
-            {failed ? <div role="alert">{t("overlay.actionFailed")}</div> : null}
           </div>
         ) : null}
         {windows.map(({ id, label, remainingRatio, resetsAt }) => (

@@ -74,13 +74,34 @@
   border-top: 1px solid var(--cb-line);
   padding-top: var(--cb-space-3);
 }
+.cb-usage-heading,
 .cb-usage-line {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--cb-space-1);
+}
+.cb-usage-line {
   margin-bottom: var(--cb-space-2);
+}
+/* Keep the inline action compact while retaining a full touch target between
+   the heading and the meter. Neither neighbor is interactive. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-usage-line > .cb-btn[data-density="dense"] {
+    position: relative;
+    height: var(--cb-space-7);
+    padding-inline: var(--cb-pad-dense-x);
+    font-size: var(--cb-type-small-size);
+  }
+  .cb-usage-line > .cb-btn[data-density="dense"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    top: 50%;
+    height: var(--cb-touch-hit);
+    transform: translateY(-50%);
+  }
 }
 .cb-usage-body small {
   color: var(--cb-muted);
@@ -91,7 +112,8 @@
   background: var(--cb-fail);
 }
 .cb-usage-body [role="alert"] {
-  margin-top: var(--cb-space-2);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
   color: var(--cb-fail);
 }
 .cb-usage-body .cb-meter:last-child {
