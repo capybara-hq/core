@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -25,7 +25,11 @@ afterEach(() => {
 const dirWith = (files: Record<string, string>): string => {
   const d = mkdtempSync(join(tmpdir(), "capybara-i18n-"));
   tmp.push(d);
-  for (const [name, body] of Object.entries(files)) writeFileSync(join(d, name), body);
+  for (const [name, body] of Object.entries(files)) {
+    const full = join(d, name);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, body);
+  }
   return d;
 };
 
@@ -219,6 +223,155 @@ describe("checkDesignI18n", () => {
     const d = dirWith({ "i18n.ts": "export const en = {};\n" });
     expect(checkDesignI18n(join(d, "i18n.ts")).map((x) => x.rule)).toEqual([
       "i18n-design-unreadable",
+    ]);
+  });
+
+  it("follows local relative spreads into submodules and passes clean split zh tables", () => {
+    const d = dirWith({
+      "i18n/zh-core.ts":
+        'export const zhCore = {\n  "ok": "完成",\n  "new": "新建 {agent}",\n} as const;\n',
+      "i18n/zh-features.ts":
+        'export const zhFeatures = {\n  "sub.running": "正在运行 {n} 个子智能体",\n};\n',
+      "i18n.ts": [
+        'import { zhCore } from "./i18n/zh-core";',
+        'import { zhFeatures } from "./i18n/zh-features";',
+        "const zh = {",
+        "  ...zhCore,",
+        "  ...zhFeatures,",
+        "};",
+        'export const en = { ok: "Enterprise Agent" };',
+        "",
+      ].join("\n"),
+    });
+    expect(checkDesignI18n(join(d, "i18n.ts"))).toEqual([]);
+  });
+
+  it("flags banned zh words inside imported submodules and transitive spreads", () => {
+    const d = dirWith({
+      "i18n/zh-leaf.ts": [
+        "export const zhLeaf = {",
+        '  "nav.agents": "Agents",',
+        '  "nav.catalog": "企业目录",',
+        '  "sub.kind": "子代理",',
+        '  "nav.new": "新建 {agent}",',
+        "};",
+        "",
+      ].join("\n"),
+      "i18n/zh-mid.ts": [
+        'import { zhLeaf } from "./zh-leaf";',
+        "export const zhMid = {",
+        "  ...zhLeaf,",
+        "};",
+        "",
+      ].join("\n"),
+      "i18n.ts": [
+        'import { zhMid } from "./i18n/zh-mid";',
+        "const zh = {",
+        "  ...zhMid,",
+        "};",
+        "",
+      ].join("\n"),
+    });
+    const f = checkDesignI18n(join(d, "i18n.ts"));
+    expect(f.map((x) => [x.rule, x.line])).toEqual([
+      ["i18n-zh-agent", 2],
+      ["i18n-zh-enterprise", 3],
+      ["i18n-zh-subagent", 4],
+    ]);
+    expect(f.every((x) => x.file === join(d, "i18n/zh-leaf.ts"))).toBe(true);
+  });
+
+  it("flags unreadable entries and unresolvable spreads inside imported submodules", () => {
+    const d = dirWith({
+      "i18n/zh-bad.ts": [
+        "export const zhBad = {",
+        '  "ok": "完成",',
+        '  "joined": "新建" + " agent",',
+        "  ...unknownSpread,",
+        "};",
+        "",
+      ].join("\n"),
+      "i18n.ts": [
+        'import { zhBad } from "./i18n/zh-bad";',
+        "const zh = {",
+        "  ...zhBad,",
+        "};",
+        "",
+      ].join("\n"),
+    });
+    const f = checkDesignI18n(join(d, "i18n.ts"));
+    expect(f.map((x) => [x.rule, x.line])).toEqual([
+      ["i18n-design-unreadable", 3],
+      ["i18n-design-unreadable", 4],
+    ]);
+    expect(f.every((x) => x.file === join(d, "i18n/zh-bad.ts"))).toBe(true);
+  });
+
+  it("fails closed on missing, external, non-static, mutable, or circular spread targets", () => {
+    const missing = dirWith({
+      "i18n.ts": 'import { zhMissing } from "./i18n/missing";\nconst zh = { ...zhMissing };\n',
+    });
+    expect(checkDesignI18n(join(missing, "i18n.ts")).map((x) => x.rule)).toEqual([
+      "i18n-design-unreadable",
+    ]);
+
+    const external = dirWith({
+      "i18n.ts": 'import { zhExt } from "some-package";\nconst zh = { ...zhExt };\n',
+    });
+    expect(checkDesignI18n(join(external, "i18n.ts")).map((x) => x.rule)).toEqual([
+      "i18n-design-unreadable",
+    ]);
+
+    const dynamic = dirWith({
+      "i18n/zh-dyn.ts": "export const zhDyn = build();\nexport let zhMut = { ok: '完成' };\n",
+      "i18n.ts": [
+        'import { zhDyn, zhMut } from "./i18n/zh-dyn";',
+        "const zh = {",
+        "  ...zhDyn,",
+        "  ...zhMut,",
+        "};",
+        "",
+      ].join("\n"),
+    });
+    expect(checkDesignI18n(join(dynamic, "i18n.ts")).map((x) => x.rule)).toEqual([
+      "i18n-design-unreadable",
+      "i18n-design-unreadable",
+    ]);
+
+    const cyclic = dirWith({
+      "i18n/a.ts": 'import { b } from "./b";\nexport const a = { ...b };\n',
+      "i18n/b.ts": 'import { a } from "./a";\nexport const b = { ...a };\n',
+      "i18n.ts": 'import { a } from "./i18n/a";\nconst zh = { ...a };\n',
+    });
+    expect(checkDesignI18n(join(cyclic, "i18n.ts")).map((x) => x.rule)).toEqual([
+      "i18n-design-unreadable",
+    ]);
+
+    const escaping = dirWith({
+      "outside.ts": 'export const ext = { ok: "确定" };\n',
+      "sub/i18n.ts": 'import { ext } from "../outside";\nconst zh = { ...ext };\n',
+    });
+    expect(checkDesignI18n(join(escaping, "sub/i18n.ts")).map((x) => x.rule)).toEqual([
+      "i18n-design-unreadable",
+    ]);
+  });
+
+  it("maps JS import extensions strictly to their matching TS counterpart", () => {
+    const dir = dirWith({
+      "i18n/part.ts": 'export const part = { ok: "确定" };\n',
+      "i18n/part.mts": 'export const part = { bad: "企业管理" };\n',
+      "i18n/part.tsx": 'export const jsxPart = { bad: "子代理" };\n',
+      "i18n.ts": [
+        'import { part as tsPart } from "./i18n/part.js";',
+        'import { part as mtsPart } from "./i18n/part.mjs";',
+        'import { jsxPart } from "./i18n/part.jsx";',
+        "const zh = { ...tsPart, ...mtsPart, ...jsxPart };",
+      ].join("\n"),
+    });
+    const f = checkDesignI18n(join(dir, "i18n.ts"));
+    expect(f.map((x) => [x.file.slice(dir.length + 1), x.rule])).toEqual([
+      ["i18n/part.mts", "i18n-zh-enterprise"],
+      ["i18n/part.tsx", "i18n-zh-subagent"],
     ]);
   });
 });

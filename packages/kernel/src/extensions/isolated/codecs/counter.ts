@@ -22,7 +22,7 @@ export const counterCodec = {
 } as const satisfies ExtensionCodec;
 
 const count = z.number().int().nonnegative();
-const request = z.object({
+const standardRequest = z.object({
   eventId: z.string().min(1),
   purpose: z.enum([
     "step",
@@ -60,6 +60,21 @@ const request = z.object({
   }),
   occurredAt: z.iso.datetime(),
 });
+
+// Local billing belongs to the conversation owner. Never attribute it to a native
+// agent, a parent run or an extension, even when a caller supplies those fields.
+const localTitleRequest = standardRequest.extend({
+  conversationKind: z.literal("local"),
+  purpose: z.literal("title"),
+  accountId: z.string().min(1),
+  conversationId: z.string().min(1),
+  runId: z.literal(""),
+  agentId: z.never().optional(),
+  agentVersion: z.never().optional(),
+  parent: z.never().optional(),
+  extension: z.never().optional(),
+});
+const request = z.union([standardRequest, localTitleRequest]);
 
 export const counterRequest = (value: unknown): UsageReportPayload =>
   codecValue(request, value) as UsageReportPayload;

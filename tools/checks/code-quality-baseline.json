@@ -132,11 +132,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 6
   },
-  "apps/web/src/app/(app)/connectors/[connectorId]/view.tsx": {
-    "lines": 1413,
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
   "apps/web/src/app/(app)/connectors/view.tsx": {
     "nestedTernaries": 1
   },
@@ -395,10 +390,6 @@
   },
   "apps/web/src/components/UiArrangementSection.tsx": {
     "nestedTernaries": 2
-  },
-  "apps/web/src/components/agent-template/EditSections.tsx": {
-    "lines": 1470,
-    "nestedTernaries": 3
   },
   "apps/web/src/components/agent-template/ReadSections.tsx": {
     "nestedTernaries": 2
@@ -894,9 +885,6 @@
   "packages/design/src/display/waterfall.tsx": {
     "nestedTernaries": 5
   },
-  "packages/design/src/i18n.ts": {
-    "lines": 1535
-  },
   "packages/design/src/layout/index.tsx": {
     "nestedTernaries": 2
   },
@@ -937,11 +925,6 @@
   "packages/design/src/shell/sidebar-conversations.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "packages/design/src/shell/sidebar.tsx": {
-    "lines": 1419,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
   },
   "packages/design/src/shell/size-class.ts": {
     "nestedTernaries": 1
@@ -1034,10 +1017,6 @@
   "packages/device/src/exec/mac-orphans.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "packages/device/src/exec/operation-worker.ts": {
-    "lines": 1322,
-    "complexFunctions": 1
   },
   "packages/device/src/exec/runtime-manifest.ts": {
     "lines": 884,
@@ -1479,11 +1458,6 @@
   "packages/kernel/src/extensions/bootstrap-packages.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/extensions/bootstrap-review.ts": {
-    "lines": 1511,
-    "complexFunctions": 4,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/extensions/bootstrap.ts": {
     "lines": 1367,
     "complexFunctions": 2
@@ -1764,10 +1738,6 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/identity/auth.guard.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/identity/settings.ts": {
-    "lines": 1373,
     "complexFunctions": 1
   },
   "packages/kernel/src/identity/sso.ts": {
@@ -2168,11 +2138,6 @@
   },
   "packages/kernel/src/skills/package.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/skills/skills.service.ts": {
-    "lines": 1452,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
   },
   "packages/kernel/src/skills/usable.ts": {
     "nestedTernaries": 6
@@ -2598,11 +2563,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/testing/src/isolation-load/scale400.ts": {
-    "lines": 1456,
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
   "packages/testing/src/isolation-load/stream-comparison.ts": {
     "complexFunctions": 1
   },
@@ -2707,11 +2667,6 @@
   "tools/checks/src/web-ui-responsive.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 2
-  },
-  "tools/checks/src/web-ui.ts": {
-    "lines": 1458,
-    "complexFunctions": 5,
-    "nestedTernaries": 4
   },
   "tools/checks/src/workspace-deps.ts": {
     "complexFunctions": 1

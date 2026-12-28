@@ -199,7 +199,7 @@ it("distinguishes composer menu focus from the selected effort in forced colors"
     .map((block) => block.split("\n}")[0])
     .join("\n");
   expect(forced).toMatch(
-    /\.cb-cmenu-item\[data-highlighted\],\s*\.cb-cmenu-segment\[data-highlighted\] \{[^}]*outline: 2px solid Highlight;[^}]*outline-offset: -2px;/,
+    /\.cb-cmenu-item\[data-highlighted\]:not\(\[data-quiet-focus="true"\]\),\s*\.cb-cmenu-segment\[data-highlighted\] \{[^}]*outline: 2px solid Highlight;[^}]*outline-offset: -2px;/,
   );
   expect(forced).toMatch(
     /\.cb-cmenu-segment\[aria-checked="true"\] \{[^}]*text-decoration: underline;/,
