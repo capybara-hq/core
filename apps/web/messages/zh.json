@@ -6747,6 +6747,7 @@
           "scope": "范围"
         },
         "deleted": "这个插件已删除，组织不再能看到它；已安装的组件不受影响。",
+        "packageInfo": "插件信息",
         "fields": {
           "package": "包",
           "publisher": "发布者",

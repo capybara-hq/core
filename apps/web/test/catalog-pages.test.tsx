@@ -4048,6 +4048,24 @@ describe("/admin/plugins and marketplace entries", () => {
     importedAt: "2026-10-22T00:00:00.000Z",
   });
 
+  it("lets the plugin owner badge wrap long organization names", async () => {
+    const name = "ResearchAndDevelopmentInternationalWorkspace";
+    params.current = { itemId: ID };
+    stubApi({
+      [`GET /api/v1/admin/catalog/items/${ID}`]: () =>
+        json(200, {
+          item: item({ owner: { kind: "org", orgId: "o1", name }, deletedAt: null }),
+          versions: [version("1.0.0")],
+          hasIcon: false,
+        }),
+      "GET /api/v1/admin/marketplaces": () => json(200, SOURCES),
+      "GET /api/v1/admin/catalog/items": () => json(200, { items: [], nextOffset: null }),
+    });
+    await renderRouteWithCache(adminItemPath(), lastStubRoutes(), { locale: "en" });
+    const badge = await screen.findByText(new RegExp(name), { selector: ".cb-badge" });
+    expect(badge.getAttribute("data-wrap")).toBe("true");
+  });
+
   it.each(LOCALES)(
     "the item detail shows the description in the UI language (%s)",
     async (locale) => {
@@ -6070,8 +6088,11 @@ describe("phase B: Claude Code plugins in the catalog and marketplaces", () => {
     expect(document.querySelector('[data-part="page-header-description"]')?.textContent).toBe(LONG);
     const block = document.querySelector('[data-part="detail-facts"]');
     expect(block?.textContent).not.toContain("Use when a meeting ends.");
-    // The facts are one KeyValue in that block
+    // Keep package metadata together, with prose values and an intrinsic label column.
+    expect(block?.querySelector(".cb-card")).toBeTruthy();
     const facts = block?.querySelector('[data-part="key-value"]');
+    expect(facts?.getAttribute("data-variant")).toBe("facts");
+    expect(facts?.getAttribute("data-columns")).toBe("2");
     expect(facts?.textContent).toContain(d.fields.publisher);
     expect(facts?.textContent).toContain(d.fields.owner);
     // 删除 is a destructive item of the head's ⋯ menu, not a button in the page

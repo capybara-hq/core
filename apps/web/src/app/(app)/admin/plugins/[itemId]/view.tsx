@@ -9,7 +9,6 @@ import {
   DateTime,
   DetailPage,
   formatBytes,
-  KeyValue,
   ObjectMark,
   Stack,
   Text,
@@ -30,17 +29,12 @@ import {
   PluginDisableDialog,
   PluginScopeDialog,
 } from "../../../../../components/PluginScopeDialog";
-import { useScopeLabel } from "../../../../../components/PluginsHead";
 import {
   fromManifest,
-  licenseOf,
   manifestCount,
   platformVersionOf,
 } from "../../../../../components/plugin-contents/from-manifest";
-import {
-  LicenseFact,
-  PluginContents,
-} from "../../../../../components/plugin-contents/PluginContents";
+import { PluginContents } from "../../../../../components/plugin-contents/PluginContents";
 import { ExtensionRowLink } from "../../../../../components/plugin-contents/rows";
 import { PlatformPackagePermissions } from "../../../../../components/plugins/PackagePermissions";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
@@ -95,6 +89,7 @@ import { useAdmin } from "../../../../../lib/query/workspace";
 import { useUrlTab } from "../../../../../lib/url-tab";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
 import NotFound from "../../../not-found";
+import { PackageFacts } from "./PackageFacts";
 
 const TABS = ADMIN_PLUGIN_TABS;
 type Tab = AdminPluginTab;
@@ -181,7 +176,7 @@ function PluginDetailRead({
         }}
         // The facts (a KeyValue of eight), then the contents' sections
         loading={{
-          facts: { rows: 8, keyWidth: "10ch" },
+          facts: { rows: 8, columns: 2 },
           content: [{ kind: "list" }, { kind: "list" }],
         }}
       />
@@ -213,13 +208,10 @@ function PluginDetail({
   const t = useTranslations("catalog.admin");
   const td = useTranslations("catalog");
   const locale = useLocale();
-  const origin = useOrigin();
   const toast = useToast();
   const router = useRouter();
   const qc = useQueryClient();
   const errorMessage = useErrorMessage();
-  const scopeLabel = useScopeLabel();
-  const tc = useTranslations("adminComponents");
   const tcm = useTranslations("common");
   // Sections: no data while they load or when they failed (not read again on mount).
   const mq = marketplacesQuery();
@@ -322,7 +314,6 @@ function PluginDetail({
   const platformRelease =
     detail.versions.find((v) => v.version === platformVersion) ??
     detail.versions.find((v) => v.version === item.latestVersion);
-  const license = licenseOf(platformRelease);
   // Stages the newer marketplace version: the answer is the staged import the review page reads
   const stage = useAppMutation({
     fn: (v: { sourceId: string; version: string }) =>
@@ -449,7 +440,7 @@ function PluginDetail({
           status: (
             <Stack direction="row" gap={8} align="center" wrap>
               {item.builtin && <Badge>{t("chips.builtin")}</Badge>}
-              {owner !== null && <Badge>{t("chips.owner", { org: owner.name })}</Badge>}
+              {owner !== null && <Badge wrap>{t("chips.owner", { org: owner.name })}</Badge>}
               {claudeCode && <Badge>{t("chips.claudeCode")}</Badge>}
               <ScopeBadge item={item} />
             </Stack>
@@ -477,34 +468,11 @@ function PluginDetail({
           ? {}
           : {
               facts: (
-                <KeyValue
-                  keyWidth="10ch"
-                  rows={[
-                    { k: t("detail.fields.package"), v: item.packageName ?? "—" },
-                    { k: t("detail.fields.source"), v: sourceLabel(item) },
-                    ...(latest?.sourceDetail
-                      ? [{ k: t("detail.fields.origin"), v: origin(latest.sourceDetail) }]
-                      : []),
-                    { k: t("detail.fields.publisher"), v: item.publisher || "—" },
-                    {
-                      k: t("detail.fields.owner"),
-                      v:
-                        owner === null
-                          ? tc("owner.platform")
-                          : t("detail.ownerValue", { org: owner.name }),
-                    },
-                    { k: t("detail.fields.scope"), v: scopeLabel(item) },
-                    { k: t("detail.fields.orgs"), v: String(item.enabledOrgs) },
-                    { k: t("detail.fields.updated"), v: <DateTime value={item.updatedAt} /> },
-                    ...(license !== undefined
-                      ? [
-                          {
-                            k: td("admin.review.facts.license"),
-                            v: <LicenseFact license={license} />,
-                          },
-                        ]
-                      : []),
-                  ]}
+                <PackageFacts
+                  item={item}
+                  latest={latest}
+                  release={platformRelease}
+                  source={sourceLabel(item)}
                 />
               ),
             })}

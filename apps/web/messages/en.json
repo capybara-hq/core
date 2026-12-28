@@ -6759,6 +6759,7 @@
           "scope": "Scope"
         },
         "deleted": "This plugin was deleted. Organizations can no longer see it; installed components are not affected.",
+        "packageInfo": "Package details",
         "fields": {
           "package": "Package",
           "publisher": "Publisher",
@@ -6766,7 +6767,7 @@
           "updated": "Updated",
           "origin": "Origin",
           "scope": "Scope",
-          "orgs": "Organizations using it",
+          "orgs": "Active orgs",
           "owner": "Owner"
         },
         "delete": "Delete plugin",
