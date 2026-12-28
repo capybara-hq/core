@@ -66,8 +66,12 @@ function scrollParent(el: HTMLElement): HTMLElement | null {
   return null;
 }
 
-const edgeOf = (i: number, n: number): RailEdge =>
-  n === 1 ? "only" : i === 0 ? "first" : i === n - 1 ? "last" : "mid";
+function edgeOf(i: number, n: number): RailEdge {
+  if (n === 1) return "only";
+  if (i === 0) return "first";
+  if (i === n - 1) return "last";
+  return "mid";
+}
 
 /**
  * The rail's rows. Up to {@link RAIL_VIRTUAL_MIN} all are mounted; past it only those near the

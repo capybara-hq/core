@@ -52,13 +52,11 @@ export function AgentsChip({
     ...(agents ? [fillCopy(t("agentsChip.running"), { n: running })] : []),
     ...(agents && waiting > 0 ? [fillCopy(t("agentsChip.waiting"), { n: waiting })] : []),
   ].join(t("agentsChip.separator"));
-  const status = !agents
-    ? undefined
-    : running > 0
-      ? "running"
-      : waiting > 0
-        ? "waiting"
-        : undefined;
+  let status: "running" | "waiting" | undefined;
+  if (agents) {
+    if (running > 0) status = "running";
+    else if (waiting > 0) status = "waiting";
+  }
   return (
     <Button
       variant="ghost"

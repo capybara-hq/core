@@ -56,7 +56,9 @@ export function ListEnd({
     loading: loadingMore,
   });
   if (form !== "compact" || onLoadMore === undefined || !hasMore) return null;
-  const state = failed ? "error" : loadingMore ? "loading" : "idle";
+  let state: "error" | "loading" | "idle" = "idle";
+  if (failed) state = "error";
+  else if (loadingMore) state = "loading";
   // Always mounted while the end is, so the loading announcement is heard; filled only then.
   const live = (
     <span className="cb-sr-only" role="status">
@@ -79,30 +81,38 @@ export function ListEnd({
   } as const;
   // Idle and loading, the end is no row to assistive tech (role none), only its live region.
   const none = state === "error" ? {} : NONE;
+  let endNode: ReactNode;
+  if (as === "li") {
+    endNode = (
+      <li ref={sentinel} {...attrs} {...none}>
+        {live}
+        {failure}
+      </li>
+    );
+  } else if (as === "row") {
+    // The table's roles are explicit (spread, as DataTable's ROLE): a row of one cell.
+    endNode = (
+      <div ref={sentinel} {...attrs} {...(state === "error" ? ROW : NONE)}>
+        {live}
+        {failure === null ? null : (
+          <span {...CELL} className="cb-list-end-cell">
+            {failure}
+          </span>
+        )}
+      </div>
+    );
+  } else {
+    endNode = (
+      <div ref={sentinel} {...attrs}>
+        {live}
+        {failure}
+      </div>
+    );
+  }
   return (
     <>
       {state === "loading" ? skeleton : null}
-      {as === "li" ? (
-        <li ref={sentinel} {...attrs} {...none}>
-          {live}
-          {failure}
-        </li>
-      ) : as === "row" ? (
-        // The table's roles are explicit (spread, as DataTable's ROLE): a row of one cell.
-        <div ref={sentinel} {...attrs} {...(state === "error" ? ROW : NONE)}>
-          {live}
-          {failure === null ? null : (
-            <span {...CELL} className="cb-list-end-cell">
-              {failure}
-            </span>
-          )}
-        </div>
-      ) : (
-        <div ref={sentinel} {...attrs}>
-          {live}
-          {failure}
-        </div>
-      )}
+      {endNode}
     </>
   );
 }

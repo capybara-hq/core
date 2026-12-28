@@ -18,6 +18,12 @@ export type KeycapCommandProps = {
  * only place the command appears on a page. Without a usable clipboard the keycaps are selected
  * for a manual copy and the button says so.
  */
+const COPY_KEY = {
+  no: "keycap.copy",
+  yes: "keycap.copied",
+  manual: "keycap.copyManual",
+} as const;
+
 export function KeycapCommand({ command, hint, copyLabel }: KeycapCommandProps) {
   const t = useDesignT();
   const fallback = useRef<HTMLSpanElement>(null);
@@ -82,11 +88,7 @@ export function KeycapCommand({ command, hint, copyLabel }: KeycapCommandProps) 
           onClick={() => void copy()}
         >
           <Icon name={copied === "yes" ? "check" : "copy"} size={14} />
-          {copied === "yes"
-            ? t("keycap.copied")
-            : copied === "manual"
-              ? t("keycap.copyManual")
-              : t("keycap.copy")}
+          {t(COPY_KEY[copied])}
         </Button>
       </div>
     </div>

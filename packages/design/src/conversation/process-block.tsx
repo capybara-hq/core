@@ -82,6 +82,271 @@ function ProcessMark({ icon, size }: { icon: ProcessIcon; size: 12 | 14 }): JSX.
   return <Icon name={icon.name} size={size} />;
 }
 
+function foldLabelKey(live: boolean, allStepsOpen: boolean) {
+  if (live) return allStepsOpen ? "process.hideMore" : "process.more";
+  return allStepsOpen ? "process.hideEarlier" : "process.earlier";
+}
+
+function buildSummaryParts(
+  completed: boolean,
+  duration: string | null,
+  summary: ProcessBlockProps["summary"],
+  t: ReturnType<typeof useDesignT>,
+): string[] {
+  const parts: string[] = [];
+  if (!completed) {
+    parts.push(
+      duration === null
+        ? t("process.workedNoTime")
+        : fillCopy(t("process.worked"), { time: duration }),
+    );
+  } else if (duration) {
+    parts.push(duration);
+  }
+  if (summary.pinned) {
+    parts.push([summary.pinned.title, summary.pinned.badge].filter(Boolean).join(" "));
+  }
+  if (summary.thoughts > 0) {
+    parts.push(
+      summary.thoughts === 1
+        ? t("process.thoughts1")
+        : fillCopy(t("process.thoughts"), { n: summary.thoughts }),
+    );
+  }
+  if (!completed && summary.tools > 0) {
+    parts.push(
+      summary.tools === 1
+        ? t("process.tools1")
+        : fillCopy(t("process.tools"), { n: summary.tools }),
+    );
+  }
+  return parts;
+}
+
+function ProcessLiveLine({
+  state,
+  waiting,
+  step,
+  heard,
+  errors,
+  elapsedMs,
+}: {
+  state: "running" | "waiting";
+  waiting?: ReactNode;
+  step?: ReactNode;
+  heard?: ReactNode;
+  errors: JSX.Element | null;
+  elapsedMs: number | null;
+}): JSX.Element {
+  const t = useDesignT();
+  const locale = useDesignLocale();
+  return (
+    <div className="cb-tool-line" data-part="tool-line">
+      {state === "waiting" ? (
+        <span className="cb-process-lead cb-accent-word" data-part="process-lead">
+          <Icon name="hand" size={16} />
+        </span>
+      ) : (
+        <Spinner size={16} />
+      )}
+      <span
+        className="cb-tool-label"
+        data-part="process-summary"
+        aria-hidden={heard !== undefined && state === "running" ? true : undefined}
+      >
+        {state === "waiting" ? (
+          <>
+            <span className="cb-accent-word" data-part="process-waiting">
+              {waiting}
+            </span>
+            {step ? ` · ` : null}
+          </>
+        ) : (
+          <>
+            {t("process.running")}
+            {step ? ` · ` : null}
+          </>
+        )}
+        {step}
+      </span>
+      {heard !== undefined && state === "running" ? (
+        <span className="cb-sr-only" data-part="process-announce">
+          {t("process.running")}
+          {heard ? ` · ` : null}
+          {heard}
+        </span>
+      ) : null}
+      {errors}
+      {elapsedMs === null ? null : (
+        // a ticking timer: hidden from assistive technology so the live head does not chatter
+        <span className="cb-process-time cb-faint" data-part="process-time" aria-hidden="true">
+          {formatDuration(elapsedMs, locale, { live: true })}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function ProcessIdleLine({
+  state,
+  kinds,
+  open,
+  railId,
+  onToggle,
+  completed,
+  summaryTools,
+  parts,
+  errors,
+}: {
+  state: "finished" | "stopped" | "failed";
+  kinds: ProcessBlockProps["kinds"];
+  open: boolean;
+  railId: string;
+  onToggle(): void;
+  completed: boolean;
+  summaryTools: number;
+  parts: string[];
+  errors: JSX.Element | null;
+}): JSX.Element {
+  const t = useDesignT();
+  const chips = kinds.slice(0, MAX_PROCESS_CHIPS);
+  return (
+    <button
+      type="button"
+      className="cb-tool-line"
+      data-part="tool-line"
+      aria-expanded={open}
+      aria-controls={open ? railId : undefined}
+      onClick={onToggle}
+    >
+      {chips.length > 0 ? (
+        <span className="cb-process-chips" data-part="process-chips">
+          {chips.map((k) => (
+            <span
+              key={k.key}
+              className="cb-process-chip"
+              data-part="process-chip"
+              data-kind={k.key}
+              role="img"
+              aria-label={k.label}
+              title={k.label}
+            >
+              <ProcessMark icon={k.icon} size={12} />
+            </span>
+          ))}
+        </span>
+      ) : null}
+      <span className="cb-tool-label" data-part="process-summary">
+        {completed && (
+          <span className="cb-process-completed">
+            {summaryTools === 1
+              ? t("process.completed1")
+              : fillCopy(t("process.completed"), { n: summaryTools })}
+          </span>
+        )}
+        {completed && parts.length > 0 ? " · " : null}
+        {parts.join(" · ")}
+      </span>
+      {errors}
+      {state === "stopped" ? (
+        <span className="cb-process-word cb-muted" data-part="process-state-word">
+          {t("process.stopped")}
+        </span>
+      ) : null}
+      {state === "failed" ? (
+        <span className="cb-process-word cb-fail-word" data-part="process-state-word">
+          {t("run.failed")}
+        </span>
+      ) : null}
+      <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
+    </button>
+  );
+}
+
+function ProcessRailSection({
+  railId,
+  open,
+  live,
+  plans,
+  planningStill,
+  foldedSteps,
+  allStepsOpen,
+  onRailFocusChange,
+  onToggleSteps,
+  rows,
+  children,
+}: {
+  railId: string;
+  open: boolean;
+  live: boolean;
+  plans: boolean;
+  planningStill?: boolean | undefined;
+  foldedSteps?: number | undefined;
+  allStepsOpen: boolean;
+  onRailFocusChange?: ProcessBlockProps["onRailFocusChange"];
+  onToggleSteps?: ProcessBlockProps["onToggleSteps"];
+  rows?: readonly RailRow[] | undefined;
+  children?: ReactNode;
+}): JSX.Element {
+  const t = useDesignT();
+  const foldLabel = foldLabelKey(live, allStepsOpen);
+  const railRows =
+    rows !== undefined && plans
+      ? [
+          ...(open ? rows : []),
+          {
+            key: "planning",
+            render: () => <RailPlanning still={planningStill === true} />,
+          },
+        ]
+      : rows;
+  return (
+    <div
+      id={railId}
+      className="cb-process-rail"
+      data-part="process-rail"
+      onFocusCapture={(event) =>
+        onRailFocusChange?.(
+          event.target.closest("[data-rail-key]")?.getAttribute("data-rail-key") ?? null,
+        )
+      }
+      onBlurCapture={(event) => {
+        // When moving within the rail, let the next focus event choose the row.
+        if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(undefined);
+      }}
+    >
+      {open && foldedSteps !== undefined && foldedSteps > 0 ? (
+        <button
+          type="button"
+          className="cb-process-fold"
+          data-part="process-fold"
+          aria-expanded={allStepsOpen}
+          onClick={onToggleSteps}
+        >
+          <span className="cb-rail-gutter" aria-hidden="true">
+            <Icon name={allStepsOpen !== live ? "chevron-down" : "chevron-up"} size={12} />
+          </span>
+          <span>
+            {foldedSteps === 1
+              ? t(`${foldLabel}1`)
+              : fillCopy(t(foldLabel), {
+                  n: foldedSteps,
+                })}
+          </span>
+        </button>
+      ) : null}
+      {railRows !== undefined ? (
+        <RailList rows={railRows} />
+      ) : (
+        <>
+          {open ? children : null}
+          {plans ? <RailPlanning still={planningStill === true} /> : null}
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ProcessBlock({
   state,
   current,
@@ -112,39 +377,10 @@ export function ProcessBlock({
   const step = plans ? undefined : current;
   const heard = plans ? undefined : announce;
 
-  const foldLabel = live
-    ? allStepsOpen
-      ? "process.hideMore"
-      : "process.more"
-    : allStepsOpen
-      ? "process.hideEarlier"
-      : "process.earlier";
-
   const completed =
     state === "finished" && summary.tools > 0 && summary.errors === 0 && summary.allDone !== false;
   const duration = elapsedMs === null ? null : formatDuration(elapsedMs, locale);
-  const parts: string[] = [];
-  if (!completed)
-    parts.push(
-      duration === null
-        ? t("process.workedNoTime")
-        : fillCopy(t("process.worked"), { time: duration }),
-    );
-  else if (duration) parts.push(duration);
-  if (summary.pinned)
-    parts.push([summary.pinned.title, summary.pinned.badge].filter(Boolean).join(" "));
-  if (summary.thoughts > 0)
-    parts.push(
-      summary.thoughts === 1
-        ? t("process.thoughts1")
-        : fillCopy(t("process.thoughts"), { n: summary.thoughts }),
-    );
-  if (!completed && summary.tools > 0)
-    parts.push(
-      summary.tools === 1
-        ? t("process.tools1")
-        : fillCopy(t("process.tools"), { n: summary.tools }),
-    );
+  const parts = buildSummaryParts(completed, duration, summary, t);
 
   const errorLabel =
     summary.errors === 1
@@ -159,107 +395,28 @@ export function ProcessBlock({
       </span>
     ) : null;
 
-  let line: JSX.Element;
-  if (live) {
-    line = (
-      <div className="cb-tool-line" data-part="tool-line">
-        {state === "waiting" ? (
-          <span className="cb-process-lead cb-accent-word" data-part="process-lead">
-            <Icon name="hand" size={16} />
-          </span>
-        ) : (
-          <Spinner size={16} />
-        )}
-        <span
-          className="cb-tool-label"
-          data-part="process-summary"
-          aria-hidden={heard !== undefined && state === "running" ? true : undefined}
-        >
-          {state === "waiting" ? (
-            <>
-              <span className="cb-accent-word" data-part="process-waiting">
-                {waiting}
-              </span>
-              {step ? ` · ` : null}
-            </>
-          ) : (
-            <>
-              {t("process.running")}
-              {step ? ` · ` : null}
-            </>
-          )}
-          {step}
-        </span>
-        {heard !== undefined && state === "running" ? (
-          <span className="cb-sr-only" data-part="process-announce">
-            {t("process.running")}
-            {heard ? ` · ` : null}
-            {heard}
-          </span>
-        ) : null}
-        {errors}
-        {elapsedMs === null ? null : (
-          // a ticking timer: hidden from assistive technology so the live head does not chatter
-          <span className="cb-process-time cb-faint" data-part="process-time" aria-hidden="true">
-            {formatDuration(elapsedMs, locale, { live: true })}
-          </span>
-        )}
-      </div>
-    );
-  } else {
-    const chips = kinds.slice(0, MAX_PROCESS_CHIPS);
-    line = (
-      <button
-        type="button"
-        className="cb-tool-line"
-        data-part="tool-line"
-        aria-expanded={open}
-        aria-controls={open ? railId : undefined}
-        onClick={onToggle}
-      >
-        {chips.length > 0 ? (
-          <span className="cb-process-chips" data-part="process-chips">
-            {chips.map((k) => (
-              <span
-                key={k.key}
-                className="cb-process-chip"
-                data-part="process-chip"
-                data-kind={k.key}
-                role="img"
-                aria-label={k.label}
-                title={k.label}
-              >
-                <ProcessMark icon={k.icon} size={12} />
-              </span>
-            ))}
-          </span>
-        ) : null}
-        <span className="cb-tool-label" data-part="process-summary">
-          {completed && (
-            <span className="cb-process-completed">
-              {summary.tools === 1
-                ? t("process.completed1")
-                : fillCopy(t("process.completed"), { n: summary.tools })}
-            </span>
-          )}
-          {completed && parts.length > 0 ? " · " : null}
-          {parts.join(" · ")}
-        </span>
-        {errors}
-        {state === "stopped" ? (
-          <span className="cb-process-word cb-muted" data-part="process-state-word">
-            {t("process.stopped")}
-          </span>
-        ) : null}
-        {state === "failed" ? (
-          <span className="cb-process-word cb-fail-word" data-part="process-state-word">
-            {t("run.failed")}
-          </span>
-        ) : null}
-        <Icon name={open ? "chevron-down" : "chevron-right"} size={12} />
-      </button>
-    );
-  }
+  const line = live ? (
+    <ProcessLiveLine
+      state={state}
+      waiting={waiting}
+      step={step}
+      heard={heard}
+      errors={errors}
+      elapsedMs={elapsedMs}
+    />
+  ) : (
+    <ProcessIdleLine
+      state={state}
+      kinds={kinds}
+      open={open}
+      railId={railId}
+      onToggle={onToggle}
+      completed={completed}
+      summaryTools={summary.tools}
+      parts={parts}
+      errors={errors}
+    />
+  );
 
   return (
     <div className="cb-process" data-part="process-block" data-state={state}>
@@ -279,61 +436,20 @@ export function ProcessBlock({
         </div>
       ) : null}
       {open || plans ? (
-        <div
-          id={railId}
-          className="cb-process-rail"
-          data-part="process-rail"
-          onFocusCapture={(event) =>
-            onRailFocusChange?.(
-              event.target.closest("[data-rail-key]")?.getAttribute("data-rail-key") ?? null,
-            )
-          }
-          onBlurCapture={(event) => {
-            // When moving within the rail, let the next focus event choose the row.
-            if (!event.currentTarget.contains(event.relatedTarget)) onRailFocusChange?.(undefined);
-          }}
+        <ProcessRailSection
+          railId={railId}
+          open={open}
+          live={live}
+          plans={plans}
+          planningStill={planningStill}
+          foldedSteps={foldedSteps}
+          allStepsOpen={allStepsOpen}
+          onRailFocusChange={onRailFocusChange}
+          onToggleSteps={onToggleSteps}
+          rows={rows}
         >
-          {open && foldedSteps !== undefined && foldedSteps > 0 ? (
-            <button
-              type="button"
-              className="cb-process-fold"
-              data-part="process-fold"
-              aria-expanded={allStepsOpen}
-              onClick={onToggleSteps}
-            >
-              <span className="cb-rail-gutter" aria-hidden="true">
-                <Icon name={allStepsOpen !== live ? "chevron-down" : "chevron-up"} size={12} />
-              </span>
-              <span>
-                {foldedSteps === 1
-                  ? t(`${foldLabel}1`)
-                  : fillCopy(t(foldLabel), {
-                      n: foldedSteps,
-                    })}
-              </span>
-            </button>
-          ) : null}
-          {rows !== undefined ? (
-            <RailList
-              rows={
-                plans
-                  ? [
-                      ...(open ? rows : []),
-                      {
-                        key: "planning",
-                        render: () => <RailPlanning still={planningStill === true} />,
-                      },
-                    ]
-                  : rows
-              }
-            />
-          ) : (
-            <>
-              {open ? children : null}
-              {plans ? <RailPlanning still={planningStill === true} /> : null}
-            </>
-          )}
-        </div>
+          {children}
+        </ProcessRailSection>
       ) : null}
     </div>
   );

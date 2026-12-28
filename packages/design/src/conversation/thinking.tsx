@@ -81,12 +81,10 @@ export function ThinkingRow({
       </div>
     );
   }
-  const title =
-    n === null
-      ? t("conv.thoughtUnknown")
-      : n === 1 && locale === "en"
-        ? t("conv.thoughtFor1")
-        : t("conv.thoughtFor").replace("{n}", String(n));
+  let title: string;
+  if (n === null) title = t("conv.thoughtUnknown");
+  else if (n === 1 && locale === "en") title = t("conv.thoughtFor1");
+  else title = t("conv.thoughtFor").replace("{n}", String(n));
   if (text === "") {
     return (
       <div className="cb-thinking-row" data-in-rail={inRail ? "true" : undefined}>

@@ -215,11 +215,13 @@ export function Checklist({ items, label }: ChecklistProps) {
             <button type="button" className="cb-link-btn cb-tasklist-text" onClick={it.onOpen}>
               {it.status === "completed" ? <s>{it.text}</s> : it.text}
             </button>
-          ) : it.status === "completed" ? (
+          ) : null}
+          {!it.onOpen && it.status === "completed" ? (
             <s className="cb-tasklist-text">{it.text}</s>
-          ) : (
+          ) : null}
+          {!it.onOpen && it.status !== "completed" ? (
             <span className="cb-tasklist-text">{it.text}</span>
-          )}
+          ) : null}
         </li>
       ))}
     </ul>
@@ -247,7 +249,13 @@ export type CodeBlockProps = {
   copyable?: boolean;
 };
 
-/** 代码块：等宽、保留空白、横向滚动；不做语法高亮。 */
+const CODE_COPY_KEY = {
+  no: "code.copy",
+  yes: "code.copied",
+  manual: "code.copyManual",
+} as const;
+
+/** Code block: monospace, preserves whitespace, scrolls horizontally; no syntax highlighting. */
 export function CodeBlock({ language, text, framed, title, copyable }: CodeBlockProps) {
   const inBox = useInBox() !== null;
   const t = useDesignT();
@@ -279,6 +287,7 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
     }
   };
   const head = title !== undefined || copyable === true;
+  const copyLabelKey = CODE_COPY_KEY[copied];
   return (
     <figure
       className="cb-code"
@@ -299,17 +308,12 @@ export function CodeBlock({ language, text, framed, title, copyable }: CodeBlock
               onClick={() => void copy()}
             >
               <Icon name={copied === "yes" ? "check" : "copy"} size={14} />
-              {copied === "yes"
-                ? t("code.copied")
-                : copied === "manual"
-                  ? t("code.copyManual")
-                  : t("code.copy")}
+              {t(copyLabelKey)}
             </Button>
           ) : null}
         </figcaption>
-      ) : language ? (
-        <figcaption className="cb-code-lang">{language}</figcaption>
       ) : null}
+      {!head && language ? <figcaption className="cb-code-lang">{language}</figcaption> : null}
       <pre className="cb-code-pre" ref={pre}>
         <code data-language={language}>{text}</code>
       </pre>

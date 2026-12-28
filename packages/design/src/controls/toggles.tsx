@@ -23,7 +23,12 @@ export function Checkbox({
   useEffect(() => {
     if (ref.current) ref.current.indeterminate = mixed;
   }, [mixed]);
-  const state = mixed ? "mixed" : checked ? "checked" : "unchecked";
+  let state: "mixed" | "checked" | "unchecked" = "unchecked";
+  if (mixed) state = "mixed";
+  else if (checked) state = "checked";
+  let boxMark: ReactNode = null;
+  if (mixed) boxMark = "–";
+  else if (checked) boxMark = <Icon name="check" size={12} />;
   return (
     <label className="cb-check" data-state={state} data-disabled={disabled ? "true" : undefined}>
       <input
@@ -37,7 +42,7 @@ export function Checkbox({
         onChange={() => onChange(mixed ? true : !checked)}
       />
       <span className="cb-box" aria-hidden="true">
-        {mixed ? "–" : checked ? <Icon name="check" size={12} /> : null}
+        {boxMark}
       </span>
       {label ? <span className="cb-check-label">{label}</span> : null}
     </label>

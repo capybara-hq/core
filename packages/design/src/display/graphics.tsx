@@ -98,7 +98,9 @@ export function BarChart({
     const total = s.value > 0 ? Math.max(1, Math.round((s.value / max) * maxRows)) : 0;
     const fails = Math.min(total, s.fail ? Math.max(1, Math.round((s.fail / max) * maxRows)) : 0);
     for (let k = 0; k < total; k++) {
-      const kind = k >= total - fails ? "fail" : i === current ? "current" : "normal";
+      let kind = "normal";
+      if (k >= total - fails) kind = "fail";
+      else if (i === current) kind = "current";
       blocks.push({ key: `${i}-${k}`, x: i * COL, y: height - BLOCK_H - k * ROW, kind });
     }
   });
