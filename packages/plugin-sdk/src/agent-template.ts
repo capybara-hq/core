@@ -271,6 +271,43 @@ const toolList = (v: unknown): v is string[] =>
   new Set(v).size === v.length;
 const toolListRule = `a list of at most ${AGENT_TEMPLATE_LIMITS.tools} distinct tool keys (letters, digits, _ and -, up to 64 characters)`;
 
+/**
+ * Parses an agent template file. Returns the template, or every problem found (English, for the
+ * plugin author or an admin). Keys the format does not define are ignored. Never throws.
+ */
+export function parseAgentTemplate(
+  text: string,
+): { template: AgentTemplate } | { errors: string[] } {
+  const read = readFrontmatter(text, "an agent template", FRONTMATTER_MAX_CHARS);
+  if ("errors" in read) return read;
+  const { frontmatter: fm, body } = read;
+  const errors: string[] = [];
+
+  const out = readRequiredFields(fm, body, errors);
+  applyToolAndModelFields(fm, out, errors);
+  applySkillAndRefFields(fm, out, errors);
+
+  if (fm.connectors !== undefined) {
+    const c = readConnectors(fm.connectors, errors);
+    if (c) out.connectors = c;
+  }
+  if (fm.subagents !== undefined) {
+    const s = readSubagents(fm.subagents, errors);
+    if (s) out.subagents = s;
+  }
+  if (fm.quickActions !== undefined) {
+    const q = readQuickActions(fm.quickActions, errors);
+    if (q) out.quickActions = q;
+  }
+  if (fm.instructionFiles !== undefined) {
+    const f = readInstructionFiles(fm.instructionFiles, errors);
+    if (f) out.instructionFiles = f;
+  }
+
+  if (errors.length > 0) return { errors };
+  return { template: out };
+}
+
 function readRequiredFields(
   fm: Record<string, unknown>,
   body: string,
@@ -381,43 +418,6 @@ function applySkillAndRefFields(
       out.modelRef = fm.modelRef;
     } else errors.push("modelRef must be <provider>/<model>");
   }
-}
-
-/**
- * Parses an agent template file. Returns the template, or every problem found (English, for the
- * plugin author or an admin). Keys the format does not define are ignored. Never throws.
- */
-export function parseAgentTemplate(
-  text: string,
-): { template: AgentTemplate } | { errors: string[] } {
-  const read = readFrontmatter(text, "an agent template", FRONTMATTER_MAX_CHARS);
-  if ("errors" in read) return read;
-  const { frontmatter: fm, body } = read;
-  const errors: string[] = [];
-
-  const out = readRequiredFields(fm, body, errors);
-  applyToolAndModelFields(fm, out, errors);
-  applySkillAndRefFields(fm, out, errors);
-
-  if (fm.connectors !== undefined) {
-    const c = readConnectors(fm.connectors, errors);
-    if (c) out.connectors = c;
-  }
-  if (fm.subagents !== undefined) {
-    const s = readSubagents(fm.subagents, errors);
-    if (s) out.subagents = s;
-  }
-  if (fm.quickActions !== undefined) {
-    const q = readQuickActions(fm.quickActions, errors);
-    if (q) out.quickActions = q;
-  }
-  if (fm.instructionFiles !== undefined) {
-    const f = readInstructionFiles(fm.instructionFiles, errors);
-    if (f) out.instructionFiles = f;
-  }
-
-  if (errors.length > 0) return { errors };
-  return { template: out };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
