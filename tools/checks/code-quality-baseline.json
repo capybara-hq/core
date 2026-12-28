@@ -1262,11 +1262,6 @@
     "complexFunctions": 3,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/catalog/marketplaces.service.ts": {
-    "lines": 2351,
-    "complexFunctions": 3,
-    "nestedTernaries": 5
-  },
   "packages/kernel/src/catalog/org-catalog.service.ts": {
     "complexFunctions": 1
   },
