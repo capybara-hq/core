@@ -46,6 +46,10 @@ import type {
 } from "../sandbox/permission-call-types.js";
 import type { PermissionConfigProjection } from "../sandbox/permission-config-publication.js";
 
+import type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
+
+export type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
+
 /** 带默认值的时间戳列：插入可省略，读出为 Date。 */
 type Ts = ColumnType<Date, Date | string | undefined, Date | string>;
 type TsNullable = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
@@ -477,21 +481,6 @@ export interface AgentMembersTable {
 /** PG bigint：pg 驱动读出为字符串，读取方自行 `Number()`。 */
 type Int8 = ColumnType<string, number | string | undefined, number | string>;
 
-/** Private identifiers for the initial local exchange, pinned to its launch at dispatch. */
-export interface LocalTitleCandidate {
-  completion?: { terminalSeq: number; messageIds: string[] };
-  accountId: string;
-  deviceId: string;
-  modeId: string;
-  turnId: string;
-  binding?: {
-    decisionId: string;
-    bindingId: string;
-    treeId: string;
-    placementId: string;
-  };
-}
-
 /** 0006_conversations.sql：会话；`last_seq` 为已分配的最大事件序号。 */
 export interface ConversationsTable {
   external_event_day: Generated<number>;
@@ -574,20 +563,6 @@ export interface ConversationsTable {
    * by the kernel) once the conversation's `start` was dropped after its retries.
    */
   external_delivered_seq: Int8;
-}
-
-/** `conversations.external` (0227): the `conversation-target@1` target of an external conversation. */
-export interface ExternalRef {
-  /** Validated plugin icon key at creation. Older rows have no icon. */
-  iconKey?: string;
-  launch?: import("@capybara-hq/plugin-sdk").TargetLaunch;
-  /** The extension that provides the target. */
-  extension: string;
-  targetKey: string;
-  /** The target's label as written at creation. */
-  label: string;
-  /** The options chosen for the start on the new conversation page (absent: none recorded). */
-  options?: { model?: string; effort?: string; mode?: string };
 }
 
 /** 0060: an org's order of file-preview@1 previewers (UI refresh B Task 11). */
