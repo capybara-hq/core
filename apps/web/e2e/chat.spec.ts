@@ -303,6 +303,8 @@ test.describe("touch compaction", () => {
     await page.route(`**/api/v1/orgs/${org}/conversations/${id}/compact`, (route) =>
       route.abort("failed"),
     );
+    // Let model-fake's suggestion add its row before Playwright measures the tap coordinates.
+    await expect(page.locator('[data-part="composer-suggestion-use"]')).toBeVisible();
     await page.locator(".cb-composer-usage").tap();
     const panel = page.locator('[data-part="composer-usage-details"]');
     const action = panel.getByRole("button", { name: designZh("composer.compactNow") });

@@ -57,6 +57,12 @@ conversations, including model requests in eval replays. Payloads are deep-froze
   `hook_denied` event: it is not a run step). The payload's request carries **no media bytes and no attachment
   ids**: every image or document block is a placeholder
   `{ type: "media_omitted", kind, mediaType, size }`.
+- **Local conversation titles.** The SDK reserves `conversationKind: "local"` for
+  `purpose: "title"` on `model.request`, `model.response` and `usage.report`. These payloads carry
+  the owner's `orgId`, `accountId`, `conversationId` and an empty `runId`. They omit `agentId`,
+  `agentVersion` and `parent`. The request and response have `step: 0` and `attempt: 1`.
+  The usage report bills the platform's title call separately from the local tool's own usage.
+  This contract alone does not enable the runtime to send local title calls.
 - **Organization-scoped requests.** Evals have no live conversation identity. Compaction,
   command or site-access review, vision, web extraction and image generation also use this scope
   when live conversation identity is unavailable. These payloads keep the request's purpose,

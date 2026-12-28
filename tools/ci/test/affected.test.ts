@@ -685,6 +685,7 @@ describe("isolationLoadPlan", () => {
     "capacity-overrides.controller.ts",
     "model-lane.ts",
     "rpc.ts",
+    "rpc/transport.ts",
     "rpc-frame.ts",
     "rpc-stream.ts",
     "request-bus.ts",
