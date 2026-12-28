@@ -133,8 +133,8 @@ function observe(
       {
         ...scope,
         purpose: "title",
-        step: 0,
-        attempt: 1,
+        step: 0 as const,
+        attempt: 1 as const,
         provider: result.provider,
         model: result.model,
         latencyMs: Math.max(0, Date.now() - startedAt),
