@@ -926,11 +926,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/design/src/shell/sidebar.tsx": {
-    "lines": 1419,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
-  },
   "packages/design/src/shell/size-class.ts": {
     "nestedTernaries": 1
   },
@@ -1022,10 +1017,6 @@
   "packages/device/src/exec/mac-orphans.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "packages/device/src/exec/operation-worker.ts": {
-    "lines": 1322,
-    "complexFunctions": 1
   },
   "packages/device/src/exec/runtime-manifest.ts": {
     "lines": 884,
@@ -1749,10 +1740,6 @@
   "packages/kernel/src/identity/auth.guard.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/identity/settings.ts": {
-    "lines": 1373,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/identity/sso.ts": {
     "complexFunctions": 1
   },
@@ -2151,11 +2138,6 @@
   },
   "packages/kernel/src/skills/package.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/skills/skills.service.ts": {
-    "lines": 1452,
-    "complexFunctions": 2,
-    "nestedTernaries": 5
   },
   "packages/kernel/src/skills/usable.ts": {
     "nestedTernaries": 6
