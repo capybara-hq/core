@@ -36,6 +36,13 @@ const EXTERNAL_CALL_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
+  "local-title": {
+    queue: "cap-kernel-titles",
+    processedIn: "packages/kernel/src/runtime/run-processors.ts",
+    idempotent:
+      "The worker claims the sealed first exchange once under the conversation lock before dispatch.",
+    opts: { removeOnComplete: true, removeOnFail: true },
+  },
   "extension-queue-effect": {
     queue: "cap-kernel-maintenance",
     processedIn: "packages/kernel/src/infra/outbox/outbox.dispatcher.ts",

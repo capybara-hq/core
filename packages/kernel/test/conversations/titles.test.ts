@@ -232,7 +232,7 @@ describe("title job (kernel, fake model)", () => {
         `local-title-${missing}-${key.turnId}`,
       );
       await withOrgScope(randomUUID(), () =>
-        k.app.get(TitleQueue).process(new Job(queue, "local-title", key, {}, id)),
+        k.app.get(TitleQueue).processLocal(new Job(queue, "local-title", key, {}, id)),
       );
       expect(local).not.toHaveBeenCalled();
       expect(native).not.toHaveBeenCalled();

@@ -267,7 +267,7 @@ export async function createConversationTx(
   const turnId = randomUUID();
   const localPerson = launch && req.extension === "local-agents";
   const candidate: LocalTitleCandidate | null = localPerson
-    ? { accountId, deviceId, modeId, turnId }
+    ? { rollout: "first_exchange", accountId, deviceId, modeId, turnId }
     : null;
   // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
   const mode = launch?.mode ?? req.mode;

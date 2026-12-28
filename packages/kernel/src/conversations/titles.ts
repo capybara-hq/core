@@ -50,6 +50,7 @@ import {
   TITLE_TIMEOUT_MS,
   titleExcerpt,
 } from "./title-format.js";
+import { LOCAL_TITLE_JOB, localTitleJobId, TITLE_QUEUE } from "./title-jobs.js";
 
 export {
   cleanTitle,
@@ -77,8 +78,7 @@ export {
  * leaves the title null; the next completed run enqueues the next attempt.
  */
 
-/** The title queue (no `:` in the name). */
-export const TITLE_QUEUE = "cap-kernel-titles";
+export { localTitleJobId, TITLE_QUEUE } from "./title-jobs.js";
 /** One job per attempt (no `:`: conversation ids are UUIDs). */
 export const titleJobId = (conversationId: string, attempt: number): string =>
   `title-${conversationId}-${attempt}`;
@@ -438,9 +438,6 @@ const localJob = z.strictObject({
 
 export type TitleJob = z.infer<typeof nativeJob> | LocalTitleKey;
 
-export const localTitleJobId = ({ conversationId, turnId }: LocalTitleKey): string =>
-  `local-title-${conversationId}-${turnId}`;
-
 /**
  * One title attempt's work ({@link runTitleJob}) over the injected services, with its writes in
  * transactions of their own: the title with the call's usage event, and a policy denial's audit row.
@@ -633,7 +630,6 @@ export class TitleQueue {
   /** One title job (the `@Processor` calls it). */
   async process(j: Job<TitleJob>): Promise<void> {
     if (!j.data || Object.getPrototypeOf(j.data) !== Object.prototype) return;
-    if (j.name === "local-title") return this.processLocal(j);
     if (j.name !== JOB) return;
     const parsed = nativeJob.safeParse(j.data);
     if (!parsed.success) return;
@@ -647,8 +643,14 @@ export class TitleQueue {
   }
 
   /** The queue scope is payload-derived. Verify it independently before claiming under lock. */
-  private async processLocal(j: Job<TitleJob>): Promise<void> {
+  async processLocal(j: Job<TitleJob>): Promise<void> {
     try {
+      if (
+        j.name !== LOCAL_TITLE_JOB ||
+        !j.data ||
+        Object.getPrototypeOf(j.data) !== Object.prototype
+      )
+        return;
       const parsed = localJob.safeParse(j.data);
       if (!parsed.success || j.id !== localTitleJobId(parsed.data)) return;
       const key = parsed.data;

@@ -10,6 +10,7 @@ import {
   PromptSuggestionQueue,
   PromptSuggestionsModule,
 } from "../conversations/prompt-suggestions.js";
+import { LOCAL_TITLE_JOB } from "../conversations/title-jobs.js";
 import { TITLE_QUEUE, type TitleJob, TitleQueue, TitlesModule } from "../conversations/titles.js";
 import { configuredProcessor } from "../infra/queue/configured-processor.js";
 import { runJob } from "../infra/queue/run-job.js";
@@ -124,7 +125,9 @@ export class TitleProcessor extends WorkerHost<Worker<TitleJob>> {
   }
 
   process(job: Job<TitleJob>): Promise<void> {
-    return runJob(TITLE_QUEUE, job, () => this.titles.process(job));
+    return runJob(TITLE_QUEUE, job, () =>
+      job.name === LOCAL_TITLE_JOB ? this.titles.processLocal(job) : this.titles.process(job),
+    );
   }
 
   @OnWorkerEvent("error")

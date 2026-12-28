@@ -1,6 +1,9 @@
+import { sql } from "kysely";
 import type { LocalTitleCandidate } from "../../../db/kernel-schema.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
+import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
 import type { EventLog } from "../../event-log.js";
+import { LOCAL_TITLE_JOB, localTitleJobId, TITLE_QUEUE } from "../../title-jobs.js";
 import { selectLocalTitleInput } from "../title-input.js";
 import { hasTitleAuthority } from "./title-authority.js";
 import { assessTitleBatch, type TitleBatch } from "./title-batch.js";
@@ -37,7 +40,7 @@ async function completedExchange(
 /** Called under the conversation lock, before mirrorDecision closes the admission.
  * Recording the first successful exchange alone does not authorize a model request. */
 export async function settleTitleBatch(
-  deps: { db: KernelDb; eventLog: Pick<EventLog, "readAfter"> },
+  deps: { outbox: Pick<OutboxService, "add">; db: KernelDb; eventLog: Pick<EventLog, "readAfter"> },
   orgId: string,
   candidate: LocalTitleCandidate,
   batch: Omit<TitleBatch, "treeId" | "turnId">,
@@ -52,10 +55,23 @@ export async function settleTitleBatch(
     result.kind === "success"
       ? await completedExchange(deps.db, deps.eventLog, orgId, conversationId, candidate, result)
       : null;
-  await deps.db
+  const updated = await deps.db
     .updateTable("conversations")
     .set({ local_title_candidate: next && JSON.stringify(next) })
     .where("org_id", "=", orgId)
     .where("id", "=", conversationId)
-    .execute();
+    .where(sql<boolean>`local_title_candidate = ${JSON.stringify(candidate)}::jsonb`)
+    .where("title_attempts", "=", 0)
+    .where(sql<boolean>`title_source IS DISTINCT FROM 'manual'`)
+    .returning("id")
+    .executeTakeFirst();
+  if (!updated || next?.rollout !== "first_exchange") return;
+  const data = { orgId, accountId: next.accountId, conversationId, turnId: next.turnId };
+  await deps.outbox.add({
+    orgId,
+    queue: TITLE_QUEUE,
+    name: LOCAL_TITLE_JOB,
+    jobId: localTitleJobId(data),
+    data,
+  });
 }
