@@ -6,7 +6,6 @@ import {
   type EmbedResult,
   type ExtensionManifest,
   type ExtensionPointRef,
-  type HookScope,
   type ImageGenerateRequest,
   type ImageGenerateResult,
   type ImageRequestHookPayload,
@@ -14,7 +13,6 @@ import {
   isValidImageGenerationInfo,
   type Logger,
   type ModelCallOptions,
-  type ModelCallRequestHookPayload,
   type ModelEmbeddingInfo,
   ModelError,
   type ModelErrorKind,
@@ -22,7 +20,6 @@ import {
   type ModelKind,
   type ModelProvider,
   type ModelRequest,
-  type ModelRequestHookPayload,
   type ModelStreamEvent,
   parseExtensionPoint,
   validateModelCache,
@@ -58,7 +55,16 @@ import { ModelBudgetAdmission, type ModelBudgetSite } from "../models/budget-adm
 import { ModelEnablement, ModelEnablementModule, modelKey } from "../models/enablement.js";
 import { withModelStreamIdle } from "../net/idle-bound.js";
 import { checkEmbeddingInput } from "./context/tokens.js";
-import { type HookDenial, type HookRunner, hookRequestOf } from "./hook-calls.js";
+import type { HookRunner } from "./hook-calls.js";
+import {
+  authorizeChat,
+  authorizeModelRequest,
+  type ChatRequestSite,
+  type LocalTitleDispatch,
+} from "./model-request-policy.js";
+
+export { type ChatRequestSite, ModelRequestDenied } from "./model-request-policy.js";
+
 import { RunExecution } from "./run-execution.js";
 
 /** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
@@ -215,15 +221,21 @@ export type ResolvedModelInfo = Omit<ModelInfo, "kind"> & {
  */
 export type ExpectedKind = "chat" | "embedding" | "image_generation" | "callable";
 
+const localTitleOrg = Symbol("localTitleOrg");
+
 /**
  * A provider bound to one org's call options (`orgId` and the effective config, spec B §5.5): the
- * kernel's callers pass only the signal. Built per `resolve`, never cached; the config stays in
+ * registry checks local title admission before sending. Built per `resolve`, never cached; the config stays in
  * the closure (never on the object, so logging or serialising it shows no secret).
  */
 export interface BoundProvider {
   /** The registry binds an admission check to this provider's organization. */
   checkBudget?(site?: ModelBudgetSite): Promise<void>;
-  stream(req: ModelRequest, opts: { signal: AbortSignal }): AsyncIterable<ModelStreamEvent>;
+  readonly [localTitleOrg]?: string | undefined;
+  stream(
+    req: ModelRequest,
+    opts: { signal: AbortSignal; localTitle?: LocalTitleDispatch },
+  ): AsyncIterable<ModelStreamEvent>;
   /** Present when the provider implements `embed`. */
   embed?(req: EmbedRequest, opts: { signal: AbortSignal }): Promise<EmbedResult>;
   /** Present when the provider implements `generateImage`. */
@@ -277,9 +289,17 @@ function bindProvider(
   embeddingLimit: number | undefined,
 ): BoundProvider {
   const bound: BoundProvider = {
+    [localTitleOrg]: call.orgId,
     ...(checkBudget && { checkBudget }),
     async *stream(req, opts) {
       await assertCallable(req.model);
+      // Recheck after the asynchronous availability checks. No callback crosses the
+      // extension boundary and an abort here has not consumed a provider attempt.
+      if (opts.localTitle) {
+        await opts.localTitle.check(opts.signal);
+        opts.signal.throwIfAborted();
+        opts.localTitle.start();
+      }
       // Every step runs with the model's idle bound: a `ctx.net.fetch` the provider makes for this
       // stream without its own `idleTimeoutMs` waits that long (plus a margin) for the next body
       // chunk, so the idle watchdog, not the transport's 300 s default, ends a silent stream.
@@ -329,47 +349,10 @@ function bindProvider(
   if (isIsolatedPoint(impl)) {
     const stream = bound.stream;
     bound.stream = (req, opts) =>
-      interruptibleStream(opts.signal, (signal) => stream(req, { signal }));
+      interruptibleStream(opts.signal, (signal) => stream(req, { ...opts, signal }));
     inheritIsolatedPoint(impl, bound);
   }
   return bound;
-}
-
-export class ModelRequestDenied extends ApiError {
-  constructor(readonly verdict: HookDenial) {
-    super("model.hook_denied", verdict.reason);
-  }
-}
-
-interface RequestSite {
-  orgId: string;
-  provider: string;
-  model: string;
-  hooks: HookRunner | undefined;
-}
-
-export interface ChatRequestSite extends RequestSite {
-  purpose: ModelCallRequestHookPayload["purpose"] | "eval";
-  scope?: HookScope | null | undefined;
-  budgetSite?: ModelBudgetSite | undefined;
-  step: number;
-  attempt: number;
-}
-
-async function authorizeModelRequest(
-  hooks: HookRunner | undefined,
-  payload: () => ModelRequestHookPayload,
-  signal: AbortSignal,
-  policyOnly = false,
-): Promise<void> {
-  signal.throwIfAborted();
-  if (!hooks?.has("model.request")) return;
-  const request = payload();
-  const verdict = policyOnly
-    ? await hooks.run("model.request", request, signal, { policyOnly: true })
-    : await hooks.run("model.request", request, signal);
-  if (!verdict.allowed) throw new ModelRequestDenied(verdict);
-  signal.throwIfAborted();
 }
 
 /** Opens one provider stream after the exact request has passed policy. */
@@ -382,38 +365,41 @@ export async function prepareModelStream(
   attempt?: { started: boolean },
 ): Promise<(signal: AbortSignal) => AsyncIterable<ModelStreamEvent>> {
   await RunExecution.assertClaim();
-  const { hooks, scope, purpose, budgetSite, ...fields } = site;
-  await authorizeModelRequest(
-    hooks,
-    () => {
-      const payload = { ...fields, request: hookRequestOf(request, log) };
-      return scope && purpose !== "eval"
-        ? { ...scope, ...payload, purpose }
-        : { ...payload, purpose };
-    },
+  const { purpose } = site;
+  const authorized = await authorizeChat(
+    site,
+    request,
     signal,
-    purpose === "eval",
+    provider.checkBudget && provider[localTitleOrg],
+    log,
   );
-  await provider.checkBudget?.(budgetSite ?? scope ?? undefined);
+  await provider.checkBudget?.(authorized.budgetSite);
   signal.throwIfAborted();
   const open = async function* (callSignal: AbortSignal) {
     await RunExecution.assertClaim();
     callSignal.throwIfAborted();
-    const finish = startModelAttempt("chat", purpose, callSignal);
+    let finish: ReturnType<typeof startModelAttempt> | undefined;
+    const start = () => {
+      finish = startModelAttempt("chat", purpose, callSignal);
+      if (attempt) attempt.started = true;
+    };
+    const localTitle = authorized.check && { check: authorized.check, start };
+    if (!localTitle) start();
     let complete = false;
     try {
-      // Mark the attempt after claim validation and cancellation, including a synchronous throw.
-      if (attempt) attempt.started = true;
-      for await (const event of provider.stream(request, { signal: callSignal })) {
+      for await (const event of provider.stream(authorized.request, {
+        signal: callSignal,
+        ...(localTitle && { localTitle }),
+      })) {
         if (event.type === "message_complete" && !complete) {
           complete = true;
           recordModelTokens("chat", purpose, event.usage);
-          finish("completed");
+          finish?.("completed");
         }
         yield event;
       }
     } finally {
-      finish("failed");
+      finish?.("failed");
     }
   };
   return isIsolatedPoint(provider) ? (signal) => interruptibleStream(signal, open) : open;

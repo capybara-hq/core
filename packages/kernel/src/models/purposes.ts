@@ -23,8 +23,8 @@ import { KERNEL_LOGGER } from "../infra/tokens.js";
 import { createZodDto } from "../infra/validation/create-zod-dto.js";
 import { OrgLock } from "../orgs/org-lock.js";
 import { estimateTokens } from "../runtime/context/tokens.js";
-import type { HookDenial } from "../runtime/hook-calls.js";
 import { consumeModelStream, deltaChars } from "../runtime/model-call.js";
+import type { PurposeChatOptions } from "../runtime/model-request-policy.js";
 import {
   type ChatRequestSite,
   type ListedModelInfo,
@@ -34,7 +34,6 @@ import {
   prepareModelStream,
 } from "../runtime/providers.js";
 import { StorageService } from "../storage/storage.service.js";
-import type { ModelBudgetSite } from "./budget-admission.js";
 import { IMAGE_PURPOSE, imagePurposeState } from "./image-usable.js";
 
 /**
@@ -103,14 +102,14 @@ export const KERNEL_PURPOSES: readonly KernelPurpose[] = [
       en: "When enabled, checks for stalled runs using repetition patterns and tool success flags. If unset, only rule-based detection runs.",
     },
   },
-  /** Conversation titles (UI refresh B); unmapped → the conversation's current chat model. */
+  /** Only native chats can fall back to the current chat model. */
   {
     purpose: "title",
     kind: "chat",
     label: { zh: "会话标题", en: "Conversation titles" },
     description: {
-      zh: "为新会话起标题。未设置时，使用会话当前的模型。",
-      en: "Generates titles for new conversations. If unset, the conversation's current model is used.",
+      zh: "为新会话起标题。未设置时，普通会话使用当前模型，本地智能体会话保留原有标题。",
+      en: "Generates titles for new conversations. If unset, chats use their current model and local conversations keep their existing title.",
     },
   },
   /**
@@ -713,9 +712,9 @@ export class ModelPurposesService {
   }
 
   /**
-   * 按用途发一次对话请求：解析映射、按目标模型的声明宽松处理参数（补默认值，与运行时一致），用 `consumeModelStream`
-   * 收完（只有流空闲看门狗）。输出上限取 `min(req.maxOutputTokens, 目标模型的 maxOutputTokens)`。
-   * 请求发出之前的失败原样抛出；发出之后的失败包成 {@link PurposeAttemptError}（带估算用量）。
+   * Make one mapped chat call with sanitized parameters and the model's output cap.
+   * Errors before dispatch pass through. A sent failure yields a PurposeAttemptError.
+   * Local titles require an explicit mapping and a current owner check at both boundaries.
    * `opts.fallback`: the target used when the purpose is not mapped (`model.unconfigured`).
    * `opts.beforeSend`: called with the resolved target and the final request just before sending;
    * what it throws is thrown as is (a pre-send failure, e.g. a denied `model.request` hook).
@@ -727,16 +726,7 @@ export class ModelPurposesService {
     purpose: ChatRequestSite["purpose"],
     req: Omit<ModelRequest, "model" | "params">,
     signal: AbortSignal,
-    opts: {
-      fallback?: PurposeTarget;
-      hooks: ChatRequestSite["hooks"];
-      scope?: ChatRequestSite["scope"];
-      budgetSite?: ModelBudgetSite;
-      step?: number;
-      onDenied?: (verdict: HookDenial) => Promise<void>;
-      beforeSend?: (target: ModelRef, request: ModelRequest) => Promise<void>;
-      paramDefaults?: Record<string, ParamValue>;
-    },
+    options: PurposeChatOptions,
   ): Promise<{
     content: ContentBlock[];
     stopReason: StopReason;
@@ -744,6 +734,10 @@ export class ModelPurposesService {
     provider: string;
     model: string;
   }> {
+    const opts = { ...options };
+    const local = !!opts.scope && "conversationKind" in opts.scope;
+    if (local && opts.fallback !== undefined)
+      throw new Error("Local titles require a mapped model");
     const target = await this.chatTarget(orgId, purpose, opts.fallback);
     const { provider, info } = await this.providers.resolve(orgId, target.model);
     const request: ModelRequest = {
@@ -751,12 +745,11 @@ export class ModelPurposesService {
       model: info.id,
       // undeclared or unfitting defaults are dropped like any other parameter
       params: sanitizeParams(info.parameters, { ...opts.paramDefaults, ...target.params }).value,
-      // 输出上限不超过目标模型自己的上限（与运行时 assembleModelRequest 一致）
       maxOutputTokens: Math.min(req.maxOutputTokens, info.maxOutputTokens),
     };
     const idleMs = info.streamIdleTimeoutMs ?? this.config.get().runtime.streamIdleMs;
     // A persisted loop check intent can outlive a cancelled wait for the final claim.
-    const attempt = purpose === "loop_check" ? { started: false } : undefined;
+    const attempt = local || purpose === "loop_check" ? { started: false } : undefined;
     const stream = await prepareModelStream(
       provider,
       request,
@@ -766,6 +759,7 @@ export class ModelPurposesService {
         purpose,
         hooks: opts.hooks,
         scope: opts.scope,
+        localTitleAccess: opts.localTitleAccess,
         budgetSite: opts.budgetSite,
         step: opts.step ?? 0,
         attempt: 1,

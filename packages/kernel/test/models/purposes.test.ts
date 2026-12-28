@@ -5,10 +5,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
+import type { HookOutcome } from "../../src/extensions/hooks.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { ModelBudgetAdmission } from "../../src/models/budget-admission.js";
 import {
   KERNEL_PURPOSES,
   ModelPurposesService,
+  PurposeAttemptError,
   type PurposeView,
   withDeclaredByNames,
 } from "../../src/models/purposes.js";
@@ -945,5 +948,185 @@ describe("unsetWarning rules", () => {
     await disableOrg("model-eval", ["eval-1", "eval-2", "eval-j"]);
     expect(find(await list(admin, orgUrl()), "vision")?.unsetWarning).toBeNull();
     expect(find(await list(ent, adminUrl()), "vision")?.unsetWarning).toEqual(expected);
+  });
+});
+
+describe("local title requests", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function fixture() {
+    const controller = new AbortController();
+    const scope = {
+      conversationKind: "local",
+      orgId,
+      accountId: adminId,
+      conversationId: "local-conversation",
+      runId: "",
+    } as const;
+    const req: Parameters<typeof chatForOrg>[2] = {
+      system: [{ text: "Title", cache: false }],
+      messages: [{ role: "user", content: [{ type: "text", text: "First exchange" }] }],
+      tools: [],
+      toolChoice: "none",
+      maxOutputTokens: 32,
+    };
+    const order: string[] = [];
+    const localTitleAccess = vi.fn(async () => {
+      order.push("access");
+      return true;
+    });
+    const run = vi.fn(async (): Promise<HookOutcome> => {
+      order.push("policy");
+      return { allowed: true };
+    });
+    const hooks = { has: () => true, run };
+    const budget = vi
+      .spyOn(k.app.get(ModelBudgetAdmission), "check")
+      .mockImplementation(async () => {
+        order.push("budget");
+      });
+    const beforeSend = vi.fn(async () => {
+      order.push("beforeSend");
+    });
+    const onDenied = vi.fn(async () => {});
+    const opts = { scope, hooks, localTitleAccess, beforeSend, onDenied };
+    const send = (overrides: Record<string, unknown> = {}, purpose: "title" | "eval" = "title") =>
+      chatForOrg(orgId, purpose, req, controller.signal, { ...opts, ...overrides });
+    return {
+      controller,
+      scope,
+      req,
+      order,
+      run,
+      localTitleAccess,
+      budget,
+      send,
+      beforeSend,
+      onDenied,
+    };
+  }
+
+  it("checks the actual owner before policy and before opening a mapped title stream", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, order, budget, scope, run, localTitleAccess } = fixture();
+    await expect(send()).resolves.toMatchObject({ model: "eval-j", usage: { inputTokens: 100 } });
+    expect(order).toEqual(["access", "policy", "budget", "beforeSend", "access"]);
+    expect(budget.mock.calls).toEqual([[orgId, { conversationId: scope.conversationId }]]);
+    expect(localTitleAccess).toHaveBeenCalledWith(scope, expect.any(AbortSignal));
+    expect(run).toHaveBeenCalledWith(
+      "model.request",
+      {
+        ...scope,
+        ...J.model,
+        purpose: "title",
+        step: 0,
+        attempt: 1,
+        request: evalModelState().requests[0],
+      },
+      expect.any(AbortSignal),
+    );
+    expect(evalModelState().requests).toHaveLength(1);
+  });
+
+  it("requires the title mapping and rejects native, eval, unguarded and tool overrides", async () => {
+    const { send, scope, req, run, budget } = fixture();
+    await expect(send()).rejects.toMatchObject({ code: "model.unconfigured" });
+    await expect(send({ fallback: J })).rejects.toThrow();
+    await put(ent, adminUrl("title"), J);
+    await put(ent, adminUrl("eval"), J);
+    for (const bad of [
+      { localTitleAccess: undefined },
+      { hooks: undefined },
+      { budgetSite: { evalRunId: "eval" } },
+      { step: 1 },
+      { scope: { ...scope, orgId: "different" } },
+      { scope: { ...scope, accountId: "" } },
+      { scope: { ...scope, conversationId: "" } },
+      { scope: { ...scope, runId: "other" } },
+      { scope: { ...scope, agentId: "other" } },
+      { scope: { ...scope, parent: {} } },
+    ])
+      await expect(send(bad)).rejects.toThrow();
+    await expect(send({}, "eval")).rejects.toThrow();
+    req.toolChoice = "auto";
+    await expect(send()).rejects.toThrow();
+    req.toolChoice = "none";
+    req.tools = [{ name: "read", description: "Read files", inputSchema: {} }];
+    await expect(send()).rejects.toThrow();
+    expect(run).not.toHaveBeenCalled();
+    expect(budget).not.toHaveBeenCalled();
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it("keeps rejected requests out of policy, budget and dispatch as appropriate", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, order, localTitleAccess, run, budget, onDenied } = fixture();
+    localTitleAccess.mockResolvedValueOnce(false);
+    await expect(send()).rejects.toThrow();
+    expect(order).toEqual([]);
+    run.mockResolvedValueOnce({
+      allowed: false,
+      plugin: "policy",
+      reason: "Denied",
+      cause: "deny",
+    });
+    await expect(send()).rejects.toMatchObject({ code: "model.hook_denied" });
+    expect(onDenied).toHaveBeenCalledOnce();
+    expect(budget).not.toHaveBeenCalled();
+    budget.mockRejectedValueOnce(new Error("over budget"));
+    await expect(send()).rejects.toThrow("over budget");
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it("does not bill a model disabled after policy or an abort during the last access check", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, beforeSend, controller, localTitleAccess } = fixture();
+    beforeSend.mockImplementationOnce(async () => {
+      vi.spyOn(k.app.get(ProviderRegistry), "platformAllows").mockResolvedValueOnce(false);
+    });
+    await expect(send()).rejects.toMatchObject({ code: "agent.model_unavailable" });
+    expect(localTitleAccess).toHaveBeenCalledOnce();
+    localTitleAccess.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(send()).rejects.not.toBeInstanceOf(PurposeAttemptError);
+    expect(localTitleAccess).toHaveBeenCalledTimes(3);
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it("does not send mutations made to the original request after policy", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, req, beforeSend } = fixture();
+    beforeSend.mockImplementationOnce(async () => {
+      req.messages.push({ role: "user", content: [{ type: "text", text: "unreviewed" }] });
+      req.tools.push({ name: "read", description: "Read files", inputSchema: {} });
+    });
+    await send();
+    expect(evalModelState().requests[0]?.messages).toEqual([req.messages[0]]);
+    expect(evalModelState().requests[0]?.tools).toEqual([]);
+  });
+
+  it("does not bill lost access or cancellation before dispatch, but accounts for a sent failure", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, controller, localTitleAccess, beforeSend } = fixture();
+    localTitleAccess.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(send()).rejects.not.toBeInstanceOf(PurposeAttemptError);
+    expect(beforeSend).toHaveBeenCalledOnce();
+    expect(evalModelState().requests).toHaveLength(0);
+    evalModelState().failures.push(new Error("failed after opening"));
+    await expect(send()).rejects.toMatchObject({
+      name: "PurposeAttemptError",
+      provider: "model-eval",
+      model: "eval-j",
+      tokens: expect.any(Number),
+    });
+    beforeSend.mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    await expect(send()).rejects.not.toBeInstanceOf(PurposeAttemptError);
+    expect(evalModelState().requests).toHaveLength(1);
   });
 });
