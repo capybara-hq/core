@@ -11,6 +11,7 @@ import {
 } from "../src/components/shell/use-invalidation-stream";
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
 import { keys } from "../src/lib/query/keys";
+import { isReceiptPage } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery, moreGroupsQuery } from "../src/lib/query/shell";
 import { useShellNotifications } from "../src/lib/use-shell-notifications";
 import { json, stubApi } from "./support/api";
@@ -358,6 +359,42 @@ describe("useInvalidationStream", () => {
     act(() => last().emit("open"));
     expect(result.current.connected).toBe(true);
     expect(invalidated(spy)).toEqual(keysJson(kinds));
+  });
+
+  it("only marks a pure receipt batch, and a stream drop interrupts retention", async () => {
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () => json(200, { groups: [], next: null }),
+    });
+    const query = conversationGroupsQuery("o1");
+    const { qc } = mount(() => {
+      useInvalidationStream("o1");
+      return useQuery(query);
+    });
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    const check = async (batch: HintKind[], soft: boolean) => {
+      calls.length = 0;
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await act(async () => {
+        for (const kind of batch) last().emit("hint", { kind });
+        await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+      });
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+      expect(calls).toHaveLength(1);
+      const data = qc.getQueryData<object>(query.queryKey);
+      expect(data).toBeDefined();
+      expect(data && isReceiptPage(data)).toBe(soft);
+    };
+    await check(["conversation-read", "conversation-state"], false);
+    await check(["conversation-state", "conversation-read"], false);
+    await check(["conversation-read", "conversation-read"], true);
+    act(() => last().drop());
+    expect(qc.getQueryState(query.queryKey)?.isInvalidated).toBe(true);
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    const data = qc.getQueryData<object>(query.queryKey);
+    expect(data && isReceiptPage(data)).toBe(false);
   });
 
   it("a conversation hint refreshes only the stream org's groups", async () => {

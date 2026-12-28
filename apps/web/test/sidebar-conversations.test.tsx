@@ -15,7 +15,7 @@ import { hintKeys } from "../src/components/shell/use-invalidation-stream";
 import { sidebarProps } from "../src/dev/catalog/shell-fixture";
 import type { ConversationGroupsPage } from "../src/lib/conversations";
 import { keys } from "../src/lib/query/keys";
-import { refreshReadPositions } from "../src/lib/query/read-refresh";
+import { interruptReadRefresh, refreshReadPositions } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery } from "../src/lib/query/shell";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import { Link, router } from "./support/navigation";
@@ -1661,7 +1661,7 @@ it("rechecks unread replies across the first and expanded pages on foreground re
 });
 
 describe("owner read refresh of an expanded location", () => {
-  async function expanded() {
+  async function expanded(useClock = false) {
     let read = false;
     const more: ((r: Response) => void)[] = [];
     const list = () =>
@@ -1686,6 +1686,7 @@ describe("owner read refresh of an expanded location", () => {
     await user.click(await screen.findByRole("button", { name: "会话操作：Earlier" }));
     const item = await screen.findByRole("menuitem", { name: "重命名" });
     item.focus();
+    if (useClock) vi.useFakeTimers({ shouldAdvanceTime: true });
     read = true;
     const refresh = () => act(() => refreshReadPositions(client, "o1"));
     refresh();
@@ -1714,6 +1715,61 @@ describe("owner read refresh of an expanded location", () => {
     await act(async () => more[0]?.(list()));
     expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
   });
+
+  it("discards the held continuation and ignores a late reply when its stream disconnects", async () => {
+    const { item, more, list } = await expanded();
+    expect(item.isConnected).toBe(true);
+    act(() => interruptReadRefresh(client, "o1"));
+    await vi.waitFor(() => expect(item.isConnected).toBe(false));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+  });
+
+  it("bounds a delayed continuation even if another receipt arrives", async () => {
+    try {
+      const { item, more, refresh, list } = await expanded(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(item.isConnected).toBe(true);
+      refresh();
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      expect(item.isConnected).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(item.isConnected).toBe(false);
+      await act(async () => more[1]?.(list()));
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      expect(screen.getByRole("button", { name: "再显示 1 个" }).hasAttribute("disabled")).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["offline", "pagehide", "visibilitychange"])(
+    "retires the previous request on %s and accepts a new expansion",
+    async (event) => {
+      const { item, more, list } = await expanded();
+      act(() => {
+        const target = event === "visibilitychange" ? document : window;
+        target.dispatchEvent(new Event(event));
+      });
+      expect(item.isConnected).toBe(false);
+      if (event === "offline")
+        act(() => {
+          window.dispatchEvent(new Event("online"));
+        });
+      await userEvent.setup().click(await screen.findByRole("button", { name: "再显示 1 个" }));
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      await act(async () => more[0]?.(list()));
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      await act(async () => more[1]?.(list()));
+      expect(await screen.findByRole("link", { name: "Earlier" })).toBeTruthy();
+    },
+  );
 
   it("drops held rows on a failed continuation", async () => {
     const { item, more } = await expanded();

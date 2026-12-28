@@ -137,11 +137,20 @@ export function useLocationPages(
   const qc = useQueryClient();
   const [state, setState] = useState<State | null>(null);
   const [held, setHeld] = useState<State>();
+  const generation = useRef(0);
   // Bound retention even if a continuation hangs or the same owner sends
   // repeated receipts. No extension of the deadline for a newer read.
   useEffect(() => {
     if (!held) return;
-    const drop = () => setHeld(undefined);
+    const drop = () => {
+      // Reject even replies delivered before React cleans up the effect. A
+      // manual retry must never join the abandoned continuation's promise.
+      generation.current++;
+      setHeld(undefined);
+      setState((s) =>
+        s?.receipt && s.rechecking ? { ...s, rechecking: false, wanted: s.depth } : s,
+      );
+    };
     const timer = setTimeout(drop, 5000);
     window.addEventListener("offline", drop);
     window.addEventListener("pagehide", drop);
@@ -192,12 +201,14 @@ export function useLocationPages(
   useEffect(() => {
     if (!ready || retired || snapshot.wanted === snapshot.depth) return;
     let current = true;
-    const valid = () => current;
+    const attempt = generation.current;
+    const valid = () => current && attempt === generation.current;
     const checked = (key: string, signature: string) => {
-      if (current)
+      if (valid())
         setHeld((previous) => (previous?.shapes.get(key) === signature ? previous : undefined));
     };
-    void load(qc, orgId, search, snapshot, snapshot.wanted, valid, checked)
+    const version = `${snapshot.version}/${attempt}`;
+    void load(qc, orgId, search, { ...snapshot, version }, snapshot.wanted, valid, checked)
       .then((result) => {
         if (!valid()) return;
         if (!result) {

@@ -1,4 +1,4 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 import { invalidateLive } from "./client";
 import { keys } from "./keys";
 
@@ -9,13 +9,18 @@ const refreshing = new WeakSet<object>();
 const receipts = new WeakSet<object>();
 export const isReceiptPage = (page: object) => receipts.has(page);
 
+function activeGroups(qc: QueryClient, queryKey: readonly unknown[]) {
+  // query-exempt: a cache filter for mounted groups, not a query definition
+  return qc.getQueryCache().findAll({ queryKey, type: "active" });
+}
+
 export async function readGroupPage<T extends object>(
   client: QueryClient,
   key: readonly unknown[],
   signal: AbortSignal,
   load: () => Promise<T>,
 ): Promise<T> {
-  const query = client.getQueryCache().find({ queryKey: key, exact: true });
+  const query = client.getQueryCache().get(hashKey(key));
   const receipt = !!query && launching.delete(query);
   if (query) {
     if (receipt) refreshing.add(query);
@@ -31,7 +36,7 @@ export async function readGroupPage<T extends object>(
  * Strong invalidations always win, including one already in flight. */
 export function refreshReadPositions(qc: QueryClient, orgId: string) {
   const queryKey = keys.org(orgId).conversationGroupsAll();
-  const active = qc.getQueryCache().findAll({ queryKey, type: "active" });
+  const active = activeGroups(qc, queryKey);
   const eligible = active.filter(
     (q) =>
       q.queryKey.length === queryKey.length + 1 &&
@@ -63,10 +68,9 @@ export function refreshReadPositions(qc: QueryClient, orgId: string) {
 /** A stream break ends receipt-only retention even before reconnect. */
 export function interruptReadRefresh(qc: QueryClient, orgId: string) {
   const queryKey = keys.org(orgId).conversationGroupsAll();
-  for (const q of qc.getQueryCache().findAll({ queryKey, type: "active" })) {
+  for (const q of activeGroups(qc, queryKey)) {
     if (!refreshing.delete(q) || q.state.isInvalidated) continue;
-    const target = { queryKey: q.queryKey, exact: true };
-    void qc.cancelQueries(target);
-    void qc.invalidateQueries({ ...target, refetchType: "none" });
+    void qc.cancelQueries({ queryKey: q.queryKey, exact: true });
+    void qc.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: "none" });
   }
 }

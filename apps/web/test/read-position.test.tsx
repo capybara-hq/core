@@ -1,5 +1,5 @@
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { keys } from "../src/lib/query/keys";
 import { bodyOf, json, noContent, stubApi } from "./support/api";
 import {
@@ -12,6 +12,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { preloadRoute } from "./support/query";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 vi.mock("next/navigation", () => ({ useParams: () => ({ conversationId: "c1" }) }));
@@ -25,6 +26,8 @@ const disconnected = vi.fn();
 let observer: unknown;
 let target: Element | undefined;
 let visible: (() => void) | undefined;
+
+beforeAll(() => preloadRoute("/chat/c1"));
 
 beforeEach(() => {
   resetNavigation("/chat/c1");

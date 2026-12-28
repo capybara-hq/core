@@ -28,11 +28,10 @@ export function invalidateLive(
     type: "active",
     predicate: (q) => q.state.data === undefined,
   };
-  const filter: QueryFilters = refreshing
-    ? { queryKey, predicate: (q) => !refreshing.has(q.queryHash) }
-    : { queryKey };
-  if (!qc.isFetching({ ...first, queryKey })) void qc.invalidateQueries(filter);
-  else void qc.cancelQueries({ ...first, queryKey }).then(() => qc.invalidateQueries(filter));
+  const filter: QueryFilters = refreshing ? { predicate: (q) => !refreshing.has(q.queryHash) } : {};
+  const invalidate = () => qc.invalidateQueries({ ...filter, queryKey });
+  if (!qc.isFetching({ ...first, queryKey })) void invalidate();
+  else void qc.cancelQueries({ ...first, queryKey }).then(invalidate);
 }
 
 /** A kernel error as it crosses the server -> client boundary (plain, serializable). */
