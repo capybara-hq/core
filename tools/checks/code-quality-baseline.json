@@ -1479,10 +1479,6 @@
   "packages/kernel/src/extensions/isolated/pg-sql-guard.ts": {
     "complexFunctions": 2
   },
-  "packages/kernel/src/extensions/isolated/pg-upstream.ts": {
-    "lines": 888,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/extensions/isolated/rpc-frame.ts": {
     "complexFunctions": 2
   },
@@ -1491,10 +1487,6 @@
   },
   "packages/kernel/src/extensions/isolated/s3-request-handler.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/extensions/isolated/sandbox.ts": {
-    "lines": 814,
-    "complexFunctions": 1
   },
   "packages/kernel/src/extensions/isolated/status.ts": {
     "nestedTernaries": 3
