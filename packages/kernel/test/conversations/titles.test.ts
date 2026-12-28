@@ -21,6 +21,7 @@ import {
   TITLE_PROMPT,
   TITLE_QUEUE,
   TitleGenerator,
+  type TitleJob,
   TitleQueue,
   titleAttemptDue,
   titleExcerpt,
@@ -193,6 +194,66 @@ describe("title job (kernel, fake model)", () => {
       expect(run).toHaveBeenCalledTimes(1);
     } finally {
       run.mockRestore();
+    }
+  });
+
+  it("routes only a bound local key in the resolved org and leaves a native row untouched", async () => {
+    const conversationId = await createConv(owner.req, orgId, agentId);
+    const queue = k.app.get<Queue>(getQueueToken(TITLE_QUEUE));
+    const processor = k.app.get(TitleProcessor);
+    const key = { conversationId, turnId: randomUUID(), orgId, accountId: ownerId };
+    const id = `local-title-${conversationId}-${key.turnId}`;
+    const local = vi.spyOn(k.app.get(TitleGenerator), "runLocal");
+    const native = vi.spyOn(k.app.get(TitleGenerator), "run");
+    const send = (name: string, data: unknown, jobId?: string) =>
+      processor.process(new Job<TitleJob>(queue, name, data as TitleJob, {}, jobId));
+    try {
+      const attempt = { conversationId, attempt: 0 };
+      const nativeId = titleJobId(conversationId, 0);
+      await send("title", key, id);
+      await send("title", attempt, id);
+      await send("title", { ...attempt, ...key }, nativeId);
+      await send("title", { conversationId, attempt: -1 }, titleJobId(conversationId, -1));
+      await send("unknown", attempt, nativeId);
+      await send("unknown", key, id);
+      await send("local-title", attempt, nativeId);
+      await send("local-title", key);
+      await send("local-title", key, nativeId);
+      await send("local-title", key, `local-title-${conversationId}-${randomUUID()}`);
+      await send("local-title", { ...key, orgId: randomUUID() }, id);
+      await send("local-title", { ...key, accountId: "invalid" }, id);
+      await send("local-title", { ...key, prompt: "secret" }, id);
+      await send("local-title", Object.create(key), id);
+      await send("local-title", null, id);
+      const missing = randomUUID();
+      await send(
+        "local-title",
+        { ...key, conversationId: missing },
+        `local-title-${missing}-${key.turnId}`,
+      );
+      await withOrgScope(randomUUID(), () =>
+        k.app.get(TitleQueue).process(new Job(queue, "local-title", key, {}, id)),
+      );
+      expect(local).not.toHaveBeenCalled();
+      expect(native).not.toHaveBeenCalled();
+
+      await send("local-title", key, id);
+      expect(local).toHaveBeenCalledTimes(1);
+      expect(local.mock.calls[0]?.[0]).toEqual(key);
+      expect(native).not.toHaveBeenCalled();
+      expect((await convRow(conversationId)).title_attempts).toBe(0);
+      expect(await titleUsage(conversationId)).toEqual([]);
+
+      let scope: ReturnType<typeof currentScope>;
+      local.mockImplementationOnce(async () => {
+        scope = currentScope();
+        throw new Error("secret provider input");
+      });
+      await expect(send("local-title", key, id)).rejects.toThrow(/^Local title job failed$/);
+      expect(scope).toEqual({ kind: "org", orgId });
+    } finally {
+      local.mockRestore();
+      native.mockRestore();
     }
   });
 

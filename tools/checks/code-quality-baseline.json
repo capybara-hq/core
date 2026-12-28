@@ -448,11 +448,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 4
   },
-  "apps/web/src/components/config-form/model.ts": {
-    "lines": 1270,
-    "complexFunctions": 8,
-    "nestedTernaries": 13
-  },
   "apps/web/src/components/config-form/org.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -857,10 +852,6 @@
   "packages/design/src/display/pull-refresh.tsx": {
     "nestedTernaries": 1
   },
-  "packages/design/src/display/schedule-calendar.tsx": {
-    "lines": 1223,
-    "nestedTernaries": 2
-  },
   "packages/design/src/display/step-list.tsx": {
     "nestedTernaries": 1
   },
@@ -1095,10 +1086,6 @@
   "packages/kernel/src/agents/agent-profile.service.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/agents/agents.service.ts": {
-    "lines": 1289,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/agents/definition.ts": {
     "nestedTernaries": 1
   },
@@ -1285,10 +1272,6 @@
     "lines": 3450,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/conversations/attachments.service.ts": {
-    "lines": 1254,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/conversations/conversations.controller.ts": {
     "lines": 985
   },
@@ -1457,10 +1440,6 @@
   },
   "packages/kernel/src/extensions/bootstrap-packages.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/extensions/bootstrap.ts": {
-    "lines": 1367,
-    "complexFunctions": 2
   },
   "packages/kernel/src/extensions/config-hash.ts": {
     "nestedTernaries": 1
@@ -1667,9 +1646,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
-  "packages/kernel/src/extensions/permissions.service.ts": {
-    "lines": 1235
-  },
   "packages/kernel/src/extensions/plugin-guides.ts": {
     "lines": 870
   },
@@ -1786,7 +1762,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/models/purposes.ts": {
-    "lines": 812
+    "lines": 802
   },
   "packages/kernel/src/net/model-routes.ts": {
     "complexFunctions": 1,
@@ -1962,7 +1938,7 @@
     "nestedTernaries": 1
   },
   "packages/kernel/src/runtime/providers.ts": {
-    "lines": 1159,
+    "lines": 1141,
     "complexFunctions": 1,
     "nestedTernaries": 2
   },
@@ -2052,11 +2028,6 @@
   },
   "packages/kernel/src/sandbox/network-grants.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/sandbox/operation-authority.ts": {
-    "lines": 1275,
-    "complexFunctions": 3,
-    "nestedTernaries": 6
   },
   "packages/kernel/src/sandbox/permission-authority-lock.ts": {
     "complexFunctions": 1
@@ -2224,11 +2195,6 @@
     "nestedTernaries": 5
   },
   "packages/kernel/src/tools/questions.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/tools/registry.ts": {
-    "lines": 1245,
-    "complexFunctions": 1,
     "nestedTernaries": 1
   },
   "packages/kernel/src/tools/result-images.ts": {
@@ -2705,11 +2671,6 @@
   },
   "tools/dev/src/runtime-ab/occurrence.ts": {
     "nestedTernaries": 3
-  },
-  "tools/dev/src/runtime-ab/report.ts": {
-    "lines": 1261,
-    "complexFunctions": 6,
-    "nestedTernaries": 5
   },
   "tools/dev/src/runtime-ab/stream.ts": {
     "nestedTernaries": 1

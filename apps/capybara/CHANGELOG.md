@@ -1,5 +1,21 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.273
+
+### Patch Changes
+
+- 53077a3: Keep the sticky section navigation opaque as rows scroll underneath. Reveal keyboard focus
+  clear of the fading edges in narrow settings and list pages.
+- b6e8199: Keep a selected option's keyboard focus ring quiet when a click or tap opens a select.
+  Keyboard navigation still shows focus, and opening the menu keeps its scroll position.
+  Use 36px single-line touch options in floating Web selects.
+- 1245b4a: Keep keyboard focus on the retry action when manual context compaction fails in a conversation.
+- 5eab92c: Keep composer controls in place during a tap so a newly arrived suggestion cannot take the tap.
+- Updated dependencies [44e7f7b]
+- Updated dependencies [2550624]
+- Updated dependencies [5b6be44]
+  - @capybara-hq/kernel@0.1.0-rc.238
+
 ## 0.1.0-rc.272
 
 ### Patch Changes

@@ -602,7 +602,9 @@ describe("references, archive and the Platform tool", () => {
 describe("retention and deletion", () => {
   it("retention expires an external conversation as a chat and owes its deleted call", async () => {
     const ext = await external("Old session");
-    await sql`UPDATE capybara.conversations SET updated_at = now() - interval '60 days'
+    const candidate = { accountId: ownerId, deviceId: device, turnId: "turn", modeId: "mode" };
+    await sql`UPDATE capybara.conversations SET local_title_candidate=${JSON.stringify(candidate)}::jsonb,
+      updated_at = now() - interval '60 days'
       WHERE id = ${ext}`.execute(raw);
     await sql`UPDATE capybara.conversation_events SET created_at = now() - interval '60 days'
       WHERE conversation_id = ${ext}`.execute(raw);
@@ -620,10 +622,11 @@ describe("retention and deletion", () => {
     }
     const row = await db
       .selectFrom("conversations")
-      .select("deleted_at")
+      .select(["deleted_at", "local_title_candidate"])
       .where("id", "=", ext)
       .executeTakeFirstOrThrow();
     expect(row.deleted_at).not.toBeNull();
+    expect(row.local_title_candidate).toBeNull();
     expect(await owedNames(ext)).toContain("external-deleted");
     expect((await list(owner)).map((r) => r.id)).not.toContain(ext);
   });

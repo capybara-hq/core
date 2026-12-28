@@ -4,7 +4,7 @@ import type {
   ConversationTargetInfo,
   TargetOption,
 } from "@capybara-hq/plugin-sdk";
-import type { ExternalRef } from "../../../db/kernel-schema.js";
+import type { ExternalRef, LocalTitleCandidate } from "../../../db/kernel-schema.js";
 import type { ConversationDevices } from "../../../devices/conversation-devices.js";
 import type { DeviceProjectsService } from "../../../devices/device-projects.service.js";
 import { ApiError } from "../../../errors.js";
@@ -263,6 +263,12 @@ export async function createConversationTx(
   const root = project?.path ?? `~/.capybara/workspace/${deviceId}`;
   await checkLocalLaunch(deps.db.db, conv, req, root, option);
   const title = titleOf(req.text);
+  const modeId = randomUUID();
+  const turnId = randomUUID();
+  const localPerson = launch && req.extension === "local-agents";
+  const candidate: LocalTitleCandidate | null = localPerson
+    ? { accountId, deviceId, modeId, turnId }
+    : null;
   // kept with the target: every delivery of the start (a retry, the stall sweep's) reads them
   const mode = launch?.mode ?? req.mode;
   const options = {
@@ -282,6 +288,7 @@ export async function createConversationTx(
       project_name: project?.name ?? null,
       project_path: project?.path ?? null,
       title,
+      local_title_candidate: candidate && JSON.stringify(candidate),
       title_source: title === null ? null : "generated",
       create_request_id: req.clientMessageId,
       create_request_hash: externalRequestHash(req),
@@ -304,8 +311,7 @@ export async function createConversationTx(
     .returning("id")
     .executeTakeFirst();
   if (!row) return undefined;
-  const modeId = randomUUID();
-  if (launch && req.extension === "local-agents") {
+  if (localPerson) {
     const evidence = {
       accountId,
       deviceId,
@@ -341,12 +347,12 @@ export async function createConversationTx(
       type: "external_user_message",
       idemKey: userMessageIdemKey(req.clientMessageId),
       payload: {
-        messageId: randomUUID(),
+        messageId: turnId,
         clientMessageId: req.clientMessageId,
         text: req.text,
         interrupt: false,
         deliverySeq: 1,
-        ...(req.extension === "local-agents" && { localAuthority: { modeId } }),
+        ...(localPerson && { localAuthority: { modeId } }),
       },
     },
   ]);

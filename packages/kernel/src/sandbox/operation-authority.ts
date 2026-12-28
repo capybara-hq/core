@@ -1,175 +1,48 @@
-import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
-import {
-  type DeviceProviderDeclarations,
-  type OperationRules,
-  type PermissionProfile,
-  parseOperationRules,
-  SandboxScopeDeniedError,
-  validatePrivateHost,
-} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
-import { hasUnattendedTaskRun } from "../automations/unattended.js";
-import {
-  ACTOR_DEVICE_ACCESS_REASON,
-  ACTOR_NOT_DEVICE_OWNER_REASON,
-  type PermissionContextV2,
-  PermissionContextV2Schema,
-  permissionCodePointCompare,
-} from "../conversations/events.js";
-import {
-  PermissionProfileStore,
-  type PermissionRoot,
-} from "../conversations/permission-profile-store.js";
-import { coversExpansion, liveDelegation } from "../devices/live-delegation.js";
-import { requireEnrollment, serverAllows } from "../devices/owner-consent.js";
-import { PROJECT_CONFIRMATION_REQUIRED } from "../devices/project-confirmation.js";
-import { canonicalRoot } from "../devices/working-root.js";
-import { ApiError } from "../errors.js";
+import type { PermissionContextV2 } from "../conversations/events.js";
+import { PermissionProfileStore } from "../conversations/permission-profile-store.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import {
   TransactionHost,
   withTransactionFencePrelude,
 } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { hostGrantable } from "./device-sandbox.js";
-import { DEFAULT_ALLOWED_PROFILES } from "./device-sandbox-settings.js";
-import {
-  type KernelReadMethod,
-  type KernelReadTarget,
-  KernelReadUnsupported,
-  kernelReadCovering,
-  kernelReadRoute,
-} from "./kernel-read.js";
-import { coversHost } from "./modes.js";
+import type { KernelReadMethod, KernelReadTarget } from "./kernel-read.js";
 import { NetworkGrants } from "./network-grants.js";
 import {
-  EscalationGrantMissingError,
-  type ExecutionGrants,
-  isExecutionMethod,
-  parseStartingExecutionGrants,
-} from "./operation-authority-types.js";
+  checkActiveMember,
+  readAuthoritySnapshot,
+  readPreviewLocked,
+  readSubjectFor,
+  readWorkingRootFor,
+} from "./operation-authority/base-scope.js";
 import {
-  assertNetworkCapability,
-  baselineRules,
-  OperationRulesService,
-} from "./operation-rules.js";
-import {
-  authorityVectorFor,
-  PermissionAuthorityEpochStore,
-} from "./permission-authority-epochs.js";
-import { assertAuthorityHeld, PermissionAuthorityLock } from "./permission-authority-lock.js";
-import {
-  PermissionAdmissionUnavailable,
-  type PermissionAvailability,
-  type PermissionAvailabilityCause,
-} from "./permission-availability.js";
-import { confirmedOwnerCall, PermissionCallGrants } from "./permission-call-grants.js";
+  resolveBrowseScope,
+  resolveKernelReadScope,
+} from "./operation-authority/browse-and-read.js";
+import { readPermissionContextLocked } from "./operation-authority/context.js";
+import { resolveInvocationAdmission } from "./operation-authority/invocation.js";
+import { buildOperationScope } from "./operation-authority/rules.js";
+import type {
+  BrowseContext,
+  OperationAuthorityHost,
+  SandboxAuthorityOperation,
+  SnapshotOptions,
+} from "./operation-authority/types.js";
+import type { ExecutionGrants } from "./operation-authority-types.js";
+import { OperationRulesService } from "./operation-rules.js";
+import { PermissionAuthorityEpochStore } from "./permission-authority-epochs.js";
+import { PermissionAuthorityLock } from "./permission-authority-lock.js";
+import { PermissionCallGrants } from "./permission-call-grants.js";
 import type { PermissionCallRef, PermissionReviewSnapshot } from "./permission-call-types.js";
 import { PermissionConfigPublication } from "./permission-config-publication.js";
-import type { AppliedEnvironment } from "./permission-context-types.js";
-import {
-  type PermissionContextSubject,
-  PermissionContextSubjectChanged,
-} from "./permission-context-types.js";
-import { hostsWithinOuter, PermissionFacts, permissionScopeHash } from "./permission-facts.js";
-import {
-  ESCALATION_UNATTENDED_WHY,
-  escalationCeilingWhy,
-  escalationRuntimeWhy,
-  normalizePermissionExpansion,
-  runtimeWriteRootRefusal,
-  withinDirectory,
-} from "./review/permission-candidate.js";
-import { ruleCapRefusal } from "./rule-caps.js";
+import type { PermissionContextSubject } from "./permission-context-types.js";
+import { PermissionFacts } from "./permission-facts.js";
 import type { SandboxUseContext } from "./use-context.js";
-export type SandboxAuthorityOperation =
-  | "exec"
-  | "readFile"
-  | "writeFile"
-  | "stat"
-  | "list"
-  | "scan"
-  | "backgroundStart";
-/** PermissionFacts withholds wider, pending and unrepresentable installations. The
- * remaining instance boundary is already a subset of the target. Combining their patterns
- * can exceed the wire limit even when both represent exactly the same destinations. */
-function installedNetwork(
-  target: PermissionReviewSnapshot["policy"]["network"],
-  outer: AppliedEnvironment["outerNetwork"] | undefined,
-) {
-  if (!outer) return { kind: "allowlist" as const, hosts: [] };
-  if (outer.kind === "host-environment" || outer.kind === "open-public") return target;
-  return { kind: "allowlist" as const, hosts: outer.kind === "none" ? [] : [...outer.hosts] };
-}
 
-const UNPROVED_ENVIRONMENT =
-  "The device's installed environment is not verified yet; it is checked when the device starts";
-/**
- * A device state for which the recorded context carries no scope and admission refuses. An
- * `unsupported` state carries its cause, from which admission renders the model's text (R9); the
- * recorded context keeps only the state and the reason.
- */
-type WithheldScope =
-  | { state: "unsupported"; reason: string; cause: PermissionAvailabilityCause }
-  | { state: "unprobed"; reason: string };
-const RUNTIME_CAUSE: PermissionAvailabilityCause = { kind: "runtime" };
-/** Context and admission require the same installed environment. */
-function withheldScope(input: {
-  availability: PermissionAvailability;
-  workingRoot: string;
-  projectPath: string | null;
-  applied: AppliedEnvironment | null;
-}): WithheldScope | null {
-  const { availability, applied } = input;
-  if (availability.state === "unprobed") return { state: "unprobed", reason: availability.reason };
-  if (availability.state === "unsupported")
-    return {
-      state: "unsupported",
-      reason: availability.reason,
-      cause: availability.cause ?? RUNTIME_CAUSE,
-    };
-  if (
-    applied === null ||
-    (input.projectPath === null && input.workingRoot !== applied.roots.workspace)
-  )
-    return { state: "unprobed", reason: UNPROVED_ENVIRONMENT };
-  return null;
-}
-/** Why a device with an owner works nowhere: its working root is one the machine refuses. */
-const OWNER_ROOT_REFUSED =
-  "The conversation's project directory is one this computer never lets the agent write (a system, secret or protected directory); choose another project";
-/** The write roots of owner rules as a list (an owner device's rules never name `instance`). */
-const writableOf = (rules: OperationRules): string[] =>
-  rules.writeRoots === "instance" ? [] : [...rules.writeRoots];
-/** An absolute, normalized posix path without a trailing `/` (except `/` itself). */
-const instanceRoots = (workingRoot: string): string[] =>
-  [...new Set(["/", workingRoot])].sort(permissionCodePointCompare);
-const plainAbsolute = (p: string): boolean =>
-  posix.isAbsolute(p) && posix.normalize(p) === p && (p === "/" || !p.endsWith("/"));
-/** Build provider rules only from locked facts and the exact call decision. */
-export function operationRulesFor(
-  declarations: DeviceProviderDeclarations,
-  network: { kind: "open-public" | "allowlist"; hosts: readonly string[] },
-  writeRoots: readonly string[],
-  privateHosts: readonly string[],
-  outsideSandbox = false,
-): OperationRules {
-  const baseline = baselineRules(declarations, network);
-  if (outsideSandbox && (!declarations.owner || !declarations.outsideSandbox))
-    throw new ApiError("forbidden", "This provider cannot run outside the sandbox");
-  if (!declarations.owner) return baseline;
-  const hosts = declarations.privateHosts ? privateHosts : [];
-  const full = ruleCapRefusal({ writeRoots, privateHosts: hosts });
-  if (full !== null) throw new ApiError("forbidden", full);
-  return parseOperationRules({
-    ...baseline,
-    writeRoots: [...new Set(writeRoots)].sort(permissionCodePointCompare),
-    privateHosts: [...new Set(hosts)].sort(permissionCodePointCompare),
-    ...(outsideSandbox && { outsideSandbox: true }),
-  });
-}
+export { operationRulesFor } from "./operation-authority/rules.js";
+export type { SandboxAuthorityOperation } from "./operation-authority/types.js";
+
 @Injectable()
 export class SandboxOperationAuthority {
   constructor(
@@ -184,6 +57,48 @@ export class SandboxOperationAuthority {
     @Inject(PermissionAuthorityEpochStore) private readonly epochs: PermissionAuthorityEpochStore,
     @Inject(OperationRulesService) private readonly rules: OperationRulesService,
   ) {}
+
+  /** Live adapter for submodules; reads dependencies lazily and routes seams through `this`. */
+  private host(): OperationAuthorityHost {
+    const self = this;
+    return {
+      get callGrants() {
+        return self.callGrants;
+      },
+      get publication() {
+        return self.publication;
+      },
+      get db() {
+        return self.db;
+      },
+      get txHost() {
+        return self.txHost;
+      },
+      get profiles() {
+        return self.profiles;
+      },
+      get facts() {
+        return self.facts;
+      },
+      get grants() {
+        return self.grants;
+      },
+      get locks() {
+        return self.locks;
+      },
+      get epochs() {
+        return self.epochs;
+      },
+      get rules() {
+        return self.rules;
+      },
+      isActiveMember: (orgId, accountId) => self.isActiveMember(orgId, accountId),
+      subjectFor: (ctx) => self.subjectFor(ctx),
+      snapshot: (ctx, call, signal, captureGrant, opts) =>
+        self.snapshot(ctx, call, signal, captureGrant, opts),
+    };
+  }
+
   /**
    * Owner project browsing has no conversation, profile, or fabricated root identity. Its read
    * root is the provider's reported home, else the workspace (the picker's base); `narrow`
@@ -194,78 +109,35 @@ export class SandboxOperationAuthority {
    */
   @Transactional()
   async resolveBrowse(
-    ctx: { orgId: string; deviceId: string; accountId: string },
+    ctx: BrowseContext,
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ) {
     return this.resolveBrowseAdmission(ctx, signal, narrow);
   }
+
   /** {@link resolveBrowse}, with whether the device has an owner (what its intent binds). */
   @Transactional()
   async resolveBrowseAdmission(
-    ctx: { orgId: string; deviceId: string; accountId: string },
+    ctx: BrowseContext,
     signal: AbortSignal,
     narrow?: { readRoots: readonly string[] },
   ) {
-    signal.throwIfAborted();
-    await this.locks.acquire({ orgId: ctx.orgId, deviceId: ctx.deviceId }, { kind: "admit" });
-    await this.publication.assertCurrent();
-    if (!(await this.isActiveMember(ctx.orgId, ctx.accountId)))
-      throw new ApiError("device.not_found", "Device not found");
-    await this.facts.preview(ctx.orgId, ctx.accountId, ctx.deviceId);
-    const scope = await this.facts.projectScope(ctx.orgId, ctx.accountId, ctx.deviceId);
-    if (!scope.supported)
-      throw new ApiError(
-        "device.projects_unsupported",
-        "Current owner and organization ceilings do not permit browsing",
-      );
-    // the base the picker starts from: the provider's reported home, else the workspace
-    const readRoots =
-      narrow === undefined ? [scope.home ?? scope.workspace] : [...new Set(narrow.readRoots)];
-    if (readRoots.length === 0 || readRoots.some((root) => !plainAbsolute(root)))
-      throw new ApiError("forbidden", "Browse roots are absolute, normalized paths");
-    const operationId = randomUUID();
-    const vector = authorityVectorFor(
-      await this.epochs.readLocked({ orgId: ctx.orgId, deviceId: ctx.deviceId }),
-      scope.owner === true,
-    );
-    return {
-      readRoots,
-      operationId,
-      ceilingRevision: permissionScopeHash(vector),
-      owner: scope.owner === true,
-      rules: parseOperationRules({
-        writeRoots: scope.owner ? [] : "instance",
-        privateHosts: [],
-        publicNetwork: scope.owner ? "open" : { allowlist: [] },
-      }),
-    };
+    return resolveBrowseScope(this.host(), ctx, signal, narrow);
   }
+
   /**
    * The one actor liveness predicate of owner browsing, the recorded permission context and the
    * managed device context writer: an active account that is still a member of a live org.
    */
   async isActiveMember(orgId: string, accountId: string): Promise<boolean> {
-    const member = await this.db
-      .selectFrom("memberships as m")
-      .innerJoin("accounts as a", "a.id", "m.account_id")
-      .innerJoin("orgs as o", "o.id", "m.org_id")
-      .select("m.account_id")
-      .where("m.org_id", "=", orgId)
-      .where("m.account_id", "=", accountId)
-      .where("a.status", "=", "active")
-      .where("o.deleted_at", "is", null)
-      .executeTakeFirst();
-    return member !== undefined;
+    return checkActiveMember(this.db, orgId, accountId);
   }
+
   async subjectFor(ctx: SandboxUseContext) {
-    const root = await this.profiles.readOwnedRoot(
-      ctx.orgId,
-      ctx.holderConversationId,
-      ctx.actor.accountId,
-    );
-    return { orgId: ctx.orgId, deviceId: ctx.deviceId, rootConversationId: root.id };
+    return readSubjectFor(this.profiles, ctx);
   }
+
   async previewCall(
     ctx: SandboxUseContext,
     call: PermissionCallRef,
@@ -278,6 +150,7 @@ export class SandboxOperationAuthority {
       () => this.previewLocked(ctx, call, signal, crossing),
     );
   }
+
   @Transactional()
   private async previewLocked(
     ctx: SandboxUseContext,
@@ -285,39 +158,9 @@ export class SandboxOperationAuthority {
     signal: AbortSignal,
     crossing?: "site-access" | "widening",
   ): Promise<PermissionReviewSnapshot> {
-    const snapshot = await this.snapshot(
-      ctx,
-      call,
-      signal,
-      undefined,
-      crossing === undefined ? {} : { crossing },
-    );
-    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
-    const messages = await this.db
-      .selectFrom("conversation_events")
-      .select("payload")
-      .where("conversation_id", "=", ctx.holderConversationId)
-      .where("run_id", "=", call.runId)
-      .where("type", "=", "assistant_message")
-      .execute();
-    if (
-      !messages.some(
-        (row) =>
-          Array.isArray((row.payload as { content?: unknown }).content) &&
-          (row.payload as { content: unknown[] }).content.some(
-            (v: unknown) =>
-              v !== null &&
-              typeof v === "object" &&
-              "type" in v &&
-              v.type === "tool_call" &&
-              "id" in v &&
-              v.id === call.callId,
-          ),
-      )
-    )
-      throw new ApiError("forbidden", "The permission review has no recorded tool call");
-    return snapshot;
+    return readPreviewLocked(this.host(), ctx, call, signal, crossing);
   }
+
   @Transactional()
   async resolve(ctx: SandboxUseContext, operation: SandboxAuthorityOperation, signal: AbortSignal) {
     const f = await this.snapshot(
@@ -327,8 +170,9 @@ export class SandboxOperationAuthority {
       undefined,
       { admission: true },
     );
-    return this.scopeOf(ctx, operation, f);
+    return buildOperationScope(ctx, operation, f);
   }
+
   @Transactional()
   async resolveInvocation(
     ctx: SandboxUseContext,
@@ -336,253 +180,13 @@ export class SandboxOperationAuthority {
     call: PermissionCallRef,
     signal: AbortSignal,
   ) {
-    let networkGrant: ExecutionGrants | undefined;
-    const f = await this.snapshot(
-      ctx,
-      call,
-      signal,
-      (grant) => {
-        networkGrant = grant;
-      },
-      { admission: true },
-    );
-    // org-filter: snapshot verified ctx.holderConversationId in ctx.orgId above
-    const started = await this.db
-      .selectFrom("conversation_events")
-      .select("payload")
-      .where("conversation_id", "=", ctx.holderConversationId)
-      .where("run_id", "=", call.runId)
-      .where("type", "=", "tool_call_started")
-      .where(sql<string>`payload->>'callId'`, "=", call.callId)
-      .executeTakeFirst();
-    if (!started) throw new ApiError("forbidden", "The operation has no canonical started call");
-    const payload = started.payload as {
-      toolKey?: string;
-      specHash?: string;
-      permissionInput?: {
-        callInputHash: string;
-        resolvedInputHash: string;
-        outsideSubject?: string;
-        sandbox?: "escalated";
-      };
-    };
-    const permissionInput: {
-      callInputHash: string | undefined;
-      resolvedInputHash: string | undefined;
-    } = {
-      callInputHash: payload.permissionInput?.callInputHash,
-      resolvedInputHash: payload.permissionInput?.resolvedInputHash,
-    };
-    const requested = payload.permissionInput?.sandbox;
-    const {
-      orgId,
-      rootConversationId,
-      conversationId,
-      deviceId,
-      accountId,
-      runId,
-      callId,
-      profile,
-      profileRevision,
-      scopeRevision,
-      authorityRevision,
-    } = f;
-    const grant =
-      payload.toolKey &&
-      payload.specHash &&
-      permissionInput.callInputHash !== undefined &&
-      permissionInput.resolvedInputHash !== undefined
-        ? await this.callGrants.findForAdmission(
-            {
-              orgId,
-              rootConversationId,
-              conversationId,
-              deviceId,
-              accountId,
-              runId,
-              callId,
-              profile,
-              profileRevision,
-              scopeRevision,
-              authorityRevision,
-              toolKey: payload.toolKey,
-              specHash: payload.specHash,
-              callInputHash: permissionInput.callInputHash,
-              resolvedInputHash: permissionInput.resolvedInputHash,
-            },
-            payload.permissionInput?.outsideSubject,
-          )
-        : null;
-    // outside the sandbox for this exact call's command only (a native method of the same call
-    // keeps the base scope), under any profile: Full access auto-grants it, never skips the grant
-    const escalated = grant?.scopeKind === "sandbox-escalation" && isExecutionMethod(operation);
-    // a call that asked to run outside the sandbox runs escalated or not at all: a missed grant
-    // (the device, ceiling or scope changed since the approval) or a ceiling that no longer allows
-    // it is a pre-effect refusal, never a sandboxed run
-    if (
-      requested === "escalated" &&
-      isExecutionMethod(operation) &&
-      (!escalated || f.escalationRefusal)
-    )
-      throw new EscalationGrantMissingError(
-        f.escalationRefusal
-          ? `Sandbox escalation is unavailable: ${f.escalationRefusal}`
-          : "The call's sandbox escalation grant no longer matches",
-      );
-    if (!escalated && grant && grant.scopeKind !== "sandbox-escalation") {
-      normalizePermissionExpansion(grant.expansion, f);
-      // never a system runtime or socket directory as a write root, whatever approved it
-      const runtime = grant.expansion.writeDirectories
-        .map((root) => runtimeWriteRootRefusal(root))
-        .find((refusal) => refusal !== null);
-      if (runtime) throw new ApiError("forbidden", runtime);
-      if (
-        grant.expansion.hosts.some((host) =>
-          f.hostCeiling
-            ? !hostGrantable(f.hostCeiling, host)
-            : f.policy.network.kind !== "open-public" &&
-              !f.policy.network.hosts.some((pattern) => coversHost(pattern, host)),
-        )
-      )
-        throw new ApiError("forbidden", "Permission expansion exceeds the current ceiling");
-    }
-    // an accepted host addition the applied instance outer boundary does not cover cannot be
-    // reached: cut like the base hosts, so admission never names more than the context (B-15);
-    // an open sandbox network needs none, and an instance-boundary device takes none per call
-    const expansionHosts =
-      f.network === "allowlist" && f.outerNetwork?.kind === "host-environment"
-        ? hostsWithinOuter(grant?.expansion.hosts ?? [], f.outerNetwork ?? undefined)
-        : [];
-    // a device with an owner: an accepted host addition that is a single private host joins the
-    // call's private hosts (its internet is open, so a public one needs none)
-    const privateAdditions = f.owner
-      ? (grant?.expansion.hosts ?? []).filter((host) => validatePrivateHost(host).length === 0)
-      : [];
-    const delegated =
-      f.owner &&
-      grant &&
-      grant.source !== "human" &&
-      (escalated || grant.scopeKind === "directories-and-hosts") &&
-      coversExpansion(f.delegation, escalated, grant.expansion)
-        ? f.delegation
-        : undefined;
-    if (f.owner && grant && grant.source !== "human" && !delegated)
-      throw new SandboxScopeDeniedError("The live delegation no longer covers this call.");
-    if (
-      escalated &&
-      (!f.owner ||
-        !payload.permissionInput?.outsideSubject ||
-        !(await serverAllows(this.db.db, { orgId, deviceId, accountId }, "outsideSandbox")))
-    )
-      throw new EscalationGrantMissingError(
-        "This device needs current outside-sandbox consent for the exact command.",
-      );
-    const project = f.projectWriteAuthority;
-    if (
-      project?.state === "missing" &&
-      grant?.expansion.writeDirectories.some(
-        (path) => withinDirectory(path, project.path) || withinDirectory(project.path, path),
-      )
-    )
-      throw new SandboxScopeDeniedError(PROJECT_CONFIRMATION_REQUIRED);
-
-    const scope = this.scopeOf(
-      ctx,
-      operation,
-      {
-        ...f,
-        baseWriteDirectories: [
-          ...f.baseWriteDirectories,
-          ...(grant?.expansion.writeDirectories ?? []),
-        ],
-        baseHosts: [...f.baseHosts, ...expansionHosts],
-        privateHosts: [...(f.privateHosts ?? []), ...privateAdditions],
-      },
-      escalated,
-    );
-    const hosts = isExecutionMethod(operation)
-      ? [...new Set([...(networkGrant?.hosts ?? []), ...expansionHosts])].sort()
-      : [];
-    const executionGrants = isExecutionMethod(operation)
-      ? parseStartingExecutionGrants({
-          version: 1,
-          grants: hosts.length
-            ? {
-                hosts,
-                // The accepted per-call addition takes source precedence over the run/task envelope.
-                source: expansionHosts.length
-                  ? { kind: "run", id: call.runId, accountId: ctx.actor.accountId }
-                  : networkGrant?.source,
-              }
-            : null,
-        })
-      : null;
-    // A command approved directly by its owner can have no expansion grant (for example,
-    // an in-scope sensitive command). Its decision remains independent of conversation auto.
-    // Command cards use a synthetic tool spec. Match the latest attempt of the
-    // canonical run and call, as Approvals.commandForCall does in the review pipeline.
-    const card =
-      f.owner && isExecutionMethod(operation) && !grant && !f.taskApproval
-        ? await this.db
-            .selectFrom("approvals")
-            .select(["status", "requested_for", "decided_by", "scope", "detail"])
-            .where("org_id", "=", orgId)
-            .where("conversation_id", "=", conversationId)
-            .where("run_id", "=", runId)
-            .where("call_id", "=", callId)
-            .where("kind", "=", "command")
-            .orderBy("attempt", "desc")
-            .executeTakeFirst()
-        : undefined;
-    const approvedCommand = card?.status === "approved";
-    if (approvedCommand) {
-      if (
-        card.requested_for !== accountId ||
-        card.decided_by !== accountId ||
-        card.scope !== "once" ||
-        (card.detail as { deviceId?: string } | null)?.deviceId !== deviceId
-      )
-        throw new SandboxScopeDeniedError("The command lacks this owner's one-time approval.");
-      await requireEnrollment(
-        this.db.db,
-        { orgId, deviceId, accountId },
-        await confirmedOwnerCall(card.detail, false),
-      );
-    }
-    const automatic =
-      f.taskApproval ||
-      (grant ? grant.source !== "human" : profile !== "request-approval" && !approvedCommand);
-    const authoritySource: "auto" | "once" = automatic ? "auto" : "once";
-    if (f.owner && isExecutionMethod(operation) && automatic && !f.delegation)
-      throw new SandboxScopeDeniedError(
-        "Automatic execution requires a live grant for this target.",
-      );
-    // An escalation grant is provenance of its command only, never of a native method's base scope.
-    const permissionGrantId =
-      grant && (grant.scopeKind !== "sandbox-escalation" || escalated) ? grant.id : null;
-    return {
-      ...scope,
-      owner: f.owner === true,
-      permissionGrantId,
-      workSource: {
-        authoritySource,
-        grant: f.delegation,
-        unattended: f.unattended,
-        outside: !!delegated && escalated,
-        directories: delegated && grant ? [...grant.expansion.writeDirectories] : [],
-        hosts: delegated && grant ? [...grant.expansion.hosts] : [],
-      },
-      ...(escalated && { outsideSubject: payload.permissionInput?.outsideSubject }),
-      grantedHosts: hosts,
-      executionGrants,
-      ...(f.projectWriteAuthority && { projectWriteAuthority: f.projectWriteAuthority }),
-    };
+    return resolveInvocationAdmission(this.host(), ctx, operation, call, signal);
   }
 
   /**
    * The scope of one kernel read (permission activation L2): the conversation's profile scope from
    * the same authority snapshot admission reads, intersected with the one path the read may reach
-   * ({@link kernelReadCovering}). By purpose:
+   * (`kernelReadCovering`). By purpose:
    * - `project_root` (Hook 1): the bound project as the working root it becomes once read (the
    *   review's fallbacks apply: a root outside the mode or above the home is refused); the root's
    *   `stat`, `AGENTS.md`, `.agents/skills/**`.
@@ -592,11 +196,11 @@ export class SandboxOperationAuthority {
    *   base).
    * - `git_root` (a device with an owner only, whose reads are machine-wide): `stat` of
    *   `<ancestor>/.git` of its directory, which may lie outside the working root.
-   * The restricted {@link KERNEL_READ_PROFILE} whenever the runtime enforces it (the runtime then
+   * The restricted `KERNEL_READ_PROFILE` whenever the runtime enforces it (the runtime then
    * enforces the read root, symlinks included); the conversation's admitted Full access only on an
    * isolated Full-only runtime; a host machine without restricted enforcement throws
-   * {@link KernelReadUnsupported} ({@link kernelReadRoute}). No write roots, no hosts, never a
-   * per-call grant. Called under the run's claim only (the intents check its run state).
+   * `KernelReadUnsupported` (`kernelReadRoute`). No write roots, no hosts, never a per-call grant.
+   * Called under the run's claim only (the intents check its run state).
    */
   @Transactional()
   async resolveKernelRead(
@@ -606,670 +210,49 @@ export class SandboxOperationAuthority {
     path: string,
     signal: AbortSignal,
   ) {
-    if (
-      read.purpose !== "project_root" &&
-      read.purpose !== "write_base" &&
-      read.purpose !== "git_root"
-    )
-      throw new ApiError("forbidden", "Unknown kernel read purpose");
-    const covering = kernelReadCovering(read, method, path);
-    if (covering === null)
-      throw new ApiError(
-        "forbidden",
-        read.purpose === "project_root"
-          ? "A kernel read reaches only the project's root, its AGENTS.md and its .agents/skills"
-          : read.purpose === "git_root"
-            ? "A git root read reaches only <directory>/.git of its directory and ancestors, by stat"
-            : "A write base read reaches only its one file, by stat or readFile",
-      );
-    const f = await this.snapshot(
-      ctx,
-      { runId: ctx.actor.runId ?? "", callId: "" },
-      signal,
-      undefined,
-      read.purpose === "project_root" ? { projectUsable: true } : {},
-    );
-    if (read.purpose === "project_root") {
-      const bound = await this.profiles.readOwnedRoot(
-        ctx.orgId,
-        ctx.holderConversationId,
-        ctx.actor.accountId,
-      );
-      if (
-        bound.project_path === null ||
-        canonicalRoot(bound.project_path) !== canonicalRoot(read.root) ||
-        canonicalRoot(f.workingRoot) !== canonicalRoot(read.root)
-      )
-        throw new ApiError(
-          "forbidden",
-          "The kernel read's root is not the conversation's usable project root",
-        );
-    } else if (read.purpose === "git_root") {
-      // a device with an owner reads the whole machine (its deny list aside, the machine's rule):
-      // only there is a directory outside the working root looked up
-      if (!f.owner)
-        throw new ApiError("forbidden", "A git root read is for a device with an owner only");
-    } else if (
-      // exactly one file inside the working root, never the root directory itself
-      canonicalRoot(covering) === canonicalRoot(f.workingRoot) ||
-      !withinDirectory(covering, f.workingRoot)
-    )
-      throw new ApiError(
-        "forbidden",
-        "The write base read is outside the conversation's working root",
-      );
-    if (f.availability.state !== "supported") throw new KernelReadUnsupported();
-    const { rules } = this.scopeOf(ctx, method, f);
-    if (read.purpose !== "git_root" && !withinDirectory(covering, f.workingRoot))
-      throw new ApiError("forbidden", "The kernel read is outside the conversation's profile");
-    return {
-      rules: parseOperationRules({
-        ...rules,
-        writeRoots: f.owner ? [] : "instance",
-        privateHosts: [],
-      }),
-    };
+    return resolveKernelReadScope(this.host(), ctx, read, method, path, signal);
   }
 
-  private scopeOf(
-    ctx: SandboxUseContext,
-    operation: SandboxAuthorityOperation,
-    f: PermissionReviewSnapshot,
-    escalated = false,
-  ) {
-    if (
-      !["exec", "readFile", "writeFile", "stat", "list", "scan", "backgroundStart"].includes(
-        operation,
-      )
-    )
-      throw new ApiError("forbidden", "Unknown sandbox operation");
-    // the recorded context withholds its scope for exactly these states (B-16)
-    if (f.admissionRefusal) {
-      // a device that cannot run scoped work is the typed pre-effect refusal: the model gets the
-      // kernel's text for its cause, never the generic "may not have completed" one
-      if (f.availability.state === "unsupported")
-        throw new PermissionAdmissionUnavailable(
-          f.availability.cause ?? RUNTIME_CAUSE,
-          f.admissionRefusal,
-        );
-      throw new ApiError("forbidden", f.admissionRefusal);
-    }
-    const operationId = randomUUID();
-    const availability = f.availability as PermissionAvailability;
-    if (availability.state !== "supported" || availability.declarations.owner !== !!f.owner)
-      throw new ApiError("device.unavailable", "Device provider declarations changed");
-    if (escalated && !f.outsideSandboxCeiling)
-      throw new ApiError("forbidden", "Running outside the sandbox requires current consent");
-    return {
-      operationId,
-      admitBeforeMs: Date.now() + 30000,
-      deviceId: ctx.deviceId,
-      rootConversationId: f.rootConversationId,
-      profileRevision: f.profileRevision,
-      ceilingRevision: f.authorityRevision,
-      profile: f.profile,
-      actor: ctx.actor,
-      rules: operationRulesFor(
-        availability.declarations,
-        {
-          kind: f.network === "open-public" ? "open-public" : "allowlist",
-          hosts: f.network === "allowlist" ? f.baseHosts : [],
-        },
-        f.baseWriteDirectories,
-        f.privateHosts ?? [],
-        escalated,
-      ),
-    };
-  }
   @Transactional({ propagation: "mandatory" })
   private async snapshot(
     ctx: SandboxUseContext,
     call: PermissionCallRef,
     signal: AbortSignal,
     captureGrant?: (grant: ExecutionGrants | undefined) => void,
-    opts: { projectUsable?: true; crossing?: "site-access" | "widening"; admission?: true } = {},
+    opts: SnapshotOptions = {},
   ): Promise<PermissionReviewSnapshot> {
-    signal.throwIfAborted();
-    if (ctx.actor.runId && call.runId !== ctx.actor.runId)
-      throw new ApiError("forbidden", "Permission call does not match its run");
-    if (ctx.actor.conversationId !== ctx.holderConversationId)
-      throw new ApiError("forbidden", "Operation actor does not match its conversation");
-    const initial = await this.profiles.readOwnedRoot(
-      ctx.orgId,
-      ctx.holderConversationId,
-      ctx.actor.accountId,
-    );
-    await this.facts.view(ctx.orgId, ctx.actor.accountId, initial);
-    const subject = {
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      rootConversationId: initial.id,
-    };
-    await this.locks.acquire(subject, { kind: "admit" });
-    // the recorded context's actor predicate: a disabled or removed actor is refused alike (B-19).
-    // Both readers refuse in the same two steps with the same errors: the unlocked owned-root read
-    // (`conversation.not_found`), then this backstop under the locks for an actor removed in
-    // between (`forbidden`, the text `readContextLocked` and the managed writer throw). The
-    // recorder maps both codes to its one `actor` run error: the model-facing refusal is the same
-    if (!(await this.isActiveMember(ctx.orgId, ctx.actor.accountId)))
-      throw new ApiError("forbidden", "This run's actor is no longer authorized");
-    await this.publication.assertCurrent();
-    const root = await this.profiles.readOwnedRoot(
-      ctx.orgId,
-      ctx.holderConversationId,
-      ctx.actor.accountId,
-    );
-    const view = await this.facts.view(ctx.orgId, ctx.actor.accountId, root);
-    if (view.deviceId !== ctx.deviceId)
-      throw new ApiError("device.not_found", "The conversation is not bound to this device");
-    await this.facts.preview(
-      ctx.orgId,
-      ctx.actor.accountId,
-      ctx.deviceId,
-      root.project_name ?? undefined,
-    );
-    let unattended = root.automation_id !== null;
-    if (ctx.actor.runId && !unattended) {
-      const scheduled = await this.runScheduledLocked(
-        ctx.holderConversationId,
-        ctx.actor.accountId,
-        ctx.actor.runId,
-      );
-      // Attended site actions use the root's profile even after a person joins a scheduled run.
-      // Sandbox operation admission keeps its stricter scheduled-run policy.
-      unattended =
-        scheduled &&
-        (opts.crossing !== "site-access" ||
-          (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)));
-    }
-    const effectiveProfile: PermissionProfile = unattended ? "request-approval" : view.profile;
-    const base = await this.baseScopeLocked({
-      accountId: ctx.actor.accountId,
-      effectiveProfile,
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-      root,
-      holderConversationId: ctx.holderConversationId,
-      runId: ctx.actor.runId,
-      ...opts,
-    });
-    const { policy, workingRoot, projectRoot, grant, sandbox } = base;
-    const applied = await this.facts.readAppliedEnvironmentLocked({
-      orgId: ctx.orgId,
-      deviceId: ctx.deviceId,
-    });
-    // admission's hosts, as the recorded context names them: within an instance's applied outer
-    // boundary
-    const installed = installedNetwork(base.policy.network, applied?.outerNetwork);
-    const grantHosts = hostsWithinOuter(base.grantHosts, applied?.outerNetwork);
-    captureGrant?.(
-      grant
-        ? {
-            hosts: grant.hosts.filter((host) => grantHosts.includes(host)).sort(),
-            source: { ...grant.source },
-          }
-        : undefined,
-    );
-    const taskApproval = Boolean(
-      (opts.crossing === "widening" || opts.admission) &&
-        view.owner &&
-        unattended &&
-        ctx.actor.runId &&
-        (await hasUnattendedTaskRun(this.db.db, ctx.actor.runId)),
-    );
-    // one verdict for every provider (B-16, B-15): a device without an instance yet is refused
-    // here, but provisioning is not an admitted operation: the lifecycle lease creates the
-    // instance and records its evidence before the first operation is admitted
-    const withheld: WithheldScope | null =
-      withheldScope({
-        availability: view.availability,
-        workingRoot,
-        projectPath: projectRoot,
-        applied,
-      }) ??
-      // the recorded context's verdict for an owner working root its machine refuses
-      (base.rules && !base.projectWriteAuthority && !writableOf(base.rules).includes(workingRoot)
-        ? { state: "unsupported", reason: OWNER_ROOT_REFUSED, cause: RUNTIME_CAUSE }
-        : null);
-    // whether this call could run outside the sandbox (per-call escalation): the device's
-    // outside-sandbox ceiling, which already holds the provider's support for it now
-    const escalationRefusal =
-      unattended && !taskApproval
-        ? ESCALATION_UNATTENDED_WHY
-        : withheld
-          ? escalationRuntimeWhy(withheld.reason)
-          : !view.outsideSandboxCeiling
-            ? escalationCeilingWhy({
-                layer: sandbox.layer.outsideSandbox,
-                boundary: sandbox.boundary,
-                description: base.description,
-              })
-            : null;
-    const vector = authorityVectorFor(await this.epochs.readLocked(subject), view.owner);
-    signal.throwIfAborted();
-    if (!view.scopeRevision)
-      throw new ApiError("forbidden", "Device permission scope is unavailable");
-    return {
-      orgId: ctx.orgId,
-      rootConversationId: view.rootConversationId,
-      conversationId: ctx.holderConversationId,
-      deviceId: ctx.deviceId,
-      accountId: ctx.actor.accountId,
-      runId: call.runId,
-      callId: call.callId,
-      profile: effectiveProfile,
-      profileRevision: view.revision,
-      scopeRevision: view.scopeRevision,
-      authorityRevision: permissionScopeHash({ scopeRevision: view.scopeRevision, vector }),
-      workingRoot,
-      projectRoot,
-      // Match the admission snapshot. A cloud instance has no directory crossing inside it.
-      baseWriteDirectories: base.rules
-        ? writableOf(base.rules)
-        : sandbox.boundary === "instance"
-          ? instanceRoots(workingRoot)
-          : [workingRoot],
-      baseHosts: installed.hosts,
-      ...(base.rules && {
-        owner: true,
-        privateHosts:
-          view.availability.state === "supported" &&
-          "declarations" in view.availability &&
-          view.availability.declarations.privateHosts
-            ? base.rules.privateHosts
-            : [],
-      }),
-      ...(base.projectWriteAuthority && { projectWriteAuthority: base.projectWriteAuthority }),
-      network: sandbox.networkMode === "none" ? "none" : installed.kind,
-      outsideSandboxCeiling: view.outsideSandboxCeiling,
-      // the view keeps Full access only while its consent covers the device's ceilings
-      fullConsent: view.profile === "full-access",
-      unattended,
-      ...(taskApproval && { taskApproval }),
-      ...((!unattended || taskApproval) && base.delegation && { delegation: base.delegation }),
-      // the review and admission see the recorded context's verdict, never a wider one
-      availability: withheld ?? view.availability,
-      admissionRefusal: withheld?.reason ?? null,
-      outerNetwork: applied?.outerNetwork ?? null,
-      escalationRefusal,
-      // The target is not a grant. A separate ceiling controls per-call additions.
-      policy,
-      hostCeiling: base.hostCeiling,
-      hostRefusal: base.hostRefusal,
-    };
-  }
-
-  /**
-   * The actual run of an operation or context read: still this conversation's, triggered by this
-   * actor and not ended; true when it serves an automation run (an unattended child or wake
-   * included). Shared by admission and the recorded permission context.
-   */
-  private async runScheduledLocked(
-    conversationId: string,
-    accountId: string,
-    runId: string,
-  ): Promise<boolean> {
-    const run = await this.db
-      .selectFrom("runs")
-      .select(["conversation_id", "trigger_account_id", "automation_run_id", "status"])
-      .where("id", "=", runId)
-      .executeTakeFirst();
-    if (
-      !run ||
-      run.conversation_id !== conversationId ||
-      run.trigger_account_id !== accountId ||
-      !["running", "queued", "waiting"].includes(run.status)
-    )
-      throw new ApiError("forbidden", "The operation run is no longer authorized");
-    return run.automation_run_id !== null;
-  }
-
-  /**
-   * The call-independent base authority of a device for one root (B1): the device's policy and
-   * owner facts, its working root (the validated project binding, else the recorded or reported
-   * workspace) and the restricted base hosts after the owner and organization ceilings, including
-   * the run's network grants and an unattended run's explicit task grants. No call expansion, no
-   * operation, no provider call. Admission and the recorded permission context both read it here.
-   */
-  private async baseScopeLocked(input: {
-    accountId: string;
-    effectiveProfile: PermissionProfile;
-    orgId: string;
-    deviceId: string;
-    root: PermissionRoot;
-    holderConversationId: string;
-    runId: string | undefined;
-    /** A kernel read of the bound project: its root as the working root it becomes once read. */
-    projectUsable?: true;
-    admission?: true;
-  }) {
-    const { orgId, deviceId } = input;
-    const { policy, sandbox, hostCeiling, hostRefusal, description, owner, declarations } =
-      await this.facts.readDevice(orgId, deviceId);
-    // An incapable provider cannot enforce even an empty allowlist. Refuse before consulting
-    // the workspace or installed evidence, while previews retain the unsupported verdict.
-    if (input.admission) assertNetworkCapability(declarations, policy.network.kind);
-    // Resolve once under the authority locks, even on a run's first command.
-    const delegation = owner
-      ? await liveDelegation(this.db.db, {
-          orgId,
-          deviceId,
-          accountId: input.accountId,
-          rootConversationId: input.root.id,
-          runId: input.runId,
-        })
-      : undefined;
-    const place = await this.rules.workingPlace(input);
-    const { workingRoot, projectRoot } = place;
-    const projectWriteAuthority = owner
-      ? await this.rules.projectWriteAuthority(orgId, deviceId, place)
-      : undefined;
-    // a device with an owner: its one rule function, under the locks this transaction holds
-    const rules = owner
-      ? await this.rules.rulesLocked({
-          orgId,
-          deviceId,
-          rootConversationId: input.root.id,
-          runId: input.runId,
-          place,
-          authority: { delegation, fullAccess: input.effectiveProfile === "full-access" },
-          ...(projectWriteAuthority && { project: projectWriteAuthority }),
-        })
-      : null;
-    const grant = input.runId
-      ? await this.grants.forExec({ orgId, deviceId, runId: input.runId })
-      : undefined;
-    // the run's or task's explicit host grants within the per-call ceiling: carried as the exec's
-    // grants under any open network too (redundant there, so a later narrowing keeps them working)
-    const grantHosts = (grant?.hosts ?? []).filter((host) => hostGrantable(hostCeiling, host));
-    return {
-      policy,
-      description,
-
-      workingRoot,
-      projectRoot,
-      projectWriteAuthority:
-        projectWriteAuthority?.state === "applied" ? undefined : projectWriteAuthority,
-      rules,
-      delegation,
-      grant,
-      grantHosts,
-      sandbox,
-      hostCeiling,
-      hostRefusal,
-    };
+    return readAuthoritySnapshot(this.host(), ctx, call, signal, captureGrant, opts);
   }
 
   /**
    * The base working root of the calling conversation's tree on `deviceId` (see
    * `OperationRulesService.workingPlace`): read without locks as a managed operation's held
    * evidence, and again under the complete authority subject by the managed device context
-   * writer, which compares the two. Throws `conflict` when the project binding no longer matches the device.
+   * writer, which compares the two. Throws `conflict` when the project binding no longer matches
+   * the device.
    */
   async workingRootFor(input: {
     orgId: string;
     deviceId: string;
     conversationId: string;
   }): Promise<string> {
-    const root = await this.profiles.readRoot(input.orgId, input.conversationId);
-    return (
-      await this.rules.workingPlace({
-        orgId: input.orgId,
-        deviceId: input.deviceId,
-        root,
-        holderConversationId: input.conversationId,
-      })
-    ).workingRoot;
+    return readWorkingRootFor(this.profiles, this.rules, input);
   }
 
   /**
    * The recorded permission context of a run's next request (B1): the same base facts admission
    * reads, projected without any call, operation, grant expansion or provider effect. The caller
    * already holds the complete authority subject (platform, org, device when selected, root) in
-   * this transaction; a subject those locks do not cover throws
-   * {@link PermissionContextSubjectChanged}. A missing or inaccessible actor, root or run throws
-   * (no request is sent); a device this actor cannot use is the logged access refusal; device
-   * states admission refuses are unsupported or unprobed contexts without a scope.
+   * this transaction; a subject those locks do not cover throws `PermissionContextSubjectChanged`.
+   * A missing or inaccessible actor, root or run throws (no request is sent); a device this actor
+   * cannot use is the logged access refusal; device states admission refuses are unsupported or
+   * unprobed contexts without a scope.
    */
   @Transactional({ propagation: "mandatory" })
   async readContextLocked(
     input: PermissionContextSubject,
     signal: AbortSignal,
   ): Promise<PermissionContextV2> {
-    signal.throwIfAborted();
-    // a run whose trigger account is not the conversation's owner (a group-chat sender, a wake
-    // attributed to another member) is not refused: its context is unavailable and it runs without
-    // the device, which is never used by another account. A removed or disabled actor keeps the
-    // actor refusal (B-19), and the run must be this account's run of this conversation
-    let foreign = false;
-    let root: PermissionRoot;
-    try {
-      root = await this.profiles.readOwnedRoot(input.orgId, input.conversationId, input.accountId);
-    } catch (error) {
-      if (!(error instanceof ApiError) || error.code !== "conversation.not_found") throw error;
-      if (!(await this.isActiveMember(input.orgId, input.accountId)))
-        throw new ApiError("forbidden", "This run's actor is no longer authorized");
-      root = await this.profiles.readRoot(input.orgId, input.conversationId);
-      await this.runScheduledLocked(input.conversationId, input.accountId, input.runId);
-      foreign = true;
-    }
-    const held = (kind: "platform" | "org" | "device" | "root", id: string) => {
-      try {
-        assertAuthorityHeld(kind, id);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    if (
-      !held("platform", "platform") ||
-      !held("org", input.orgId) ||
-      !held("root", root.id) ||
-      (root.device_id !== null && !held("device", root.device_id))
-    )
-      throw new PermissionContextSubjectChanged();
-    if (!(await this.isActiveMember(input.orgId, input.accountId)))
-      throw new ApiError("forbidden", "This run's actor is no longer authorized");
-    await this.publication.assertCurrent();
-    const scheduled =
-      (await this.runScheduledLocked(input.conversationId, input.accountId, input.runId)) ||
-      root.automation_id !== null;
-    const header = {
-      version: 2 as const,
-      // only a supported context carries the device sandbox block (below)
-      sandbox: null,
-      rootConversationId: root.id,
-      execution: scheduled ? ("scheduled" as const) : ("interactive" as const),
-      inherited: input.conversationId !== root.id,
-    };
-    const parse = (payload: PermissionContextV2) => {
-      signal.throwIfAborted();
-      // every supported context this producer records carries its device sandbox block: the
-      // block-less form exists only as a stored version 1 context read as version 2
-      if ((payload.availability.state === "supported") !== (payload.sandbox !== null))
-        throw new Error("A supported permission context must record its device sandbox");
-      return PermissionContextV2Schema.parse(payload);
-    };
-    if (foreign && root.device_id !== null)
-      return parse({
-        ...header,
-        profileRevision: null,
-        selectedProfile: null,
-        effectiveProfile: null,
-        deviceId: null,
-        scopeRevision: null,
-        authorityRevision: null,
-        availability: {
-          state: "unavailable",
-          cause: "actor-device-access",
-          reason: ACTOR_NOT_DEVICE_OWNER_REASON,
-        },
-        scope: null,
-      });
-    const { view, access } = await this.facts.viewWithAccess(input.orgId, input.accountId, root);
-    const profileCeiling =
-      view.allowedProfiles.length !== DEFAULT_ALLOWED_PROFILES.length
-        ? { allowedProfiles: view.allowedProfiles }
-        : {};
-    if (root.device_id === null || access === "no-device")
-      return parse({
-        ...header,
-        ...profileCeiling,
-        profileRevision: root.permission_revision,
-        selectedProfile: root.permission_profile,
-        effectiveProfile: null,
-        deviceId: null,
-        scopeRevision: null,
-        authorityRevision: null,
-        availability: {
-          state: "unavailable",
-          cause: "no-device",
-          reason: "Choose a device to run device operations",
-        },
-        scope: null,
-      });
-    if (access === "actor-device-access")
-      return parse({
-        ...header,
-        profileRevision: null,
-        selectedProfile: null,
-        effectiveProfile: null,
-        deviceId: null,
-        scopeRevision: null,
-        authorityRevision: null,
-        availability: {
-          state: "unavailable",
-          cause: "actor-device-access",
-          reason: ACTOR_DEVICE_ACCESS_REASON,
-        },
-        scope: null,
-      });
-    const deviceId = root.device_id;
-    // An unsupported context still identifies the selected binding. This marker cannot match
-    // a consent fingerprint and obtaining it never needs the unavailable provider's scope.
-    const scopeRevision =
-      access === "provider-unavailable"
-        ? permissionScopeHash({ access, deviceId, projectPath: root.project_path })
-        : view.scopeRevision;
-    if (!scopeRevision) throw new Error("Device permission scope revision is missing");
-    const vector = authorityVectorFor(
-      await this.epochs.readLocked({ orgId: input.orgId, deviceId, rootConversationId: root.id }),
-      view.owner,
-    );
-    const effectiveProfile: PermissionProfile = scheduled ? "request-approval" : view.profile;
-    const known = {
-      ...header,
-      ...profileCeiling,
-      profileRevision: root.permission_revision,
-      selectedProfile: root.permission_profile,
-      effectiveProfile,
-      deviceId,
-      scopeRevision,
-      authorityRevision: permissionScopeHash({ scopeRevision, vector }),
-    };
-    const without = (state: "unsupported" | "unprobed", reason: string) =>
-      parse({ ...known, availability: { state, reason }, scope: null });
-    const availability = view.availability;
-    if (access === "provider-unavailable")
-      return without(
-        "unsupported",
-        availability.state === "supported"
-          ? "This device's provider is not available"
-          : availability.reason,
-      );
-    if (availability.state !== "supported") return without(availability.state, availability.reason);
-    let base: Awaited<ReturnType<SandboxOperationAuthority["baseScopeLocked"]>>;
-    try {
-      await this.facts.preview(
-        input.orgId,
-        input.accountId,
-        deviceId,
-        root.project_name ?? undefined,
-      );
-      base = await this.baseScopeLocked({
-        accountId: input.accountId,
-        effectiveProfile,
-        orgId: input.orgId,
-        deviceId,
-        root,
-        holderConversationId: input.conversationId,
-        runId: input.runId,
-      });
-    } catch (error) {
-      if (!(error instanceof ApiError)) throw error;
-      return without("unsupported", error.message);
-    }
-    const applied = await this.facts.readAppliedEnvironmentLocked({
-      orgId: input.orgId,
-      deviceId,
-    });
-    // the hosts admission uses: within an instance's applied outer boundary (B-15)
-    const installed = installedNetwork(base.policy.network, applied?.outerNetwork);
-    // the verdict admission refuses with (B-16)
-    const withheld = withheldScope({
-      availability,
-      workingRoot: base.workingRoot,
-      projectPath: base.projectRoot,
-      applied,
-    });
-    if (withheld) return without(withheld.state, withheld.reason);
-    if (applied === null) throw new Error("A supported context needs its applied environment");
-    // a device with an owner never writes a working root its machine refuses (a project stored
-    // at a system directory, say): no scope is recorded, admission refuses the same way
-    if (
-      base.rules &&
-      !base.projectWriteAuthority &&
-      !writableOf(base.rules).includes(base.workingRoot)
-    )
-      return without("unsupported", OWNER_ROOT_REFUSED);
-    if (effectiveProfile === "full-access" && view.consentScope?.deviceId !== deviceId)
-      throw new Error("Full access lost its consent inside one authority read");
-    const box = base.sandbox;
-    const kind = box.networkMode === "none" ? "none" : installed.kind;
-    const hosts =
-      kind === "allowlist" ? [...new Set(installed.hosts)].sort(permissionCodePointCompare) : [];
-    // the same scope admission builds for every profile ({@link operationRulesFor})
-    const network =
-      kind === "open-public"
-        ? ({ kind: "open-public" } as const)
-        : hosts.length
-          ? ({ kind: "allowlist", hosts } as const)
-          : ({ kind: "none" } as const);
-    return parse({
-      ...known,
-      availability: { state: "supported" },
-      scope: {
-        boundary: box.boundary,
-        workingRoot: base.workingRoot,
-        filesystem: {
-          kind: "scoped",
-          // the same roots admission writes: an owner device's rules, else the working root
-          writeDirectories: base.rules
-            ? writableOf(base.rules).sort(permissionCodePointCompare)
-            : box.boundary === "instance"
-              ? instanceRoots(base.workingRoot)
-              : [base.workingRoot],
-        },
-        network,
-        outerNetwork: applied.outerNetwork,
-      },
-      sandbox: {
-        boundary: box.boundary,
-        workingRoot: base.workingRoot,
-        network: { kind: network.kind, hostsCount: hosts.length },
-        // an instance boundary has no outside: its instance is the outermost boundary
-        outsideSandbox: box.boundary === "operation" && box.outsideSandbox,
-        ...(base.rules === null &&
-          box.projectReach &&
-          box.projectReach !== "machine" && { projectReach: box.projectReach }),
-        outerNetwork: applied.outerNetwork,
-        // a host is granted per call only where each operation carries its own network (an
-        // operation boundary whose provider reports `perOperationHosts`)
-        perCallHosts: box.perCallHosts,
-        bashNetworkHintVersion: 1,
-        // a device with an owner: the owner rules apply (device model simplification, §5.2)
-        ...(base.rules !== null && { owner: true }),
-      },
-    });
+    return readPermissionContextLocked(this.host(), input, signal);
   }
 }

@@ -12,7 +12,7 @@ function validId(id: string): boolean {
   return typeof id === "string" && EXTERNAL_EVENT_ID_RE.test(id);
 }
 
-function validSuccess({ treeId, turnId, messageIds }: LocalTitleSuccess): boolean {
+export function validLocalTitleSuccess({ treeId, turnId, messageIds }: LocalTitleSuccess): boolean {
   if (!validId(treeId) || !validId(turnId) || !Array.isArray(messageIds)) return false;
   if (messageIds.length < 1 || messageIds.length > EXTERNAL_EVENT_LIMITS.events) return false;
   const ids = new Set(messageIds);
@@ -78,6 +78,10 @@ function firstPrompt(
 
 type Requests = Map<string, EventPayload<"external_request">["options"]>;
 
+export function invalidatesTitle(code: string): boolean {
+  return code === "output_limit" || code === "mode_changed" || code === "settings_not_applied";
+}
+
 function acceptsMetadata(
   event: ConversationEvent,
   success: LocalTitleSuccess,
@@ -87,7 +91,7 @@ function acceptsMetadata(
   switch (event.type) {
     case "external_notice": {
       const { code } = event.payload;
-      return code !== "output_limit" && code !== "mode_changed" && code !== "settings_not_applied";
+      return !invalidatesTitle(code);
     }
     case "external_activity":
       // The mirror inserts this marker when the daily budget dropped events.
@@ -151,7 +155,7 @@ export function selectLocalTitleInput(
   events: readonly ConversationEvent[],
   success?: LocalTitleSuccess,
 ): { prompt: string; reply: string } | undefined {
-  if (!success || !validSuccess(success)) return undefined;
+  if (!success || !validLocalTitleSuccess(success)) return undefined;
   const prompt = firstPrompt(events, success);
   if (!prompt) return undefined;
   const reply = firstReply(events, success);
