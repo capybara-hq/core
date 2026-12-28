@@ -1340,6 +1340,8 @@ export interface ConversationTarget {
         conversationId: string;
         deviceId: string | null;
     }): Promise<void>;
+    readLocalCommands?(a: LocalTargetReadCall): Promise<LocalCommandCatalogObservation>;
+    readLocalGoal?(a: LocalTargetReadCall): Promise<LocalGoalObservation>;
     send(a: ConversationTargetCall & {
         conversationId: string;
         deviceId: string | null;
@@ -4388,6 +4390,12 @@ export type LocalObservationMachineFrame = {
 
 // @public
 export function localObservationMaxRows(maxBytes: number): number;
+
+// @public
+export interface LocalTargetReadCall extends ConversationTargetCall {
+    conversationId: string;
+    deviceId: string;
+}
 
 // @public
 export interface LocalTitleHookScope {

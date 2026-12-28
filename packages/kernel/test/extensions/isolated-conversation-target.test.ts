@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { CtxReadError } from "@capybara-hq/plugin-sdk";
-import { expect, it, vi } from "vitest";
+import { type ConversationTarget, CtxReadError } from "@capybara-hq/plugin-sdk";
+import { expect, expectTypeOf, it, vi } from "vitest";
 import { mirrorScope } from "../../src/conversations/external/mirror-scope.js";
 import type { KernelExtensionContext } from "../../src/ctx/create-ctx.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
@@ -12,6 +12,7 @@ import {
   issueTargetHandles,
   resolveTargetPerson,
   runTargetMirror,
+  type TargetDispatch,
   targetPersonFacade,
 } from "../../src/extensions/isolated/codecs/conversation-target.js";
 import {
@@ -22,11 +23,49 @@ import {
 import {
   ChildTarget,
   SERVICE_EVENT_CODEC_MS,
+  type TargetMethod,
   targetCodec,
 } from "../../src/extensions/isolated/codecs/target-wire.js";
 import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
+
+it("keeps local reads outside target delivery, person resolution and mirror writes", () => {
+  type Delivery = "start" | "send" | "answer" | "stop" | "deleted";
+  type Legacy = "targets" | Delivery;
+  expectTypeOf<TargetMethod>().toEqualTypeOf<Legacy>();
+  expectTypeOf<TargetDispatch["method"]>().toEqualTypeOf<Legacy>();
+  expectTypeOf<Parameters<typeof resolveTargetPerson>[3]>().toEqualTypeOf<Legacy>();
+  expectTypeOf<Parameters<typeof runTargetMirror>[3]>().toEqualTypeOf<Delivery | "service">();
+});
+
+it("registers legacy targets with or without local readers and exposes neither read on the wire", () => {
+  const legacy = {
+    targets: async () => [],
+    start: async () => {},
+    send: async () => {},
+    answer: async () => {},
+    stop: async () => {},
+    deleted: async () => {},
+  } satisfies ConversationTarget;
+  const withReads = {
+    ...legacy,
+    readLocalCommands: async () => ({ state: "unknown" }),
+    readLocalGoal: async () => ({ state: "absent" }),
+  } satisfies ConversationTarget;
+  for (const provider of [legacy, withReads]) {
+    const target = new ChildTarget(vi.fn());
+    const ledger = new ChildRegistrationLedger(undefined, undefined, undefined, undefined, target);
+    ledger.runners().provide("conversation-target@1", provider);
+    for (const method of Object.keys(legacy)) {
+      expect(ledger.handler(`conversation-target.${method}`)).toBeTypeOf("function");
+    }
+    for (const method of ["readLocalCommands", "readLocalGoal"]) {
+      expect(targetCodec.methods).not.toHaveProperty(method);
+      expect(() => ledger.handler(`conversation-target.${method}`)).toThrow(/unavailable/);
+    }
+  }
+});
 
 function setup(role: CodecScope["role"] = "worker", deviceId: string | null = "d") {
   const lane: CodecScope = {
