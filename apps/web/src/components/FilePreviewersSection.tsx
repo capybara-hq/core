@@ -145,6 +145,12 @@ export function FilePreviewersSection({ orgId, canEdit }: { orgId: string; canEd
       const name = group.map((p) => p.title[locale]).join(" / ");
       const preferred = group.find((p) => !p.disabled);
       const allOff = preferred === undefined;
+      let stateProp: { state?: { label: string } } = {};
+      if (allOff) {
+        stateProp = { state: { label: t("off") } };
+      } else if (!canEdit) {
+        stateProp = { state: { label: t("on") } };
+      }
       return {
         id: keyOf(first),
         mark,
@@ -155,7 +161,7 @@ export function FilePreviewersSection({ orgId, canEdit }: { orgId: string; canEd
             ? []
             : [t("preferred", { plugin: labelOf(preferred.plugin) })]),
         ],
-        ...(allOff ? { state: { label: t("off") } } : canEdit ? {} : { state: { label: t("on") } }),
+        ...stateProp,
         actions: [
           {
             label: canEdit ? t("reorder") : t("viewOrder"),

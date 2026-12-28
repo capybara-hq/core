@@ -254,72 +254,73 @@ export function ModelCatalog<M extends AdminModelInfo>({
       </Stack>
     ) : null;
 
-  const body =
-    models.length === 0 ? (
-      <EmptyState size="compact" text={t("none")} />
-    ) : shown.length === 0 ? (
-      <EmptyState size="compact" text={t("noMatch")} />
-    ) : (
-      shown.map((g) => {
-        const kindLabel = tk(g.kind);
-        const extra = extras?.(g.kind) ?? {};
-        const anyOn = g.rows.some((m) => m.disabled !== true);
-        const anyOff = g.rows.some((m) => m.disabled === true);
-        return (
-          <Subsection
-            key={g.kind}
-            variant="divided"
-            title={kindLabel}
-            count={g.rows.length}
-            {...(canSwitch
-              ? {
-                  actions: (
-                    <>
-                      <Button
-                        density="dense"
-                        variant="default"
-                        disabled={pending || !anyOn}
-                        onClick={() => bulk(g.kind, true)}
-                      >
-                        {t("turnAllOff")}
-                      </Button>
-                      <Button
-                        density="dense"
-                        variant="default"
-                        disabled={pending || !anyOff}
-                        onClick={() => bulk(g.kind, false)}
-                      >
-                        {t("turnAllOn")}
-                      </Button>
-                    </>
-                  ),
-                }
-              : {})}
-          >
-            <KindTable<M>
-              kind={g.kind}
-              label={shown.length === 1 ? provider : `${provider} · ${kindLabel}`}
-              columns={[
-                modelColumn,
-                ...(publishers.length > 1 ? [publisherColumn] : []),
-                ...kindColumns(g.kind),
-                ...(extra.columns ?? []),
-                switchColumn,
-              ]}
-              rows={g.rows}
-              resetKey={`${provider}|${search}|${publisher}`}
-              extra={extra}
-            />
-          </Subsection>
-        );
-      })
-    );
+  function renderBody() {
+    if (models.length === 0) {
+      return <EmptyState size="compact" text={t("none")} />;
+    }
+    if (shown.length === 0) {
+      return <EmptyState size="compact" text={t("noMatch")} />;
+    }
+    return shown.map((g) => {
+      const kindLabel = tk(g.kind);
+      const extra = extras?.(g.kind) ?? {};
+      const anyOn = g.rows.some((m) => m.disabled !== true);
+      const anyOff = g.rows.some((m) => m.disabled === true);
+      return (
+        <Subsection
+          key={g.kind}
+          variant="divided"
+          title={kindLabel}
+          count={g.rows.length}
+          {...(canSwitch
+            ? {
+                actions: (
+                  <>
+                    <Button
+                      density="dense"
+                      variant="default"
+                      disabled={pending || !anyOn}
+                      onClick={() => bulk(g.kind, true)}
+                    >
+                      {t("turnAllOff")}
+                    </Button>
+                    <Button
+                      density="dense"
+                      variant="default"
+                      disabled={pending || !anyOff}
+                      onClick={() => bulk(g.kind, false)}
+                    >
+                      {t("turnAllOn")}
+                    </Button>
+                  </>
+                ),
+              }
+            : {})}
+        >
+          <KindTable<M>
+            kind={g.kind}
+            label={shown.length === 1 ? provider : `${provider} · ${kindLabel}`}
+            columns={[
+              modelColumn,
+              ...(publishers.length > 1 ? [publisherColumn] : []),
+              ...kindColumns(g.kind),
+              ...(extra.columns ?? []),
+              switchColumn,
+            ]}
+            rows={g.rows}
+            resetKey={`${provider}|${search}|${publisher}`}
+            extra={extra}
+          />
+        </Subsection>
+      );
+    });
+  }
 
   return (
     <Stack gap={16}>
       {title !== undefined && <Text variant="h3">{title}</Text>}
       {filters}
-      {body}
+      {renderBody()}
     </Stack>
   );
 }

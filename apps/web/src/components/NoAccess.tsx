@@ -21,11 +21,14 @@ export function NoAccess({ need }: { need: Need }) {
   const scope = usePagePath(superAdmin ? "admin" : "org");
   // The page's nav label; a route without one (New conversation, an extension page) says no access.
   const key = navMessageKey(personalizePageOf(pathname) ?? activeNavOf(pathname));
-  const page = superAdmin
-    ? t("nav.admin")
-    : key !== undefined
-      ? t(`nav.${key}` as "nav.agents")
-      : t("roles.noAccess.title");
+  let page: string;
+  if (superAdmin) {
+    page = t("nav.admin");
+  } else if (key !== undefined) {
+    page = t(`nav.${key}` as "nav.agents");
+  } else {
+    page = t("roles.noAccess.title");
+  }
   const role = t(`roles.need.${need}`);
   return (
     <StatusPage

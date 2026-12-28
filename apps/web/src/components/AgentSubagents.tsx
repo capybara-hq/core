@@ -93,16 +93,20 @@ export function missingRequired(
 const REACH: Record<AgentVisibility, number> = { private: 0, members: 1, org: 2 };
 
 /** JSON with object keys sorted (the kernel stores definitions as jsonb, which reorders keys). */
-const canonical = (v: unknown): string =>
-  Array.isArray(v)
-    ? `[${v.map(canonical).join(",")}]`
-    : typeof v === "object" && v !== null
-      ? `{${Object.keys(v)
-          .sort()
-          .filter((k) => (v as Record<string, unknown>)[k] !== undefined)
-          .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
-          .join(",")}}`
-      : JSON.stringify(v);
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) {
+    return `[${v.map(canonical).join(",")}]`;
+  }
+  if (typeof v === "object" && v !== null) {
+    const record = v as Record<string, unknown>;
+    const entries = Object.keys(record)
+      .sort()
+      .filter((k) => record[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonical(record[k])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(v);
+}
 
 /** Equal as saved, whatever the key order. */
 const sameJson = (a: unknown, b: unknown) => canonical(a) === canonical(b);
