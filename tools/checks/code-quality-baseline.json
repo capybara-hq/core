@@ -1287,14 +1287,6 @@
   "packages/kernel/src/extensions/storage-cleanup-policy.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/files/library-files.service.ts": {
-    "lines": 1094
-  },
-  "packages/kernel/src/git/gateway.ts": {
-    "lines": 978,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/git/pkt-line.ts": {
     "complexFunctions": 1
   },
@@ -1303,9 +1295,6 @@
   },
   "packages/kernel/src/identity/account-avatar.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/identity/accounts.ts": {
-    "lines": 971
   },
   "packages/kernel/src/identity/api-tokens.ts": {
     "nestedTernaries": 1
@@ -1336,9 +1325,6 @@
   },
   "packages/kernel/src/infra/outbox/outbox.dispatcher.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/infra/outbox/registry.ts": {
-    "lines": 878
   },
   "packages/kernel/src/infra/throttler/principal-throttler.guard.ts": {
     "nestedTernaries": 1
