@@ -2409,15 +2409,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/testing/src/fake-e2b.ts": {
-    "lines": 929,
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
-  "packages/testing/src/fake-lark.ts": {
-    "lines": 1148,
-    "complexFunctions": 1
-  },
   "packages/testing/src/fake-mcp-server.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -2432,10 +2423,6 @@
   "packages/testing/src/fake-slack.ts": {
     "lines": 1066,
     "complexFunctions": 2
-  },
-  "packages/testing/src/fake-telegram.ts": {
-    "lines": 856,
-    "complexFunctions": 1
   },
   "packages/testing/src/isolation-load/arm.ts": {
     "complexFunctions": 1
