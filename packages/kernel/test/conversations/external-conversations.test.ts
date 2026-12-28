@@ -793,7 +793,7 @@ describe("later calls", () => {
     expect(callsOf(id, "send").map((c) => c.args.text)).toEqual(["x", "y"]);
   });
 
-  it("mirrors only bound completed context readings to the owner without deduplicating turns", async () => {
+  it("mirrors bound context twice to the owner without exposing private reply evidence", async () => {
     const id = await startConversation("context");
     const first = (await eventsOf(id)).find((e) => e.type === "external_user_message");
     if (!first) throw new Error("Missing admission");
@@ -809,12 +809,10 @@ describe("later calls", () => {
       withOrgScope(orgId, () =>
         fakeTargetConversations().appendExternal({ orgId, conversationId: id, events }),
       );
-    const completed: ExternalEvent = {
-      type: "external_turn",
-      payload: { ...ended, contextWindow: zero },
-    };
-    await append([completed]);
-    await append([completed]);
+    const completed = { ...ended, contextWindow: zero };
+    const completedReply = { messageIds: ["private-reply-id"] };
+    await append([{ type: "external_turn", payload: { ...completed, completedReply } }]);
+    await append([{ type: "external_turn", payload: completed }]);
     await append([
       { type: "external_turn", payload: { ...ended, contextWindow: { ...over, extra: "drop" } } },
       { type: "external_turn", payload: { ...failed, contextWindow: over } },
@@ -828,8 +826,8 @@ describe("later calls", () => {
     for (const rows of [await eventsOf(id), events]) {
       expect(rows.filter((e) => e.type === "external_turn").map((e) => e.payload)).toStrictEqual([
         { state: "ended" },
-        completed.payload,
-        completed.payload,
+        completed,
+        completed,
         { ...ended, contextWindow: over },
         failed,
         unbound,
