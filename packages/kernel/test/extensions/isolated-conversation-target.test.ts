@@ -16,6 +16,7 @@ import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/p
 import { SERVICE_EVENT_HANDLER_TIMEOUT_MS } from "../../src/device-access/service-events.js";
 import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
 import { ChildRegistrationLedger } from "../../src/extensions/isolated/child-registration.js";
+import { childFailureDetail } from "../../src/extensions/isolated/child-session/types.js";
 import {
   issueServiceMirror,
   issueTargetHandles,
@@ -35,12 +36,17 @@ import {
   type TargetMethod,
   targetCodec,
 } from "../../src/extensions/isolated/codecs/target-wire.js";
+import { reportHandlerFailed } from "../../src/extensions/isolated/lanes/dispatch.js";
 import { buildDbLeaseForScope } from "../../src/extensions/isolated/lanes/rpc-handler.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { bindLocalReads } from "../../src/extensions/isolated/revision/bind-local-reads.js";
 import { registeredCallbacks } from "../../src/extensions/isolated/revision/registration.js";
 import type { SendFn } from "../../src/extensions/isolated/revision/types.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc-frame.js";
+import {
+  frameError,
+  IsolatedRpcError,
+  RpcByteChunk,
+} from "../../src/extensions/isolated/rpc-frame.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 
@@ -833,4 +839,54 @@ it("rejects invalid catalog observations on either side of the wire", async () =
     }
   }
   expect(broker).not.toHaveBeenCalled();
+});
+
+const privateObjective = "sentinel-owner-objective-2410";
+
+it.each(["readLocalCommands", "readLocalGoal"] as const)(
+  "closes %s failures and cancellation before the child's error frame",
+  async (method) => {
+    const child = new ChildTarget(vi.fn());
+    const controller = new AbortController();
+    const reader = vi.fn().mockRejectedValue(new Error(privateObjective));
+    const { ledger } = register({ ...legacyProvider, [method]: reader }, child);
+    const invoke = async () =>
+      ledger.handler(`conversation-target.${method}`)([fields], controller.signal, {});
+    const failure = await invoke().catch((error: unknown) => error);
+    expect(childFailureDetail(failure)).toBeUndefined();
+    expect(failure).toBeInstanceOf(IsolatedRpcError);
+    expect(String(failure)).not.toContain(privateObjective);
+    reader.mockImplementationOnce(async () => {
+      controller.abort(new Error(privateObjective));
+      throw new Error(privateObjective);
+    });
+    const cancelled = await invoke().catch((error: unknown) => error);
+    expect(cancelled).toMatchObject({ code: "cancelled" });
+    expect(childFailureDetail(cancelled)).toBeUndefined();
+    expect(String(cancelled)).not.toContain(privateObjective);
+  },
+);
+
+it("withholds direct failed frame details from diagnostics only for the private read scope", () => {
+  const onHandlerFailed = vi.fn();
+  const ctx = { options: { onHandlerFailed } } as unknown as Parameters<
+    typeof reportHandlerFailed
+  >[0];
+  const failure = frameError({ code: "failed", detail: privateObjective });
+  const invocation: Invocation = { mode: "org", orgId: "org" };
+  for (const method of ["readLocalCommands", "readLocalGoal", "send"]) {
+    reportHandlerFailed(
+      ctx,
+      `conversation-target.${method}`,
+      { ...invocation, localRead: () => {} },
+      failure,
+    );
+  }
+  expect(onHandlerFailed).not.toHaveBeenCalled();
+  reportHandlerFailed(ctx, "conversation-target.send", invocation, failure);
+  expect(onHandlerFailed).toHaveBeenCalledExactlyOnceWith({
+    callback: "conversation-target.send",
+    invocation,
+    message: privateObjective,
+  });
 });

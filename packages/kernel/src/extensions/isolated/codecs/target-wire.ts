@@ -143,25 +143,36 @@ export class ChildTarget {
     signal: AbortSignal,
     config: unknown,
   ) {
-    if (args.length !== 1 || !provider[method]) throw new IsolatedRpcError("invalid");
-    const fields = codecValue(localReadFields, args[0]);
-    signal.throwIfAborted();
-    const result = await provider[method]({
-      ...fields,
-      signal,
-      config,
-      person: Object.freeze({ kind: "device-person" }),
-    });
-    signal.throwIfAborted();
-    const observation =
-      method === "readLocalCommands"
-        ? parseLocalCommandCatalogObservation(result)
-        : parseLocalGoalObservation(result);
-    if (!observation) throw new IsolatedRpcError("invalid");
-    const bytes = Buffer.from(JSON.stringify(observation));
-    if (bytes.length > LOCAL_READ_BYTES) throw new IsolatedRpcError("invalid");
-    await this.broker("codec", "write", [], signal, bytes);
-    return bytes.length;
+    // Only our own validation error may survive. Reader exceptions and abort reasons
+    // can contain private objectives, including in an otherwise ordinary Error.message.
+    const invalid = new IsolatedRpcError("invalid");
+    try {
+      signal.throwIfAborted();
+      const fields = localReadFields.safeParse(args[0]);
+      if (args.length !== 1 || !fields.success || typeof provider[method] !== "function")
+        throw invalid;
+      const result = await provider[method]({
+        ...fields.data,
+        signal,
+        config,
+        person: Object.freeze({ kind: "device-person" }),
+      });
+      signal.throwIfAborted();
+      const observation =
+        method === "readLocalCommands"
+          ? parseLocalCommandCatalogObservation(result)
+          : parseLocalGoalObservation(result);
+      if (!observation) throw invalid;
+      const bytes = Buffer.from(JSON.stringify(observation));
+      if (bytes.length > LOCAL_READ_BYTES) throw invalid;
+      await this.broker("codec", "write", [], signal, bytes);
+      signal.throwIfAborted();
+      return bytes.length;
+    } catch (error) {
+      if (signal.aborted) throw new IsolatedRpcError("cancelled");
+      if (error === invalid) throw invalid;
+      throw new IsolatedRpcError("failed");
+    }
   }
 
   async invoke(
