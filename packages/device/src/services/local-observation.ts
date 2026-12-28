@@ -224,6 +224,8 @@ export class LocalObservationBroker {
   private launch: Launch | undefined;
   private connection: Connection | undefined;
 
+  constructor(readonly daemonDigest?: string) {}
+
   attachService(service: Service): () => void {
     const { socket, placementId, digest } = service;
     if (this.launch?.socket === socket) return () => {};
