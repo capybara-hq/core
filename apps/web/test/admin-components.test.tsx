@@ -359,12 +359,32 @@ describe("admin component lists", () => {
   it.each(["zh", "en"] as const)(
     "fits the translated organization count label without widening short keys (%s)",
     async (locale) => {
-      stubApi(base);
-      await renderRouteWithCache("/admin/agents/templates/a1", base, { locale });
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      await renderRouteEmptyCache(
+        "/admin/agents/templates/a1",
+        {
+          ...base,
+          "GET /api/v1/admin/components?kind=agent_template": async () => {
+            await gate;
+            return json(200, { components: AGENTS });
+          },
+        },
+        { locale },
+      );
+      const loading = await waitFor(() => {
+        const keys = document.querySelectorAll<HTMLElement>('[data-part="loading-key-value"] dt');
+        expect(keys).toHaveLength(6);
+        return Array.from(keys, (key) => key.style.width);
+      });
+      await act(async () => release());
       const label = { zh, en }[locale].adminComponents.detail.fields.orgs;
       const key = await screen.findByText(label, { selector: "dt" });
       expect(key.closest('[data-part="key-value"]')?.getAttribute("data-wrap")).toBe("true");
       expect(key.style.width).toBe(locale === "zh" ? "8ch" : "14ch");
+      expect(loading).toEqual(Array(6).fill(key.style.width));
     },
   );
 

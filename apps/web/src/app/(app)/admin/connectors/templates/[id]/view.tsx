@@ -11,6 +11,7 @@ import {
   ComponentVersions,
   StateBadges,
   useComponentActions,
+  useComponentFactWidth,
 } from "../../../../../../components/AdminComponents";
 import { ErrorFrame } from "../../../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../../../components/NoAccess";
@@ -56,6 +57,7 @@ function AdminConnectorTemplateRead({ id, orgId }: { id: string; orgId: string |
   const scope = usePagePath("admin");
   const pw = usePathWord("admin");
   const t = useTranslations("adminComponents.detail");
+  const keyWidth = useComponentFactWidth();
   const list = usePageQuery(adminComponentsQuery("connector_template"));
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
@@ -80,7 +82,7 @@ function AdminConnectorTemplateRead({ id, orgId }: { id: string; orgId: string |
           onChange: () => {},
         }}
         // One column: the facts (a KeyValue of six) over the tab
-        loading={{ content: [{ kind: "key-value", rows: 6, keyWidth: "8ch" }, { kind: "list" }] }}
+        loading={{ content: [{ kind: "key-value", rows: 6, keyWidth }, { kind: "list" }] }}
       />
     );
   }
