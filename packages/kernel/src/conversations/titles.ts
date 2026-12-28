@@ -9,13 +9,14 @@ import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import type { Job, Queue, Worker } from "bullmq";
 import { sql } from "kysely";
+import { z } from "zod";
 import type { ModelRef } from "../agents/definition.js";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ExtensionsModule } from "../extensions/extensions.module.js";
 import { ExtensionHost } from "../extensions/host.js";
 import { audit } from "../identity/audit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
-import { withOrgScope } from "../infra/database/org-scope.js";
+import { currentScope, withOrgScope } from "../infra/database/org-scope.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { QueueModule } from "../infra/queue/queue.module.js";
@@ -33,10 +34,14 @@ import {
   hookDeniedEvent,
 } from "../runtime/hook-calls.js";
 import { UsageReportJobs, UsageReportJobsModule } from "../runtime/usage-report-jobs.js";
+import { ConversationAccess, ConversationAccessModule } from "./access.js";
 import { agentIdOf } from "./conversation-agent.js";
 import { type AppendEvent, EventLog, EventLogModule } from "./event-log.js";
 import { type ConversationEvent, typedInvocation } from "./events.js";
+import type { LocalTitleKey } from "./external/service/title-claim.js";
 import { resolveConversationOrg } from "./job-org.js";
+import { runLocalTitleJob } from "./local-title-runner.js";
+import { LocalTitleWriter } from "./local-title-write.js";
 import {
   cleanTitle,
   TITLE_MAX_OUTPUT_TOKENS,
@@ -420,10 +425,21 @@ function observeTitle(
   );
 }
 
-export interface TitleJob {
-  conversationId: string;
-  attempt: number;
-}
+const nativeJob = z.strictObject({
+  conversationId: z.uuid(),
+  attempt: z.int().min(0).lt(TITLE_MAX_ATTEMPTS),
+});
+const localJob = z.strictObject({
+  orgId: z.uuid(),
+  accountId: z.uuid(),
+  conversationId: z.uuid(),
+  turnId: z.uuid(),
+});
+
+export type TitleJob = z.infer<typeof nativeJob> | LocalTitleKey;
+
+export const localTitleJobId = ({ conversationId, turnId }: LocalTitleKey): string =>
+  `local-title-${conversationId}-${turnId}`;
 
 /**
  * One title attempt's work ({@link runTitleJob}) over the injected services, with its writes in
@@ -461,6 +477,32 @@ export class TitleGenerator {
       },
       conversationId,
       attempt,
+    );
+  }
+
+  /** Local attempts have an owner and a first turn, with no native agent or run. */
+  runLocal(
+    key: LocalTitleKey,
+    access: ConversationAccess,
+    writer: LocalTitleWriter,
+    signal: AbortSignal,
+  ): Promise<void> {
+    return runLocalTitleJob(
+      {
+        db: this.kdb,
+        txHost: this.txHost,
+        eventLog: this.eventLog,
+        access,
+        purposes: this.purposes,
+        hooks: this.host?.hooks,
+        signal,
+        log: this.log,
+        writes: {
+          writeLocalTitle: (claim, cost, title) => writer.writeLocalTitle(claim, cost, title),
+          auditDenied: (entry) => this.auditDenied(entry),
+        },
+      },
+      key,
     );
   }
 
@@ -542,7 +584,9 @@ export class TitleQueue {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
     @Inject(getQueueToken(TITLE_QUEUE)) private readonly queue: Queue<TitleJob>,
-    @Inject(TitleGenerator) private readonly generator: Pick<TitleGenerator, "run">,
+    @Inject(TitleGenerator) private readonly generator: Pick<TitleGenerator, "run" | "runLocal">,
+    @Inject(ConversationAccess) private readonly access: ConversationAccess,
+    @Inject(LocalTitleWriter) private readonly writer: LocalTitleWriter,
     @Inject(KERNEL_LOGGER) private readonly log: Pick<Logger, "warn" | "error">,
   ) {
     queue.on("error", (err) => this.log.error("title queue error", { err }));
@@ -588,12 +632,34 @@ export class TitleQueue {
 
   /** One title job (the `@Processor` calls it). */
   async process(j: Job<TitleJob>): Promise<void> {
-    const { conversationId, attempt } = j.data;
+    if (!j.data || Object.getPrototypeOf(j.data) !== Object.prototype) return;
+    if (j.name === "local-title") return this.processLocal(j);
+    if (j.name !== JOB) return;
+    const parsed = nativeJob.safeParse(j.data);
+    if (!parsed.success) return;
+    const { conversationId, attempt } = parsed.data;
+    if (j.id !== undefined && j.id !== titleJobId(conversationId, attempt)) return;
     const orgId = await resolveConversationOrg(this.kdb.db, conversationId);
     if (!orgId) return;
     await withOrgScope(orgId, () =>
       this.generator.run(conversationId, attempt, this.stopping.signal),
     );
+  }
+
+  /** The queue scope is payload-derived. Verify it independently before claiming under lock. */
+  private async processLocal(j: Job<TitleJob>): Promise<void> {
+    try {
+      const parsed = localJob.safeParse(j.data);
+      if (!parsed.success || j.id !== localTitleJobId(parsed.data)) return;
+      const key = parsed.data;
+      const scope = currentScope();
+      if (scope?.kind !== "org" || scope.orgId !== key.orgId) return;
+      if ((await resolveConversationOrg(this.kdb.db, key.conversationId)) !== key.orgId) return;
+      await this.generator.runLocal(key, this.access, this.writer, this.stopping.signal);
+    } catch {
+      // BullMQ records thrown messages and stacks. Never retain provider errors or title inputs.
+      throw new Error("Local title job failed");
+    }
   }
 
   /** Stops: no more enqueues, the call in flight is aborted, the worker closes. */
@@ -612,13 +678,14 @@ const TITLE_QUEUE_MODULE = QueueModule.registerQueue(TITLE_QUEUE);
 /** Conversation titles: the queue and the job (consumed on the worker role). */
 @Module({
   imports: [
+    ConversationAccessModule,
     EventLogModule,
     ModelsModule,
     ExtensionsModule,
     UsageReportJobsModule,
     TITLE_QUEUE_MODULE,
   ],
-  providers: [TitleGenerator, TitleQueue],
+  providers: [TitleGenerator, LocalTitleWriter, TitleQueue],
   exports: [TitleQueue, TITLE_QUEUE_MODULE],
 })
 export class TitlesModule {}
