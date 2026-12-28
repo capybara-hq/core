@@ -3303,13 +3303,23 @@ export type ExternalEvent = {
         treeId?: string;
         turnId?: string;
         error?: never;
-    } & ({
+    } & (({
         state: "ended";
         code?: never;
         diagnostic?: never;
+    } & ({
+        contextWindow?: never;
     } | {
+        treeId: string;
+        turnId: string;
+        contextWindow?: {
+            used: number;
+            total: number;
+        };
+    })) | {
         state: "failed";
         code: ExternalTurnFailureCode;
+        contextWindow?: never;
         diagnostic?: string;
     });
 };

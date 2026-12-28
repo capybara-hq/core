@@ -131,6 +131,44 @@ export const externalRequestClosedEvent = ev(
   }),
 );
 
+/** Discard bad display data without invalidating the terminal or its diagnostic. */
+function contextFields(
+  turn: Record<string, unknown>,
+  value: unknown,
+): {
+  contextWindow?: { used: number; total: number };
+} {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  if (
+    turn.state !== "ended" ||
+    typeof turn.treeId !== "string" ||
+    !EXTERNAL_EVENT_ID_RE.test(turn.treeId) ||
+    typeof turn.turnId !== "string" ||
+    !EXTERNAL_EVENT_ID_RE.test(turn.turnId)
+  )
+    return {};
+  const used: unknown = Object.getOwnPropertyDescriptor(value, "used")?.value;
+  const total: unknown = Object.getOwnPropertyDescriptor(value, "total")?.value;
+  if (
+    typeof used !== "number" ||
+    !Number.isSafeInteger(used) ||
+    used < 0 ||
+    typeof total !== "number" ||
+    !Number.isSafeInteger(total) ||
+    total <= 0
+  )
+    return {};
+  return { contextWindow: { used, total } };
+}
+
+/** History bypasses write validation. Keep all other historical fields intact. */
+export function readStoredExternalTurn(payload: unknown) {
+  if (!payload || typeof payload !== "object" || !Object.hasOwn(payload, "contextWindow"))
+    return payload;
+  const { contextWindow, ...turn } = payload as Record<string, unknown>;
+  return { ...turn, ...contextFields(turn, contextWindow) };
+}
+
 /**
  * The end of the target's turn: `ended`, or `failed` with the error shown to the person. Not
  * model-visible; external conversations have no runs, no DriftReason.
@@ -144,6 +182,7 @@ export const externalTurnEvent = ev(
       turnId: externalId.optional(),
       code: z.enum(EXTERNAL_TURN_FAILURE_CODES).optional(),
       diagnostic: z.string().optional(),
+      contextWindow: z.unknown().optional(),
       error: externalText.optional(),
     })
     .refine((p) =>
@@ -151,10 +190,10 @@ export const externalTurnEvent = ev(
         ? p.diagnostic === undefined
         : p.state === "failed" && p.error === undefined,
     )
-    .transform(({ diagnostic, ...turn }) =>
-      diagnostic !== undefined &&
-      Buffer.byteLength(diagnostic) <= EXTERNAL_EVENT_LIMITS.diagnosticBytes
-        ? { ...turn, diagnostic }
-        : turn,
-    ),
+    .transform(({ diagnostic, contextWindow, ...turn }) => ({
+      ...turn,
+      ...(diagnostic !== undefined &&
+        Buffer.byteLength(diagnostic) <= EXTERNAL_EVENT_LIMITS.diagnosticBytes && { diagnostic }),
+      ...contextFields(turn, contextWindow),
+    })),
 );
