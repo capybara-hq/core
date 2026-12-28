@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { DialInProtocolError as EnvelopeError } from "../src/dial-in.js";
 import {
   DialInProtocolError,
   decodeDialInStreamData,
@@ -42,6 +43,12 @@ const challenge = (n: number) => ({
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const uuid = (n: number) => id(n).replaceAll("-", "");
 describe("local observation v1", () => {
+  it("shares the public dial-in error constructor across both observation decoders", () => {
+    expect(DialInProtocolError).toBe(EnvelopeError);
+    for (const decode of [readKernel, readMachine]) {
+      expect(() => decode(new Uint8Array(), cap)).toThrow(EnvelopeError);
+    }
+  });
   it("fixes big endian field order, UUID and state codes", () => {
     const base = `01020304${uuid(1)}`;
     expect(hex(machine(register, cap))).toBe(`020101${base}${uuid(2)}${"ab".repeat(32)}`);

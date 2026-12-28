@@ -11,10 +11,13 @@ import { z } from "zod";
 import { memberCount } from "./device-control-fields.js";
 import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
+import { DialInProtocolError } from "./dial-in-error.js";
 import {
   type ServiceNetworkAccessAck,
   serviceNetworkAccessAckSchema,
 } from "./service-network-access.js";
+
+export { DialInProtocolError };
 
 /**
  * A dial-in protocol: `<name>/<major>`, a lower-case name of 1 to 41 characters and a major
@@ -199,14 +202,6 @@ export type DialInKernelFrame =
   | { type: "stream-open"; streamId: string; body: unknown }
   | ServiceNetworkAccessAck
   | DialInStreamFrame;
-
-/** A machine frame that is not a valid dial-in envelope. The kernel closes the socket on it. */
-export class DialInProtocolError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DialInProtocolError";
-  }
-}
 
 /** Ids, `programRunId` and `bootId`: 1 to 128 letters, digits, `.`, `_`, `:` and `-`. */
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;

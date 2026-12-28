@@ -8,7 +8,7 @@
  * index/total (two bytes) or sequence (uint32), then a one-byte count. Entries preserve
  * caller order. Reports append a one-based state byte after each tree ID.
  */
-import { DialInProtocolError } from "./dial-in.js";
+import { DialInProtocolError } from "./dial-in-error.js";
 
 export const LOCAL_OBSERVATION_TAG = 2;
 export const LOCAL_OBSERVATION_VERSION = 1;
