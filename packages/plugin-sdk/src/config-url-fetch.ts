@@ -20,6 +20,11 @@ function trimSlashes(u: string): string {
  * its value, an org's old copy no longer equals it and is judged as the org's. Pass the result as
  * the vendor SDK's `fetch` option.
  */
+function normalizePlatformUrls(platform?: string | readonly string[]): readonly string[] {
+  if (platform === undefined) return [];
+  return typeof platform === "string" ? [platform] : platform;
+}
+
 export function configUrlFetch(
   net: Pick<ExtensionNet, "fetch">,
   opts: {
@@ -28,12 +33,7 @@ export function configUrlFetch(
     orgId?: string | undefined;
   },
 ): typeof fetch {
-  const platform =
-    opts.platform === undefined
-      ? []
-      : typeof opts.platform === "string"
-        ? [opts.platform]
-        : opts.platform;
+  const platform = normalizePlatformUrls(opts.platform);
   const url = trimSlashes(opts.url);
   // An empty URL ("", "/") never counts as the platform's.
   const platformUrl = url !== "" && platform.some((p) => trimSlashes(p) === url);

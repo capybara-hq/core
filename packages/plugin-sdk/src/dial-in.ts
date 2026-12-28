@@ -426,6 +426,33 @@ export function parseDialInMachineFrame(text: string, maxBytes: number): DialInM
   return frame;
 }
 
+const STRICT_MEMBER_KINDS = new Set([
+  "debt.settled",
+  "debt.settle",
+  "debt.complete",
+  "ready",
+  "hello",
+]);
+
+function selectFrameSchema(schema: z.ZodType, kind: unknown): z.ZodType {
+  if (schema === machineFrame && kind === "settled") return settledFrame;
+  if (schema === machineFrame && kind === "debt.settled") return debtReceipt;
+  return schema;
+}
+
+function countObjectMembers(root: unknown): number {
+  const stack: unknown[] = [root];
+  let members = 0;
+  while (stack.length) {
+    const value = stack.pop();
+    if (value === null || typeof value !== "object") continue;
+    if (!Array.isArray(value)) members += Object.keys(value).length;
+    for (const child of Object.values(value))
+      if (child !== null && typeof child === "object") stack.push(child);
+  }
+  return members;
+}
+
 function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
     throw new RangeError(`maxBytes must be a positive integer, got ${maxBytes}`);
@@ -438,34 +465,12 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   } catch {
     throw new DialInProtocolError("frame is not valid JSON");
   }
-  const isReceipt =
-    schema === machineFrame &&
-    parsed !== null &&
-    typeof parsed === "object" &&
-    "type" in parsed &&
-    parsed.type === "settled";
   const kind =
     typeof parsed === "object" && parsed !== null && "type" in parsed ? parsed.type : undefined;
-  const isDebtReceipt = schema === machineFrame && kind === "debt.settled";
-  const r = (isReceipt ? settledFrame : isDebtReceipt ? debtReceipt : schema).safeParse(parsed);
-  if (
-    kind === "debt.settled" ||
-    kind === "debt.settle" ||
-    kind === "debt.complete" ||
-    kind === "ready" ||
-    kind === "hello"
-  ) {
+  const r = selectFrameSchema(schema, kind).safeParse(parsed);
+  if (typeof kind === "string" && STRICT_MEMBER_KINDS.has(kind)) {
     if (!r.success) throw new DialInProtocolError("Invalid connection or debt frame");
-    const stack: unknown[] = [parsed];
-    let members = 0;
-    while (stack.length) {
-      const value = stack.pop();
-      if (value === null || typeof value !== "object") continue;
-      if (!Array.isArray(value)) members += Object.keys(value).length;
-      for (const child of Object.values(value))
-        if (child !== null && typeof child === "object") stack.push(child);
-    }
-    if (memberCount(text) !== members)
+    if (memberCount(text) !== countObjectMembers(parsed))
       throw new DialInProtocolError("Duplicate connection or debt member");
   }
   if (!r.success) {

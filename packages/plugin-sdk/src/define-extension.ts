@@ -119,17 +119,7 @@ export function defineExtension(input: ExtensionDefinition): ExtensionManifest {
   return checkDefinition(input, "runtime");
 }
 
-/** @internal The catalog must be able to describe an incompatible revision before activation. */
-export function checkDefinition(
-  input: ExtensionDefinition,
-  mode: "catalog" | "runtime",
-): ExtensionManifest {
-  const authored = extensionDefinitionOf(input as ExtensionManifest);
-  const m = authored;
-  const plugin = typeof m?.name === "string" && m.name !== "" ? m.name : "<unnamed>";
-  const fail = (msg: string): never => {
-    throw new ExtensionManifestError(plugin, msg);
-  };
+function checkManifestBasics(m: ExtensionDefinition, fail: (msg: string) => never): void {
   if (typeof m.name !== "string" || !NAME_RE.test(m.name)) {
     fail(`field "name" must match ${NAME_RE}`);
   }
@@ -144,6 +134,16 @@ export function checkDefinition(
   if (m.dispose !== undefined && typeof m.dispose !== "function") {
     fail(`field "dispose" must be a function when present`);
   }
+}
+
+function resolveExtensionPointRefs(
+  m: ExtensionDefinition,
+  fail: (msg: string) => never,
+): {
+  provides: ExtensionPointRef[];
+  requires: ExtensionPointRef[];
+  optional: ExtensionPointRef[];
+} {
   const listErrors: string[] = [];
   const refs = (label: string, value: unknown): ExtensionPointRef[] => {
     const expanded = expandPermissionList(value, label, listErrors);
@@ -168,18 +168,59 @@ export function checkDefinition(
     if (provides.includes(r) || requires.includes(r))
       fail(`field "optional" entry "${r}" overlaps with "provides" or "requires"`);
   }
+  return { provides, requires, optional };
+}
+
+function checkManifestConfig(config: unknown, fail: (msg: string) => never): void {
+  if (config === undefined) return;
+  if (typeof config !== "object" || config === null || Array.isArray(config)) {
+    fail(`field "config" must be an object`);
+  }
+  for (const key of Object.keys(config)) {
+    if (key === "deployment") continue;
+    fail(`config.${key} is not a config level: the only one is config.deployment`);
+  }
+}
+
+function resolveMigrationsPath(
+  raw: ExtensionDefinition["migrations"],
+  fail: (msg: string) => never,
+): string | undefined {
+  const migrations = typeof raw === "string" ? raw : raw?.path;
+  if (raw === undefined || typeof raw === "string") return migrations;
+  const errors: string[] = [];
+  const tables = expandPermissionList(raw?.tables, "migrations.tables", errors);
+  if (
+    typeof migrations !== "string" ||
+    !Array.isArray(tables) ||
+    tables.some((table) => typeof table !== "string" || !table) ||
+    new Set(tables).size !== tables.length ||
+    errors.length > 0
+  ) {
+    fail(
+      `invalid migration declarations: ${errors.join("; ") || "expected path and unique table names"}`,
+    );
+  }
+  return migrations;
+}
+
+/** @internal The catalog must be able to describe an incompatible revision before activation. */
+export function checkDefinition(
+  input: ExtensionDefinition,
+  mode: "catalog" | "runtime",
+): ExtensionManifest {
+  const authored = extensionDefinitionOf(input as ExtensionManifest);
+  const m = authored;
+  const plugin = typeof m?.name === "string" && m.name !== "" ? m.name : "<unnamed>";
+  const fail = (msg: string): never => {
+    throw new ExtensionManifestError(plugin, msg);
+  };
+  checkManifestBasics(m, fail);
+  const { provides, requires, optional } = resolveExtensionPointRefs(m, fail);
   if (m.channelConnectionSchema !== undefined && !provides.includes("channel@1")) {
     fail("channelConnectionSchema requires channel@1");
   }
-  if (m.config !== undefined) {
-    if (typeof m.config !== "object" || m.config === null || Array.isArray(m.config)) {
-      fail(`field "config" must be an object`);
-    }
-    for (const key of Object.keys(m.config)) {
-      if (key === "deployment") continue;
-      fail(`config.${key} is not a config level: the only one is config.deployment`);
-    }
-  }
+  checkManifestConfig(m.config, fail);
   if (m.permissions !== undefined) {
     const errs = checkPermissions(plugin, m.permissions, provides, mode);
     if (errs.length > 0) fail(`invalid permissions: ${errs.join("; ")}`);
@@ -192,22 +233,7 @@ export function checkDefinition(
     ...embedSurfaceProblems(m.ui, permissions),
   ];
   if (uiErrs.length > 0) fail(`invalid ui: ${uiErrs.join("; ")}`);
-  const migrations = typeof m.migrations === "string" ? m.migrations : m.migrations?.path;
-  if (m.migrations !== undefined && typeof m.migrations !== "string") {
-    const errors: string[] = [];
-    const tables = expandPermissionList(m.migrations?.tables, "migrations.tables", errors);
-    if (
-      typeof migrations !== "string" ||
-      !Array.isArray(tables) ||
-      tables.some((table) => typeof table !== "string" || !table) ||
-      new Set(tables).size !== tables.length ||
-      errors.length > 0
-    ) {
-      fail(
-        `invalid migration declarations: ${errors.join("; ") || "expected path and unique table names"}`,
-      );
-    }
-  }
+  const migrations = resolveMigrationsPath(m.migrations, fail);
   if (
     !normalized.annotated &&
     typeof m.migrations !== "object" &&

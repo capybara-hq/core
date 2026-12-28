@@ -67,7 +67,8 @@ export function networkRuleForUrl(scope: NetworkRule["scope"], url: URL): Networ
   const protocol = url.protocol.slice(0, -1);
   if (protocol !== "http" && protocol !== "https" && protocol !== "ws" && protocol !== "wss")
     throw new TypeError("Unsupported URL protocol");
-  const port = url.port ? Number(url.port) : protocol === "https" || protocol === "wss" ? 443 : 80;
+  const defaultPort = protocol === "https" || protocol === "wss" ? 443 : 80;
+  const port = url.port ? Number(url.port) : defaultPort;
   const rule = parseNetworkRule({ scope, host: url.hostname, port, protocol });
   if (rule.host.startsWith("*.")) throw new TypeError("Expected an exact destination");
   return rule;
@@ -115,7 +116,9 @@ export function intersectNetworkRules(left: unknown, right: unknown): NetworkRul
   const a = checked(left);
   const b = checked(right);
   if (!a || !b) return null;
-  return covers(a, b) ? b : covers(b, a) ? a : null;
+  if (covers(a, b)) return b;
+  if (covers(b, a)) return a;
+  return null;
 }
 
 const example: NetworkRule = {

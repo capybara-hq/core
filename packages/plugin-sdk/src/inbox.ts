@@ -110,6 +110,48 @@ export const INBOX_KIND_RE = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/;
 /** The shape of an action id, a contribution id and a UI action id. */
 export const INBOX_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isBlank = (v: unknown): boolean => !isStr(v) || v.trim() === "";
+
+function validateInboxActions(actions: unknown, errs: string[]): void {
+  if (actions === undefined) return;
+  if (!Array.isArray(actions)) {
+    errs.push("action_invalid");
+    return;
+  }
+  if (actions.length > INBOX_ACTIONS_MAX) errs.push("too_many_actions");
+  const ids = new Set<string>();
+  for (const a of actions) {
+    const problem = actionProblem(a);
+    if (problem !== null) {
+      errs.push(problem);
+      continue;
+    }
+    if (ids.has(a.id)) errs.push("action_duplicate");
+    ids.add(a.id);
+  }
+}
+
+function validateInboxOptionalFields(p: InboxPost, plugin: string, errs: string[]): void {
+  if (p.body !== undefined) {
+    const body = textProblem(p.body, INBOX_LIMITS.bodyChars, false);
+    if (body !== null) errs.push(body === "missing" ? "body_invalid" : `body_${body}`);
+  }
+  if (p.link !== undefined) {
+    if (!isStr(p.link) || p.link.length > INBOX_LIMITS.linkChars || !ownPageLink(p.link, plugin))
+      errs.push("link_invalid");
+  }
+  if (p.dedupeKey !== undefined) {
+    if (isBlank(p.dedupeKey) || (p.dedupeKey as string).length > INBOX_LIMITS.dedupeKeyChars)
+      errs.push("dedupe_key_invalid");
+  }
+  if (p.expiresInSeconds !== undefined) {
+    const s = p.expiresInSeconds;
+    if (typeof s !== "number" || !Number.isInteger(s) || s < 1 || s > INBOX_LIMITS.maxExpirySeconds)
+      errs.push("expiry_invalid");
+  }
+}
+
 /**
  * Checks a post before it is stored; returns error codes (empty = valid): `missing_<field>`,
  * `<field>_too_long`, `title_invalid` / `body_invalid` (not a string or `{ zh, en }`),
@@ -119,48 +161,15 @@ export const INBOX_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
  */
 export function validateInboxPost(p: InboxPost, plugin: string): string[] {
   const errs: string[] = [];
-  const str = (v: unknown): v is string => typeof v === "string";
-  const blank = (v: unknown): boolean => !str(v) || v.trim() === "";
-  if (blank(p.orgId)) errs.push("missing_org_id");
-  if (blank(p.accountId)) errs.push("missing_account_id");
-  if (blank(p.kind)) errs.push("missing_kind");
+  if (isBlank(p.orgId)) errs.push("missing_org_id");
+  if (isBlank(p.accountId)) errs.push("missing_account_id");
+  if (isBlank(p.kind)) errs.push("missing_kind");
   else if (p.kind.length > INBOX_LIMITS.kindChars || !INBOX_KIND_RE.test(p.kind))
     errs.push("kind_invalid");
   const title = textProblem(p.title, INBOX_LIMITS.titleChars, true);
   if (title !== null) errs.push(`${title === "missing" ? "missing_title" : `title_${title}`}`);
-  if (p.body !== undefined) {
-    const body = textProblem(p.body, INBOX_LIMITS.bodyChars, false);
-    if (body !== null) errs.push(body === "missing" ? "body_invalid" : `body_${body}`);
-  }
-  if (p.link !== undefined) {
-    if (!str(p.link) || p.link.length > INBOX_LIMITS.linkChars || !ownPageLink(p.link, plugin))
-      errs.push("link_invalid");
-  }
-  if (p.dedupeKey !== undefined) {
-    if (blank(p.dedupeKey) || (p.dedupeKey as string).length > INBOX_LIMITS.dedupeKeyChars)
-      errs.push("dedupe_key_invalid");
-  }
-  if (p.expiresInSeconds !== undefined) {
-    const s = p.expiresInSeconds;
-    if (typeof s !== "number" || !Number.isInteger(s) || s < 1 || s > INBOX_LIMITS.maxExpirySeconds)
-      errs.push("expiry_invalid");
-  }
-  if (p.actions !== undefined) {
-    if (!Array.isArray(p.actions)) errs.push("action_invalid");
-    else {
-      if (p.actions.length > INBOX_ACTIONS_MAX) errs.push("too_many_actions");
-      const ids = new Set<string>();
-      for (const a of p.actions) {
-        const problem = actionProblem(a);
-        if (problem !== null) {
-          errs.push(problem);
-          continue;
-        }
-        if (ids.has(a.id)) errs.push("action_duplicate");
-        ids.add(a.id);
-      }
-    }
-  }
+  validateInboxOptionalFields(p, plugin, errs);
+  validateInboxActions(p.actions, errs);
   return [...new Set(errs)];
 }
 

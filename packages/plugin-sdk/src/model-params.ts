@@ -175,6 +175,30 @@ function keyProblems(plugin: string, d: ModelParameter, key: string): string[] {
   return out;
 }
 
+function stringSchemaProblems(s: Record<string, unknown>): string[] {
+  if ("enum" in s) {
+    const e = s.enum;
+    if (!Array.isArray(e) || e.length === 0 || !e.every((x) => typeof x === "string"))
+      return ["enum must be a non-empty array of strings"];
+    return new Set(e).size === e.length ? [] : ["enum has duplicate values"];
+  }
+  if (s.maxLength !== undefined && !(Number.isInteger(s.maxLength) && Number(s.maxLength) >= 0))
+    return ["maxLength must be a non-negative integer"];
+  return [];
+}
+
+function numberSchemaProblems(s: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  for (const b of ["minimum", "maximum"] as const) {
+    const v = s[b];
+    if (v !== undefined && !(typeof v === "number" && Number.isFinite(v)))
+      out.push(`${b} must be a finite number`);
+  }
+  if (typeof s.minimum === "number" && typeof s.maximum === "number" && s.minimum > s.maximum)
+    out.push("minimum must not exceed maximum");
+  return out;
+}
+
 function schemaProblems(schema: unknown): string[] {
   if (typeof schema !== "object" || schema === null) return ["schema is required"];
   const s = schema as Record<string, unknown>;
@@ -182,27 +206,10 @@ function schemaProblems(schema: unknown): string[] {
     case "boolean":
       return [];
     case "string":
-      if ("enum" in s) {
-        const e = s.enum;
-        if (!Array.isArray(e) || e.length === 0 || !e.every((x) => typeof x === "string"))
-          return ["enum must be a non-empty array of strings"];
-        return new Set(e).size === e.length ? [] : ["enum has duplicate values"];
-      }
-      if (s.maxLength !== undefined && !(Number.isInteger(s.maxLength) && Number(s.maxLength) >= 0))
-        return ["maxLength must be a non-negative integer"];
-      return [];
+      return stringSchemaProblems(s);
     case "number":
-    case "integer": {
-      const out: string[] = [];
-      for (const b of ["minimum", "maximum"] as const) {
-        const v = s[b];
-        if (v !== undefined && !(typeof v === "number" && Number.isFinite(v)))
-          out.push(`${b} must be a finite number`);
-      }
-      if (typeof s.minimum === "number" && typeof s.maximum === "number" && s.minimum > s.maximum)
-        out.push("minimum must not exceed maximum");
-      return out;
-    }
+    case "integer":
+      return numberSchemaProblems(s);
     default:
       return [`unsupported schema type ${JSON.stringify(s.type)}`];
   }

@@ -121,6 +121,86 @@ export function normalizeGuideSource(source: string): string {
   return source.replace(/\r\n?/g, "\n");
 }
 
+function scanSectionDirective(
+  text: string,
+  line: number,
+  stack: number[],
+  sections: SetupGuideSection[],
+  err: (line: number, message: string) => void,
+): LineKind {
+  const rest = text.slice(3).trim();
+  if (rest === "") {
+    const open = stack.pop();
+    if (open === undefined) {
+      err(line, "`:::` closes no section");
+      return "text";
+    }
+    return "section-close";
+  }
+  const m = SECTION_RE.exec(rest);
+  if (m === null) {
+    err(
+      line,
+      `"${text}" is not a section line; use "::: mode <mode>", "::: audience <audience>" or ":::"`,
+    );
+    return "text";
+  }
+  if (text.includes("{{")) err(line, "directive lines hold no variables");
+  const type = m[1] as "mode" | "audience";
+  const parentIndex = stack.at(-1);
+  if (parentIndex !== undefined) {
+    const parent = sections[parentIndex] as SetupGuideSection;
+    if (!(stack.length === 1 && parent.type === "audience" && type === "mode")) {
+      err(
+        line,
+        `sections do not nest (only a mode section inside an audience section); close the section of line ${parent.line} first`,
+      );
+    }
+  }
+  sections.push({ type, value: m[2] as string, line, parent: parentIndex ?? null });
+  stack.push(sections.length - 1);
+  return "section-open";
+}
+
+function scanCheckDirective(
+  text: string,
+  i: number,
+  line: number,
+  stack: readonly number[],
+  checks: SetupGuideCheckLine[],
+  checkAt: Map<number, number>,
+  err: (line: number, message: string) => void,
+): LineKind {
+  const m = CHECK_LINE_RE.exec(text);
+  if (m === null) {
+    err(line, "a check line is `::check <check-id> <label>`");
+    return "text";
+  }
+  const id = m[1] as string;
+  const label = (m[2] ?? "").trim();
+  if (!PLUGIN_CHECK_RE.test(id) && !KERNEL_CHECK_RE.test(id)) {
+    err(
+      line,
+      `check id "${id}" must match ^[a-z0-9][a-z0-9-]{0,47}$ (a plugin check) or capybara:<id> (a kernel check)`,
+    );
+  }
+  if (label === "") err(line, `check ${id} needs a label: \`::check ${id} <label>\``);
+  else if ([...label].length > LIMITS.checkLabelChars) {
+    err(line, `the label of check ${id} is longer than ${LIMITS.checkLabelChars} characters`);
+  }
+  if (text.includes("{{"))
+    err(line, "directive lines hold no variables (check labels are plain text)");
+  checks.push({
+    id,
+    label,
+    source: id.startsWith("capybara:") ? "kernel" : "plugin",
+    line,
+    section: stack.at(-1) ?? null,
+  });
+  checkAt.set(i, checks.length - 1);
+  return "check";
+}
+
 /** @internal Classifies the lines of a (normalized) document. */
 export function scanGuide(source: string): GuideScan {
   const lines = source.split("\n");
@@ -158,71 +238,11 @@ export function scanGuide(source: string): GuideScan {
       }
     }
     if (text.startsWith(":::")) {
-      const rest = text.slice(3).trim();
-      if (rest === "") {
-        const open = stack.pop();
-        if (open === undefined) {
-          err(line, "`:::` closes no section");
-          kinds.push("text");
-        } else kinds.push("section-close");
-        return;
-      }
-      const m = SECTION_RE.exec(rest);
-      if (m === null) {
-        err(
-          line,
-          `"${text}" is not a section line; use "::: mode <mode>", "::: audience <audience>" or ":::"`,
-        );
-        kinds.push("text");
-        return;
-      }
-      if (text.includes("{{")) err(line, "directive lines hold no variables");
-      const type = m[1] as "mode" | "audience";
-      const parentIndex = stack.at(-1);
-      if (parentIndex !== undefined) {
-        const parent = sections[parentIndex] as SetupGuideSection;
-        if (!(stack.length === 1 && parent.type === "audience" && type === "mode")) {
-          err(
-            line,
-            `sections do not nest (only a mode section inside an audience section); close the section of line ${parent.line} first`,
-          );
-        }
-      }
-      sections.push({ type, value: m[2] as string, line, parent: parentIndex ?? null });
-      stack.push(sections.length - 1);
-      kinds.push("section-open");
+      kinds.push(scanSectionDirective(text, line, stack, sections, err));
       return;
     }
     if (/^::check(?:\s|$)/.test(text)) {
-      const m = CHECK_LINE_RE.exec(text);
-      if (m === null) {
-        err(line, "a check line is `::check <check-id> <label>`");
-        kinds.push("text");
-        return;
-      }
-      const id = m[1] as string;
-      const label = (m[2] ?? "").trim();
-      if (!PLUGIN_CHECK_RE.test(id) && !KERNEL_CHECK_RE.test(id)) {
-        err(
-          line,
-          `check id "${id}" must match ^[a-z0-9][a-z0-9-]{0,47}$ (a plugin check) or capybara:<id> (a kernel check)`,
-        );
-      }
-      if (label === "") err(line, `check ${id} needs a label: \`::check ${id} <label>\``);
-      else if ([...label].length > LIMITS.checkLabelChars) {
-        err(line, `the label of check ${id} is longer than ${LIMITS.checkLabelChars} characters`);
-      }
-      if (text.includes("{{"))
-        err(line, "directive lines hold no variables (check labels are plain text)");
-      checks.push({
-        id,
-        label,
-        source: id.startsWith("capybara:") ? "kernel" : "plugin",
-        line,
-        section: stack.at(-1) ?? null,
-      });
-      checkAt.set(i, checks.length - 1);
-      kinds.push("check");
+      kinds.push(scanCheckDirective(text, i, line, stack, checks, checkAt, err));
       return;
     }
     kinds.push("text");
@@ -356,6 +376,93 @@ export function revertSentinels(s: string, names: readonly string[]): string {
   return s.replace(SENTINEL_RE, back).replace(ENCODED_SENTINEL_RE, back);
 }
 
+function extractGuideTitle(
+  scan: GuideScan,
+  first: Nodes | undefined,
+  names: readonly string[],
+  err: (line: number | undefined, message: string) => void,
+): string | null {
+  const firstLine = scan.lines.findIndex((l) => l.trim() !== "");
+  if (
+    first?.type === "heading" &&
+    first.depth === 1 &&
+    first.position?.start.line === firstLine + 1 &&
+    /^ {0,3}#(?:[ \t]|$)/.test(scan.lines[firstLine] ?? "")
+  ) {
+    const title = revertSentinels(nodeText(first), names).trim();
+    if (title === "") err(first.position?.start.line, "the title (the level-1 heading) is empty");
+    if ([...title].length > LIMITS.titleChars) {
+      err(first.position?.start.line, `the title is longer than ${LIMITS.titleChars} characters`);
+    }
+    return title;
+  }
+  err(
+    firstLine >= 0 ? firstLine + 1 : 1,
+    "the document must start with a level-1 heading (# Title)",
+  );
+  return null;
+}
+
+function inspectGuideCodeNode(
+  node: Extract<Nodes, { type: "code" }>,
+  text: string,
+  names: readonly string[],
+  sectionOf: (line: number | undefined) => number | null,
+  codeBlocks: SetupGuideCodeBlock[],
+  err: (line: number | undefined, message: string) => void,
+): void {
+  const line = node.position?.start.line;
+  const start = node.position?.start.offset ?? 0;
+  const fenced = /^[ \t]*(?:```|~~~)/.test(text.slice(start, start + 64));
+  if (!fenced) {
+    err(line, "indented code is not allowed; use a fenced code block with a language");
+    return;
+  }
+  const lang = node.lang ?? "";
+  const meta = node.meta ?? "";
+  if (/\d+/.test(lang + meta)) {
+    err(line, "variables are not allowed in a fence info string");
+  }
+  if (lang === "") err(line, "a code block needs a language (```yaml, ```json, ```sh, ...)");
+  const t = fenceTitle(revertSentinels(meta, names));
+  if (t.bad !== undefined) {
+    err(
+      line,
+      `unexpected text in the info string ("${t.bad}"); only title="…" may follow the language`,
+    );
+  }
+  if (t.title !== null && [...t.title].length > LIMITS.fenceTitleChars) {
+    err(line, `a code block title is longer than ${LIMITS.fenceTitleChars} characters`);
+  }
+  codeBlocks.push({
+    language: revertSentinels(lang, names),
+    title: t.title,
+    text: revertSentinels(node.value, names),
+    line: line ?? 0,
+    section: sectionOf(line),
+  });
+}
+
+function inspectGuideHeadingNode(
+  node: Extract<Nodes, { type: "heading" }>,
+  first: Nodes | undefined,
+  title: string | null,
+  names: readonly string[],
+  err: (line: number | undefined, message: string) => void,
+): void {
+  if (checkMarkerIndex(node) !== undefined) return;
+  if (node === first && title !== null) return;
+  const line = node.position?.start.line;
+  if (node.depth === 1) {
+    err(line, "only the title may be a level-1 heading; use ## to #### for the structure");
+  } else if (node.depth > 4) {
+    err(line, "headings go from ## to ####");
+  }
+  if ([...revertSentinels(nodeText(node), names).trim()].length > LIMITS.titleChars) {
+    err(line, `a heading is longer than ${LIMITS.titleChars} characters`);
+  }
+}
+
 /** @internal Scans and parses a document with every section and every variable as a sentinel. */
 export function analyzeSetupGuide(source: string): GuideAnalysis {
   const src = normalizeGuideSource(source);
@@ -392,31 +499,11 @@ export function analyzeSetupGuide(source: string): GuideAnalysis {
     lines.fill("", from, to);
   }
   const tree = parseGuideMarkdown(lines.join("\n"));
-  const lineOf = (n: Nodes) => n.position?.start.line;
   const sectionOf = (line: number | undefined) =>
     line === undefined ? null : (scan.stacks[line - 1]?.at(-1) ?? null);
 
-  // the title
-  let title: string | null = null;
-  const firstLine = scan.lines.findIndex((l) => l.trim() !== "");
   const first = tree.children[0];
-  if (
-    first?.type === "heading" &&
-    first.depth === 1 &&
-    lineOf(first) === firstLine + 1 &&
-    /^ {0,3}#(?:[ \t]|$)/.test(scan.lines[firstLine] ?? "")
-  ) {
-    title = revertSentinels(nodeText(first), names).trim();
-    if (title === "") err(lineOf(first), "the title (the level-1 heading) is empty");
-    if ([...title].length > LIMITS.titleChars) {
-      err(lineOf(first), `the title is longer than ${LIMITS.titleChars} characters`);
-    }
-  } else {
-    err(
-      firstLine >= 0 ? firstLine + 1 : 1,
-      "the document must start with a level-1 heading (# Title)",
-    );
-  }
+  const title = extractGuideTitle(scan, first, names, err);
 
   const codeBlocks: SetupGuideCodeBlock[] = [];
   let deepest = 0;
@@ -424,52 +511,11 @@ export function analyzeSetupGuide(source: string): GuideAnalysis {
   visitGuide(tree, (node, depth) => {
     if (depth > deepest) {
       deepest = depth;
-      deepLine = lineOf(node);
+      deepLine = node.position?.start.line;
     }
-    const line = lineOf(node);
-    if (node.type === "heading") {
-      if (checkMarkerIndex(node) !== undefined) return;
-      if (node === first && title !== null) return;
-      if (node.depth === 1) {
-        err(line, "only the title may be a level-1 heading; use ## to #### for the structure");
-      } else if (node.depth > 4) {
-        err(line, "headings go from ## to ####");
-      }
-      if ([...revertSentinels(nodeText(node), names).trim()].length > LIMITS.titleChars) {
-        err(line, `a heading is longer than ${LIMITS.titleChars} characters`);
-      }
-      return;
-    }
-    if (node.type !== "code") return;
-    const start = node.position?.start.offset ?? 0;
-    const fenced = /^[ \t]*(?:```|~~~)/.test(text.slice(start, start + 64));
-    if (!fenced) {
-      err(line, "indented code is not allowed; use a fenced code block with a language");
-      return;
-    }
-    const lang = node.lang ?? "";
-    const meta = node.meta ?? "";
-    if (/\d+/.test(lang + meta)) {
-      err(line, "variables are not allowed in a fence info string");
-    }
-    if (lang === "") err(line, "a code block needs a language (```yaml, ```json, ```sh, ...)");
-    const t = fenceTitle(revertSentinels(meta, names));
-    if (t.bad !== undefined) {
-      err(
-        line,
-        `unexpected text in the info string ("${t.bad}"); only title="…" may follow the language`,
-      );
-    }
-    if (t.title !== null && [...t.title].length > LIMITS.fenceTitleChars) {
-      err(line, `a code block title is longer than ${LIMITS.fenceTitleChars} characters`);
-    }
-    codeBlocks.push({
-      language: revertSentinels(lang, names),
-      title: t.title,
-      text: revertSentinels(node.value, names),
-      line: line ?? 0,
-      section: sectionOf(line),
-    });
+    if (node.type === "heading") inspectGuideHeadingNode(node, first, title, names, err);
+    else if (node.type === "code")
+      inspectGuideCodeNode(node, text, names, sectionOf, codeBlocks, err);
   });
   // a check line swallowed by an HTML block is no block of its own: its row would be missing
   const placed = new Set<number>();

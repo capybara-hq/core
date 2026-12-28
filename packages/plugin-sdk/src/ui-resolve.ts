@@ -29,31 +29,33 @@ export interface DroppedUiContribution {
  * other than the slot's is dropped; an `after` that is not an anchor of the slot is listed in
  * `unknownAnchors` and the contribution keeps the slot's default position. Both lists keep manifest order.
  */
+type OwnSlot =
+  | { ok: true; slot: UiSlotSpec; version: number }
+  | { ok: false; reason: UiDropReason };
+
+function resolveOwnSlot(slotRef: string): OwnSlot {
+  const ref = parseSlotRef(slotRef);
+  const slot = ref === null ? undefined : uiSlot(ref.id);
+  if (ref === null || slot === undefined) return { ok: false, reason: "unknown-slot" };
+  if (ref.version !== slot.version) return { ok: false, reason: "unsupported-version" };
+  return { ok: true, slot, version: ref.version };
+}
+
 export function resolveUiSlots(ui: readonly UiContribution[] | undefined): {
   resolved: ResolvedUiContribution[];
   dropped: DroppedUiContribution[];
   unknownAnchors: { id: string; after: string }[];
 } {
   const list = ui ?? [];
-  type Own = { ok: true; slot: UiSlotSpec; version: number } | { ok: false; reason: UiDropReason };
-  const own = new Map<string, Own>();
+  const own = new Map<string, OwnSlot>();
   for (const c of list) {
-    const ref = parseSlotRef(c.slot);
-    const slot = ref === null ? undefined : uiSlot(ref.id);
-    own.set(
-      c.id,
-      ref === null || slot === undefined
-        ? { ok: false, reason: "unknown-slot" }
-        : ref.version !== slot.version
-          ? { ok: false, reason: "unsupported-version" }
-          : { ok: true, slot, version: ref.version },
-    );
+    own.set(c.id, resolveOwnSlot(c.slot));
   }
   const resolved: ResolvedUiContribution[] = [];
   const dropped: DroppedUiContribution[] = [];
   const unknownAnchors: { id: string; after: string }[] = [];
   for (const c of list) {
-    const r = own.get(c.id) as Own;
+    const r = own.get(c.id) as OwnSlot;
     if (!r.ok) {
       dropped.push({ id: c.id, ref: c.slot, reason: r.reason });
       continue;

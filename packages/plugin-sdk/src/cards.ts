@@ -208,84 +208,139 @@ const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d
 
 const list = (xs: readonly string[]) => xs.map((x) => JSON.stringify(x)).join(", ");
 
+interface CardCheckers {
+  nonEmpty: (k: string) => void;
+  optNonEmpty: (k: string) => void;
+  oneOf: (k: string, xs: readonly string[]) => void;
+  url: (k: string) => void;
+}
+
+function isValidScopeLabels(labels: unknown): boolean {
+  if (labels === undefined) return true;
+  if (typeof labels !== "object" || labels === null || Array.isArray(labels)) return false;
+  return Object.entries(labels).every(
+    ([k, v]) =>
+      (SCOPES as readonly string[]).includes(k) &&
+      typeof v === "string" &&
+      v.length > 0 &&
+      v.length <= MAX_SCOPE_LABEL,
+  );
+}
+
+function validateApprovalCard(
+  c: Record<string, unknown>,
+  out: string[],
+  check: CardCheckers,
+): string[] {
+  for (const k of ["id", "title", "toolName", "agentName"]) check.nonEmpty(k);
+  check.optNonEmpty("appName");
+  if (typeof c.inputPreview !== "string") out.push("inputPreview must be a string");
+  const s = c.scopes;
+  if (
+    !Array.isArray(s) ||
+    s.length === 0 ||
+    new Set(s).size !== s.length ||
+    s.some((x) => !(SCOPES as readonly unknown[]).includes(x))
+  ) {
+    out.push(`scopes must be a non-empty array of ${list(SCOPES)} without duplicates`);
+  }
+  if (!isValidScopeLabels(c.scopeLabels)) {
+    out.push(
+      `scopeLabels must map ${list(SCOPES)} to strings of 1 to ${MAX_SCOPE_LABEL} characters`,
+    );
+  }
+  if (
+    typeof c.expiresAt !== "string" ||
+    !ISO_8601.test(c.expiresAt) ||
+    Number.isNaN(Date.parse(c.expiresAt))
+  ) {
+    out.push("expiresAt must be an ISO 8601 timestamp");
+  }
+  check.oneOf("state", APPROVAL_STATES);
+  check.optNonEmpty("decidedBy");
+  check.optNonEmpty("denyReason");
+  check.url("webUrl");
+  return out;
+}
+
+function validateQuestionCard(
+  c: Record<string, unknown>,
+  out: string[],
+  check: CardCheckers,
+): string[] {
+  check.nonEmpty("id");
+  check.oneOf("state", QUESTION_STATES);
+  check.url("webUrl");
+  if (c.answerSummary !== undefined && typeof c.answerSummary !== "string")
+    out.push("answerSummary must be a string");
+  if (c.textReply !== undefined) check.oneOf("textReply", TEXT_REPLY);
+  // A form that cannot be answered inside the IM (see questionRenderableInline) is equally
+  // valid: the channel renders only the web link.
+  for (const p of validateInputForm(c.form as InputForm)) out.push(`form: ${p}`);
+  return out;
+}
+
+function validateProgressCard(
+  c: Record<string, unknown>,
+  out: string[],
+  check: CardCheckers,
+): string[] {
+  check.nonEmpty("title");
+  check.nonEmpty("urlText");
+  check.optNonEmpty("meta");
+  check.optNonEmpty("status");
+  check.optNonEmpty("pinned");
+  check.oneOf("state", PROGRESS_STATES);
+  check.url("url");
+  if (!Array.isArray(c.steps) || c.steps.length > 3 || c.steps.some((x) => typeof x !== "string")) {
+    out.push("steps must be an array of at most 3 strings");
+  }
+  const p = c.pending;
+  const invalidPending =
+    !Array.isArray(p) ||
+    p.some(
+      (x) =>
+        typeof x !== "object" ||
+        x === null ||
+        typeof x.text !== "string" ||
+        x.text === "" ||
+        !isHttpUrl(x.url),
+    );
+  if (invalidPending) out.push("pending must be an array of { text, url } with an http(s) url");
+  return out;
+}
+
 /** Validates the card structure and returns the list of problems (empty = valid). */
 export function validateChannelCard(card: unknown): string[] {
   if (typeof card !== "object" || card === null || Array.isArray(card))
     return ["card must be an object"];
   const c = card as Record<string, unknown>;
   const out: string[] = [];
-  const nonEmpty = (k: string) => {
-    if (typeof c[k] !== "string" || c[k] === "") out.push(`${k} must be a non-empty string`);
-  };
-  const optNonEmpty = (k: string) => {
-    if (c[k] !== undefined) nonEmpty(k);
-  };
-  const oneOf = (k: string, xs: readonly string[]) => {
-    if (typeof c[k] !== "string" || !xs.includes(c[k] as string))
-      out.push(`${k} must be one of ${list(xs)}`);
-  };
-  const url = (k: string) => {
-    if (!isHttpUrl(c[k]))
-      out.push(`${k} must be an absolute http(s) URL of at most 2000 characters`);
+  const check: CardCheckers = {
+    nonEmpty: (k) => {
+      if (typeof c[k] !== "string" || c[k] === "") out.push(`${k} must be a non-empty string`);
+    },
+    optNonEmpty: (k) => {
+      if (c[k] !== undefined) check.nonEmpty(k);
+    },
+    oneOf: (k, xs) => {
+      if (typeof c[k] !== "string" || !xs.includes(c[k] as string))
+        out.push(`${k} must be one of ${list(xs)}`);
+    },
+    url: (k) => {
+      if (!isHttpUrl(c[k]))
+        out.push(`${k} must be an absolute http(s) URL of at most 2000 characters`);
+    },
   };
 
   switch (c.kind) {
-    case "approval": {
-      for (const k of ["id", "title", "toolName", "agentName"]) nonEmpty(k);
-      optNonEmpty("appName");
-      if (typeof c.inputPreview !== "string") out.push("inputPreview must be a string");
-      const s = c.scopes;
-      if (
-        !Array.isArray(s) ||
-        s.length === 0 ||
-        new Set(s).size !== s.length ||
-        s.some((x) => !(SCOPES as readonly unknown[]).includes(x))
-      )
-        out.push(`scopes must be a non-empty array of ${list(SCOPES)} without duplicates`);
-      const labels = c.scopeLabels;
-      if (
-        labels !== undefined &&
-        (typeof labels !== "object" ||
-          labels === null ||
-          Array.isArray(labels) ||
-          Object.entries(labels).some(
-            ([k, v]) =>
-              !(SCOPES as readonly string[]).includes(k) ||
-              typeof v !== "string" ||
-              v.length === 0 ||
-              v.length > MAX_SCOPE_LABEL,
-          ))
-      )
-        out.push(
-          `scopeLabels must map ${list(SCOPES)} to strings of 1 to ${MAX_SCOPE_LABEL} characters`,
-        );
-      if (
-        typeof c.expiresAt !== "string" ||
-        !ISO_8601.test(c.expiresAt) ||
-        Number.isNaN(Date.parse(c.expiresAt))
-      )
-        out.push("expiresAt must be an ISO 8601 timestamp");
-      oneOf("state", APPROVAL_STATES);
-      optNonEmpty("decidedBy");
-      optNonEmpty("denyReason");
-      url("webUrl");
-      return out;
-    }
-    case "question": {
-      nonEmpty("id");
-      oneOf("state", QUESTION_STATES);
-      url("webUrl");
-      if (c.answerSummary !== undefined && typeof c.answerSummary !== "string")
-        out.push("answerSummary must be a string");
-      if (c.textReply !== undefined) oneOf("textReply", TEXT_REPLY);
-      // A form that cannot be answered inside the IM (see questionRenderableInline) is equally
-      // valid: the channel renders only the web link.
-      for (const p of validateInputForm(c.form as InputForm)) out.push(`form: ${p}`);
-      return out;
-    }
+    case "approval":
+      return validateApprovalCard(c, out, check);
+    case "question":
+      return validateQuestionCard(c, out, check);
     case "connect":
-      nonEmpty("appName");
-      url("url");
+      check.nonEmpty("appName");
+      check.url("url");
       return out;
     case "bind":
       if (
@@ -295,38 +350,11 @@ export function validateChannelCard(card: unknown): string[] {
         c.purpose !== "open"
       )
         out.push("purpose must be review, input or open");
-      url("url");
-      nonEmpty("text");
+      check.url("url");
+      check.nonEmpty("text");
       return out;
-    case "progress": {
-      nonEmpty("title");
-      nonEmpty("urlText");
-      optNonEmpty("meta");
-      optNonEmpty("status");
-      optNonEmpty("pinned");
-      oneOf("state", PROGRESS_STATES);
-      url("url");
-      if (
-        !Array.isArray(c.steps) ||
-        c.steps.length > 3 ||
-        c.steps.some((x) => typeof x !== "string")
-      )
-        out.push("steps must be an array of at most 3 strings");
-      const p = c.pending;
-      if (
-        !Array.isArray(p) ||
-        p.some(
-          (x) =>
-            typeof x !== "object" ||
-            x === null ||
-            typeof x.text !== "string" ||
-            x.text === "" ||
-            !isHttpUrl(x.url),
-        )
-      )
-        out.push("pending must be an array of { text, url } with an http(s) url");
-      return out;
-    }
+    case "progress":
+      return validateProgressCard(c, out, check);
     default:
       return [`kind must be one of ${list(KINDS)}`];
   }
@@ -461,6 +489,57 @@ export function questionStateLabel(state: string, locale: Locale): string {
   return states[state] ?? state;
 }
 
+type LocaleText = (typeof TEXT)[Locale];
+
+function renderApprovalCard(
+  card: Extract<ChannelCard, { kind: "approval" }>,
+  t: LocaleText,
+  line: (label: string, value: string) => string,
+): string {
+  const state = t.approvalStates[card.state];
+  const lines = [
+    withCode(t.approval, asCode(card.title)),
+    line(t.tool, card.appName ? `${card.appName} / ${card.toolName}` : card.toolName),
+    line(t.agent, card.agentName),
+    ...(card.inputPreview !== "" ? [line(t.summary, asCode(card.inputPreview))] : []),
+    line(t.status, card.decidedBy ? `${state} (${card.decidedBy})` : state),
+  ];
+  if (card.state === "denied" && card.denyReason)
+    lines.push(line(t.reason, asCode(card.denyReason)));
+  // the scopes are listed only when the kernel named them (a network ask): the default
+  // approval text stays as it was
+  if (card.state === "pending" && card.scopeLabels) {
+    const labels = card.scopes.map((s) => card.scopeLabels?.[s] ?? t.scopes[s]);
+    lines.push(line(t.options, labels.join(" / ")));
+  }
+  if (card.state === "pending")
+    lines.push(line(t.expires, card.expiresAt), line(t.approveOnWeb, card.webUrl));
+  else lines.push(line(t.details, card.webUrl));
+  return lines.join("\n");
+}
+
+function renderQuestionCard(
+  card: Extract<ChannelCard, { kind: "question" }>,
+  locale: Locale,
+  t: LocaleText,
+  line: (label: string, value: string) => string,
+): string {
+  const title = typeof card.form.title === "string" ? card.form.title : card.form.title[locale];
+  const lines = [
+    withCode(t.question, asCode(title)),
+    line(t.status, questionStateLabel(card.state, locale)),
+  ];
+  const body = questionBody(card.form, locale);
+  if (body !== undefined) lines.push(withCode("", asCode(body)));
+  const choices = card.state === "pending" ? questionChoiceButtons(card.form, locale) : undefined;
+  if (choices) lines.push(line(t.options, choices.buttons.map((b) => asCode(b.label)).join(" / ")));
+  if (card.answerSummary) lines.push(line(t.answer, asCode(card.answerSummary)));
+  lines.push(line(card.state === "pending" ? t.answerOnWeb : t.details, card.webUrl));
+  if (card.state === "pending" && card.textReply !== undefined)
+    lines.push(questionTextReplyHint(card.textReply, locale));
+  return lines.join("\n");
+}
+
 /**
  * The uniform fallback text for channels without card support (links included); the fixed phrases
  * are taken by locale, zh / en. The result is Markdown (put into
@@ -471,46 +550,10 @@ export function renderCardAsText(card: ChannelCard, locale: Locale): string {
   const t = TEXT[locale] ?? TEXT.en;
   const line = (label: string, value: string) => withCode(`${label}${t.sep}`, value);
   switch (card.kind) {
-    case "approval": {
-      const state = t.approvalStates[card.state];
-      const lines = [
-        withCode(t.approval, asCode(card.title)),
-        line(t.tool, card.appName ? `${card.appName} / ${card.toolName}` : card.toolName),
-        line(t.agent, card.agentName),
-        ...(card.inputPreview !== "" ? [line(t.summary, asCode(card.inputPreview))] : []),
-        line(t.status, card.decidedBy ? `${state} (${card.decidedBy})` : state),
-      ];
-      if (card.state === "denied" && card.denyReason)
-        lines.push(line(t.reason, asCode(card.denyReason)));
-      // the scopes are listed only when the kernel named them (a network ask): the default
-      // approval text stays as it was
-      if (card.state === "pending" && card.scopeLabels) {
-        const labels = card.scopes.map((s) => card.scopeLabels?.[s] ?? t.scopes[s]);
-        lines.push(line(t.options, labels.join(" / ")));
-      }
-      if (card.state === "pending")
-        lines.push(line(t.expires, card.expiresAt), line(t.approveOnWeb, card.webUrl));
-      else lines.push(line(t.details, card.webUrl));
-      return lines.join("\n");
-    }
-    case "question": {
-      const title = typeof card.form.title === "string" ? card.form.title : card.form.title[locale];
-      const lines = [
-        withCode(t.question, asCode(title)),
-        line(t.status, questionStateLabel(card.state, locale)),
-      ];
-      const body = questionBody(card.form, locale);
-      if (body !== undefined) lines.push(withCode("", asCode(body)));
-      const choices =
-        card.state === "pending" ? questionChoiceButtons(card.form, locale) : undefined;
-      if (choices)
-        lines.push(line(t.options, choices.buttons.map((b) => asCode(b.label)).join(" / ")));
-      if (card.answerSummary) lines.push(line(t.answer, asCode(card.answerSummary)));
-      lines.push(line(card.state === "pending" ? t.answerOnWeb : t.details, card.webUrl));
-      if (card.state === "pending" && card.textReply !== undefined)
-        lines.push(questionTextReplyHint(card.textReply, locale));
-      return lines.join("\n");
-    }
+    case "approval":
+      return renderApprovalCard(card, t, line);
+    case "question":
+      return renderQuestionCard(card, locale, t, line);
     case "connect":
       return `${t.connect(card.appName)}\n${line(t.connectLink, card.url)}`;
     case "bind":

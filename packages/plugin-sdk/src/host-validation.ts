@@ -61,6 +61,49 @@ function isIpLiteral(ip: string): boolean {
   }
 }
 
+type ParsedPrivateHost = { host: string; port?: string | undefined } | { error: string };
+
+function parseBracketedPrivateHost(h: string): ParsedPrivateHost {
+  const end = h.indexOf("]");
+  if (end < 0) return { error: "a bracketed IPv6 literal must end with ]" };
+  const host = h.slice(1, end);
+  const rest = h.slice(end + 1);
+  let port: string | undefined;
+  if (rest !== "") {
+    if (!rest.startsWith(":")) return { error: "only :port may follow a bracketed IPv6 literal" };
+    port = rest.slice(1);
+  }
+  if (!host.includes(":") || host.includes("%") || !isIpLiteral(host))
+    return { error: "the bracketed host must be an IPv6 literal without a zone" };
+  return { host, port };
+}
+
+function parsePlainPrivateHost(h: string): ParsedPrivateHost {
+  const colon = h.indexOf(":");
+  const host = colon >= 0 ? h.slice(0, colon) : h;
+  const port = colon >= 0 ? h.slice(colon + 1) : undefined;
+  if (host.length === 0 || host.length > 253)
+    return { error: "host name must be 1 to 253 characters" };
+  if (/^[0-9.]+$/.test(host)) {
+    return isIpLiteral(host)
+      ? { host, port }
+      : { error: "host must be a dotted-quad IPv4 literal" };
+  }
+  const labels = host.split(".");
+  if (!labels.every((label) => HOST_LABEL.test(label))) {
+    return {
+      error: "host must be a lowercase hostname, an IP literal or host:port (IDN as punycode)",
+    };
+  }
+  if (labels.some((label) => HEX_LABEL.test(label))) {
+    return { error: "host must not spell an IPv4 address in hexadecimal" };
+  }
+  if (METADATA_HOST_NAMES.includes(host)) {
+    return { error: "metadata host names are never admitted" };
+  }
+  return { host, port };
+}
+
 /**
  * The problems of a private host entry, empty when valid: a lowercase hostname (a single label
  * such as `nas` and internal domains such as `nas.local` are allowed), an IPv4 literal, an IPv6
@@ -72,40 +115,21 @@ export function validatePrivateHost(h: string): string[] {
   if (typeof h !== "string" || h.length === 0) return ["host must be a non-empty string"];
   if (h.length > 261) return ["host must be at most 261 characters"];
   if (h !== canonicalHost(h)) return ["host must be lowercase"];
-  let host = h;
-  let port: string | undefined;
+  let parsed: ParsedPrivateHost;
   if (h.startsWith("[")) {
-    const end = h.indexOf("]");
-    if (end < 0) return ["a bracketed IPv6 literal must end with ]"];
-    host = h.slice(1, end);
-    const rest = h.slice(end + 1);
-    if (rest !== "") {
-      if (!rest.startsWith(":")) return ["only :port may follow a bracketed IPv6 literal"];
-      port = rest.slice(1);
-    }
-    if (!host.includes(":") || host.includes("%") || !isIpLiteral(host))
-      return ["the bracketed host must be an IPv6 literal without a zone"];
+    parsed = parseBracketedPrivateHost(h);
   } else if ((h.match(/:/g) ?? []).length > 1) {
-    if (h.includes("%") || !isIpLiteral(h)) return ["host must be an IPv6 literal without a zone"];
+    parsed =
+      h.includes("%") || !isIpLiteral(h)
+        ? { error: "host must be an IPv6 literal without a zone" }
+        : { host: h };
   } else {
-    const colon = h.indexOf(":");
-    if (colon >= 0) {
-      host = h.slice(0, colon);
-      port = h.slice(colon + 1);
-    }
-    if (host.length === 0 || host.length > 253) return ["host name must be 1 to 253 characters"];
-    if (/^[0-9.]+$/.test(host)) {
-      if (!isIpLiteral(host)) return ["host must be a dotted-quad IPv4 literal"];
-    } else if (!host.split(".").every((label) => HOST_LABEL.test(label))) {
-      return ["host must be a lowercase hostname, an IP literal or host:port (IDN as punycode)"];
-    } else if (host.split(".").some((label) => HEX_LABEL.test(label))) {
-      return ["host must not spell an IPv4 address in hexadecimal"];
-    } else if (METADATA_HOST_NAMES.includes(host)) {
-      return ["metadata host names are never admitted"];
-    }
+    parsed = parsePlainPrivateHost(h);
   }
-  if (port !== undefined && (!PORT.test(port) || Number(port) > 65535))
+  if ("error" in parsed) return [parsed.error];
+  if (parsed.port !== undefined && (!PORT.test(parsed.port) || Number(parsed.port) > 65535))
     return ["port must be an integer from 1 to 65535"];
-  if (isMetadataLiteral(host)) return ["metadata and link-local addresses are never admitted"];
+  if (isMetadataLiteral(parsed.host))
+    return ["metadata and link-local addresses are never admitted"];
   return [];
 }

@@ -415,6 +415,33 @@ export function themeSchemeFallbacks(overridden: ReadonlySet<string>): Record<st
   return overridden.has("panel") && !overridden.has("field") ? { field: "rgba(0,0,0,0)" } : {};
 }
 
+function mergeSingleScheme(scheme: ThemeScheme, over: Record<string, unknown>): MergedScheme {
+  const m = builtIn(scheme);
+  const colors = new Set<string>();
+  for (const group of ["color", "shadow"] as const) {
+    const values: unknown = over[group];
+    if (values === null || typeof values !== "object") continue;
+    for (const [name, raw] of Object.entries(values)) {
+      if (!OVERRIDABLE[group].has(name)) continue;
+      const v = canonicalThemeValue(group, raw);
+      if (v === undefined) continue;
+      m[group][name] = v;
+      if (group === "color") colors.add(name);
+    }
+  }
+  Object.assign(m.color, themeSchemeFallbacks(colors));
+  const radii: unknown = over.radius;
+  if (radii !== null && typeof radii === "object") {
+    for (const key of ["sm", "md", "bubble"] as const) {
+      const v: unknown = (radii as Record<string, unknown>)[key];
+      if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 16) {
+        m.radius[key] = v as number;
+      }
+    }
+  }
+  return m;
+}
+
 /**
  * Each scheme the theme defines, merged onto the current built-in values (for swatches, the
  * readability check and anything else that needs full values). A stored theme is read leniently:
@@ -429,31 +456,9 @@ export function mergeThemeSchemes(
   if (schemes === null || typeof schemes !== "object") return out;
   for (const scheme of SCHEMES) {
     const over: unknown = (schemes as Record<string, unknown>)[scheme];
-    if (over === null || typeof over !== "object") continue;
-    const m = builtIn(scheme);
-    const colors = new Set<string>();
-    for (const group of ["color", "shadow"] as const) {
-      const values: unknown = (over as Record<string, unknown>)[group];
-      if (values === null || typeof values !== "object") continue;
-      for (const [name, raw] of Object.entries(values)) {
-        if (!OVERRIDABLE[group].has(name)) continue;
-        const v = canonicalThemeValue(group, raw);
-        if (v === undefined) continue;
-        m[group][name] = v;
-        if (group === "color") colors.add(name);
-      }
+    if (over !== null && typeof over === "object") {
+      out[scheme] = mergeSingleScheme(scheme, over as Record<string, unknown>);
     }
-    Object.assign(m.color, themeSchemeFallbacks(colors));
-    const radii: unknown = (over as Record<string, unknown>).radius;
-    if (radii !== null && typeof radii === "object") {
-      for (const key of ["sm", "md", "bubble"] as const) {
-        const v: unknown = (radii as Record<string, unknown>)[key];
-        if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 16) {
-          m.radius[key] = v as number;
-        }
-      }
-    }
-    out[scheme] = m;
   }
   return out;
 }
@@ -491,6 +496,74 @@ function readJson(json: unknown): { value: unknown } | { errors: string[] } {
     const first = (e instanceof Error ? e.message : String(e)).split("\n")[0];
     return { errors: [`theme file is not valid JSON: ${first}`] };
   }
+}
+
+function parseSchemeGroupTokens(
+  scheme: ThemeScheme,
+  group: TokenGroup,
+  values: Record<string, string>,
+  rawGroup: unknown,
+  errors: string[],
+): Record<string, string> {
+  const names = rawGroup !== null && typeof rawGroup === "object" ? Object.keys(rawGroup) : [];
+  const canonical: Record<string, string> = {};
+  for (const name of names) {
+    const path = `schemes.${scheme}.${group}.${name}`;
+    if (!OVERRIDABLE[group].has(name)) {
+      errors.push(
+        Object.hasOwn(THEME_TOKENS[group], name)
+          ? `${path}: token ${group}.${name} is not overridable`
+          : `${path}: unknown token ${group}.${name}`,
+      );
+      continue;
+    }
+    const raw = values[name];
+    const v = raw === undefined ? undefined : GRAMMAR[group].parse(raw);
+    if (v === undefined) {
+      errors.push(`${path}: must be ${GRAMMAR[group].form}`);
+      continue;
+    }
+    canonical[name] = v;
+  }
+  return canonical;
+}
+
+function parseSchemeOverrides(
+  file: ThemeFile,
+  rawSchemes: Record<string, Record<string, unknown>>,
+  errors: string[],
+): Partial<Record<ThemeScheme, ThemeSchemeOverride>> {
+  const schemes: Partial<Record<ThemeScheme, ThemeSchemeOverride>> = {};
+  for (const scheme of SCHEMES) {
+    const over = file.schemes[scheme];
+    if (over === undefined) continue;
+    const out: ThemeSchemeOverride = {};
+    // Token names come from the raw object's own keys: the zod record drops `__proto__`.
+    const rawScheme = rawSchemes[scheme];
+    for (const group of ["color", "shadow"] as const) {
+      const values = over[group];
+      if (values !== undefined) {
+        out[group] = parseSchemeGroupTokens(scheme, group, values, rawScheme?.[group], errors);
+      }
+    }
+    if (over.radius !== undefined) out.radius = { ...over.radius };
+    schemes[scheme] = out;
+  }
+  return schemes;
+}
+
+function formatReadabilityError(
+  scheme: ThemeScheme,
+  issue: ReturnType<typeof checkThemeReadability>[number],
+): string {
+  if (issue.kind === "unevaluable") {
+    return `unreadable: schemes.${scheme}: ${issue.pair} has a value the check cannot evaluate`;
+  }
+  if (issue.kind === "separation-order") {
+    return `unreadable: schemes.${scheme}: ${issue.pair} must stand further from the surface than hover (${issue.ratio.toFixed(1)} ≤ ${issue.floor.toFixed(1)})`;
+  }
+  const detail = issue.detail === undefined ? "" : ` (${issue.detail})`;
+  return `unreadable: schemes.${scheme}: ${issue.pair} ${issue.kind} ${issue.ratio.toFixed(2)} is below ${issue.floor}${detail}`;
 }
 
 /**
@@ -540,44 +613,8 @@ export function parseThemeFile(
     seenFonts.add(key);
   });
 
-  const schemes: Partial<Record<ThemeScheme, ThemeSchemeOverride>> = {};
-  for (const scheme of SCHEMES) {
-    const over = file.schemes[scheme];
-    if (over === undefined) continue;
-    const out: ThemeSchemeOverride = {};
-    // Token names come from the raw object's own keys: the zod record drops `__proto__`.
-    const rawScheme = (data as { schemes: Record<string, Record<string, unknown>> }).schemes[
-      scheme
-    ];
-    for (const group of ["color", "shadow"] as const) {
-      const values = over[group];
-      if (values === undefined) continue;
-      const rawGroup = rawScheme?.[group];
-      const names = rawGroup !== null && typeof rawGroup === "object" ? Object.keys(rawGroup) : [];
-      const canonical: Record<string, string> = {};
-      for (const name of names) {
-        const path = `schemes.${scheme}.${group}.${name}`;
-        if (!OVERRIDABLE[group].has(name)) {
-          errors.push(
-            Object.hasOwn(THEME_TOKENS[group], name)
-              ? `${path}: token ${group}.${name} is not overridable`
-              : `${path}: unknown token ${group}.${name}`,
-          );
-          continue;
-        }
-        const raw = values[name];
-        const v = raw === undefined ? undefined : GRAMMAR[group].parse(raw);
-        if (v === undefined) {
-          errors.push(`${path}: must be ${GRAMMAR[group].form}`);
-          continue;
-        }
-        canonical[name] = v;
-      }
-      out[group] = canonical;
-    }
-    if (over.radius !== undefined) out.radius = { ...over.radius };
-    schemes[scheme] = out;
-  }
+  const rawSchemes = (data as { schemes: Record<string, Record<string, unknown>> }).schemes;
+  const schemes = parseSchemeOverrides(file, rawSchemes, errors);
   if (errors.length > 0) return { errors: errors.slice(0, MAX_ERRORS) };
 
   const merged = options.readability === false ? {} : mergeThemeSchemes({ schemes });
@@ -585,13 +622,7 @@ export function parseThemeFile(
     const m = merged[scheme];
     if (m === undefined) continue;
     for (const issue of checkThemeReadability(scheme, m)) {
-      errors.push(
-        issue.kind === "unevaluable"
-          ? `unreadable: schemes.${scheme}: ${issue.pair} has a value the check cannot evaluate`
-          : issue.kind === "separation-order"
-            ? `unreadable: schemes.${scheme}: ${issue.pair} must stand further from the surface than hover (${issue.ratio.toFixed(1)} ≤ ${issue.floor.toFixed(1)})`
-            : `unreadable: schemes.${scheme}: ${issue.pair} ${issue.kind} ${issue.ratio.toFixed(2)} is below ${issue.floor}${issue.detail === undefined ? "" : ` (${issue.detail})`}`,
-      );
+      errors.push(formatReadabilityError(scheme, issue));
     }
   }
   if (errors.length > 0) return { errors: errors.slice(0, MAX_ERRORS) };

@@ -271,19 +271,12 @@ const toolList = (v: unknown): v is string[] =>
   new Set(v).size === v.length;
 const toolListRule = `a list of at most ${AGENT_TEMPLATE_LIMITS.tools} distinct tool keys (letters, digits, _ and -, up to 64 characters)`;
 
-/**
- * Parses an agent template file. Returns the template, or every problem found (English, for the
- * plugin author or an admin). Keys the format does not define are ignored. Never throws.
- */
-export function parseAgentTemplate(
-  text: string,
-): { template: AgentTemplate } | { errors: string[] } {
-  const read = readFrontmatter(text, "an agent template", FRONTMATTER_MAX_CHARS);
-  if ("errors" in read) return read;
-  const { frontmatter: fm, body } = read;
-  const errors: string[] = [];
+function readRequiredFields(
+  fm: Record<string, unknown>,
+  body: string,
+  errors: string[],
+): AgentTemplate {
   const L = AGENT_TEMPLATE_LIMITS;
-
   const name = fm.name;
   if (name === undefined || name === null) errors.push("name is required");
   else if (typeof name !== "string" || !AGENT_TEMPLATE_NAME_RE.test(name)) {
@@ -306,8 +299,24 @@ export function parseAgentTemplate(
     errors.push(`the body (instructions) must be at most ${L.bodyChars} characters`);
   }
 
-  const out: AgentTemplate = { name: name as string, description, instructions: body };
+  return { name: name as string, description, instructions: body };
+}
 
+function isValidToolPolicies(p: unknown): p is Record<string, "ask" | "deny"> {
+  return (
+    p !== null &&
+    typeof p === "object" &&
+    !Array.isArray(p) &&
+    Object.keys(p).length <= AGENT_TEMPLATE_LIMITS.tools &&
+    Object.entries(p).every(([k, v]) => isToolKey(k) && (v === "ask" || v === "deny"))
+  );
+}
+
+function applyToolAndModelFields(
+  fm: Record<string, unknown>,
+  out: AgentTemplate,
+  errors: string[],
+): void {
   if (fm.tools !== undefined) {
     if (toolList(fm.tools)) out.tools = fm.tools;
     else errors.push(`tools must be ${toolListRule}`);
@@ -317,14 +326,7 @@ export function parseAgentTemplate(
     else errors.push(`disallowedTools must be ${toolListRule}`);
   }
   if (fm.toolPolicies !== undefined) {
-    const p = fm.toolPolicies;
-    const ok =
-      p !== null &&
-      typeof p === "object" &&
-      !Array.isArray(p) &&
-      Object.keys(p).length <= L.tools &&
-      Object.entries(p).every(([k, v]) => isToolKey(k) && (v === "ask" || v === "deny"));
-    if (ok) out.toolPolicies = { ...(p as Record<string, "ask" | "deny">) };
+    if (isValidToolPolicies(fm.toolPolicies)) out.toolPolicies = { ...fm.toolPolicies };
     else errors.push("toolPolicies must map tool keys to ask or deny");
   }
   if (fm.model !== undefined) {
@@ -341,13 +343,20 @@ export function parseAgentTemplate(
       out.maxSteps = fm.maxSteps as number;
     } else errors.push("maxSteps must be an integer of at least 1");
   }
+}
+
+function applySkillAndRefFields(
+  fm: Record<string, unknown>,
+  out: AgentTemplate,
+  errors: string[],
+): void {
+  const L = AGENT_TEMPLATE_LIMITS;
   if (fm.skills !== undefined) {
     const s = fm.skills;
     if (Array.isArray(s) && s.length <= L.skills && s.every(isSkillName) && distinct(s))
       out.skills = s;
     else errors.push(`skills must list at most ${L.skills} skill names`);
   }
-
   if (fm.disallowedSkills !== undefined) {
     const s = fm.disallowedSkills;
     if (
@@ -363,14 +372,6 @@ export function parseAgentTemplate(
       );
     }
   }
-  if (fm.connectors !== undefined) {
-    const c = readConnectors(fm.connectors, errors);
-    if (c) out.connectors = c;
-  }
-  if (fm.subagents !== undefined) {
-    const s = readSubagents(fm.subagents, errors);
-    if (s) out.subagents = s;
-  }
   if (fm.modelRef !== undefined) {
     if (
       typeof fm.modelRef === "string" &&
@@ -379,6 +380,32 @@ export function parseAgentTemplate(
     ) {
       out.modelRef = fm.modelRef;
     } else errors.push("modelRef must be <provider>/<model>");
+  }
+}
+
+/**
+ * Parses an agent template file. Returns the template, or every problem found (English, for the
+ * plugin author or an admin). Keys the format does not define are ignored. Never throws.
+ */
+export function parseAgentTemplate(
+  text: string,
+): { template: AgentTemplate } | { errors: string[] } {
+  const read = readFrontmatter(text, "an agent template", FRONTMATTER_MAX_CHARS);
+  if ("errors" in read) return read;
+  const { frontmatter: fm, body } = read;
+  const errors: string[] = [];
+
+  const out = readRequiredFields(fm, body, errors);
+  applyToolAndModelFields(fm, out, errors);
+  applySkillAndRefFields(fm, out, errors);
+
+  if (fm.connectors !== undefined) {
+    const c = readConnectors(fm.connectors, errors);
+    if (c) out.connectors = c;
+  }
+  if (fm.subagents !== undefined) {
+    const s = readSubagents(fm.subagents, errors);
+    if (s) out.subagents = s;
   }
   if (fm.quickActions !== undefined) {
     const q = readQuickActions(fm.quickActions, errors);
@@ -406,6 +433,77 @@ const connectorPolicies = (v: unknown): v is Record<string, "ask" | "deny"> =>
   Object.entries(v).every(([k, p]) => isStr(k, 128) && (p === "ask" || p === "deny"));
 const connectorPoliciesRule = `must map at most ${AGENT_TEMPLATE_LIMITS.connectorTools} tool names to ask or deny`;
 
+function readTemplateConnector(
+  e: Record<string, unknown>,
+  at: string,
+  errors: string[],
+): AgentTemplateConnector | undefined {
+  const L = AGENT_TEMPLATE_LIMITS;
+  if (typeof e.template !== "string" || !NAME_REF_RE.test(e.template)) {
+    errors.push(`${at}.template must be a connector template id (<id> or <plugin>:<id>)`);
+    return undefined;
+  }
+  if (e.tools !== undefined && !strList(e.tools, L.connectorTools, 128)) {
+    errors.push(`${at}.tools must list at most ${L.connectorTools} tool names`);
+    return undefined;
+  }
+  if (e.policies !== undefined && !connectorPolicies(e.policies)) {
+    errors.push(`${at}.policies ${connectorPoliciesRule}`);
+    return undefined;
+  }
+  return {
+    template: e.template,
+    ...(e.tools !== undefined && { tools: e.tools as string[] }),
+    ...(e.policies !== undefined && {
+      policies: { ...(e.policies as Record<string, "ask" | "deny">) },
+    }),
+  };
+}
+
+function readNeedsConnector(
+  e: Record<string, unknown>,
+  at: string,
+  errors: string[],
+): AgentTemplateConnector | undefined {
+  const L = AGENT_TEMPLATE_LIMITS;
+  const n = e.needs;
+  if (!isObj(n)) {
+    errors.push(`${at}.needs must be an object`);
+    return undefined;
+  }
+  if (n.protocol !== "mcp" && n.protocol !== "openapi") {
+    errors.push(`${at}.needs.protocol must be mcp or openapi`);
+    return undefined;
+  }
+  if (!isStr(n.endpoint, 2048)) {
+    errors.push(`${at}.needs.endpoint must be a non-empty string of at most 2048 characters`);
+    return undefined;
+  }
+  if (!strList(n.tools, L.connectorTools, 128)) {
+    errors.push(`${at}.needs.tools must list at most ${L.connectorTools} tool names`);
+    return undefined;
+  }
+  if (!isStr(n.label, 80)) {
+    errors.push(`${at}.needs.label must be a non-empty string of at most 80 characters`);
+    return undefined;
+  }
+  if (e.policies !== undefined && !connectorPolicies(e.policies)) {
+    errors.push(`${at}.policies ${connectorPoliciesRule}`);
+    return undefined;
+  }
+  return {
+    needs: {
+      protocol: n.protocol,
+      endpoint: n.endpoint,
+      tools: n.tools as string[],
+      label: n.label,
+    },
+    ...(e.policies !== undefined && {
+      policies: { ...(e.policies as Record<string, "ask" | "deny">) },
+    }),
+  };
+}
+
 function readConnectors(v: unknown, errors: string[]): AgentTemplateConnector[] | undefined {
   const L = AGENT_TEMPLATE_LIMITS;
   if (!Array.isArray(v) || v.length > L.connectors) {
@@ -419,64 +517,64 @@ function readConnectors(v: unknown, errors: string[]): AgentTemplateConnector[] 
     if (!isObj(e)) {
       errors.push(`${at} must be { template } or { needs }`);
       ok = false;
-    } else if ("template" in e) {
-      if (typeof e.template !== "string" || !NAME_REF_RE.test(e.template)) {
-        errors.push(`${at}.template must be a connector template id (<id> or <plugin>:<id>)`);
-        ok = false;
-      } else if (e.tools !== undefined && !strList(e.tools, L.connectorTools, 128)) {
-        errors.push(`${at}.tools must list at most ${L.connectorTools} tool names`);
-        ok = false;
-      } else if (e.policies !== undefined && !connectorPolicies(e.policies)) {
-        errors.push(`${at}.policies ${connectorPoliciesRule}`);
-        ok = false;
-      } else {
-        out.push({
-          template: e.template,
-          ...(e.tools !== undefined && { tools: e.tools as string[] }),
-          ...(e.policies !== undefined && {
-            policies: { ...(e.policies as Record<string, "ask" | "deny">) },
-          }),
-        });
-      }
-    } else if ("needs" in e) {
-      const n = e.needs;
-      if (!isObj(n)) {
-        errors.push(`${at}.needs must be an object`);
-        ok = false;
-      } else if (n.protocol !== "mcp" && n.protocol !== "openapi") {
-        errors.push(`${at}.needs.protocol must be mcp or openapi`);
-        ok = false;
-      } else if (!isStr(n.endpoint, 2048)) {
-        errors.push(`${at}.needs.endpoint must be a non-empty string of at most 2048 characters`);
-        ok = false;
-      } else if (!strList(n.tools, L.connectorTools, 128)) {
-        errors.push(`${at}.needs.tools must list at most ${L.connectorTools} tool names`);
-        ok = false;
-      } else if (!isStr(n.label, 80)) {
-        errors.push(`${at}.needs.label must be a non-empty string of at most 80 characters`);
-        ok = false;
-      } else if (e.policies !== undefined && !connectorPolicies(e.policies)) {
-        errors.push(`${at}.policies ${connectorPoliciesRule}`);
-        ok = false;
-      } else {
-        out.push({
-          needs: {
-            protocol: n.protocol,
-            endpoint: n.endpoint,
-            tools: n.tools as string[],
-            label: n.label,
-          },
-          ...(e.policies !== undefined && {
-            policies: { ...(e.policies as Record<string, "ask" | "deny">) },
-          }),
-        });
-      }
-    } else {
-      errors.push(`${at} must have template or needs`);
-      ok = false;
+      return;
     }
+    let parsed: AgentTemplateConnector | undefined;
+    if ("template" in e) parsed = readTemplateConnector(e, at, errors);
+    else if ("needs" in e) parsed = readNeedsConnector(e, at, errors);
+    else errors.push(`${at} must have template or needs`);
+    if (parsed) out.push(parsed);
+    else ok = false;
   });
   return ok ? out : undefined;
+}
+
+function readInlineSubagent(
+  e: unknown,
+  i: number,
+  errors: string[],
+): AgentTemplateInlineSubagent | undefined {
+  const L = AGENT_TEMPLATE_LIMITS;
+  const at = `subagents.inline[${i}]`;
+  if (!isObj(e)) {
+    errors.push(`${at} must be an object`);
+    return undefined;
+  }
+  const before = errors.length;
+  if (typeof e.name !== "string" || !AGENT_TEMPLATE_NAME_RE.test(e.name)) {
+    errors.push(`${at}.name must match ^[a-z0-9][a-z0-9-]{0,63}$`);
+  }
+  if (!isStr(e.description, L.descriptionChars)) {
+    errors.push(
+      `${at}.description must be a non-empty string of at most ${L.descriptionChars} characters`,
+    );
+  }
+  if (
+    typeof e.instructions !== "string" ||
+    e.instructions.trim() === "" ||
+    chars(e.instructions) > L.inlineInstructionsChars
+  ) {
+    errors.push(
+      `${at}.instructions must be a non-empty string of at most ${L.inlineInstructionsChars} characters`,
+    );
+  }
+  if (e.tools !== undefined && !toolList(e.tools)) {
+    errors.push(`${at}.tools must be ${toolListRule}`);
+  }
+  if (
+    !(
+      Array.isArray(e.skills) &&
+      e.skills.length <= L.skills &&
+      e.skills.every(isSkillName) &&
+      distinct(e.skills)
+    )
+  ) {
+    errors.push(`${at}.skills must list at most ${L.skills} skill names`);
+  }
+  if (!TIERS.includes(e.model as AgentTemplateTier)) {
+    errors.push(`${at}.model must be one of ${TIERS.join(", ")}`);
+  }
+  return errors.length === before ? (e as unknown as AgentTemplateInlineSubagent) : undefined;
 }
 
 function readSubagents(v: unknown, errors: string[]): AgentTemplateSubagents | undefined {
@@ -505,46 +603,8 @@ function readSubagents(v: unknown, errors: string[]): AgentTemplateSubagents | u
     else {
       const inline: AgentTemplateInlineSubagent[] = [];
       v.inline.forEach((e, i) => {
-        const at = `subagents.inline[${i}]`;
-        if (!isObj(e)) {
-          errors.push(`${at} must be an object`);
-          return;
-        }
-        const before = errors.length;
-        if (typeof e.name !== "string" || !AGENT_TEMPLATE_NAME_RE.test(e.name)) {
-          errors.push(`${at}.name must match ^[a-z0-9][a-z0-9-]{0,63}$`);
-        }
-        if (!isStr(e.description, L.descriptionChars)) {
-          errors.push(
-            `${at}.description must be a non-empty string of at most ${L.descriptionChars} characters`,
-          );
-        }
-        if (
-          typeof e.instructions !== "string" ||
-          e.instructions.trim() === "" ||
-          chars(e.instructions) > L.inlineInstructionsChars
-        ) {
-          errors.push(
-            `${at}.instructions must be a non-empty string of at most ${L.inlineInstructionsChars} characters`,
-          );
-        }
-        if (e.tools !== undefined && !toolList(e.tools)) {
-          errors.push(`${at}.tools must be ${toolListRule}`);
-        }
-        if (
-          !(
-            Array.isArray(e.skills) &&
-            e.skills.length <= L.skills &&
-            e.skills.every(isSkillName) &&
-            distinct(e.skills)
-          )
-        ) {
-          errors.push(`${at}.skills must list at most ${L.skills} skill names`);
-        }
-        if (!TIERS.includes(e.model as AgentTemplateTier)) {
-          errors.push(`${at}.model must be one of ${TIERS.join(", ")}`);
-        }
-        if (errors.length === before) inline.push(e as unknown as AgentTemplateInlineSubagent);
+        const parsed = readInlineSubagent(e, i, errors);
+        if (parsed) inline.push(parsed);
       });
       out.inline = inline;
     }
