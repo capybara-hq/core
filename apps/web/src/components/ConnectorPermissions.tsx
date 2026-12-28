@@ -96,19 +96,23 @@ export function ConnectorPermissionsSheet({
   const dirty = Object.keys(edits).length > 0;
   const label = (p: ToolPolicy) => t(p);
   /** A tool's row: its title (the key as hover text), its select, why it is locked. */
-  const rowOf = (x: MemberToolPolicy, group: ToolPolicy): ToolPolicyRow => ({
-    id: x.name,
-    label: x.title ?? x.name,
-    tooltip:
-      x.title !== null ? `${x.name}${x.description ? ` · ${x.description}` : ""}` : x.description,
-    checked: true,
-    policy: x.locked !== null ? "deny" : effective(x),
-    ...(x.locked !== null
-      ? { locked: true, note: { text: t(`locked.${x.locked}`), tone: "warn" as const } }
-      : x.defaultPolicy !== group
-        ? { note: { text: t("default", { label: label(x.defaultPolicy) }) } }
-        : {}),
-  });
+  const rowOf = (x: MemberToolPolicy, group: ToolPolicy): ToolPolicyRow => {
+    let lockAndNote: Pick<ToolPolicyRow, "locked" | "note"> = {};
+    if (x.locked !== null) {
+      lockAndNote = { locked: true, note: { text: t(`locked.${x.locked}`), tone: "warn" } };
+    } else if (x.defaultPolicy !== group) {
+      lockAndNote = { note: { text: t("default", { label: label(x.defaultPolicy) }) } };
+    }
+    return {
+      id: x.name,
+      label: x.title ?? x.name,
+      tooltip:
+        x.title !== null ? `${x.name}${x.description ? ` · ${x.description}` : ""}` : x.description,
+      checked: true,
+      policy: x.locked !== null ? "deny" : effective(x),
+      ...lockAndNote,
+    };
+  };
   /** Picking the default clears the setting; back to what is saved drops the edit. */
   const pick = (x: MemberToolPolicy | undefined, v: string) => {
     if (x === undefined) return;
@@ -161,18 +165,20 @@ export function ConnectorPermissionsSheet({
           {t("hint")}
         </Text>
         {error !== undefined && <FormError message={error} />}
-        {tools === null ? (
-          read.error !== null ? (
-            <FormError message={errorMessage(read.error)} />
-          ) : (
-            <Text variant="prose" tone="muted">
-              {t("loading")}
-            </Text>
-          )
-        ) : tools.length === 0 ? (
-          <EmptyState size="panel" text={t("empty")} />
-        ) : (
-          (["allow", "ask"] as const).map((group) => {
+        {(() => {
+          if (tools === null) {
+            return read.error !== null ? (
+              <FormError message={errorMessage(read.error)} />
+            ) : (
+              <Text variant="prose" tone="muted">
+                {t("loading")}
+              </Text>
+            );
+          }
+          if (tools.length === 0) {
+            return <EmptyState size="panel" text={t("empty")} />;
+          }
+          return (["allow", "ask"] as const).map((group) => {
             const members = tools.filter((x) => x.annotationPolicy === group);
             if (members.length === 0) return null;
             const title = t(group === "allow" ? "groups.read" : "groups.write");
@@ -202,8 +208,8 @@ export function ConnectorPermissionsSheet({
                 />
               </Subsection>
             );
-          })
-        )}
+          });
+        })()}
         {gitPush !== null && (
           <Subsection
             variant="divided"

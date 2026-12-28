@@ -68,46 +68,53 @@ export function AcceptanceRulesSheet({
       toast.error(errorMessage(e));
     }
   }
+  function renderBody() {
+    if (read.isPending) {
+      return <Skeleton rows={4} />;
+    }
+    if (read.isError) {
+      return (
+        <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+          {errorMessage(read.error)}
+        </Callout>
+      );
+    }
+    if (read.data.items.length === 0) {
+      return <EmptyState size="panel" text={t("empty")} />;
+    }
+    return read.data.items.map((r) => {
+      const name = extensionLabel({ name: r.source, displayName: r.name }, locale);
+      return (
+        <RadioGroup
+          key={r.source}
+          label={name}
+          disabled={save.isPending}
+          value={r.mode ?? DEFAULT}
+          onChange={(v) => void choose(r.source, v)}
+          options={[
+            {
+              value: DEFAULT,
+              label: t("mode.default", { mode: t(`mode.${read.data.directedDefault}`) }),
+              description: t("mode.defaultHint"),
+            },
+            ...MODES.map((m) => ({
+              value: m,
+              label: t(`mode.${m}`),
+              description: t(`mode.${m}Hint`, { source: name }),
+            })),
+          ]}
+        />
+      );
+    });
+  }
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title={t("title")} width={480}>
       <Stack gap={16}>
         <Text variant="prose" tone="muted">
           {t("description")}
         </Text>
-        {read.isPending ? (
-          <Skeleton rows={4} />
-        ) : read.isError ? (
-          <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
-            {errorMessage(read.error)}
-          </Callout>
-        ) : read.data.items.length === 0 ? (
-          <EmptyState size="panel" text={t("empty")} />
-        ) : (
-          read.data.items.map((r) => {
-            const name = extensionLabel({ name: r.source, displayName: r.name }, locale);
-            return (
-              <RadioGroup
-                key={r.source}
-                label={name}
-                disabled={save.isPending}
-                value={r.mode ?? DEFAULT}
-                onChange={(v) => void choose(r.source, v)}
-                options={[
-                  {
-                    value: DEFAULT,
-                    label: t("mode.default", { mode: t(`mode.${read.data.directedDefault}`) }),
-                    description: t("mode.defaultHint"),
-                  },
-                  ...MODES.map((m) => ({
-                    value: m,
-                    label: t(`mode.${m}`),
-                    description: t(`mode.${m}Hint`, { source: name }),
-                  })),
-                ]}
-              />
-            );
-          })
-        )}
+        {renderBody()}
       </Stack>
     </Sheet>
   );

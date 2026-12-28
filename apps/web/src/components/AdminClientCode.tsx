@@ -90,7 +90,12 @@ export function AdminClientCode({ plugin }: { plugin: AdminExtension }) {
     }
   }
 
-  const state = !killSwitch.enabled ? "allStopped" : stopped ? "stoppedState" : "running";
+  let state: "allStopped" | "stoppedState" | "running" = "running";
+  if (!killSwitch.enabled) {
+    state = "allStopped";
+  } else if (stopped) {
+    state = "stoppedState";
+  }
 
   return (
     <Stack gap={8}>

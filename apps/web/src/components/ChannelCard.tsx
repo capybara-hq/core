@@ -32,6 +32,17 @@ export function ChannelCard({
   const rest = [...(agent !== undefined ? [agent] : []), t(`policy.${c.unboundPolicy}`)];
   const failing = channelFailing(c);
   const lastError = useChannelLastError(c.lastError);
+  let state: { label: string; tone: "muted" | "fail" | "ok" };
+  if (c.status === "disabled") {
+    state = { label: t("status.disabled"), tone: "muted" };
+  } else if (failing) {
+    state = {
+      label: t(c.consumedEvents?.degraded ? "status.degraded" : "status.error"),
+      tone: "fail",
+    };
+  } else {
+    state = { label: t("status.active"), tone: "ok" };
+  }
   return (
     <ObjectCard
       avatar={{ image: c.pluginIcon ?? null }}
@@ -43,16 +54,7 @@ export function ChannelCard({
             meta: c.lastError === null ? rest : [platform, ...rest],
           }
         : { description: platform, meta: rest })}
-      state={
-        c.status === "disabled"
-          ? { label: t("status.disabled"), tone: "muted" }
-          : failing
-            ? {
-                label: t(c.consumedEvents?.degraded ? "status.degraded" : "status.error"),
-                tone: "fail",
-              }
-            : { label: t("status.active"), tone: "ok" }
-      }
+      state={state}
     />
   );
 }

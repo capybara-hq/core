@@ -213,15 +213,17 @@ export function usePersonalConnections({
 
   const app = open === null ? undefined : connectors.find((c) => c.id === open.id);
   const close = () => setOpen(null);
-  const overlays =
-    app === undefined || open === null ? null : open.kind === "permissions" ? (
-      <ConnectorPermissionsSheet orgId={orgId} connector={app} onClose={close} />
-    ) : open.kind === "howTo" ? (
-      <ConnectorGuideSheet orgId={orgId} connector={app} admin={admin} onClose={close} />
-    ) : (
-      <CredentialSheet orgId={orgId} app={app} onClose={close} />
-    );
-  return { parts, overlays };
+  function renderOverlays() {
+    if (app === undefined || open === null) return null;
+    if (open.kind === "permissions") {
+      return <ConnectorPermissionsSheet orgId={orgId} connector={app} onClose={close} />;
+    }
+    if (open.kind === "howTo") {
+      return <ConnectorGuideSheet orgId={orgId} connector={app} admin={admin} onClose={close} />;
+    }
+    return <CredentialSheet orgId={orgId} app={app} onClose={close} />;
+  }
+  return { parts, overlays: renderOverlays() };
 }
 
 /** A connector whose credential the viewer types in (a token, a user and password, headers). */

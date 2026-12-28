@@ -48,12 +48,108 @@ type Target = { scope: PluginScope; orgs?: string[] } | { follow: true };
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((x) => b.includes(x));
 
+function initialScopeChoice(
+  c: PlatformComponent,
+  narrow: boolean,
+  canFollow: boolean,
+): ScopeChoice {
+  if (narrow) return "named";
+  if (c.scopeMode === "follow" && canFollow) return "follow";
+  return c.scope;
+}
+
+function buildScopeTarget(choice: ScopeChoice, orgs: string[]): Target {
+  if (choice === "follow") return { follow: true };
+  if (choice === "named") return { scope: choice, orgs };
+  return { scope: choice };
+}
+
+function ScopeDialogBody({
+  c,
+  choice,
+  orgs,
+  shown,
+  preview,
+  owner,
+  narrow,
+  canFollow,
+  invalid,
+  notice,
+  error,
+  onScope,
+  onOrgs,
+  onShown,
+}: {
+  c: PlatformComponent;
+  choice: ScopeChoice;
+  orgs: string[];
+  shown: boolean;
+  preview: ComponentScopePreview | null;
+  owner: string | undefined;
+  narrow: boolean;
+  canFollow: boolean;
+  invalid: boolean;
+  notice: string | undefined;
+  error: string | undefined;
+  onScope(next: ScopeChoice): void;
+  onOrgs(next: string[]): void;
+  onShown(next: boolean): void;
+}) {
+  const t = useTranslations("adminComponents.scopeDialog");
+  const ts = useTranslations("catalog.admin.scopeDialog");
+  const tr = useTranslations("catalog.admin.review");
+  return (
+    <Stack gap={16}>
+      {preview === null ? (
+        <>
+          <ScopeFields
+            scope={choice}
+            orgs={orgs}
+            onScope={onScope}
+            onOrgs={onOrgs}
+            {...(owner !== undefined ? { owner } : {})}
+            {...(narrow ? { narrowTo: c.orgs } : {})}
+            {...(canFollow
+              ? {
+                  follow: {
+                    label: t("follow"),
+                    description: t("followHint", { plugin: c.plugin ?? "" }),
+                    onSelect: () => onScope("follow"),
+                  },
+                }
+              : {})}
+          />
+          {choice === "named" && !narrow && (
+            <Stack gap={4}>
+              <SwitchField label={ts("shown")} checked={shown} onChange={onShown} />
+              <Text variant="small" tone="muted">
+                {ts("shownHint")}
+              </Text>
+            </Stack>
+          )}
+          {invalid && (
+            <Text variant="small" tone="muted">
+              {tr("namedNeedsOrg")}
+            </Text>
+          )}
+        </>
+      ) : (
+        <>
+          {notice !== undefined && <Callout tone="warn">{notice}</Callout>}
+          <ScopeImpact preview={preview} />
+        </>
+      )}
+      {error !== undefined && <FormError message={error} />}
+    </Stack>
+  );
+}
+
 /**
- * 设置范围 of a platform component (spec §5 rules 2, 8, 10): 跟随插件 (a component of a plugin)
- * or its own scope with the orgs of 指定组织 and 对其他组织显示, then the impact preview (agents
- * losing it, connectors kept, name clashes, which refuse the change), then confirm with its
- * `scopeHash` (409 `plugin.scope_stale`: preview again). An org-owned component keeps its owner
- * listed; one its org does not share only narrows (ruling P3-16).
+ * Scope settings for a platform component (spec §5 rules 2, 8, 10): follow plugin (a component of
+ * a plugin) or its own scope with the orgs of named orgs and show to other orgs, then the impact
+ * preview (agents losing it, connectors kept, name clashes, which refuse the change), then confirm
+ * with its `scopeHash` (409 `plugin.scope_stale`: preview again). An org-owned component keeps its
+ * owner listed; one its org does not share only narrows (ruling P3-16).
  */
 export function ComponentScopeDialog({
   component: c,
@@ -69,7 +165,6 @@ export function ComponentScopeDialog({
 }) {
   const t = useTranslations("adminComponents.scopeDialog");
   const ts = useTranslations("catalog.admin.scopeDialog");
-  const tr = useTranslations("catalog.admin.review");
   const toast = useToast();
   const errorMessage = useErrorMessage();
   const router = useRouter();
@@ -77,21 +172,14 @@ export function ComponentScopeDialog({
   // An org-owned component its org does not share (or may not share) only narrows (P3-16, P3-46)
   const narrow = shareBlockOf(c) !== null;
   const canFollow = c.itemId !== null && !narrow;
-  const [choice, setChoice] = useState<ScopeChoice>(
-    narrow ? "named" : c.scopeMode === "follow" && canFollow ? "follow" : c.scope,
-  );
+  const [choice, setChoice] = useState<ScopeChoice>(() => initialScopeChoice(c, narrow, canFollow));
   const [orgs, setOrgs] = useState<string[]>(withOwner(c.scope === "named" ? c.orgs : [], owner));
   const [shown, setShown] = useState(c.shownToOthers);
   const [preview, setPreview] = useState<ComponentScopePreview | null>(null);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [scopeSaved, setScopeSaved] = useState(false);
-  const target = (): Target =>
-    choice === "follow"
-      ? { follow: true }
-      : choice === "named"
-        ? { scope: choice, orgs }
-        : { scope: choice };
+  const target = (): Target => buildScopeTarget(choice, orgs);
   const previewIt = useAppMutation({
     fn: (body: Target) => previewComponentScope(c.kind, c.id, body),
     invalidates: () => [],
@@ -195,48 +283,22 @@ export function ComponentScopeDialog({
         )
       }
     >
-      <Stack gap={16}>
-        {preview === null ? (
-          <>
-            <ScopeFields
-              scope={choice}
-              orgs={orgs}
-              onScope={setChoice}
-              onOrgs={setOrgs}
-              {...(owner !== undefined ? { owner } : {})}
-              {...(narrow ? { narrowTo: c.orgs } : {})}
-              {...(canFollow
-                ? {
-                    follow: {
-                      label: t("follow"),
-                      description: t("followHint", { plugin: c.plugin ?? "" }),
-                      onSelect: () => setChoice("follow"),
-                    },
-                  }
-                : {})}
-            />
-            {choice === "named" && !narrow && (
-              <Stack gap={4}>
-                <SwitchField label={ts("shown")} checked={shown} onChange={setShown} />
-                <Text variant="small" tone="muted">
-                  {ts("shownHint")}
-                </Text>
-              </Stack>
-            )}
-            {invalid && (
-              <Text variant="small" tone="muted">
-                {tr("namedNeedsOrg")}
-              </Text>
-            )}
-          </>
-        ) : (
-          <>
-            {notice !== undefined && <Callout tone="warn">{notice}</Callout>}
-            <ScopeImpact preview={preview} />
-          </>
-        )}
-        {error !== undefined && <FormError message={error} />}
-      </Stack>
+      <ScopeDialogBody
+        c={c}
+        choice={choice}
+        orgs={orgs}
+        shown={shown}
+        preview={preview}
+        owner={owner}
+        narrow={narrow}
+        canFollow={canFollow}
+        invalid={invalid}
+        notice={notice}
+        error={error}
+        onScope={setChoice}
+        onOrgs={setOrgs}
+        onShown={setShown}
+      />
     </Dialog>
   );
 }

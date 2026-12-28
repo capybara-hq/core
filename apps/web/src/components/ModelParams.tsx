@@ -33,14 +33,180 @@ function sliderStep(min: number, max: number, integer: boolean): number {
   return Number((10 ** -decimals).toFixed(decimals));
 }
 
+type ParamSchema = {
+  type?: unknown;
+  enum?: unknown;
+  minimum?: number;
+  maximum?: number;
+  maxLength?: number;
+};
+
+type ParamTranslator = ReturnType<typeof useTranslations<"agents.params">>;
+
+function renderSegmentedParam(args: {
+  p: ModelParameter;
+  knob: "effort" | "thinking";
+  enumValues: string[];
+  label: string;
+  own: ParamValue | undefined;
+  set(key: string, v: ParamValue | undefined): void;
+  t: ParamTranslator;
+}): ReactElement<Record<string, unknown>> {
+  const { p, knob, enumValues, label, own, set, t } = args;
+  const optionLabel = (v: string) => (t.has(`${knob}.${v}`) ? t(`${knob}.${v}`) : v);
+  return (
+    <Segmented
+      fill
+      label={label}
+      value={typeof own === "string" ? own : ""}
+      onChange={(v) => set(p.key, v === "" ? undefined : v)}
+      options={[
+        // First segment ("default"): selected means unset (all parameters are optional)
+        {
+          value: "",
+          label:
+            p.default === undefined
+              ? t("default")
+              : t("defaultValue", { value: optionLabel(String(p.default)) }),
+        },
+        ...enumValues.map((v) => ({ value: v, label: optionLabel(v) })),
+      ]}
+    />
+  );
+}
+
+function renderSliderParam(args: {
+  p: ModelParameter;
+  label: string;
+  min: number;
+  max: number;
+  integer: boolean;
+  own: ParamValue | undefined;
+  defaultText: string;
+  set(key: string, v: ParamValue | undefined): void;
+}): ReactElement<Record<string, unknown>> {
+  return (
+    <Slider
+      label={args.label}
+      min={args.min}
+      max={args.max}
+      step={sliderStep(args.min, args.max, args.integer)}
+      value={typeof args.own === "number" ? args.own : undefined}
+      placeholder={args.defaultText}
+      withInput
+      onChange={(n) => args.set(args.p.key, n)}
+    />
+  );
+}
+
+function renderInputParam(args: {
+  p: ModelParameter;
+  s: ParamSchema;
+  isNumber: boolean;
+  own: ParamValue | undefined;
+  set(key: string, v: ParamValue | undefined): void;
+}): ReactElement<Record<string, unknown>> {
+  const placeholder = args.p.default === undefined ? undefined : String(args.p.default);
+  if (args.isNumber) {
+    return (
+      <Input
+        type="number"
+        min={args.s.minimum}
+        max={args.s.maximum}
+        step={args.s.type === "integer" ? 1 : "any"}
+        placeholder={placeholder}
+        value={typeof args.own === "number" ? args.own : ""}
+        onChange={(e) => args.set(args.p.key, toNumber(e.target.value))}
+      />
+    );
+  }
+  // Strings without enum, and schemas outside the supported subset: text input
+  return (
+    <Input
+      type="text"
+      maxLength={args.s.maxLength}
+      placeholder={placeholder}
+      value={typeof args.own === "string" ? args.own : ""}
+      onChange={(e) => args.set(args.p.key, e.target.value === "" ? undefined : e.target.value)}
+    />
+  );
+}
+
+function renderParamControl(args: {
+  p: ModelParameter;
+  label: string;
+  isSet: boolean;
+  own: ParamValue | undefined;
+  defaultText: string;
+  set(key: string, v: ParamValue | undefined): void;
+  t: ParamTranslator;
+}): ReactElement<Record<string, unknown>> {
+  const { p, label, isSet, own, defaultText, set, t } = args;
+  const s = p.schema as ParamSchema;
+  const enumValues = s.type === "string" && Array.isArray(s.enum) ? (s.enum as string[]) : null;
+  const isNumber = s.type === "number" || s.type === "integer";
+
+  if ((p.standard === "effort" || p.standard === "thinking") && enumValues !== null) {
+    return renderSegmentedParam({ p, knob: p.standard, enumValues, label, own, set, t });
+  }
+  if (p.standard === "temperature" && isNumber) {
+    return renderSliderParam({
+      p,
+      label,
+      min: s.minimum ?? 0,
+      max: s.maximum ?? 2,
+      integer: s.type === "integer",
+      own,
+      defaultText,
+      set,
+    });
+  }
+  if (enumValues) {
+    return (
+      <Select
+        value={typeof own === "string" ? own : ""}
+        onChange={(e) => set(p.key, e.target.value === "" ? undefined : e.target.value)}
+        options={[
+          { value: "", label: defaultText },
+          ...enumValues.map((v) => ({ value: v, label: v })),
+        ]}
+      />
+    );
+  }
+  if (s.type === "boolean") {
+    const current = isSet ? own : p.default;
+    return <Switch label={label} checked={current === true} onChange={(v) => set(p.key, v)} />;
+  }
+  if (
+    p.standard !== "maxOutputTokens" &&
+    isNumber &&
+    s.minimum !== undefined &&
+    s.maximum !== undefined
+  ) {
+    return renderSliderParam({
+      p,
+      label,
+      min: s.minimum,
+      max: s.maximum,
+      integer: s.type === "integer",
+      own,
+      defaultText,
+      set,
+    });
+  }
+  return renderInputParam({ p, s, isNumber, own, set });
+}
+
 /**
- * 按模型的参数声明渲染参数控件（设计系统的 Field + 控件）。只有用户改动过的键进入 `value`
- * （未改动的由内核补默认值）；改动过的字段在标签行右侧出现「恢复默认」（Field onReset）。
- * - 标准旋钮：`effort` / `thinking` 用 Segmented（首段「默认」，其余按声明顺序），
- *   `temperature` 用带数值框的 Slider，`maxOutputTokens` 用数字输入框；
- * - 厂商专有参数按 schema：枚举 → Select，布尔 → Switch，上下限齐全的数字 → Slider，其余 → Input。
- * 未设置的滑块不冒充某个取值（拇指居中，数值框以占位显示默认值，spec §6.2）。
- * `errors` 以参数键为 key，显示为对应 Field 的错误。
+ * Renders model parameter controls (design system Field + control) from model declarations.
+ * Only keys modified by the user enter `value` (omitted keys fall back to kernel defaults);
+ * modified fields show a reset action (`Field onReset`).
+ * - Standard knobs: `effort` / `thinking` use Segmented (first segment is default),
+ *   `temperature` uses Slider with numeric input, `maxOutputTokens` uses numeric Input.
+ * - Vendor-specific parameters by schema: enum -> Select, boolean -> Switch,
+ *   bounded number -> Slider, others -> Input.
+ * Unset sliders do not pretend to hold a value (centered thumb, placeholder shows default, spec §6.2).
+ * `errors` is keyed by parameter key and shown on the corresponding Field.
  */
 export function ModelParams({
   parameters,
@@ -57,7 +223,7 @@ export function ModelParams({
 }) {
   const t = useTranslations("agents.params");
 
-  /** 设置一个键；`undefined` 表示回到未设置（不提交）。 */
+  /** Sets a key; `undefined` clears it back to unset (not submitted). */
   const set = (key: string, v: ParamValue | undefined) => {
     const next = { ...value };
     if (v === undefined) delete next[key];
@@ -68,110 +234,11 @@ export function ModelParams({
   return parameters.map((p) => {
     const label = text(p.label, locale);
     const error = errors[p.key];
-    const s = p.schema as { type?: unknown; enum?: unknown; minimum?: number; maximum?: number };
-    const enumValues = s.type === "string" && Array.isArray(s.enum) ? (s.enum as string[]) : null;
-    const isNumber = s.type === "number" || s.type === "integer";
-    /** 用户是否设置过该键（未设置的不提交，由内核补默认值）。 */
+    // Whether the user explicitly set this key (unset keys are omitted so the kernel applies defaults).
     const isSet = Object.hasOwn(value, p.key);
     const own = isSet ? value[p.key] : undefined;
     const defaultText =
       p.default === undefined ? t("default") : t("defaultValue", { value: String(p.default) });
-
-    let control: ReactElement<Record<string, unknown>>;
-    if ((p.standard === "effort" || p.standard === "thinking") && enumValues !== null) {
-      const knob = p.standard;
-      const optionLabel = (v: string) => (t.has(`${knob}.${v}`) ? t(`${knob}.${v}`) : v);
-      control = (
-        <Segmented
-          fill
-          label={label}
-          value={typeof own === "string" ? own : ""}
-          onChange={(v) => set(p.key, v === "" ? undefined : v)}
-          options={[
-            // 首段「默认」：选中表示未设置（参数都是可选的）
-            {
-              value: "",
-              label:
-                p.default === undefined
-                  ? t("default")
-                  : t("defaultValue", { value: optionLabel(String(p.default)) }),
-            },
-            ...enumValues.map((v) => ({ value: v, label: optionLabel(v) })),
-          ]}
-        />
-      );
-    } else if (p.standard === "temperature" && isNumber) {
-      const min = s.minimum ?? 0;
-      const max = s.maximum ?? 2;
-      control = (
-        <Slider
-          label={label}
-          min={min}
-          max={max}
-          step={sliderStep(min, max, s.type === "integer")}
-          value={typeof own === "number" ? own : undefined}
-          placeholder={defaultText}
-          withInput
-          onChange={(n) => set(p.key, n)}
-        />
-      );
-    } else if (enumValues) {
-      control = (
-        <Select
-          value={typeof own === "string" ? own : ""}
-          onChange={(e) => set(p.key, e.target.value === "" ? undefined : e.target.value)}
-          options={[
-            { value: "", label: defaultText },
-            ...enumValues.map((v) => ({ value: v, label: v })),
-          ]}
-        />
-      );
-    } else if (s.type === "boolean") {
-      const current = isSet ? own : p.default;
-      control = <Switch label={label} checked={current === true} onChange={(v) => set(p.key, v)} />;
-    } else if (
-      p.standard !== "maxOutputTokens" &&
-      isNumber &&
-      s.minimum !== undefined &&
-      s.maximum !== undefined
-    ) {
-      control = (
-        <Slider
-          label={label}
-          min={s.minimum}
-          max={s.maximum}
-          step={sliderStep(s.minimum, s.maximum, s.type === "integer")}
-          value={typeof own === "number" ? own : undefined}
-          placeholder={defaultText}
-          withInput
-          onChange={(n) => set(p.key, n)}
-        />
-      );
-    } else if (isNumber) {
-      control = (
-        <Input
-          type="number"
-          min={s.minimum}
-          max={s.maximum}
-          step={s.type === "integer" ? 1 : "any"}
-          placeholder={p.default === undefined ? undefined : String(p.default)}
-          value={typeof own === "number" ? own : ""}
-          onChange={(e) => set(p.key, toNumber(e.target.value))}
-        />
-      );
-    } else {
-      // 不带枚举的字符串，以及子集之外的 schema：文本框
-      const maxLength = (p.schema as { maxLength?: number }).maxLength;
-      control = (
-        <Input
-          type="text"
-          maxLength={maxLength}
-          placeholder={p.default === undefined ? undefined : String(p.default)}
-          value={typeof own === "string" ? own : ""}
-          onChange={(e) => set(p.key, e.target.value === "" ? undefined : e.target.value)}
-        />
-      );
-    }
 
     return (
       <div key={p.key} data-param={p.key}>
@@ -181,7 +248,7 @@ export function ModelParams({
           {...(error !== undefined ? { error } : {})}
           {...(isSet ? { onReset: () => set(p.key, undefined) } : {})}
         >
-          {control}
+          {renderParamControl({ p, label, isSet, own, defaultText, set, t })}
         </Field>
       </div>
     );

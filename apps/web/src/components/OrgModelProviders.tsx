@@ -126,17 +126,19 @@ export function OrgModelProviders({
       r.ext.reason !== undefined &&
       r.ext.reason !== "loading" &&
       r.ext.reason !== "pending_migration";
-    const status =
-      r.unavailable || r.problem !== undefined
-        ? {
-            label: r.state.label,
-            tone: r.state.tone === "fail" ? ("fail" as const) : ("accent" as const),
-          }
-        : !r.ext.enabled
-          ? { label: te("disabled") }
-          : provider !== undefined
-            ? providerStatus(provider)
-            : { label: r.state.label, ...(r.needsConfig ? { tone: "accent" as const } : {}) };
+    let status: ItemListRow["status"];
+    if (r.unavailable || r.problem !== undefined) {
+      status = {
+        label: r.state.label,
+        tone: r.state.tone === "fail" ? ("fail" as const) : ("accent" as const),
+      };
+    } else if (!r.ext.enabled) {
+      status = { label: te("disabled") };
+    } else if (provider !== undefined) {
+      status = providerStatus(provider);
+    } else {
+      status = { label: r.state.label, ...(r.needsConfig ? { tone: "accent" as const } : {}) };
+    }
     return {
       id: plugin,
       mark: { text: r.label, image: r.ext.icon ?? provider?.icon ?? null },

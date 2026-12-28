@@ -27,9 +27,15 @@ export function ChannelStatusMark({
 }) {
   const t = useTranslations("channels.status");
   const status: ChannelStatus = channelFailing(connection) ? "error" : connection.status;
+  let markStatus: "success" | "failed" | "cancelled" = "cancelled";
+  if (status === "active") {
+    markStatus = "success";
+  } else if (status === "error") {
+    markStatus = "failed";
+  }
   return (
     <StatusMark
-      status={status === "active" ? "success" : status === "error" ? "failed" : "cancelled"}
+      status={markStatus}
       label={t(status === "error" && connection.consumedEvents?.degraded ? "degraded" : status)}
     />
   );

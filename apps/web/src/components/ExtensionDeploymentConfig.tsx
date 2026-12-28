@@ -12,7 +12,11 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { clearExtensionConfig, putExtensionConfig } from "../lib/admin-extensions";
+import {
+  clearExtensionConfig,
+  type getExtensionConfig,
+  putExtensionConfig,
+} from "../lib/admin-extensions";
 import { ApiClientError, configIssues } from "../lib/api";
 import type { ConfigIssue } from "../lib/json-schema";
 import { extensionConfigQuery } from "../lib/query/admin";
@@ -25,6 +29,8 @@ import { deploymentBody, deploymentForm, reloads } from "./config-form/deploymen
 import { buildTree, fromDraft, nonMissingIssues, toDraft } from "./config-form/model";
 import { ExtensionOrgCopies } from "./ExtensionOrgCopies";
 import { FormError } from "./form-error";
+
+type ExtensionConfigView = Awaited<ReturnType<typeof getExtensionConfig>>;
 
 interface Options {
   name: string;
@@ -103,6 +109,214 @@ interface Current {
  * or the person edits a field into an invalid state. Issues that are more than missing values
  * (a stored value that does not validate) still show on their fields.
  */
+function computeDeploymentFormKey(
+  usable: boolean,
+  saves: number,
+  fieldsKey: string | null,
+  view: ExtensionConfigView | undefined,
+  own: ExtensionConfigView["fields"],
+): string {
+  if (!usable || view === undefined) return "";
+  if (fieldsKey === null) return `${saves}:${JSON.stringify(view)}`;
+  const keep = fieldsKey.split("\n");
+  const issues = view.issues.filter((i) => keep.includes(i.path.split(".")[0] ?? i.path));
+  return `${saves}:${JSON.stringify([view.schema, own, issues])}`;
+}
+
+function saveStatusMessage(
+  busy: boolean,
+  willReload: boolean,
+  drainSeconds: number,
+  t: ReturnType<typeof useTranslations<"admin.extensions.config">>,
+): string {
+  if (busy && willReload) return t("saving", { seconds: drainSeconds });
+  if (willReload) return t("willReload", { seconds: drainSeconds });
+  return t("appliesNow");
+}
+
+function DeploymentConfigLoading({ hasError, onRetry }: { hasError: boolean; onRetry(): void }) {
+  const te = useTranslations("admin.extensions");
+  if (!hasError) return <Skeleton rows={4} />;
+  return (
+    <Stack gap={8}>
+      <FormError message={te("loadFailed")} />
+      <Stack direction="row">
+        <Button density="dense" onClick={onRetry}>
+          {te("retry")}
+        </Button>
+      </Stack>
+    </Stack>
+  );
+}
+
+function DeploymentConfigSaveBar({
+  plugin,
+  stored,
+  changed,
+  busy,
+  willReload,
+  drainSeconds,
+  canSave,
+  clearing,
+  onClearingChange,
+  onSave,
+  onClear,
+}: {
+  plugin: string;
+  stored: boolean;
+  changed: boolean;
+  busy: boolean;
+  willReload: boolean;
+  drainSeconds: number;
+  canSave: boolean;
+  clearing: boolean;
+  onClearingChange(open: boolean): void;
+  onSave(): void;
+  onClear(): Promise<void>;
+}) {
+  const t = useTranslations("admin.extensions.config");
+  return (
+    <Stack direction="row" gap={12} align="center">
+      {stored && (
+        <Button disabled={busy} onClick={() => onClearingChange(true)}>
+          {t("clear")}
+        </Button>
+      )}
+      {changed && (
+        <Text variant="small" tone="muted">
+          {saveStatusMessage(busy, willReload, drainSeconds, t)}
+        </Text>
+      )}
+      <Button variant="primary" loading={busy} disabled={!canSave} onClick={onSave}>
+        {t("save")}
+      </Button>
+      <DangerConfirm
+        open={clearing}
+        onOpenChange={onClearingChange}
+        title={t("clearConfirm.title", { name: plugin })}
+        description={t("clearConfirm.hint")}
+        confirmName={plugin}
+        confirmLabel={t("clearConfirm.confirm")}
+        onConfirm={onClear}
+      />
+    </Stack>
+  );
+}
+
+function computeMissingFieldLabels(
+  problems: ReturnType<typeof fromDraft>["problems"],
+  fields: readonly string[] | undefined,
+): string[] {
+  return [
+    ...new Set(
+      problems
+        .filter((p) => p.kind === "required" || p.kind === "minItems")
+        .filter((p) => fields === undefined || fields.includes(String(p.segments[0])))
+        .map((p) => p.label),
+    ),
+  ];
+}
+
+function resolveDeploymentForm(
+  usable: boolean,
+  view: ExtensionConfigView | undefined,
+  fieldsKey: string | null,
+  own: ExtensionConfigView["fields"],
+) {
+  if (!usable || view === undefined) return null;
+  const f = deploymentForm(view);
+  if (fieldsKey === null) return f;
+  // One level for the whole section: it is said once in the section, not per field
+  const levels = new Set(own.map((x) => x.level));
+  if (levels.size !== 1) return f;
+  const meta = Object.fromEntries(
+    Object.entries(f.meta).map(([k, m]) => {
+      const { level: _, ...rest } = m;
+      return [k, rest];
+    }),
+  );
+  return { ...f, meta };
+}
+
+function resolveViewIssues(
+  usable: boolean,
+  view: ExtensionConfigView | undefined,
+  form: ReturnType<typeof deploymentForm> | null,
+  fieldsKey: string | null,
+): ConfigIssue[] {
+  if (!usable || view === undefined || !view.validated || form === null) return [];
+  const all = nonMissingIssues(view.issues, form.value);
+  if (fieldsKey === null) return all;
+  const keep = fieldsKey.split("\n");
+  return all.filter((i) => keep.includes(i.path.split(".")[0] ?? i.path));
+}
+
+function resolveOwnFields(
+  view: ExtensionConfigView | undefined,
+  fieldsKey: string | null,
+): ExtensionConfigView["fields"] {
+  if (view === undefined) return [];
+  if (fieldsKey === null) return view.fields;
+  const keep = fieldsKey.split("\n");
+  return view.fields.filter((f) => keep.includes(f.path.split(".")[0] ?? f.path));
+}
+
+function DeploymentConfigFormBody({
+  formKey,
+  form,
+  viewIssues,
+  error,
+  busy,
+  fields,
+  sectionOf,
+  readonly,
+  validated,
+  onChange,
+}: {
+  formKey: string;
+  form: ReturnType<typeof deploymentForm>;
+  viewIssues: ConfigIssue[];
+  error: { message: string; issues: ConfigIssue[] } | undefined;
+  busy: boolean;
+  fields: readonly string[] | undefined;
+  sectionOf: Options["sectionOf"];
+  readonly: boolean;
+  validated: boolean;
+  onChange: (
+    value: Record<string, unknown>,
+    entries: ConfigSecretEntry[],
+    state: ConfigFormState,
+  ) => void;
+}) {
+  const t = useTranslations("admin.extensions.config");
+  const formNotes = [readonly ? t("hint") : null, validated ? null : t("notValidated")].filter(
+    (x): x is string => x !== null,
+  );
+  return (
+    <Stack gap={16}>
+      {/* The form's notes as one quiet line over it (read-only fields, not validated now) */}
+      {formNotes.length > 0 && (
+        <Text variant="small" tone="muted">
+          {formNotes.join(t("noteSep"))}
+        </Text>
+      )}
+      {error === undefined && viewIssues.length > 0 && <FormError message={t("invalid")} />}
+      <ConfigForm
+        key={formKey}
+        schema={form.schema}
+        value={form.value}
+        meta={form.meta}
+        issues={error?.issues ?? viewIssues}
+        disabled={busy}
+        {...(fields !== undefined && { fields })}
+        {...(sectionOf !== undefined && { sectionOf })}
+        onChange={onChange}
+      />
+      {error !== undefined && <FormError message={error.message} />}
+    </Stack>
+  );
+}
+
 export function useDeploymentConfig({
   name,
   drainSeconds,
@@ -115,7 +329,6 @@ export function useDeploymentConfig({
   noCopies = false,
   copiesSpanSections = false,
 }: Options): DeploymentConfigParts {
-  const te = useTranslations("admin.extensions");
   const t = useTranslations("admin.extensions.config");
   const locale = useLocale() === "zh" ? "zh" : "en";
   const qc = useQueryClient();
@@ -130,43 +343,15 @@ export function useDeploymentConfig({
   const view = read.data;
   const fieldsKey = fields === undefined ? null : fields.join("\n");
   /** The field paths this form draws (every path without `fields`). */
-  const own = useMemo(() => {
-    if (view === undefined) return [];
-    if (fieldsKey === null) return view.fields;
-    const keep = fieldsKey.split("\n");
-    return view.fields.filter((f) => keep.includes(f.path.split(".")[0] ?? f.path));
-  }, [view, fieldsKey]);
+  const own = useMemo(() => resolveOwnFields(view, fieldsKey), [view, fieldsKey]);
   const usable = view?.configurable === true && own.length > 0;
   // A section starts over only when its own fields or their issues changed: another section's
   // save (which may move the view's validation and its other issues) keeps its unsaved edits.
-  const formKey = usable
-    ? `${saves}:${
-        fieldsKey === null
-          ? JSON.stringify(view)
-          : JSON.stringify([
-              view.schema,
-              own,
-              view.issues.filter((i) =>
-                fieldsKey.split("\n").includes(i.path.split(".")[0] ?? i.path),
-              ),
-            ])
-      }`
-    : "";
-  const form = useMemo(() => {
-    if (!usable) return null;
-    const f = deploymentForm(view);
-    if (fieldsKey === null) return f;
-    // One level for the whole section: it is said once in the section, not per field
-    const levels = new Set(own.map((x) => x.level));
-    if (levels.size !== 1) return f;
-    const meta = Object.fromEntries(
-      Object.entries(f.meta).map(([k, m]) => {
-        const { level: _, ...rest } = m;
-        return [k, rest];
-      }),
-    );
-    return { ...f, meta };
-  }, [usable, view, fieldsKey, own]);
+  const formKey = computeDeploymentFormKey(usable, saves, fieldsKey, view, own);
+  const form = useMemo(
+    () => resolveDeploymentForm(usable, view, fieldsKey, own),
+    [usable, view, fieldsKey, own],
+  );
   const tree = useMemo(() => (form ? buildTree(form.schema, locale) : null), [form, locale]);
   // What a save compares against: the opening value as the form reads it back.
   const opened = useMemo(() => {
@@ -176,13 +361,10 @@ export function useDeploymentConfig({
   }, [tree, form]);
   // The view's missing values are the notice's, never red errors (once the person edits, the
   // form's own checks say what is still missing); other issues show on their fields.
-  const viewIssues = useMemo(() => {
-    if (!usable || !view.validated || form === null) return [];
-    const all = nonMissingIssues(view.issues, form.value);
-    if (fieldsKey === null) return all;
-    const keep = fieldsKey.split("\n");
-    return all.filter((i) => keep.includes(i.path.split(".")[0] ?? i.path));
-  }, [usable, view, form, fieldsKey]);
+  const viewIssues = useMemo(
+    () => resolveViewIssues(usable, view, form, fieldsKey),
+    [usable, view, form, fieldsKey],
+  );
   // The form's own state belongs to one opening (`formKey`): a new one starts over.
   const [state, setOwn] = useState<{
     key: string;
@@ -211,19 +393,15 @@ export function useDeploymentConfig({
   const none = { notice: null, form: null, save: null, copies: null, dirty: false, level: null };
   if (!enabled) return none;
   if (view === undefined) {
-    const loading = read.error ? (
-      <Stack gap={8}>
-        <FormError message={te("loadFailed")} />
-        <Stack direction="row">
-          <Button density="dense" onClick={() => void read.refetch()}>
-            {te("retry")}
-          </Button>
-        </Stack>
-      </Stack>
-    ) : (
-      <Skeleton rows={4} />
-    );
-    return { ...none, form: loading };
+    return {
+      ...none,
+      form: (
+        <DeploymentConfigLoading
+          hasError={Boolean(read.error)}
+          onRetry={() => void read.refetch()}
+        />
+      ),
+    };
   }
   if (!usable || form === null || tree === null || opened === null) return none;
 
@@ -236,14 +414,7 @@ export function useDeploymentConfig({
   const body = deploymentBody(view, tree, opened.value, current.value, current.entries, fields);
   const changed = Object.keys(body.values).length > 0 || body.secretEntries.length > 0;
   // Fields left empty (inside existing items too) or lists without their minimum of items.
-  const missing = [
-    ...new Set(
-      opened.problems
-        .filter((p) => p.kind === "required" || p.kind === "minItems")
-        .filter((p) => fields === undefined || fields.includes(String(p.segments[0])))
-        .map((p) => p.label),
-    ),
-  ];
+  const missing = computeMissingFieldLabels(opened.problems, fields);
   const readonly = own.some((f) => f.readonly);
   // Something saved here (values or secrets): only that can be cleared, never the startup config.
   // A section leaves clearing to the tab: it clears every field, not the section's.
@@ -293,73 +464,44 @@ export function useDeploymentConfig({
         <Callout tone="warn">{t("pendingMissing", { fields: missing.join(t("listSep")) })}</Callout>
       ) : null,
     form: (
-      <Stack gap={16}>
-        {/* The form's notes as one quiet line over it (read-only fields, not validated now) */}
-        {(readonly || !view.validated) && (
-          <Text variant="small" tone="muted">
-            {[readonly ? t("hint") : null, view.validated ? null : t("notValidated")]
-              .filter((x): x is string => x !== null)
-              .join(t("noteSep"))}
-          </Text>
-        )}
-        {error === undefined && viewIssues.length > 0 && <FormError message={t("invalid")} />}
-        <ConfigForm
-          key={formKey}
-          schema={form.schema}
-          value={form.value}
-          meta={form.meta}
-          issues={error?.issues ?? viewIssues}
-          disabled={busy}
-          {...(fields !== undefined && { fields })}
-          {...(sectionOf !== undefined && { sectionOf })}
-          onChange={(value, entries, state) => setLive({ current: { value, entries, state } })}
-        />
-        {error !== undefined && <FormError message={error.message} />}
-      </Stack>
+      <DeploymentConfigFormBody
+        formKey={formKey}
+        form={form}
+        viewIssues={viewIssues}
+        error={error}
+        busy={busy}
+        fields={fields}
+        sectionOf={sectionOf}
+        readonly={readonly}
+        validated={view.validated}
+        onChange={(value, entries, nextState) =>
+          setLive({ current: { value, entries, state: nextState } })
+        }
+      />
     ),
     // What saving does sits beside the save (one quiet line), never as a sentence in the form
     save: (
-      <Stack direction="row" gap={12} align="center">
-        {stored && (
-          <Button disabled={busy} onClick={() => setClearing(true)}>
-            {t("clear")}
-          </Button>
-        )}
-        {changed && (
-          <Text variant="small" tone="muted">
-            {busy && reloads(view, body)
-              ? t("saving", { seconds: drainSeconds })
-              : reloads(view, body)
-                ? t("willReload", { seconds: drainSeconds })
-                : t("appliesNow")}
-          </Text>
-        )}
-        <Button
-          variant="primary"
-          loading={busy}
-          disabled={busy || !changed || current.state.problems.length > 0}
-          onClick={() => void save()}
-        >
-          {t("save")}
-        </Button>
-        <DangerConfirm
-          open={clearing}
-          onOpenChange={setClearing}
-          title={t("clearConfirm.title", { name: view.plugin })}
-          description={t("clearConfirm.hint")}
-          confirmName={view.plugin}
-          confirmLabel={t("clearConfirm.confirm")}
-          onConfirm={async () => {
-            const next = await clear.mutateAsync(view.plugin);
-            setClearing(false);
-            toast.success(t("cleared"));
-            // The answer is the config as it is now: it replaces the cached one.
-            qc.setQueryData(q.queryKey, next);
-            setSaves((n) => n + 1);
-            onChanged();
-          }}
-        />
-      </Stack>
+      <DeploymentConfigSaveBar
+        plugin={view.plugin}
+        stored={stored}
+        changed={changed}
+        busy={busy}
+        willReload={reloads(view, body)}
+        drainSeconds={drainSeconds}
+        canSave={!busy && changed && current.state.problems.length === 0}
+        clearing={clearing}
+        onClearingChange={setClearing}
+        onSave={() => void save()}
+        onClear={async () => {
+          const next = await clear.mutateAsync(view.plugin);
+          setClearing(false);
+          toast.success(t("cleared"));
+          // The answer is the config as it is now: it replaces the cached one.
+          qc.setQueryData(q.queryKey, next);
+          setSaves((n) => n + 1);
+          onChanged();
+        }}
+      />
     ),
     copies,
     dirty: changed,
