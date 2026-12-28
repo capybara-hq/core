@@ -1,5 +1,12 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.80
+
+### Patch Changes
+
+- d2009af: Prepare an optional channel for reporting activity from an already supervised local agent service. Keep observation traffic separate from service commands and leave reporting disabled by default.
+- 124cd91: Reserve an optional private status channel for supervised local agent services. Existing launches keep the current behavior until the device opts in.
+
 ## 0.1.0-rc.79
 
 ### Patch Changes

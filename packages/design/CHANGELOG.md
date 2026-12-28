@@ -1,5 +1,15 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.76
+
+### Patch Changes
+
+- 7b2741f: Keep the focused menu item and selected reasoning effort distinguishable in forced colors.
+- 00a841a: Keep mode names and disabled reasons readable in narrow conversation menus.
+- 4409e4a: Show running and idle indicators in the grouped sidebar when a connected device has supplied fresh evidence for the current user. Clear expired indicators without inferring that the process stopped. This release does not enable device reporting.
+- a30a38d: Keep short touch notifications clear of compact detail actions on the next line while preserving 44px tap targets.
+- 3175c7f: Keep the manual compaction button visible and disabled while its request is pending in the usage panel.
+
 ## 0.2.0-rc.75
 
 ### Patch Changes
