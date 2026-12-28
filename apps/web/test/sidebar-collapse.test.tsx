@@ -1,10 +1,12 @@
 // The collapsible sidebar (design spec §4.1): the person's choice is held by the frame, written to
 // the `cb-sidebar` cookie in the event handler, and drawn by the first paint through the cookie the
 // layout reads (`sidebarCollapsed`).
-import { cleanup, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as groups from "../src/components/shell/conversations";
 import { frameElement, locationHistory, renderFrame, shellOf } from "./support/shell";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
@@ -37,11 +39,36 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   window.matchMedia = real;
   clearCookie();
 });
 
 describe("the collapsible sidebar", () => {
+  it("tracks the mounted conversation list across strict replay and collapse", async () => {
+    const reads = vi.spyOn(groups, "useConversationGroups");
+    const visible = () => reads.mock.lastCall?.[3];
+    render(<StrictMode>{frameElement(shellOf())}</StrictMode>);
+    expect(visible()).toMatchObject({ visible: true });
+    await userEvent.click(screen.getByRole("button", { name: "收起侧栏" }));
+    expect(visible()).toMatchObject({ visible: false });
+    await userEvent.click(screen.getByRole("button", { name: "展开侧栏" }));
+    expect(visible()).toMatchObject({ visible: true });
+  });
+
+  it("only counts a compact conversation list while the drawer is open", async () => {
+    window.matchMedia = widthStub(320);
+    const reads = vi.spyOn(groups, "useConversationGroups");
+    const visible = () => reads.mock.lastCall?.[3];
+    renderFrame(shellOf());
+    expect(visible()).toMatchObject({ visible: false });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: /^打开菜单/ }));
+    expect(visible()).toMatchObject({ visible: true });
+    await user.keyboard("{Escape}");
+    expect(visible()).toMatchObject({ visible: false });
+  });
+
   it("expanded: the full sidebar; its toggle collapses it and remembers the choice in the cookie", async () => {
     renderFrame(shellOf());
     expect(sidebar()?.getAttribute("data-mode")).toBe("full");

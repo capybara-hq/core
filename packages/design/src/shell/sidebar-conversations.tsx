@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useNow, useTimeZone } from "../clock";
 import { Button, IconButton, Input } from "../controls/index";
 import { Avatar, type AvatarValue } from "../display/avatar";
@@ -14,6 +14,7 @@ import { ConversationHeader } from "./sidebar-conversation-header";
 import { type RenameDraft, SidebarList, startRename } from "./sidebar-list";
 import { useCollapsed, useRoving } from "./sidebar-navigation";
 import { SidebarTitle, useActionLabels, useSidebarStatus } from "./sidebar-status";
+import { useHydrated } from "./use-media-query";
 
 export { useRoving };
 
@@ -67,6 +68,8 @@ export type SidebarGroup = {
 export type SidebarFilter = { q: string; state: "all" | "running" | "waiting" };
 
 export type SidebarConversations = {
+  /** Register a mounted list and return its cleanup. Keep this callback stable. */
+  onListMount?(): () => void;
   state: "loading" | "ready" | "error";
   /** The conversations to list: the archived ones while `archived.open`. */
   groups: SidebarGroup[];
@@ -123,6 +126,9 @@ export function Conversations({
 }) {
   const t = useDesignT();
   const locale = useDesignLocale();
+  // During hydration CSS may hide the temporary full panel behind a rail or closed drawer.
+  const register = useHydrated() ? c.onListMount : undefined;
+  useLayoutEffect(() => register?.(), [register]);
   const f = c.filter;
   const filtering = f.q.trim() !== "" || f.state !== "all";
   const known =
