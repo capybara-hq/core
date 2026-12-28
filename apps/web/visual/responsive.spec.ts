@@ -213,3 +213,31 @@ test.describe("touch list tabs in forced colors", () => {
     expect(edges).toEqual({ top: "0px", bottom: "2px" });
   });
 });
+
+test.describe("compact plugin summaries", () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  test("a locked status gets a full line without crowding the plugin title", async ({ page }) => {
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, platformRoute("plugins"), "light");
+      const status = page
+        .locator("main .cb-table-compact-trailing:has(.cb-switch:disabled)")
+        .first();
+      await expect(status).toBeVisible();
+      const layout = await status.evaluate((el) => {
+        const row = el.closest(".cb-table-compact-row");
+        const meta = row?.querySelector(".cb-table-compact-meta")?.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return (
+          !!meta &&
+          box.top >= meta.bottom &&
+          Math.abs(box.left - meta.left) < 1 &&
+          Math.abs(box.right - meta.right) < 1 &&
+          box.right <= innerWidth
+        );
+      });
+      expect(layout).toBe(true);
+    }
+  });
+});
