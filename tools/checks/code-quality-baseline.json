@@ -2660,11 +2660,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "tools/checks/src/web-api-parity.ts": {
-    "lines": 1304,
-    "complexFunctions": 6,
-    "nestedTernaries": 5
-  },
   "tools/checks/src/web-shell-access.ts": {
     "nestedTernaries": 1
   },
