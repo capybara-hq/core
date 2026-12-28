@@ -254,11 +254,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 4
   },
-  "apps/web/src/components/AutomationForm.tsx": {
-    "lines": 1213,
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
   "apps/web/src/components/AutomationParts.tsx": {
     "nestedTernaries": 3
   },
