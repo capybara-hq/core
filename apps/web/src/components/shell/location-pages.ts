@@ -125,8 +125,47 @@ type State = Loaded & {
   renewal: boolean;
 };
 
+function replaceFirstPage(
+  clock: ObservationClock,
+  shown: State | null,
+  held: State | undefined,
+  first: Page | undefined,
+  view: string,
+  version: string,
+  canPreserve: boolean,
+) {
+  const wanted = first && shown?.view === view ? (shown.resumeDepth ?? shown.wanted) : empty;
+  const receipt = !!first && isReceiptPage(first);
+  const renewal = !!first && clock.isRenewal(first);
+  const previous = held ?? shown;
+  const retain =
+    (receipt || renewal) &&
+    canPreserve &&
+    previous &&
+    previous.view === view &&
+    previous.first &&
+    !previous.rechecking &&
+    previous.wanted === previous.depth &&
+    previous.shapes.size &&
+    shape(previous.first) === shape(first);
+
+  const next: State = {
+    view,
+    first,
+    version,
+    page: first ?? { groups: [], next: null },
+    receipt,
+    renewal,
+    shapes: new Map(),
+    depth: empty,
+    wanted,
+    rechecking: wanted.groups > 0 || wanted.rows.size > 0,
+  };
+  return { state: next, held: retain && previous ? previous : undefined };
+}
+
 /**
- * Retain expansion depth across a refresh. For a read receipt only, keep the
+ * Retain expansion depth across a refresh. For a receipt or renewal, keep the
  * same mounted rows until their replacements are ready. Re-read only pages the
  * viewer opened, following the new cursors and checking visibility even for unchanged
  * first pages. A missing anchor resets depth before one same-view refresh.
@@ -183,34 +222,9 @@ export function useLocationPages(
   callbacks.current = { retry, onError };
   let shown = state;
   if (!shown || shown.view !== view || shown.first !== first || shown.version !== version) {
-    const wanted = first && shown?.view === view ? (shown.resumeDepth ?? shown.wanted) : empty;
-    const receipt = !!first && isReceiptPage(first);
-    const renewal = !!first && clock.isRenewal(first);
-    const previous = held ?? shown;
-    const retain =
-      (receipt || renewal) &&
-      preserve &&
-      ready &&
-      previous &&
-      previous.view === view &&
-      previous.first &&
-      !previous.rechecking &&
-      previous.wanted === previous.depth &&
-      previous.shapes.size &&
-      shape(previous.first) === shape(first);
-    setHeld(retain && previous ? previous : undefined);
-    shown = {
-      view,
-      first,
-      version,
-      page: first ?? { groups: [], next: null },
-      receipt,
-      renewal,
-      shapes: new Map(),
-      depth: empty,
-      wanted,
-      rechecking: wanted.groups > 0 || wanted.rows.size > 0,
-    };
+    const next = replaceFirstPage(clock, shown, held, first, view, version, preserve && ready);
+    setHeld(next.held);
+    shown = next.state;
     setState(shown);
   }
   if (
