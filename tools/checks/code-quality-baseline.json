@@ -1817,16 +1817,6 @@
   "packages/kernel/src/tools/builtins/ask-user.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/builtins/sandbox/bash.ts": {
-    "lines": 833,
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/tools/builtins/sandbox/common.ts": {
-    "lines": 993,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/tools/builtins/sandbox/glob-match.ts": {
     "complexFunctions": 2
   },
