@@ -1,0 +1,377 @@
+import { randomUUID } from "node:crypto";
+import { localAgentModePolicy, type TargetOption } from "@capybara-hq/plugin-sdk";
+import { sql } from "kysely";
+import {
+  closed,
+  currentTreeAuthority,
+  decideAnswer,
+  requireTakeover,
+} from "../../../device-access/host-decisions.js";
+import { lockHostDevice } from "../../../device-access/host-gate.js";
+import { endLocalTree } from "../../../device-access/local-admissions.js";
+import { readEnrollment } from "../../../devices/owner-consent.js";
+import { ApiError } from "../../../errors.js";
+import type { ExtensionPointDefaults } from "../../../extensions/point-defaults.js";
+import { audit } from "../../../identity/audit.js";
+import type { InboxItemsService } from "../../../inbox/inbox-items.service.js";
+import type { KernelDb } from "../../../infra/database/kernel-db.js";
+import type { OutboxService } from "../../../infra/outbox/outbox.service.js";
+import type { PermissionAuthorityLock } from "../../../sandbox/permission-authority-lock.js";
+import type { EventLog } from "../../event-log.js";
+import type { ConversationEvent } from "../../events.js";
+import { userMessageIdemKey } from "../../idem-keys.js";
+import {
+  externalCallJob,
+  type OwnedExternal,
+  ownedExternal,
+  requestItemKey,
+} from "../external-calls.js";
+import {
+  externalEnded,
+  type LiveExternalRow,
+  lockLiveConversation,
+  notFound,
+  requestResolvedKey,
+  startDropped,
+  targetUnavailable,
+} from "./shared.js";
+
+export interface ExternalMessage {
+  text: string;
+  interrupt: boolean;
+  clientMessageId?: string;
+  expectedLocalModeRevision?: number;
+}
+
+export interface LocalModeChangeBody {
+  deviceId: string;
+  agent: string;
+  mode: string;
+  root: string;
+  expectedRevision: number;
+}
+
+export interface SendTxDeps {
+  db: KernelDb;
+  eventLog: Pick<EventLog, "appendInReport">;
+  outbox: Pick<OutboxService, "add">;
+}
+
+export interface ConfirmModeTxDeps {
+  db: KernelDb;
+  authority: PermissionAuthorityLock;
+  outbox: Pick<OutboxService, "add">;
+}
+
+export interface AnswerTxDeps {
+  db: KernelDb;
+  eventLog: Pick<EventLog, "appendInReport" | "findByIdem">;
+  inbox: Pick<InboxItemsService, "resolveKernelItem">;
+  outbox: Pick<OutboxService, "add">;
+}
+
+/** Owned external conversation for a write: not theirs -> not found; not served -> unavailable. */
+export async function writableExternal(
+  db: KernelDb,
+  points: Pick<ExtensionPointDefaults, "serves">,
+  orgId: string,
+  conversationId: string,
+  accountId: string,
+): Promise<OwnedExternal> {
+  const ext = await ownedExternal(db.db, points, orgId, conversationId, accountId);
+  if (!ext) throw notFound();
+  if (!ext.serves) throw targetUnavailable("its extension does not serve the organization");
+  return ext;
+}
+
+type LocalSendAuthority = { modeId: string } | { bindingId: string; revision: number };
+
+async function resolveLocalSendAuthority(
+  db: KernelDb,
+  orgId: string,
+  conversationId: string,
+  accountId: string,
+  live: LiveExternalRow,
+  expected: number | undefined,
+): Promise<LocalSendAuthority> {
+  if (
+    !live.device_id ||
+    !(await readEnrollment(db.db, { orgId, deviceId: live.device_id, accountId }))
+  )
+    throw closed();
+  const active = await db
+    .selectFrom("device_work_bindings as b")
+    .select([
+      "id",
+      "status",
+      "revision",
+      currentTreeAuthority.as("authorized"),
+      sql<string>`b.required_scope->>'initiator'`.as("initiator"),
+    ])
+    .where("org_id", "=", orgId)
+    .where("device_id", "=", live.device_id)
+    .where("account_id", "=", accountId)
+    .where("conversation_id", "=", conversationId)
+    .where("service", "=", "local-agents.agents")
+    .where("status", "!=", "stopped")
+    .executeTakeFirst();
+  if (active && (active.status === "stopping" || !active.authorized)) throw closed();
+  if (active?.initiator === "agent") {
+    if (expected !== undefined) throw closed();
+    return { bindingId: active.id, revision: active.revision };
+  }
+  const person = await db
+    .selectFrom("device_person_modes")
+    .select(["id", "revision", "root", "agent"])
+    .where("org_id", "=", orgId)
+    .where("account_id", "=", accountId)
+    .where("device_id", "=", live.device_id)
+    .where("conversation_id", "=", conversationId)
+    .where("revoked_at", "is", null)
+    .executeTakeFirst();
+  if (!person) throw closed();
+  if (
+    expected !== undefined &&
+    (expected !== person.revision ||
+      person.agent !== live.external?.targetKey ||
+      person.root !== (live.project_path ?? `~/.capybara/workspace/${live.device_id}`))
+  )
+    throw closed();
+  if (!active)
+    await requireTakeover(
+      db.db,
+      { orgId, conversationId, accountId, deviceId: live.device_id },
+      person.revision,
+    );
+  return { modeId: person.id };
+}
+
+export async function sendInTx(
+  deps: SendTxDeps,
+  orgId: string,
+  conversationId: string,
+  accountId: string,
+  input: ExternalMessage,
+): Promise<{ event: ConversationEvent; fresh: boolean }> {
+  // the row lock orders the delivery seqs (and the delivery's cursor move, which takes it too)
+  const live = await lockLiveConversation(deps.db, orgId, conversationId);
+  // a session that never started takes no messages: none would reach it as a `send`
+  if (startDropped(live)) throw externalEnded();
+  if (live.account_id !== accountId) throw notFound();
+  const expected = input.expectedLocalModeRevision;
+  if (expected !== undefined && live.external?.extension !== "local-agents") throw closed();
+  const localAuthority =
+    live.external?.extension === "local-agents"
+      ? await resolveLocalSendAuthority(deps.db, orgId, conversationId, accountId, live, expected)
+      : undefined;
+
+  const { max } = await deps.db
+    .selectFrom("conversation_events")
+    .select(sql<string | null>`max((payload->>'deliverySeq')::bigint)`.as("max"))
+    .where("conversation_id", "=", conversationId)
+    .where("org_id", "=", orgId)
+    .where("type", "=", "external_user_message")
+    .executeTakeFirstOrThrow();
+  const seq = Number(max ?? 0) + 1;
+  const r = await deps.eventLog.appendInReport(conversationId, [
+    {
+      type: "external_user_message",
+      ...(input.clientMessageId !== undefined && {
+        idemKey: userMessageIdemKey(input.clientMessageId),
+      }),
+      payload: {
+        messageId: randomUUID(),
+        ...(input.clientMessageId !== undefined && { clientMessageId: input.clientMessageId }),
+        text: input.text,
+        interrupt: input.interrupt,
+        deliverySeq: seq,
+        ...(localAuthority && { localAuthority }),
+      },
+    },
+  ]);
+  const event = r.events[0] as ConversationEvent;
+  const fresh = r.fresh[0] === true;
+  if (fresh) await deps.outbox.add(externalCallJob({ orgId, conversationId, call: "send", seq }));
+  return { event, fresh };
+}
+
+export async function confirmLocalModeTx(
+  deps: ConfirmModeTxDeps,
+  orgId: string,
+  conversationId: string,
+  accountId: string,
+  body: LocalModeChangeBody,
+): Promise<boolean> {
+  const { deviceId, agent, mode, root } = body;
+  await lockHostDevice(deps.db.db, deps.authority, { orgId, deviceId });
+  const c = await lockLiveConversation(deps.db, orgId, conversationId);
+  const who = { orgId, conversationId, deviceId, accountId };
+  if (
+    c.account_id !== accountId ||
+    c.device_id !== deviceId ||
+    c.external?.extension !== "local-agents" ||
+    c.external.targetKey !== agent ||
+    root !== (c.project_path ?? `~/.capybara/workspace/${deviceId}`) ||
+    !(await readEnrollment(deps.db.db, who))
+  )
+    throw notFound();
+  try {
+    localAgentModePolicy(agent, "person", mode);
+  } catch {
+    throw new ApiError("validation_failed", "Invalid local agent mode.");
+  }
+  const active = await deps.db
+    .selectFrom("device_work_bindings")
+    .select(["tree_id", "placement_id", "service"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("device_id", "=", deviceId)
+    .where("account_id", "=", accountId)
+    .where("service", "=", "local-agents.agents")
+    .where("status", "!=", "stopped")
+    .forUpdate()
+    .execute();
+  const prior = await deps.db
+    .selectFrom("device_person_modes")
+    .select("revision")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .orderBy("revision", "desc")
+    .executeTakeFirst();
+  if ((prior?.revision ?? 0) !== body.expectedRevision)
+    throw new ApiError("conflict", "Refresh the current mode before confirming.");
+  await deps.db
+    .updateTable("device_person_modes")
+    .set({ revoked_at: new Date(), revoked_reason: "mode_change" })
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("revoked_at", "is", null)
+    .execute();
+  for (const b of active)
+    if (b.tree_id && b.placement_id && b.service)
+      await endLocalTree(deps.db.db, deps.outbox, who, {
+        treeId: b.tree_id,
+        placementId: b.placement_id,
+        service: b.service,
+      });
+
+  const revision = (prior?.revision ?? 0) + 1;
+  const evidence = {
+    ...body,
+    accountId,
+    conversationId,
+    revision,
+    initiator: "person",
+  };
+  await deps.db
+    .insertInto("device_person_modes")
+    .values({
+      org_id: orgId,
+      id: randomUUID(),
+      device_id: deviceId,
+      account_id: accountId,
+      conversation_id: conversationId,
+      agent,
+      mode,
+      root,
+      revision,
+      ...(active.length && { revoked_at: new Date(), revoked_reason: "waiting_for_stop" }),
+      decision: JSON.stringify(evidence),
+    })
+    .execute();
+  await audit(deps.db.db, {
+    orgId,
+    actorAccountId: accountId,
+    action: "device.local_agent.mode",
+    target: conversationId,
+    detail: evidence,
+  });
+  return active.length === 0;
+}
+
+export async function answerInTx(
+  deps: AnswerTxDeps,
+  orgId: string,
+  conversationId: string,
+  accountId: string,
+  requestId: string,
+  optionId: string,
+  route: "web" | "im",
+): Promise<ConversationEvent> {
+  const conv = await lockLiveConversation(deps.db, orgId, conversationId);
+  const req = await deps.db
+    .selectFrom("conversation_events")
+    .select("payload")
+    .where("conversation_id", "=", conversationId)
+    .where("org_id", "=", orgId)
+    .where("type", "=", "external_request")
+    .where(sql<string>`payload->>'requestId'`, "=", requestId)
+    .orderBy("seq", "desc")
+    .executeTakeFirst();
+  if (!req)
+    throw new ApiError("conversation.request_not_found", "The conversation has no such request");
+  const options = (req.payload as { options: TargetOption[] }).options;
+  if (!options.some((o) => o.id === optionId))
+    throw new ApiError("validation_failed", "The request does not offer that option", [
+      { path: ["optionId"], message: "not one of the request's options" },
+    ]);
+  // Never challenge the owner for a choice which already lost to an answer or closure.
+  const resolved = await deps.eventLog.findByIdem(conversationId, requestResolvedKey(requestId));
+  if (resolved?.type === "external_request_closed")
+    throw new ApiError(
+      "conversation.request_closed",
+      "The request was closed without an answer; it can no longer be answered",
+    );
+  if (resolved)
+    throw new ApiError("conversation.request_answered", "The request was already answered");
+  if (conv.account_id !== accountId) throw notFound();
+  if (route === "im" && conv.external?.extension !== "local-agents") throw closed();
+  let decisionId: string | undefined;
+  if (conv.external?.extension === "local-agents") {
+    if (!conv.device_id) throw closed();
+    decisionId = await decideAnswer(
+      deps.db.db,
+      { orgId, accountId, deviceId: conv.device_id, conversationId },
+      requestId,
+      optionId,
+      route,
+    );
+  }
+  const r = await deps.eventLog.appendInReport(conversationId, [
+    {
+      type: "external_request_answered",
+      idemKey: requestResolvedKey(requestId),
+      payload: { requestId, optionId, byAccountId: accountId },
+    },
+  ]);
+  if (r.fresh[0] !== true) {
+    if (r.events[0]?.type === "external_request_closed")
+      throw new ApiError(
+        "conversation.request_closed",
+        "The request was closed without an answer; it can no longer be answered",
+      );
+    throw new ApiError("conversation.request_answered", "The request was already answered");
+  }
+  await deps.inbox.resolveKernelItem(orgId, accountId, requestItemKey(conversationId, requestId));
+  await deps.outbox.add(
+    externalCallJob({
+      orgId,
+      conversationId,
+      call: "answer",
+      requestId,
+      optionId,
+      ...(decisionId && { decisionId }),
+    }),
+  );
+  return r.events[0] as ConversationEvent;
+}
+
+export async function stopInTx(
+  db: KernelDb,
+  outbox: Pick<OutboxService, "add">,
+  orgId: string,
+  conversationId: string,
+): Promise<void> {
+  const { lastSeq: seq } = await lockLiveConversation(db, orgId, conversationId);
+  await outbox.add(externalCallJob({ orgId, conversationId, call: "stop", seq }));
+}
