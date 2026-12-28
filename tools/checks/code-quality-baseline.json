@@ -1846,9 +1846,6 @@
     "lines": 931,
     "nestedTernaries": 2
   },
-  "packages/kernel/src/skills/agent-skills.service.ts": {
-    "lines": 1184
-  },
   "packages/kernel/src/skills/catalog.ts": {
     "nestedTernaries": 4
   },
@@ -1857,10 +1854,6 @@
   },
   "packages/kernel/src/skills/conversation-catalog.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/skills/invoke.ts": {
-    "lines": 832,
-    "nestedTernaries": 2
   },
   "packages/kernel/src/skills/package.ts": {
     "complexFunctions": 1
