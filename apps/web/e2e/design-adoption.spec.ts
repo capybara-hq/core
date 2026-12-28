@@ -67,6 +67,10 @@ test.describe("Settings controls", () => {
       const select = row.locator('[data-part="select"]');
       await expect(select).toBeVisible();
       await page.evaluate(() => document.fonts.ready);
+      const avatar = row.locator(".cb-person-trigger .cb-avatar");
+      await expect(avatar).toHaveCount(1);
+      if (width === 320) await expect(avatar).toBeHidden();
+      else await expect(avatar).toBeVisible();
       // Select measures every option in one grid cell, even on the owner's disabled row.
       await expect
         .poll(() =>

@@ -11,3 +11,4 @@ when the window is resized. Keep short browser actions beside the title and use 
 density for table rows at narrow and wide widths.
 
 Keep role menus closed while a search or page change replaces the member rows.
+Hide member avatars only in the narrowest column tables to leave room for names.

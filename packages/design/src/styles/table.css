@@ -804,6 +804,31 @@
   }
 }
 
+/* Give every identity the same leading edge when space is tight, including guests. */
+@container cb-body (max-width: 343px) {
+  .cb-table-compact[data-labels="columns"] .cb-person-trigger .cb-person-name {
+    & > .cb-avatar {
+      display: none;
+    }
+
+    &:has(.cb-person-address) {
+      grid-template-columns: minmax(0, 1fr);
+
+      &:has(.cb-person-name-secondary) {
+        grid-template-columns: minmax(0, 1fr) auto;
+      }
+
+      & > .cb-person-address {
+        grid-column: 1 / -1;
+      }
+    }
+
+    &:has(.cb-person-name-secondary):not(:has(.cb-person-address)) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
+
 .cb-table-compact[data-labels="fields"] {
   & .cb-table-compact-row {
     display: grid;
