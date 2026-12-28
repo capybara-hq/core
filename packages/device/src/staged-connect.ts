@@ -362,6 +362,9 @@ export function connectStaged(device: StagedDevice, opts: StagedConnectOptions =
               device.services,
               proofs,
               device.debtKeys,
+              cred.connectUrl === started.connectUrl && cred.protocol === started.protocol
+                ? device.localObservation
+                : undefined,
             );
           } catch (error) {
             err(`Cannot report this device: ${(error as Error).message}`);

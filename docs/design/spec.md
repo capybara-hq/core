@@ -169,7 +169,7 @@ In the settings template on touch Web, use 32 px visible default actions and sea
 | Spacing | `1`–`8` | 4, 8, 12, 16, 20, 24, 32, 40 | `--cb-space-<n>` |
 | Inner padding (inside a component, vertical / horizontal) | `dense` / `default` | 4/8 · 6/12 | `--cb-pad-<step>-y`, `--cb-pad-<step>-x` |
 | Type | §2.2 | | `--cb-type-<name>-size`, `--cb-type-<name>-line` |
-| Radius | `sm` / `md` / `bubble` / `pill` | 4 / 8 / 10 / 999 (a full round: the floating button, a count badge) | `--cb-radius-<step>` |
+| Radius | `sm` / `control-dense` / `control-default` / `control-prominent` / `md` / `bubble` / `pill` | 4 / 5 / 6 / 7 / 8 / 10 / 999 (a full round: the floating button, a count badge) | `--cb-radius-<step>` |
 | Layout | `sidebar` / `sidebar-rail` / `content` / `chat` / `action-row` / `gutter` | 256 / 48 / 1120 / 720 / 40 / 20 | `--cb-layout-<name>` |
 | Layout, cards (§6.34) | `card-min` | 280 (a CardGrid's narrowest card: three columns at the content width, one on a phone) | `--cb-layout-<name>` |
 | Layout, tool policies (§6.36) | `policy-select` | 160 (a ToolPolicyList row's policy select: fits 需审批 / Ask for approval at `dense`) | `--cb-layout-<name>` |
@@ -951,8 +951,8 @@ Every glyph in this section is an `Icon` of §2.6 (rule `design-char-icon`).
 | danger | transparent, 1px `line` border, `fail` text | `hover` ground, `fail` text | fail @ 20% ground | Entry point of a dangerous action |
 | danger-solid | `fail` ground, `on-accent` text | — | — | Only in a dangerous-confirmation dialog, once the confirmation condition is met |
 
-- Density steps: `dense` height 24, padding `pad.dense.x`, gap `space.1`; `default` 28, padding `pad.default.x`, gap `space.2`; `prominent` 32, padding `space.4`. Radius `sm`. Icon buttons are square at the step's height (`IconButton`, icon 16 at default / prominent, 14 at dense); their icon is `muted` in every variant and turns `ink` on hover.
-- Mobile sizes (§2.5, maintainer decision 2026-11-22; compact or touch): 44 / 44 / 52 high by the control scale; a button with text pads `space.4` at the sides at `dense` and `default` and `space.5` at `prominent`, so its side space is greater than the space above and below its text; an icon button is a 44 (52) square.
+- Density steps: `dense` height 24, padding `pad.dense.x`, gap `space.1`; `default` 28, padding `pad.default.x`, gap `space.2`; `prominent` 32, padding `space.4`. The corresponding `control-<step>` radii are 5, 6 and 7px. Icon buttons are square at the step's height (`IconButton`, icon 16 at default / prominent, 14 at dense); their icon is `muted` in every variant and turns `ink` on hover.
+- Touch sizes (§2.5, `MOBILE_SIZE_QUERY` at any window width): 44 / 44 / 52 high by the control scale; a button with text pads `space.4` at the sides at `dense` and `default` and `space.5` at `prominent`, so its side space is greater than the space above and below its text; an icon button is a 44 (52) square.
 - Hover transitions background, border and color over `motion.hover`.
 - Disabled: `disabled` text, transparent ground, and never a border the enabled button lacks (a ghost or icon button stays borderless, so a row of sort arrows never reads inverted; default and danger keep their `line` border, a secondary's `accent` border turns `line`); a disabled primary gets the `selected` ground, a `line` border and weight 400; `cursor: not-allowed`. A disabled icon button draws its icon in `faint` (its enabled icon is already `muted`, so it must drop further to read as off), and when it is off for a reason the person cannot see (a Repeater's remove at its minimum, §6.26) its tooltip and accessible description say why.
 - Loading: center the 14 px spinner over the transparent label. Keep the intrinsic width, accessible name and shortcut. Disable repeat activation and expose `aria-busy`.

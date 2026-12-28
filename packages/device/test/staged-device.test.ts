@@ -17,6 +17,10 @@ import { join } from "node:path";
 import {
   DEVICE_SERVICE_SOCKET_ENV,
   debtProofBytes,
+  decodeLocalObservationMachineFrame,
+  deviceServiceFilesDigest,
+  encodeLocalObservationKernelFrame,
+  encodeLocalObservationMachineFrame,
   FileSystemGoneError,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
@@ -175,6 +179,7 @@ function workers(opts: { cancelRejects?: () => boolean } = {}) {
 function staged(
   o: {
     cred?: Credential;
+    localObservationDigest?: string;
     home?: string;
     platform?: NodeJS.Platform;
     selfCheck?: string | null;
@@ -209,6 +214,7 @@ function staged(
     // the sweep sees only this device's own host services, not other workers' process churn
     sweepHostLeftovers: scopedSweepHostLeftovers,
     cred: o.cred ?? credential(),
+    ...(o.localObservationDigest && { localObservationDigest: o.localObservationDigest }),
     stateDir: state,
     home: o.home ?? root,
     tempBase: o.tempBase ?? join(root, "tmp"),
@@ -798,6 +804,245 @@ describe("staged connection (W3-M)", () => {
   const res = (k: FakeKernel, id: string) => k.answer(id);
   const send = (k: FakeKernel, conn: number, id: string, op: string, args: object) =>
     k.request(conn, id, op, args);
+
+  describe("staged observation bridge", () => {
+    const name = "local-agents.agents";
+    const daemon = (observe: boolean) =>
+      Buffer.from(`
+const net = require("node:net");
+const fd = globalThis[Symbol.for("capybara.localObservationV1")];
+if (${observe} ? fd !== 4 : fd !== undefined) throw Error("Unexpected private channel");
+if (fd !== undefined) {
+  const socket = new net.Socket({fd, readable: true, writable: true});
+  socket.on("error", () => socket.destroy());
+  let registered = false;
+  let packet = Buffer.alloc(0);
+  socket.on("data", data => {
+    packet = Buffer.concat([packet, data]);
+    if (packet.length < 4 || packet.length < 4 + packet.readUInt32BE()) return;
+    if (!registered) {
+      socket.write(packet);
+      registered = true;
+    } else {
+      const {ask, reply} = JSON.parse(require("node:fs").readFileSync(process.argv[2], "utf8"));
+      if (packet.subarray(4).toString("base64") !== ask) throw Error("Unexpected challenge");
+      const body = Buffer.from(reply, "base64");
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.length);
+      socket.write(Buffer.concat([header, body]));
+    }
+    packet = Buffer.alloc(0);
+  });
+}
+net.createServer(() => {}).listen(process.env.${DEVICE_SERVICE_SOCKET_ENV});
+process.on("SIGTERM", () => process.exit(0));
+`);
+    const digest = deviceServiceFilesDigest({ "main.cjs": daemon(true) });
+    async function fixture(
+      options: { disabled?: boolean; settleOnly?: boolean; legacy?: boolean } = {},
+    ) {
+      const k = await kernel();
+      const cred = credential({ connectUrl: k.url, protocol: options.legacy ? 8 : 10 });
+      writeCredential(state, cred);
+      const { device } = staged({
+        cred,
+        ...(!options.disabled && { localObservationDigest: digest }),
+      });
+      device.consent.set("hostServices", true);
+      let current = cred;
+      const conn = connectStaged(device, {
+        bootId: null,
+        sleep: async () => {},
+        err: () => {},
+        credential: () => current,
+        settleOnly: options.settleOnly === true,
+      });
+      // start() disposes host services on terminal exit, never on a mere socket loss.
+      const ended = conn.done.finally(() => device.dispose());
+      cleanups.push(() => {
+        conn.stop();
+        return ended;
+      });
+      const machineId = randomUUID();
+      const hello = (n: number) => k.waitFor("hello", () => k.of("hello", n)[0]);
+      const accept = async (n: number, agree: boolean) => {
+        k.send(n, {
+          type: "ready",
+          connectionId: `c${n}`,
+          machineId,
+          maxFrameBytes: 69632,
+          ...(agree && { localObservationV1: true }),
+        });
+        // An ordinary round trip fences the synchronous registration on ready.
+        send(k, n, `resume-${n}`, "resume", { rules: baseline });
+        expect(await res(k, `resume-${n}`)).toMatchObject({ ok: true });
+      };
+      const launch = async (observe: boolean) => {
+        const placementId = randomUUID();
+        const result = await device.services.ensure(
+          {
+            name,
+            entry: "main.cjs",
+            args: [join(state, "exchange.json")],
+            files: { "main.cjs": daemon(observe) },
+            host: true,
+          },
+          undefined,
+          signal(),
+          { placement: { generation: 1, placementId } },
+        );
+        expect(result.state).toBe("running");
+        return placementId;
+      };
+      const replace = () => {
+        current = { ...cred, credential: "replacement" };
+        writeCredential(state, current);
+      };
+      // Change only the next dial, leaving the stored enrollment valid. This isolates
+      // the reconnect guard from the independent credential check in DebtKeys.open.
+      const changeDial = (field: "endpoint" | "protocol") => {
+        if (field === "endpoint") current = { ...cred, connectUrl: `${k.url}?alternate` };
+        else current = { ...cred, protocol: 8 };
+      };
+      return { k, device, ended, hello, accept, launch, replace, changeDial };
+    }
+
+    it("bridges a private host registration only on agreed sockets and stops on credential change", async () => {
+      const { k, device, ended, hello, accept, launch, replace } = await fixture();
+      expect((await hello(0)).body.features).toContain("localObservationV1");
+      await accept(0, true);
+      const placementId = await launch(true);
+      const first = await k.waitFor("registration", () => k.binary[0]);
+      expect(first.conn).toBe(0);
+      const registration = decodeLocalObservationMachineFrame(first.frame, 8192);
+      expect(registration).toMatchObject({
+        type: "register",
+        placementId,
+        digest,
+      });
+      k.sockets[0]?.terminate();
+      await hello(1);
+      await accept(1, false);
+      expect(k.binary).toEqual([first]);
+      k.sockets[1]?.terminate();
+      await hello(2);
+      expect(k.binary).toEqual([first]);
+      await accept(2, true);
+      expect(k.binary).toEqual([first, { ...first, conn: 2 }]);
+      const { incarnation, generation } = registration;
+      const challenge = randomUUID();
+      const treeId = randomUUID();
+      const ask = encodeLocalObservationKernelFrame(
+        {
+          type: "challenge",
+          incarnation,
+          generation,
+          challenge,
+          index: 0,
+          total: 1,
+          treeIds: [treeId],
+        },
+        8192,
+      );
+      const reply = encodeLocalObservationMachineFrame(
+        {
+          type: "report",
+          incarnation,
+          generation,
+          challenge,
+          seq: 1,
+          rows: [{ treeId, state: "idle" }],
+        },
+        8192,
+      );
+      // The fixture receives one exact SDK challenge and returns the prepared SDK bytes.
+      writeFileSync(
+        join(state, "exchange.json"),
+        JSON.stringify({
+          ask: Buffer.from(ask).toString("base64"),
+          reply: Buffer.from(reply).toString("base64"),
+        }),
+      );
+      k.sockets[2]?.send(ask);
+      expect(await k.waitFor("host response", () => k.binary[2])).toEqual({
+        conn: 2,
+        frame: Buffer.from(reply),
+      });
+      replace();
+      k.sockets[2]?.terminate();
+      expect(await ended).toBe(1);
+      expect(k.sockets).toHaveLength(3);
+      expect(device.services.status(name).state).toBe("stopped");
+    });
+
+    it.each(["endpoint", "protocol"] as const)(
+      "does not offer the active broker when only the reconnect %s changes",
+      async (field) => {
+        const { k, hello, accept, launch, changeDial } = await fixture();
+        expect((await hello(0)).body.features).toContain("localObservationV1");
+        await accept(0, true);
+        await launch(true);
+        await k.waitFor("registration", () => k.binary[0]);
+        changeDial(field);
+        k.sockets[0]?.terminate();
+        expect((await hello(1)).body.features).not.toContain("localObservationV1");
+        await accept(1, true);
+        expect(k.binary.filter((f) => f.conn === 1)).toEqual([]);
+      },
+    );
+
+    it("does not offer a former enrollment if the stored credential changes during reporting", async () => {
+      const { k, device, hello, accept, launch, replace } = await fixture();
+      await hello(0);
+      await accept(0, true);
+      await launch(true);
+      await k.waitFor("registration", () => k.binary[0]);
+      const report = device.report.bind(device);
+      vi.spyOn(device, "report").mockImplementationOnce(async (options) => {
+        const frame = await report(options);
+        replace();
+        return frame;
+      });
+      k.sockets[0]?.terminate();
+      expect((await hello(1)).body.features).not.toContain("localObservationV1");
+      await accept(1, true);
+      expect(k.binary.filter((f) => f.conn === 1)).toEqual([]);
+    });
+
+    it("withdraws after owner revocation and never reoffers to the next socket", async () => {
+      const { k, device, hello, accept, launch } = await fixture();
+      await hello(0);
+      await accept(0, true);
+      await launch(true);
+      await k.waitFor("registration", () => k.binary[0]);
+      device.consent.set("hostServices", false);
+      await device.services.stopRevokedHostServices();
+      expect(device.services.status(name).state).toBe("stopped");
+      k.sockets[0]?.terminate();
+      expect((await hello(1)).body.features).not.toContain("localObservationV1");
+      await accept(1, false);
+      expect(k.binary.filter((f) => f.conn === 1)).toEqual([]);
+    });
+
+    it.each([{ settleOnly: true }, { legacy: true }])(
+      "keeps settlement outside observation %o",
+      async (options) => {
+        const { hello } = await fixture(options);
+        expect((await hello(0)).body.features).not.toContain("localObservationV1");
+      },
+    );
+
+    it.each([true, false])(
+      "keeps older host files on the original descriptors (disabled=%s)",
+      async (disabled) => {
+        const { k, hello, accept, launch } = await fixture({ disabled });
+        expect((await hello(0)).body.features.includes("localObservationV1")).toBe(!disabled);
+        await accept(0, !disabled);
+        await launch(false);
+        expect(k.binary).toEqual([]);
+      },
+    );
+  });
 
   it("admits a keyless device with the authenticated machine ID and no automatic settlement", async () => {
     const k = await kernel();

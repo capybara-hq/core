@@ -408,7 +408,9 @@ export function serveStagedSession(
   let ready: { connectionId: string; maxFrameBytes: number; binary: boolean } | undefined;
   const observation = new StagedObservation(
     socket,
-    state.draining ? undefined : observations,
+    // A missing enrollment session on a real device can mean credentials changed
+    // while the report was built. Never reuse the previous socket’s machine binding.
+    state.draining || (debtKeys && !debt) ? undefined : observations,
     () => state.current === deliverHere && !state.draining && !state.discarded,
     launches.signal,
   );

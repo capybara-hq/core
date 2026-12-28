@@ -1,5 +1,12 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.162
+
+### Patch Changes
+
+- 15183db: Allow a successful external turn to identify the ordered message fragments of its first completed reply.
+- 732f1b3: Keep dial-in schema validators out of bundles that only use the local observation codec.
+
 ## 0.1.0-rc.161
 
 ### Patch Changes

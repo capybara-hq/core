@@ -165,11 +165,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 6
   },
-  "apps/web/src/app/(app)/inbox/view.tsx": {
-    "lines": 1771,
-    "complexFunctions": 3,
-    "nestedTernaries": 33
-  },
   "apps/web/src/app/(app)/marketplace/view.tsx": {
     "nestedTernaries": 3
   },
@@ -478,11 +473,6 @@
   "apps/web/src/components/conversation/BackgroundSection.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/components/conversation/ComposerBar.tsx": {
-    "lines": 2039,
-    "complexFunctions": 4,
-    "nestedTernaries": 13
-  },
   "apps/web/src/components/conversation/ConversationView.tsx": {
     "lines": 1014,
     "complexFunctions": 1,
@@ -516,11 +506,6 @@
   },
   "apps/web/src/components/conversation/SubagentWait.tsx": {
     "nestedTernaries": 2
-  },
-  "apps/web/src/components/conversation/Thread.tsx": {
-    "lines": 2066,
-    "complexFunctions": 3,
-    "nestedTernaries": 15
   },
   "apps/web/src/components/conversation/useConversation.ts": {
     "nestedTernaries": 4
@@ -636,19 +621,11 @@
   "apps/web/src/lib/capability-sections.ts": {
     "nestedTernaries": 3
   },
-  "apps/web/src/lib/catalog.ts": {
-    "lines": 2071,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
   "apps/web/src/lib/components.ts": {
     "nestedTernaries": 2
   },
   "apps/web/src/lib/connect.ts": {
     "nestedTernaries": 1
-  },
-  "apps/web/src/lib/conversations.ts": {
-    "lines": 1763
   },
   "apps/web/src/lib/devices.ts": {
     "nestedTernaries": 1
@@ -792,11 +769,6 @@
   "packages/design/src/conversation/files.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "packages/design/src/conversation/hitl.tsx": {
-    "lines": 1964,
-    "complexFunctions": 5,
-    "nestedTernaries": 22
   },
   "packages/design/src/conversation/image-viewer.tsx": {
     "complexFunctions": 1,
@@ -1063,10 +1035,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/device/src/exec/operation-supervisor.ts": {
-    "lines": 1890,
-    "complexFunctions": 4
-  },
   "packages/device/src/exec/operation-worker.ts": {
     "lines": 1322,
     "complexFunctions": 1
@@ -1178,11 +1146,6 @@
   "packages/kernel/src/audit/full-access.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/automations/automations.service.ts": {
-    "lines": 2003,
-    "complexFunctions": 4,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/automations/calendar.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 2
@@ -1274,11 +1237,6 @@
     "lines": 830,
     "complexFunctions": 2,
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/catalog/requests.service.ts": {
-    "lines": 1647,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
   },
   "packages/kernel/src/catalog/reserved-names.ts": {
     "nestedTernaries": 1
@@ -1394,11 +1352,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/ctx/net.ts": {
-    "lines": 1893,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/db/extension-login-provisioner.ts": {
     "lines": 831,
     "complexFunctions": 1
@@ -1419,9 +1372,6 @@
   "packages/kernel/src/device-access/host-intents.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/device-access/host-services.ts": {
-    "lines": 1901
   },
   "packages/kernel/src/device-access/local-admissions.ts": {
     "complexFunctions": 1
@@ -1472,11 +1422,6 @@
   "packages/kernel/src/dial-in/machines.ts": {
     "lines": 1094,
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/dial-in/relay.ts": {
-    "lines": 1627,
-    "complexFunctions": 4,
-    "nestedTernaries": 3
   },
   "packages/kernel/src/erasure/account-batches.ts": {
     "complexFunctions": 1
@@ -1711,9 +1656,6 @@
   },
   "packages/kernel/src/extensions/isolated/personal-store/identity.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/extensions/isolated/pg-multiplexer.ts": {
-    "lines": 2023
   },
   "packages/kernel/src/extensions/isolated/pg-sql-guard.ts": {
     "complexFunctions": 2
@@ -2443,10 +2385,6 @@
     "lines": 999,
     "nestedTernaries": 1
   },
-  "packages/plugin-sdk/src/device-provider.ts": {
-    "lines": 1763,
-    "complexFunctions": 1
-  },
   "packages/plugin-sdk/src/dial-in.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -2603,9 +2541,6 @@
   },
   "packages/plugin-tools/src/release/semver.ts": {
     "complexFunctions": 1
-  },
-  "packages/testing/src/device-provider-conformance.ts": {
-    "lines": 2050
   },
   "packages/testing/src/dual-replica.ts": {
     "nestedTernaries": 1

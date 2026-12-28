@@ -33,7 +33,7 @@ import {
   resolveMachinePath,
 } from "./rules/fixed.js";
 import type { StagedOwner } from "./server-ops.js";
-import { HostConsent } from "./services/host-consent.js";
+import { HOST_DIGEST_RE, HostConsent } from "./services/host-consent.js";
 import { HostContainment } from "./services/host-containment.js";
 import {
   hostServiceLauncher,
@@ -46,6 +46,7 @@ import {
   InstallCache,
   installCacheScope,
 } from "./services/install-cache.js";
+import { LocalObservationBroker } from "./services/local-observation.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import { Placements } from "./services/placements.js";
 import {
@@ -75,6 +76,8 @@ export const SELF_CHECK_RETRY_MS = 60_000;
 /** Trusted construction input of a staged program; nothing here comes off the wire. */
 export interface StagedDeviceOptions {
   cred: Credential;
+  /** Internal opt-in for a known compatible daemon. Never inferred from login or wire data. */
+  localObservationDigest?: string;
   /** This connection's state directory (`~/.capybara/device/connections/<deviceId>`). */
   stateDir: string;
   /** The owner's home (default: the user's), for the fixed rules and the hello. */
@@ -130,6 +133,7 @@ export interface StagedDevice {
   readonly services: ServiceSupervisor;
   readonly containment?: HostContainment;
   readonly debtKeys?: DebtKeys;
+  readonly localObservation?: LocalObservationBroker;
   /** The owner's consent on this machine for this connection (`ceiling.json`). */
   readonly consent: ConsentStore;
   /** The machine's fixed rules now (the deny list includes the other connections' directories). */
@@ -435,6 +439,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
   // environment, only with the owner's consent kept in this connection's directory; every
   // machine but native Windows has the host launcher
   const hostServices = platform !== "win32";
+  // Keep the broker with this supervisor across socket loss. A new credential builds
+  // another device and can never inherit a process registration or pending challenge.
+  const digest = o.localObservationDigest;
+  const localObservation =
+    hostServices && cred.protocol === 10 && digest && HOST_DIGEST_RE.test(digest)
+      ? new LocalObservationBroker(digest)
+      : undefined;
   const hostRecordDir = join(stateDir, HOST_RECORD_DIR);
   // what a previous run of this program left running (it died without stopping them) is killed
   // now, before anything starts; the sweep reads macOS's process table. While it cannot, host
@@ -476,6 +487,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     hostLauncher: () => (hostServices ? hostLauncher : undefined),
     // host services depend only on the consent's hostServices switch
     hostConsent: new HostConsent(consent),
+    ...(localObservation && { localObservation }),
     verifyHostExit: (service) => sweep(service).catch(() => false),
     installCache,
     warn: o.log ?? ((line) => console.error(line)),
@@ -612,6 +624,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     owner,
     services,
     debtKeys,
+    ...(localObservation && { localObservation }),
     containment,
     consent,
 
