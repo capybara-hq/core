@@ -2784,6 +2784,12 @@ button.cb-property-row {
  * Use the same field and tray on touch, with larger controls and a secondary actions row.
  */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-native-nav])
+    .cb-cmenu:not([data-compact-sheet])
+    .cb-cmenu-item[role="option"]:not([data-described]) {
+    height: 36px;
+  }
+
   /* Dock the same Radix menu at the viewport edge so focus and dismissal stay menu-native. */
   [data-radix-popper-content-wrapper]:has(> .cb-cmenu[data-compact-sheet="true"]) {
     /* biome-ignore lint/complexity/noImportantStyles: Override Radix's inline anchor position. */

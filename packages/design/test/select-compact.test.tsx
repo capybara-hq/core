@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DesignProvider, Field, MENU_FILTER_THRESHOLD, Select } from "../src/index";
+import { css, parseCss } from "./css-rules";
 import { matchMediaFor, renderAtClass } from "./width";
 
 const realMatchMedia = window.matchMedia;
@@ -22,6 +23,17 @@ const MANY = Array.from({ length: MENU_FILTER_THRESHOLD + 5 }, (_, i) => ({
 }));
 
 describe("Select on compact", () => {
+  it("keeps single-line Web touch options compact without resizing descriptions or sheets", () => {
+    const rules = parseCss(css("conversation-page.css"));
+    const options = rules.filter((rule) => rule.selector.includes('.cb-cmenu-item[role="option"]'));
+    expect(options).toHaveLength(1);
+    expect(options[0]?.at).toContain("(pointer: coarse)");
+    expect(options[0]?.selector).toContain(":not([data-native-nav])");
+    expect(options[0]?.selector).toContain(":not([data-compact-sheet])");
+    expect(options[0]?.selector).toContain(":not([data-described])");
+    expect(options[0]?.decls.height).toBe("36px");
+  });
+
   it("opens a list with options", async () => {
     const user = userEvent.setup();
     renderAtClass(
