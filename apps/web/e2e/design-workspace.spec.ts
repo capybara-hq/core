@@ -419,31 +419,40 @@ for (const hasTouch of [false, true]) {
       test("the inbox action bar leaves the full height of each touch target reachable", async ({
         page,
       }) => {
-        await page.setViewportSize({ width: 1440, height: 800 });
-        await page.goto("/dev/ui/templates/inbox");
-        await expect(page.locator('[data-template="InboxPage"]')).toBeVisible();
-        await page.evaluate(() => document.fonts.ready);
-        const actions = page.locator(".cb-actionrow:visible").getByRole("button");
-        await expect(actions).toHaveCount(3);
-        await expect
-          .poll(() =>
-            actions.evaluateAll(
-              (buttons) =>
-                buttons.length === 3 &&
-                buttons.every((button) => {
-                  const rect = button.getBoundingClientRect();
-                  return [-21, 21].every((dy) =>
-                    button.contains(
-                      document.elementFromPoint(
-                        rect.x + rect.width / 2,
-                        rect.y + rect.height / 2 + dy,
+        for (const width of [1440, 320]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.goto("/dev/ui/templates/inbox");
+          await expect(page.locator('[data-template="InboxPage"]')).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+          const actions = page.locator(".cb-actionrow:visible").getByRole("button");
+          const row = page.locator(".cb-ld-row").nth(1);
+          if (width === 320) await row.tap();
+          await expect(actions).toHaveCount(3);
+          await expect
+            .poll(() =>
+              actions.evaluateAll(
+                (buttons) =>
+                  buttons.length === 3 &&
+                  buttons.every((button) => {
+                    const rect = button.getBoundingClientRect();
+                    return [-21, 21].every((dy) =>
+                      button.contains(
+                        document.elementFromPoint(
+                          rect.x + rect.width / 2,
+                          rect.y + rect.height / 2 + dy,
+                        ),
                       ),
-                    ),
-                  );
-                }),
-            ),
-          )
-          .toBe(true);
+                    );
+                  }),
+              ),
+            )
+            .toBe(true);
+          if (width === 320) {
+            await page.getByRole("button", { name: /^(返回|Back)$/ }).tap();
+            await expect(row).toBeVisible();
+            await expect(actions).toHaveCount(0);
+          }
+        }
       });
     }
 

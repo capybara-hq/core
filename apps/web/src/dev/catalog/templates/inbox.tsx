@@ -29,10 +29,13 @@ const QUEUE: Approval[] = [
 ];
 
 function InboxBody() {
+  const [open, setOpen] = useState(false);
   const [active, setActive] = useState("run_8f2j9p");
   const item = QUEUE.find((a) => a.id === active) ?? QUEUE[0];
   return (
     <InboxPage
+      open={open}
+      onBack={() => setOpen(false)}
       header={{
         path: [{ label: "capybara", href: "/dev/ui" }, { label: "inbox" }],
         title: "审批",
@@ -49,7 +52,10 @@ function InboxBody() {
             waiting: true,
           }))}
           current={active}
-          onOpen={setActive}
+          onOpen={(id) => {
+            setActive(id);
+            setOpen(true);
+          }}
         />
       }
       title={item?.action ?? ""}
