@@ -1,4 +1,5 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ComposerUsageButton } from "../src/conversation/context-meter";
 import { ContextMeter, DesignProvider, UsageMeter } from "../src/index";
@@ -90,6 +91,53 @@ it("accepts custom boundaries without coloring consumed usage", () => {
 });
 
 describe("ComposerUsageButton", () => {
+  it("labels the last response on hover and keyboard activation without offering compaction", async () => {
+    const user = userEvent.setup();
+    const onCompact = vi.fn();
+    wrap(
+      <ComposerUsageButton
+        usage={{ context: { used: 1200, total: 1000, lastResponse: true }, onCompact }}
+      />,
+    );
+    const label = "上次回复时上下文已用 120%";
+    const trigger = screen.getByRole("button", { name: label });
+    expect(trigger.querySelector('[data-tone="fail"]')?.getAttribute("aria-valuenow")).toBe("100");
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerMove(trigger, { pointerType: "mouse" });
+      await act(() => vi.advanceTimersByTimeAsync(400));
+      expect(screen.getByRole("tooltip").textContent).toBe(label);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    await user.tab();
+    await user.keyboard("{Enter}");
+    const panel = await screen.findByRole("dialog");
+    expect(panel.textContent).toContain(label);
+    expect(panel.textContent).toContain("1,200 / 1,000");
+    expect(screen.getByRole("meter", { name: label }).getAttribute("aria-valuetext")).toBe(label);
+    expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(onCompact).not.toHaveBeenCalled();
+  });
+
+  it("opens confirmed zero last-response usage on touch", async () => {
+    render(
+      <DesignProvider locale="en">
+        <ComposerUsageButton usage={{ context: { used: 0, total: 100, lastResponse: true } }} />
+      </DesignProvider>,
+    );
+    const label = "Context 0% used at last response";
+    const trigger = screen.getByRole("button", { name: label });
+    await userEvent.pointer({ keys: "[TouchA]", target: trigger });
+    const panel = await screen.findByRole("dialog");
+    expect(panel.textContent).toContain(label);
+    expect(panel.textContent).toContain("0 / 100");
+    expect(screen.getByRole("meter", { name: label }).getAttribute("aria-valuenow")).toBe("0");
+  });
+
   it("omits missing or invalid measurements and never invents context", () => {
     wrap(
       <ComposerUsageButton

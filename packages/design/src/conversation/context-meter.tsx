@@ -80,7 +80,14 @@ function reading(context: ComposerUsage["context"]) {
   const { used, total } = context;
   if (!Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0) return;
   const pct = (used / total) * 100;
-  if (Number.isFinite(pct)) return { pct, over: !!context.over || used > total, used, total };
+  if (Number.isFinite(pct))
+    return {
+      pct,
+      over: !!context.over || used > total,
+      used,
+      total,
+      lastResponse: context.lastResponse,
+    };
 }
 
 // Date.parse alone accepts short strings and silently carries February 30 into March.
@@ -142,7 +149,9 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
     if (failed) setFailed(false);
     return null;
   }
-  const used = context ? fillCopy(t("composer.contextUsed"), { n: Math.round(context.pct) }) : "";
+  const historical = context && "lastResponse" in context && context.lastResponse;
+  const label = historical ? "composer.lastResponseContextUsed" : "composer.contextUsed";
+  const used = context ? fillCopy(t(label), { n: Math.round(context.pct) }) : "";
   const left = (ratio: number) =>
     fillCopy(t("composer.quotaLeft"), {
       n: ratio > 0 && ratio < 0.01 ? "<1" : Math.round(ratio * 100),
@@ -151,7 +160,7 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
     .filter(Boolean)
     .join(" · ");
   async function compact(action: HTMLButtonElement) {
-    if (!usage.onCompact || busy.current) return;
+    if (historical || !usage.onCompact || busy.current) return;
     retryFocus.current =
       document.activeElement === action
         ? { action, panel: action.closest<HTMLElement>('[role="dialog"]') }
@@ -195,7 +204,9 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
       <div className="cb-usage-body">
         <span className="cb-usage-heading">
           <strong id={heading}>{t("composer.usageDetails")}</strong>
-          {context && failed ? <span role="alert">{t("composer.compactFailed")}</span> : null}
+          {context && !historical && failed ? (
+            <span role="alert">{t("composer.compactFailed")}</span>
+          ) : null}
         </span>
         {context ? (
           <div data-tone={context.over || context.pct > 100 ? "fail" : undefined}>
@@ -208,7 +219,7 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
                   </small>
                 ) : null}
               </span>
-              {usage.onCompact || pending ? (
+              {!historical && (usage.onCompact || pending) ? (
                 <Button
                   density="dense"
                   variant="secondary"
