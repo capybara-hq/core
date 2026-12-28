@@ -24,6 +24,7 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conversationTopic } from "../../src/conversations/event-log.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -52,10 +53,16 @@ import { ExtensionRevocations } from "../../src/extensions/revocation.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  OUTBOX_DISPATCH_FAILS,
+  OutboxDispatcher,
+} from "../../src/infra/outbox/outbox.dispatcher.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { publishConversationState } from "../../src/invalidation/audiences.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
+import type { KernelOverride } from "../../src/overrides.js";
+import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -64,6 +71,7 @@ import { accountsFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
+import { captureProviderRequests } from "../helpers/provider-capture.js";
 import {
   createOrgWithProviders,
   enableExtensions,
@@ -109,6 +117,7 @@ let b: TestKernel;
 let bootstrap: Awaited<ReturnType<typeof bootstrapFixture>>;
 let ownerId: string;
 let orgId: string;
+let holdTitles = true;
 const open: FakeDialInMachine[] = [];
 
 beforeAll(async () => {
@@ -132,7 +141,14 @@ beforeAll(async () => {
         devices: { dialIn: { reconnectGraceSeconds: 1, leaseTtlMs: 6000 } },
       },
     );
-  const boot = { bootstrap: { dir: bootstrap.dir }, bootstrapManifest: bootstrap.manifest };
+  const overrides: KernelOverride[] = [
+    { provide: OUTBOX_DISPATCH_FAILS, useValue: (queue) => holdTitles && queue === TITLE_QUEUE },
+  ];
+  const boot = {
+    overrides,
+    bootstrap: { dir: bootstrap.dir },
+    bootstrapManifest: bootstrap.manifest,
+  };
   b = await startKernel(config(["api", "worker", "gateway"]), boot);
   a = await startKernel(config(["api"]), boot);
   ownerId = (await accountsFor(db).createLocal({ login: "owner", password: PW, displayName: "O" }))
@@ -144,6 +160,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
+  holdTitles = true;
   for (const m of open.splice(0)) await m.close();
 });
 
@@ -1285,6 +1302,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       .executeTakeFirstOrThrow();
     const current = await latestLaunch(conversationId);
     expect(await titleCandidate(conversationId)).toEqual({
+      rollout: "first_exchange",
       accountId: launch.accountId,
       deviceId: launch.deviceId,
       modeId: current?.mode_id,
@@ -1404,22 +1422,172 @@ async function firstExchange() {
   };
 }
 
+function titleIntents(conversationId: string, source = db) {
+  return source
+    .selectFrom("outbox")
+    .select(["org_id", "queue", "job_name", "job_id", "data", "run_at"])
+    .where("org_id", "=", orgId)
+    .where("job_name", "=", "local-title")
+    .where(sql<string>`data->>'conversationId'`, "=", conversationId)
+    .execute();
+}
+
+it.each(["legacy candidate", "same-text rename", "spent attempt"])(
+  "owes no title intent after %s",
+  async (cause) => {
+    const { conversationId, first, url, message, terminal, append } = await firstExchange();
+    if (cause !== "same-text rename") {
+      await db
+        .updateTable("conversations")
+        .set(
+          cause === "legacy candidate"
+            ? { local_title_candidate: sql<string>`local_title_candidate - 'rollout'` }
+            : { title_attempts: 1 },
+        )
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .execute();
+    } else {
+      const renamed = await first({
+        method: "PATCH",
+        url: `${url}/${conversationId}`,
+        payload: { title: "hello" },
+      });
+      expect(renamed.statusCode, renamed.body).toBe(200);
+      expect(await titleCandidate(conversationId)).toBeNull();
+    }
+    await append([message("answer"), terminal], b);
+    expect(await titleIntents(conversationId)).toEqual([]);
+  },
+);
+
+it("dispatches one admitted exchange through the title worker despite replay on the other replica", async () => {
+  const { conversationId, launch, message, terminal, append } = await firstExchange();
+  const turnId = terminal.payload.turnId;
+  const jobId = `local-title-${conversationId}-${turnId}`;
+  await db
+    .insertInto("model_purpose_mappings")
+    .values({
+      org_id: orgId,
+      purpose: "title",
+      provider: "model-fake",
+      model: "fake-1",
+      params: "{}",
+    })
+    .execute();
+  onTestFinished(async () => {
+    await db
+      .deleteFrom("model_purpose_mappings")
+      .where("org_id", "=", orgId)
+      .where("purpose", "=", "title")
+      .execute();
+  });
+  const capture = captureProviderRequests();
+  capture.install();
+  onTestFinished(() => capture.restore());
+  const events = [message("answer"), terminal];
+  await append(events, b);
+  const intent = await db
+    .selectFrom("outbox")
+    .select(["id", "data"])
+    .where("org_id", "=", orgId)
+    .where("job_id", "=", jobId)
+    .executeTakeFirstOrThrow();
+  expect(intent.data).toEqual({ orgId, accountId: launch.accountId, conversationId, turnId });
+  expect(capture.titles).toHaveLength(0);
+  // Completed local jobs are removed immediately. Observe the worker before releasing the row.
+  const worker = b.app.get(TitleProcessor).worker;
+  const completed: string[] = [];
+  const record = (job: { id?: string | undefined; name: string }) => {
+    if (job.id === jobId) completed.push(job.name);
+  };
+  worker.on("completed", record);
+  onTestFinished(() => {
+    worker.off("completed", record);
+  });
+  holdTitles = false;
+  await b.app.get(OutboxDispatcher).dispatchOwn([intent.id]);
+  await expect.poll(() => completed, { timeout: 15000 }).toEqual(["local-title"]);
+  holdTitles = true;
+  expect(await titleIntents(conversationId)).toEqual([]);
+  await append(events, a);
+  expect(await titleIntents(conversationId)).toEqual([]);
+  expect(capture.titles).toMatchObject([
+    {
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "User message:\nhello\n\nAssistant reply:\nanswer" }],
+        },
+      ],
+    },
+  ]);
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["title", "title_source", "title_attempts", "local_title_candidate"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({
+    title: "You said: User message",
+    title_source: "generated",
+    title_attempts: 1,
+    local_title_candidate: null,
+  });
+  expect(
+    await db
+      .selectFrom("conversation_events")
+      .select(["idem_key", "run_id", "payload"])
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "usage")
+      .execute(),
+  ).toMatchObject([
+    {
+      idem_key: "usage_title:0",
+      run_id: null,
+      payload: {
+        purpose: "title",
+        provider: "model-fake",
+        model: "fake-1",
+        inputTokens: expect.any(Number),
+        outputTokens: expect.any(Number),
+      },
+    },
+  ]);
+});
+
 it("binds private title evidence before closing the claim and rolls it back with the batch", async () => {
   const { conversationId, message, terminal, append, id, first, url, received, delivered, launch } =
     await firstExchange();
   const before = await titleCandidate(conversationId);
   expect(before?.binding).toBeDefined();
+  expect(before?.rollout).toBe("first_exchange");
+  const turnId = terminal.payload.turnId;
+  const intent = {
+    org_id: orgId,
+    queue: "cap-kernel-titles",
+    job_name: "local-title",
+    job_id: `local-title-${conversationId}-${turnId}`,
+    data: { orgId, accountId: launch.accountId, conversationId, turnId },
+    run_at: null,
+  };
+  expect(await titleIntents(conversationId)).toEqual([]);
   const events = [message("answer"), terminal];
   await expect(
     withOrgScope(orgId, () =>
       a.app.get(TransactionHost).run(async () => {
         await append(events);
+        expect(await titleIntents(conversationId, a.app.get(KernelDb).db)).toEqual([intent]);
         throw Error("rollback title");
       }),
     ),
   ).rejects.toThrow("rollback title");
   expect(await titleCandidate(conversationId)).toEqual(before);
+  expect(await titleIntents(conversationId)).toEqual([]);
   await append(events, b);
+  expect(await titleIntents(conversationId)).toEqual([intent]);
   const rows = await db
     .selectFrom("conversation_events")
     .select(["seq", "payload"])
@@ -1431,7 +1599,14 @@ it("binds private title evidence before closing the claim and rolls it back with
   expect(rows[0]?.payload).not.toHaveProperty("completedReply");
   const sealed = { ...before, completion: { terminalSeq: Number(rows[0]?.seq), messageIds: [id] } };
   expect(await titleCandidate(conversationId)).toEqual(sealed);
+  // Model a delivered intent. A replay must not rely on pending-row uniqueness.
+  await db
+    .deleteFrom("outbox")
+    .where("org_id", "=", orgId)
+    .where("job_id", "=", intent.job_id)
+    .execute();
   await append(events);
+  expect(await titleIntents(conversationId)).toEqual([]);
   expect(await titleCandidate(conversationId)).toEqual(sealed);
   const sent = await first({
     method: "POST",
@@ -1523,6 +1698,7 @@ it.each([
   if (cause === "same batch conflict") await append([terminal, message("changed")]);
   expect(await titleCandidate(conversationId)).toBeNull();
   await append([terminal], b);
+  expect(await titleIntents(conversationId)).toEqual([]);
   expect(await titleCandidate(conversationId)).toBeNull();
 });
 

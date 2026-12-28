@@ -1,23 +1,6 @@
-import type { JobsOptions } from "bullmq";
-import type { KernelQueueName } from "../queue/queue-names.js";
+import type { OutboxJobSpec } from "./job-spec.js";
 
-/** What the registry says about one job name added through the outbox (spec §3.5, §5). */
-export interface OutboxJobSpec {
-  /** The kernel queue the job is added to, or the queues when one job name serves several. */
-  queue: KernelQueueName | readonly KernelQueueName[];
-  /** One sentence: why a duplicate delivery of this job is harmless (state check, key, id). */
-  idempotent: string;
-  /** Repo-relative path of the file whose `@Processor` handles the job. */
-  processedIn: string;
-  /**
-   * BullMQ options the dispatcher adds the job with over the queue defaults
-   * (`QUEUE_JOB_DEFAULTS`); the job id and the delay always come from the row.
-   */
-  opts?: Pick<
-    JobsOptions,
-    "attempts" | "backoff" | "priority" | "removeOnComplete" | "removeOnFail"
-  >;
-}
+export type { OutboxJobSpec } from "./job-spec.js";
 
 /**
  * The external conversation calls' retry policy: 10 attempts from 2 s, doubling (about 17 min in
@@ -36,6 +19,13 @@ const EXTERNAL_CALL_OPTS = {
  * name without one does not type-check as an `OutboxJobName` (`add` does not check it at runtime).
  */
 export const OUTBOX_JOBS = {
+  "local-title": {
+    queue: "cap-kernel-titles",
+    processedIn: "packages/kernel/src/runtime/run-processors.ts",
+    idempotent:
+      "The worker claims the sealed first exchange once under the conversation lock before dispatch.",
+    opts: { removeOnComplete: true, removeOnFail: true },
+  },
   "extension-queue-effect": {
     queue: "cap-kernel-maintenance",
     processedIn: "packages/kernel/src/infra/outbox/outbox.dispatcher.ts",
