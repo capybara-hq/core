@@ -16,7 +16,8 @@ and native navigation retain their own handling. Tabs keep their underline and s
 A scope with up to five text options uses the same segmented control at both widths.
 Object cards keep individual surfaces, links and visible actions in one column. Long press
 is an additional shortcut. Mapped data tables may stack fields but must preserve their values
-even for fit columns. Keep 44 px touch targets except for the compact sidebar conversation list (§6.11). Use the touch type scale in §2.2.
+even for fit columns. Keep 44 px touch targets except for the compact sidebar conversation list (§6.11)
+and single-line options in floating Web form selects (§6.2). Use the touch type scale in §2.2.
 
 
 ---
