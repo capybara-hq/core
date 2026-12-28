@@ -15,6 +15,7 @@ import { Badge, Kbd } from "../display/basic";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
 import { NATIVE_MENU_ID, useNative, useNativeMenuTrigger } from "../native";
+import { focusOnOpen } from "../overlays/quiet-focus";
 import { useDesignT } from "../provider";
 import { useSizeClass } from "../shell/size-class";
 import { SIZES } from "../tokens";
@@ -795,7 +796,7 @@ function AnchoredContent({
       const start =
         list?.querySelector<HTMLElement>('[aria-selected="true"]:not([data-disabled])') ??
         list?.querySelector<HTMLElement>(ENABLED_ITEM_SELECTOR);
-      start?.focus({ preventScroll: true });
+      focusOnOpen(start, { preventScroll: true });
     }, 0);
     return () => clearTimeout(id);
   }, [listbox, filterable, inline, touchOpen]);

@@ -41,6 +41,28 @@ describe("Select on compact", () => {
     expect(within(list).queryByRole("textbox")).toBeNull();
   });
 
+  it.each(["mouse", "touch"])("keeps %s focus quiet until keyboard navigation", async (input) => {
+    const user = userEvent.setup();
+    renderAtClass(390, <Select aria-label="Model" options={MODELS} defaultValue="balanced" />);
+    const box = screen.getByRole("combobox");
+    if (input === "touch") await user.pointer([{ keys: "[TouchA]", target: box }]);
+    else await user.click(box);
+    const selected = await screen.findByRole("option", { selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+    expect(selected.dataset.quietFocus).toBe("true");
+    await user.keyboard("{Shift}");
+    expect(selected.dataset.quietFocus).toBe("true");
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(document.activeElement).toBe(screen.getAllByRole("option")[2]));
+    expect(selected.dataset.quietFocus).toBeUndefined();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    await user.keyboard("{Enter}");
+    const reopened = await screen.findByRole("option", { selected: true });
+    await waitFor(() => expect(document.activeElement).toBe(reopened));
+    expect(reopened.dataset.quietFocus).toBeUndefined();
+  });
+
   it("touch opens a searchable list on the chosen option without starting text input", async () => {
     const user = userEvent.setup();
     renderAtClass(390, <Select aria-label="模型" options={MANY} defaultValue="m2" />);

@@ -35,11 +35,11 @@ listen();
  * Focuses `el` for an overlay that just opened: with the ring when the overlay was opened from the
  * keyboard, else quietly (no ring, no focus ground) until the next key press or blur.
  */
-export function focusOnOpen(el: HTMLElement | null | undefined): void {
+export function focusOnOpen(el: HTMLElement | null | undefined, options?: FocusOptions): void {
   if (!el) return;
   listen();
   if (keyboardLast) {
-    el.focus();
+    el.focus(options);
     return;
   }
   el.setAttribute("data-quiet-focus", "true");
@@ -52,7 +52,7 @@ export function focusOnOpen(el: HTMLElement | null | undefined): void {
   const onBlur = () => clear();
   document.addEventListener("keydown", clear, true);
   el.addEventListener("blur", onBlur);
-  el.focus();
+  el.focus(options);
 }
 
 /** The overlay's first focusable element (links, enabled buttons, tab stops). */
