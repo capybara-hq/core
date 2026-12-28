@@ -22,7 +22,7 @@ function scope() {
     deviceId: "device",
     conversationId: "conversation",
     signal: new AbortController().signal,
-    check: () => {},
+    check: () => true,
   };
 }
 
@@ -52,6 +52,7 @@ it("refuses aborted handles and invalidated caller authority", () => {
     ...scope(),
     check: () => {
       if (!valid) throw new Error("expired");
+      return true;
     },
   });
   valid = false;
@@ -171,6 +172,7 @@ it("checks authority before calling and after the provider returns", async () =>
     ...scope(),
     check: () => {
       if (!live) throw new Error("expired");
+      return true;
     },
   };
   const readLocalGoal = vi.fn(async () => {
@@ -292,4 +294,33 @@ it("skips method lookup when the caller cancels before dispatch", async () => {
   outer.abort();
   await expect(result).rejects.toMatchObject({ name: "AbortError" });
   expect(get).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["false", () => false],
+  ["void", () => undefined],
+  ["async true", async () => true],
+  [
+    "async rejection",
+    async () => {
+      throw new Error("invalid async check");
+    },
+  ],
+  [
+    "thenable",
+    () => ({
+      // biome-ignore lint/suspicious/noThenProperty: simulate an invalid thenable authority result
+      then: (resolve: (value: boolean) => void) => resolve(true),
+    }),
+  ],
+] as const)("refuses a %s authority result on lookup and before dispatch", async (_, invalid) => {
+  let live = false;
+  const input = { ...scope(), check: (() => live || invalid()) as () => boolean };
+  const person = issueLocalReadPerson(input);
+  expect(localReadOf(person)).toBeNull();
+  const readLocalGoal = vi.fn(async () => ({ state: "absent" }) as const);
+  await expect(callLocalReadProvider(provider({ readLocalGoal }), input, 1000)).rejects.toThrow();
+  expect(readLocalGoal).not.toHaveBeenCalled();
+  live = true;
+  expect(localReadOf(person)).toBeNull();
 });

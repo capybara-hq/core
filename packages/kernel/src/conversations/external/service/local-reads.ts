@@ -55,8 +55,9 @@ export async function callLocalReadProvider(
       signal,
       check() {
         outer.throwIfAborted();
-        check();
-        checkDeadline();
+        const allowed = check();
+        if (allowed === true) checkDeadline();
+        return allowed;
       },
     });
     // Abort listeners run in the aborting caller's context, which may allow writes.

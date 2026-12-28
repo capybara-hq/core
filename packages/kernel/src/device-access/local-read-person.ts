@@ -1,3 +1,4 @@
+import { isPromise } from "node:util/types";
 import type { DevicePersonHandle } from "@capybara-hq/plugin-sdk";
 
 export type LocalReadMethod = "readLocalCommands" | "readLocalGoal";
@@ -10,7 +11,7 @@ export interface LocalReadScope {
   readonly deviceId: string;
   readonly conversationId: string;
   readonly signal: AbortSignal;
-  readonly check: () => void;
+  readonly check: () => boolean;
 }
 
 // Per invocation, in the issuing process only. Never register these with personOf:
@@ -41,7 +42,13 @@ export function localReadOf(handle: unknown): LocalReadScope | null {
   const scope = reads.get(handle);
   if (!scope || scope.signal.aborted) return null;
   try {
-    scope.check();
+    const allowed: unknown = scope.check();
+    if (allowed !== true) {
+      reads.delete(handle);
+      // Contain a mistaken async check without awaiting it or invoking arbitrary thenables.
+      if (isPromise(allowed)) void allowed.catch(() => {});
+      return null;
+    }
   } catch {
     reads.delete(handle);
     return null;
