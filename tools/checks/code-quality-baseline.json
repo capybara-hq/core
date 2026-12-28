@@ -627,9 +627,6 @@
   "apps/web/src/lib/connect.ts": {
     "nestedTernaries": 1
   },
-  "apps/web/src/lib/conversations.ts": {
-    "lines": 1763
-  },
   "apps/web/src/lib/devices.ts": {
     "nestedTernaries": 1
   },
