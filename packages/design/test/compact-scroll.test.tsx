@@ -310,6 +310,61 @@ describe("useCompactScroll", () => {
     },
   );
 
+  it.each([
+    { role: "combobox", left: 0, delta: -38 },
+    { role: "slider", left: 0, delta: -38 },
+    { role: "textbox", left: 0, delta: -38 },
+    { role: "textbox", left: 320, delta: 0 },
+  ])("reveals a $role behind a sticky navigation at $left", ({ role, left, delta }) => {
+    const mm = matchMediaFor(390);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    body.style.fontSize = "16px";
+    const nav = document.createElement("nav");
+    nav.className = "cb-settings-nav";
+    nav.style.position = "sticky";
+    nav.getBoundingClientRect = () => new DOMRect(left, 100, 300, 40);
+    const tag = { textbox: "input", combobox: "button", slider: "div" };
+    const field = document.createElement(tag[role as keyof typeof tag]);
+    field.setAttribute("role", role);
+    field.tabIndex = 0;
+    field.getBoundingClientRect = () => new DOMRect(20, 110, 180, 32);
+    body.append(nav, field);
+    p.scroller.append(body);
+    Object.defineProperty(body, "clientHeight", { value: 400 });
+    body.getBoundingClientRect = () => new DOMRect(0, 100, 600, 400);
+    render(<Probe {...p.els} />);
+    field.focus();
+    body.scrollTop = 100;
+    act(() => mm.resize(720));
+    expect(document.activeElement).toBe(field);
+    expect(body.scrollTop).toBe(100 + delta);
+    p.scroller.remove();
+  });
+
+  it("reveals the focused input above the wrapped settings footer", () => {
+    window.matchMedia = matchMediaFor(390).matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.fontSize = "16px";
+    const group = document.createElement("div");
+    group.className = "cb-skeleton-group";
+    const input = document.createElement("input");
+    const footer = document.createElement("section");
+    footer.className = "cb-actionrow";
+    input.getBoundingClientRect = () => new DOMRect(0, 530, 200, 44);
+    footer.getBoundingClientRect = () => new DOMRect(0, 548, 390, 52);
+    group.append(input, footer);
+    p.scroller.append(group);
+    render(<Probe {...p.els} />);
+    input.focus();
+    expect(p.scroller.scrollTop).toBe(34);
+    p.scroller.remove();
+  });
+
   it("reveals a field above the floating title when the compact scroll position returns", () => {
     const mm = matchMediaFor(720);
     window.matchMedia = mm.matchMedia;

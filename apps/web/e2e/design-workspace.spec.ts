@@ -421,6 +421,34 @@ for (const hasTouch of [false, true]) {
       }
     });
 
+    test("the focused field stays visible for custom controls across scroll containers", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 390);
+      for (const role of ["combobox", "slider"] as const) {
+        const field = page.getByRole("main").getByRole(role).first();
+        await field.focus();
+        for (const width of [600, 390]) {
+          await page.setViewportSize({ width, height: 360 });
+          await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+            "data-cap-state",
+            width < 600 ? /size=compact/ : /size=medium/,
+          );
+          await expect(field).toBeFocused();
+          await expect
+            .poll(() =>
+              field.evaluate((el) => {
+                const rect = el.getBoundingClientRect();
+                return [rect.top + 1, rect.bottom - 1].every((y) =>
+                  el.contains(document.elementFromPoint(rect.left + rect.width / 2, y)),
+                );
+              }),
+            )
+            .toBe(true);
+        }
+      }
+    });
+
     test("form fields preserve touch targets without stretching their visible borders", async ({
       page,
     }) => {

@@ -18,27 +18,38 @@ const GESTURES = ["wheel", "touchstart", "pointerdown"] as const;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
+const ACTION_ROW = ":scope > .cb-actionrow, :scope > .cb-skeleton-group > .cb-actionrow";
+const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"]`;
+
 function isScrollKey(e: KeyboardEvent): boolean {
   if (!SCROLL_KEYS.has(e.key)) return false;
   const t = e.target;
   return !(t instanceof Element && t.closest(EDITABLE) !== null);
 }
 
+// A horizontal settings rail can cover the top of the body. A side rail cannot.
+function stickyNavBottom(body: HTMLElement, field: DOMRect): number {
+  const nav = body.querySelector(".cb-settings-nav");
+  if (!nav || getComputedStyle(nav).position !== "sticky") return 0;
+  const rect = nav.getBoundingClientRect();
+  return rect.right > field.left && rect.left < field.right ? rect.bottom : 0;
+}
+
 // Switching between the compact frame and the wider body preserves focus but not
 // the scroll position. Adjust only the newly active scroller, never its ancestors.
 function revealAfterResize(frame: HTMLElement, compact: boolean) {
   const field = document.activeElement;
-  if (!(field instanceof HTMLElement) || !field.matches(EDITABLE)) return;
+  if (!(field instanceof HTMLElement) || !field.matches(RESIZE_FIELD)) return;
   if (field.closest(".cb-template") !== frame) return;
   const body = field.closest<HTMLElement>(".cb-body-content");
   if (!body || !frame.contains(body)) return;
   const target = compact ? frame : body;
   if (!target.clientHeight) return;
   const view = target.getBoundingClientRect();
-  const top = view.top + (compact ? floatRowOf(frame) : 0);
-  const actions = compact ? frame.querySelector(":scope > .cb-actionrow") : null;
-  const bottom = Math.min(view.bottom, actions?.getBoundingClientRect().top ?? view.bottom);
   const rect = field.getBoundingClientRect();
+  const top = Math.max(view.top + (compact ? floatRowOf(frame) : 0), stickyNavBottom(body, rect));
+  const actions = compact ? frame.querySelector(ACTION_ROW) : null;
+  const bottom = Math.min(view.bottom, actions?.getBoundingClientRect().top ?? view.bottom);
   if (!rect.height || (rect.top >= top && rect.bottom <= bottom)) return;
   const gap = parseFloat(getComputedStyle(target).fontSize) / 2 || 0;
   const room = rect.top - top - gap;
@@ -89,7 +100,7 @@ export function useCompactScroll(
     const field = document.activeElement;
     if (
       !(field instanceof HTMLElement) ||
-      !field.matches(EDITABLE) ||
+      !field.matches(RESIZE_FIELD) ||
       field.closest(".cb-template") !== scroller
     )
       return;
@@ -158,7 +169,7 @@ export function useCompactScroll(
     };
     // A WebView can shrink the layout viewport with no keyboard inset. Reveal the field
     // inside this scroller, accounting for the sticky actions and the floating title.
-    const actionRow = () => el.querySelector<HTMLElement>(":scope > .cb-actionrow");
+    const actionRow = () => el.querySelector<HTMLElement>(ACTION_ROW);
     const reveal = () => {
       const field = document.activeElement;
       if (!(field instanceof HTMLElement) || !el.contains(field) || !field.matches(EDITABLE))
