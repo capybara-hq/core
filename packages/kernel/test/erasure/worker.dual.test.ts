@@ -726,6 +726,13 @@ it("clears owner decisions in bounded personal-device cleanup before deleting th
         .run(() => first.app.get(AccountDeviceCleanup).batch(orgId, accountId)),
     );
   const device = () => db.selectFrom("devices").select("id").where("id", "=", deviceId).execute();
+  await sql`UPDATE capybara.conversations SET local_title_candidate =
+    jsonb_build_object('deviceId', ${deviceId}::text, 'accountId', ${accountId}::text)
+    WHERE id=${conversationId}`.execute(db);
+  expect(await batch()).toEqual({ done: false, blocked: "personal-device-dependency" });
+  await sql`UPDATE capybara.conversations SET local_title_candidate=NULL WHERE id=${conversationId}`.execute(
+    db,
+  );
   expect(await batch()).toEqual({ done: false });
   expect(
     await db

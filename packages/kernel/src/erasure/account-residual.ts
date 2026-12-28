@@ -126,6 +126,8 @@ export async function accountResidual(
   if (relogin) return relogin;
   for (const [table, fields] of direct) {
     const comparisons = fields.split(" ").map((field) => sql`${sql.id(field)} = ${accountId}`);
+    if (table === "conversations")
+      comparisons.push(sql`local_title_candidate->>'accountId' = ${accountId}`);
     const otherAnonymousOrg =
       table === "org_anonymous_accounts" && anonymousOrgId !== undefined
         ? sql`AND org_id <> ${anonymousOrgId}`

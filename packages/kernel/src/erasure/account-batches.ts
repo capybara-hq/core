@@ -104,6 +104,12 @@ const rules: Rule[] = [
     AND split_part(key, ':', 4) = 'user' AND split_part(key, ':', 5) = ${id}
     AND array_length(string_to_array(key, ':'), 1) = 5`,
   ),
+  // A former owner's launch can remain on a reassigned conversation.
+  rule(
+    "conversations",
+    match("local_title_candidate->>'accountId'"),
+    "local_title_candidate = NULL",
+  ),
   rule("account_initial_passwords", `${match("account_id")} OR ${match("recipient_account_id")}`),
   ...(["platform_sealed_inputs", "platform_sealed_reveals"] as const).map((t) =>
     rule(t, match("recipient_account_id")),
