@@ -113,6 +113,7 @@ type State = Loaded & {
   first: Page | undefined;
   version: string;
   wanted: Depth;
+  resumeDepth?: Depth | undefined;
   rechecking: boolean;
   receipt: boolean;
 };
@@ -143,36 +144,37 @@ export function useLocationPages(
   const checkingReceipt = state?.receipt && state.rechecking && preserve && ready;
   useEffect(() => {
     if (!checkingReceipt) return;
-    const drop = () => {
+    const drop = (event?: Event) => {
+      // A visible return invalidates the entire view. Keep only expansion
+      // counts and location keys on hide for that next authoritative read.
+      const visibility = event?.type === "visibilitychange";
+      if (visibility && document.visibilityState === "visible") return;
       // Reject even replies delivered before React cleans up the effect. A
       // manual retry must never join the abandoned continuation's promise.
       generation.current++;
       setHeld(undefined);
-      setState((s) =>
-        s?.receipt && s.rechecking ? { ...s, rechecking: false, wanted: s.depth } : s,
-      );
-    };
-    // On a visible return the foreground invalidation already retires this
-    // read and must retain the requested depth for its authoritative refresh.
-    const onVisibility = () => {
-      if (document.visibilityState !== "visible") drop();
+      setState((s) => {
+        if (!s?.receipt || !s.rechecking) return s;
+        const resumeDepth = visibility ? s.wanted : undefined;
+        return { ...s, rechecking: false, wanted: s.depth, resumeDepth };
+      });
     };
     const timer = setTimeout(drop, 5000);
     window.addEventListener("offline", drop);
     window.addEventListener("pagehide", drop);
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("visibilitychange", drop);
     return () => {
       clearTimeout(timer);
       window.removeEventListener("offline", drop);
       window.removeEventListener("pagehide", drop);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("visibilitychange", drop);
     };
   }, [checkingReceipt]);
   const callbacks = useRef({ retry, onError });
   callbacks.current = { retry, onError };
   let shown = state;
   if (!shown || shown.view !== view || shown.first !== first || shown.version !== version) {
-    const wanted = first && shown?.view === view ? shown.wanted : empty;
+    const wanted = first && shown?.view === view ? (shown.resumeDepth ?? shown.wanted) : empty;
     const receipt = !!first && isReceiptPage(first);
     const previous = held ?? shown;
     const retain =
@@ -236,7 +238,9 @@ export function useLocationPages(
   const more = (key?: string) => {
     if (!ready) return;
     setState((s) =>
-      s && s.view === view && s.wanted === s.depth ? { ...s, wanted: extend(s.depth, key) } : s,
+      s && s.view === view && s.wanted === s.depth
+        ? { ...s, resumeDepth: undefined, wanted: extend(s.depth, key) }
+        : s,
     );
   };
   const rechecking = ready && !retired && shown.rechecking;

@@ -1820,6 +1820,31 @@ describe("owner read refresh of an expanded location", () => {
     expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
   });
 
+  it("restores the requested depth with a fresh read after a hidden and visible cycle", async () => {
+    const { item, more, list } = await expanded();
+    const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(item.isConnected).toBe(false);
+      expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+      expect(more).toHaveLength(1);
+    } finally {
+      hidden.mockRestore();
+    }
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await vi.waitFor(() => expect(more).toHaveLength(2));
+    await act(async () => more[0]?.(list()));
+    expect(screen.queryByRole("link", { name: "Earlier" })).toBeNull();
+    await act(async () =>
+      more[1]?.(json(200, { conversations: [conv("new", "a", "Current")], next: null })),
+    );
+    expect(await screen.findByRole("link", { name: "Current" })).toBeTruthy();
+  });
+
   it.each(["offline", "pagehide", "visibilitychange"])(
     "retires the previous request on %s and accepts a new expansion",
     async (event) => {
