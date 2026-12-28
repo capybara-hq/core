@@ -252,9 +252,11 @@ beforeAll(async () => {
     .id;
   orgId = await createOrg(await sessionOn(appA(), "owner"));
   await enableExtensions(raw, orgId, PROVIDER);
-  // This one-shot sender does not replay unacknowledged events like the device.
-  // Observe the fixture grant before a delayed poll can fence an in-flight ACK.
   await Promise.all(apps.map((app) => observeFixtureGrants({ app })));
+  // A periodic recheck pending at the old epoch's deadline can fence even a new socket.
+  // Let fixture enablement settle before the one-shot sender starts its burst.
+  const gatewayEpoch = appB().get(ExtensionHost)["grantEpoch"];
+  await waitFor(async () => gatewayEpoch["settleTimers"].size === 0);
 });
 const sockets = new Set<WebSocket>();
 afterAll(async () => {
@@ -433,7 +435,15 @@ it("commits a burst once and acknowledges every host event without stalling repl
       body: { type: "consent", consent: { ...m.consent, revision: 2, outsideSandbox: false } },
     }),
   );
-  await waitFor(async () => reports.mock.calls.length > 0);
+  const queue = connection(m.deviceId).callbackQueue;
+  if (!queue) throw Error("Missing isolated callback queue");
+  const reported = () => reports.mock.calls.length > 0;
+  await waitFor(async () => queue.pendingConsent || reported());
+  // Consent is the last frame. Bound each wait by progress through the serial backlog.
+  for (let remaining = queue.frames; remaining > 0 && !reported(); remaining--) {
+    await waitFor(async () => queue.frames < remaining || reported());
+  }
+  expect(reports).toHaveBeenCalled();
   await reports.mock.results[0]?.value;
   expect(
     await withOrgScope(orgId, () =>
