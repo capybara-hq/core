@@ -1712,9 +1712,6 @@
   "packages/kernel/src/extensions/isolated/personal-store/identity.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/extensions/isolated/pg-multiplexer.ts": {
-    "lines": 2023
-  },
   "packages/kernel/src/extensions/isolated/pg-sql-guard.ts": {
     "complexFunctions": 2
   },

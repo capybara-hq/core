@@ -690,6 +690,7 @@ describe("isolationLoadPlan", () => {
     "codecs/framing.ts",
     "pg-upstream.ts",
     "pg-multiplexer.ts",
+    "pg-multiplexer/backend-pool.ts",
   ])("counts the isolated host's %s as a performance path", (file) => {
     expect(pr([`packages/kernel/src/extensions/isolated/${file}`])).toMatchObject({ tier: "full" });
   });
