@@ -7,8 +7,10 @@ import { type KernelSchemaDb, kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { ApiError } from "../../src/errors.js";
 import type { HookOutcome } from "../../src/extensions/hooks.js";
+import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
 import { ModelBudgetAdmission } from "../../src/models/budget-admission.js";
+import { ModelEnablement } from "../../src/models/enablement.js";
 import {
   KERNEL_PURPOSES,
   ModelPurposesService,
@@ -1079,6 +1081,77 @@ describe("local title requests", () => {
     expect(budget).not.toHaveBeenCalled();
     budget.mockRejectedValueOnce(new Error("over budget"));
     await expect(send()).rejects.toThrow("over budget");
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it.each(["removed", "switched"])(
+    "does not send or bill a title when its mapping is %s during policy",
+    async (change) => {
+      await put(ent, adminUrl("title"), J);
+      const { send, run } = fixture();
+      run.mockImplementationOnce(async () => {
+        if (change === "removed") await put(ent, adminUrl("title"), null);
+        else await put(admin, orgUrl("title"), E1);
+        return { allowed: true };
+      });
+      await expect(send()).rejects.toMatchObject({ code: "model.unconfigured" });
+      expect(evalModelState().requests).toHaveLength(0);
+    },
+  );
+
+  it.each(["disabled", "unloaded", "replaced"])(
+    "does not send or bill a title when its provider is %s during policy",
+    async (change) => {
+      await put(ent, adminUrl("title"), J);
+      const { send, run } = fixture();
+      run.mockImplementationOnce(async () => {
+        if (change === "disabled") {
+          vi.spyOn(k.app.get(ModelEnablement), "enabledIn").mockResolvedValue(new Set());
+        } else {
+          const registry = k.app.get(ExtensionRegistry);
+          const current = registry.current.bind(registry);
+          vi.spyOn(registry, "current").mockImplementation((name) => {
+            const instance = current(name);
+            if (name !== J.model.provider || !instance) return instance;
+            return change === "unloaded" ? undefined : new Proxy(instance, {});
+          });
+        }
+        return { allowed: true };
+      });
+      await expect(send()).rejects.toMatchObject({ code: "agent.model_unavailable" });
+      expect(evalModelState().requests).toHaveLength(0);
+    },
+  );
+
+  it("does not send or bill if access is withdrawn while refreshing the provider", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, run, localTitleAccess } = fixture();
+    run.mockImplementationOnce(async () => {
+      const enablement = k.app.get(ModelEnablement);
+      const enabledIn = enablement.enabledIn.bind(enablement);
+      vi.spyOn(enablement, "enabledIn").mockImplementationOnce(async (org) => {
+        localTitleAccess.mockResolvedValue(false);
+        return enabledIn(org);
+      });
+      return { allowed: true };
+    });
+    await expect(send()).rejects.toThrow("Local title access withdrawn");
+    expect(evalModelState().requests).toHaveLength(0);
+  });
+
+  it("does not send or bill a model disabled during the final owner check", async () => {
+    await put(ent, adminUrl("title"), J);
+    const { send, localTitleAccess } = fixture();
+    localTitleAccess.mockResolvedValueOnce(true).mockImplementationOnce(async () => {
+      const res = await admin({
+        method: "PATCH",
+        url: `/api/v1/orgs/${orgId}/models/model-eval/disabled`,
+        payload: { disable: ["eval-j"] },
+      });
+      expect(res.statusCode, res.body).toBe(200);
+      return true;
+    });
+    await expect(send()).rejects.toMatchObject({ code: "agent.model_unavailable" });
     expect(evalModelState().requests).toHaveLength(0);
   });
 
