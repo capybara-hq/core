@@ -682,9 +682,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 2
   },
-  "apps/web/src/lib/query/routes.ts": {
-    "lines": 2093
-  },
   "apps/web/src/lib/query/who-waits.ts": {
     "nestedTernaries": 1
   },
