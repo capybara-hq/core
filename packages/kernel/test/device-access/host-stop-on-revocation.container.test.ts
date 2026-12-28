@@ -956,6 +956,32 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
         expect(received).toHaveLength(0);
         return;
       }
+      // Either replica can win delivery as soon as replacement commits. Expire only
+      // this message, never the independent installation that makes it deliverable.
+      for (const kernel of [a, b]) {
+        if (outcome === "during ensure") {
+          const intents = kernel.app.get(HostIntents);
+          const prepare = intents.prepare.bind(intents);
+          const spy = vi.spyOn(intents, "prepare").mockImplementation(async (...args) => {
+            if (args[4]?.messageId === messageId) await expire();
+            return prepare(...args);
+          });
+          onTestFinished(() => {
+            spy.mockRestore();
+          });
+        }
+        if (outcome === "during claim") {
+          const admissions = kernel.app.get(LocalAdmissions);
+          const prepare = admissions.prepare.bind(admissions);
+          const spy = vi.spyOn(admissions, "prepare").mockImplementation(async (...args) => {
+            if (args[5]?.messageId === messageId) await expire();
+            return prepare(...args);
+          });
+          onTestFinished(() => {
+            spy.mockRestore();
+          });
+        }
+      }
       target.mockRestore();
       const key = {
         orgId,
@@ -967,33 +993,17 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
       const other = a.app.get(HostPlacements);
       expect(await withOrgScope(orgId, () => other.retire(key))).toBe(true);
       expect(await withOrgScope(orgId, () => other.replace(key))).toBe(true);
-      if (outcome === "during ensure") {
-        const intents = a.app.get(HostIntents);
-        const prepare = intents.prepare.bind(intents);
-        const spy = vi.spyOn(intents, "prepare").mockImplementationOnce(async (...args) => {
-          await expire();
-          return prepare(...args);
-        });
-        onTestFinished(() => {
-          spy.mockRestore();
-        });
-      }
-      if (outcome === "during claim") {
-        const admissions = a.app.get(LocalAdmissions);
-        const prepare = admissions.prepare.bind(admissions);
-        const spy = vi.spyOn(admissions, "prepare").mockImplementationOnce(async (...args) => {
-          await expire();
-          return prepare(...args);
-        });
-        onTestFinished(() => {
-          spy.mockRestore();
-        });
-      }
-      await withOrgScope(orgId, () =>
-        a.app.get(ExternalConversationsService).deliver(data, true, AbortSignal.timeout(10000)),
+      await waitFor(
+        async () => {
+          await withOrgScope(orgId, () =>
+            a.app.get(ExternalConversationsService).deliver(data, true, AbortSignal.timeout(10000)),
+          );
+          return delivered(outcome === "ready" ? 1 : -1);
+        },
+        30000,
+        "first message settled after replacement",
       );
       if (outcome !== "ready") {
-        expect(await delivered(-1)).toBe(true);
         expect(received).toHaveLength(0);
         expect(
           await db
@@ -1006,7 +1016,6 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
         ).toEqual([]);
         return;
       }
-      expect(await delivered(1)).toBe(true);
       expect(received).toHaveLength(1);
       expect(received[0]?.action).toMatchObject({ kind: "launch", messageId });
       expect(received[0]?.placementId).not.toBe(predecessor);
@@ -1051,17 +1060,15 @@ it("holds a start across an unsent predecessor stop and the independent fresh in
       if (!provider) throw Error("Missing local target");
       const launch = provider.impl.start.bind(provider.impl);
       return vi.spyOn(provider.impl, "start").mockImplementation(async (call) => {
-        const devices = await kernel.app
-          .get(HostServiceAccess)
-          .personalDevices(
-            {
-              ...CALLER,
-              extension: "local-agents",
-              services: ["agents"],
-              hostServices: ["agents"],
-            },
-            { orgId, accountId },
-          );
+        const devices = await kernel.app.get(HostServiceAccess).personalDevices(
+          {
+            ...CALLER,
+            extension: "local-agents",
+            services: ["agents"],
+            hostServices: ["agents"],
+          },
+          { orgId, accountId },
+        );
         const device = devices.find((d) => d.deviceId === deviceId);
         if (
           device?.restartingHostServices?.includes("agents") ||
