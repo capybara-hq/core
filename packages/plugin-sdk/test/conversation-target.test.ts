@@ -4,10 +4,14 @@ import {
   assertLocalAgentSpecs,
   CONVERSATION_TARGET_EXTENSION_POINT,
   type ConversationTarget,
+  type ConversationTargetCall,
   type ConversationTargetResult,
   canonicalLocalAgentMode,
   EXTERNAL_EVENT_LIMITS,
   type ExternalEvent,
+  type LocalCommandCatalogObservation,
+  type LocalGoalObservation,
+  type LocalTargetReadCall,
   localAgentModeDigest,
   localAgentModePolicy,
   localAgentSpecs,
@@ -885,6 +889,24 @@ describe("local agent admission policy", () => {
 });
 
 describe("conversation-target@1", () => {
+  it("keeps local reads optional and bound to a person, conversation and device", () => {
+    type Legacy = Pick<
+      ConversationTarget,
+      "targets" | "start" | "send" | "answer" | "stop" | "deleted"
+    >;
+    expectTypeOf<Legacy>().toExtend<ConversationTarget>();
+    expectTypeOf<LocalTargetReadCall>().toExtend<ConversationTargetCall>();
+    expectTypeOf<LocalTargetReadCall["deviceId"]>().toEqualTypeOf<string>();
+    expectTypeOf<LocalTargetReadCall["conversationId"]>().toEqualTypeOf<string>();
+    expectTypeOf<Parameters<ConversationTarget["stop"]>[0]>().not.toExtend<LocalTargetReadCall>();
+    expectTypeOf<ConversationTarget["readLocalCommands"]>().toEqualTypeOf<
+      ((a: LocalTargetReadCall) => Promise<LocalCommandCatalogObservation>) | undefined
+    >();
+    expectTypeOf<ConversationTarget["readLocalGoal"]>().toEqualTypeOf<
+      ((a: LocalTargetReadCall) => Promise<LocalGoalObservation>) | undefined
+    >();
+  });
+
   it("has a ref constant", () => {
     expect(CONVERSATION_TARGET_EXTENSION_POINT).toBe("conversation-target@1");
   });

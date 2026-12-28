@@ -1,5 +1,7 @@
 import type { DevicePersonHandle } from "../ctx.js";
 import { strictRecord } from "../device-control-fields.js";
+import type { LocalCommandCatalogObservation } from "../local-command-catalog.js";
+import type { LocalGoalObservation } from "../local-goal-values.js";
 import type { LocalizedName } from "../plugin-package.js";
 import type { TargetLaunch } from "./local-agents.js";
 
@@ -73,8 +75,7 @@ export interface ConversationTargetInfo {
 
 /**
  * What every {@link ConversationTarget} method receives. `person` is the kernel's handle of the
- * person the call is made for (live only during the call); the plugin combines it with the call's
- * `deviceId` into a `DevicePersonScope` to reach the person's host services. For `targets` it is
+ * person the call is made for (live only during the call). For `targets` it is
  * bound to the account (any of their personal devices); for the other methods, to the
  * conversation's device.
  */
@@ -85,6 +86,16 @@ export interface ConversationTargetCall {
   /** The effective config for the org. */
   config: unknown;
   signal: AbortSignal;
+}
+
+/**
+ * Read an existing local session for its owner. The person handle is scoped to this read,
+ * conversation and device. It grants no general host access or mirror writes. Treat returned
+ * observations as untrusted data. They carry no revision and authorize no operation.
+ */
+export interface LocalTargetReadCall extends ConversationTargetCall {
+  conversationId: string;
+  deviceId: string;
 }
 
 /**
@@ -111,6 +122,10 @@ export function parseConversationTargetResult(value: unknown): ConversationTarge
 export interface ConversationTarget {
   /** The targets the person can start a conversation with, with options per personal device. */
   targets(a: ConversationTargetCall): Promise<ConversationTargetInfo[]>;
+  /** Observe the live command catalog without starting or waking a service. */
+  readLocalCommands?(a: LocalTargetReadCall): Promise<LocalCommandCatalogObservation>;
+  /** Observe the live goal separately, only on explicit request from the owner. */
+  readLocalGoal?(a: LocalTargetReadCall): Promise<LocalGoalObservation>;
   /** Starts the conversation with its first message; idempotent by `messageId`. */
   start(
     a: ConversationTargetCall & {

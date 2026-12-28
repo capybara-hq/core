@@ -24,6 +24,7 @@ import { createDb } from "../../src/db/pool.js";
 import { issuePersonHandle, revokePersonHandle } from "../../src/device-access/person-handles.js";
 import { openExtensionCli } from "../../src/extensions/cli.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
+import type { TargetMethod } from "../../src/extensions/isolated/codecs/target-wire.js";
 import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
@@ -323,7 +324,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await sub.subscribe(`cap:kernel:conv.${conversationId}`);
     const invoke = async (
       { provider }: typeof a,
-      method: Exclude<keyof ConversationTarget, "targets">,
+      method: Exclude<TargetMethod, "targets">,
       text = "third",
     ) => {
       const person = issuePersonHandle(
