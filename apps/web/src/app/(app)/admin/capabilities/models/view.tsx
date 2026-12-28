@@ -250,26 +250,24 @@ function CapabilityModelServices({
         orgId={orgId}
         meta={({ extension }, ctx) => {
           const model = modelOf.get(extension);
-          return [
-            ...(model?.status === "error"
-              ? [status("listFailed")]
-              : model?.status === "org_configured"
-                ? [status("orgConfigured")]
-                : model === undefined
-                  ? []
-                  : [status("modelCount", { count: model.models.length })]),
-            ...ctx.problem,
-          ];
+          let modelMeta: string[] = [];
+          if (model?.status === "error") modelMeta = [status("listFailed")];
+          else if (model?.status === "org_configured") modelMeta = [status("orgConfigured")];
+          else if (model !== undefined) {
+            modelMeta = [status("modelCount", { count: model.models.length })];
+          }
+          return [...modelMeta, ...ctx.problem];
         }}
-        state={(provider, ctx) =>
-          provider.enabled && modelOf.get(provider.extension)?.status === "error"
-            ? { label: status("connectionFailed"), tone: "fail" }
-            : !provider.enabled || provider.effective
-              ? undefined
-              : ctx.extension?.status === "pending_config"
-                ? { label: t("needsConfig"), tone: "warn" }
-                : { label: t("unavailable"), tone: "warn" }
-        }
+        state={(provider, ctx) => {
+          if (provider.enabled && modelOf.get(provider.extension)?.status === "error") {
+            return { label: status("connectionFailed"), tone: "fail" };
+          }
+          if (!provider.enabled || provider.effective) return undefined;
+          if (ctx.extension?.status === "pending_config") {
+            return { label: t("needsConfig"), tone: "warn" };
+          }
+          return { label: t("unavailable"), tone: "warn" };
+        }}
         actions={({ extension }, { label }) => {
           const known = extensionOf.get(extension);
           return [

@@ -60,6 +60,15 @@ function PlatformStorageRead() {
       : undefined;
   const name = extensionLabel(state ?? { name: extension }, locale);
   const enabled = state?.status === "enabled";
+  let extensionMeta: string | { text: string; tone: "warn" };
+  if (state === undefined) extensionMeta = t("storage.extensionUnknown");
+  else if (enabled) extensionMeta = t("storage.extensionEnabled");
+  else {
+    extensionMeta = {
+      text: t("storage.extensionStatus", { status: status(state.status) }),
+      tone: "warn",
+    };
+  }
   // One row of facts (provider list design 2026-12-10 §3.5): the extension's state, the
   // registration on the answering replica, the backend's connectivity; no switch (the active
   // store has no free toggle).
@@ -74,18 +83,7 @@ function PlatformStorageRead() {
               mark: { text: name, image: state?.icon ?? null },
               title: name,
               href: configurationHref,
-              meta: [
-                state === undefined
-                  ? t("storage.extensionUnknown")
-                  : enabled
-                    ? t("storage.extensionEnabled")
-                    : {
-                        text: t("storage.extensionStatus", { status: status(state.status) }),
-                        tone: "warn",
-                      },
-                t("storage.registered"),
-                t("storage.backendUnchecked"),
-              ],
+              meta: [extensionMeta, t("storage.registered"), t("storage.backendUnchecked")],
               // the extension's state not known (its read failed): no state word to claim
               ...(state === undefined
                 ? {}

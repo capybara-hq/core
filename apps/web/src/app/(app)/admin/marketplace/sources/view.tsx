@@ -151,6 +151,121 @@ function hostPath(url: string): string {
   }
 }
 
+type SourcesT = ReturnType<typeof useTranslations<"catalog.admin.marketplaces">>;
+
+function sourceSummary(
+  source: Marketplace,
+  errorSentence: string | null,
+  timeZone: string | undefined,
+  t: SourcesT,
+): string | null {
+  if (!source.enabled) return null;
+  if (errorSentence !== null) return errorSentence;
+  if (source.lastStatus === "never") return null;
+  return t("statusValue.summary", {
+    n: source.entryCount,
+    at: source.lastRefreshedAt ? formatDateTime(source.lastRefreshedAt, "full", timeZone) : "—",
+  });
+}
+
+function sourceState(
+  source: Marketplace,
+  t: SourcesT,
+): { label: string; tone: "muted" | "fail" | "ok" } {
+  if (!source.enabled) return { label: t("disabled"), tone: "muted" };
+  if (source.lastStatus === "error") return { label: t("statusValue.failed"), tone: "fail" };
+  if (source.lastStatus === "never") return { label: t("statusValue.never"), tone: "muted" };
+  return { label: t("statusValue.ok"), tone: "ok" };
+}
+
+function sourceMeta(
+  source: Marketplace,
+  skippedCount: number,
+  t: SourcesT,
+): (string | { label: string; tone: "warn" })[] {
+  const git = source.form === "git";
+  const items: (string | { label: string; tone: "warn" })[] = [
+    t(git ? "formGit" : "formHttp"),
+    hostPath(source.url),
+  ];
+  if (git) items.push(t("gitInfo", { ref: source.ref ?? t("defaultBranch") }));
+  if (git && source.lastCommit !== null) {
+    items.push(t("lastCommit", { commit: shortCommit(source.lastCommit) }));
+  }
+  if (skippedCount > 0) {
+    items.push({ label: t("skipped.title", { n: skippedCount }), tone: "warn" });
+  }
+  return items;
+}
+
+function SourceDetailsDialog({
+  open,
+  onOpenChange,
+  title,
+  mirrors,
+  tokenNote,
+  errorSentence,
+  raw,
+  skipped,
+  t,
+}: {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  title: string;
+  mirrors: string[];
+  tokenNote: string | null;
+  errorSentence: string | null;
+  raw: string;
+  skipped: NonNullable<Marketplace["skipped"]>;
+  t: SourcesT;
+}) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={t("detailsTitle", { name: title })}
+      size={640}
+      footer={
+        <Button variant="primary" onClick={() => onOpenChange(false)}>
+          {t("close")}
+        </Button>
+      }
+    >
+      <Stack gap={12}>
+        {mirrors.length > 0 && (
+          <Text variant="small" tone="muted">{`${t("mirrors")}: ${mirrors.join(", ")}`}</Text>
+        )}
+        {tokenNote !== null && (
+          <Text variant="small" tone="muted">
+            {tokenNote}
+          </Text>
+        )}
+        {errorSentence !== null && (
+          <ErrorDetail summary={errorSentence} {...(raw !== "" ? { detail: raw } : {})} />
+        )}
+        {skipped.length > 0 && (
+          <Stack gap={4}>
+            <Text variant="small" tone="warn">
+              {t("skipped.title", { n: skipped.length })}
+            </Text>
+            {skipped.map((x, i) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat; the list is static
+              <Text key={i} variant="small" tone="muted">
+                {t("skipped.line", {
+                  name: x.name,
+                  reason: t.has(`skipped.reasons.${x.reason}`)
+                    ? t(`skipped.reasons.${x.reason}`)
+                    : x.reason,
+                })}
+              </Text>
+            ))}
+          </Stack>
+        )}
+      </Stack>
+    </Dialog>
+  );
+}
+
 /**
  * One marketplace source (spec §5.5.3). The official source and a config-managed one are
  * read-only (no Edit / Delete). The card's switch is enable / disable; Refresh now is the primary.
@@ -176,7 +291,6 @@ function SourceCard({
   // Set by the deployment config: only the switch and the refresh work
   const locked = builtin || source.managed === "config";
   const title = builtin ? t("official") : source.name;
-  const git = source.form === "git";
   const listKey = marketplacesQuery().queryKey;
 
   const update = useAppMutation({
@@ -219,50 +333,32 @@ function SourceCard({
   const raw = source.lastStatus === "error" ? (source.lastError ?? "") : "";
   const errorSentence =
     source.lastStatus === "error" ? t(`statusValue.errors.${marketplaceErrorKind(raw)}`) : null;
-  const note = builtin ? (offline ? t("offline") : t("officialNote")) : null;
+  let note: string | null = null;
+  if (builtin) note = offline ? t("offline") : t("officialNote");
   // The state is a short label at the head's right; what it means (the entry count and the last
   // refresh, or the error sentence) leads the description, so the name keeps the head's width.
   // The raw text and the skipped lines are in the Details dialog.
-  const summary = !source.enabled
-    ? null
-    : errorSentence !== null
-      ? errorSentence
-      : source.lastStatus === "never"
-        ? null
-        : t("statusValue.summary", {
-            n: source.entryCount,
-            at: source.lastRefreshedAt
-              ? formatDateTime(source.lastRefreshedAt, "full", timeZone)
-              : "—",
-          });
+  const summary = sourceSummary(source, errorSentence, timeZone, t);
   const description = [summary, note, source.managed === "config" ? t("managed") : null]
     .filter((x): x is string => x !== null)
     .join(" ");
 
-  const state = !source.enabled
-    ? { label: t("disabled"), tone: "muted" as const }
-    : source.lastStatus === "error"
-      ? { label: t("statusValue.failed"), tone: "fail" as const }
-      : source.lastStatus === "never"
-        ? { label: t("statusValue.never"), tone: "muted" as const }
-        : { label: t("statusValue.ok"), tone: "ok" as const };
-
+  const state = sourceState(source, t);
   const mirrors = source.mirrors;
-  const tokenNote =
-    source.managed === "config"
-      ? t(source.hasToken ? "managedTokenSet" : "managedTokenUnset")
-      : null;
-  const menu: MenuItem[] = [
-    ...(errorSentence !== null || skipped.length > 0 || mirrors.length > 0 || tokenNote !== null
-      ? [{ label: t("details"), onSelect: () => setDetails(true) }]
-      : []),
-    ...(locked
-      ? []
-      : [
-          { label: t("edit"), onSelect: onEdit },
-          { label: t("remove"), danger: true, onSelect: () => setConfirm(true) },
-        ]),
-  ];
+  let tokenNote: string | null = null;
+  if (source.managed === "config") {
+    tokenNote = t(source.hasToken ? "managedTokenSet" : "managedTokenUnset");
+  }
+  const hasDetails =
+    errorSentence !== null || skipped.length > 0 || mirrors.length > 0 || tokenNote !== null;
+  const menu: MenuItem[] = [];
+  if (hasDetails) menu.push({ label: t("details"), onSelect: () => setDetails(true) });
+  if (!locked) {
+    menu.push(
+      { label: t("edit"), onSelect: onEdit },
+      { label: t("remove"), danger: true, onSelect: () => setConfirm(true) },
+    );
+  }
 
   return (
     <>
@@ -270,17 +366,7 @@ function SourceCard({
         avatar={{ icon: "store" }}
         title={title}
         {...(description !== "" ? { description } : {})}
-        meta={[
-          t(git ? "formGit" : "formHttp"),
-          hostPath(source.url),
-          ...(git ? [t("gitInfo", { ref: source.ref ?? t("defaultBranch") })] : []),
-          ...(git && source.lastCommit !== null
-            ? [t("lastCommit", { commit: shortCommit(source.lastCommit) })]
-            : []),
-          ...(skipped.length > 0
-            ? [{ label: t("skipped.title", { n: skipped.length }), tone: "warn" as const }]
-            : []),
-        ]}
+        meta={sourceMeta(source, skipped.length, t)}
         state={state}
         toggle={{
           label: t("enabledLabel", { name: title }),
@@ -300,49 +386,17 @@ function SourceCard({
           : {})}
         {...(menu.length > 0 ? { menu } : {})}
       />
-      <Dialog
+      <SourceDetailsDialog
         open={details}
         onOpenChange={setDetails}
-        title={t("detailsTitle", { name: title })}
-        size={640}
-        footer={
-          <Button variant="primary" onClick={() => setDetails(false)}>
-            {t("close")}
-          </Button>
-        }
-      >
-        <Stack gap={12}>
-          {mirrors.length > 0 && (
-            <Text variant="small" tone="muted">{`${t("mirrors")}: ${mirrors.join(", ")}`}</Text>
-          )}
-          {tokenNote !== null && (
-            <Text variant="small" tone="muted">
-              {tokenNote}
-            </Text>
-          )}
-          {errorSentence !== null && (
-            <ErrorDetail summary={errorSentence} {...(raw !== "" ? { detail: raw } : {})} />
-          )}
-          {skipped.length > 0 && (
-            <Stack gap={4}>
-              <Text variant="small" tone="warn">
-                {t("skipped.title", { n: skipped.length })}
-              </Text>
-              {skipped.map((x, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: names may repeat; the list is static
-                <Text key={i} variant="small" tone="muted">
-                  {t("skipped.line", {
-                    name: x.name,
-                    reason: t.has(`skipped.reasons.${x.reason}`)
-                      ? t(`skipped.reasons.${x.reason}`)
-                      : x.reason,
-                  })}
-                </Text>
-              ))}
-            </Stack>
-          )}
-        </Stack>
-      </Dialog>
+        title={title}
+        mirrors={mirrors}
+        tokenNote={tokenNote}
+        errorSentence={errorSentence}
+        raw={raw}
+        skipped={skipped}
+        t={t}
+      />
       {!locked && (
         <DangerConfirm
           open={confirm}

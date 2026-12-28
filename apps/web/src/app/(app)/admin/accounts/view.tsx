@@ -18,7 +18,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { FormError } from "../../../../components/form-error";
 import { NoAccess } from "../../../../components/NoAccess";
@@ -221,6 +221,74 @@ function Accounts({
   const hasNext = p.paging.hasNext === true;
   const columns = accountColumns(t);
   const count = countOf(answer);
+  let erasureMissingText: string;
+  if (!erasureEnabled) erasureMissingText = t("erasure.off");
+  else if (hasNext) erasureMissingText = t("erasure.nextPage");
+  else erasureMissingText = t("erasure.missing");
+
+  let erasureDialog: ReactNode = null;
+  if (receipt) {
+    erasureDialog = <ErasureStatus id={receipt} onClose={closeErasure} />;
+  } else if (eraseTarget) {
+    erasureDialog = (
+      <Dialog
+        open={eraseStepUp.dialog === null}
+        danger
+        initialFocus="cancel"
+        title={t("erasure.confirm", { name: eraseTarget.displayName })}
+        onOpenChange={(open) => {
+          if (!open && !erase.isPending) closeErasure();
+        }}
+        footer={
+          <>
+            <Button variant="ghost" disabled={erase.isPending} onClick={closeErasure}>
+              {t("erasure.cancel")}
+            </Button>
+            <Button
+              variant="danger-solid"
+              loading={erase.isPending}
+              onClick={() => void eraseStepUp.submit(eraseTarget.id)}
+            >
+              {t("erasure.action")}
+            </Button>
+          </>
+        }
+      >
+        <Stack gap={8}>
+          <Text variant="prose">{t("erasure.warning")}</Text>
+          {eraseError !== undefined && <FormError message={eraseError} />}
+        </Stack>
+      </Dialog>
+    );
+  } else if (eraseAccount) {
+    erasureDialog = (
+      <Dialog
+        open
+        title={t("erasure.action")}
+        onOpenChange={(open) => {
+          if (!open) closeErasure();
+        }}
+        footer={
+          <>
+            <Button variant="ghost" onClick={closeErasure}>
+              {t("erasure.close")}
+            </Button>
+            {erasureEnabled && hasNext && (
+              <Button
+                loading={p.paging.loading === true}
+                onClick={() => p.paging.onPage(p.paging.page + 1)}
+              >
+                {t("erasure.find")}
+              </Button>
+            )}
+          </>
+        }
+      >
+        <Text variant="prose">{erasureMissingText}</Text>
+        {p.paging.error && <FormError message={p.paging.error.message ?? ""} />}
+      </Dialog>
+    );
+  }
   return (
     <ListPage
       header={{
@@ -284,66 +352,7 @@ function Accounts({
       />
       {eraseStepUp.dialog}
       {disableStepUp.dialog}
-      {receipt ? (
-        <ErasureStatus id={receipt} onClose={closeErasure} />
-      ) : eraseTarget ? (
-        <Dialog
-          open={eraseStepUp.dialog === null}
-          danger
-          initialFocus="cancel"
-          title={t("erasure.confirm", { name: eraseTarget.displayName })}
-          onOpenChange={(open) => {
-            if (!open && !erase.isPending) closeErasure();
-          }}
-          footer={
-            <>
-              <Button variant="ghost" disabled={erase.isPending} onClick={closeErasure}>
-                {t("erasure.cancel")}
-              </Button>
-              <Button
-                variant="danger-solid"
-                loading={erase.isPending}
-                onClick={() => void eraseStepUp.submit(eraseTarget.id)}
-              >
-                {t("erasure.action")}
-              </Button>
-            </>
-          }
-        >
-          <Stack gap={8}>
-            <Text variant="prose">{t("erasure.warning")}</Text>
-            {eraseError !== undefined && <FormError message={eraseError} />}
-          </Stack>
-        </Dialog>
-      ) : eraseAccount ? (
-        <Dialog
-          open
-          title={t("erasure.action")}
-          onOpenChange={(open) => {
-            if (!open) closeErasure();
-          }}
-          footer={
-            <>
-              <Button variant="ghost" onClick={closeErasure}>
-                {t("erasure.close")}
-              </Button>
-              {erasureEnabled && hasNext && (
-                <Button
-                  loading={p.paging.loading === true}
-                  onClick={() => p.paging.onPage(p.paging.page + 1)}
-                >
-                  {t("erasure.find")}
-                </Button>
-              )}
-            </>
-          }
-        >
-          <Text variant="prose">
-            {t(!erasureEnabled ? "erasure.off" : hasNext ? "erasure.nextPage" : "erasure.missing")}
-          </Text>
-          {p.paging.error && <FormError message={p.paging.error.message ?? ""} />}
-        </Dialog>
-      ) : null}
+      {erasureDialog}
       {eraseTarget === undefined && eraseError !== undefined && <FormError message={eraseError} />}
       {pending !== null && disableStepUp.dialog === null && (
         <ConfirmDialog
@@ -456,6 +465,12 @@ function ErasureStatus({ id, onClose }: { id: string; onClose(): void }) {
     refetchInterval: (q) => (q.state.error || q.state.data?.stage === "done" ? false : 5000),
   });
   const data = query.data;
+  let statusText: string;
+  if (!data) statusText = t("loading");
+  else if (data.stage === "done") statusText = t("done");
+  else if (data.blockedReason) statusText = t("blocked");
+  else if (data.stage === "pending") statusText = t("pending");
+  else statusText = t("running");
   return (
     <Dialog
       open
@@ -473,19 +488,7 @@ function ErasureStatus({ id, onClose }: { id: string; onClose(): void }) {
         {query.error ? (
           <FormError message={message(query.error)} />
         ) : (
-          <Text variant="prose">
-            {data
-              ? t(
-                  data.stage === "done"
-                    ? "done"
-                    : data.blockedReason
-                      ? "blocked"
-                      : data.stage === "pending"
-                        ? "pending"
-                        : "running",
-                )
-              : t("loading")}
-          </Text>
+          <Text variant="prose">{statusText}</Text>
         )}
         {!query.error && data?.blockedReason && <Text variant="small">{data.blockedReason}</Text>}
         {!query.error && data?.blockedReason && isErasureDispositionBlocker(data.blockedReason) && (

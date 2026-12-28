@@ -9,6 +9,7 @@ import {
   useToast,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
+import type { ReactNode } from "react";
 import { ErrorFrame } from "../../../../components/ErrorFrame";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useOrgCapabilityFrame } from "../../../../components/org-capabilities/frame";
@@ -46,53 +47,59 @@ function TriggerSources({ orgId }: { orgId: string }) {
   const frame = useOrgCapabilityFrame("triggerSources");
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
   const settings = read.kind === "ready" ? read.data : null;
+  let content: ReactNode;
+  if (read.kind === "loading") {
+    content = <FormSection id="trigger-sources" title={t("title")} loading={{ providers: 2 }} />;
+  } else if (settings === null || settings.items.length === 0) {
+    content = (
+      <EmptyState
+        text={t("empty")}
+        action={<LinkButton href="/plugins/extensions">{t("extensions")}</LinkButton>}
+      />
+    );
+  } else {
+    content = (
+      <FormSection id="trigger-sources" title={t("title")} flush>
+        <ProviderList
+          label={t("title")}
+          rows={settings.items.map((item) => {
+            const name = item.name[locale];
+            const paused = item.enabled && !item.platformAllowed;
+            return {
+              id: item.source,
+              mark: { text: name },
+              title: name,
+              href: extensionHref({ plugin: item.source }),
+              ...(item.platformAllowed
+                ? {}
+                : { meta: [{ text: t("paused"), tone: "warn" as const }] }),
+              ...(paused
+                ? { state: { label: platform("unavailable"), tone: "warn" as const } }
+                : {}),
+              toggle: {
+                checked: item.enabled,
+                label: t("switch", { name }),
+                disabled: save.isPending,
+                onChange: (enabled: boolean) => {
+                  const off = settings.off.filter((source) => source !== item.source);
+                  save.mutate(enabled ? off : [...off, item.source], {
+                    onError: (error) => toast.error(errorMessage(error)),
+                  });
+                },
+              },
+            };
+          })}
+        />
+      </FormSection>
+    );
+  }
   return (
     <SettingsPage
       nav={frame.nav}
       activeNav={frame.activeNav}
       header={{ path: frame.path, title: frame.title, description: t("description") }}
     >
-      {read.kind === "loading" ? (
-        <FormSection id="trigger-sources" title={t("title")} loading={{ providers: 2 }} />
-      ) : settings === null || settings.items.length === 0 ? (
-        <EmptyState
-          text={t("empty")}
-          action={<LinkButton href="/plugins/extensions">{t("extensions")}</LinkButton>}
-        />
-      ) : (
-        <FormSection id="trigger-sources" title={t("title")} flush>
-          <ProviderList
-            label={t("title")}
-            rows={settings.items.map((item) => {
-              const name = item.name[locale];
-              const paused = item.enabled && !item.platformAllowed;
-              return {
-                id: item.source,
-                mark: { text: name },
-                title: name,
-                href: extensionHref({ plugin: item.source }),
-                ...(item.platformAllowed
-                  ? {}
-                  : { meta: [{ text: t("paused"), tone: "warn" as const }] }),
-                ...(paused
-                  ? { state: { label: platform("unavailable"), tone: "warn" as const } }
-                  : {}),
-                toggle: {
-                  checked: item.enabled,
-                  label: t("switch", { name }),
-                  disabled: save.isPending,
-                  onChange: (enabled: boolean) => {
-                    const off = settings.off.filter((source) => source !== item.source);
-                    save.mutate(enabled ? off : [...off, item.source], {
-                      onError: (error) => toast.error(errorMessage(error)),
-                    });
-                  },
-                },
-              };
-            })}
-          />
-        </FormSection>
-      )}
+      {content}
     </SettingsPage>
   );
 }

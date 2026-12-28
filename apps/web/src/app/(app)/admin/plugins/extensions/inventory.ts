@@ -38,6 +38,11 @@ const blockedStates: readonly ExtensionStatus[] = [
   "pending_approval",
 ];
 
+function statusRank(status: ExtensionStatus, reason: ExtensionStatus | null): number {
+  if (blockedStates.includes(status)) return 0;
+  return reason === "pending_config" ? 1 : 2;
+}
+
 /** Render a known status category, independent of raw loader errors or replica details. */
 function diagnostic(extension: InventoryExtension): ExtensionStatus | null {
   return extension.status === "enabled" || extension.status === "disabled"
@@ -61,7 +66,7 @@ export function extensionInventory(
         icon: extension.icon ?? null,
         status,
         diagnostic: reason,
-        rank: blockedStates.includes(status) ? 0 : reason === "pending_config" ? 1 : 2,
+        rank: statusRank(status, reason),
         packages: [...new Set(extensionSourceIds(extension))].map((id) => {
           const item = byId.get(id);
           return {

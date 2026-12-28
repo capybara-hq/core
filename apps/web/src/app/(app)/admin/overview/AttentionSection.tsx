@@ -15,7 +15,7 @@ import {
 } from "@capybara-hq/design";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { type CursorSlice, useCursorPages } from "../../../../components/cursor-pages";
 import { useDestructiveStepUp } from "../../../../components/use-destructive-step-up";
 import {
@@ -55,12 +55,12 @@ const MORE_HREF: Record<Exclude<AttentionSource, "outbox" | "queue">, string> = 
 };
 
 /** The reason words of an extension (spec §6.1): `config` is missing config while pending, else invalid. */
-const reasonOf = (e: AttentionExtension, t: T): string =>
-  e.reason === "config"
-    ? e.status === "pending_config"
-      ? t("reasons.missingConfig")
-      : t("reasons.invalidConfig")
-    : t(`reasons.${e.reason}`);
+function reasonOf(e: AttentionExtension, t: T): string {
+  if (e.reason === "config") {
+    return e.status === "pending_config" ? t("reasons.missingConfig") : t("reasons.invalidConfig");
+  }
+  return t(`reasons.${e.reason}`);
+}
 
 /**
  * 待处理 (spec §6.1): one section with up to six groups, each only when it has rows: the inbox by
@@ -241,29 +241,41 @@ function AttentionGroups({
   // A group shows when it has rows, or when its list could not be read (it says so).
   const shown = groups.filter((g) => g.rows.length > 0 || unavailable.has(g.source));
   // A failed read (not a source the kernel reported) can be read again from its group.
-  const retryOf = (g: { source: string }) =>
-    g.source === "inbox"
-      ? inbox === null
-        ? retryInbox
-        : null
-      : read === null
-        ? retryAttention
-        : g.source === "outbox" && deadFailed
-          ? () => void dead.refetch()
-          : null;
+  const retryOf = (g: { source: string }) => {
+    if (g.source === "inbox") return inbox === null ? retryInbox : null;
+    if (read === null) return retryAttention;
+    if (g.source === "outbox" && deadFailed) return () => void dead.refetch();
+    return null;
+  };
   if (shown.length === 0) return <EmptyState size="panel" text={t("empty")} />;
   return shown.map((g) => {
     const retry = retryOf(g);
-    const actions =
-      retry !== null ? (
+    let actions: ReactNode = null;
+    if (retry !== null) {
+      actions = (
         <Button density="dense" onClick={retry}>
           {t("retry")}
         </Button>
-      ) : g.id === "inbox" ? (
+      );
+    } else if (g.id === "inbox") {
+      actions = (
         <LinkButton href="/admin/inbox" density="dense">
           {t("viewInbox")}
         </LinkButton>
-      ) : null;
+      );
+    }
+    let content: ReactNode;
+    if (unavailable.has(g.source)) {
+      content = (
+        <Text variant="prose" tone="muted">
+          {t("unavailable")}
+        </Text>
+      );
+    } else if (g.id === "outbox") {
+      content = <OutboxDeadList label={g.title} summary={attention.outbox} dead={dead} t={t} />;
+    } else {
+      content = <ItemList label={g.title} rows={g.rows} />;
+    }
     return (
       <Subsection
         key={g.id}
@@ -271,15 +283,7 @@ function AttentionGroups({
         variant="divided"
         {...(actions !== null ? { actions } : {})}
       >
-        {unavailable.has(g.source) ? (
-          <Text variant="prose" tone="muted">
-            {t("unavailable")}
-          </Text>
-        ) : g.id === "outbox" ? (
-          <OutboxDeadList label={g.title} summary={attention.outbox} dead={dead} t={t} />
-        ) : (
-          <ItemList label={g.title} rows={g.rows} />
-        )}
+        {content}
       </Subsection>
     );
   });

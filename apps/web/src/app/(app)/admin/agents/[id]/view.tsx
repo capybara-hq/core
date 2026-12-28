@@ -24,7 +24,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
 import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
@@ -234,12 +234,14 @@ type DetailT = ReturnType<typeof useTranslations<"adminItems.agents.detail">>;
  * the slug, and its state: active plain, disabled and needs-config in `warn` (never called then).
  */
 function connectorRow(c: AdminAgentConnector, t: DetailT): ItemListRow {
-  const status =
-    c.status === "disabled"
-      ? { label: t("connectorStatus.disabled"), tone: "warn" as const }
-      : c.setup === "needs_config"
-        ? { label: t("connectorStatus.needsConfig"), tone: "warn" as const }
-        : { label: t("connectorStatus.active") };
+  let status: ItemListRow["status"];
+  if (c.status === "disabled") {
+    status = { label: t("connectorStatus.disabled"), tone: "warn" as const };
+  } else if (c.setup === "needs_config") {
+    status = { label: t("connectorStatus.needsConfig"), tone: "warn" as const };
+  } else {
+    status = { label: t("connectorStatus.active") };
+  }
   return {
     id: c.id,
     mark: { text: c.name, image: c.icon },
@@ -398,6 +400,33 @@ function TransferDialog({ agent, onClose }: { agent: AdminAgentDetail; onClose()
   const owner = agent.ownerAccountId;
   const value = picked ?? (members.some((m) => m.account.id === owner) ? owner : "");
   const error = transfer.error ? errorMessage(transfer.error) : null;
+  let body: ReactNode;
+  if (membersQ.data === undefined && membersQ.error === null) {
+    body = <Skeleton rows={2} />;
+  } else if (membersQ.data === undefined) {
+    body = <FormError message={errorMessage(membersQ.error)} />;
+  } else if (members.length === 0) {
+    body = <EmptyState size="panel" text={t("none")} />;
+  } else {
+    body = (
+      <Field label={t("owner")} help={t("help", { org: agent.orgName })}>
+        <Select
+          value={value}
+          onChange={(e) => setPicked(e.target.value)}
+          options={[
+            ...(value === "" ? [{ value: "", label: "—" }] : []),
+            ...members.map((m) => ({
+              value: m.account.id,
+              label: m.account.email
+                ? `${m.account.displayName} · ${m.account.email}`
+                : m.account.displayName,
+              person: { avatarUrl: m.account.avatarUrl },
+            })),
+          ]}
+        />
+      </Field>
+    );
+  }
   return (
     <Dialog
       open
@@ -424,30 +453,7 @@ function TransferDialog({ agent, onClose }: { agent: AdminAgentDetail; onClose()
         </>
       }
     >
-      {membersQ.data === undefined && membersQ.error === null ? (
-        <Skeleton rows={2} />
-      ) : membersQ.data === undefined ? (
-        <FormError message={errorMessage(membersQ.error)} />
-      ) : members.length === 0 ? (
-        <EmptyState size="panel" text={t("none")} />
-      ) : (
-        <Field label={t("owner")} help={t("help", { org: agent.orgName })}>
-          <Select
-            value={value}
-            onChange={(e) => setPicked(e.target.value)}
-            options={[
-              ...(value === "" ? [{ value: "", label: "—" }] : []),
-              ...members.map((m) => ({
-                value: m.account.id,
-                label: m.account.email
-                  ? `${m.account.displayName} · ${m.account.email}`
-                  : m.account.displayName,
-                person: { avatarUrl: m.account.avatarUrl },
-              })),
-            ]}
-          />
-        </Field>
-      )}
+      {body}
       {error !== null && <FormError message={error} />}
     </Dialog>
   );

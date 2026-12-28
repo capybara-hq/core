@@ -10,7 +10,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useCatalogErrorLines } from "../../../../components/CatalogParts";
 import { NoAccess } from "../../../../components/NoAccess";
 import { useRouter } from "../../../../i18n/navigation";
@@ -86,12 +86,13 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   const eq = marketplaceEntriesQuery(sourceId, query);
   const entries = useQuery({ ...eq, retryOnMount: retryOnMountOf(eq.queryKey) });
   const reload = () => void entries.refetch();
-  const state =
-    entries.data !== undefined
-      ? ({ kind: "ready", data: entries.data } as const)
-      : entries.error
-        ? ({ kind: "error" } as const)
-        : ({ kind: "loading" } as const);
+  let state:
+    | { kind: "ready"; data: NonNullable<typeof entries.data> }
+    | { kind: "error" }
+    | { kind: "loading" };
+  if (entries.data !== undefined) state = { kind: "ready", data: entries.data };
+  else if (entries.error) state = { kind: "error" };
+  else state = { kind: "loading" };
   const mq = marketplacesQuery();
   const sources = useQuery({ ...mq, retryOnMount: retryOnMountOf(mq.queryKey) }).data?.items;
   const [notice, setNotice] = useState<Notice>();
@@ -140,43 +141,44 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
     return s.git.ref !== undefined ? t("gitFollows", { ref: s.git.ref }) : t("gitFollowsDefault");
   };
 
-  const versionText = (e: MarketplaceEntry) =>
-    e.compatible
-      ? (e.version ?? t("noVersion"))
-      : t("incompatible", {
-          version: e.version == null ? t("noVersion") : versionLabel(e.version),
-        });
+  const versionText = (e: MarketplaceEntry) => {
+    if (e.compatible) return e.version ?? t("noVersion");
+    return t("incompatible", {
+      version: e.version == null ? t("noVersion") : versionLabel(e.version),
+    });
+  };
   const metaOf = (e: MarketplaceEntry): (string | { label: string; tone: "warn" })[] => {
     const note = sourceNote(e);
+    const permissionMeta: (string | { label: string; tone: "warn" })[] = [];
+    if (e.permissions === null) {
+      permissionMeta.push(t("permissionsNone"));
+    } else {
+      permissionMeta.push(t("permissionsCount", { n: e.permissions.keys.length }));
+      if (e.permissions.sensitive.length > 0) {
+        permissionMeta.push({
+          label: t("permissionsSensitive", { n: e.permissions.sensitive.length }),
+          tone: "warn" as const,
+        });
+      }
+    }
     return [
       e.sourceName,
       ...("path" in e.source ? [] : [marketplaceSourceText(e.source)]),
       ...(note !== null ? [note] : []),
       // the version is in the state or the action, unless it is incompatible or unnamed
       ...(!e.compatible || e.version === null ? [versionText(e)] : []),
-      ...(e.permissions === null
-        ? [t("permissionsNone")]
-        : [
-            t("permissionsCount", { n: e.permissions.keys.length }),
-            ...(e.permissions.sensitive.length > 0
-              ? [
-                  {
-                    label: t("permissionsSensitive", { n: e.permissions.sensitive.length }),
-                    tone: "warn" as const,
-                  },
-                ]
-              : []),
-          ]),
+      ...permissionMeta,
     ];
   };
-  const importLabel = (e: MarketplaceEntry) =>
-    e.contentChanged
-      ? t("importChanged", {
-          version: e.version == null ? t("noVersion") : versionLabel(e.version),
-        })
-      : e.version === null
-        ? t("import")
-        : t("importVersion", { version: versionLabel(e.version) });
+  const importLabel = (e: MarketplaceEntry) => {
+    if (e.contentChanged) {
+      return t("importChanged", {
+        version: e.version == null ? t("noVersion") : versionLabel(e.version),
+      });
+    }
+    if (e.version === null) return t("import");
+    return t("importVersion", { version: versionLabel(e.version) });
+  };
   /** Deprecation includes the marketplace’s reason when provided. */
   const deprecatedLabel = (e: MarketplaceEntry) => {
     const version = e.version === null ? t("noVersion") : versionLabel(e.version);
@@ -238,11 +240,10 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
         },
       };
     }
-    const label = imported(o)
-      ? t("adopted", { version: v })
-      : !o.compatible
-        ? t("incompatible", { version: v })
-        : t("importVersion", { version: v });
+    let label: string;
+    if (imported(o)) label = t("adopted", { version: v });
+    else if (!o.compatible) label = t("incompatible", { version: v });
+    else label = t("importVersion", { version: v });
     return { label, disabled: true, onSelect: () => {} };
   };
   /**
@@ -257,18 +258,19 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   const menuOf = ({ latest: e, others: all }: MarketplacePlugin): MenuItem[] => {
     const action = actionOf(e);
     const others = othersOf(e, all);
-    return [
-      ...(!e.importable
-        ? [{ label: reasonOf(e), disabled: true, onSelect: () => {} }]
-        : !e.compatible
-          ? [{ label: t("noCompatible"), disabled: true, onSelect: () => {} }]
-          : []),
-      ...(e.adopted !== null && action?.label !== t("view")
-        ? [{ label: t("view"), href: viewHref(e.adopted.itemId) }]
-        : []),
-      ...(others.length > 0 ? [{ label: t("otherVersions"), submenu: others.map(otherItem) }] : []),
-      ...(e.homepage !== null ? [{ label: t("homepage"), href: e.homepage }] : []),
-    ];
+    const items: MenuItem[] = [];
+    if (!e.importable) items.push({ label: reasonOf(e), disabled: true, onSelect: () => {} });
+    else if (!e.compatible) {
+      items.push({ label: t("noCompatible"), disabled: true, onSelect: () => {} });
+    }
+    if (e.adopted !== null && action?.label !== t("view")) {
+      items.push({ label: t("view"), href: viewHref(e.adopted.itemId) });
+    }
+    if (others.length > 0) {
+      items.push({ label: t("otherVersions"), submenu: others.map(otherItem) });
+    }
+    if (e.homepage !== null) items.push({ label: t("homepage"), href: e.homepage });
+    return items;
   };
   const stateOf = (e: MarketplaceEntry) => {
     if (!e.importable) return { label: reasonOf(e), tone: "warn" as const };
@@ -286,35 +288,38 @@ function Catalog({ initial }: { initial: { sourceId: string; q: string } }) {
   };
 
   const filtering = sourceId !== "" || query !== "";
-  const callout =
-    notice !== undefined
-      ? {
-          tone: "fail" as const,
-          children: (
-            <Stack gap={4}>
-              <Text tone="fail">{notice.message}</Text>
-              {notice.extra.map((m) => (
-                <Text key={m} variant="small" tone="fail">
-                  {m}
-                </Text>
-              ))}
-            </Stack>
-          ),
-        }
-      : truncated
-        ? { tone: "warn" as const, children: t("truncated") }
-        : undefined;
-  const empty =
-    state.kind === "error"
-      ? {
-          text: t("loadFailed"),
-          action: { label: t("retry"), variant: "default" as const, onSelect: reload },
-        }
-      : state.kind === "ready" && rows.length === 0
-        ? filtering
-          ? { text: t("noResults") }
-          : { text: t("empty") }
-        : undefined;
+  let callout:
+    | { tone: "fail"; children: ReactNode }
+    | { tone: "warn"; children: string }
+    | undefined;
+  if (notice !== undefined) {
+    callout = {
+      tone: "fail",
+      children: (
+        <Stack gap={4}>
+          <Text tone="fail">{notice.message}</Text>
+          {notice.extra.map((m) => (
+            <Text key={m} variant="small" tone="fail">
+              {m}
+            </Text>
+          ))}
+        </Stack>
+      ),
+    };
+  } else if (truncated) {
+    callout = { tone: "warn", children: t("truncated") };
+  }
+  let empty:
+    | { text: string; action?: { label: string; variant: "default"; onSelect(): void } }
+    | undefined;
+  if (state.kind === "error") {
+    empty = {
+      text: t("loadFailed"),
+      action: { label: t("retry"), variant: "default", onSelect: reload },
+    };
+  } else if (state.kind === "ready" && rows.length === 0) {
+    empty = { text: filtering ? t("noResults") : t("empty") };
+  }
 
   return (
     <ListPage

@@ -384,17 +384,15 @@ function AdminPlugins({
             rowHeight="roomy"
             onOpen={(i) => router.push(`/admin/plugins/${encodeURIComponent(i.id)}`)}
             rowMenu={(i) => {
+              if (i.pending) return [{ label: t("rowConfirm"), href: "/admin/plugins/pending" }];
               const to = updatableTo(i);
-              return i.pending
-                ? [{ label: t("rowConfirm"), href: "/admin/plugins/pending" }]
-                : to !== null
-                  ? [
-                      {
-                        label: t("detail.actions.update", { version: versionLabel(to.version) }),
-                        onSelect: () => void update(i, to),
-                      },
-                    ]
-                  : [];
+              if (to === null) return [];
+              return [
+                {
+                  label: t("detail.actions.update", { version: versionLabel(to.version) }),
+                  onSelect: () => void update(i, to),
+                },
+              ];
             }}
             empty={{ title: t("noResults") }}
             {...(needle !== "" || capability !== "all"
