@@ -8,6 +8,10 @@ import { TARGET_POINT } from "../../src/conversations/external/external-calls.js
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { createConversationTx } from "../../src/conversations/external/service/create.js";
 import { hasTitleAuthority } from "../../src/conversations/external/service/title-authority.js";
+import {
+  claimLocalTitle,
+  recheckLocalTitleClaim,
+} from "../../src/conversations/external/service/title-claim.js";
 import { hasSettledTitleAuthority } from "../../src/conversations/external/service/title-postclaim.js";
 import type { LocalTitleCandidate } from "../../src/db/kernel-schema.js";
 import { mirrorDecision } from "../../src/device-access/host-decisions.js";
@@ -501,5 +505,139 @@ it("rejects a changed binding, a closed device ceiling and a revoked original mo
       .where("id", "=", modeId)
       .execute();
     expect(await recheck()).toBe(false);
+  });
+});
+
+async function claimFixture(fault?: "legacy" | "mode" | "turn" | "fragment" | "missing") {
+  const f = await settledAdmission();
+  const { id, turnId, modeId, treeId, sealed, conversation } = f;
+  const candidate = fault === "legacy" ? sealed : { ...sealed, rollout: "first_exchange" as const };
+  const key = { orgId, accountId, conversationId: id, turnId };
+  const deps = { db, txHost: k.app.get(TransactionHost), eventLog: k.app.get(EventLog) };
+  const attempts = async () =>
+    (
+      await db
+        .selectFrom("conversations")
+        .select("title_attempts")
+        .where("id", "=", id)
+        .executeTakeFirstOrThrow()
+    ).title_attempts;
+  await conversation()
+    .set({ local_title_candidate: JSON.stringify(candidate), last_seq: 0 })
+    .execute();
+  await deps.eventLog.append(id, [
+    {
+      type: "external_user_message",
+      payload: {
+        messageId: turnId,
+        text: `${"😀".repeat(256)}private prompt tail`,
+        deliverySeq: 1,
+        interrupt: false,
+        localAuthority: { modeId: fault === "mode" ? randomUUID() : modeId },
+      },
+    },
+    {
+      type: "external_message",
+      payload: {
+        messageId: fault === "fragment" ? randomUUID() : sealed.completion.messageIds[0],
+        role: "assistant",
+        text: `${"R".repeat(256)}private response tail`,
+      },
+    },
+    {
+      type: "external_turn",
+      payload: { state: "ended", treeId, turnId: fault === "turn" ? randomUUID() : turnId },
+    },
+    {
+      type: "external_user_message",
+      payload: { messageId: randomUUID(), text: "Later turn", deliverySeq: 2, interrupt: false },
+    },
+  ]);
+  const eventLog: Pick<EventLog, "readAfter"> = {
+    async readAfter(...args) {
+      const events = await deps.eventLog.readAfter(...args);
+      return fault === "missing" ? events.filter((event) => event.seq !== 2) : events;
+    },
+  };
+  return { ...f, key, deps: { ...deps, eventLog }, attempts, candidate };
+}
+
+it("claims the bounded committed exchange once across competing title jobs", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts, candidate } = await claimFixture();
+    const results = await Promise.all([claimLocalTitle(deps, key), claimLocalTitle(deps, key)]);
+    const claim = results.find((result) => result !== null);
+    expect(results.filter((result) => result === null)).toHaveLength(1);
+    expect(claim).toStrictEqual({
+      ...key,
+      candidate,
+      prompt: "😀".repeat(256),
+      reply: "R".repeat(256),
+    });
+    expect(await attempts()).toBe(1);
+    expect(await claimLocalTitle(deps, key)).toBeNull();
+    if (!claim) throw new Error("Expected a claimed title");
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(true);
+    expect(await recheckLocalTitleClaim(db, { ...claim, accountId: randomUUID() })).toBe(false);
+    expect(await recheckLocalTitleClaim(db, { ...claim, turnId: randomUUID() })).toBe(false);
+    await conversations.rename(orgId, key.conversationId, accountId, "External");
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+    expect(await claimLocalTitle(deps, key)).toBeNull();
+  });
+});
+
+it.each(["legacy", "mode", "turn", "fragment", "missing"] as const)(
+  "rejects a local title claim without a fresh, complete prefix (%s)",
+  async (fault) => {
+    await withOrgScope(orgId, async () => {
+      const { deps, key, attempts } = await claimFixture(fault);
+      expect(await claimLocalTitle(deps, key)).toBeNull();
+      expect(await attempts()).toBe(0);
+    });
+  },
+);
+
+it("ignores stale title jobs and rechecks the exact attempt and sealed marker", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts, conversation, candidate } = await claimFixture();
+    for (const field of ["accountId", "orgId", "conversationId", "turnId"]) {
+      expect(await claimLocalTitle(deps, { ...key, [field]: randomUUID() })).toBeNull();
+    }
+    expect(await attempts()).toBe(0);
+    const claim = await claimLocalTitle(deps, key);
+    if (!claim) throw new Error("Expected a claimed title");
+    await conversation().set({ title_attempts: 2 }).execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+    await conversation().set({ title_attempts: 1 }).execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(true);
+    await conversation()
+      .set({
+        local_title_candidate: JSON.stringify({
+          ...candidate,
+          completion: { terminalSeq: 3, messageIds: [randomUUID()] },
+        }),
+      })
+      .execute();
+    expect(await recheckLocalTitleClaim(db, claim)).toBe(false);
+  });
+});
+
+it("does not hand out a title claim when its transaction rolls back", async () => {
+  await withOrgScope(orgId, async () => {
+    const { deps, key, attempts } = await claimFixture();
+    const rollback = new Error("rollback title attempt");
+    const txHost: Pick<TransactionHost, "run"> = {
+      run: (fn, options) =>
+        deps.txHost.run(async () => {
+          expect(options?.propagation).toBe("requires_new");
+          expect(await fn()).toBeTruthy();
+          expect(await attempts()).toBe(1);
+          throw rollback;
+        }, options),
+    };
+    await expect(claimLocalTitle({ ...deps, txHost }, key)).rejects.toBe(rollback);
+    expect(await attempts()).toBe(0);
+    expect(await claimLocalTitle(deps, key)).toBeTruthy();
+    expect(await attempts()).toBe(1);
   });
 });
