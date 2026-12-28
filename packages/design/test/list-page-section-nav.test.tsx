@@ -156,6 +156,32 @@ describe("ListPage with a section nav", () => {
     expect(row.scrollLeft).toBe(312);
   });
 
+  it("reveals keyboard focus at either faded edge without moving the row on pointer focus", () => {
+    const { container } = renderAtClass(390, records());
+    const row = container.querySelector<HTMLElement>(".cb-settings-nav") as HTMLElement;
+    const link = row.querySelector<HTMLAnchorElement>("a") as HTMLAnchorElement;
+    Object.defineProperties(row, {
+      clientWidth: { value: 320 },
+      scrollWidth: { value: 640 },
+    });
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 40));
+    const box = vi
+      .spyOn(link, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(232, 0, 80, 40));
+    const focus = vi.spyOn(link, "matches").mockReturnValue(false);
+    link.focus();
+    expect(row.scrollLeft).toBe(0);
+    link.blur();
+    focus.mockReturnValue(true);
+    link.focus();
+    expect(row.scrollLeft).toBeGreaterThanOrEqual(16);
+    const after = row.scrollLeft;
+    link.blur();
+    box.mockReturnValue(new DOMRect(12, 0, 80, 40));
+    link.focus();
+    expect(row.scrollLeft).toBeLessThanOrEqual(after - 12);
+  });
+
   it("gives the sticky nav the body scroller's height as its room, kept current (#1772)", () => {
     const observed = new Map<Element, () => void>();
     vi.stubGlobal(

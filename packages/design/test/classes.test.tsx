@@ -84,8 +84,25 @@ describe("template forms per size class", () => {
       expect(nav("overflow-x", stacked)).toBe("auto");
       expect(nav("max-height", stacked)).toBe("none");
       expect(nav("background", stacked)).toBe("var(--cb-bg)");
+      expect(nav("--cb-nav-fade", stacked)).toBe('""');
       expect(decl("templates.css", ".cb-settings-nav-group", "display", stacked)).toBe("none");
       expect(decl("templates.css", ".cb-settings-nav-item", "white-space", stacked)).toBe("nowrap");
+    }
+  });
+
+  it("keeps the sticky section row opaque over scrolling content at both faded edges", () => {
+    const rules = parseCss(css("templates.css")).filter((r) =>
+      r.selector.startsWith(".cb-settings-nav["),
+    );
+    for (const { decls } of rules) {
+      expect(decls["mask-image"] ?? decls["-webkit-mask-image"]).toBeUndefined();
+    }
+    for (const edge of ['[data-fade-start="true"]::before', '[data-fade-end="true"]::after']) {
+      const hint = rules.filter((r) => r.selector.includes(`.cb-settings-nav${edge}`));
+      expect(hint.some((r) => r.decls.content === "var(--cb-nav-fade, none)")).toBe(true);
+      expect(hint.some((r) => r.decls.position === "sticky")).toBe(true);
+      expect(hint.some((r) => r.decls["pointer-events"] === "none")).toBe(true);
+      expect(hint.some((r) => r.decls.background?.includes("var(--cb-bg)"))).toBe(true);
     }
   });
 

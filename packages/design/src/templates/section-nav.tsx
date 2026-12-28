@@ -3,6 +3,17 @@ import { edgeAttrs, useScrollEdges } from "../display/tabs";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
 import type { SettingsNavGroup } from "./settings-page";
 
+// Keep the link and its focus ring clear of the row's space.6 scroll hints (§6.4).
+function revealLink(nav: HTMLElement, link: HTMLElement) {
+  if (nav.scrollWidth <= nav.clientWidth) return;
+  const box = nav.getBoundingClientRect();
+  const item = link.getBoundingClientRect();
+  const fade = 24;
+  if (item.left < box.left + fade || item.right > box.right - fade) {
+    nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
+  }
+}
+
 /**
  * A page's section sub-nav (spec §5, T5 Settings; workspace nav spec §3): a 200 px column of
  * links in mono-labelled groups beside the content from 841 up (30 px items, the current one on
@@ -34,14 +45,8 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
       if (width === nav.clientWidth && contentWidth === nav.scrollWidth) return;
       width = nav.clientWidth;
       contentWidth = nav.scrollWidth;
-      if (contentWidth <= width) return;
-      const box = nav.getBoundingClientRect();
-      const item = current.getBoundingClientRect();
-      // the edges fade over space.6 (the scroll hint, spec §6.4): an item under a fade is out of view
-      const fade = 24;
-      if (item.left < box.left + fade || item.right > box.right - fade) {
-        nav.scrollLeft += item.left + item.width / 2 - (box.left + box.width / 2);
-      }
+      const focus = nav.querySelector<HTMLElement>(".cb-settings-nav-item:focus-visible");
+      revealLink(nav, focus ?? current);
     };
     reveal();
     if (typeof ResizeObserver === "undefined") return;
@@ -78,6 +83,11 @@ export function SectionNav({ nav, activeNav }: { nav: SettingsNavGroup[]; active
       data-part="settings-nav"
       data-sticky="true"
       {...edgeAttrs(edges)}
+      onFocus={(event) => {
+        if (event.target.matches(".cb-settings-nav-item:focus-visible")) {
+          revealLink(event.currentTarget, event.target);
+        }
+      }}
       aria-label={t("settings.nav")}
     >
       {nav.map((g) => (
