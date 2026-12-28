@@ -143,7 +143,7 @@ export class ExternalConversationsService {
     @Inject(EventLog)
     private readonly eventLog: Pick<
       EventLog,
-      "appendIn" | "appendInReport" | "notify" | "publishChanged" | "findByIdem"
+      "appendIn" | "appendInReport" | "readAfter" | "notify" | "publishChanged" | "findByIdem"
     >,
     @Inject(OutboxService) private readonly outbox: Pick<OutboxService, "add">,
     @Inject(ExtensionPointDefaults)

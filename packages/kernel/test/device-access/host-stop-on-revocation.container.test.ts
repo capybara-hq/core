@@ -1141,6 +1141,119 @@ it("keeps death before acceptance and ignores a late death during a replacement 
   }
 });
 
+async function firstExchange() {
+  const start = await localStart();
+  const { first, decisions, pending, delivered, conversationId, received, messageId } = start;
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "first title admission");
+  const launch = received[0];
+  if (!launch) throw Error("No launch");
+  const id = randomUUID();
+  const message = (text: string) => ({
+    type: "external_message",
+    payload: { messageId: id, role: "assistant", text },
+  });
+  const terminal = {
+    type: "external_turn",
+    payload: {
+      state: "ended",
+      treeId: launch.treeId,
+      turnId: messageId,
+      completedReply: { messageIds: [id] },
+    },
+  };
+  const append = (events: unknown[], via = a) =>
+    withOrgScope(orgId, () =>
+      via.app
+        .get(ExternalConversationsService)
+        .appendExternal("local-agents", { orgId, conversationId, events }, () => {}),
+    );
+  return { conversationId, launch, message, terminal, append, id };
+}
+
+it("binds private title evidence before closing the claim and rolls it back with the batch", async () => {
+  const { conversationId, message, terminal, append, id } = await firstExchange();
+  const before = await titleCandidate(conversationId);
+  expect(before?.binding).toBeDefined();
+  const events = [message("answer"), terminal];
+  await expect(
+    withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        await append(events);
+        throw Error("rollback title");
+      }),
+    ),
+  ).rejects.toThrow("rollback title");
+  expect(await titleCandidate(conversationId)).toEqual(before);
+  await append(events, b);
+  const rows = await db
+    .selectFrom("conversation_events")
+    .select(["seq", "payload"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("type", "=", "external_turn")
+    .execute();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.payload).not.toHaveProperty("completedReply");
+  const sealed = { ...before, completion: { terminalSeq: Number(rows[0]?.seq), messageIds: [id] } };
+  expect(await titleCandidate(conversationId)).toEqual(sealed);
+  await append(events);
+  expect(await titleCandidate(conversationId)).toEqual(sealed);
+});
+
+it.each([
+  "conflict",
+  "budget",
+  "death",
+  "legacy",
+  "same batch conflict",
+  "same batch death",
+  "wrong tree",
+])("permanently invalidates local title evidence on %s", async (cause) => {
+  const { conversationId, message, terminal, append, launch } = await firstExchange();
+  expect((await titleCandidate(conversationId))?.binding).toBeDefined();
+  await append([message("first")]);
+  await append([message("first")], b);
+  expect((await titleCandidate(conversationId))?.binding).toBeDefined();
+  if (cause === "conflict") await append([message("changed")]);
+  if (cause === "budget") {
+    await db
+      .updateTable("conversations")
+      .set({ external_event_count: 4000001, external_event_day: 2147483647 })
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .execute();
+    await expect(append([terminal])).rejects.toThrow(/daily limit/i);
+    await db
+      .updateTable("conversations")
+      .set({ external_event_count: 0, external_event_day: 0 })
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .execute();
+  }
+  if (cause === "death") await reportDeath(launch);
+  if (cause === "same batch death") {
+    const { service, placementId, treeId } = launch;
+    await append([
+      terminal,
+      { type: "tree_ended", payload: { service, placementId, treeId, reason: "exited" } },
+    ]);
+  }
+  if (cause === "wrong tree")
+    await append([{ ...terminal, payload: { ...terminal.payload, treeId: randomUUID() } }]);
+  if (cause === "legacy")
+    await append([{ ...terminal, payload: { ...terminal.payload, completedReply: undefined } }]);
+  if (cause === "same batch conflict") await append([terminal, message("changed")]);
+  expect(await titleCandidate(conversationId)).toBeNull();
+  await append([terminal], b);
+  expect(await titleCandidate(conversationId)).toBeNull();
+});
+
 async function acknowledgedLaunch() {
   const start = await localStart();
   const { first, decisions, pending, delivered, conversationId, received, accountId } = start;

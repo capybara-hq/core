@@ -2,7 +2,7 @@ import type { ExternalEvent } from "@capybara-hq/plugin-sdk";
 import type { AppendEvent } from "../../event-log.js";
 import type { ConversationEvent } from "../../events.js";
 
-interface TitleBatch {
+export interface TitleBatch {
   conversationId: string;
   treeId: string;
   turnId: string;

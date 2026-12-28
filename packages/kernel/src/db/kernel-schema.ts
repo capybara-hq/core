@@ -479,6 +479,7 @@ type Int8 = ColumnType<string, number | string | undefined, number | string>;
 
 /** Private identifiers for the initial local exchange, pinned to its launch at dispatch. */
 export interface LocalTitleCandidate {
+  completion?: { terminalSeq: number; messageIds: string[] };
   accountId: string;
   deviceId: string;
   modeId: string;
