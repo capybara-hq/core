@@ -195,18 +195,22 @@ test.describe("Touch management boundaries", () => {
         const tab = page
           .locator(card ? "main .cb-settings-nav-item:visible" : "main .cb-tab:visible")
           .first();
-        await expect(tab).toHaveCSS("height", card ? "30px" : "32px");
+        await expect(tab).toHaveCSS("height", card ? "30px" : "44px");
+        if (!card) {
+          await expect(tab).toHaveCSS("border-block-start-width", "12px");
+          await expect(tab).toHaveCSS("background-clip", "padding-box");
+        }
         await expect
           .poll(() =>
-            tab.evaluate((element, section) => {
+            tab.evaluate((element) => {
               const rect = element.getBoundingClientRect();
-              const center = section ? rect.top + rect.height / 2 : rect.bottom - 22;
+              const center = rect.top + rect.height / 2;
               return [-21, 21].every((offset) =>
                 element.contains(
                   document.elementFromPoint(rect.left + rect.width / 2, center + offset),
                 ),
               );
-            }, card),
+            }),
           )
           .toBe(true);
       }
