@@ -1206,11 +1206,6 @@
   "packages/kernel/src/catalog/component-scope.controller.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/catalog/component-scope.service.ts": {
-    "lines": 1573,
-    "complexFunctions": 2,
-    "nestedTernaries": 9
-  },
   "packages/kernel/src/catalog/component-state.ts": {
     "nestedTernaries": 1
   },
