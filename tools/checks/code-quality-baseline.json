@@ -1037,11 +1037,6 @@
   "packages/kernel/src/catalog/org-catalog.service.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/catalog/plugin-package.ts": {
-    "lines": 830,
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/reserved-names.ts": {
     "nestedTernaries": 1
   },
@@ -1090,11 +1085,6 @@
   "packages/kernel/src/claude-code/report.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/claude-code/translate.ts": {
-    "lines": 1014,
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/client/client-files.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -1105,9 +1095,6 @@
   "packages/kernel/src/config/schema.ts": {
     "lines": 3450,
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/conversations/conversations.controller.ts": {
-    "lines": 985
   },
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
