@@ -22,13 +22,13 @@ function decls(sel: string, css = sidebar): string {
 }
 
 describe("the conversation section", () => {
-  it("shrinks the device before the directory and bounds long folder labels", () => {
+  it("lets short device names and paths give unused space back to the directory", () => {
     expect(decls(".cb-sidebar-folder")).toContain("display: flex;");
-    expect(decls(".cb-sidebar-directory")).toContain("flex: none;");
-    expect(decls(".cb-sidebar-directory")).toContain("max-width: 72%;");
-    expect(decls(".cb-sidebar-directory > :first-child:not(:only-child)")).toContain(
-      "max-width: 60%;",
-    );
+    const device = decls(".cb-sidebar-folder > :first-child");
+    const path = decls(".cb-sidebar-directory > :last-child:not(:only-child)");
+    expect(device).toContain("flex: 1 0 28%;");
+    expect(path).toContain("flex: 1 0 40%;");
+    for (const part of [device, path]) expect(part).toContain("max-width: max-content;");
     expect(decls(".cb-sidebar-folder span")).toContain("text-overflow: ellipsis;");
   });
 

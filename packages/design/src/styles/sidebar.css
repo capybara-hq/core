@@ -481,15 +481,15 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   white-space: pre;
   text-overflow: ellipsis;
 }
-/* Shrink the device first. Leave it some space even for a long directory with a path. */
-.cb-sidebar-directory {
-  flex: none;
-  max-width: 72%;
+/* Reserve a share for the device and disambiguating path only up to their natural widths.
+ * The directory takes the remaining space first, then short directories let both grow. */
+.cb-sidebar-folder > :first-child {
+  flex: 1 0 28%;
+  max-width: max-content;
 }
-/* A long path must not squeeze a repeated directory name out of view. */
-.cb-sidebar-directory > :first-child:not(:only-child) {
-  flex: none;
-  max-width: 60%;
+.cb-sidebar-directory > :last-child:not(:only-child) {
+  flex: 1 0 40%;
+  max-width: max-content;
 }
 .cb-sidebar-group-head:not(:has(.cb-icon-btn)) .cb-sidebar-group-toggle {
   font-weight: 400;
