@@ -1467,10 +1467,6 @@
   "packages/kernel/src/extensions/bootstrap-packages.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/extensions/bootstrap.ts": {
-    "lines": 1367,
-    "complexFunctions": 2
-  },
   "packages/kernel/src/extensions/config-hash.ts": {
     "nestedTernaries": 1
   },

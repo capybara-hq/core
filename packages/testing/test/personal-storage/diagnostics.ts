@@ -17,6 +17,7 @@ const stages = {
   "app.js": "application",
 };
 const stageDirs = {
+  bootstrap: "bootstrap install",
   "bootstrap-review": "bootstrap review",
 };
 const reasons: [RegExp, string][] = [
