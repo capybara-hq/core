@@ -174,7 +174,7 @@ for (const kind of ["chat", "external"] as const) {
         expect(response.statusCode, response.body).toBe(204);
         expect(response.body).toBe("");
       }
-      expect(hint.mock.calls).toEqual([[[acctTopic(accountId)], { kind: "conversation-state" }]]);
+      expect(hint.mock.calls).toEqual([[[acctTopic(accountId)], { kind: "conversation-read" }]]);
       expect(await position(id)).toEqual({ latest_seq: "1", read_seq: "1" });
       expect(await snapshot(id)).toEqual(before);
       expect(await rows(readA, "/groups")).toContainEqual(

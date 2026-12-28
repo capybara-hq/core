@@ -153,6 +153,24 @@ describe("me/stream (two replicas)", () => {
     ]);
   });
 
+  it("coalesces receipts without suppressing a state change on another replica", async () => {
+    const { orgId, owner } = await orgWith("member");
+    const s = await streamOn(b, orgId, owner);
+    const me = acctTopic(owner.id);
+    await kernelTransaction(a, async () => {
+      hintsA.publishAfterCommit([me], { kind: "conversation-read" });
+      hintsA.publishAfterCommit([me], { kind: "conversation-state" });
+      hintsA.publishAfterCommit([me], { kind: "conversation-read" });
+    });
+    await hintsA.publish([me], { kind: "requests" });
+    await s.until((m) => hintsIn(m).includes('{"kind":"requests"}'), 10_000, "sentinel");
+    expect(hintsIn(s.messages)).toEqual([
+      '{"kind":"conversation-read"}',
+      '{"kind":"conversation-state"}',
+      '{"kind":"requests"}',
+    ]);
+  });
+
   it("a rolled-back transaction on replica A publishes nothing to replica B", async () => {
     const { orgId, owner } = await orgWith("member");
     const s = await streamOn(b, orgId, owner);

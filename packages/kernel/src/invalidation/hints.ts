@@ -14,6 +14,7 @@ export const HINT_KINDS = [
   "capabilities",
   "platform-inbox",
   "conversation-state",
+  "conversation-read",
 ] as const;
 export type HintKind = (typeof HINT_KINDS)[number];
 
@@ -49,9 +50,10 @@ export function acctTopic(accountId: string): InvalidationTopic {
   return `acct.${accountId}` as InvalidationTopic;
 }
 
-/** Conversation state may travel only on an account topic, never a shared topic. */
+/** Conversation state and read positions are private to one account. */
 export function allowsHint(topic: InvalidationTopic, hint: Hint): boolean {
-  return hint.kind !== "conversation-state" || topic.startsWith("acct.");
+  if (hint.kind !== "conversation-state" && hint.kind !== "conversation-read") return true;
+  return topic.startsWith("acct.") && ID_RE.test(topic.slice("acct.".length));
 }
 
 /**

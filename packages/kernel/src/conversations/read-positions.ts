@@ -2,7 +2,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
-import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
+import { type HintPublisher, publishConversationRead } from "../invalidation/audiences.js";
 import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { ConversationAccess } from "./access.js";
 import { type ConversationListRow, notFound } from "./service/types.js";
@@ -85,6 +85,6 @@ export class ReadPositions {
       .where("read_seq", "<", String(seq))
       .returning("account_id")
       .executeTakeFirst();
-    if (advanced) publishConversationState(this.hints, accountId);
+    if (advanced) publishConversationRead(this.hints, accountId);
   }
 }

@@ -5,6 +5,7 @@ import {
   HINT_KINDS,
   Hint,
   hintFrame,
+  type InvalidationTopic,
   orgCapsTopic,
   orgRoleTopic,
   PLATFORM_ADMINS_TOPIC,
@@ -27,6 +28,7 @@ describe("hint schema", () => {
     for (const bad of [
       { kind: "inbox", orgId: "o1" },
       { kind: "conversation-state", conversationId: "c1" },
+      { kind: "conversation-read", seq: 1 },
       { kind: "requests", id: "r1" },
       { kind: "inbox", count: 3 },
       { kind: "nope" },
@@ -62,19 +64,31 @@ describe("hint schema", () => {
     expect(queued).toEqual([[["acct.a1"], { kind: "conversation-state" }]]);
   });
 
-  it("rejects conversation changes on shared topics before publishing anything", async () => {
-    const published: unknown[] = [];
-    const hints = new InvalidationHints(
-      { publish: async (t, p) => void published.push([t, p]) },
-      { warn() {} },
-    );
-    const hint = { kind: "conversation-state" } as const;
-    const topics = [acctTopic("a1"), orgRoleTopic("o1", "member")];
-    expect(() => hints.publishAfterCommit(topics, hint)).toThrow();
-    await expect(hints.publish(topics, hint)).rejects.toThrow();
-    await hints.publish([acctTopic("a1"), acctTopic("a1")], hint);
-    expect(published).toEqual([["acct.a1", hint]]);
-  });
+  it.each(["conversation-state", "conversation-read"] as const)(
+    "refuses %s on shared or malformed topics before publishing",
+    async (kind) => {
+      const published: unknown[] = [];
+      const hints = new InvalidationHints(
+        { publish: async (t, p) => void published.push([t, p]) },
+        { warn() {} },
+      );
+      const hint = { kind };
+      for (const topic of [
+        orgRoleTopic("o1", "member"),
+        orgCapsTopic("o1"),
+        PLATFORM_ADMINS_TOPIC,
+        PLATFORM_CAPS_TOPIC,
+        "acct." as InvalidationTopic,
+        "acct.a1.other" as InvalidationTopic,
+      ]) {
+        const topics = [acctTopic("a1"), topic];
+        expect(() => hints.publishAfterCommit(topics, hint)).toThrow();
+        await expect(hints.publish(topics, hint)).rejects.toThrow();
+      }
+      await hints.publish([acctTopic("a1"), acctTopic("a1")], hint);
+      expect(published).toEqual([["acct.a1", hint]]);
+    },
+  );
 
   it("publishes the bare kind once per topic and swallows bus failures", async () => {
     const published: [string, unknown][] = [];
