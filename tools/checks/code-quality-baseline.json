@@ -2586,11 +2586,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/testing/src/isolation-load/scale400.ts": {
-    "lines": 1456,
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
   "packages/testing/src/isolation-load/stream-comparison.ts": {
     "complexFunctions": 1
   },
