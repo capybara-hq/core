@@ -1,7 +1,7 @@
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync, readdirSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   defineExtension,
@@ -1057,10 +1057,10 @@ describe("versioned permission catalog", () => {
     ]);
   });
 
-  it("validates every checked-in fixture manifest and model-fake against its actual declarations", async () => {
+  describe("checked-in fixture manifests and model-fake", () => {
     const root = fileURLToPath(new URL("../../../../", import.meta.url));
     const fixtureRoot = resolve(root, "packages/testing/fixtures/extensions");
-    const names = await readdir(fixtureRoot, { withFileTypes: true });
+    const names = readdirSync(fixtureRoot, { withFileTypes: true });
     const directories = [
       resolve(root, "plugins/model-fake"),
       ...names
@@ -1070,23 +1070,28 @@ describe("versioned permission catalog", () => {
     const manifests = directories.filter((directory) =>
       existsSync(resolve(directory, PLUGIN_MANIFEST_FILE)),
     );
+    it("discovers all 44 manifests including model-fake", () => {
+      expect(manifests).toContain(resolve(root, "plugins/model-fake"));
+      expect(manifests).toHaveLength(44);
+    });
+
     for (const directory of manifests) {
-      const source = JSON.parse(await readFile(resolve(directory, PLUGIN_MANIFEST_FILE), "utf8"));
-      // The packer validates these against the compiled extension, client entry and bundled themes.
-      delete source.suggestedAppearance;
-      delete source.client;
-      const parsed = parsePluginManifest(source);
-      if ("errors" in parsed) throw new Error(`${directory}: ${parsed.errors.join("; ")}`);
-      const { default: manifest } = await import(resolve(directory, "src/index.ts"));
-      const set = await computePermissionSet(manifest, resolve(directory, "src"));
-      const { errors, warnings } = lintPermissionPurposes(
-        set,
-        new Map(Object.entries(set.purposes ?? {})),
-      );
-      expect([...errors, ...warnings], directory).toEqual([]);
+      it(`validates ${basename(directory)} against its actual declarations`, async () => {
+        const source = JSON.parse(await readFile(resolve(directory, PLUGIN_MANIFEST_FILE), "utf8"));
+        // The packer validates these against the compiled extension, client entry and bundled themes.
+        delete source.suggestedAppearance;
+        delete source.client;
+        const parsed = parsePluginManifest(source);
+        if ("errors" in parsed) throw new Error(`${directory}: ${parsed.errors.join("; ")}`);
+        const { default: manifest } = await import(resolve(directory, "src/index.ts"));
+        const set = await computePermissionSet(manifest, resolve(directory, "src"));
+        const { errors, warnings } = lintPermissionPurposes(
+          set,
+          new Map(Object.entries(set.purposes ?? {})),
+        );
+        expect([...errors, ...warnings], directory).toEqual([]);
+      });
     }
-    expect(manifests).toContain(resolve(root, "plugins/model-fake"));
-    expect(manifests).toHaveLength(44);
   });
 });
 
