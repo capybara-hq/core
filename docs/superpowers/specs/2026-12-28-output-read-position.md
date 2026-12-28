@@ -69,6 +69,25 @@ view from the authoritative list. Use a content-free owner invalidation after co
 on actual transitions, with the usual reconnect and foreground reread for missed
 hints. Do not touch conversations.updated_at, last_seq, history, drafts, mode or grants.
 
+## Refreshing an expanded location
+
+A receipt can arrive from a second tab while the owner has a menu open on a later
+page. Replacing the list with just its first page unmounts that menu, even if all
+the same conversations come back. Use the account-only `conversation-read` hint
+for an actual read advance. The frame carries only its kind. Keep new replies
+and access changes on their existing invalidation paths. A batch containing a
+stronger invalidation must retain the stronger behavior.
+
+A local receipt success and an isolated read hint both require a fresh list read.
+While the continuation is pending, preserve the mounted rows, scroll position
+and menu focus only for a bounded refresh of the same owner and view. Revalidate
+every expanded page. A changed cursor, membership, access, pending decision or
+identity must invalidate the old view. Do not extend a process observation's
+lifetime. Abandon retained pages on failure or supersession and ignore late
+responses from retired reads. A receipt must never downgrade a concurrent
+permission refresh. Normal reconnect and foreground checks retain their usual
+visibility rules.
+
 ## What the owner saw
 
 Carry the committed sequence explicitly through both timeline folds into the rendered
