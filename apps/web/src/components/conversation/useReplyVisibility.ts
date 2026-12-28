@@ -57,7 +57,8 @@ function receipts() {
       return;
     }
     if (sending) {
-      if (next.seq > sending && next.seq >= (pending?.seq ?? 0)) pending = next;
+      // A return to the same reply during a request is a new visit if that request fails.
+      if (next.seq >= sending && next.seq >= (pending?.seq ?? 0)) pending = next;
       return;
     }
     sending = next.seq;
@@ -71,7 +72,8 @@ function receipts() {
     sending = 0;
     const queued = pending;
     pending = undefined;
-    queued?.recheck();
+    if (queued && queued.seq <= sent) queued.stop();
+    else queued?.recheck();
   }
   return offer;
 }

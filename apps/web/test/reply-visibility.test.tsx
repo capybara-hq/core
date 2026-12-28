@@ -106,6 +106,16 @@ async function show(observer = latest()) {
   observer.emit();
   await frame();
 }
+function holdFailure() {
+  let fail!: () => void;
+  send.mockImplementationOnce(
+    () =>
+      new Promise<void>((_, reject) => {
+        fail = () => reject(new Error("late failure"));
+      }),
+  );
+  return () => fail();
+}
 function hold() {
   let done!: () => void;
   send.mockImplementationOnce(
@@ -319,5 +329,50 @@ describe("visible reply receipts", () => {
     window.visualViewport?.dispatchEvent(new Event("resize"));
     await frame();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["focus", "online"])(
+    "retains one visible %s return while a previous attempt is still pending",
+    async (event) => {
+      const fail = holdFailure();
+      send.mockRejectedValueOnce(new Error("still offline"));
+      render(<View />);
+      await show();
+      for (let i = 0; i < 2; i++) {
+        window.dispatchEvent(new Event(event === "focus" ? "blur" : "offline"));
+        window.dispatchEvent(new Event(event));
+        await frame();
+      }
+      expect(send.mock.calls).toEqual([[1]]);
+      fail();
+      await frame();
+      await frame();
+      await show();
+      expect(send.mock.calls).toEqual([[1], [1]]);
+    },
+  );
+  it("discards a same-sequence remount when the original receipt succeeds", async () => {
+    const release = hold();
+    const view = render(<View />);
+    await show();
+    view.rerender(<View mount={false} />);
+    view.rerender(<View />);
+    await show();
+    release();
+    await frame();
+    expect(send.mock.calls).toEqual([[1]]);
+  });
+  it("rechecks a queued return after a late rejection before retrying", async () => {
+    const fail = holdFailure();
+    render(<View />);
+    await show();
+    window.dispatchEvent(new Event("online"));
+    await frame();
+    hit = document.body;
+    fail();
+    await frame();
+    expect(send.mock.calls).toEqual([[1]]);
+    await show();
+    expect(send.mock.calls).toEqual([[1], [1]]);
   });
 });
