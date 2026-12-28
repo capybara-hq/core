@@ -2623,11 +2623,6 @@
   "packages/testing/src/isolation-load/replica-worker.ts": {
     "complexFunctions": 1
   },
-  "packages/testing/src/isolation-load/report.ts": {
-    "lines": 1646,
-    "complexFunctions": 4,
-    "nestedTernaries": 1
-  },
   "packages/testing/src/isolation-load/rolling.ts": {
     "complexFunctions": 1
   },
