@@ -892,22 +892,12 @@
   "packages/design/src/templates/auth-page.tsx": {
     "nestedTernaries": 3
   },
-  "packages/design/src/templates/conversation-page.tsx": {
-    "lines": 914,
-    "complexFunctions": 1,
-    "nestedTernaries": 3
-  },
   "packages/design/src/templates/detail-page.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 3
   },
   "packages/design/src/templates/form-page.tsx": {
     "nestedTernaries": 4
-  },
-  "packages/design/src/templates/frame.tsx": {
-    "lines": 937,
-    "complexFunctions": 1,
-    "nestedTernaries": 5
   },
   "packages/design/src/templates/inbox-page.tsx": {
     "complexFunctions": 1,
