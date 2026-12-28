@@ -41,6 +41,172 @@ import {
 
 export type { Audience, Stage } from "./model";
 
+function isDetailEmpty(model: PluginContentsModel, mismatch: PermissionsMismatch): boolean {
+  if (model.extension || model.translation || mismatch !== null) return false;
+  if (Object.keys(model.notices ?? {}).length > 0) return false;
+  return [model.skills, model.templates, model.agents, model.themes, model.dependencies].every(
+    (rows) => rows.length === 0,
+  );
+}
+
+function formatVersionChip(
+  stage: Stage,
+  head: PluginContentsModel["head"],
+  t: ReturnType<typeof useTranslations<"catalog.admin.review">>,
+): string {
+  if (stage === "enable" || stage === "detail") return versionLabel(head.version);
+  if (head.fromVersion != null) {
+    return t("versionChange", {
+      from: versionLabel(head.fromVersion),
+      to: versionLabel(head.version),
+    });
+  }
+  if (head.keep === true) return t("action.keep", { version: versionLabel(head.version) });
+  return t("action.install", { version: versionLabel(head.version) });
+}
+
+function renderBuildFact(
+  build: NonNullable<PluginContentsModel["facts"]["build"]>,
+  t: ReturnType<typeof useTranslations<"catalog.admin.review">>,
+): ReactNode {
+  if ("notChecked" in build) {
+    return build.pinOnly
+      ? t("facts.provenancePinOnly")
+      : t("facts.provenanceNotChecked", { reason: build.notChecked });
+  }
+  return (
+    <Stack direction="row" gap={8} align="center">
+      <Text truncate>{`${build.repository}@${shortCommit(build.commit)}`}</Text>
+      <Text variant="small" tone="muted">
+        {t(build.verified ? "verified" : "unverified")}
+      </Text>
+    </Stack>
+  );
+}
+
+function buildFactRows(
+  detail: boolean,
+  platform: boolean,
+  facts: PluginContentsModel["facts"],
+  origin: ReturnType<typeof useOrigin>,
+  t: ReturnType<typeof useTranslations<"catalog.admin.review">>,
+): { k: string; v: ReactNode }[] {
+  if (detail) return [];
+  const rows: { k: string; v: ReactNode }[] = [];
+  if (facts.publisher !== undefined) rows.push({ k: t("facts.publisher"), v: facts.publisher });
+  if (!platform) return rows;
+  if (facts.origin !== undefined) {
+    rows.push({
+      k: t("facts.origin"),
+      v: (
+        <Stack direction="row" gap={8} align="center">
+          {facts.origin.chip !== undefined && <Badge>{facts.origin.chip}</Badge>}
+          <Text truncate>
+            {facts.origin.detail !== undefined ? origin(facts.origin.detail) : facts.origin.text}
+          </Text>
+        </Stack>
+      ),
+    });
+  }
+  if (facts.repository !== undefined) {
+    rows.push({
+      k: t("facts.repository"),
+      v: t("facts.repositoryValue", { repository: facts.repository }),
+    });
+  }
+  if (facts.build !== undefined) {
+    rows.push({ k: t("build"), v: renderBuildFact(facts.build, t) });
+  }
+  if (facts.license !== undefined) {
+    rows.push({ k: t("facts.license"), v: <LicenseFact license={facts.license} /> });
+  }
+  return rows;
+}
+
+function PluginNoticesCallout({
+  notices,
+}: {
+  notices: NonNullable<PluginContentsModel["notices"]>;
+}) {
+  const t = useTranslations("catalog.admin.review");
+  if (notices.buildVersion === undefined && notices.provenanceMismatch !== true) return null;
+  return (
+    <Callout tone="warn">
+      <Stack gap={4}>
+        {notices.buildVersion !== undefined && (
+          <span>
+            {t("buildVersion", {
+              version: versionLabel(notices.buildVersion.version),
+              pluginVersion: versionLabel(notices.buildVersion.pluginVersion),
+            })}
+          </span>
+        )}
+        {notices.provenanceMismatch === true && <span>{t("provenanceMismatch")}</span>}
+      </Stack>
+    </Callout>
+  );
+}
+
+function PluginMismatchCallout({ mismatch }: { mismatch: NonNullable<PermissionsMismatch> }) {
+  const t = useTranslations("catalog.admin.review");
+  return (
+    <Callout tone="warn">
+      <Stack gap={4}>
+        <Text tone="warn">{t("mismatch")}</Text>
+        {mismatch.missing.length > 0 && (
+          <Text variant="small" tone="warn">
+            {t("mismatchMissing", { keys: mismatch.missing.join(", ") })}
+          </Text>
+        )}
+        {mismatch.extra.length > 0 && (
+          <Text variant="small" tone="muted">
+            {t("mismatchExtra", { keys: mismatch.extra.join(", ") })}
+          </Text>
+        )}
+      </Stack>
+    </Callout>
+  );
+}
+
+function PluginComponentSections({ model, stage }: { model: PluginContentsModel; stage: Stage }) {
+  const tc = useTranslations("catalog.components");
+  const dependenciesTitle = stage === "enable" ? tc("dependenciesWith") : tc("dependencies");
+  return (
+    <>
+      {model.extension !== undefined && (
+        <ComponentSection title={tc("extension")} count={1}>
+          <ExtensionBlock extension={model.extension} stage={stage} />
+        </ComponentSection>
+      )}
+      {model.skills.length > 0 && (
+        <ComponentSection title={tc("skills")} count={model.skills.length}>
+          <SkillRows rows={model.skills} />
+        </ComponentSection>
+      )}
+      {model.templates.length > 0 && (
+        <ComponentSection title={tc("templates")} count={model.templates.length}>
+          <TemplateRows rows={model.templates} />
+        </ComponentSection>
+      )}
+      {model.agents.length > 0 && (
+        <ComponentSection title={tc("agentTemplates")} count={model.agents.length}>
+          <AgentRows rows={model.agents} />
+        </ComponentSection>
+      )}
+      {model.themes.length > 0 && (
+        <ComponentSection title={tc("themes")} count={model.themes.length}>
+          <ThemeRows rows={model.themes} />
+        </ComponentSection>
+      )}
+      {model.dependencies.length > 0 && (
+        <ComponentSection title={dependenciesTitle} count={model.dependencies.length}>
+          <DependencyLines rows={model.dependencies} stage={stage} />
+        </ComponentSection>
+      )}
+    </>
+  );
+}
+
 /**
  * A plugin package's contents, the one view behind the platform's install and update, an org's
  * upload and enable and both plugin pages (plugin contents spec): the head (name, a version chip
@@ -79,86 +245,12 @@ export function PluginContents({
   // A page of its own (the plugin pages, `detail`) has its page header and facts: the head, the
   // description and the facts are left to it
   const detail = stage === "detail";
-  if (
-    detail &&
-    !ext &&
-    !model.translation &&
-    mismatch === null &&
-    Object.keys(model.notices ?? {}).length === 0 &&
-    [model.skills, model.templates, model.agents, model.themes, model.dependencies].every(
-      (rows) => rows.length === 0,
-    )
-  ) {
+  if (detail && isDetailEmpty(model, mismatch)) {
     return platform ? <EmptyState text={meta("none")} /> : detailEmpty;
   }
   const description = detail ? "" : model.description.trim();
-  const versionChip =
-    stage === "enable" || stage === "detail"
-      ? versionLabel(head.version)
-      : head.fromVersion != null
-        ? t("versionChange", {
-            from: versionLabel(head.fromVersion),
-            to: versionLabel(head.version),
-          })
-        : head.keep === true
-          ? t("action.keep", { version: versionLabel(head.version) })
-          : t("action.install", { version: versionLabel(head.version) });
-  const build = facts.build;
-  const factRows: { k: string; v: ReactNode }[] = detail
-    ? []
-    : [
-        ...(facts.publisher !== undefined ? [{ k: t("facts.publisher"), v: facts.publisher }] : []),
-        ...(platform && facts.origin !== undefined
-          ? [
-              {
-                k: t("facts.origin"),
-                v: (
-                  <Stack direction="row" gap={8} align="center">
-                    {facts.origin.chip !== undefined && <Badge>{facts.origin.chip}</Badge>}
-                    <Text truncate>
-                      {facts.origin.detail !== undefined
-                        ? origin(facts.origin.detail)
-                        : facts.origin.text}
-                    </Text>
-                  </Stack>
-                ),
-              },
-            ]
-          : []),
-        ...(platform && facts.repository !== undefined
-          ? [
-              {
-                k: t("facts.repository"),
-                v: t("facts.repositoryValue", { repository: facts.repository }),
-              },
-            ]
-          : []),
-        ...(platform && build !== undefined
-          ? [
-              {
-                k: t("build"),
-                v:
-                  "notChecked" in build ? (
-                    build.pinOnly ? (
-                      t("facts.provenancePinOnly")
-                    ) : (
-                      t("facts.provenanceNotChecked", { reason: build.notChecked })
-                    )
-                  ) : (
-                    <Stack direction="row" gap={8} align="center">
-                      <Text truncate>{`${build.repository}@${shortCommit(build.commit)}`}</Text>
-                      <Text variant="small" tone="muted">
-                        {t(build.verified ? "verified" : "unverified")}
-                      </Text>
-                    </Stack>
-                  ),
-              },
-            ]
-          : []),
-        ...(platform && facts.license !== undefined
-          ? [{ k: t("facts.license"), v: <LicenseFact license={facts.license} /> }]
-          : []),
-      ];
+  const versionChip = formatVersionChip(stage, head, t);
+  const factRows = buildFactRows(detail, platform, facts, origin, t);
   const notices = platform ? (model.notices ?? {}) : {};
   // The sections that hold nothing are not drawn: one closing line names them (themes only show
   // when a plugin has some, so they are not named)
@@ -169,7 +261,6 @@ export function PluginContents({
     ...(model.agents.length === 0 ? [tc("agentTemplates")] : []),
     ...(model.dependencies.length === 0 ? [tc("dependencies")] : []),
   ].map((k) => k.toLocaleLowerCase(locale));
-  const dependenciesTitle = stage === "enable" ? tc("dependenciesWith") : tc("dependencies");
   return (
     <Stack gap={16}>
       {/* in the detail stage the head has neither part: no empty item that still takes a gap */}
@@ -195,21 +286,7 @@ export function PluginContents({
           )}
         </Stack>
       )}
-      {(notices.buildVersion !== undefined || notices.provenanceMismatch === true) && (
-        <Callout tone="warn">
-          <Stack gap={4}>
-            {notices.buildVersion !== undefined && (
-              <span>
-                {t("buildVersion", {
-                  version: versionLabel(notices.buildVersion.version),
-                  pluginVersion: versionLabel(notices.buildVersion.pluginVersion),
-                })}
-              </span>
-            )}
-            {notices.provenanceMismatch === true && <span>{t("provenanceMismatch")}</span>}
-          </Stack>
-        </Callout>
-      )}
+      <PluginNoticesCallout notices={notices} />
       {factRows.length > 0 && <KeyValue rows={factRows} keyWidth="10ch" />}
       {notices.claudeManifestIgnored === true && (
         <Text variant="small" tone="muted">
@@ -218,54 +295,9 @@ export function PluginContents({
       )}
       {/* A warn Callout: the tinted bar on the import page, the warn line in the org's upload
           Dialog (it reads the box it sits in, spec §6.19) */}
-      {mismatch !== null && (
-        <Callout tone="warn">
-          <Stack gap={4}>
-            <Text tone="warn">{t("mismatch")}</Text>
-            {mismatch.missing.length > 0 && (
-              <Text variant="small" tone="warn">
-                {t("mismatchMissing", { keys: mismatch.missing.join(", ") })}
-              </Text>
-            )}
-            {mismatch.extra.length > 0 && (
-              <Text variant="small" tone="muted">
-                {t("mismatchExtra", { keys: mismatch.extra.join(", ") })}
-              </Text>
-            )}
-          </Stack>
-        </Callout>
-      )}
+      {mismatch !== null && <PluginMismatchCallout mismatch={mismatch} />}
       {model.translation !== undefined && <TranslationReportView report={model.translation} />}
-      {ext !== undefined && (
-        <ComponentSection title={tc("extension")} count={1}>
-          <ExtensionBlock extension={ext} stage={stage} />
-        </ComponentSection>
-      )}
-      {model.skills.length > 0 && (
-        <ComponentSection title={tc("skills")} count={model.skills.length}>
-          <SkillRows rows={model.skills} />
-        </ComponentSection>
-      )}
-      {model.templates.length > 0 && (
-        <ComponentSection title={tc("templates")} count={model.templates.length}>
-          <TemplateRows rows={model.templates} />
-        </ComponentSection>
-      )}
-      {model.agents.length > 0 && (
-        <ComponentSection title={tc("agentTemplates")} count={model.agents.length}>
-          <AgentRows rows={model.agents} />
-        </ComponentSection>
-      )}
-      {model.themes.length > 0 && (
-        <ComponentSection title={tc("themes")} count={model.themes.length}>
-          <ThemeRows rows={model.themes} />
-        </ComponentSection>
-      )}
-      {model.dependencies.length > 0 && (
-        <ComponentSection title={dependenciesTitle} count={model.dependencies.length}>
-          <DependencyLines rows={model.dependencies} stage={stage} />
-        </ComponentSection>
-      )}
+      <PluginComponentSections model={model} stage={stage} />
       {!detail && emptyKinds.length > 0 && (
         <Text variant="small" tone="muted">
           {t("noneOf", {
@@ -291,33 +323,39 @@ export function LicenseFact({ license }: { license: ContentsLicense }) {
   const tt = useTranslations("catalog.admin.review.translation");
   const [open, setOpen] = useState(false);
   const text = license.text;
+  let detail: ReactNode = null;
+  if (text !== undefined) {
+    detail = (
+      <>
+        <DisclosureLink onSelect={() => setOpen(true)}>{t("licenseText")}</DisclosureLink>
+        <Dialog
+          open={open}
+          onOpenChange={setOpen}
+          title={tt("license")}
+          size={760}
+          footer={<Button onClick={() => setOpen(false)}>{t("close")}</Button>}
+        >
+          <Stack gap={8}>
+            <HiddenCharactersWarning texts={[text]} />
+            <CodeBlock text={text} />
+          </Stack>
+        </Dialog>
+      </>
+    );
+  } else if (license.truncated === true) {
+    detail = (
+      <Text variant="small" tone="muted">
+        {tt("licenseTruncated")}
+      </Text>
+    );
+  }
   return (
     <Stack direction="row" gap={8} align="center" wrap>
       <Text>{license.name}</Text>
       {text !== undefined && hasHiddenCharacters(text) && (
         <Badge tone="warn">{t("hiddenCharacters")}</Badge>
       )}
-      {text !== undefined ? (
-        <>
-          <DisclosureLink onSelect={() => setOpen(true)}>{t("licenseText")}</DisclosureLink>
-          <Dialog
-            open={open}
-            onOpenChange={setOpen}
-            title={tt("license")}
-            size={760}
-            footer={<Button onClick={() => setOpen(false)}>{t("close")}</Button>}
-          >
-            <Stack gap={8}>
-              <HiddenCharactersWarning texts={[text]} />
-              <CodeBlock text={text} />
-            </Stack>
-          </Dialog>
-        </>
-      ) : license.truncated === true ? (
-        <Text variant="small" tone="muted">
-          {tt("licenseTruncated")}
-        </Text>
-      ) : null}
+      {detail}
     </Stack>
   );
 }

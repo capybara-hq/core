@@ -113,10 +113,8 @@ export function usePagedCount(): (
 ) => string | undefined {
   const locale = useLocale();
   const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
-  return (answer) =>
-    answer === undefined
-      ? undefined
-      : answer.totalCapped
-        ? `${n.format(answer.total)}+`
-        : n.format(answer.total);
+  return (answer) => {
+    if (answer === undefined) return undefined;
+    return answer.totalCapped ? `${n.format(answer.total)}+` : n.format(answer.total);
+  };
 }

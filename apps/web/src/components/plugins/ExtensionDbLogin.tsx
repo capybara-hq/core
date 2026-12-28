@@ -317,8 +317,9 @@ export function KeptDataStatus({
   const retry = useRetry(kept.name);
   const login = kept.dbLogin;
   const purging = login.desired === "purged";
-  const hint =
-    keptState(login) === "purgeFailed" ? "purgeFailedHint" : purging ? "purgingHint" : "keptHint";
+  let hint: "purgeFailedHint" | "purgingHint" | "keptHint" = "keptHint";
+  if (keptState(login) === "purgeFailed") hint = "purgeFailedHint";
+  else if (purging) hint = "purgingHint";
   const [confirm, setConfirm] = useState(initialConfirm && !purging);
   return (
     <Stack gap={12}>

@@ -64,25 +64,29 @@ export function MemberBudgetDialog({
         </>
       }
     >
-      {data ? (
-        <>
-          <Text variant="prose">{t("description")}</Text>
-          <BudgetFields
-            title={t("member")}
-            currency={currency}
-            draft={fields}
-            onChange={setDraft}
+      {(() => {
+        if (data) {
+          return (
+            <>
+              <Text variant="prose">{t("description")}</Text>
+              <BudgetFields
+                title={t("member")}
+                currency={currency}
+                draft={fields}
+                onChange={setDraft}
+              />
+              <EffectiveLimit title={t("effectiveMember")} budget={data.effective} />
+              <UsageFigures usage={data.modelBudgetUsage} scope="member" />
+            </>
+          );
+        }
+        if (read.kind === "loading") return <Text>{tc("loading")}</Text>;
+        return (
+          <FormError
+            message={errorMessage(read.kind === "error" ? clientError(read.code) : undefined)}
           />
-          <EffectiveLimit title={t("effectiveMember")} budget={data.effective} />
-          <UsageFigures usage={data.modelBudgetUsage} scope="member" />
-        </>
-      ) : read.kind === "loading" ? (
-        <Text>{tc("loading")}</Text>
-      ) : (
-        <FormError
-          message={errorMessage(read.kind === "error" ? clientError(read.code) : undefined)}
-        />
-      )}
+        );
+      })()}
       {mutation.error && <FormError message={errorMessage(mutation.error)} />}
     </Dialog>
   );

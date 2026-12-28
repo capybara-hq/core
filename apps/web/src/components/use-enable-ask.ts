@@ -99,13 +99,11 @@ export function useRequestEnable(orgId: string): {
         toast.success(t("pending"));
       } catch (e) {
         const code = e instanceof ApiClientError ? e.code : "";
-        toast.error(
-          NOT_FOUND.has(code)
-            ? t("errors.notFound")
-            : code === "catalog.request_invalid"
-              ? t("errors.invalid")
-              : errorMessage(e),
-        );
+        let msg: string;
+        if (NOT_FOUND.has(code)) msg = t("errors.notFound");
+        else if (code === "catalog.request_invalid") msg = t("errors.invalid");
+        else msg = errorMessage(e);
+        toast.error(msg);
         await Promise.all(
           enableAskKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })),
         );

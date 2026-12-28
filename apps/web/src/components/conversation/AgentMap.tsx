@@ -274,23 +274,27 @@ export function AgentMap({
       </AgentMapDialog>
     );
   }
+  let treeBody: React.ReactNode;
+  if (nodes) {
+    treeBody = (
+      <AgentMapTree
+        root={nodes}
+        unstarted={root?.status === "idle" && root.startedAt === null && root.finishedAt === null}
+        background={background}
+        onOpenTask={(taskId) => onNavigate({ kind: "background", taskId })}
+        // the root opens nothing and is never selected
+        {...(target.id !== undefined && target.id !== nodes.id ? { selectedId: target.id } : {})}
+        onOpen={(id) => onNavigate({ kind: "agents", id })}
+      />
+    );
+  } else if (failed) {
+    treeBody = <FormError message={t("agentMapFailed")} />;
+  } else {
+    treeBody = <SkeletonBars />;
+  }
   return (
     <AgentMapDialog open level="tree" view="tree" onOpenChange={close}>
-      {nodes ? (
-        <AgentMapTree
-          root={nodes}
-          unstarted={root?.status === "idle" && root.startedAt === null && root.finishedAt === null}
-          background={background}
-          onOpenTask={(taskId) => onNavigate({ kind: "background", taskId })}
-          // the root opens nothing and is never selected
-          {...(target.id !== undefined && target.id !== nodes.id ? { selectedId: target.id } : {})}
-          onOpen={(id) => onNavigate({ kind: "agents", id })}
-        />
-      ) : failed ? (
-        <FormError message={t("agentMapFailed")} />
-      ) : (
-        <SkeletonBars />
-      )}
+      {treeBody}
     </AgentMapDialog>
   );
 }
@@ -369,6 +373,37 @@ export function liveStatus(
   return treeFresh ? tree : word.ended;
 }
 
+type ToolEntryRow = Extract<TimelineEntry, { kind: "tools" }>["rows"][number];
+type SubagentEntryRow = Extract<TimelineEntry, { kind: "subagents" }>["rows"][number];
+
+function mapToolRow(
+  r: ToolEntryRow,
+  range: (lines: { from: number; to: number }) => string,
+): AgentToolCallRow {
+  const { row } = r;
+  return {
+    id: row.id,
+    tool: toolLabelText({
+      name: row.name,
+      ...(row.tool !== undefined ? { tool: row.tool } : {}),
+    }),
+    summary: row.description ?? row.keyArg ?? "",
+    running: row.status === "running" || row.status === "pending",
+    ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
+    ...(r.lines ? { range: range(r.lines) } : {}),
+  };
+}
+
+function mapSubagentRow({ row }: SubagentEntryRow): AgentToolCallRow {
+  return {
+    id: row.id,
+    tool: "Agent",
+    summary: row.description,
+    running: row.status === "queued" || row.status === "running" || row.status === "waiting",
+    ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
+  };
+}
+
 /** The tool calls of a timeline in call order, as level 2 lists them. */
 function toolCallRows(
   entries: readonly TimelineEntry[],
@@ -377,30 +412,9 @@ function toolCallRows(
   const rows: AgentToolCallRow[] = [];
   for (const e of entries) {
     if (e.kind === "tools") {
-      for (const r of e.rows) {
-        const row = r.row;
-        rows.push({
-          id: row.id,
-          tool: toolLabelText({
-            name: row.name,
-            ...(row.tool !== undefined ? { tool: row.tool } : {}),
-          }),
-          summary: row.description ?? row.keyArg ?? "",
-          running: row.status === "running" || row.status === "pending",
-          ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
-          ...(r.lines ? { range: range(r.lines) } : {}),
-        });
-      }
+      for (const r of e.rows) rows.push(mapToolRow(r, range));
     } else if (e.kind === "subagents") {
-      for (const { row } of e.rows) {
-        rows.push({
-          id: row.id,
-          tool: "Agent",
-          summary: row.description,
-          running: row.status === "queued" || row.status === "running" || row.status === "waiting",
-          ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
-        });
-      }
+      for (const r of e.rows) rows.push(mapSubagentRow(r));
     }
   }
   return rows;

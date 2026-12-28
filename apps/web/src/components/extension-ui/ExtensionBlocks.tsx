@@ -74,8 +74,11 @@ function useInView(el: Element | null): boolean {
   return inView;
 }
 
-const blockState = (s: ViewState | undefined) =>
-  s === undefined || s.kind === "loading" ? "loading" : s.kind === "error" ? "failed" : "ready";
+function blockState(s: ViewState | undefined): "loading" | "failed" | "ready" {
+  if (s === undefined || s.kind === "loading") return "loading";
+  if (s.kind === "error") return "failed";
+  return "ready";
+}
 
 function useReason(s: ViewState | undefined): string | undefined {
   const errorMessage = useErrorMessage();

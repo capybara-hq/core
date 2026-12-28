@@ -75,6 +75,269 @@ export type FilePreviewEmbedHost = {
 
 type Option = { id: string; title: string; p: FilePreviewerItem | null };
 type Load<T> = { kind: "loading" } | { kind: "ready"; data: T } | { kind: "error"; e: unknown };
+type BodyData = { text?: string; truncated?: boolean; view?: UiView };
+
+function resolvePreviewable(source: FileSource) {
+  switch (source.kind) {
+    case "conversation":
+      return source.file.previewable;
+    case "library":
+      return source.file.previewable;
+    case "skill":
+      return source.file.previewable;
+    case "share":
+      return source.meta.previewable ?? null;
+  }
+}
+
+function resolveBuiltinKind(source: FileSource, sourceOnly: boolean, offersNone: boolean) {
+  if (sourceOnly) return "text" as const;
+  const file = sourceFile(source);
+  const kind = offersNone
+    ? null
+    : builtinPreview({
+        name: file.name,
+        contentType: file.contentType,
+        previewable: resolvePreviewable(source),
+      });
+  if (source.kind !== "share" || kind !== "html" || source.meta.render === "html") return kind;
+  return source.meta.previewable === "text" ? "text" : null;
+}
+
+function resolvePreviewersQuery(source: FileSource) {
+  if (source.kind === "skill") {
+    return skillFilePreviewersQuery(source.orgId, source.skillId, source.version, source.file.path);
+  }
+  if (source.kind === "library") return libraryPreviewersQuery(source.orgId, source.file.id);
+  const orgId = source.kind === "conversation" ? source.orgId : "";
+  const conversationId = source.kind === "conversation" ? source.conversationId : "";
+  const fileId = source.kind === "conversation" ? source.file.id : "";
+  return filePreviewersQuery(orgId, conversationId, fileId);
+}
+
+function resolveViewQuery(
+  source: FileSource,
+  viewP: FilePreviewerItem | null,
+  locale: ReturnType<typeof uiLocale>,
+) {
+  const target = viewP ?? { plugin: "", id: "" };
+  switch (source.kind) {
+    case "share":
+      return shareViewQuery(source.code, target, locale);
+    case "skill":
+      return skillFilePreviewQuery(
+        source.orgId,
+        source.skillId,
+        source.version,
+        source.file.path,
+        target,
+        locale,
+      );
+    case "library":
+      return libraryPreviewQuery(source.orgId, source.file.id, target, locale);
+    case "conversation":
+      return filePreviewQuery(source.orgId, source.conversationId, source.file.id, target, locale);
+  }
+}
+
+function resolveTextQuery(source: FileSource) {
+  switch (source.kind) {
+    case "share":
+      return shareTextQuery(source.code);
+    case "skill":
+      return skillFileTextQuery(source.orgId, source.skillId, source.version, source.file.path);
+    case "library":
+      return libraryFileTextQuery(source.orgId, source.file.id);
+    case "conversation":
+      return fileTextQuery(source.orgId, source.conversationId, source.file.id);
+  }
+}
+
+function resolveExtensions(
+  html: boolean,
+  sourceOnly: boolean,
+  source: FileSource,
+  offersNone: boolean,
+  previewersQ: { data: FilePreviewerItem[] | undefined; error: unknown },
+): FilePreviewerItem[] | null {
+  if (html || sourceOnly) return [];
+  if (source.kind === "share") return offersNone ? [] : source.meta.previewers;
+  if (previewersQ.data !== undefined) return previewersQ.data;
+  if (previewersQ.error !== null) return [];
+  return null;
+}
+
+function buildPreviewOptions(params: {
+  html: boolean;
+  sourceOnly: boolean;
+  extensions: FilePreviewerItem[] | null;
+  builtin: ReturnType<typeof resolveBuiltinKind>;
+  locale: ReturnType<typeof uiLocale>;
+  t: ReturnType<typeof useTranslations<"chat">>;
+  ts: ReturnType<typeof useTranslations<"shares.panel">>;
+}): Option[] {
+  const { html, sourceOnly, extensions, builtin, locale, t, ts } = params;
+  if (html) {
+    return [
+      { id: HTML_RENDERED, title: ts("rendered"), p: null },
+      { id: HTML_SOURCE, title: ts("source"), p: null },
+    ];
+  }
+  if (sourceOnly) return [{ id: BUILTIN, title: ts("source"), p: null }];
+  return [
+    ...(extensions ?? []).map((p) => ({ id: previewerId(p), title: p.title[locale], p })),
+    ...(builtin !== null ? [{ id: BUILTIN, title: t("builtinPreviewer"), p: null }] : []),
+  ];
+}
+
+function resolveBodyLoad(params: {
+  extensions: FilePreviewerItem[] | null;
+  current: Option | undefined;
+  wantsToken: boolean;
+  tokenPath: string | undefined;
+  tokenError: unknown;
+  viewP: FilePreviewerItem | null;
+  declines: boolean;
+  viewQ: { data: UiView | undefined; error: unknown };
+  readsText: boolean;
+  textQ: { data: { text: string; truncated: boolean } | undefined; error: unknown };
+}): Load<BodyData> {
+  if (params.extensions === null || params.current === undefined) return { kind: "loading" };
+  if (params.wantsToken) {
+    if (params.tokenPath !== undefined) return { kind: "ready", data: {} };
+    if (params.tokenError !== null) return { kind: "error", e: params.tokenError };
+    return { kind: "loading" };
+  }
+  if (params.viewP !== null) {
+    // moving on to the next option
+    if (params.declines) return { kind: "loading" };
+    if (params.viewQ.data !== undefined)
+      return { kind: "ready", data: { view: params.viewQ.data } };
+    if (params.viewQ.error !== null) return { kind: "error", e: params.viewQ.error };
+    return { kind: "loading" };
+  }
+  if (!params.readsText) return { kind: "ready", data: {} };
+  if (params.textQ.data !== undefined) return { kind: "ready", data: params.textQ.data };
+  if (params.textQ.error !== null) return { kind: "error", e: params.textQ.error };
+  return { kind: "loading" };
+}
+
+function renderPreviewContent(params: {
+  html: boolean;
+  current: Option;
+  file: ReturnType<typeof sourceFile>;
+  share: Extract<FileSource, { kind: "share" }> | null;
+  urls: ReturnType<typeof sourceUrls>;
+  tokenPath: string | undefined;
+  p: FilePreviewerItem | null;
+  embed: ((host: FilePreviewEmbedHost) => ReactNode) | undefined;
+  fallback: ReactNode;
+  data: BodyData;
+  builtin: ReturnType<typeof resolveBuiltinKind>;
+  fileKey: string;
+  openDownload: ReturnType<typeof useOpenDownload>;
+  onDownload: () => void;
+  ts: ReturnType<typeof useTranslations<"shares.panel">>;
+}): ReactNode {
+  const { html, current, file, share, urls, tokenPath, p, embed, fallback, data, builtin } = params;
+  if (html && current.id === HTML_RENDERED) {
+    if (file.size > HTML_RENDER_MAX_BYTES) {
+      return (
+        <>
+          <Callout tone="info">{params.ts("htmlTooLarge")}</Callout>
+          {fallback}
+        </>
+      );
+    }
+    if (share) return <HtmlDocumentFrame src={urls.html ?? ""} title={file.name} />;
+    if (tokenPath !== undefined) return <HtmlDocumentFrame src={tokenPath} title={file.name} />;
+    return null;
+  }
+  if (p?.kind === "embed") {
+    return (
+      embed?.({
+        previewer: p,
+        title: current.title,
+        read: async () => {
+          const res = await fetch(urls.content, { credentials: "same-origin" });
+          // the kernel's error code (a skill file changed since it was listed: 409
+          // `skill.file_changed`) reaches the embed's failure copy
+          if (!res.ok) throw await toError(res);
+          return {
+            name: file.name,
+            contentType: file.contentType,
+            size: file.size,
+            data: await res.arrayBuffer(),
+          };
+        },
+        failed: ({ message, onRetry }) => (
+          <>
+            <LoadFailed name={current.title} reason={message} onRetry={onRetry} />
+            {fallback}
+          </>
+        ),
+      }) ?? fallback
+    );
+  }
+  if (p?.kind === "view" && data.view) {
+    return <UiViewRenderer view={data.view} onAction={async () => {}} />;
+  }
+  if (builtin === "image") {
+    // a share link needs no session (it opens as is); a conversation's, library or skill file does
+    const open = (url: string) => params.openDownload(url, share ? { public: true } : {});
+    return (
+      <PanelImage
+        key={params.fileKey}
+        src={urls.inline}
+        name={file.name}
+        size={formatBytes(file.size)}
+        onDownload={params.onDownload}
+        onOpenInNewTab={() => open(urls.inline)}
+      />
+    );
+  }
+  if (builtin === "markdown") return <MarkdownPreview text={data.text ?? ""} />;
+  if (builtin === "csv" || builtin === "tsv") {
+    return <CsvPreview text={data.text ?? ""} delimiter={builtin === "csv" ? "," : "\t"} />;
+  }
+  return <TextPreview text={data.text ?? ""} truncated={data.truncated === true} />;
+}
+
+function describeSource(source: FileSource) {
+  const conv = source.kind === "conversation" ? source : null;
+  const lib = source.kind === "library" ? source : null;
+  const share = source.kind === "share" ? source : null;
+  const skill = source.kind === "skill" ? source : null;
+  // A skill's HTML or SVG file: its source as text, the one option (skill file browser design)
+  const sourceOnly = skill !== null && skillFileSourceOnly(skill.file);
+  // For a share the kernel's `render` decides: `download` offers no previewer, `html` the
+  // document, and `previewers` never the document (an HTML file over the limit gets its text).
+  const offersNone = share?.meta.render === "download";
+  const builtin = resolveBuiltinKind(source, sourceOnly, offersNone);
+  const html = builtin === "html";
+  const fileId = conv?.file.id ?? lib?.file.id ?? "";
+  const orgId = conv?.orgId ?? lib?.orgId ?? skill?.orgId ?? "";
+  // What a document token is minted for: a conversation's file, or (null) a library file
+  const tokenConversation = conv?.conversationId ?? null;
+  // What tells one file from another (a switch resets what belonged to the last one)
+  const fileKey = skill ? `${skill.version}/${skill.file.path}` : fileId;
+  const hasOrgPreviewers =
+    (conv !== null || lib !== null || (skill !== null && !sourceOnly)) && !html;
+  const needsTokenSource = conv !== null || lib !== null;
+  return {
+    share,
+    sourceOnly,
+    offersNone,
+    builtin,
+    html,
+    fileId,
+    orgId,
+    tokenConversation,
+    fileKey,
+    hasOrgPreviewers,
+    needsTokenSource,
+  };
+}
 
 /**
  * One file's body (file sharing design §5, §6), the same for the right panel, the Files page and
@@ -111,70 +374,27 @@ export function FilePreviewBody({
   const openDownload = useOpenDownload();
   const file = sourceFile(source);
   const urls = sourceUrls(source);
-  const conv = source.kind === "conversation" ? source : null;
-  const lib = source.kind === "library" ? source : null;
-  const share = source.kind === "share" ? source : null;
-  const skill = source.kind === "skill" ? source : null;
-  // A skill's HTML or SVG file: its source as text, the one option (skill file browser design)
-  const sourceOnly = skill !== null && skillFileSourceOnly(skill.file);
-  // For a share the kernel's `render` decides: `download` offers no previewer, `html` the
-  // document, and `previewers` never the document (an HTML file over the limit gets its text).
-  const offersNone = share?.meta.render === "download";
-  const kind = offersNone
-    ? null
-    : builtinPreview({
-        name: file.name,
-        contentType: file.contentType,
-        previewable: conv
-          ? conv.file.previewable
-          : lib
-            ? lib.file.previewable
-            : skill
-              ? skill.file.previewable
-              : (share?.meta.previewable ?? null),
-      });
-  const builtin = sourceOnly
-    ? "text"
-    : share === null || kind !== "html" || share.meta.render === "html"
-      ? kind
-      : share.meta.previewable === "text"
-        ? "text"
-        : null;
-  const html = builtin === "html";
-  const fileId = conv?.file.id ?? lib?.file.id ?? "";
-  const orgId = conv?.orgId ?? lib?.orgId ?? skill?.orgId ?? "";
-  const conversationId = conv?.conversationId ?? "";
-  // What a document token is minted for: a conversation's file, or (null) a library file
-  const tokenConversation = conv?.conversationId ?? null;
-  const skillId = skill?.skillId ?? "";
-  const skillVersion = skill?.version ?? 0;
-  const skillPath = skill?.file.path ?? "";
-  // What tells one file from another (a switch resets what belonged to the last one)
-  const fileKey = skill ? `${skillVersion}/${skillPath}` : fileId;
+  const meta = describeSource(source);
+  const {
+    share,
+    sourceOnly,
+    offersNone,
+    builtin,
+    html,
+    fileId,
+    orgId,
+    tokenConversation,
+    fileKey,
+  } = meta;
 
   // The extension previewers that take the file: none for HTML (the built-in wins), none for a
   // skill's HTML or SVG file (source only).
   const previewersQ = useQuery({
-    ...(skill
-      ? skillFilePreviewersQuery(orgId, skillId, skillVersion, skillPath)
-      : lib
-        ? libraryPreviewersQuery(orgId, fileId)
-        : filePreviewersQuery(orgId, conversationId, fileId)),
-    enabled: (conv !== null || lib !== null || (skill !== null && !sourceOnly)) && !html,
+    ...resolvePreviewersQuery(source),
+    enabled: meta.hasOrgPreviewers,
     retry: false,
   });
-  const extensions: FilePreviewerItem[] | null =
-    html || sourceOnly
-      ? []
-      : share
-        ? offersNone
-          ? []
-          : share.meta.previewers
-        : previewersQ.data !== undefined
-          ? previewersQ.data
-          : previewersQ.error !== null
-            ? []
-            : null;
+  const extensions = resolveExtensions(html, sourceOnly, source, offersNone, previewersQ);
 
   // A share page has no previewer switch: a view previewer that declines the share (502
   // `ui.render_failed`, e.g. it needs the conversation) gives way to the next option, in the org's
@@ -184,17 +404,15 @@ export function FilePreviewBody({
     ids: [],
   });
   const skipped = share !== null && declined.code === share.code ? declined.ids : [];
-  const allOptions: Option[] = html
-    ? [
-        { id: HTML_RENDERED, title: ts("rendered"), p: null },
-        { id: HTML_SOURCE, title: ts("source"), p: null },
-      ]
-    : sourceOnly
-      ? [{ id: BUILTIN, title: ts("source"), p: null }]
-      : [
-          ...(extensions ?? []).map((p) => ({ id: previewerId(p), title: p.title[locale], p })),
-          ...(builtin !== null ? [{ id: BUILTIN, title: t("builtinPreviewer"), p: null }] : []),
-        ];
+  const allOptions = buildPreviewOptions({
+    html,
+    sourceOnly,
+    extensions,
+    builtin,
+    locale,
+    t,
+    ts,
+  });
   const options = allOptions.filter((o) => !skipped.includes(o.id));
   const current = options.find((o) => o.id === previewer) ?? options[0];
   const p = current?.p ?? null;
@@ -207,22 +425,8 @@ export function FilePreviewBody({
     builtin !== "image" &&
     !(html && current.id === HTML_RENDERED);
 
-  const viewOpts = share
-    ? shareViewQuery(share.code, viewP ?? { plugin: "", id: "" }, locale)
-    : skill
-      ? skillFilePreviewQuery(
-          orgId,
-          skillId,
-          skillVersion,
-          skillPath,
-          viewP ?? { plugin: "", id: "" },
-          locale,
-        )
-      : lib
-        ? libraryPreviewQuery(orgId, fileId, viewP ?? { plugin: "", id: "" }, locale)
-        : filePreviewQuery(orgId, conversationId, fileId, viewP ?? { plugin: "", id: "" }, locale);
   const viewQ = useQuery({
-    ...viewOpts,
+    ...resolveViewQuery(source, viewP, locale),
     enabled: extensions !== null && viewP !== null,
     retry: false,
   });
@@ -240,19 +444,16 @@ export function FilePreviewBody({
       return ids.includes(declinedId) ? d : { code: shareCode, ids: [...ids, declinedId] };
     });
   }, [declinedId, shareCode]);
-  const textOpts = share
-    ? shareTextQuery(share.code)
-    : skill
-      ? skillFileTextQuery(orgId, skillId, skillVersion, skillPath)
-      : lib
-        ? libraryFileTextQuery(orgId, fileId)
-        : fileTextQuery(orgId, conversationId, fileId);
-  const textQ = useQuery({ ...textOpts, enabled: extensions !== null && readsText, retry: false });
+  const textQ = useQuery({
+    ...resolveTextQuery(source),
+    enabled: extensions !== null && readsText,
+    retry: false,
+  });
 
   // A conversation's or a library file's HTML document loads through a token minted each time the
   // rendered view shows (the token only loads the document): nothing cached changes.
   const wantsToken =
-    (conv !== null || lib !== null) &&
+    meta.needsTokenSource &&
     html &&
     current?.id === HTML_RENDERED &&
     file.size <= HTML_RENDER_MAX_BYTES;
@@ -277,33 +478,23 @@ export function FilePreviewBody({
   const tokenPath = tokenIsOurs ? token.data?.path : undefined;
   const tokenError = tokenIsOurs ? token.error : null;
 
-  const body: Load<{ text?: string; truncated?: boolean; view?: UiView }> =
-    extensions === null || current === undefined
-      ? { kind: "loading" }
-      : wantsToken
-        ? tokenPath !== undefined
-          ? { kind: "ready", data: {} }
-          : tokenError !== null
-            ? { kind: "error", e: tokenError }
-            : { kind: "loading" }
-        : viewP !== null
-          ? declines
-            ? // moving on to the next option
-              { kind: "loading" }
-            : viewQ.data !== undefined
-              ? { kind: "ready", data: { view: viewQ.data } }
-              : viewQ.error !== null
-                ? { kind: "error", e: viewQ.error }
-                : { kind: "loading" }
-          : !readsText
-            ? { kind: "ready", data: {} }
-            : textQ.data !== undefined
-              ? { kind: "ready", data: textQ.data }
-              : textQ.error !== null
-                ? { kind: "error", e: textQ.error }
-                : { kind: "loading" };
-  const retryBody = () =>
-    void (wantsToken ? remint() : viewP !== null ? viewQ.refetch() : textQ.refetch());
+  const body = resolveBodyLoad({
+    extensions,
+    current,
+    wantsToken,
+    tokenPath,
+    tokenError,
+    viewP,
+    declines,
+    viewQ,
+    readsText,
+    textQ,
+  });
+  const retryBody = () => {
+    if (wantsToken) remint();
+    else if (viewP !== null) void viewQ.refetch();
+    else void textQ.refetch();
+  };
 
   const header = {
     previewers: options.map((o) => ({ id: o.id, title: o.title })),
@@ -318,16 +509,6 @@ export function FilePreviewBody({
       onDownload={onDownload}
     />
   );
-  const failed = (name: string, e: unknown, onRetry?: () => void) => {
-    const code = e instanceof ApiClientError ? e.code : "unknown";
-    return frame({
-      ...header,
-      state: "failed",
-      failure: { name, reason: errorMessage(new ApiClientError(0, code, code)) },
-      ...(onRetry ? { onRetry } : {}),
-      children: fallback,
-    });
-  };
 
   if (extensions !== null && !current) {
     return frame({
@@ -346,69 +527,34 @@ export function FilePreviewBody({
   if (extensions === null || !current || body.kind === "loading") {
     return frame({ ...header, state: "loading" });
   }
-  if (body.kind === "error") return failed(current.title, body.e, retryBody);
-
-  const data = body.data;
-  let content: ReactNode = null;
-  if (html && current.id === HTML_RENDERED) {
-    if (file.size > HTML_RENDER_MAX_BYTES) {
-      content = (
-        <>
-          <Callout tone="info">{ts("htmlTooLarge")}</Callout>
-          {fallback}
-        </>
-      );
-    } else if (share) {
-      content = <HtmlDocumentFrame src={urls.html ?? ""} title={file.name} />;
-    } else if (tokenPath !== undefined) {
-      content = <HtmlDocumentFrame src={tokenPath} title={file.name} />;
-    }
-  } else if (p?.kind === "embed") {
-    content =
-      embed?.({
-        previewer: p,
-        title: current.title,
-        read: async () => {
-          const res = await fetch(urls.content, { credentials: "same-origin" });
-          // the kernel's error code (a skill file changed since it was listed: 409
-          // `skill.file_changed`) reaches the embed's failure copy
-          if (!res.ok) throw await toError(res);
-          return {
-            name: file.name,
-            contentType: file.contentType,
-            size: file.size,
-            data: await res.arrayBuffer(),
-          };
-        },
-        failed: ({ message, onRetry }) => (
-          <>
-            <LoadFailed name={current.title} reason={message} onRetry={onRetry} />
-            {fallback}
-          </>
-        ),
-      }) ?? fallback;
-  } else if (p?.kind === "view" && data.view) {
-    content = <UiViewRenderer view={data.view} onAction={async () => {}} />;
-  } else if (builtin === "image") {
-    // a share link needs no session (it opens as is); a conversation's, library or skill file does
-    const open = (url: string) => openDownload(url, share ? { public: true } : {});
-    content = (
-      <PanelImage
-        key={fileKey}
-        src={urls.inline}
-        name={file.name}
-        size={formatBytes(file.size)}
-        onDownload={onDownload}
-        onOpenInNewTab={() => open(urls.inline)}
-      />
-    );
-  } else if (builtin === "markdown") {
-    content = <MarkdownPreview text={data.text ?? ""} />;
-  } else if (builtin === "csv" || builtin === "tsv") {
-    content = <CsvPreview text={data.text ?? ""} delimiter={builtin === "csv" ? "," : "\t"} />;
-  } else {
-    content = <TextPreview text={data.text ?? ""} truncated={data.truncated === true} />;
+  if (body.kind === "error") {
+    const code = body.e instanceof ApiClientError ? body.e.code : "unknown";
+    return frame({
+      ...header,
+      state: "failed",
+      failure: { name: current.title, reason: errorMessage(new ApiClientError(0, code, code)) },
+      onRetry: retryBody,
+      children: fallback,
+    });
   }
+
+  const content = renderPreviewContent({
+    html,
+    current,
+    file,
+    share,
+    urls,
+    tokenPath,
+    p,
+    embed,
+    fallback,
+    data: body.data,
+    builtin,
+    fileKey,
+    openDownload,
+    onDownload,
+    ts,
+  });
   return frame({ ...header, state: "ready", children: content });
 }
 

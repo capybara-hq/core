@@ -61,17 +61,7 @@ function useDirectoryCells(): Column<DirectorySyncOrgRow>[] {
       wrap: true,
       cell: (r) => (
         <Stack gap={4}>
-          <Text
-            tone={
-              r.lastOutcome === "failed"
-                ? "fail"
-                : r.lastOutcome === "partial" || r.lastOutcome === "removal_blocked"
-                  ? "warn"
-                  : "ink"
-            }
-          >
-            {t(`outcome.${r.lastOutcome ?? "none"}`)}
-          </Text>
+          <Text tone={outcomeTone(r.lastOutcome)}>{t(`outcome.${r.lastOutcome ?? "none"}`)}</Text>
           {r.lastErrorCode !== null && (
             <Text variant="small" tone="muted">
               {t(`code.${r.lastErrorCode}`)}
@@ -83,7 +73,16 @@ function useDirectoryCells(): Column<DirectorySyncOrgRow>[] {
   ];
 }
 
-/** The address prefix of the section's table. */
+function outcomeTone(outcome: DirectorySyncOrgRow["lastOutcome"]): "fail" | "warn" | "ink" {
+  if (outcome === "failed") return "fail";
+  if (outcome === "partial" || outcome === "removal_blocked") return "warn";
+  return "ink";
+}
+
+function tableState(hasData: boolean, isError: boolean): "ready" | "error" | "loading" {
+  if (hasData) return "ready";
+  return isError ? "error" : "loading";
+}
 const PREFIX = "dirOrgs";
 
 /**
@@ -136,7 +135,7 @@ export function DirectoryOrgsSection({
         rows={paged.rows}
         paging={paged.paging}
         rowKey={(r) => r.orgId}
-        state={read.data !== undefined ? "ready" : read.isError ? "error" : "loading"}
+        state={tableState(read.data !== undefined, read.isError)}
         error={{ code: "unknown", onRetry: () => void read.refetch() }}
         empty={{ title: t("flushEmpty") }}
       />
