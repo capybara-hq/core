@@ -2217,11 +2217,6 @@
   "packages/kernel/src/tools/questions.service.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/tools/registry.ts": {
-    "lines": 1245,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/tools/result-images.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
