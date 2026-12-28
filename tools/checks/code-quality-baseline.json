@@ -1283,11 +1283,6 @@
     "lines": 1086,
     "complexFunctions": 2
   },
-  "packages/kernel/src/catalog/plugin-install.ts": {
-    "lines": 2712,
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/catalog/plugin-package.ts": {
     "lines": 830,
     "complexFunctions": 2,
