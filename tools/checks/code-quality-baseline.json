@@ -1400,9 +1400,6 @@
     "complexFunctions": 2,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/device-access/host-services.ts": {
-    "lines": 1901
-  },
   "packages/kernel/src/device-access/local-admissions.ts": {
     "complexFunctions": 1
   },
