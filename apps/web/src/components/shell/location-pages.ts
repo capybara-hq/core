@@ -219,7 +219,7 @@ export function useLocationPages(
       !ready ||
       !shown.rechecking ||
       !first ||
-      (!isReceiptPage(first) && !clock.isRenewal(first)))
+      (!isReceiptPage(first) && !clock.canHoldRenewal(first)))
   )
     setHeld(undefined);
   const snapshot = shown;

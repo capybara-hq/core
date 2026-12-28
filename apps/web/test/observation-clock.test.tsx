@@ -46,8 +46,8 @@ it("charges the full request and shares one expiry timer across groups and overf
     vi.advanceTimersByTime(300);
     return groups(a);
   });
-  await clock.read(async () => groups(b), undefined, true);
-  await clock.read(async () => ({ conversations: [c] }), undefined, true);
+  await clock.read(async () => groups(b), undefined, "more");
+  await clock.read(async () => ({ conversations: [c] }), undefined, "more");
   const { result, refresh } = mount(clock, [a, b, c]);
   expect(result.current(a)).toEqual({ state: "running" });
   expect(result.current(b)).toEqual({ state: "idle" });
@@ -246,6 +246,29 @@ it.each([-1, 101])(
   },
 );
 
+it("retires renewal reads during a receipt and ends menu retention on invalidation", async () => {
+  const clock = new ObservationClock();
+  const a = row();
+  const renewed = groups(row());
+  await clock.read(async () => groups(a));
+  mount(
+    clock,
+    [a],
+    vi.fn(async () => {
+      await clock.read(async () => renewed);
+    }),
+  );
+  await tick(1000);
+  expect(clock.isRenewal(renewed)).toBe(true);
+  await act(async () => {
+    await clock.read(async () => groups(), undefined, "receipt");
+  });
+  expect(clock.isRenewal(renewed)).toBe(false);
+  expect(clock.canHoldRenewal(renewed)).toBe(true);
+  act(() => clock.invalidate());
+  expect(clock.canHoldRenewal(renewed)).toBe(false);
+});
+
 it("gives a newer first request precedence even if the older one arrives first", async () => {
   const clock = new ObservationClock();
   const a = row();
@@ -295,7 +318,7 @@ it("refuses a delayed overflow response and drops prior marks on transit clock d
         return { conversations: [b] };
       },
       undefined,
-      true,
+      "more",
     );
   });
   rerender([a, b]);
@@ -315,7 +338,7 @@ it("discards an older overflow page after the first groups cursor changes", asyn
       return { conversations: [b] };
     },
     undefined,
-    true,
+    "more",
   );
   const { result } = mount(clock, [a, b]);
   expect(result.current(a)).toBeDefined();
@@ -370,13 +393,13 @@ it("retires visible and pending samples across a detached offline and online cyc
       return groups(b);
     },
     undefined,
-    true,
+    "more",
   );
   initial.unmount();
   await Promise.resolve();
   window.dispatchEvent(new Event("offline"));
   window.dispatchEvent(new Event("online"));
-  await clock.read(async () => groups(c), undefined, true);
+  await clock.read(async () => groups(c), undefined, "more");
   const { result, rerender, refresh } = mount(clock, [a, b, c]);
   finish();
   await pending;

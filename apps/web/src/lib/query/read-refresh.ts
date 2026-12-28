@@ -18,7 +18,7 @@ export async function readGroupPage<T extends object>(
   client: QueryClient,
   key: readonly unknown[],
   signal: AbortSignal,
-  load: () => Promise<T>,
+  load: (kind: "receipt" | "first") => Promise<T>,
 ): Promise<T> {
   const query = client.getQueryCache().get(hashKey(key));
   const receipt = !!query && launching.delete(query);
@@ -26,7 +26,7 @@ export async function readGroupPage<T extends object>(
     if (receipt) refreshing.add(query);
     else refreshing.delete(query);
   }
-  const page = await load();
+  const page = await load(receipt ? "receipt" : "first");
   if (receipt && !signal.aborted) receipts.add(page);
   return page;
 }

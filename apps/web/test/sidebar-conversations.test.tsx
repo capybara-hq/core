@@ -10,7 +10,15 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { renderToString } from "react-dom/server";
@@ -202,6 +210,55 @@ describe("local process evidence", () => {
       });
       expect(calls).toHaveLength(2);
       expect(observedStates()).toEqual(["running"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the overflow menu when a read receipt supersedes an in-flight renewal", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const pending: ((r: Response) => void)[] = [];
+      const older = () => json(200, { conversations: [observed("Older", "idle")], next: null });
+      let initial = true;
+      stubApi({
+        [url]: () => json(200, livePage()),
+        [overflow]: () =>
+          initial ? older() : new Promise<Response>((resolve) => pending.push(resolve)),
+      });
+      show("o1");
+      const tick = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      await tick(5);
+      fireEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+      await tick(5);
+      const region = section();
+      const states = () =>
+        Array.from(region.querySelectorAll("[data-observation]"), (e) =>
+          e.getAttribute("data-observation"),
+        );
+      region.scrollTop = 325;
+      fireEvent.keyDown(screen.getByRole("button", { name: "会话操作：Older" }), { key: "Enter" });
+      await tick(10);
+      const item = screen.getByRole("menuitem", { name: "重命名" });
+      item.focus();
+      initial = false;
+      await tick(1000);
+      expect(pending).toHaveLength(1);
+      expect(document.activeElement).toBe(item);
+      await act(async () => refreshReadPositions(client, "o1"));
+      await tick(5);
+      expect(pending).toHaveLength(2);
+      expect(document.activeElement).toBe(item);
+      expect(states()).toEqual([]);
+      await act(async () => pending[0]?.(json(200, { conversations: [], next: null })));
+      expect(document.activeElement).toBe(item);
+      await act(async () => pending[1]?.(older()));
+      expect(document.activeElement).toBe(item);
+      expect(region.scrollTop).toBe(325);
+      expect(states()).toEqual(["running", "idle"]);
     } finally {
       vi.useRealTimers();
     }
