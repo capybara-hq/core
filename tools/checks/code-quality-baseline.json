@@ -1090,10 +1090,6 @@
   "packages/kernel/src/agents/agent-profile.service.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/agents/agents.service.ts": {
-    "lines": 1289,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/agents/definition.ts": {
     "nestedTernaries": 1
   },
