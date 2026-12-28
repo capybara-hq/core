@@ -16,13 +16,15 @@ import {
   revalidateObservationBindings,
   selectObservationBindings,
 } from "../../src/conversations/external/local-observation-bindings.js";
+import { SidebarObservations } from "../../src/conversations/sidebar-observations.js";
 import { decideAnswer, mirrorDecision } from "../../src/device-access/host-decisions.js";
-import { confirmTree, reserveTree } from "../../src/devices/grant-lifecycle.js";
+import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import { DeviceTargets } from "../../src/dial-in/targets.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { KERNEL_BUS, REDIS } from "../../src/infra/tokens.js";
 import { QuestionsService } from "../../src/tools/questions.service.js";
@@ -42,7 +44,14 @@ import {
   waitFor,
 } from "../helpers/runs.js";
 import { TestHolder } from "../helpers/test-holder.js";
-import { externalConversation, localHost, localLaunch, options } from "./action-fixture.js";
+import {
+  externalConversation,
+  localHost,
+  localLaunch,
+  observationReservations,
+  options,
+  serveLocal,
+} from "./action-fixture.js";
 
 const extension = "fake-conversation-target";
 let pg: TestContainer, redis: TestContainer;
@@ -201,19 +210,6 @@ it("reflects a racing answer, external closure and duplicate replay on both repl
   await expectActions([], []);
 });
 
-// Core does not install official plugins. Supply only the serving target name, keeping
-// authentication, visibility, decision authority and both HTTP responses real.
-function serveLocal(k: TestKernel) {
-  const points = k.app.get(ExtensionPointDefaults);
-  const providersFor = points.providersFor.bind(points);
-  return vi.spyOn(points, "providersFor").mockImplementation(async (org, point) => {
-    const result = await providersFor(org, point);
-    if (org === orgId && point === TARGET_POINT)
-      result.providers.push({ extension: "local-agents", impl: {}, config: {} });
-    return result;
-  });
-}
-
 async function expectLocal(id: string, deviceId: string, held: boolean, pending: boolean) {
   await Promise.all(
     (
@@ -241,7 +237,7 @@ it("keeps live approvals across disconnect but drops expired and revoked ones on
   const { id, who, ask, modeId } = await withOrgScope(orgId, () => localHost(db, orgId, accountId));
   const holder = new TestHolder(a.app.get(REDIS), a.app.get(KERNEL_BUS), who.deviceId);
   const inspect = (held: boolean, pending: boolean) => expectLocal(id, who.deviceId, held, pending);
-  const spies = [serveLocal(a), serveLocal(b)];
+  const spies = [serveLocal(a, orgId), serveLocal(b, orgId)];
   try {
     await withOrgScope(orgId, () => ask("expires", "approval", "allow"));
     await holder.connect();
@@ -545,11 +541,74 @@ async function sidebar(read: Req, id: string, query = "") {
   return { group, row: group?.conversations.find((c) => c.id === id) };
 }
 
+it("reads only returned interactive rows and never overwrites pending actions or stops", () =>
+  withOrgScope(orgId, async () => {
+    const { id, who, launch, ask } = await localLaunch(db, orgId, accountId);
+    const sibling = await externalConversation(db, orgId, accountId, "local-agents", who.deviceId);
+    const label = randomUUID();
+    await db
+      .updateTable("conversations")
+      .set({ title: label })
+      .where("id", "in", [id, sibling.id])
+      .execute();
+    await db
+      .updateTable("conversations")
+      .set({ updated_at: new Date(0) })
+      .where("id", "=", id)
+      .execute();
+    const target = serveLocal(b, orgId);
+    const projection = b.app.get(SidebarObservations).projection;
+    const live = { state: "running", remainingMs: 1000 } as const;
+    const read = vi.spyOn(projection, "read").mockResolvedValue(
+      new Map([
+        [id, live],
+        [sibling.id, live],
+      ]),
+    );
+    const holder = new TestHolder(a.app.get(REDIS), a.app.get(KERNEL_BUS), who.deviceId);
+    try {
+      await holder.connect();
+      const query = `?q=${label}`;
+      const { group } = await sidebar(readB, sibling.id, `${query}&perGroup=1`);
+      expect(group?.next).toBeTruthy();
+      expect(read.mock.calls.map((call) => call[2])).toEqual([[sibling.id]]);
+      const overflow = await readB({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations?locationKey=${group?.key}&after=${group?.next}&q=${label}`,
+      });
+      expect(overflow.json().conversations).toMatchObject([{ id, localProcess: live }]);
+      expect(read.mock.calls.map((call) => call[2])).toEqual([[sibling.id], [id]]);
+      read.mockClear();
+      const service = b.app.get(ConversationsService);
+      const opts = { q: label, limit: 20, perGroup: 5, observations: projection };
+      await service.listGroups(orgId, accountId, opts);
+      await b.app
+        .get(TransactionHost)
+        .run(() => service.listGroups(orgId, accountId, { ...opts, interactive: true }));
+      await sidebar(readB, id, `${query}&archived=1`);
+      await sidebar(await session(b, "other"), id, query);
+      expect(read).not.toHaveBeenCalled();
+      await launch().set({ outcome: "accepted", death_reported: true }).execute();
+      expect((await sidebar(readB, id, query)).row).toHaveProperty("localProcess.state", "stopped");
+      await launch().set({ death_reported: false }).execute();
+      await ask("replacement", "approval", "allow");
+      const pending = (await sidebar(readB, id, query)).row;
+      expect(pending?.pendingActions).toEqual(["approval"]);
+      expect(pending).not.toHaveProperty("localProcess");
+      expect(read.mock.calls.map((call) => call[2])).toEqual([[sibling.id], [sibling.id]]);
+      expect(holder.frames).toEqual([]);
+    } finally {
+      read.mockRestore();
+      target.mockRestore();
+      await holder.disconnect();
+    }
+  }));
+
 it("shows only the owner's latest accepted terminal launch on grouped and overflow pages", async () => {
   const { id, who, launch, treeId, placement_id, ask, append } = await withOrgScope(orgId, () =>
     localLaunch(db, orgId, accountId),
   );
-  const spies = [serveLocal(a), serveLocal(b)];
+  const spies = [serveLocal(a, orgId), serveLocal(b, orgId)];
   const holder = new TestHolder(a.app.get(REDIS), a.app.get(KERNEL_BUS), who.deviceId);
   const check = async (resume?: string) => {
     for (const read of [readA, readB]) {
@@ -623,7 +682,7 @@ it("shows only the owner's latest accepted terminal launch on grouped and overfl
 
 it("forgets a repeated death when a mixed-version writer reserves a replacement", async () => {
   const spies = [
-    serveLocal(b),
+    serveLocal(b, orgId),
     ...[a, b].map((k) => {
       const points = k.app.get(ExtensionPointDefaults);
       const serves = points.serves.bind(points);
@@ -703,7 +762,7 @@ it("forgets a repeated death when a mixed-version writer reserves a replacement"
 });
 
 it("rechecks exact enrollment, grants, installed placement and mode after binding cleanup", async () => {
-  const spy = serveLocal(b);
+  const spy = serveLocal(b, orgId);
   try {
     await withOrgScope(orgId, async () => {
       const { id, launch, bindingId, modeId, who, machineId } = await localLaunch(
@@ -816,60 +875,14 @@ async function observationHost(owner = accountId) {
     placementId: placement_id,
     digest,
   };
-  // Reserve through the real writer to include its immutable scope and all three dependencies.
-  await db.deleteFrom("device_work_bindings").where("id", "=", bindingId).execute();
-  const root = `~/.capybara/workspace/${who.deviceId}`;
-  async function reserve(treeId: string, conversationId = id, personModeId = modeId) {
-    const key = { ...service, conversationId, treeId, service: "local-agents.agents" };
-    const result = await reserveTree(db.db, a.app.get(OutboxService), {
-      ...key,
-      extension: "local-agents",
-      agent: "claude",
-      mode: "manual",
-      root,
-      initiator: "person",
-      personModeId,
-    });
-    await db
-      .updateTable("device_local_launches")
-      .set({ outcome: "accepted" })
-      .where("binding_id", "=", result.bindingId)
-      .execute();
-    return { key, row: { treeId, bindingId: result.bindingId, revision: 1, conversationId } };
-  }
-  async function another(treeId: string) {
-    const conv = await externalConversation(
-      db,
-      orgId,
-      owner,
-      "local-agents",
-      who.deviceId,
-      "claude",
-    );
-    const mode = randomUUID();
-    await db
-      .insertInto("device_person_modes")
-      .values({
-        org_id: orgId,
-        device_id: who.deviceId,
-        account_id: owner,
-        conversation_id: conv.id,
-        id: mode,
-        agent: "claude",
-        mode: "manual",
-        root,
-        decision: JSON.stringify({ initiator: "person" }),
-      })
-      .execute();
-    await db
-      .updateTable("conversations")
-      .set({ external_delivered_seq: 1 })
-      .where("id", "=", conv.id)
-      .execute();
-    const { key, row } = await reserve(treeId, conv.id, mode);
-    expect(await confirmTree(db.db, key, 1)).toBe(true);
-    return row;
-  }
+  const { reserve, another } = await observationReservations(
+    db,
+    a.app.get(OutboxService),
+    service,
+    id,
+    modeId,
+    bindingId,
+  );
   return { service, reserve, another, modeId };
 }
 

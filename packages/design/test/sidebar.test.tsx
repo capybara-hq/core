@@ -984,6 +984,80 @@ describe("Sidebar conversations", () => {
   });
 
   it.each([
+    ["en", "Running", "Process idle", "Unread", "Needs reply", "Waiting"],
+    ["zh", "运行中", "进程空闲", "未读", "待回答", "等待中"],
+  ] as const)(
+    "keeps unread independent of observed activity, pending actions and expiry (%s)",
+    async (locale, running, idle, unread, reply, waiting) => {
+      const user = userEvent.setup();
+      const p = props();
+      const g = group("device", "Work", 2);
+      const row = g.conversations[1];
+      if (!row?.title) throw new Error("Expected a titled row");
+      p.conversations.groups = [g];
+      p.conversations.activeId = row.id;
+      row.activity = "running";
+      row.suppressRunning = true;
+      row.localProcess = { state: "running" };
+      row.unread = true;
+      const sidebar = () => (
+        <DesignProvider locale={locale}>
+          <Sidebar {...p} />
+        </DesignProvider>
+      );
+      const { rerender } = render(sidebar());
+      const link = screen.getByRole("link", {
+        name: row.title,
+        description: (s) => s.includes(running) && s.includes(unread),
+      });
+      expect(within(link).getByTitle(unread)).toBeTruthy();
+      expect(link.querySelector(".cb-sidebar-agent")?.getAttribute("title")).toContain(running);
+      expect(within(link).getByRole("img", { name: running })).toBeTruthy();
+
+      row.pendingActions = ["question"];
+      rerender(sidebar());
+      expect(link.querySelector("[data-observation]")).toBeNull();
+      expect(within(link).getByText(reply)).toBeTruthy();
+      row.activity = "waiting";
+      rerender(sidebar());
+      expect(
+        screen.getByRole("link", {
+          name: row.title,
+          description: (s) => s.includes(reply) && !s.includes(waiting) && !s.includes(running),
+        }),
+      ).toBe(link);
+      expect(link.querySelector('[data-activity="waiting"]')).toBeTruthy();
+
+      delete row.pendingActions;
+      row.activity = "running";
+      row.localProcess = { state: "idle" };
+      rerender(sidebar());
+      expect(within(link).getByRole("img", { name: idle })).toBeTruthy();
+      link.focus();
+      await user.tab();
+      const trigger = document.activeElement;
+      await user.keyboard("{Enter}");
+      const menu = await screen.findByRole("menu");
+      expect(within(menu).getByText(idle)).toBeTruthy();
+      const item = within(menu).getAllByRole("menuitem")[1];
+      if (!item) throw new Error("Expected an archive action");
+      item.focus();
+      delete row.localProcess;
+      rerender(sidebar());
+      expect(screen.getByRole("menu")).toBe(menu);
+      expect(document.activeElement).toBe(item);
+      expect(within(menu).queryByText(idle)).toBeNull();
+      expect(link.querySelector('[data-part="state-dot"], [data-icon="power"]')).toBeNull();
+      expect(within(link).getByTitle(unread)).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+      delete row.unread;
+      rerender(sidebar());
+      expect(within(link).queryByTitle(unread)).toBeNull();
+    },
+  );
+
+  it.each([
     [
       "en",
       "attempt",

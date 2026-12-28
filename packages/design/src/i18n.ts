@@ -208,6 +208,8 @@ const zh = {
   "sidebar.filterState": "会话状态",
   "sidebar.stateAll": "全部",
   "sidebar.stateRunning": "运行中",
+  "sidebar.stateIdle": "进程空闲",
+  "sidebar.unread": "未读",
   "sidebar.stateWaiting": "等待中",
   "sidebar.needsApproval": "待审批",
   "sidebar.needsReply": "待回答",

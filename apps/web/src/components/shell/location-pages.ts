@@ -3,8 +3,10 @@ import { useEffect, useRef, useState } from "react";
 import type {
   ConversationGroup,
   ConversationGroupsPage,
+  ConversationListPage,
   ConversationSearch,
 } from "../../lib/conversations";
+import type { ObservationClock } from "../../lib/observation-clock";
 import { moreConversationsQuery, moreGroupsQuery } from "../../lib/query/shell";
 
 type Page = Pick<ConversationGroupsPage, "groups" | "next">;
@@ -32,24 +34,46 @@ function unique(page: Page): Page {
   return { ...page, groups };
 }
 
-type Loaded = { page: Page; depth: Depth };
+// Compare the exact pages that supplied the expanded rows. A changed cursor,
+// membership, device, authority or pending decision rules out holding the old
+// tree. The short-lived positive itself is never carried over by the clock.
+function shape(page: Page | ConversationListPage) {
+  return JSON.stringify(page, (key, value) => {
+    if (key === "localProcess" && value?.state !== "stopped") return undefined;
+    return value;
+  });
+}
+
+type Loaded = { page: Page; depth: Depth; shapes: Map<string, string> };
 async function load(
   qc: QueryClient,
+  clock: ObservationClock,
   orgId: string,
   search: ConversationSearch,
   from: State,
   wanted: Depth,
   current: () => boolean,
+  checked: (key: string, shape: string) => void,
 ): Promise<Loaded | null> {
+  // A failed renewal must remove the old menu immediately, even if the client
+  // normally retries a transient read before reporting a failure.
+  const options = { gcTime: 0, ...(from.renewal && from.rechecking && { retry: false }) };
+  const shapes = new Map(from.shapes);
+  const verify = (key: string, page: Page | ConversationListPage) => {
+    const signature = shape(page);
+    shapes.set(key, signature);
+    checked(key, signature);
+  };
   const groups = [...from.page.groups];
   let next = from.page.next;
   let count = from.depth.groups;
   while (count < wanted.groups && next !== null && current()) {
     const page = await qc.fetchQuery({
-      ...moreGroupsQuery(orgId, from.version, { after: next, ...search }),
-      gcTime: 0,
+      ...moreGroupsQuery(clock, orgId, from.version, { after: next, ...search }),
+      ...options,
     });
     if (page.cursorMissing || next === page.next) return null;
+    verify(JSON.stringify([next]), page);
     groups.push(...page.groups);
     next = page.next;
     count++;
@@ -62,14 +86,15 @@ async function load(
     let group = g;
     while (loaded < target && group.next !== null && current()) {
       const page = await qc.fetchQuery({
-        ...moreConversationsQuery(orgId, from.version, {
+        ...moreConversationsQuery(clock, orgId, from.version, {
           locationKey: g.key,
           after: group.next,
           ...search,
         }),
-        gcTime: 0,
+        ...options,
       });
       if (page.cursorMissing || group.next === page.next) return null;
+      verify(JSON.stringify([g.key, group.next]), page);
       group = {
         ...group,
         conversations: [...group.conversations, ...page.conversations],
@@ -81,7 +106,7 @@ async function load(
     if (loaded) rows.set(g.key, loaded);
     groups[index] = group;
   }
-  return { page: unique({ groups, next }), depth: { groups: count, rows } };
+  return { page: unique({ groups, next }), depth: { groups: count, rows }, shapes };
 }
 
 type State = Loaded & {
@@ -90,48 +115,76 @@ type State = Loaded & {
   version: string;
   wanted: Depth;
   rechecking: boolean;
+  renewal: boolean;
 };
 
 /**
- * Retain expansion depth across a refresh, never the old rows. Re-read only pages the
+ * Retain expansion depth across a refresh. For passive expiry only, keep the
+ * same mounted rows until their replacements are ready. Re-read only pages the
  * viewer opened, following the new cursors and checking visibility even for unchanged
  * first pages. A missing anchor resets depth before one same-view refresh.
  */
 export function useLocationPages(
+  clock: ObservationClock,
   orgId: string,
   view: string,
   search: ConversationSearch,
   first: Page | undefined,
   version: string,
   ready: boolean,
+  preserve: boolean,
   retry: () => void,
   onError?: (e: unknown) => void,
 ) {
   const qc = useQueryClient();
   const [state, setState] = useState<State | null>(null);
+  const [held, setHeld] = useState<Loaded>();
   const callbacks = useRef({ retry, onError });
   callbacks.current = { retry, onError };
   let shown = state;
   if (!shown || shown.view !== view || shown.first !== first || shown.version !== version) {
     const wanted = first && shown?.view === view ? shown.wanted : empty;
+    const renewal = !!first && clock.isRenewal(first);
+    const retain =
+      renewal &&
+      first &&
+      shown &&
+      shown.view === view &&
+      shown.first &&
+      !shown.rechecking &&
+      shown.wanted === shown.depth &&
+      shown.shapes.size &&
+      shape(shown.first) === shape(first);
+    setHeld(retain && shown ? shown : undefined);
     shown = {
       view,
       first,
       version,
       page: first ?? { groups: [], next: null },
+      renewal,
+      shapes: new Map(),
       depth: empty,
       wanted,
       rechecking: wanted.groups > 0 || wanted.rows.size > 0,
     };
     setState(shown);
   }
+  if (held && (!preserve || !ready || !shown.rechecking || !first || !clock.isRenewal(first)))
+    setHeld(undefined);
   const snapshot = shown;
+  const retired = snapshot.renewal && snapshot.rechecking && !clock.isRenewal(snapshot.page);
   useEffect(() => {
-    if (!ready || snapshot.wanted === snapshot.depth) return;
+    if (!ready || retired || snapshot.wanted === snapshot.depth) return;
     let current = true;
-    void load(qc, orgId, search, snapshot, snapshot.wanted, () => current)
+    const valid = () =>
+      current && (!snapshot.renewal || !snapshot.rechecking || clock.isRenewal(snapshot.page));
+    const checked = (key: string, signature: string) => {
+      if (current)
+        setHeld((previous) => (previous?.shapes.get(key) === signature ? previous : undefined));
+    };
+    void load(qc, clock, orgId, search, snapshot, snapshot.wanted, valid, checked)
       .then((result) => {
-        if (!current) return;
+        if (!valid()) return;
         if (!result) {
           setState(null);
           callbacks.current.retry();
@@ -140,20 +193,20 @@ export function useLocationPages(
         setState({ ...snapshot, ...result, rechecking: false, wanted: result.depth });
       })
       .catch((error: unknown) => {
-        if (!current) return;
+        if (!valid()) return;
         setState({ ...snapshot, rechecking: false, wanted: snapshot.depth });
         callbacks.current.onError?.(error);
       });
     return () => {
       current = false;
     };
-  }, [snapshot, ready, qc, orgId, search]);
+  }, [snapshot, ready, retired, qc, clock, orgId, search]);
   const more = (key?: string) => {
     if (!ready) return;
     setState((s) =>
       s && s.view === view && s.wanted === s.depth ? { ...s, wanted: extend(s.depth, key) } : s,
     );
   };
-  const rechecking = ready && shown.rechecking;
-  return { page: shown.page, more, rechecking };
+  const rechecking = ready && !retired && shown.rechecking;
+  return { page: held?.page ?? shown.page, more, rechecking };
 }

@@ -105,12 +105,9 @@ export async function listMineConversations(
   if (cursor && rows.length === 0 && !(await cursor.anchor.executeTakeFirst())) return missing;
   const page = rows.slice(0, opts.limit);
   const conversations = await listRows(host, orgId, accountId, page);
-  if (opts.locationKey) {
-    await attachSidebarHints(host.db, scope, opts, { conversations });
-  }
   const last = page.at(-1);
   const next = rows.length > opts.limit ? (last?.row_cursor ?? last?.id ?? null) : null;
-  return {
+  const result = {
     conversations,
     next,
     ...(opts.total && { total: Number(rows[0]?.total_count ?? 0) }),
@@ -119,6 +116,9 @@ export async function listMineConversations(
         facets: await historyFacets(host.db, scope, !!opts.archived, host.targetIcons),
       }),
   };
+  // No further I/O after projecting the remaining lifetime of a live hint.
+  if (opts.locationKey) await attachSidebarHints(host.db, scope, opts, result);
+  return result;
 }
 
 async function listRows(

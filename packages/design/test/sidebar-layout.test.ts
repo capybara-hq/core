@@ -44,6 +44,18 @@ describe("the conversation section", () => {
     expect(decls(".cb-sidebar-group")).not.toMatch(/margin/);
   });
 
+  it("reserves the unread dot beside truncated titles and distinguishes idle from running", () => {
+    expect(decls(".cb-sidebar-unread")).toContain("min-width: 0;");
+    expect(decls(".cb-sidebar-unread-dot")).toContain("flex: none;");
+    expect(decls(".cb-sidebar-dot[data-observation]")).toContain("width: var(--cb-space-2);");
+    expect(decls('.cb-sidebar-dot[data-activity="idle"]')).toContain(
+      "border: 2px solid var(--cb-ok);",
+    );
+    expect(decls('.cb-sidebar-dot[data-activity="running"]')).toContain(
+      "background: var(--cb-ok);",
+    );
+  });
+
   it("keeps the count and agent visible while long names truncate", () => {
     expect(decls(".cb-sidebar-label")).toContain("text-overflow: ellipsis;");
     expect(decls(".cb-sidebar-group-toggle")).toContain("min-width: 0;");

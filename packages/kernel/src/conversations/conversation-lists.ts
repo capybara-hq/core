@@ -12,6 +12,7 @@ import type {
   ExternalConversationView,
   toView,
 } from "./conversations.service.js";
+import type { LocalObservationProjection } from "./external/local-observation-projection.js";
 import type { TargetIcons } from "./external/target-icons.js";
 
 /** Escapes `\`, `%` and `_` so user text is matched literally by `LIKE … ESCAPE '\'`. */
@@ -82,8 +83,12 @@ export interface Filters {
   state?: "running" | "waiting";
 }
 
-export interface GroupOptions {
+export interface SidebarOptions {
   interactive?: boolean;
+  observations?: Pick<LocalObservationProjection, "read">;
+}
+
+export interface GroupOptions extends SidebarOptions {
   perGroup: number;
   limit: number;
   after?: string;

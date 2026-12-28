@@ -78,6 +78,19 @@ export async function approvedHostService<T extends Revision>(
   service: string,
   placement: RawBuilder<T>,
 ): Promise<T | undefined> {
+  const [current] = await approvedHostPlacements(db, orgId, plugin, service, placement, 1);
+  return current;
+}
+
+/** Caller supplies a bounded set of placements and rejects any duplicate identity. */
+export async function approvedHostPlacements<T extends Revision>(
+  db: KernelSchemaDb,
+  orgId: string,
+  plugin: string,
+  service: string,
+  placement: RawBuilder<T>,
+  limit: number,
+): Promise<T[]> {
   const active = currentGrants(db, orgId, plugin, [
     DEVICE_ACCESS_KEY_PREFIX + service,
     DEVICE_HOST_KEY_PREFIX + service,
@@ -91,9 +104,10 @@ export async function approvedHostService<T extends Revision>(
       (target.package_sha=g.package_sha AND target.config_version IS NULL AND target.config_digest IS NULL)
       OR (target.package_sha IS NULL AND g.package_sha IS NULL
         AND target.config_version=g.version AND target.config_digest=g.sha512))
-    LIMIT 2
+    LIMIT ${limit + 1}
   `.execute(db);
-  const row = rows[0];
-  if (!row || rows.length !== 1 || !grantHostServices(row.approval).includes(service)) return;
-  return row.placement;
+  if (rows.length > limit) return [];
+  return rows
+    .filter((row) => grantHostServices(row.approval).includes(service))
+    .map((row) => row.placement);
 }

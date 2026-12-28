@@ -27,6 +27,8 @@ export const navigationEnglish = {
   "sidebar.filterState": "Conversation state",
   "sidebar.stateAll": "All",
   "sidebar.stateRunning": "Running",
+  "sidebar.stateIdle": "Process idle",
+  "sidebar.unread": "Unread",
   "sidebar.stateWaiting": "Waiting",
   "sidebar.needsApproval": "Needs approval",
   "sidebar.needsReply": "Needs reply",

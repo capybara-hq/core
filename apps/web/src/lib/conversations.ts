@@ -1375,7 +1375,9 @@ export interface ConversationAgent {
  */
 export type ConversationListRow = Conversation & {
   /** Confirmed by the kernel independently of the target's reported activity. */
-  localProcess?: { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" };
+  localProcess?:
+    | { state: "stopped"; resume: "attempt" | "new_conversation" | "unknown" }
+    | { state: "running" | "idle"; remainingMs: number };
   agent: ConversationAgent | null;
   pendingActions?: ("approval" | "question" | "unknown")[];
 };
@@ -1438,6 +1440,7 @@ export const listConversations = (
     withTotal?: boolean;
     withFacets?: boolean;
   } & ConversationSearch = {},
+  signal?: AbortSignal,
 ) =>
   apiFetch<ConversationListPage>(
     `${base(orgId)}${query({
@@ -1451,6 +1454,7 @@ export const listConversations = (
       withFacets: opts.withFacets && opts.after === undefined ? "true" : undefined,
       ...searchQuery(opts),
     })}`,
+    signal ? { signal } : {},
   );
 
 export const getConversation = (orgId: string, id: string, signal?: AbortSignal) =>

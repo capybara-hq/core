@@ -1,3 +1,4 @@
+import { hashKey, type QueryClient } from "@tanstack/react-query";
 import { getReadiness } from "../agents";
 import { ApiClientError } from "../api";
 import {
@@ -7,6 +8,7 @@ import {
   MAX_CONVERSATION_REFS,
 } from "../conversations";
 import { listInbox } from "../inbox";
+import { keepObservationPage, type ObservationClock } from "../observation-clock";
 import { getMe, type Me } from "../session";
 import { listUiContributions } from "../ui";
 import { defineQuery } from "./define";
@@ -60,17 +62,49 @@ export function groupsViewKey(s: ConversationSearch = {}): string {
     : JSON.stringify([archived, q, state]);
 }
 
+// A disabled observer (e.g. the native drawer) can supply the query function
+// when a hint refetches this shared key. Resolve the mounted clock at read time.
+// Server/prefetch reads without that view have no clock, even on cache reuse.
+const mounted = new WeakMap<QueryClient, Map<string, ObservationClock>>();
+
+export function observeGroups(client: QueryClient, hash: string, clock: ObservationClock) {
+  const views = mounted.get(client) ?? new Map<string, ObservationClock>();
+  mounted.set(client, views);
+  views.set(hash, clock);
+  const unsubscribe = client.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.query.queryHash === hash &&
+      event.action.type === "invalidate"
+    )
+      clock.invalidate();
+  });
+  return () => {
+    unsubscribe();
+    if (views.get(hash) === clock) views.delete(hash);
+    if (!views.size) mounted.delete(client);
+  };
+}
+
 /** The sidebar's conversation groups (first page) of one view, `search` as the kernel takes it. */
-export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) =>
-  defineQuery({
-    key: keys.org(orgId).conversationGroups(groupsViewKey(search)),
-    fn: ({ signal }) => listConversationGroups(orgId, search, signal),
+export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) => {
+  const key = keys.org(orgId).conversationGroups(groupsViewKey(search));
+  return defineQuery({
+    key,
+    fn: ({ client, signal }) => {
+      const clock = mounted.get(client)?.get(hashKey(key));
+      const load = () => listConversationGroups(orgId, search, signal);
+      return clock ? clock.read(load, signal) : load();
+    },
+    keep: keepObservationPage,
     freshness: "live",
   });
+};
 
 /** Each refresh has its own continuation reads. Reusing an older request in flight
  * could bring back rows the viewer can no longer see. */
 export const moreConversationsQuery = (
+  clock: ObservationClock,
   orgId: string,
   version: string,
   opts: {
@@ -80,19 +114,22 @@ export const moreConversationsQuery = (
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("rows", JSON.stringify([version, opts])),
-    fn: () => listConversations(orgId, opts),
+    fn: ({ signal }) => clock.read(() => listConversations(orgId, opts, signal), signal, true),
+    keep: keepObservationPage,
     freshness: "live",
   });
 
 /** The groups past the shown ones (the sidebar's More groups). */
 export const moreGroupsQuery = (
+  clock: ObservationClock,
   orgId: string,
   version: string,
   opts: { after: string } & ConversationSearch,
 ) =>
   defineQuery({
     key: keys.org(orgId).conversationGroupsMore("groups", JSON.stringify([version, opts])),
-    fn: () => listConversationGroups(orgId, opts),
+    fn: ({ signal }) => clock.read(() => listConversationGroups(orgId, opts, signal), signal, true),
+    keep: keepObservationPage,
     freshness: "live",
   });
 

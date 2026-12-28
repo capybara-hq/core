@@ -44,6 +44,21 @@ const exactDependencies = sql`(SELECT count(*)=3 AND bool_and(
   FROM capybara.device_work_dependencies d
   WHERE d.org_id=b.org_id AND d.binding_id=b.id)`;
 
+// Shared by challenge selection and the viewer's page read. Both bind the
+// service identity and launch digest outside this exact admission predicate.
+export const currentObservationBinding = sql<boolean>`b.service=${LOCAL_SERVICE} AND b.status='running' AND b.stop_reason IS NULL
+  AND l.org_id=b.org_id AND l.conversation_id=b.conversation_id
+  AND l.binding_id=b.id AND l.tree_id=b.tree_id
+  AND l.account_id=b.account_id AND l.device_id=b.device_id
+  AND l.machine_id=b.machine_id AND l.epoch=b.epoch AND l.instance_id=b.instance_id
+  AND l.service=b.service AND l.placement_id=b.placement_id
+  AND l.outcome='accepted' AND NOT l.death_reported AND NOT l.stop_acknowledged
+  AND c.external_delivered_seq>0 AND authority.active_instance
+  AND ${currentLaunchAuthority(scope)} AND ${exactDependencies}
+  AND NOT EXISTS (SELECT 1 FROM capybara.device_provider_stop_evidence debt
+    WHERE debt.org_id=b.org_id AND debt.source_kind='binding' AND debt.source_id=b.id
+      AND debt.target_kind='tree')`;
+
 type Candidate = ObservationBinding & {
   has_more: boolean;
   epoch: string | null;
@@ -66,18 +81,7 @@ async function readBindings(db: KernelDb, s: ObservationService, candidates: Raw
       WHERE b.org_id=${s.orgId} AND b.account_id=${s.accountId}
         AND b.device_id=${s.deviceId} AND b.machine_id=${s.machineId} AND b.epoch=${s.epoch}
         AND b.instance_id=${s.instanceId} AND b.placement_id=${s.placementId}
-        AND b.service=${LOCAL_SERVICE} AND b.status='running' AND b.stop_reason IS NULL
-        AND l.org_id=b.org_id AND l.conversation_id=b.conversation_id
-        AND l.binding_id=b.id AND l.tree_id=b.tree_id
-        AND l.account_id=b.account_id AND l.device_id=b.device_id
-        AND l.machine_id=b.machine_id AND l.epoch=b.epoch AND l.instance_id=b.instance_id
-        AND l.service=b.service AND l.placement_id=b.placement_id AND l.digest=${s.digest}
-        AND l.outcome='accepted' AND NOT l.death_reported AND NOT l.stop_acknowledged
-        AND c.external_delivered_seq>0 AND authority.active_instance
-        AND ${currentLaunchAuthority(scope)} AND ${exactDependencies}
-        AND NOT EXISTS (SELECT 1 FROM capybara.device_provider_stop_evidence debt
-          WHERE debt.org_id=b.org_id AND debt.source_kind='binding' AND debt.source_id=b.id
-            AND debt.target_kind='tree')
+        AND l.digest=${s.digest} AND ${currentObservationBinding}
       OFFSET 0
     ) eligible ON true
     ORDER BY b.tree_id

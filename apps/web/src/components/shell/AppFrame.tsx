@@ -66,7 +66,7 @@ import { LeaveOrgDialog } from "../LeaveOrgDialog";
 import { usePluginPendingCount } from "../PluginsHead";
 import { ACCOUNT_HOME } from "../settings-nav";
 import { useResolvedTheme } from "../theme-root";
-import { noOrgConversations, useConversationGroups, useDrawerRecent } from "./conversations";
+import { noOrgConversations } from "./conversations";
 import { useDesktopOnlyNotice } from "./desktop-only-notice";
 import { pathLevel } from "./levels";
 import {
@@ -97,6 +97,7 @@ import {
 } from "./setup";
 import { useInvalidationStream } from "./use-invalidation-stream";
 import { useOnboardingAssist } from "./use-onboarding-assist";
+import { useSidebarLists } from "./use-sidebar-lists";
 
 /** The local time zone, e.g. `UTC+8`, `UTC-3:30` (the account menu's foot, layered shell §6). */
 function timeZoneLabel(): string {
@@ -311,8 +312,7 @@ function OrgFrame({
     useQuery({ ...readinessQ, retryOnMount: retryOnMountOf(readinessQ.queryKey) }).data ?? null;
   const onError = (e: unknown) =>
     toast.error(e instanceof NoCurrentOrgError ? t("shell.noCurrentOrg") : errorMessage(e));
-  const conversations = useConversationGroups(orgId, pathname, me.account.id, { onError });
-  const recent = useDrawerRecent(orgId, pathname, { onError });
+  const { conversations, recent } = useSidebarLists(orgId, pathname, me.account.id, onError);
   // inbox, request and capability hints of the account (one stream per browser per org)
   const { connected: live } = useInvalidationStream(orgId);
   const pending = usePendingApprovals(orgId, live);

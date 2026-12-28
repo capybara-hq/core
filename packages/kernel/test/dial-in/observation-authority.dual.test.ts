@@ -8,21 +8,35 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { Redis } from "ioredis";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { LocalObservationProjection } from "../../src/conversations/external/local-observation-projection.js";
+import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import {
   readObservationService,
   revalidateObservationService,
 } from "../../src/dial-in/observation-authority.js";
+import {
+  ObservationGenerations,
+  observationKeys,
+} from "../../src/dial-in/observation-generation.js";
+import { ObservationReceipts } from "../../src/dial-in/observation-receipts.js";
 import { fullAccessKey } from "../../src/extensions/execution-realm.js";
 import { AccountsService } from "../../src/identity/accounts.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { localLaunch } from "../conversations/action-fixture.js";
+import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import {
+  localLaunch,
+  observationReservations,
+  serveLocal,
+} from "../conversations/action-fixture.js";
 import { hostCeiling } from "../device-access/host-fixture.js";
 import { replicaStatusFor } from "../helpers/extensions.js";
 import {
   createOrg,
   enableExtensions,
+  gate,
   PW,
   runConfig,
   session,
@@ -127,6 +141,9 @@ afterAll(async () => {
 
 async function fixture() {
   const {
+    id,
+    modeId,
+    bindingId,
     who: { deviceId },
     machineId,
     placement_id: placementId,
@@ -177,6 +194,9 @@ async function fixture() {
   };
   expect(await readObservationService(reader, identity, frame)).toEqual(service);
   return {
+    id,
+    modeId,
+    bindingId,
     deviceId,
     machineId,
     identity,
@@ -187,6 +207,308 @@ async function fixture() {
     recheck: () => revalidateObservationService(reader, service),
   };
 }
+
+async function running(treeId: string = randomUUID()) {
+  const { id, modeId, bindingId, service, placement } = await fixture();
+  const { reserve, another } = await observationReservations(
+    db,
+    a.app.get(OutboxService),
+    service,
+    id,
+    modeId,
+    bindingId,
+  );
+  const { key, row } = await reserve(treeId);
+  expect(await confirmTree(db.db, key, 1)).toBe(true);
+  return { id, row, service, another, modeId, placement };
+}
+
+const viewer = () => ({ orgId, accountId, serving: [plugin] });
+type Read = ObservationReceipts["read"];
+
+it("projects only visible owner rows, batching siblings and isolating identical trees across devices", () =>
+  withOrgScope(orgId, async () => {
+    const first = await running();
+    const second = await running(first.row.treeId);
+    const sibling = await first.another(randomUUID());
+    await first.another(randomUUID());
+    let calls = 0;
+    const projection = new LocalObservationProjection({
+      async read(service, bindings) {
+        calls++;
+        const primary = service.deviceId === first.service.deviceId;
+        expect(service).toEqual(primary ? first.service : second.service);
+        expect(new Set(bindings)).toEqual(new Set(primary ? [first.row, sibling] : [second.row]));
+        return async (current) =>
+          new Map(
+            current.map((row) => [
+              row.treeId,
+              { state: primary ? "running" : "idle", remainingMs: 25000 },
+            ]),
+          );
+      },
+    });
+    const ids = [first.id, second.id, sibling.conversationId, first.id, randomUUID()];
+    expect(await projection.read(reader, { ...viewer(), accountId: randomUUID() }, ids)).toEqual(
+      new Map(),
+    );
+    expect(await projection.read(reader, { ...viewer(), serving: [] }, ids)).toEqual(new Map());
+    expect(await withOrgScope(randomUUID(), () => projection.read(reader, viewer(), ids))).toEqual(
+      new Map(),
+    );
+    expect(calls).toBe(0);
+    const result = await projection.read(reader, viewer(), ids);
+    expect(result.size).toBe(3);
+    expect(calls).toBe(2);
+    expect(result.get(first.id)?.state).toBe("running");
+    expect(result.get(second.id)?.state).toBe("idle");
+    expect(result.get(sibling.conversationId)?.state).toBe("running");
+    for (const item of result.values()) expect(item.remainingMs).toBeLessThan(25000);
+  }));
+
+it("rechecks authority after receipts even when a stale finalizer still has a positive", () =>
+  withOrgScope(orgId, async () => {
+    for (const change of [
+      "death",
+      "ack",
+      "archive",
+      "rebind",
+      "revoke",
+      "unapproved",
+      "replacement",
+    ]) {
+      const { id, row, modeId, placement, service } = await running();
+      let changed = false;
+      const read: Read = async () => {
+        const launch = () =>
+          db.updateTable("device_local_launches").where("conversation_id", "=", id);
+        if (change === "death") await launch().set({ death_reported: true }).execute();
+        if (change === "ack") await launch().set({ stop_acknowledged: true }).execute();
+        if (change === "archive")
+          await db
+            .updateTable("conversations")
+            .set({ archived_at: new Date() })
+            .where("id", "=", id)
+            .execute();
+        if (change === "rebind")
+          await db
+            .updateTable("device_work_bindings")
+            .set({ revision: 2 })
+            .where("id", "=", row.bindingId)
+            .execute();
+        if (change === "revoke")
+          await db
+            .updateTable("device_person_modes")
+            .set({ revoked_at: new Date(), revoked_reason: "archived" })
+            .where("id", "=", modeId)
+            .execute();
+        if (change === "replacement") {
+          const digest = `sha256:${"e".repeat(64)}`;
+          await placement().set({ digest }).execute();
+          await db
+            .updateTable("device_host_services")
+            .set({ digest })
+            .where("placement_id", "=", service.placementId)
+            .execute();
+          // Isolate the service identity by keeping even the grant revisions
+          // and running binding identical across a fixture-only replacement.
+          await db
+            .updateTable("device_owner_consents")
+            .set({ files_digest: digest })
+            .where("device_id", "=", service.deviceId)
+            .where("kind", "=", "service")
+            .execute();
+          await launch().set({ digest }).execute();
+          const now = await readObservationService(reader, service, { ...service, digest });
+          expect(now).toEqual({ ...service, digest });
+        }
+        if (change === "unapproved")
+          await placement()
+            .set({
+              spec: JSON.stringify({ caller: { extension: plugin, sha256: "f".repeat(64) } }),
+            })
+            .execute();
+        changed = true;
+        return async () => new Map([[row.treeId, { state: "idle", remainingMs: 25000 }]]);
+      };
+      let error: unknown;
+      const checkedRead: Read = async (s, b) =>
+        read(s, b).catch((e) => {
+          error = e;
+          throw e;
+        });
+      expect(
+        await new LocalObservationProjection({ read: checkedRead }).read(reader, viewer(), [id]),
+        change,
+      ).toEqual(new Map());
+      if (error) throw error;
+      expect(changed, change).toBe(true);
+    }
+  }));
+
+it("projects a live receipt across replicas and drops it on withdrawal during the read", () =>
+  withOrgScope(orgId, async () => {
+    const { id, row, service } = await running();
+    const c = { deviceId: service.deviceId, token: randomUUID(), connectionId: randomUUID() };
+    const f = {
+      type: "register",
+      generation: 1,
+      incarnation: randomUUID(),
+      digest: service.digest,
+      placementId: service.placementId,
+    } as const;
+    const read = await session(b, "owner");
+    const get = async (suffix: string) => {
+      const response = await read({
+        method: "GET",
+        url: `/api/v1/orgs/${orgId}/conversations${suffix}`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json();
+    };
+    const client = new Redis(redis.url);
+    const lifecycle = new ObservationGenerations(client);
+    const writer = new ObservationReceipts(client);
+    const receipts = new ObservationReceipts(client);
+    const withdrawal = randomUUID();
+    const target = serveLocal(b, orgId);
+    try {
+      const [lease] = observationKeys(c);
+      await client.set(lease, c.token, "PX", 120000);
+      expect(await (await lifecycle.reserve(c))?.(() => true)).toBe(true);
+      expect(await lifecycle.register(c, service, f)).toBe(true);
+      const challenge = await writer.issue(c, service, f, [row]);
+      if (!challenge) throw Error("Missing challenge");
+      expect(
+        await writer.accept(
+          c,
+          service,
+          {
+            type: "report",
+            generation: f.generation,
+            incarnation: f.incarnation,
+            challenge,
+            seq: 1,
+            rows: [{ treeId: row.treeId, state: "idle" }],
+          },
+          [row],
+        ),
+      ).toEqual({ changed: true });
+      const projection = new LocalObservationProjection(receipts);
+      const result = await projection.read(reader, viewer(), [id]);
+      expect(result.get(id)?.state).toBe("idle");
+      const groups = (await get("/groups")).groups;
+      const group = groups.find((g: { conversations: { id: string }[] }) =>
+        g.conversations.some((r) => r.id === id),
+      );
+      const location = `?locationKey=${group.key}&withFacets=true`;
+      const overflow = await get(location);
+      for (const rows of [group.conversations, overflow.conversations]) {
+        const hint = rows.find((r: { id: string }) => r.id === id).localProcess;
+        expect(hint).toEqual({ state: "idle", remainingMs: expect.any(Number) });
+        expect(hint.remainingMs).toBeGreaterThan(0);
+        expect(hint.remainingMs).toBeLessThan(25_000);
+      }
+      const history = await get("");
+      expect(history.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
+        "localProcess",
+      );
+      let withdrawn = false;
+      const during = new LocalObservationProjection({
+        async read(s, bindings) {
+          const finalize = await receipts.read(s, bindings);
+          await db
+            .insertInto("device_withdrawals")
+            .values({ org_id: orgId, id: withdrawal, scope: "org-provider", provider })
+            .execute();
+          withdrawn = true;
+          return finalize;
+        },
+      });
+      expect(await during.read(reader, viewer(), [id])).toEqual(new Map());
+      expect(withdrawn).toBe(true);
+      const after = await get(location);
+      expect(after.conversations.find((r: { id: string }) => r.id === id)).not.toHaveProperty(
+        "localProcess",
+      );
+    } finally {
+      target.mockRestore();
+      receipts.close();
+      writer.close();
+      lifecycle.close();
+      client.disconnect();
+      await db.deleteFrom("device_withdrawals").where("id", "=", withdrawal).execute();
+    }
+  }));
+
+it("subtracts page latency, expires short receipts and ignores unavailable evidence", () =>
+  withOrgScope(orgId, async () => {
+    const { id, row, another } = await running();
+    const short = await another(randomUUID());
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const page = new LocalObservationProjection({
+        async read() {
+          vi.advanceTimersByTime(100);
+          return async () => {
+            vi.advanceTimersByTime(100);
+            return new Map([
+              [row.treeId, { state: "idle", remainingMs: 23000 }],
+              [short.treeId, { state: "running", remainingMs: 199 }],
+            ]);
+          };
+        },
+      });
+      expect(await page.read(reader, viewer(), [id, short.conversationId])).toEqual(
+        new Map([[id, { state: "idle", remainingMs: 22799 }]]),
+      );
+      const fail = new LocalObservationProjection({
+        async read() {
+          throw Error("Unavailable");
+        },
+      });
+      expect(await fail.read(reader, viewer(), [id])).toEqual(new Map());
+    } finally {
+      vi.useRealTimers();
+    }
+  }));
+
+it("bounds concurrent services and keeps timed-out slots until pending I/O settles", () =>
+  withOrgScope(orgId, async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i++) ids.push((await running()).id);
+    const release = gate();
+    const started = gate();
+    let reads = 0,
+      finalized = 0;
+    const projection = new LocalObservationProjection({
+      async read() {
+        if (++reads === 8) started.open();
+        await release.promise;
+        return async () => {
+          finalized++;
+          return new Map();
+        };
+      },
+    });
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const run = () => projection.read(reader, viewer(), ids);
+      const pages = [run(), run()];
+      await started.promise;
+      expect(reads).toBe(8);
+      vi.advanceTimersByTime(501);
+      expect(await Promise.all(pages)).toEqual([new Map(), new Map()]);
+      expect(await run()).toEqual(new Map());
+      release.open();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reads).toBe(8);
+      expect(finalized).toBe(0);
+    } finally {
+      release.open();
+      vi.useRealTimers();
+    }
+  }));
 
 it("accepts only a canonical registration on the authenticated owner and device", () =>
   withOrgScope(orgId, async () => {
