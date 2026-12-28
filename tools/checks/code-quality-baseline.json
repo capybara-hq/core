@@ -1094,11 +1094,6 @@
   "packages/kernel/src/channels/actions.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/channels/broker.ts": {
-    "lines": 1035,
-    "complexFunctions": 3,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/channels/cards.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 4
@@ -1113,10 +1108,6 @@
   "packages/kernel/src/channels/progress.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/channels/supervisor.ts": {
-    "lines": 834,
-    "complexFunctions": 1
   },
   "packages/kernel/src/channels/webhook.ts": {
     "complexFunctions": 1
