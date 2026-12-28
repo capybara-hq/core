@@ -1,13 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import {
-  extensionPointRefs,
-  type LocalizedName,
-  type PluginExtensionSection,
-} from "@capybara-hq/plugin-sdk";
+import type { LocalizedName } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { core, z } from "zod";
 import type { KernelAppOptions } from "../app.js";
-import { configFields, describeSchema, getPath, secretValues } from "../config/fields.js";
+import { getPath, secretValues } from "../config/fields.js";
 import {
   type ConfigSourceKind,
   configSourceKind,
@@ -32,23 +28,34 @@ import type { KernelLogger } from "../log.js";
 import type { PublishBus } from "./admin-view.js";
 import {
   type ConfigIssue,
-  extensionFileIssues,
   issuePaths,
   toIssues,
   withoutUntouchedMissing,
 } from "./config-issues.js";
 import {
-  checkConfigUi,
   configMessages,
   hintedSecretPaths,
   type JsonSchema,
   safeConfigFormSchema,
 } from "./config-json-schema.js";
 import {
+  applySecretEntries,
+  assertValidSecretEntries,
+  levelsOf,
+  orgMustConfigureOf,
+  renderDeploymentConfigView,
+  staticDeploymentSchema,
+} from "./deployment-config/helpers.js";
+import type {
+  DeploymentConfigField,
+  DeploymentConfigView,
+  Obj,
+  SecretEntry,
+} from "./deployment-config/types.js";
+import {
   DEPLOYMENT_SECRETS_ORG,
   type DeploymentSchemaInfo,
   deleteDeep,
-  isObj,
   mergeDeploymentConfig,
   readStoredDeploymentConfig,
   SECRETS_NAMESPACE,
@@ -63,104 +70,20 @@ import { ExtensionInstalls } from "./installs.js";
 import { ExtensionLifecycle } from "./lifecycle.js";
 import { PLUGIN_DEPLOYMENT_CONFIG_TOPIC } from "./lifecycle-topics.js";
 import { PluginDeploymentConfigLock } from "./locks.js";
-import {
-  type FieldLevel,
-  fieldLevels,
-  jsonSchemaFieldLevels,
-  missingOverridable,
-  parseLoadGate,
-} from "./org-levels.js";
+import { parseLoadGate } from "./org-levels.js";
 
+export type { ConfigIssue, DeploymentConfigField, DeploymentConfigView, SecretEntry };
 export {
+  applySecretEntries,
   DEPLOYMENT_SECRETS_ORG,
   type DeploymentSchemaInfo,
   mergeDeploymentConfig,
+  PLUGIN_DEPLOYMENT_CONFIG_TOPIC,
   readStoredDeploymentConfig,
   schemaFields,
   secretPathsOf,
+  staticDeploymentSchema,
 };
-
-type Obj = Record<string, unknown>;
-
-export type { ConfigIssue };
-export { PLUGIN_DEPLOYMENT_CONFIG_TOPIC };
-
-/** 后台一个部署配置字段：来源、是否只读；非密钥字段给出生效值，密钥字段只给 `set`。 */
-export interface DeploymentConfigField {
-  path: string;
-  secret: boolean;
-  hot: boolean;
-  /**
-   * `env` / `file` / `nacos`：启动配置给了（只读）；`db`：后台保存的值；`default`：schema 默认值；`unset`：没有值。
-   */
-  source: ConfigSourceKind | "db" | "default" | "unset";
-  readonly: boolean;
-  /** 非密钥字段的生效值（没有值时省略）。 */
-  value?: unknown;
-  /** 密钥字段是否已设置（任何来源）；值永不回显。 */
-  set?: boolean;
-  /**
-   * Only on a secret record some `x-ui.secrets[].path` names: the record's keys that are set, sorted
-   * (item names, not secret values; spec §4.3). Other secret fields report only `set`.
-   */
-  keys?: string[];
-  /**
-   * The field's org level (unified config spec §5.1, the level of its top-level key): `override`
-   * (orgs follow the platform's value or bring their own) or `platform` (platform-only, orgs never
-   * see it).
-   */
-  level: FieldLevel;
-}
-
-/**
- * One operation on a secret record drawn per item (spec §4.3), only for a path some
- * `x-ui.secrets[].path` names: `renameFrom` moves an existing value to `key` (nothing when it has
- * none, replacing a value already at `key`), then `value` sets it (a string) or removes it (`null`).
- */
-export interface SecretEntry {
-  path: string;
-  key: string;
-  value?: string | null | undefined;
-  renameFrom?: string | undefined;
-}
-
-/** The response of `GET / PUT / DELETE /api/v1/admin/extensions/:name/config`. */
-export interface DeploymentConfigView {
-  plugin: string;
-  /** The plugin's display name (`ExtensionDisplayNames`); null when it has none. */
-  displayName: LocalizedName | null;
-  version: string;
-  /** 插件声明了部署级配置。 */
-  configurable: boolean;
-  fields: DeploymentConfigField[];
-  /**
-   * 部署级 schema 的 JSON Schema（密钥字段带 `x-secret`，提示 `x-ui` / `x-hot`）。本副本拿不到模块（未加载的
-   * 安装记录）时取包内的 `extension.configSchemas.deployment`（`validated` 为 false）；旧包没有它时为 null。
-   */
-  schema: JsonSchema | null;
-  /** 生效配置按 schema 校验通过（`validated` 为 false 时没有校验，恒为 true，界面不要据此显示「合法」）。 */
-  valid: boolean;
-  /**
-   * 本副本拿到了插件模块的 zod schema、`valid` / `issues` 是真实校验结果。false：未加载的安装记录，
-   * 字段按包内静态清单给出，没有校验（加载时才校验，不合法则待配置）。
-   */
-  validated: boolean;
-  /** 校验失败的原因（只有路径与说明，不含值）。 */
-  issues: ConfigIssue[];
-  /**
-   * The required `override` fields the platform left empty (spec A §5.4a): the extension still
-   * loads, and every org that follows the platform must configure them itself.
-   */
-  orgMustConfigure: string[];
-}
-
-/** 某字段 zod 叶子上的默认值（整份配置不合法、校验没能补上默认值时，视图仍按它显示）。 */
-function defaultOf(schema: core.$ZodType, path: string): { has: boolean; value?: unknown } {
-  const f = configFields(schema).find((x) => x.path === path);
-  if (!f) return { has: false };
-  const d = describeSchema(f.schema);
-  return d.hasDefault ? { has: true, value: d.defaultValue } : { has: false };
-}
 
 /**
  * Deployment-level extension config (D8 / C10): non-secret fields are stored in
@@ -223,12 +146,15 @@ export class ExtensionDeploymentConfigService {
   async schemaOf(plugin: string): Promise<DeploymentSchemaInfo | undefined> {
     const local = this.host.deploymentSchema(plugin);
     if (local) return { ...local, fields: schemaFields(local.schema) };
-    // 与配置声明重名的安装记录不生效
+    // An install record with the same name as a config-declared extension does not take effect
     if (this.host.declared().has(plugin)) return undefined;
     return staticDeploymentSchema(this.db, plugin);
   }
 
-  /** 插件的生效部署配置（未校验）：启动配置为底，补上 PG 里保存的字段。`schema` 给出时按它的字段合并。 */
+  /**
+   * Effective deployment config of a plugin (unvalidated): startup config as the base, overlaid
+   * with fields saved in PG. When `schema` is provided, merges according to its fields.
+   */
   effective(plugin: string, fileValue: unknown, schema?: core.$ZodType): Promise<unknown> {
     return this.installs.effectiveDeploymentConfig(plugin, fileValue, schema);
   }
@@ -299,7 +225,7 @@ export class ExtensionDeploymentConfigService {
         unknown.map((path) => ({ path, message: "unknown field" })),
       );
     }
-    this.checkSecretEntries(plugin, info, values, secretEntries);
+    assertValidSecretEntries(plugin, info, this.hintedPaths(plugin, info), values, secretEntries);
     const sources = this.sources[plugin];
     const entryPaths = [...new Set(secretEntries.map((e) => e.path))];
     const readonly = [...Object.keys(values), ...entryPaths].filter(
@@ -466,41 +392,6 @@ export class ExtensionDeploymentConfigService {
     });
   }
 
-  /**
-   * Secret entries name a secret record field some hint names (else 400 `validation_failed`, also
-   * for a path given in `values` too, an entry with neither `value` nor `renameFrom`, or a key
-   * `__proto__`). Messages carry paths and keys only, never values.
-   */
-  private checkSecretEntries(
-    plugin: string,
-    info: DeploymentSchemaInfo,
-    values: Record<string, unknown>,
-    entries: readonly SecretEntry[],
-  ): void {
-    if (entries.length === 0) return;
-    const hinted = this.hintedPaths(plugin, info);
-    const secret = new Set(secretPathsOf(info.fields));
-    const problems: { path: string; message: string }[] = [];
-    for (const e of entries) {
-      if (!hinted.has(e.path) || !secret.has(e.path)) {
-        problems.push({ path: e.path, message: "no config UI hint draws this secret per item" });
-      } else if (Object.hasOwn(values, e.path)) {
-        problems.push({ path: e.path, message: "given both in values and in secretEntries" });
-      } else if (e.value === undefined && e.renameFrom === undefined) {
-        problems.push({ path: e.path, message: `entry ${e.key} has neither value nor renameFrom` });
-      } else if (e.key === "__proto__" || e.renameFrom === "__proto__") {
-        problems.push({ path: e.path, message: "__proto__ is not a valid key" });
-      }
-    }
-    if (problems.length > 0) {
-      throw new ApiError(
-        "validation_failed",
-        `Invalid secret entries for the deployment config of extension ${plugin}`,
-        problems,
-      );
-    }
-  }
-
   @Transactional()
   private async write(
     plugin: string,
@@ -616,75 +507,18 @@ export class ExtensionDeploymentConfigService {
     stored: Obj,
     displayName: LocalizedName | null,
   ): DeploymentConfigView {
-    const fileValue = this.fileConfig()[plugin];
-    const sources = this.sources[plugin];
-    const raw = mergeDeploymentConfig(
-      stored,
-      fileValue,
-      info.fields.map((f) => f.path),
-    );
-    let effective: unknown = raw;
-    let issues = extensionFileIssues(this.config.extensionFiles, plugin, info.fields);
-    let valid = issues.length === 0;
-    if (valid && info.schema) {
-      // the load gate: overridable fields may stay empty (spec A §5.4a)
-      const r = parseLoadGate(info.schema as z.ZodTypeAny, raw);
-      if (r.success) effective = r.data;
-      else {
-        valid = false;
-        issues = toIssues(r.error, this.messagesOf(plugin, info));
-      }
-    }
     const formSchema = this.formSchemaOf(plugin, info);
-    const hinted = formSchema ? hintedSecretPaths(formSchema) : new Set<string>();
-    const levels = levelsOf(info);
-    const fields = info.fields.map((f): DeploymentConfigField => {
-      const from = fieldSource(sources, f.path);
-      let value = getPath(effective, f.path);
-      let source: DeploymentConfigField["source"];
-      if (from !== undefined) source = from;
-      else if (getPath(stored, f.path) !== undefined) source = "db";
-      else {
-        const d = info.schema ? defaultOf(info.schema, f.path) : { has: false };
-        if (value === undefined && d.has) value = d.value;
-        source = value === undefined ? "unset" : "default";
-      }
-      // A file can supply a field the schema marks public. Hide it and any containing
-      // record in the admin view without changing the extension's schema or grant.
-      const path = `${plugin}.${f.path}`;
-      const fileBacked = this.config.extensionFiles.some(
-        (p) => p === path || p.startsWith(`${path}.`) || path.startsWith(`${p}.`),
-      );
-      const base = {
-        path: f.path,
-        secret: f.secret || fileBacked,
-        hot: f.hot,
-        source,
-        readonly: from !== undefined || fileBacked,
-        // a schema with no top-level keys (not an object) has nothing an org could override
-        level: levels.get(f.path.split(".")[0] as string) ?? ("platform" as const),
-      };
-      // a schema default (e.g. `secret(record).default({})`) is no secret anybody set
-      const set = value !== undefined && source !== "default";
-      if (f.secret && hinted.has(f.path)) {
-        // record keys are item names, never values
-        return { ...base, set, keys: set && isObj(value) ? Object.keys(value).sort() : [] };
-      }
-      if (base.secret) return { ...base, set };
-      return value === undefined ? base : { ...base, value: structuredClone(value) };
-    });
-    return {
+    return renderDeploymentConfigView({
       plugin,
+      info,
+      stored,
       displayName,
-      version: info.version,
-      configurable: info.fields.length > 0,
-      fields,
-      schema: structuredClone(formSchema ?? null),
-      valid,
-      validated: info.schema !== undefined,
-      issues,
-      orgMustConfigure: orgMustConfigureOf(info, raw, levels),
-    };
+      fileValue: this.fileConfig()[plugin],
+      sources: this.sources[plugin],
+      extensionFiles: this.config.extensionFiles,
+      formSchema,
+      messages: formSchema && configMessages(formSchema),
+    });
   }
 
   /**
@@ -735,87 +569,4 @@ export class ExtensionDeploymentConfigService {
     const js = this.formSchemaOf(plugin, info);
     return js ? hintedSecretPaths(js) : new Set();
   }
-}
-
-/** The org level of each top-level key: from the zod schema, else the package's form schema. */
-function levelsOf(info: DeploymentSchemaInfo): Map<string, FieldLevel> {
-  return info.schema
-    ? fieldLevels(info.schema as z.ZodTypeAny)
-    : jsonSchemaFieldLevels(info.jsonSchema);
-}
-
-/**
- * The required `override` keys `raw` leaves empty: by the zod schema, else (a static form schema)
- * the `required` keys that are not platform-only and have no value.
- */
-function orgMustConfigureOf(
-  info: DeploymentSchemaInfo,
-  raw: unknown,
-  levels: Map<string, FieldLevel>,
-): string[] {
-  if (info.schema) return missingOverridable(info.schema as z.ZodTypeAny, raw);
-  const required = (info.jsonSchema as { required?: unknown } | undefined)?.required;
-  if (!Array.isArray(required)) return [];
-  return [...levels]
-    .filter(([k, l]) => l === "override" && required.includes(k) && getPath(raw, k) === undefined)
-    .map(([k]) => k);
-}
-
-/**
- * Applies secret entries in order to the decrypted config `next` (in place): each record is read
- * from `next` at its path, renamed, set or removed, and put back; an empty record is removed (the
- * field falls back to its default).
- */
-export function applySecretEntries(next: Obj, entries: readonly SecretEntry[]): void {
-  for (const e of entries) {
-    const cur = getPath(next, e.path);
-    const rec: Record<string, unknown> = isObj(cur) ? { ...cur } : {};
-    if (e.renameFrom !== undefined && e.renameFrom !== e.key && Object.hasOwn(rec, e.renameFrom)) {
-      rec[e.key] = rec[e.renameFrom];
-      delete rec[e.renameFrom];
-    }
-    if (e.value === null) delete rec[e.key];
-    else if (e.value !== undefined) rec[e.key] = e.value;
-    if (Object.keys(rec).length === 0) deleteDeep(next, e.path);
-    else setDeep(next, e.path, rec);
-  }
-}
-
-/**
- * 本副本拿不到模块时（未加载的安装记录）按包内审阅过的静态清单给出字段（没有 zod schema：不校验，加载时再校验）。
- * The package's `extension.configSchemas.deployment` (written by the packer) is the form schema;
- * its hints are checked like a loaded schema's (stripped when invalid, silently: a hand-made
- * package). It is not compared with the module (not part of `manifest_mismatch`, spec §4.5).
- */
-export async function staticDeploymentSchema(
-  db: KernelSchemaDb,
-  plugin: string,
-): Promise<DeploymentSchemaInfo | undefined> {
-  const row = await db
-    .selectFrom("extension_installs")
-    .innerJoin("extension_packages", "extension_packages.sha256", "extension_installs.sha256")
-    .select(["extension_installs.version", "extension_packages.section"])
-    .where("extension_installs.name", "=", plugin)
-    .executeTakeFirst();
-  if (!row) return undefined;
-  // new rows hold the plugin's extension section, pre-0.1.0 rows the old capybara section; both
-  // carry the static manifest
-  const section = row.section as Pick<PluginExtensionSection, "manifest" | "configSchemas">;
-  const stored = section.configSchemas?.deployment;
-  let jsonSchema: JsonSchema | undefined;
-  if (typeof stored === "object" && stored !== null && !Array.isArray(stored)) {
-    jsonSchema = structuredClone(stored);
-    checkConfigUi(jsonSchema, "deployment", {
-      provides: extensionPointRefs(section.manifest.provides ?? []),
-    });
-  }
-  return {
-    version: row.version,
-    ...(jsonSchema !== undefined && { jsonSchema }),
-    fields: (section.manifest.config?.deployment ?? []).map((f) => ({
-      path: f.path,
-      secret: f.secret,
-      hot: f.hot,
-    })),
-  };
 }
