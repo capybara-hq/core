@@ -1,44 +1,19 @@
 "use client";
 
-import {
-  AttachmentChip,
-  Button,
-  Callout,
-  Card,
-  ContentSection,
-  Disclosure,
-  Field,
-  FilePicker,
-  Input,
-  RadioGroup,
-  Stack,
-  Text,
-  useToast,
-  versionLabel,
-  WizardPage,
-} from "@capybara-hq/design";
+import { Text, useToast, versionLabel, WizardPage } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { useCatalogErrorLines } from "../../../../../components/CatalogParts";
 import { ErrorFrame } from "../../../../../components/ErrorFrame";
-import { useCapabilityLabel } from "../../../../../components/ExtensionTabs";
-import { FormError } from "../../../../../components/form-error";
 import { NoAccess } from "../../../../../components/NoAccess";
-import { UpdateImpact, useLeftDisabledLine } from "../../../../../components/PlatformUpdateDialog";
-import { PluginReviewBody } from "../../../../../components/PluginReviewBody";
-import { ScopeFields } from "../../../../../components/PluginScopeDialog";
-import { fromReview } from "../../../../../components/plugin-contents/from-review";
-import { PluginContents } from "../../../../../components/plugin-contents/PluginContents";
-import { withUpdateMarks } from "../../../../../components/plugin-contents/update-marks";
+import { useLeftDisabledLine } from "../../../../../components/PlatformUpdateDialog";
 import {
-  ConsentArea,
   PermissionReview,
   useReviewConsent,
 } from "../../../../../components/plugins/review/PermissionReview";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
-import { useAdminThemeName } from "../../../../../components/ThemeImpact";
-import { Link, useRouter } from "../../../../../i18n/navigation";
+import { useRouter } from "../../../../../i18n/navigation";
 import { replaceAddress } from "../../../../../lib/address";
 import { ApiClientError, type ApiErrorDetail, issueLines } from "../../../../../lib/api";
 import {
@@ -47,22 +22,15 @@ import {
   displayNameOf,
   importPageHref,
   ownerOrgOf,
-  type PermissionsMismatch,
-  type PlatformUpdatePreview,
   type PluginConfirmResult,
   type PluginPrepared,
-  type PluginReview,
   type PluginScope,
   pluginReviewSensitive,
   preparePluginGit,
   preparePluginNpm,
   uploadPluginPackage,
 } from "../../../../../lib/catalog";
-import { capabilityOfPoint } from "../../../../../lib/extension-capabilities";
-import { extensionLabel, labelLocale } from "../../../../../lib/extension-label";
-import { adminExtensionHref } from "../../../../../lib/plugin-surface";
 import {
-  adminOrgsQuery,
   catalogItemsQuery,
   deploymentRequestsQuery,
   extensionChangeKeys,
@@ -75,9 +43,15 @@ import { keys } from "../../../../../lib/query/keys";
 import { useAppMutation } from "../../../../../lib/query/mutation";
 import { useAdmin } from "../../../../../lib/query/workspace";
 import { useErrorMessage } from "../../../../../lib/use-error-message";
+import {
+  type ImportedNotUpdatedInfo,
+  InstallReviewStep,
+  UpdateReviewStep,
+  updateAddsSensitive,
+} from "./ReviewSteps";
+import { type ImportSource, isSourceInputMissing, type Problem, SourceStep } from "./SourceStep";
 
 type Step = 0 | 1;
-type Problem = { message: string; extra: string[] };
 /**
  * The staged import named by `?staging=<id>`: none (null), the loaded review, or why it could not
  * be loaded (`problem`, the kernel's error as sent).
@@ -94,7 +68,7 @@ export interface StagedFailure {
 type Staged = PluginPrepared | null | { problem: Problem };
 
 /**
- * `/admin/plugins/import` (安装插件 / 更新插件: "Upload plugin package", and the review of a
+ * `/admin/plugins/import` (install / update plugin: "Upload plugin package", and the review of a
  * marketplace entry or an approved `import` request): bring a plugin in (super admins,
  * WizardPage), reviewed as a whole in one pass. A plugin the platform already has (a live platform
  * item of the review's name in the catalog) is **updated** instead (maintainer decision
@@ -171,7 +145,7 @@ function StagedImportRead({ staging, orgId }: { staging: string; orgId: string |
         path: [...scope, pw("plugins", "/admin/plugins"), pw("import")],
         title: t("title"),
       }}
-      // Install and update have the same two steps
+      // Install and update have the same two steps.
       steps={[t("steps.source"), t("steps.reviewConfirm")]}
       current={1}
       actionRow={{
@@ -195,81 +169,106 @@ function StagedImportRead({ staging, orgId }: { staging: string; orgId: string |
   );
 }
 
-function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: string | null }) {
-  const scope = usePagePath("admin");
-  const pw = usePathWord("admin");
-  const t = useTranslations("catalog.admin.review");
-  const tw = useTranslations("admin.extensions.wizard");
-  const router = useRouter();
-  const toast = useToast();
-  const errorMessage = useErrorMessage();
-  const catalogLines = useCatalogErrorLines();
-  const problem = (e: unknown): Problem => ({
-    message: errorMessage(e),
-    extra: [...issueLines(e), ...catalogLines(e)],
-  });
+function buildWizardActionRow(params: {
+  step: Step;
+  shownUpdating: boolean;
+  cancel: { label: string; onSelect: () => void };
+  back: () => void;
+  fromElsewhere: boolean;
+  waitingNote: string | undefined;
+  fetching: boolean;
+  sourceMissing: boolean;
+  submitting: boolean;
+  modePending: boolean;
+  hasResult: boolean;
+  requestsPending: boolean;
+  scopeInvalid: boolean;
+  fullAccessPending: boolean;
+  hasUpdatePreview: boolean;
+  hasImportedNotUpdated: boolean;
+  reviewVersion: string;
+  t: ReturnType<typeof useTranslations<"catalog.admin.review">>;
+  tu: ReturnType<typeof useTranslations<"catalog.update">>;
+  tw: ReturnType<typeof useTranslations<"admin.extensions.wizard">>;
+  onFetchReview: () => void;
+  onConfirmInstall: () => void;
+  onConfirmUpdate: () => void;
+}) {
+  const { step, shownUpdating, cancel, back, fromElsewhere, waitingNote, t, tu, tw } = params;
+  if (step === 0) {
+    return {
+      cancel,
+      primary: {
+        label: t("fetch"),
+        onSelect: params.onFetchReview,
+        loading: params.fetching,
+        disabled: params.fetching || fromElsewhere || params.sourceMissing,
+      },
+    };
+  }
+  if (!shownUpdating) {
+    return {
+      ...(waitingNote !== undefined && { note: waitingNote }),
+      cancel,
+      ...(!fromElsewhere && {
+        secondary: { label: tw("back"), onSelect: back, disabled: params.submitting },
+      }),
+      primary: {
+        label: t("confirm"),
+        onSelect: params.onConfirmInstall,
+        loading: params.submitting,
+        disabled:
+          params.submitting ||
+          params.modePending ||
+          params.hasResult ||
+          params.requestsPending ||
+          params.scopeInvalid ||
+          params.fullAccessPending,
+      },
+    };
+  }
+  return {
+    ...(waitingNote !== undefined && !params.hasImportedNotUpdated && { note: waitingNote }),
+    cancel,
+    ...(!fromElsewhere && {
+      secondary: {
+        label: tw("back"),
+        onSelect: back,
+        disabled: params.submitting || params.hasImportedNotUpdated,
+      },
+    }),
+    primary: {
+      label: tu("confirmTo", { version: versionLabel(params.reviewVersion) }),
+      onSelect: params.onConfirmUpdate,
+      loading: params.submitting,
+      disabled:
+        params.submitting ||
+        !params.hasUpdatePreview ||
+        params.requestsPending ||
+        params.hasImportedNotUpdated ||
+        params.fullAccessPending,
+    },
+  };
+}
 
-  // The staged import named in the address was read on the server: the review is shown at once.
-  const [staged, setStaged] = useState<Staged>(() =>
-    initial !== null && "problem" in initial
-      ? {
-          problem: problem(
-            new ApiClientError(
-              initial.problem.status,
-              initial.problem.code,
-              initial.problem.message,
-              initial.problem.details,
-              initial.problem.rawDetails,
-            ),
-          ),
-        }
-      : initial,
-  );
-  const loaded = initial !== null && !("problem" in initial) ? initial : null;
-  const [step, setStep] = useState<Step>(loaded === null ? 0 : 1);
-  const [source, setSource] = useState<"file" | "npm" | "git">("file");
-  const [file, setFile] = useState<File | null>(null);
-  const [pkg, setPkg] = useState("");
-  const [version, setVersion] = useState("");
-  const [gitUrl, setGitUrl] = useState("");
-  const [gitRef, setGitRef] = useState("");
-  const [gitPath, setGitPath] = useState("");
-  const [fetching, setFetching] = useState(false);
-  const [fetchError, setFetchError] = useState<Problem>();
-  const [prepared, setPrepared] = useState<PluginPrepared | null>(loaded);
-  /** The scope the admin picked; until then the default (see `defaultScope`). */
-  const [scopeChoice, setScopeChoice] = useState<{ scope: PluginScope; orgs: string[] }>();
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<Problem>();
-  const [result, setResult] = useState<PluginConfirmResult | null>(null);
-  /**
-   * The confirm consumed the staging (the kernel answers 404 for it from then on): no staged read
-   * may run again, or the page flashes the not-found state before the navigation lands.
-   */
-  const [stagedConsumed, setStagedConsumed] = useState(false);
-  /**
-   * Install or update, frozen when the confirm is pressed. The confirm's invalidations refetch
-   * the catalog, which makes a just-installed plugin look installed: without the freeze the wizard
-   * would switch to the update panel while it is still leaving.
-   */
-  const mode = useRef<boolean | null>(null);
-  /** The update preview was read again after a stale confirm (said once above it). */
-  const [updateNotice, setUpdateNotice] = useState<string>();
-  /** The import was committed but the update failed (409 `plugin.imported_not_updated`). */
-  const [importedNotUpdated, setImportedNotUpdated] = useState<{
-    version: string;
-    from: string | null;
-    code: string;
-  } | null>(null);
-  const tu = useTranslations("catalog.update");
-  const tcn = useTranslations("catalog.admin.permissionReview");
-  const tcm = useTranslations("common");
-  const locale = useLocale();
-  const leftDisabledLine = useLeftDisabledLine();
-  const capabilityLabel = useCapabilityLabel();
-  const lang = labelLocale(useLocale());
-  const qc = useQueryClient();
-  // Prepares only stage the import (nothing cached changes until it is confirmed).
+function initialStagedOf(initial: StagedImport, toProblem: (e: unknown) => Problem): Staged {
+  if (initial !== null && "problem" in initial) {
+    return {
+      problem: toProblem(
+        new ApiClientError(
+          initial.problem.status,
+          initial.problem.code,
+          initial.problem.message,
+          initial.problem.details,
+          initial.problem.rawDetails,
+        ),
+      ),
+    };
+  }
+  return initial;
+}
+
+function useImportMutations(orgId: string | null, onConsumed: () => void) {
   const prepareFile = useAppMutation({ fn: uploadPluginPackage, invalidates: () => [] });
   const prepareNpm = useAppMutation({
     fn: (v: { pkg: string; version: string }) => preparePluginNpm(v.pkg, v.version),
@@ -279,37 +278,225 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     fn: (v: { url: string; ref: string; path: string }) => preparePluginGit(v.url, v.ref, v.path),
     invalidates: () => [],
   });
-  // A confirmed import is a new catalog item or version (and maybe an extension on the
-  // deployment), it may answer an org's request (the Pending tab and the nav count); the staged import is
-  // gone.
+  const invalidations = () => [
+    ...pluginScopeChangeKeys(orgId),
+    keys.deployment().catalogRequests(),
+    keys.deployment().marketplaceEntriesAll(),
+    ...extensionChangeKeys(orgId),
+  ];
   const confirm = useAppMutation({
     fn: (v: { stagingId: string; body: Parameters<typeof confirmPluginImport>[1] }) =>
       confirmPluginImport(v.stagingId, v.body),
-    invalidates: () => [
-      ...pluginScopeChangeKeys(orgId),
-      keys.deployment().catalogRequests(),
-      keys.deployment().marketplaceEntriesAll(),
-      ...extensionChangeKeys(orgId),
-    ],
-    onSuccess: () => setStagedConsumed(true),
+    invalidates: invalidations,
+    onSuccess: onConsumed,
   });
-  // An installed plugin's import and update: the same caches as a confirmed import, and both
-  // staged reads are gone
   const confirmUpdate = useAppMutation({
     fn: (v: { stagingId: string; body: Parameters<typeof confirmImportUpdate>[1] }) =>
       confirmImportUpdate(v.stagingId, v.body),
-    invalidates: () => [
-      ...pluginScopeChangeKeys(orgId),
-      keys.deployment().catalogRequests(),
-      keys.deployment().marketplaceEntriesAll(),
-      ...extensionChangeKeys(orgId),
-    ],
-    onSuccess: () => setStagedConsumed(true),
+    invalidates: invalidations,
+    onSuccess: onConsumed,
   });
-  // The staged reads are dropped when this page unmounts, never while it still observes them:
-  // removing them earlier would read them again (404) and flash the not-found state before the
-  // navigation lands. `plugin.imported_not_updated` consumes the staging too, though that path
-  // stays on this page, so the consumption is state, not the mutation's own success.
+  return { prepareFile, prepareNpm, prepareGit, confirm, confirmUpdate };
+}
+
+function useImportScopeReview(params: {
+  prepared: PluginPrepared | null;
+  shownUpdating: boolean;
+  step: Step;
+  stagedConsumed: boolean;
+  scopeChoice: { scope: PluginScope; orgs: string[] } | undefined;
+}) {
+  const { prepared, shownUpdating, step, stagedConsumed, scopeChoice } = params;
+  const baseReview = prepared?.review ?? null;
+  const rq = deploymentRequestsQuery();
+  const requestsRead = useQuery({
+    ...rq,
+    enabled: prepared !== null,
+    retryOnMount: retryOnMountOf(rq.queryKey),
+  });
+  const requests = requestsRead.data?.requests;
+  const requestsPending = prepared !== null && requests === undefined && !requestsRead.isError;
+  const sendScope = scopeChoice !== undefined || requests !== undefined;
+  const linked =
+    prepared === null
+      ? undefined
+      : requests?.find((r) => r.kind === "import" && r.stagingId === prepared.stagingId);
+  const defaultTarget =
+    linked !== undefined
+      ? { scope: "named" as const, orgs: [linked.orgId] }
+      : { scope: "optional" as const, orgs: [] };
+  const target = scopeChoice ?? defaultTarget;
+  const scopeInvalid = target.scope === "named" && target.orgs.length === 0;
+  const hasCustomScope = linked !== undefined || (!shownUpdating && scopeChoice !== undefined);
+  const scopeReviewNeeded = baseReview?.extension?.revision !== undefined && hasCustomScope;
+  const scopeReviewQuery = stagedImportQuery(
+    prepared?.stagingId ?? "",
+    hasCustomScope ? { ...target, orgs: [...target.orgs].sort() } : undefined,
+  );
+  const scopedRead = useQuery({
+    ...scopeReviewQuery,
+    enabled: scopeReviewNeeded && !scopeInvalid && step === 1 && !stagedConsumed,
+    retry: false,
+  });
+  const scopeReviewPending =
+    scopeReviewNeeded &&
+    (scopedRead.data === undefined || scopedRead.isFetching || scopedRead.isError);
+  const review = (scopeReviewNeeded ? scopedRead.data?.review : undefined) ?? baseReview;
+  return {
+    requestsPending,
+    sendScope,
+    linked,
+    target,
+    scopeInvalid,
+    scopeReviewNeeded,
+    scopedRead,
+    scopeReviewPending,
+    review,
+  };
+}
+
+function useWizardReviewState(params: {
+  prepared: PluginPrepared | null;
+  step: Step;
+  stagedConsumed: boolean;
+  frozenMode: boolean | null;
+  scopeChoice: { scope: PluginScope; orgs: string[] } | undefined;
+  submitting: boolean;
+  locale: string;
+}) {
+  const { prepared, step, stagedConsumed, frozenMode, scopeChoice, submitting, locale } = params;
+  const baseReview = prepared?.review ?? null;
+  // The catalog decides install or update: a live platform item of the review's name is updated.
+  const cq = catalogItemsQuery();
+  const catalogRead = useQuery({
+    ...cq,
+    enabled: prepared !== null,
+    retryOnMount: retryOnMountOf(cq.queryKey),
+  });
+  const installedItem =
+    baseReview === null
+      ? null
+      : (catalogRead.data?.items.find(
+          (i) => i.name === baseReview.name && ownerOrgOf(i) === null,
+        ) ?? null);
+  const modePending = baseReview !== null && catalogRead.data === undefined && !catalogRead.isError;
+  const shownUpdating = frozenMode ?? installedItem !== null;
+  const modeKnown = frozenMode !== null || !modePending;
+  const installedName = installedItem === null ? "" : displayNameOf(installedItem, locale);
+
+  const upq = stagedUpdatePreviewQuery(prepared?.stagingId ?? "");
+  const updateRead = useQuery({
+    ...upq,
+    enabled: shownUpdating && step === 1 && prepared !== null && !stagedConsumed,
+    retry: false,
+    retryOnMount: retryOnMountOf(upq.queryKey),
+  });
+  const updatePreview = updateRead.data ?? null;
+
+  const scopeReview = useImportScopeReview({
+    prepared,
+    shownUpdating,
+    step,
+    stagedConsumed,
+    scopeChoice,
+  });
+  const revision = scopeReview.review?.extension?.revision;
+  const sensitive = scopeReview.review !== null && pluginReviewSensitive(scopeReview.review);
+  const updateSensitive = scopeReview.review !== null && updateAddsSensitive(scopeReview.review);
+  const consented = useReviewConsent(revision, {
+    sensitive: shownUpdating ? updateSensitive : sensitive,
+    key: scopeReview.review?.reviewHash,
+    disabled: submitting,
+  });
+  const acknowledgement = consented.ack;
+  const fullAccessPending =
+    consented.pending ||
+    scopeReview.scopeReviewPending ||
+    revision?.blocked !== undefined ||
+    (!!revision?.acknowledge.length && acknowledgement === undefined);
+
+  return {
+    installedItem,
+    modePending,
+    shownUpdating,
+    modeKnown,
+    installedName,
+    updateRead,
+    updatePreview,
+    ...scopeReview,
+    revision,
+    consented,
+    acknowledgement,
+    fullAccessPending,
+  };
+}
+
+function importedNotUpdatedFromError(
+  error: ApiClientError,
+  fallbackVersion: string,
+  fallbackFrom: string | null,
+): ImportedNotUpdatedInfo {
+  const detail = error.rawDetails[0] as
+    | { version?: string; from?: string | null; code?: string }
+    | undefined;
+  return {
+    version: detail?.version ?? fallbackVersion,
+    from: detail?.from ?? fallbackFrom,
+    code: detail?.code ?? error.code,
+  };
+}
+
+function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: string | null }) {
+  const scope = usePagePath("admin");
+  const pw = usePathWord("admin");
+  const t = useTranslations("catalog.admin.review");
+  const tw = useTranslations("admin.extensions.wizard");
+  const tu = useTranslations("catalog.update");
+  const tcn = useTranslations("catalog.admin.permissionReview");
+  const tcm = useTranslations("common");
+  const router = useRouter();
+  const toast = useToast();
+  const locale = useLocale();
+  const qc = useQueryClient();
+  const errorMessage = useErrorMessage();
+  const catalogLines = useCatalogErrorLines();
+  const leftDisabledLine = useLeftDisabledLine();
+
+  const problem = (e: unknown): Problem => ({
+    message: errorMessage(e),
+    extra: [...issueLines(e), ...catalogLines(e)],
+  });
+
+  // The staged import named in the address was read on the server: the review is shown at once.
+  const [staged, setStaged] = useState<Staged>(() => initialStagedOf(initial, problem));
+  const loaded = initial !== null && !("problem" in initial) ? initial : null;
+  const [step, setStep] = useState<Step>(loaded === null ? 0 : 1);
+  const [source, setSource] = useState<ImportSource>("file");
+  const [file, setFile] = useState<File | null>(null);
+  const [pkg, setPkg] = useState("");
+  const [version, setVersion] = useState("");
+  const [gitUrl, setGitUrl] = useState("");
+  const [gitRef, setGitRef] = useState("");
+  const [gitPath, setGitPath] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState<Problem>();
+  const [prepared, setPrepared] = useState<PluginPrepared | null>(loaded);
+  /** The scope the admin picked; until then the default (see `target`). */
+  const [scopeChoice, setScopeChoice] = useState<{ scope: PluginScope; orgs: string[] }>();
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<Problem>();
+  const [result, setResult] = useState<PluginConfirmResult | null>(null);
+  const [stagedConsumed, setStagedConsumed] = useState(false);
+  const mode = useRef<boolean | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<string>();
+  const [importedNotUpdated, setImportedNotUpdated] = useState<ImportedNotUpdatedInfo | null>(null);
+
+  const { prepareFile, prepareNpm, prepareGit, confirm, confirmUpdate } = useImportMutations(
+    orgId,
+    () => setStagedConsumed(true),
+  );
+
+  // Drop staged reads only when this page unmounts, never while it still observes them.
   useEffect(() => {
     if (!stagedConsumed || prepared === null) return;
     const stagingId = prepared.stagingId;
@@ -319,11 +506,34 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     };
   }, [stagedConsumed, prepared, qc]);
 
+  const state = useWizardReviewState({
+    prepared,
+    step,
+    stagedConsumed,
+    frozenMode: mode.current,
+    scopeChoice,
+    submitting,
+    locale,
+  });
+
+  const permissionReview =
+    state.revision === undefined ? null : (
+      <PermissionReview
+        review={state.revision}
+        version={state.review?.version}
+        privateEndpoints={state.review?.extension?.privateEndpoints}
+        plugin={state.review?.extension?.name}
+      />
+    );
+  const waitingNote = state.consented.pending ? tcn("consentWaitingShort") : undefined;
+  const fromElsewhere = staged !== null;
+  const stagedProblem =
+    typeof staged === "object" && staged !== null && "problem" in staged ? staged.problem : null;
+
   const accept = (p: PluginPrepared) => {
-    // A new package decides install or update afresh (the last one's choice does not carry over)
     mode.current = null;
     setPrepared(p);
-    consented.reset();
+    state.consented.reset();
     setUpdateNotice(undefined);
     setStep(1);
   };
@@ -342,26 +552,27 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     router.replace("/admin/plugins/import");
   };
 
+  const prepareSelectedSource = async (): Promise<PluginPrepared | null> => {
+    if (source === "file") {
+      if (file === null) return null;
+      return prepareFile.mutateAsync(file);
+    }
+    if (source === "npm") {
+      return prepareNpm.mutateAsync({ pkg: pkg.trim(), version: version.trim() });
+    }
+    return prepareGit.mutateAsync({
+      url: gitUrl.trim(),
+      ref: gitRef.trim(),
+      path: gitPath.trim(),
+    });
+  };
+
   const fetchReview = async () => {
     setFetchError(undefined);
     setFetching(true);
     try {
-      let p: PluginPrepared;
-      if (source === "file") {
-        if (file === null) return;
-        p = await prepareFile.mutateAsync(file);
-      } else if (source === "npm") {
-        p = await prepareNpm.mutateAsync({ pkg: pkg.trim(), version: version.trim() });
-      } else {
-        p = await prepareGit.mutateAsync({
-          url: gitUrl.trim(),
-          ref: gitRef.trim(),
-          path: gitPath.trim(),
-        });
-      }
-      // The address names the staged import (a reload comes back to the review, read from the
-      // cache). Written with replaceAddress like useUrlTab: a router navigation would re-key
-      // the page and remount this wizard, losing a step taken before it lands.
+      const p = await prepareSelectedSource();
+      if (p === null) return;
       qc.setQueryData(stagedImportQuery(p.stagingId).queryKey, p);
       replaceAddress(importPageHref(p.stagingId));
       accept(p);
@@ -372,127 +583,21 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     }
   };
 
-  const baseReview = prepared?.review ?? null;
-  // The catalog decides install or update: a live platform item of the review's name is updated
-  // (a section: until it is read the next step waits; a failed read installs, as before)
-  const cq = catalogItemsQuery();
-  const catalogRead = useQuery({
-    ...cq,
-    enabled: prepared !== null,
-    retryOnMount: retryOnMountOf(cq.queryKey),
-  });
-  const installedItem =
-    baseReview === null
-      ? null
-      : (catalogRead.data?.items.find(
-          (i) => i.name === baseReview.name && ownerOrgOf(i) === null,
-        ) ?? null);
-  const modePending = baseReview !== null && catalogRead.data === undefined && !catalogRead.isError;
-  const updating = installedItem !== null;
-  /** What the review step shows: install or update, fixed when its confirm was pressed. */
-  const shownUpdating = mode.current ?? updating;
-  /** Install or update is known (until the catalog is read the review step shows it loading). */
-  const modeKnown = mode.current !== null || !modePending;
-  const installedName = installedItem === null ? "" : displayNameOf(installedItem, locale);
-  // The update preview of the staged version (the marks and the impact on an update's review)
-  const upq = stagedUpdatePreviewQuery(prepared?.stagingId ?? "");
-  const updateRead = useQuery({
-    ...upq,
-    enabled: shownUpdating && step === 1 && prepared !== null && !stagedConsumed,
-    retry: false,
-    retryOnMount: retryOnMountOf(upq.queryKey),
-  });
-  const updatePreview = updateRead.data ?? null;
-  // The pending requests, once there is a review (a section: none while it loads or failed)
-  const rq = deploymentRequestsQuery();
-  const requestsRead = useQuery({
-    ...rq,
-    enabled: prepared !== null,
-    retryOnMount: retryOnMountOf(rq.queryKey),
-  });
-  const requests = requestsRead.data?.requests;
-  // Until the requests are read the default is not known: the confirm waits for them (a failed read
-  // sends no scope, so the kernel's own default applies)
-  const requestsPending = prepared !== null && requests === undefined && !requestsRead.isError;
-  const sendScope = scopeChoice !== undefined || requests !== undefined;
-  // A staging prepared by approving an org's `import` request offers the plugin to that org by
-  // default (the kernel's default too, spec §5.1 rule 3); any other import: "Organizations choose".
-  const linked =
-    prepared === null
-      ? undefined
-      : requests?.find((r) => r.kind === "import" && r.stagingId === prepared.stagingId);
-  const target =
-    scopeChoice ??
-    (linked !== undefined
-      ? { scope: "named" as const, orgs: [linked.orgId] }
-      : { scope: "optional" as const, orgs: [] });
-  const scopeInvalid = target.scope === "named" && target.orgs.length === 0;
-  const scopeReviewNeeded =
-    baseReview?.extension?.revision !== undefined &&
-    (linked !== undefined || (!shownUpdating && scopeChoice !== undefined));
-  const scopeReviewQuery = stagedImportQuery(
-    prepared?.stagingId ?? "",
-    linked !== undefined || (!shownUpdating && scopeChoice !== undefined)
-      ? { ...target, orgs: [...target.orgs].sort() }
-      : undefined,
-  );
-  const scopedRead = useQuery({
-    ...scopeReviewQuery,
-    enabled: scopeReviewNeeded && !scopeInvalid && step === 1 && !stagedConsumed,
-    retry: false,
-  });
-  const scopeReviewPending =
-    scopeReviewNeeded &&
-    (scopedRead.data === undefined || scopedRead.isFetching || scopedRead.isError);
-  const review = (scopeReviewNeeded ? scopedRead.data?.review : undefined) ?? baseReview;
-  const revision = review?.extension?.revision;
-  const sensitive = review !== null && pluginReviewSensitive(review);
-  const updateSensitive = review !== null && updateAddsSensitive(review);
-  // One consent beside the confirm button: the sensitive items read, the full-access realms and
-  // the platform credentials; the kernel still gets each acknowledgement it requires
-  const consented = useReviewConsent(revision, {
-    sensitive: shownUpdating ? updateSensitive : sensitive,
-    key: review?.reviewHash,
-    disabled: submitting,
-  });
-  const acknowledgement = consented.ack;
-  const fullAccessPending =
-    consented.pending ||
-    scopeReviewPending ||
-    revision?.blocked !== undefined ||
-    (!!revision?.acknowledge.length && acknowledgement === undefined);
-  const permissionReview =
-    revision === undefined ? null : (
-      <PermissionReview
-        review={revision}
-        version={review?.version}
-        privateEndpoints={review?.extension?.privateEndpoints}
-        plugin={review?.extension?.name}
-      />
-    );
-  const waitingNote = consented.pending ? tcn("consentWaitingShort") : undefined;
-  const deployable = review?.extension !== undefined && review.extension.action !== "keep";
-  // Loaded from the address: there is no source step to go back to
-  const fromElsewhere = staged !== null;
-  const stagedProblem =
-    typeof staged === "object" && staged !== null && "problem" in staged ? staged.problem : null;
-
   const submit = async () => {
-    if (prepared === null || review === null || fullAccessPending) return;
+    if (prepared === null || state.review === null || state.fullAccessPending) return;
     setSubmitting(true);
     setSubmitError(undefined);
     try {
       const r = await confirm.mutateAsync({
         stagingId: prepared.stagingId,
         body: {
-          reviewHash: review.reviewHash,
-          ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
-          ...(sendScope && { scope: target.scope }),
-          ...(sendScope && target.scope === "named" && { orgs: target.orgs }),
+          reviewHash: state.review.reviewHash,
+          ...(state.acknowledgement && { fullAccessAcknowledgement: state.acknowledgement }),
+          ...(state.sendScope && { scope: state.target.scope }),
+          ...(state.sendScope && state.target.scope === "named" && { orgs: state.target.orgs }),
         },
       });
       toast.success(t("done", { name: r.item.name }));
-      // Failed, or left disabled for a single-provider point: stay and say so
       if (r.deploy === null || (r.deploy.result !== "failed" && !r.deploy.singleProvider)) {
         router.push(`/admin/plugins/${r.item.id}`);
       } else setResult(r);
@@ -503,15 +608,34 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     }
   };
 
-  /** Confirms an installed plugin's import and update (see the component comment). */
+  const handleUpdateError = async (e: unknown) => {
+    if (e instanceof ApiClientError && e.code === "plugin.upgrade_stale") {
+      await state.updateRead.refetch();
+      setUpdateNotice(tu("stale"));
+      return;
+    }
+    if (e instanceof ApiClientError && e.code === "plugin.imported_not_updated" && prepared) {
+      setImportedNotUpdated(
+        importedNotUpdatedFromError(e, prepared.review.version, state.updatePreview?.from ?? null),
+      );
+      setStagedConsumed(true);
+      await Promise.all(
+        pluginScopeChangeKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })),
+      );
+      return;
+    }
+    setSubmitError(problem(e));
+  };
+
+  /** Confirms an installed plugin's import and update. */
   const submitUpdate = async () => {
     if (
       prepared === null ||
-      review === null ||
-      updatePreview === null ||
-      installedItem === null ||
-      requestsPending ||
-      fullAccessPending
+      state.review === null ||
+      state.updatePreview === null ||
+      state.installedItem === null ||
+      state.requestsPending ||
+      state.fullAccessPending
     )
       return;
     setSubmitting(true);
@@ -521,49 +645,32 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
       const r = await confirmUpdate.mutateAsync({
         stagingId: prepared.stagingId,
         body: {
-          reviewHash: review.reviewHash,
-          diffHash: updatePreview.diffHash,
-          ...(acknowledgement && { fullAccessAcknowledgement: acknowledgement }),
+          reviewHash: state.review.reviewHash,
+          diffHash: state.updatePreview.diffHash,
+          ...(state.acknowledgement && { fullAccessAcknowledgement: state.acknowledgement }),
         },
       });
-      toast.success(tu("done", { name: installedName, version: versionLabel(r.update.version) }));
+      toast.success(
+        tu("done", { name: state.installedName, version: versionLabel(r.update.version) }),
+      );
       if (r.update.extensionLeftDisabled !== undefined) {
-        toast.error(leftDisabledLine(r.update.extensionLeftDisabled, installedName));
+        toast.error(leftDisabledLine(r.update.extensionLeftDisabled, state.installedName));
       }
-      router.push(`/admin/plugins/${encodeURIComponent(installedItem.id)}`);
+      router.push(`/admin/plugins/${encodeURIComponent(state.installedItem.id)}`);
     } catch (e) {
-      if (e instanceof ApiClientError && e.code === "plugin.upgrade_stale") {
-        await updateRead.refetch();
-        setUpdateNotice(tu("stale"));
-      } else if (e instanceof ApiClientError && e.code === "plugin.imported_not_updated") {
-        // The version is in the catalog now (the staging is consumed): the caches follow
-        const d = e.rawDetails[0] as
-          | { version?: string; from?: string | null; code?: string }
-          | undefined;
-        setImportedNotUpdated({
-          version: d?.version ?? prepared.review.version,
-          from: d?.from ?? updatePreview.from,
-          code: d?.code ?? e.code,
-        });
-        setStagedConsumed(true);
-        await Promise.all(
-          pluginScopeChangeKeys(orgId).map((queryKey) => qc.invalidateQueries({ queryKey })),
-        );
-      } else setSubmitError(problem(e));
+      await handleUpdateError(e);
     } finally {
       setSubmitting(false);
     }
   };
 
-  // Cancelling writes nothing (the staged import expires on its own): an update goes back to the
-  // plugin, an install to the plugins
   const cancel = {
     label: tw("cancel"),
     onSelect: () =>
       router.push(
-        installedItem === null
+        state.installedItem === null
           ? "/admin/plugins"
-          : `/admin/plugins/${encodeURIComponent(installedItem.id)}`,
+          : `/admin/plugins/${encodeURIComponent(state.installedItem.id)}`,
       ),
   };
   const back = () => {
@@ -571,425 +678,118 @@ function PluginImportWizard({ initial, orgId }: { initial: StagedImport; orgId: 
     if (step <= 1) mode.current = null;
     setStep((s) => (s > 0 ? ((s - 1) as Step) : s));
   };
-  const actionRow =
-    step === 0
-      ? {
-          cancel,
-          primary: {
-            label: t("fetch"),
-            onSelect: () => void fetchReview(),
-            loading: fetching,
-            disabled:
-              fetching ||
-              fromElsewhere ||
-              (source === "file"
-                ? file === null
-                : source === "npm"
-                  ? pkg.trim() === ""
-                  : gitUrl.trim() === ""),
-          },
-        }
-      : step === 1 && !shownUpdating
-        ? {
-            ...(waitingNote !== undefined && { note: waitingNote }),
-            cancel,
-            ...(!fromElsewhere && {
-              secondary: { label: tw("back"), onSelect: back, disabled: submitting },
-            }),
-            primary: {
-              label: t("confirm"),
-              onSelect: () => {
-                mode.current = false;
-                void submit();
-              },
-              loading: submitting,
-              disabled:
-                submitting ||
-                modePending ||
-                result !== null ||
-                requestsPending ||
-                scopeInvalid ||
-                fullAccessPending,
-            },
-          }
-        : {
-            ...(waitingNote !== undefined && importedNotUpdated === null && { note: waitingNote }),
-            cancel,
-            ...(!fromElsewhere && {
-              secondary: {
-                label: tw("back"),
-                onSelect: back,
-                disabled: submitting || importedNotUpdated !== null,
-              },
-            }),
-            primary: {
-              label: tu("confirmTo", { version: versionLabel(review?.version ?? "") }),
-              onSelect: () => {
-                mode.current = true;
-                void submitUpdate();
-              },
-              loading: submitting,
-              disabled:
-                submitting ||
-                updatePreview === null ||
-                requestsPending ||
-                importedNotUpdated !== null ||
-                fullAccessPending,
-            },
-          };
+
+  const actionRow = buildWizardActionRow({
+    step,
+    shownUpdating: state.shownUpdating,
+    cancel,
+    back,
+    fromElsewhere,
+    waitingNote,
+    fetching,
+    sourceMissing: isSourceInputMissing(source, file, pkg, gitUrl),
+    submitting,
+    modePending: state.modePending,
+    hasResult: result !== null,
+    requestsPending: state.requestsPending,
+    scopeInvalid: state.scopeInvalid,
+    fullAccessPending: state.fullAccessPending,
+    hasUpdatePreview: state.updatePreview !== null,
+    hasImportedNotUpdated: importedNotUpdated !== null,
+    reviewVersion: state.review?.version ?? "",
+    t,
+    tu,
+    tw,
+    onFetchReview: () => void fetchReview(),
+    onConfirmInstall: () => {
+      mode.current = false;
+      void submit();
+    },
+    onConfirmUpdate: () => {
+      mode.current = true;
+      void submitUpdate();
+    },
+  });
 
   return (
     <WizardPage
       header={{
         path: [...scope, pw("plugins", "/admin/plugins"), pw("import")],
-        title: shownUpdating ? tu("pageTitle", { name: installedName }) : t("title"),
+        title: state.shownUpdating ? tu("pageTitle", { name: state.installedName }) : t("title"),
       }}
       steps={[t("steps.source"), t("steps.reviewConfirm")]}
       current={step}
       actionRow={actionRow}
     >
-      {step === 0 &&
-        (stagedProblem !== null ? (
-          <Card tone="danger">
-            <Stack gap={8}>
-              <FormError message={stagedProblem.message} extra={stagedProblem.extra} />
-              <Text tone="muted">{t("gone")}</Text>
-              <Stack direction="row">
-                <Button onClick={restart}>{t("restart")}</Button>
-              </Stack>
-            </Stack>
-          </Card>
-        ) : (
-          <Stack gap={16}>
-            <Card title={t("sourceLabel")}>
-              <RadioGroup
-                label={t("sourceLabel")}
-                variant="card"
-                value={source}
-                onChange={(v) => {
-                  setSource(v as "file" | "npm" | "git");
-                  setFetchError(undefined);
-                }}
-                options={[
-                  { value: "file", label: t("sourceFile"), description: t("sourceFileHint") },
-                  { value: "npm", label: t("sourceNpm"), description: t("sourceNpmHint") },
-                  { value: "git", label: t("sourceGit"), description: t("sourceGitHint") },
-                ]}
-              />
-            </Card>
-            {source === "file" ? (
-              <FilePicker
-                label={tw("choose")}
-                dropLabel={tw("drop")}
-                accept=".tgz,application/gzip,application/x-gzip"
-                disabled={fetching}
-                onFiles={(files) => {
-                  setFile(files[0] ?? null);
-                  setFetchError(undefined);
-                }}
-              >
-                {file !== null && (
-                  <AttachmentChip
-                    name={file.name}
-                    size={file.size}
-                    status="ready"
-                    onRemove={() => setFile(null)}
-                  />
-                )}
-              </FilePicker>
-            ) : source === "git" ? (
-              <Stack gap={12}>
-                <Field label={t("gitUrl")} help={t("gitUrlHelp")}>
-                  <Input
-                    value={gitUrl}
-                    placeholder="owner/repo"
-                    onChange={(e) => setGitUrl(e.target.value)}
-                  />
-                </Field>
-                <Field label={t("gitRef")} help={t("gitRefHelp")} optional>
-                  <Input value={gitRef} onChange={(e) => setGitRef(e.target.value)} />
-                </Field>
-                <Field label={t("gitPath")} help={t("gitPathHelp")} optional>
-                  <Input value={gitPath} onChange={(e) => setGitPath(e.target.value)} />
-                </Field>
-              </Stack>
-            ) : (
-              <Stack gap={12}>
-                <Field label={tw("npmPackage")}>
-                  <Input value={pkg} onChange={(e) => setPkg(e.target.value)} />
-                </Field>
-                <Field label={tw("npmVersion")} help={tw("npmVersionHelp")}>
-                  <Input value={version} onChange={(e) => setVersion(e.target.value)} />
-                </Field>
-              </Stack>
-            )}
-            {fetchError !== undefined && <ProminentError problem={fetchError} />}
-          </Stack>
-        ))}
-      {step === 1 && review !== null && !modeKnown && (
+      {step === 0 && (
+        <SourceStep
+          stagedProblem={stagedProblem}
+          onRestart={restart}
+          source={source}
+          onSourceChange={(next) => {
+            setSource(next);
+            setFetchError(undefined);
+          }}
+          file={file}
+          onFile={(next) => {
+            setFile(next);
+            setFetchError(undefined);
+          }}
+          pkg={pkg}
+          onPkg={setPkg}
+          version={version}
+          onVersion={setVersion}
+          gitUrl={gitUrl}
+          onGitUrl={setGitUrl}
+          gitRef={gitRef}
+          onGitRef={setGitRef}
+          gitPath={gitPath}
+          onGitPath={setGitPath}
+          fetching={fetching}
+          fetchError={fetchError}
+        />
+      )}
+      {step === 1 && state.review !== null && !state.modeKnown && (
         <Text variant="prose" tone="muted">
           {tcm("loading")}
         </Text>
       )}
-      {step === 1 && review !== null && modeKnown && shownUpdating && (
-        <Stack gap={16}>
-          {/* 1. What changes: the version move and the orgs it reaches */}
-          <ContentSection
-            title={tu("after")}
-            description={tu("hint", { version: versionLabel(review.version) })}
-          >
-            {updatePreview !== null ? (
-              <UpdatePreview preview={updatePreview} />
-            ) : updateRead.error ? (
-              <ProminentError problem={problem(updateRead.error)} />
-            ) : (
-              <Text variant="prose" tone="muted">
-                {tu("loading")}
-              </Text>
-            )}
-          </ContentSection>
-          {/* 2. New permissions and warnings */}
-          {permissionReview}
-          {/* 3. Contents and dependencies: details, never required */}
-          <Disclosure summary={tu("details")}>
-            <UpdateContents
-              review={review}
-              installedVersion={installedItem?.latestVersion ?? null}
-              preview={updatePreview}
-              mismatch={prepared?.permissionsMismatch ?? null}
-            />
-          </Disclosure>
-          {/* A stale confirm read the preview again: said next to the confirm it concerns */}
-          {updateNotice !== undefined && <Callout tone="warn">{updateNotice}</Callout>}
-          {importedNotUpdated === null && <ConsentArea consent={consented} />}
-          {importedNotUpdated !== null && (
-            <Callout tone="warn">
-              <Stack gap={4}>
-                <Text>
-                  {tu("importedNotUpdated", {
-                    version: versionLabel(importedNotUpdated.version),
-                    from:
-                      importedNotUpdated.from === null
-                        ? "—"
-                        : versionLabel(importedNotUpdated.from),
-                    code: importedNotUpdated.code,
-                  })}
-                </Text>
-                {installedItem !== null && (
-                  <Text>
-                    <Link href={`/admin/plugins/${encodeURIComponent(installedItem.id)}`}>
-                      {t("openItem")}
-                    </Link>
-                  </Text>
-                )}
-              </Stack>
-            </Callout>
-          )}
-          {submitError !== undefined && <ProminentError problem={submitError} />}
-        </Stack>
+      {step === 1 && state.review !== null && state.modeKnown && state.shownUpdating && (
+        <UpdateReviewStep
+          review={state.review}
+          installedItem={state.installedItem}
+          updatePreview={state.updatePreview}
+          updateError={state.updateRead.error ? problem(state.updateRead.error) : null}
+          mismatch={prepared?.permissionsMismatch ?? null}
+          permissionReview={permissionReview}
+          updateNotice={updateNotice}
+          importedNotUpdated={importedNotUpdated}
+          consented={state.consented}
+          submitError={submitError}
+        />
       )}
-      {step === 1 && review !== null && modeKnown && !shownUpdating && (
-        <Stack gap={16}>
-          <PluginReviewBody
-            review={review}
-            mismatch={prepared?.permissionsMismatch ?? null}
-            installedVersion={installedItem?.latestVersion ?? null}
-          />
-          {permissionReview}
-          {/* An install ends here: the scope, the sensitive ack and the result sit under the
-              review */}
-          {!modePending && (
-            <Stack gap={16}>
-              {review.extension === undefined ? (
-                <Text tone="muted">{t("noExtension")}</Text>
-              ) : review.extension.olderThanDeployed === true ? (
-                <Text variant="prose" tone="warn">
-                  {t("olderThanDeployed")}
-                </Text>
-              ) : !deployable ? (
-                <Text tone="muted">
-                  {t("keepExtension", {
-                    name: review.extension.name,
-                    version: versionLabel(
-                      review.extension.currentVersion ?? review.extension.version,
-                    ),
-                  })}
-                </Text>
-              ) : (
-                <Text variant="small" tone="muted">
-                  {t("deployOn")}
-                </Text>
-              )}
-              <Card title={t("scopeTitle")}>
-                <Stack gap={8}>
-                  {linked !== undefined && (
-                    <Text variant="small" tone="muted">
-                      {t("requestDefault", { org: linked.orgName })}
-                    </Text>
-                  )}
-                  <ScopeFields
-                    scope={target.scope}
-                    orgs={target.orgs}
-                    onScope={(next) =>
-                      setScopeChoice({ scope: next, orgs: next === "named" ? target.orgs : [] })
-                    }
-                    onOrgs={(next) => setScopeChoice({ scope: "named", orgs: next })}
-                    disabled={submitting || result !== null}
-                  />
-                  {scopeInvalid && (
-                    <Text variant="small" tone="muted">
-                      {t("namedNeedsOrg")}
-                    </Text>
-                  )}
-                </Stack>
-              </Card>
-              <ConsentArea consent={consented} />
-              {scopedRead.isError && scopeReviewNeeded && (
-                <ProminentError problem={problem(scopedRead.error)} />
-              )}
-              {submitError !== undefined && <ProminentError problem={submitError} />}
-              {result?.deploy?.singleProvider && (
-                <Card title={t("deployResult")}>
-                  <Stack gap={4}>
-                    <Text tone="warn">
-                      {t(
-                        result.deploy.singleProvider.required === true
-                          ? "deployLeftDisabledRequired"
-                          : "deployLeftDisabled",
-                        {
-                          name: result.deploy.name,
-                          version: versionLabel(result.deploy.version),
-                          point: capabilityLabel(
-                            capabilityOfPoint(result.deploy.singleProvider.extensionPoint),
-                          ),
-                          other: extensionLabel(result.deploy.singleProvider.enabled, lang),
-                        },
-                      )}
-                    </Text>
-                    <Text>
-                      <Link
-                        href={adminExtensionHref({
-                          name: result.deploy.singleProvider.enabled.name,
-                        })}
-                      >
-                        {t("openEnabled", {
-                          name: extensionLabel(result.deploy.singleProvider.enabled, lang),
-                        })}
-                      </Link>
-                    </Text>
-                    <Text>
-                      <Link href={`/admin/plugins/${result.item.id}`}>{t("openItem")}</Link>
-                    </Text>
-                  </Stack>
-                </Card>
-              )}
-              {result?.deploy && result.deploy.result === "failed" && (
-                <Card title={t("deployResult")}>
-                  <Stack gap={4}>
-                    <Text tone="fail">
-                      {t("deployFailed", {
-                        name: result.deploy.name,
-                        version: versionLabel(result.deploy.version),
-                        code: result.deploy.code ?? "",
-                      })}
-                    </Text>
-                    {result.deploy.message !== undefined && (
-                      <Text variant="small" tone="muted">
-                        {result.deploy.message}
-                      </Text>
-                    )}
-                    <Text>
-                      <Link href={`/admin/plugins/${result.item.id}`}>{t("openItem")}</Link>
-                    </Text>
-                  </Stack>
-                </Card>
-              )}
-            </Stack>
-          )}
-        </Stack>
+      {step === 1 && state.review !== null && state.modeKnown && !state.shownUpdating && (
+        <InstallReviewStep
+          review={state.review}
+          mismatch={prepared?.permissionsMismatch ?? null}
+          installedVersion={state.installedItem?.latestVersion ?? null}
+          permissionReview={permissionReview}
+          modePending={state.modePending}
+          linkedOrgName={state.linked?.orgName}
+          target={state.target}
+          onScopeChange={setScopeChoice}
+          submitting={submitting}
+          result={result}
+          scopeInvalid={state.scopeInvalid}
+          consented={state.consented}
+          scopedError={
+            state.scopedRead.isError && state.scopeReviewNeeded
+              ? problem(state.scopedRead.error)
+              : null
+          }
+          submitError={submitError}
+        />
       )}
     </WizardPage>
-  );
-}
-
-/**
- * Whether an update's review asks for the acknowledgement (plugin contents spec, ruling R5): only
- * when it adds something sensitive. A new extension brings all of its permissions and warnings;
- * an upgraded one only the sensitive permissions it adds and its migration warnings (they run on
- * this update); a kept one nothing.
- */
-function updateAddsSensitive(review: PluginReview): boolean {
-  const ext = review.extension;
-  if (ext === undefined || ext.olderThanDeployed === true) return false;
-  if (ext.action === "install") return pluginReviewSensitive(review);
-  if (ext.action === "upgrade")
-    return ext.addedItems.some((i) => i.sensitive) || ext.warnings.length > 0;
-  return false;
-}
-
-/**
- * The staged package's contents on an update's review: the update stage, the head reading
- * installed → staged, and the preview's change marks on the rows once it is read.
- */
-function UpdateContents({
-  review,
-  installedVersion,
-  preview,
-  mismatch,
-}: {
-  review: PluginReview;
-  installedVersion: string | null;
-  preview: PlatformUpdatePreview | null;
-  mismatch: PermissionsMismatch;
-}) {
-  const locale = useLocale();
-  const model = fromReview(review, { installedVersion, locale });
-  return (
-    <PluginContents
-      model={preview === null ? model : withUpdateMarks(model, preview)}
-      audience="platform"
-      stage="update"
-      mismatch={mismatch}
-    />
-  );
-}
-
-/**
- * What an installed plugin's staged version does beyond its rows (the review's last section): the
- * orgs it names are read here, only for an update, and the themes only when it removes some. The
- * kernel reports `needsApproval` false: this confirm approves the permissions the review showed.
- */
-function UpdatePreview({ preview }: { preview: PlatformUpdatePreview }) {
-  const oq = adminOrgsQuery();
-  const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) }).data?.orgs;
-  const orgName = (id: string) => orgs?.find((o) => o.id === id)?.name;
-  return preview.themes !== undefined && preview.themes.length > 0 ? (
-    <ThemedUpdateImpact preview={preview} orgName={orgName} />
-  ) : (
-    <UpdateImpact preview={preview} orgName={orgName} />
-  );
-}
-
-/** {@link UpdateImpact} naming the platform's themes (an update removing some). */
-function ThemedUpdateImpact({
-  preview,
-  orgName,
-}: {
-  preview: PlatformUpdatePreview;
-  orgName(id: string): string | undefined;
-}) {
-  const themeName = useAdminThemeName();
-  return <UpdateImpact preview={preview} orgName={orgName} themeName={themeName} />;
-}
-
-/**
- * A prominent error (e.g. `marketplace.integrity_mismatch`, `catalog.invalid_manifest`): the error row
- * in a danger card.
- */
-function ProminentError({ problem }: { problem: Problem }) {
-  return (
-    <Card tone="danger">
-      <FormError message={problem.message} extra={problem.extra} />
-    </Card>
   );
 }

@@ -69,11 +69,6 @@
   "apps/web/src/app/(app)/admin/overview/HealthSection.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/app/(app)/admin/plugins/[itemId]/view.tsx": {
-    "lines": 858,
-    "complexFunctions": 1,
-    "nestedTernaries": 8
-  },
   "apps/web/src/app/(app)/admin/plugins/extensions/[name]/permissions/view.tsx": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -84,20 +79,10 @@
   "apps/web/src/app/(app)/admin/plugins/extensions/view.tsx": {
     "nestedTernaries": 1
   },
-  "apps/web/src/app/(app)/admin/plugins/import/view.tsx": {
-    "lines": 995,
-    "complexFunctions": 1,
-    "nestedTernaries": 6
-  },
   "apps/web/src/app/(app)/admin/plugins/pending/view.tsx": {
     "nestedTernaries": 2
   },
   "apps/web/src/app/(app)/admin/plugins/view.tsx": {
-    "nestedTernaries": 1
-  },
-  "apps/web/src/app/(app)/admin/settings/view.tsx": {
-    "lines": 1176,
-    "complexFunctions": 1,
     "nestedTernaries": 1
   },
   "apps/web/src/app/(app)/admin/storage/view.tsx": {
