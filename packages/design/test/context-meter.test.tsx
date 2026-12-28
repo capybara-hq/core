@@ -187,6 +187,7 @@ describe("ComposerUsageButton", () => {
     const { rerender } = render(view(true));
     fireEvent.click(screen.getByRole("button"));
     const action = await screen.findByRole("button", { name: "立即压缩" });
+    action.focus();
     fireEvent.click(action);
     rerender(view(false));
     expect(action.isConnected).toBe(true);
@@ -194,10 +195,16 @@ describe("ComposerUsageButton", () => {
     expect(action.getAttribute("aria-busy")).toBe("true");
     fireEvent.click(action);
     expect(onCompact).toHaveBeenCalledTimes(1);
+    const panel = screen.getByRole("dialog");
+    panel.focus();
+    panel.blur();
+    expect(document.activeElement).toBe(document.body);
     reject();
     await screen.findByRole("alert");
+    await waitFor(() => expect(document.activeElement === panel).toBe(true));
     expect(screen.queryByRole("button", { name: "立即压缩" })).toBeNull();
     rerender(view(true));
+    expect(document.activeElement).toBe(panel);
     expect(screen.getByRole("button", { name: "立即压缩" }).hasAttribute("disabled")).toBe(false);
   });
 

@@ -115,14 +115,15 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
   const [pending, setPending] = useState(false);
   const [failed, setFailed] = useState(false);
   const busy = useRef(false);
-  const retryFocus = useRef<HTMLButtonElement | null>(null);
+  const retryFocus = useRef<{ action: HTMLButtonElement; panel: HTMLElement | null } | null>(null);
   useEffect(() => {
     if (pending) return;
-    const action = retryFocus.current;
+    const source = retryFocus.current;
     retryFocus.current = null;
     // Disabling the focused button can drop keyboard focus to the document.
-    if (failed && action?.isConnected && document.activeElement === document.body) {
-      action.focus({ preventScroll: true });
+    if (failed && source && document.activeElement === document.body) {
+      const target = source.action.isConnected ? source.action : source.panel;
+      target?.focus({ preventScroll: true });
     }
   }, [pending, failed]);
   const context = reading(usage.context);
@@ -151,7 +152,10 @@ export function ComposerUsageButton({ usage }: { usage: ComposerUsage }) {
     .join(" · ");
   async function compact(action: HTMLButtonElement) {
     if (!usage.onCompact || busy.current) return;
-    retryFocus.current = document.activeElement === action ? action : null;
+    retryFocus.current =
+      document.activeElement === action
+        ? { action, panel: action.closest<HTMLElement>('[role="dialog"]') }
+        : null;
     busy.current = true;
     setPending(true);
     setFailed(false);
