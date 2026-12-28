@@ -1232,6 +1232,8 @@ describe("policy decisions", () => {
     const event = { input: "中😀".repeat(3000) };
     const size = Buffer.byteLength(JSON.stringify(event));
     const budget = new CodecSinkBudget(size);
+    // Assert shared byte accounting independently of the invocation deadline.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const first = invocation();
     const other = invocation({}, { ...scope, revision: "other" });
     try {
@@ -1250,6 +1252,7 @@ describe("policy decisions", () => {
     } finally {
       first.close();
       other.close();
+      vi.useRealTimers();
     }
   });
   it("refuses oversized decisions and a closed input handle", () => {
