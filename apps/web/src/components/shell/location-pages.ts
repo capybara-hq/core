@@ -138,10 +138,11 @@ export function useLocationPages(
   const [state, setState] = useState<State | null>(null);
   const [held, setHeld] = useState<State>();
   const generation = useRef(0);
-  // Bound retention even if a continuation hangs or the same owner sends
-  // repeated receipts. No extension of the deadline for a newer read.
+  // Bound the entire receipt check, even after a changed intermediate page
+  // releases the held rows. A newer receipt must not extend the deadline.
+  const checkingReceipt = state?.receipt && state.rechecking && preserve && ready;
   useEffect(() => {
-    if (!held) return;
+    if (!checkingReceipt) return;
     const drop = () => {
       // Reject even replies delivered before React cleans up the effect. A
       // manual retry must never join the abandoned continuation's promise.
@@ -161,7 +162,7 @@ export function useLocationPages(
       window.removeEventListener("pagehide", drop);
       document.removeEventListener("visibilitychange", drop);
     };
-  }, [held]);
+  }, [checkingReceipt]);
   const callbacks = useRef({ retry, onError });
   callbacks.current = { retry, onError };
   let shown = state;

@@ -1749,6 +1749,64 @@ describe("owner read refresh of an expanded location", () => {
     }
   });
 
+  it("keeps the original receipt deadline after a changed intermediate page drops the held tree", async () => {
+    const more: ((r: Response) => void)[] = [];
+    const middle = (title: string) =>
+      json(200, { conversations: [conv("middle", "a", title)], next: "middle.123" });
+    const last = (title: string) =>
+      json(200, { conversations: [conv("last", "a", title)], next: null });
+    let checking = false;
+    const pending = () => new Promise<Response>((resolve) => more.push(resolve));
+    stubApi({
+      "GET /api/v1/orgs/o1/conversations/groups": () =>
+        json(200, {
+          groups: [{ ...group("abc", "Mac", [conv("c", "a", "First")], true), total: 3 }],
+          next: null,
+        }),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=c.123": () =>
+        checking ? pending() : middle("Middle"),
+      "GET /api/v1/orgs/o1/conversations?locationKey=abc&after=middle.123": () =>
+        checking ? pending() : last("Last"),
+    });
+    show("o1");
+    const expand = (n: number) =>
+      userEvent.click(screen.getByRole("button", { name: `再显示 ${n} 个` }));
+    await screen.findByRole("link", { name: "First" });
+    await expand(2);
+    await screen.findByRole("link", { name: "Middle" });
+    await expand(1);
+    const old = await screen.findByRole("link", { name: "Last" });
+    checking = true;
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      act(() => refreshReadPositions(client, "o1"));
+      await vi.waitFor(() => expect(more).toHaveLength(1));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(old.isConnected).toBe(true);
+      await act(async () => more[0]?.(middle("Changed")));
+      await vi.waitFor(() => expect(more).toHaveLength(2));
+      expect(old.isConnected).toBe(false);
+      expect(screen.queryByText("Middle")).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    await expand(2);
+    await vi.waitFor(() => expect(more).toHaveLength(3));
+    await act(async () => more[2]?.(middle("Current")));
+    await screen.findByRole("link", { name: "Current" });
+    await expand(1);
+    await vi.waitFor(() => expect(more).toHaveLength(4));
+    await act(async () => more[1]?.(last("Obsolete")));
+    expect(screen.queryByText("Obsolete")).toBeNull();
+    await act(async () => more[3]?.(last("Fresh")));
+    expect(await screen.findByRole("link", { name: "Fresh" })).toBeTruthy();
+  });
+
   it.each(["offline", "pagehide", "visibilitychange"])(
     "retires the previous request on %s and accepts a new expansion",
     async (event) => {
