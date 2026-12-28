@@ -1802,18 +1802,9 @@
     "lines": 934,
     "complexFunctions": 2
   },
-  "packages/kernel/src/sandbox/review/classifier.ts": {
-    "lines": 895,
-    "nestedTernaries": 2
-  },
   "packages/kernel/src/sandbox/review/permission-candidate.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 5
-  },
-  "packages/kernel/src/sandbox/review/review.service.ts": {
-    "lines": 1058,
-    "complexFunctions": 2,
-    "nestedTernaries": 2
   },
   "packages/kernel/src/sandbox/service-network-delivery.ts": {
     "complexFunctions": 1
