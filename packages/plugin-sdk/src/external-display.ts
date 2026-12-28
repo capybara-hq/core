@@ -9,16 +9,9 @@ function ownData(object: object, key: string): unknown {
   return Object.getOwnPropertyDescriptor(object, key)?.value;
 }
 
-/** Optional display data must never invalidate a valid terminal. */
-export function endedFields(
-  payload: Record<string, unknown>,
-  ids: { treeId?: string; turnId?: string },
-) {
-  const { treeId, turnId } = ids;
-  if (!treeId || !turnId || !Object.hasOwn(payload, "treeId") || !Object.hasOwn(payload, "turnId"))
-    return ids;
+export function contextFields(payload: Record<string, unknown>) {
   const value = ownData(payload, "contextWindow");
-  if (!value || typeof value !== "object" || Array.isArray(value)) return ids;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const used = ownData(value, "used");
   const total = ownData(value, "total");
   if (
@@ -29,6 +22,6 @@ export function endedFields(
     !Number.isSafeInteger(total) ||
     total <= 0
   )
-    return ids;
-  return { treeId, turnId, contextWindow: { used, total } };
+    return {};
+  return { contextWindow: { used, total } };
 }

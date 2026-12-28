@@ -3309,6 +3309,7 @@ export type ExternalEvent = {
         diagnostic?: never;
     } & ({
         contextWindow?: never;
+        completedReply?: never;
     } | {
         treeId: string;
         turnId: string;
@@ -3316,10 +3317,14 @@ export type ExternalEvent = {
             used: number;
             total: number;
         };
+        completedReply?: {
+            messageIds: string[];
+        };
     })) | {
         state: "failed";
         code: ExternalTurnFailureCode;
         contextWindow?: never;
+        completedReply?: never;
         diagnostic?: string;
     });
 };
