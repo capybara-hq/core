@@ -1482,11 +1482,6 @@
     "lines": 1234,
     "complexFunctions": 3
   },
-  "packages/kernel/src/extensions/admin-ops.ts": {
-    "lines": 1742,
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
   "packages/kernel/src/extensions/admin-view.ts": {
     "complexFunctions": 2,
     "nestedTernaries": 1
