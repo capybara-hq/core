@@ -48,7 +48,9 @@ starts unknown even if the tool reuses a session ID. An accessor returns a
 defensive snapshot for the current binding only.
 
 Represent observations with an explicit source and a list of name, optional
-description and optional argument hint. These are inert plain text. Omit absent
+description and optional argument hint. Track argument availability separately.
+For Qwen 0.30.9, input null and an input object with an empty hint differ.
+Missing input evidence stays unknown. These are inert plain text. Omit absent
 fields. Accept a single optional leading slash, preserve spelling and namespaces,
 reject whitespace in names, path separators, controls, bidi overrides and
 ambiguous case-folded duplicates. Permit letters, numbers, underscore, dash,
@@ -106,3 +108,5 @@ model-visible input, SDK surface or grant. Later phases require their own plans,
 contract checks, English model-facing text, localized Web copy, owner authorization
 and transactional effects. Preserve append-only replay and the existing device
 login ceiling. Do not enable hidden command execution through discovery.
+
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
