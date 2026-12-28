@@ -562,6 +562,41 @@ describe("single-response provider codecs", () => {
     expect(() => contextReply({ text: `${text}a` })).toThrow(IsolatedRpcError);
   });
 
+  it("preserves only owner-scoped local title usage across counter isolation", () => {
+    const event = {
+      eventId: "conversation/9",
+      purpose: "title",
+      orgId: "o1",
+      accountId: "owner",
+      conversationKind: "local",
+      conversationId: "conversation",
+      runId: "",
+      provider: "fake",
+      model: "model",
+      usage: { inputTokens: 2, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      occurredAt: "2026-12-08T01:00:00.000Z",
+    };
+    expect(counterRequest({ ...event, prompt: "private" })).toStrictEqual(event);
+    for (const invalid of [
+      { purpose: "step" },
+      { purpose: "embedding" },
+      { accountId: undefined },
+      { accountId: "" },
+      { conversationId: undefined },
+      { conversationId: "" },
+      { runId: undefined },
+      { runId: "run" },
+      { agentId: "agent" },
+      { agentVersion: 1 },
+      { parent: { conversationId: "main", runId: "run", callId: "call" } },
+      { extension: "extension" },
+    ]) {
+      expect(() => counterRequest({ ...event, ...invalid })).toThrow(IsolatedRpcError);
+    }
+    const native = { ...event, conversationKind: "chat", agentId: "agent" };
+    expect(counterRequest(native)).toStrictEqual(native);
+  });
+
   it("projects only one durable usage event and preserves its id on each attempt", () => {
     expect(counterCodec.methods.report.maxTimeoutMs).toBe(60_000);
     const event = {

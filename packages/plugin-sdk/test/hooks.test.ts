@@ -11,6 +11,9 @@ import {
   type ImageRequestHookPayload,
   type ImageResponseHookPayload,
   LIFECYCLE_HOOKS,
+  type LocalTitleHookScope,
+  type LocalTitleRequestHookPayload,
+  type LocalTitleResponseHookPayload,
   type ModelCallRequestHookPayload,
   type ModelRequestHookPayload,
   type ModelResponseHookPayload,
@@ -107,7 +110,11 @@ describe("hook mount points", () => {
     expectTypeOf<ModelRequestHookPayload["conversationId"]>().toEqualTypeOf<string | undefined>();
     expectTypeOf<
       Exclude<ModelRequestHookPayload, Embedding | ImageRequestHookPayload>
-    >().toEqualTypeOf<ModelCallRequestHookPayload | UnscopedModelCallRequestHookPayload>();
+    >().toEqualTypeOf<
+      | ModelCallRequestHookPayload
+      | LocalTitleRequestHookPayload
+      | UnscopedModelCallRequestHookPayload
+    >();
   });
 
   it("purpose image narrows the model hook payloads to the image ones", () => {
@@ -117,9 +124,47 @@ describe("hook mount points", () => {
     expectTypeOf<
       Extract<HookPayloads["model.response"], { purpose: "image" }>
     >().toEqualTypeOf<ImageResponseHookPayload>();
+    expectTypeOf<Exclude<HookPayloads["model.response"], ImageResponseHookPayload>>().toEqualTypeOf<
+      ModelResponseHookPayload | LocalTitleResponseHookPayload
+    >();
+  });
+
+  it("narrows local title requests and responses without weakening native identities", () => {
+    type Request = HookPayloads["model.request"];
+    type Response = HookPayloads["model.response"];
+    type Local = { conversationKind: "local" };
+    type Title = LocalTitleHookScope & { purpose: "title"; step: 0; attempt: 1 };
+    expectTypeOf<Extract<Request, Local>>().toEqualTypeOf<LocalTitleRequestHookPayload>();
+    expectTypeOf<Extract<Response, Local>>().toEqualTypeOf<LocalTitleResponseHookPayload>();
+    expectTypeOf<Extract<Request | Response, Local>>().toExtend<Title>();
+    expectTypeOf<ModelCallRequestHookPayload["agentId"]>().toEqualTypeOf<string>();
+    expectTypeOf<ModelResponseHookPayload["agentVersion"]>().toEqualTypeOf<number>();
+    expectTypeOf<ToolPreHookPayload["agentId"]>().toEqualTypeOf<string>();
+    expectTypeOf<UnscopedModelCallRequestHookPayload["accountId"]>().toEqualTypeOf<undefined>();
+
+    type MixedRequest = Omit<ModelCallRequestHookPayload, "conversationKind"> & Local;
+    type MixedResponse = Omit<ModelResponseHookPayload, "conversationKind"> & Local;
+    expectTypeOf<MixedRequest>().not.toExtend<Request>();
+    expectTypeOf<MixedResponse>().not.toExtend<Response>();
+    type WrongPurpose = Omit<LocalTitleRequestHookPayload, "purpose"> & { purpose: "step" };
+    expectTypeOf<WrongPurpose>().not.toExtend<Request>();
+  });
+
+  it("requires the owner and conversation and forbids a synthetic agent or run for local titles", () => {
+    type Usage = HookPayloads["usage.report"];
+    type Local = Extract<Usage, { conversationKind: "local" }>;
+    expectTypeOf<Local["purpose"]>().toEqualTypeOf<"title">();
+    expectTypeOf<Local["conversationId"]>().toEqualTypeOf<string>();
+    expectTypeOf<Local["accountId"]>().toEqualTypeOf<string>();
+    expectTypeOf<Local["runId"]>().toEqualTypeOf<"">();
     expectTypeOf<
-      Exclude<HookPayloads["model.response"], ImageResponseHookPayload>
-    >().toEqualTypeOf<ModelResponseHookPayload>();
+      Local["agentId" | "agentVersion" | "parent" | "extension"]
+    >().toEqualTypeOf<undefined>();
+    expectTypeOf<Omit<Local, "accountId">>().not.toExtend<Usage>();
+    expectTypeOf<Omit<Local, "conversationId">>().not.toExtend<Usage>();
+    expectTypeOf<Omit<Local, "purpose"> & { purpose: "step" }>().not.toExtend<Usage>();
+    expectTypeOf<Omit<Local, "runId"> & { runId: string }>().not.toExtend<Usage>();
+    expectTypeOf<Omit<Local, "agentId"> & { agentId: string }>().not.toExtend<Usage>();
   });
 
   it("ctx.hooks.on types the payload by mount point", () => {

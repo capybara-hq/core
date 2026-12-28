@@ -35,8 +35,7 @@ export interface HookParentScope {
 }
 
 /**
- * Who and where a model or tool hook fires for. Hooks fire in chat conversations and in
- * sub-agents' conversations.
+ * Who and where a native conversation's model or tool hook fires for, including sub-agents.
  */
 export interface HookScope {
   orgId: string;
@@ -47,6 +46,22 @@ export interface HookScope {
   runId: string;
   /** Set when the call belongs to a sub-agent: where it was dispatched from. */
   parent?: HookParentScope;
+}
+
+/**
+ * The owner of a local conversation whose title the platform generates.
+ * Title calls have no native agent, parent or run. The empty run ID follows
+ * the same convention as native title calls.
+ */
+export interface LocalTitleHookScope {
+  conversationKind: "local";
+  orgId: string;
+  accountId: string;
+  conversationId: string;
+  runId: "";
+  agentId?: never;
+  agentVersion?: never;
+  parent?: never;
 }
 
 /**
@@ -122,6 +137,7 @@ export type HookModelRequest = Omit<ModelRequest, "messages" | "cacheTtl"> & {
  * ({@link HookMediaPlaceholder}): no media bytes, no attachment ids.
  */
 export interface ModelCallRequestHookPayload extends HookScope {
+  conversationKind?: never;
   purpose: Exclude<ModelCallPurpose, "image">;
   step: number;
   attempt: number;
@@ -130,8 +146,19 @@ export interface ModelCallRequestHookPayload extends HookScope {
   request: Readonly<HookModelRequest>;
 }
 
+/** Owner-scoped title call, subject to the same request policy as native titles. */
+export interface LocalTitleRequestHookPayload extends LocalTitleHookScope {
+  purpose: "title";
+  step: 0;
+  attempt: 1;
+  provider: string;
+  model: string;
+  request: Readonly<HookModelRequest>;
+}
+
 /** A chat model request outside a live conversation, including eval judges and replays. */
 export interface UnscopedModelCallRequestHookPayload {
+  conversationKind?: never;
   purpose: ModelCallRequestHookPayload["purpose"] | "eval";
   orgId: string;
   provider: string;
@@ -157,6 +184,7 @@ export interface UnscopedModelCallRequestHookPayload {
  * to the provider and no usage is recorded.
  */
 export interface EmbeddingRequestHookPayload {
+  conversationKind?: never;
   purpose: "embedding";
   orgId: string;
   /** The extension that called `ctx.models.embed`. */
@@ -186,6 +214,7 @@ export interface EmbeddingRequestHookPayload {
  * sends nothing and records no usage.
  */
 export interface ImageRequestHookPayload {
+  conversationKind?: never;
   purpose: "image";
   orgId: string;
   provider: string;
@@ -213,6 +242,7 @@ export interface ImageRequestHookPayload {
  * as {@link ImageRequestHookPayload}; images carry only their media type and byte size.
  */
 export interface ImageResponseHookPayload {
+  conversationKind?: never;
   purpose: "image";
   orgId: string;
   provider: string;
@@ -237,7 +267,8 @@ export interface ImageResponseHookPayload {
 
 /**
  * `model.request`: before a model call is sent. A policy hook may deny it. Either a chat model call
- * ({@link ModelCallRequestHookPayload}: steps, compaction, titles, `WebFetch`) or an extension's
+ * ({@link ModelCallRequestHookPayload}: steps, compaction, titles, `WebFetch`), a local title
+ * ({@link LocalTitleRequestHookPayload}, `conversationKind: "local"`), or an extension's
  * embedding call ({@link EmbeddingRequestHookPayload}, `purpose: "embedding"`) or an image generation
  * call ({@link ImageRequestHookPayload}, `purpose: "image"`); tell them apart by
  * `purpose`. Handlers must accept the absent conversation fields of an embedding call (a policy
@@ -245,6 +276,7 @@ export interface ImageResponseHookPayload {
  */
 export type ModelRequestHookPayload =
   | ModelCallRequestHookPayload
+  | LocalTitleRequestHookPayload
   | UnscopedModelCallRequestHookPayload
   | EmbeddingRequestHookPayload
   | ImageRequestHookPayload;
@@ -258,9 +290,25 @@ export type ModelRequestHookPayload =
  * {@link ImageResponseHookPayload}.
  */
 export interface ModelResponseHookPayload extends HookScope {
+  conversationKind?: never;
   purpose: Exclude<ModelCallPurpose, "image">;
   step: number;
   attempt: number;
+  provider: string;
+  model: string;
+  outcome: "ok" | "failed";
+  content: readonly ContentBlock[];
+  stopReason: string | null;
+  usage: ModelUsage | null;
+  latencyMs: number;
+  errorCode?: string;
+}
+
+/** A sent local title call that finished or failed. */
+export interface LocalTitleResponseHookPayload extends LocalTitleHookScope {
+  purpose: "title";
+  step: 0;
+  attempt: 1;
   provider: string;
   model: string;
   outcome: "ok" | "failed";
@@ -289,13 +337,16 @@ export interface ToolPostHookPayload extends ToolPreHookPayload {
 }
 
 /**
- * `usage.report`: the usage of one model call that the event log recorded (chat runs and full-run eval
- * replays, see `conversationKind`), delivered through a queue **at least once**: a failed or
+ * `usage.report`: one billed model call, including local titles (`conversationKind: "local"`),
+ * delivered through a queue **at least once**: a failed or
  * interrupted delivery is retried (up to 5 times, 2 s doubling), possibly on another replica, so
  * handlers must be idempotent by `eventId` (`<conversationId>/<seq>`). Delivered only while the
  * organization has the plugin enabled; the verdict is ignored.
  */
-export interface UsageReportPayload {
+export type UsageReportPayload = StandardUsageReportPayload | LocalTitleUsageReportPayload;
+
+/** Native conversation and extension usage, including embedding requests. */
+export interface StandardUsageReportPayload {
   eventId: string;
   /**
    * A run step's call, a compaction call, or a conversation title call (`title`: no run, so
@@ -317,6 +368,17 @@ export interface UsageReportPayload {
   extension?: string;
   /** Set when the call belongs to a sub-agent: where it was dispatched from. */
   parent?: HookParentScope;
+  provider: string;
+  model: string;
+  usage: ModelUsage;
+  occurredAt: string;
+}
+
+/** Platform title usage for a local conversation, separate from the local tool's own usage. */
+export interface LocalTitleUsageReportPayload extends LocalTitleHookScope {
+  eventId: string;
+  purpose: "title";
+  extension?: never;
   provider: string;
   model: string;
   usage: ModelUsage;
@@ -411,7 +473,10 @@ export type RunLifecycleDeclineReason = "declined" | "off" | "paused" | "expired
 /** Payload type of each mount point. */
 export interface HookPayloads {
   "model.request": ModelRequestHookPayload;
-  "model.response": ModelResponseHookPayload | ImageResponseHookPayload;
+  "model.response":
+    | ModelResponseHookPayload
+    | LocalTitleResponseHookPayload
+    | ImageResponseHookPayload;
   "tool.preExecute": ToolPreHookPayload;
   "tool.postExecute": ToolPostHookPayload;
   "usage.report": UsageReportPayload;
