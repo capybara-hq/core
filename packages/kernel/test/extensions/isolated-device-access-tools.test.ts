@@ -498,7 +498,8 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       scope,
       signal,
     )) as { ok: true; value: { response: string; size: number } };
-    expect(bodyOf(0)).toEqual(body);
+    // Compare the full byte sequences without a deep assertion per array index.
+    expect(Buffer.from(body).equals(bodyOf(0))).toBe(true);
     // the upload is released once the call settled; the answer is held until read
     expect(budget.usedBytes).toBe(answer.byteLength);
     expect(reply.value.size).toBe(answer.byteLength);
@@ -515,7 +516,7 @@ describe("the byte methods of an isolated child's device access (5.1e PR 2b)", (
       offset += part.bytes.byteLength;
       expect(part.metadata.done).toBe(offset === answer.byteLength);
     }
-    expect(read).toEqual(answer);
+    expect(Buffer.from(answer).equals(read)).toBe(true);
     expect(budget.usedBytes).toBe(0);
     // the upload was taken: it cannot be sent twice
     await expect(
