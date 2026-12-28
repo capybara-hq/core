@@ -77,6 +77,13 @@ export class ObservationClock {
   private detached = false;
   private offline = false;
   private suspended = false;
+  private shown = true;
+  private renewing = false;
+  private renewal: object | undefined;
+
+  isRenewal(page: object) {
+    return this.renewal === page;
+  }
 
   async read<T extends Page>(
     load: () => Promise<T>,
@@ -87,6 +94,7 @@ export class ObservationClock {
     if (!this.active()) return load();
     if (!continuation) this.first++;
     const first = this.first;
+    const renewal = this.renewing && !continuation;
     const start = now();
     const page = await load();
     if (!this.active() || epoch !== this.epoch || first !== this.first || signal?.aborted)
@@ -96,6 +104,7 @@ export class ObservationClock {
     // the fresh answer has no marks, and reject any old continuation in flight.
     if (!continuation || !Number.isFinite(duration)) this.invalidate();
     if (Number.isFinite(duration)) {
+      if (renewal && this.shown) this.renewal = page;
       for (const group of pageGroups(page)) {
         for (const row of group.conversations) this.record(row, start, duration);
       }
@@ -127,10 +136,13 @@ export class ObservationClock {
 
   invalidate = () => {
     this.epoch++;
+    const renewingPages = this.renewal !== undefined;
+    this.renewal = undefined;
     this.stamps = new WeakMap();
     this.cancelTimer();
     this.due = false;
-    this.publish(new Map());
+    // A delayed continuation may still hold its menu after the last mark expired.
+    this.publish(new Map(), renewingPages);
   };
 
   private cancelTimer() {
@@ -138,8 +150,9 @@ export class ObservationClock {
     this.timer = undefined;
   }
 
-  private publish(next: Snapshot) {
+  private publish(next: Snapshot, force = false) {
     if (
+      !force &&
       next.size === this.visible.size &&
       [...next].every(([sample, stamp]) => this.visible.get(sample) === stamp)
     )
@@ -157,7 +170,8 @@ export class ObservationClock {
     };
   };
 
-  watch(rows: readonly ObservationRow[], refresh: () => Promise<unknown>) {
+  watch(rows: readonly ObservationRow[], refresh: () => Promise<unknown>, shown = true) {
+    this.shown = shown;
     this.rows = rows;
     this.refresh = refresh;
     this.update();
@@ -196,7 +210,7 @@ export class ObservationClock {
       delay = Math.min(delay, left);
     }
     this.publish(next);
-    if (this.due && !this.inFlight) {
+    if (this.shown && this.due && !this.inFlight) {
       const gap = this.lastRead ? MIN_REFRESH_GAP - (time.mono - this.lastRead.mono) : 0;
       if (gap <= 0) this.reread(this.refresh, time);
       else delay = Math.min(delay, gap);
@@ -211,8 +225,19 @@ export class ObservationClock {
     const epoch = this.epoch;
     void Promise.resolve()
       .then(() => {
-        if (epoch === this.epoch && this.refresh && this.rows.length && this.active())
+        if (epoch !== this.epoch || !this.refresh || !this.rows.length || !this.active()) return;
+        if (!this.shown) {
+          this.due = true;
+          return;
+        }
+        // Only the fetch started synchronously by this expiry callback qualifies.
+        // A joined poll, a retry or a later hint must not retain overflow rows.
+        this.renewing = true;
+        try {
           return refresh();
+        } finally {
+          this.renewing = false;
+        }
       })
       .catch(() => {
         // Query error handling belongs to the groups view. No automatic retry here.

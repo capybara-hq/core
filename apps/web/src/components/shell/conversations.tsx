@@ -112,6 +112,8 @@ function useLocationTitles(groups: ConversationGroup[]) {
 }
 
 export type ConversationGroupsOptions = {
+  /** The shared sidebar is on screen, including an open compact drawer. */
+  visible?: boolean;
   /**
    * A failed action the viewer started (group ＋, More, More groups, rename, archive, delete):
    * AppFrame shows a toast.
@@ -293,6 +295,7 @@ export function useConversationGroups(
     first,
     `${q.dataUpdatedAt}.${qc.getQueryState(query.queryKey)?.dataUpdateCount}`,
     !q.isPlaceholderData && filter.q === settledQ,
+    options.visible !== false && !invalidated && !q.isPaused && !q.failureCount,
     () => void q.refetch(),
     options.onError,
   );
@@ -368,8 +371,11 @@ export function useConversationGroups(
     confirmed ? `${viewId}.${q.dataUpdatedAt}` : undefined,
     q.isStale,
   );
-  const activity = useLocalActivity(clock, confirmed ? observableRows(page.groups) : [], () =>
-    q.refetch({ cancelRefetch: false }),
+  const activity = useLocalActivity(
+    clock,
+    confirmed ? observableRows(page.groups) : [],
+    () => q.refetch({ cancelRefetch: false }),
+    options.visible,
   );
   const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => {
     const stop = showStops && c.localProcess?.state === "stopped";

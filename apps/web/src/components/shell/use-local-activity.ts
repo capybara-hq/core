@@ -16,10 +16,11 @@ export function useLocalActivity(
   clock: ObservationClock,
   rows: readonly ObservationRow[],
   refresh: () => Promise<unknown>,
+  shown = true,
 ) {
   useLayoutEffect(() => clock.connect(), [clock]);
   useLayoutEffect(() => {
-    clock.watch(rows, refresh);
+    clock.watch(rows, refresh, shown);
   });
   const visible = useSyncExternalStore(clock.subscribe, clock.snapshot, () => undefined);
   return useCallback((row: ObservationRow) => visible && activityOf(visible, row), [visible]);

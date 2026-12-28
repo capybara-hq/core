@@ -10,7 +10,7 @@ import {
   QueryClientProvider,
   useQuery,
 } from "@tanstack/react-query";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NextIntlClientProvider } from "next-intl";
 import { renderToString } from "react-dom/server";
@@ -91,8 +91,18 @@ const base: Omit<SidebarProps, "conversations"> = {
 };
 const onError = vi.fn();
 
-function Harness({ orgId, path = "/", viewer }: { orgId: string; path?: string; viewer: string }) {
-  const conversations = useConversationGroups(orgId, path, viewer, { onError });
+function Harness({
+  orgId,
+  path = "/",
+  viewer,
+  visible,
+}: {
+  orgId: string;
+  path?: string;
+  viewer: string;
+  visible: boolean;
+}) {
+  const conversations = useConversationGroups(orgId, path, viewer, { onError, visible });
   // AppFrame also mounts the disabled drawer observer after this hook.
   useQuery({ ...conversationGroupsQuery(orgId), enabled: false });
   return <Sidebar {...base} conversations={conversations} mode="full" />;
@@ -101,11 +111,11 @@ function Harness({ orgId, path = "/", viewer }: { orgId: string; path?: string; 
 /** The query client of the latest `show` (the browser's cache). */
 let client: QueryClient = testQueryClient();
 
-const frame = (orgId: string, path?: string, viewer = "viewer") => (
+const frame = (orgId: string, path?: string, viewer = "viewer", visible = true) => (
   <QueryClientProvider client={client}>
     <NextIntlClientProvider locale="zh" messages={zh} timeZone="UTC">
       <DesignProvider locale="zh" link={Link as LinkComponent}>
-        <Harness viewer={viewer} orgId={orgId} {...(path ? { path } : {})} />
+        <Harness visible={visible} viewer={viewer} orgId={orgId} {...(path ? { path } : {})} />
       </DesignProvider>
     </NextIntlClientProvider>
   </QueryClientProvider>
@@ -165,6 +175,37 @@ describe("local process evidence", () => {
       e.getAttribute("data-observation"),
     );
 
+  it("defers expiry while hidden and reopens a still-fresh drawer without reading", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    try {
+      const calls = stubApi({ [url]: () => json(200, livePage()) });
+      const { rerender } = show("o1");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      expect(observedStates()).toEqual(["running"]);
+      const hide = () => rerender(frame("o1", "/", "viewer", false));
+      hide();
+      rerender(frame("o1"));
+      expect(observedStates()).toEqual(["running"]);
+      expect(calls).toHaveLength(1);
+      hide();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(observedStates()).toEqual([]);
+      expect(calls).toHaveLength(1);
+      rerender(frame("o1"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5);
+      });
+      expect(calls).toHaveLength(2);
+      expect(observedStates()).toEqual(["running"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("expires both overflow kinds with the first page and renews identical samples in one read", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
@@ -173,15 +214,29 @@ describe("local process evidence", () => {
       const renewal = new Promise<Response>((resolve) => {
         renew = resolve;
       });
+      const older = () => json(200, { conversations: [observed("Older", "idle")], next: null });
+      const project = () =>
+        json(200, {
+          groups: [{ ...mac, key: "project", conversations: [observed("Project")] }],
+          next: null,
+        });
+      let rows: (r: Response) => void = () => {};
+      let groups: (r: Response) => void = () => {};
       let initial = true;
       const calls = stubApi({
         [url]: () => (initial ? json(200, livePage()) : renewal),
-        [overflow]: () => json(200, { conversations: [observed("Older", "idle")], next: null }),
+        [overflow]: () =>
+          initial
+            ? older()
+            : new Promise<Response>((resolve) => {
+                rows = resolve;
+              }),
         [more]: () =>
-          json(200, {
-            groups: [{ ...mac, key: "project", conversations: [observed("Project")] }],
-            next: null,
-          }),
+          initial
+            ? project()
+            : new Promise<Response>((resolve) => {
+                groups = resolve;
+              }),
       });
       show("o1");
       const tick = (ms: number) =>
@@ -195,13 +250,42 @@ describe("local process evidence", () => {
       await act(async () => screen.getByRole("button", { name: "更多分组" }).click());
       await tick(5);
       expect(observedStates()).toEqual(["running", "idle", "running"]);
+      const oldRow = screen.getByRole("link", { name: "Older" });
+      const projectRow = screen.getByRole("link", { name: "Project" });
+      const region = section();
+      region.scrollTop = 325;
+      fireEvent.keyDown(screen.getByRole("button", { name: "会话操作：Older" }), { key: "Enter" });
+      await tick(10);
+      const menuItem = screen.getByRole("menuitem", { name: "重命名" });
+      menuItem.focus();
+      const stable = () => {
+        expect(oldRow.isConnected).toBe(true);
+        expect(projectRow.isConnected).toBe(true);
+        expect(document.activeElement).toBe(menuItem);
+        expect(region.scrollTop).toBe(325);
+      };
       initial = false;
       await tick(1000);
-      expect(observedStates()).toEqual([]);
+      expect(
+        Array.from(region.querySelectorAll("[data-observation]"), (e) =>
+          e.getAttribute("data-observation"),
+        ),
+      ).toEqual([]);
       expect(calls).toHaveLength(4);
       renew(json(200, livePage()));
       await tick(5);
-      expect(observedStates()).toEqual(["running", "idle", "running"]);
+      stable();
+      groups(project());
+      await tick(5);
+      stable();
+      rows(older());
+      await tick(5);
+      stable();
+      expect(
+        Array.from(region.querySelectorAll("[data-observation]"), (e) =>
+          e.getAttribute("data-observation"),
+        ),
+      ).toEqual(["running", "idle", "running"]);
       expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
         url,
         overflow,
@@ -214,6 +298,80 @@ describe("local process evidence", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(["invalidation", "offline", "hidden", "failure", "network", "changed group"])(
+    "drops the held overflow and its actions on %s during renewal",
+    async (event) => {
+      vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+      try {
+        const tick = (ms: number) =>
+          act(async () => {
+            await vi.advanceTimersByTimeAsync(ms);
+          });
+        let renewing = false;
+        let release: (r: Response) => void = () => {};
+        const older = () => json(200, { conversations: [observed("Older", "idle")], next: null });
+        const calls = stubApi({
+          [url]: () => json(200, livePage()),
+          [overflow]: () =>
+            renewing
+              ? new Promise<Response>((resolve) => {
+                  release = resolve;
+                })
+              : older(),
+          [`${url}?after=mac.123`]: () =>
+            json(200, {
+              groups:
+                renewing && event === "changed group"
+                  ? []
+                  : [{ ...mac, key: "other", conversations: [observed("Project")] }],
+              next: null,
+            }),
+        });
+        const { rerender } = show("o1");
+        await tick(5);
+        fireEvent.click(screen.getByRole("button", { name: "再显示 1 个" }));
+        await tick(5);
+        fireEvent.click(screen.getByRole("button", { name: "更多分组" }));
+        await tick(5);
+        if (event === "network") client.setDefaultOptions({ queries: { retry: 1 } });
+        const item = screen.getByRole("button", { name: "会话操作：Older" });
+        renewing = true;
+        await tick(1000);
+        expect(calls).toHaveLength(6);
+        if (event !== "changed group") expect(item.isConnected).toBe(true);
+        if (event === "hidden") rerender(frame("o1", "/", "viewer", false));
+        if (event === "offline")
+          act(() => {
+            window.dispatchEvent(new Event("offline"));
+          });
+        if (event === "invalidation")
+          await act(async () => {
+            await client.invalidateQueries({
+              queryKey: conversationGroupsQuery("o1").queryKey,
+              refetchType: "none",
+            });
+          });
+        if (event === "network") {
+          release(json(503, { error: { code: "unavailable", message: "unavailable" } }));
+          await tick(5);
+        }
+        if (event === "failure") {
+          release(json(403, { error: { code: "forbidden", message: "forbidden" } }));
+          await tick(5);
+        }
+        expect(item.isConnected).toBe(false);
+        if (event === "invalidation" || event === "offline") {
+          release(older());
+          await tick(5);
+          expect(screen.queryByText("Older")).toBeNull();
+        }
+      } finally {
+        onlineManager.setOnline(true);
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("accepts only a mounted client read, including when a disabled observer owns the loader", async () => {
     const calls = stubApi({ [url]: () => json(200, livePage()) });
