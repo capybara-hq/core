@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   DIRECTORY_EXTENSION_POINT,
   type Directory,
@@ -9,16 +9,10 @@ import { getQueueToken } from "@nestjs/bullmq";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Queue } from "bullmq";
 import type { Redis } from "ioredis";
-import type { z } from "zod";
-import { secretValues as secretConfigValues, secretScalars } from "../config/fields.js";
 import { ApiError } from "../errors.js";
 import { CapabilityAvailability } from "../extensions/capability-availability.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { enabledExtensionsByOrg } from "../extensions/enabled.js";
-import { DIRECTORY_PAGE_TIMEOUT_MS } from "../extensions/isolated/codecs/directory.js";
-import type { ProviderConfigured } from "../extensions/isolated/codecs/provider-config.js";
-import { isolatedCallBudget } from "../extensions/isolated/cold-start.js";
-import { IsolatedRpcError } from "../extensions/isolated/rpc-frame.js";
 import { OrgExtensionConfigs } from "../extensions/org-config.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
 import { audit } from "../identity/audit.js";
@@ -33,173 +27,74 @@ import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
+import { checkDirectoryEligibility } from "./directory-sync/eligibility.js";
+import { checkRemovalPreconditions, runDirectoryRemovalPhase } from "./directory-sync/removal.js";
 import {
+  buildInterruptedErrorCode,
+  buildStateError,
+  extractSecretValues,
+  initialPartialCode,
+  listDirectoryMembers,
+  mapMemberToExternalIdentity,
+  resolveSyncOutcome,
+} from "./directory-sync/run-helpers.js";
+import {
+  DIRECTORY_SCAN_JOB,
+  DIRECTORY_SYNC_DIRTY_TTL_SECONDS,
+  DIRECTORY_SYNC_JOB,
   DIRECTORY_SYNC_LOCK_TTL_MS,
+  DirectoryPaused,
+  type DirectorySyncOpts,
+  type DirectorySyncResult,
+  type DirectorySyncTarget,
+  type DirectorySyncTrigger,
+  directorySyncDirtyKey,
+  directorySyncJobId,
+  directorySyncLockKey,
+  type Eligible,
+  eligibilityToApiError,
+  KEEP_COMPLETED_SECONDS,
+  KEEP_FAILED,
+  type OrgDirectorySyncView,
+  OrgGone,
+  type SyncJobData,
+  silentSkip,
+} from "./directory-sync/types.js";
+import {
   type DirectorySyncCounts,
   type DirectorySyncErrorCode,
   type DirectorySyncOutcome,
-  type DirectorySyncState,
   DirectorySyncStates,
-  type DirectorySyncTrigger,
-  directorySyncLockKey,
   redactSyncError,
 } from "./directory-sync-state.js";
 import { Offboarding, type OffboardResult } from "./offboarding.js";
 import { OrgLock } from "./org-lock.js";
 
-/** The hourly scan: cron job name (no `:`). */
-export const DIRECTORY_SCAN_JOB = "directory-scan";
-/** The job name of one (org, extension) sync on the maintenance queue. */
-export const DIRECTORY_SYNC_JOB = "directory-sync";
-// the lock constants and the trigger live with the state, which reads the lock too
-export { DIRECTORY_SYNC_LOCK_TTL_MS, type DirectorySyncTrigger, directorySyncLockKey };
-/** 脏标记的保留时长（秒）：锁被占时记下，持有者跑完后取走并补一轮。 */
-export const DIRECTORY_SYNC_DIRTY_TTL_SECONDS = 3_600;
-/** 脏标记（Redis 键）：同步进行中又有同步请求被锁挡掉。 */
-export const directorySyncDirtyKey = (orgId: string, plugin: string) =>
-  `capk:directory-sync-dirty:${orgId}:${plugin}`;
-/**
- * Ruling A17 大批移除保护（非手动触发）：计划移除数超过 `max(下限, 比例 × 现有通讯录成员数)`，
- * 或列表里一个在职成员都没有而已有通讯录成员时，本轮当作不完整、不移除任何人。
- */
-export const DIRECTORY_REMOVAL_GUARD_MIN = 5;
-export const DIRECTORY_REMOVAL_GUARD_RATIO = 0.2;
-export { DIRECTORY_PAGE_TIMEOUT_MS };
-/** 一轮同步最多翻的页数：防止插件反复返回游标让任务无限长（超出按中途失败处理）。 */
-export const DIRECTORY_MAX_PAGES = 10_000;
-
-/** 完成的 job id 保留时长（秒）：保留期内同一 id 的重复投递被 BullMQ 去重。 */
-const KEEP_COMPLETED_SECONDS: Record<DirectorySyncTrigger, number> = {
-  schedule: 7_200,
-  changed: 120,
-  manual: 3_600,
-};
-const KEEP_FAILED = { age: 86_400 };
+export {
+  DIRECTORY_MAX_PAGES,
+  DIRECTORY_PAGE_TIMEOUT_MS,
+  DIRECTORY_REMOVAL_GUARD_MIN,
+  DIRECTORY_REMOVAL_GUARD_RATIO,
+  DIRECTORY_SCAN_JOB,
+  DIRECTORY_SYNC_DIRTY_TTL_SECONDS,
+  DIRECTORY_SYNC_JOB,
+  DIRECTORY_SYNC_LOCK_TTL_MS,
+  type DirectorySkipReason,
+  type DirectorySyncAvailability,
+  type DirectorySyncResult,
+  type DirectorySyncTarget,
+  type DirectorySyncTrigger,
+  directorySyncDirtyKey,
+  directorySyncJobId,
+  directorySyncLockKey,
+  hourBucket,
+  minuteBucket,
+  type OrgDirectorySyncView,
+  type SyncJobData,
+} from "./directory-sync/types.js";
 
 /**
- * Why a sync does not run: a stale job (the extension is unloaded or no longer enabled), the org was
- * deleted, another sync holds the lock. `state_unreadable`: whether the extension is enabled in the
- * org, or its effective config, could not be read (a transient failure such as a database error;
- * a manual sync answers 503 `directory.unavailable`). `not_configured`: the extension's
- * `Directory.configured` says the org's config does not set up the directory (Ruling A28, skipped
- * silently). `needs_config`: the extension's effective deployment config for the org is not valid
- * (layering spec A §6): skipped silently like `not_configured`; the org admin sees the extension as
- * needing configuration.
- */
-export type DirectorySkipReason =
-  | "plugin_unavailable"
-  | "org_not_found"
-  | "not_enabled"
-  | "paused"
-  | "state_unreadable"
-  | "not_configured"
-  | "needs_config"
-  | "locked";
-
-export type DirectorySyncResult =
-  | { status: "skipped"; reason: DirectorySkipReason }
-  | {
-      status: "synced";
-      /** 新加入的成员关系数。 */
-      added: number;
-      /** 离职处理（撤销成员关系）的人数。 */
-      removed: number;
-      /** 是该组织最后一个 owner、因而跳过的人数。 */
-      skippedLastOwner: number;
-      /** 处理失败的成员数（资料不合规、加入或离职事务失败）。 */
-      failed: number;
-      /** 通讯录返回的成员总数（含离职的）。 */
-      total: number;
-      /** 分页没有完整走完、有成员处理失败或被大批移除保护拦下：只加人，不移除任何人。 */
-      partial: boolean;
-      /** 被大批移除保护（Ruling A17）拦下。 */
-      removalBlocked: boolean;
-      /** 本轮持锁期间来过通讯录变更（Ruling A32）：不移除，由随后的补跑移除。 */
-      partialReason?: "changed_during_sync";
-    };
-
-/** 一个 (组织, 插件) 投递目标。 */
-export interface DirectorySyncTarget {
-  orgId: string;
-  plugin: string;
-  jobId: string;
-}
-
-const pad = (n: number) => String(n).padStart(2, "0");
-
-/** UTC 小时桶，如 `2026102014`（不含 `:`）。 */
-export function hourBucket(d: Date = new Date()): string {
-  return `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}${pad(d.getUTCHours())}`;
-}
-
-/** UTC 分钟桶，如 `202610201405`。 */
-export function minuteBucket(d: Date = new Date()): string {
-  return `${hourBucket(d)}${pad(d.getUTCMinutes())}`;
-}
-
-/**
- * 同步任务的 job id（不含 `:`）：扫描按小时桶（`directory-sync-<org>-<plugin>-<小时桶>`）、
- * `directory_changed` 按分钟桶去重；手动触发每次唯一，不会被同一小时的扫描任务吞掉。
- */
-export function directorySyncJobId(
-  orgId: string,
-  plugin: string,
-  trigger: DirectorySyncTrigger,
-  now: Date = new Date(),
-): string {
-  const base = `directory-sync-${orgId}-${plugin}`;
-  switch (trigger) {
-    case "schedule":
-      return `${base}-${hourBucket(now)}`;
-    case "changed":
-      return `${base}-changed-${minuteBucket(now)}`;
-    case "manual":
-      return `${base}-manual-${randomUUID()}`;
-  }
-}
-
-/** The data of a `directory-sync` job. */
-export interface SyncJobData {
-  orgId: string;
-  plugin: string;
-  trigger: DirectorySyncTrigger;
-  requestedBy?: string;
-  requestedByToken?: string;
-}
-
-/** Skips that log nothing and enqueue nothing: Ruling A28 and an org needing configuration. */
-const silentSkip = (reason: DirectorySkipReason): boolean =>
-  reason === "not_configured" || reason === "needs_config";
-
-/** 组织已删除（同步途中）：停止本轮。 */
-class OrgGone extends Error {}
-
-class DirectoryPaused extends Error {}
-
-/** The listing stopped for a reason the kernel names itself (page limit, cursor loop). */
-class ListingStopped extends Error {
-  constructor(
-    readonly code: "page_limit" | "cursor_loop",
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-/** Whether this org may initiate sync on the serving replica. */
-export type DirectorySyncAvailability = "ready" | "paused" | "needs_config" | "unavailable";
-
-export interface OrgDirectorySyncView {
-  state: DirectorySyncState | null;
-  availability: DirectorySyncAvailability;
-}
-
-type Eligible =
-  | { ok: true; directory: Directory; config: unknown }
-  | { ok: false; reason: Exclude<DirectorySkipReason, "locked"> };
-
-/**
- * 通讯录同步（`directory@1`）：把企业通讯录同步为组织成员。框架无关。
+ * Directory sync (`directory@1`): synchronizes an enterprise directory into organization members.
  *
  * - The maintenance queue's hourly `directory-scan` enqueues one sync per (org, extension) whose
  *   extension provides `directory@1`, is enabled in the org and has a valid effective config there
@@ -216,23 +111,25 @@ type Eligible =
  *   to the follow-up sync.
  *   After writing the flag, a blocked sync tries the lock once more: when the holder finished in
  *   between (and its GETDEL found no flag), this sync clears the flag and runs itself.
- * - Ruling A17：非手动触发的一轮，计划移除数超过 `max(5, 20% × 现有通讯录成员数)`，或列表里没有在职成员而已有
- *   通讯录成员时，当作不完整、不移除任何人，审计 `org.directory.removal_blocked`；手动触发不受此限。
- * - 分页 `listMembers`：在职成员按 `<插件>:<租户>` + externalId 解析外部身份（不合并既有账号、不登录、不建会话），
- *   不是成员就加入（角色 member，`memberships.source = "directory:<插件>"`），每人一个短事务；新身份行记
- *   `linked_via = directory`。被管理员手动移出（或本人离开）而记下通讯录排除的人不加回（Ruling A20），
- *   直到有人手动重新加入。
- * - **整轮分页成功走完、且没有成员处理失败**、并且移除前再次复核插件仍可同步（仍启用、配置仍有效；中途被停用或
- *   配置变得无效则本轮按不完整处理）之后，才对「离职（active = false）或不再出现、且 source 为该通讯录」的
- *   成员逐个走离职处理（每人一个事务：组织行锁 → 成员关系行锁 → `Offboarding.offboard`）；中途失败只加人不删人。
- *   手动 / 邀请加入的成员（source 为空）永远不被同步移除；账号本身不停用。最后一个 owner 跳过并计数。
- * - Ruling A28：插件实现了 `Directory.configured` 且对该组织配置返回 false（通讯录未配置，组织只用插件的别的
- *   能力）时，扫描、`directory_changed` 与执行时的复核都静默跳过（不投递、不审计、不记警告），手动触发 409
- *   `directory.not_configured`。
- * - 审计 `org.directory.synced`（计数、是否不完整）。任务执行时再核对插件与配置：已停用的插件的陈旧任务什么都不做。
+ * - Ruling A17: for non-manual runs, if planned removals exceed `max(5, 20% * existing directory members)`
+ *   or no active members appear while directory members exist, treat the round as incomplete,
+ *   remove nobody, and audit `org.directory.removal_blocked`; manual triggers are exempt.
+ * - Paginated `listMembers`: active members resolve their external identity by `<plugin>:<tenant>`
+ *   + externalId (no merging into existing accounts, no login, no session) and are added as
+ *   `member` with `memberships.source = "directory:<plugin>"` in one short transaction per member;
+ *   new identity rows record `linked_via = directory`. Members with a directory exclusion
+ *   (manually removed or left, Ruling A20) are not re-added until manually re-added.
+ * - Only after a full pagination with zero member failures and a pre-removal eligibility re-check
+ *   (still enabled and validly configured) are inactive or missing directory-sourced members
+ *   offboarded one by one (per-member transaction: org row lock -> membership row lock ->
+ *   `Offboarding.offboard`). Manual/invited members (`source` null) are never removed; accounts
+ *   themselves are not disabled; the last owner is skipped and counted.
+ * - Ruling A28: if `Directory.configured` returns false for the org config, scan, `directory_changed`,
+ *   and pre-removal re-checks skip silently; manual triggers throw 409 `directory.not_configured`.
+ * - Audits `org.directory.synced` (counts and partial flag). Stale jobs for disabled plugins do nothing.
  *
- * The hourly scan is {@link DirectoryScanJob} (a `@LockedCron`); one-off syncs are jobs on the maintenance queue (same name and
- * job ids as before), consumed by `MaintenanceProcessor`.
+ * The hourly scan is {@link DirectoryScanJob} (a `@LockedCron`); one-off syncs are jobs on the
+ * maintenance queue, consumed by `MaintenanceProcessor`.
  */
 @Injectable()
 export class DirectorySync {
@@ -259,7 +156,7 @@ export class DirectorySync {
   /** A `directory-sync` job (dispatched by `MaintenanceProcessor`). */
   async runSyncJob(data: SyncJobData): Promise<void> {
     const r = await withOrgScope(data.orgId, () => this.sync(data.orgId, data.plugin, data));
-    // 通讯录未配置（Ruling A28）and an org needing configuration (spec A §6) are skipped silently
+    // Unconfigured directories (Ruling A28) and orgs needing configuration (spec A §6) skip silently.
     if (r.status === "skipped" && !silentSkip(r.reason)) {
       this.log.info("directory sync skipped", {
         orgId: data.orgId,
@@ -269,74 +166,24 @@ export class DirectorySync {
     }
   }
 
-  /** 插件提供的 `directory@1`；未加载或不提供时 undefined。 */
-  private provider(plugin: string): Directory | undefined {
-    return this.registry
-      .list("directory")
-      .find((e) => e.plugin === plugin && e.capability === DIRECTORY_EXTENSION_POINT)?.impl as
-      | Directory
-      | undefined;
-  }
-
   /**
    * The org exists, the extension provides a directory and is enabled in the org, and its effective
    * deployment config for the org (the platform's, or this org's copy of the overridable fields;
    * never another org's) is valid (layering spec A §6).
    */
-  private async eligible(orgId: string, plugin: string): Promise<Eligible> {
-    const directory = this.provider(plugin);
-    if (!directory) return { ok: false, reason: "plugin_unavailable" };
-    const org = await this.db
-      .selectFrom("orgs")
-      .select("id")
-      .where("id", "=", orgId)
-      .where("deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!org) return { ok: false, reason: "org_not_found" };
-    let cfg: { enabled: boolean } | undefined;
-    try {
-      cfg = await this.orgConfigs.get(orgId, plugin);
-    } catch (err) {
-      this.log.warn("directory sync: cannot read whether the extension is enabled", {
-        orgId,
-        plugin,
-        err,
-      });
-      return { ok: false, reason: "state_unreadable" };
-    }
-    if (!cfg?.enabled) return { ok: false, reason: "not_enabled" };
-    let effective: Awaited<ReturnType<EffectiveConfigs["get"]>>;
-    try {
-      if (!(await this.availability.platformAllows("directory", plugin))) {
-        return { ok: false, reason: "paused" };
-      }
-      effective = await this.effective.get(orgId, plugin);
-    } catch (err) {
-      this.log.warn("directory sync: cannot read provider availability or config", {
-        orgId,
-        plugin,
-        err,
-      });
-      return { ok: false, reason: "state_unreadable" };
-    }
-    if (!effective.ok) return { ok: false, reason: "needs_config" };
-    // Ruling A28：插件说通讯录没配好（组织只用它的别的能力）→ 不同步；插件实现出错按未配置处理
-    if (directory.configured !== undefined) {
-      let configured = false;
-      try {
-        configured =
-          (await (directory.configured as ProviderConfigured).call(
-            directory,
-            effective.config,
-            undefined,
-            orgId,
-          )) === true;
-      } catch {
-        configured = false;
-      }
-      if (!configured) return { ok: false, reason: "not_configured" };
-    }
-    return { ok: true, directory, config: effective.config };
+  private eligible(orgId: string, plugin: string): Promise<Eligible> {
+    return checkDirectoryEligibility(
+      {
+        db: this.db,
+        registry: this.registry,
+        orgConfigs: this.orgConfigs,
+        effective: this.effective,
+        availability: this.availability,
+        log: this.log,
+      },
+      orgId,
+      plugin,
+    );
   }
 
   /** Historical runs survive the current eligibility outcome. Do not expose config or internals. */
@@ -354,9 +201,10 @@ export class DirectorySync {
   }
 
   /**
-   * 投递一次 `directory_changed` 同步（按分钟桶去重）；返回 job id。入站 `directory_changed` 经
-   * `ChannelInbound`（`directory_changed`）调用这里。通讯录未配置（`Directory.configured` 返回 false，Ruling A28）时
-   * 静默不投递，返回 undefined；其他不可同步的情况照常投递，由任务执行时跳过。
+   * Enqueues a `directory_changed` sync (deduplicated by minute bucket) and returns its job id.
+   * Called by `ChannelInbound` on inbound `directory_changed` events. Skips silently (returns
+   * undefined) when paused or unconfigured (Ruling A28); other ineligible states still enqueue
+   * and are skipped at execution time.
    */
   async enqueue(
     orgId: string,
@@ -385,7 +233,7 @@ export class DirectorySync {
     };
     await this.queue.add(DIRECTORY_SYNC_JOB, data, {
       jobId,
-      // the maintenance queue's jobs run once (no retry), as before
+      // Maintenance queue jobs run once (no retry).
       attempts: 1,
       removeOnComplete: { age: KEEP_COMPLETED_SECONDS[trigger] },
       removeOnFail: KEEP_FAILED,
@@ -409,42 +257,7 @@ export class DirectorySync {
   ): Promise<{ jobId: string }> {
     await this.authorize(orgId, actorAccountId);
     const e = await this.eligible(orgId, plugin);
-    if (!e.ok) {
-      switch (e.reason) {
-        case "plugin_unavailable":
-          throw new ApiError(
-            "extension.not_found",
-            `Extension ${plugin} does not provide a directory`,
-          );
-        case "org_not_found":
-          throw new ApiError("org.not_found", "Organization not found");
-        case "not_enabled":
-          throw new ApiError(
-            "extension.not_enabled",
-            `Extension ${plugin} is not enabled for this organization`,
-          );
-        case "paused":
-          throw new ApiError(
-            "directory.paused",
-            `The platform has paused directory sync for ${plugin}`,
-          );
-        case "state_unreadable":
-          throw new ApiError(
-            "directory.unavailable",
-            `Cannot read the state of extension ${plugin} for this organization right now; try again`,
-          );
-        case "not_configured":
-          throw new ApiError(
-            "directory.not_configured",
-            `The directory of extension ${plugin} is not configured for this organization`,
-          );
-        case "needs_config":
-          throw new ApiError(
-            "extension.needs_config",
-            `Extension ${plugin} needs configuration in this organization`,
-          );
-      }
-    }
+    if (!e.ok) throw eligibilityToApiError(plugin, e.reason);
     const jobId = await this.addJob(
       orgId,
       plugin,
@@ -461,8 +274,9 @@ export class DirectorySync {
   }
 
   /**
-   * 每小时扫描：给每个可同步的 (组织, 插件) 投递一次同步（job id 按小时桶），返回投递的目标。
-   * 已存配置不再满足 schema 的跳过（记 warn）；单个投递失败记 warn、继续其他目标。
+   * Hourly scan: enqueues one sync per eligible (org, plugin) pair (hour-bucket job id) and
+   * returns the enqueued targets. Ineligible orgs are skipped; individual enqueue failures are
+   * logged as warnings without stopping the scan.
    */
   async scan(now: Date = new Date()): Promise<DirectorySyncTarget[]> {
     const plugins = this.registry
@@ -502,15 +316,11 @@ export class DirectorySync {
     return out;
   }
 
-  /** 执行一轮同步（维护任务的处理函数；测试可直接调用）。 */
+  /** Runs one sync round (maintenance job handler; tests may invoke directly). */
   async sync(
     orgId: string,
     plugin: string,
-    opts: {
-      trigger?: DirectorySyncTrigger;
-      requestedBy?: string | undefined;
-      requestedByToken?: string | undefined;
-    } = {},
+    opts: DirectorySyncOpts = {},
   ): Promise<DirectorySyncResult> {
     const e = await this.eligible(orgId, plugin);
     if (!e.ok) return { status: "skipped", reason: e.reason };
@@ -519,7 +329,8 @@ export class DirectorySync {
     const lockOpts = { ttlMs: DIRECTORY_SYNC_LOCK_TTL_MS };
     let lease = await this.lockService.acquire(lockKey, lockOpts);
     if (!lease) {
-      // 在跑的那一轮可能已经读过变化之前的页：记下脏标记，由持有者跑完后补一轮
+      // The active round may have already read pages predating the change: set the dirty flag so
+      // the holder enqueues a follow-up round after releasing the lock.
       await this.redis.set(dirtyKey, "1", "EX", DIRECTORY_SYNC_DIRTY_TTL_SECONDS);
       // The holder may have released the lock and taken the flag (GETDEL) between the failed
       // attempt and the write above: the flag would then wait an hour with nobody to rerun, and
@@ -530,10 +341,10 @@ export class DirectorySync {
       // No page has been read yet, so this run covers every change flagged so far.
       await this.redis.del(dirtyKey);
     }
-    // 锁丢了（续租失败、过期后被他人取得）：停止本轮，不再移除任何人
+    // If the lock is lost (renewal failed or expired), abort this round and stop removing members.
     const signal = lease.lost;
     try {
-      // intent first: the page shows the run from here; a crash leaves it to lapse with the lock
+      // Intent first: the page shows the run from here; a crash leaves it to lapse with the lock.
       const startedAt = await this.states.markStarted(orgId, plugin, opts.trigger ?? "manual");
       return await this.run(orgId, plugin, e.directory, e.config, signal, startedAt, opts);
     } finally {
@@ -543,8 +354,9 @@ export class DirectorySync {
   }
 
   /**
-   * 释放锁之后取走脏标记（GETDEL，只有一个副本取得到）；有标记就投递一次 changed 同步。
-   * job id 每次唯一（`…-rerun-<uuid>`）：不能被刚刚被挡掉的同一分钟的 changed 任务 id 吞掉。失败只记 warn。
+   * After releasing the lock, consumes the dirty flag with GETDEL (at most one replica wins) and
+   * enqueues a follow-up `changed` sync with a unique id (`...-rerun-<uuid>`) so it is not
+   * coalesced with a blocked `changed` job in the same minute. Failures are logged as warnings.
    */
   private async rerunIfDirty(orgId: string, plugin: string, dirtyKey: string): Promise<void> {
     try {
@@ -564,219 +376,75 @@ export class DirectorySync {
     signal: AbortSignal,
     /** This run's start as recorded: the outcome is written only while no newer run started. */
     startedAt: Date,
-    opts: {
-      trigger?: DirectorySyncTrigger;
-      requestedBy?: string | undefined;
-      requestedByToken?: string | undefined;
-    },
+    opts: DirectorySyncOpts,
   ): Promise<DirectorySyncResult> {
     const source = `directory:${plugin}`;
-    const counts = { added: 0, removed: 0, skippedLastOwner: 0, failed: 0, total: 0 };
-    /** 本轮仍在职的账号（只在本次任务内使用）。 */
+    const counts: DirectorySyncCounts = {
+      added: 0,
+      removed: 0,
+      skippedLastOwner: 0,
+      failed: 0,
+      total: 0,
+    };
     const seen = new Set<string>();
-    /** 列表里在职（active = true）的成员数（含处理失败的）。 */
-    let active = 0;
-    let listed = false;
-    let paused = false;
-    /** Why the listing stopped, and the extension's message (redacted before it is stored). */
-    let listFailure: { code: DirectorySyncErrorCode; message: string } | undefined;
-    /** The run lost its lock while listing: partial (Ruling A17 removals skipped), not a failure. */
-    let lockLost = false;
-    let pageTimeout: AbortSignal | undefined;
-    try {
-      let cursor: string | undefined;
-      // Store one fixed-size digest per page, bounded by DIRECTORY_MAX_PAGES.
-      const seenCursors = new Set<string>();
-      for (let page = 0; ; page++) {
-        if (page >= DIRECTORY_MAX_PAGES) {
-          throw new ListingStopped(
-            "page_limit",
-            `directory returned more than ${DIRECTORY_MAX_PAGES} pages`,
-          );
-        }
-        signal.throwIfAborted();
-        // an isolated directory's first page may wait for its lane to start
-        pageTimeout = AbortSignal.timeout(isolatedCallBudget(directory, DIRECTORY_PAGE_TIMEOUT_MS));
-        // abort-any(rare): once per directory page during a sync
-        const r = await directory.listMembers({
-          config,
-          orgId,
-          ...(cursor !== undefined && { cursor }),
-          signal: AbortSignal.any([signal, pageTimeout]),
-        });
-        signal.throwIfAborted();
-        if (!(await this.availability.platformAllows("directory", plugin))) {
-          throw new DirectoryPaused();
-        }
-        if (!Array.isArray(r?.members)) throw new Error("directory returned no members array");
-        for (const m of r.members) {
-          counts.total++;
-          if (typeof m?.active !== "boolean")
-            throw new Error("directory returned an invalid member");
-          // Process departures after a complete scan and only for this directory's memberships.
-          if (!m.active) continue;
-          active++;
-          try {
-            const { accountId, added } = await this.addMember(orgId, plugin, source, m);
-            seen.add(accountId);
-            if (added) counts.added++;
-          } catch (err) {
-            if (err instanceof OrgGone) throw err;
-            counts.failed++;
-            this.log.warn("directory sync: cannot add member", { orgId, plugin, err });
-          }
-        }
-        const next = r.next;
-        if (next === undefined || next === "") break;
-        if (typeof next !== "string") throw new Error("directory returned an invalid cursor");
-        const digest = createHash("sha256").update(next, "utf16le").digest("base64");
-        if (seenCursors.has(digest)) {
-          throw new ListingStopped("cursor_loop", "directory returned a repeated cursor");
-        }
-        seenCursors.add(digest);
-        cursor = next;
-      }
-      listed = true;
-    } catch (err) {
-      if (err instanceof DirectoryPaused) paused = true;
-      else if (signal.aborted) lockLost = true;
-      else {
-        this.log.warn("directory sync stopped before listing all members", { orgId, plugin, err });
-        listFailure = {
-          code:
-            err instanceof ListingStopped
-              ? err.code
-              : (pageTimeout?.aborted === true ||
-                    (err instanceof IsolatedRpcError && err.code === "deadline")) &&
-                  !signal.aborted
-                ? "timeout"
-                : "list_failed",
-          message: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
+    const listResult = await listDirectoryMembers({
+      orgId,
+      plugin,
+      directory,
+      config,
+      signal,
+      counts,
+      seen,
+      availability: this.availability,
+      addMember: (member) => this.addMember(orgId, plugin, source, member),
+      log: this.log,
+    });
+    const { listed, paused, lockLost, active, listFailure } = listResult;
 
     try {
       const trigger = opts.trigger ?? "manual";
       let partial = !listed || counts.failed > 0;
-      /** Why a listed round is partial (the stored error code). */
-      let partialCode: DirectorySyncErrorCode | undefined = lockLost
-        ? "lock_lost"
-        : paused
-          ? "no_longer_eligible"
-          : listed && counts.failed > 0
-            ? "member_failures"
-            : undefined;
+      let partialCode = initialPartialCode(lockLost, paused, listed, counts.failed);
       let removalBlocked = false;
-      if (!partial) {
-        // Re-check before removals: the plugin may have been switched off or the org's config may
-        // have become invalid during the run; the list is no longer trusted, so nobody is removed
-        const still = await this.eligible(orgId, plugin);
-        if (!still.ok) {
-          partial = true;
-          partialCode = "no_longer_eligible";
-          // The directory config was cleared during the run (Ruling A28): still no removals, no warning
-          if (!silentSkip(still.reason)) {
-            this.log.warn("directory sync: plugin no longer eligible before removals", {
-              orgId,
-              plugin,
-              reason: still.reason,
-            });
-          }
-        }
-      }
-      // Ruling A32: a change arrived while this run held the lock (another job found the lock taken
-      // and set the dirty flag). Pages already read may predate it, so the list is not trusted and
-      // this run removes nobody; at the end rerunIfDirty takes the flag and runs again, and that run
-      // removes. Only GET here: taking the flag is rerunIfDirty's.
       let partialReason: "changed_during_sync" | undefined;
+
       if (!partial) {
-        let dirty: string | null;
-        try {
-          dirty = await this.redis.get(directorySyncDirtyKey(orgId, plugin));
-        } catch (err) {
-          this.log.warn("directory sync: cannot read the dirty flag; skipping removals", {
-            orgId,
-            plugin,
-            err,
-          });
-          dirty = "1";
-        }
-        if (dirty !== null) {
+        const preCheck = await checkRemovalPreconditions({
+          orgId,
+          plugin,
+          checkEligible: () => this.eligible(orgId, plugin),
+          redis: this.redis,
+          log: this.log,
+        });
+        if (!preCheck.ok) {
           partial = true;
-          partialReason = "changed_during_sync";
-          partialCode = "changed_during_sync";
-        }
-      }
-      if (!partial) {
-        const existing = await this.db
-          .selectFrom("memberships")
-          .select("account_id")
-          .where("org_id", "=", orgId)
-          .where("source", "=", source)
-          .orderBy("account_id")
-          .execute();
-        const planned = existing.filter((c) => !seen.has(c.account_id));
-        // Ruling A17: a run not started by hand that would remove too many people (or a directory
-        // suddenly without any active person) most likely hit a plugin or platform error: remove none
-        const threshold = Math.max(
-          DIRECTORY_REMOVAL_GUARD_MIN,
-          Math.floor(DIRECTORY_REMOVAL_GUARD_RATIO * existing.length),
-        );
-        if (
-          trigger !== "manual" &&
-          (planned.length > threshold || (active === 0 && existing.length > 0))
-        ) {
-          partial = true;
-          removalBlocked = true;
-          this.log.warn("directory sync: mass removal blocked", {
-            orgId,
-            plugin,
-            planned: planned.length,
-            existing: existing.length,
-          });
-          await audit(this.db.db, {
-            orgId,
-            action: "org.directory.removal_blocked",
-            target: plugin,
-            detail: {
-              plugin,
-              trigger,
-              planned: planned.length,
-              existing: existing.length,
-              active,
-              threshold,
-            },
-          });
-        }
-        for (const c of removalBlocked ? [] : planned) {
-          if (signal.aborted) {
-            // the lock lapsed: another run may hold it now, so this one stops removing
-            partial = true;
-            partialCode = "lock_lost";
-            break;
-          }
-          const outcome = await this.offboardOne(orgId, plugin, source, c.account_id);
-          if (outcome === "paused") {
-            partial = true;
-            partialCode = "no_longer_eligible";
-            break;
-          }
-          if (outcome === "removed") counts.removed++;
-          else if (outcome === "last_owner") counts.skippedLastOwner++;
-          else if (outcome === "failed") counts.failed++;
+          partialCode = preCheck.code;
+          partialReason = preCheck.partialReason;
         }
       }
 
-      const outcome: DirectorySyncOutcome = !listed
-        ? lockLost || paused
-          ? "partial"
-          : "failed"
-        : removalBlocked
-          ? "removal_blocked"
-          : partial
-            ? "partial"
-            : "synced";
+      if (!partial) {
+        const removal = await runDirectoryRemovalPhase({
+          db: this.db,
+          orgId,
+          plugin,
+          source,
+          trigger,
+          active,
+          seen,
+          signal,
+          counts,
+          offboardOne: (accountId) => this.offboardOne(orgId, plugin, source, accountId),
+          log: this.log,
+        });
+        if (removal.partial) partial = true;
+        if (removal.partialCode !== undefined) partialCode = removal.partialCode;
+        if (removal.removalBlocked) removalBlocked = true;
+      }
+
+      const outcome = resolveSyncOutcome(listed, lockLost, paused, removalBlocked, partial);
+      const secrets =
+        listFailure !== undefined ? extractSecretValues(this.registry, plugin, config) : [];
       await this.finish(orgId, plugin, startedAt, {
         audit: {
           ...(opts.requestedBy !== undefined && { actorAccountId: opts.requestedBy }),
@@ -793,14 +461,7 @@ export class DirectorySync {
         state: {
           outcome,
           counts: { ...counts },
-          ...(listFailure !== undefined
-            ? {
-                errorCode: listFailure.code,
-                error: redactSyncError(listFailure.message, this.secretValues(plugin, config)),
-              }
-            : outcome === "partial" && partialCode !== undefined
-              ? { errorCode: partialCode }
-              : {}),
+          ...buildStateError(listFailure, outcome, partialCode, secrets),
         },
       });
       return {
@@ -811,14 +472,12 @@ export class DirectorySync {
         ...(partialReason !== undefined && { partialReason }),
       };
     } catch (err) {
-      // a throw after the listing (a database error, the outcome write itself): record what is
-      // known in a separate transaction, since the failed one rolled back
+      // A throw after listing (a database error or the outcome write itself): record what is
+      // known in a separate transaction, since the failed one rolled back.
       await this.recordInterrupted(orgId, plugin, startedAt, config, {
         outcome: listed || lockLost ? "partial" : "failed",
         counts: { ...counts },
-        ...(listFailure !== undefined && !listed
-          ? { errorCode: listFailure.code }
-          : signal.aborted && { errorCode: "lock_lost" as const }),
+        ...buildInterruptedErrorCode(listFailure, listed, signal.aborted),
         message: err instanceof Error ? err.message : String(err),
       });
       throw err;
@@ -875,7 +534,7 @@ export class DirectorySync {
         outcome: r.outcome,
         counts: r.counts,
         ...(r.errorCode !== undefined && { errorCode: r.errorCode }),
-        error: redactSyncError(r.message, this.secretValues(plugin, config)),
+        error: redactSyncError(r.message, extractSecretValues(this.registry, plugin, config)),
       });
     } catch (err) {
       this.log.warn("directory sync: cannot record the interrupted run", { orgId, plugin, err });
@@ -883,28 +542,10 @@ export class DirectorySync {
   }
 
   /**
-   * The secret values a stored error message masks, since an extension may echo a token in its
-   * error: those of the config the run used (the org's effective config) and those of the
-   * platform's running deployment config (an org with its own copy runs without the platform's
-   * overridable secrets, which the extension still holds in `ctx.config`).
-   */
-  private secretValues(plugin: string, config: unknown): string[] {
-    const inst = this.registry.current(plugin);
-    const schema = inst?.manifest.config?.deployment as z.ZodTypeAny | undefined;
-    const configs = [config, inst?.config];
-    if (schema === undefined) return [];
-    try {
-      return configs.flatMap((c) => secretConfigValues(schema, c));
-    } catch {
-      // a schema the walk cannot read: mask every scalar of both configs instead
-      return configs.flatMap((c) => secretScalars(c));
-    }
-  }
-
-  /**
-   * 一个在职成员：解析外部身份（不合并、不登录，新身份行 `linked_via = directory`），不是成员就以 member 加入
-   * （source = 本通讯录）；此人在该组织有本通讯录的排除（被手动移出 / 本人离开过）时不加入。
-   * 组织行锁内完成（与移出成员同一把锁、与移出时写排除串行），组织已删除 → {@link OrgGone}。
+   * Processes one active member: resolves the external identity (no merge, no login, new identity
+   * rows have `linked_via = directory`) and inserts a `member` membership with `source = directory:<plugin>`
+   * unless excluded for this org/plugin (Ruling A20). Runs under the org row lock; throws {@link OrgGone}
+   * if the organization was deleted mid-sync.
    */
   private async addMember(
     orgId: string,
@@ -912,16 +553,7 @@ export class DirectorySync {
     source: string,
     m: DirectoryMember,
   ): Promise<{ accountId: string; added: boolean }> {
-    const tenantId = typeof m.tenantId === "string" ? m.tenantId : "";
-    const identity: ExternalIdentity = {
-      source: `${plugin}:${tenantId}`,
-      externalId: m.externalId,
-      tenantId,
-      ...(typeof m.email === "string" && { email: m.email }),
-      emailVerified: m.emailVerified === true,
-      displayName: m.displayName,
-    };
-    return this.addMemberIn(orgId, plugin, source, identity);
+    return this.addMemberIn(orgId, plugin, source, mapMemberToExternalIdentity(plugin, m));
   }
 
   /** One short transaction per member, under the org row lock. */
@@ -960,9 +592,10 @@ export class DirectorySync {
   }
 
   /**
-   * 一个离职者：独立事务内先锁组织行、再锁其成员关系行（与 `switchCurrentOrg` / 移出成员同一顺序），
-   * 确认仍是本通讯录加入的，再走 `Offboarding.offboard`（吊销会话与令牌、删个人凭据、转交 agent 都在这个事务里）。
-   * 最后一个 owner → 回滚并返回 `last_owner`；期间已被移除或不再是本通讯录加入的 → `gone`。
+   * Offboards one departed member in an isolated transaction: acquires the org row lock then the
+   * membership row lock (same lock order as `switchCurrentOrg` / member removal), verifies the
+   * membership is still sourced from this directory, and delegates to `Offboarding.offboard`.
+   * Returns `last_owner` on last-owner rollback, `gone` if already removed or source changed.
    */
   private async offboardOne(
     orgId: string,
@@ -988,7 +621,7 @@ export class DirectorySync {
     source: string,
     accountId: string,
   ): Promise<OffboardResult | undefined> {
-    // offboarding: the org admission lock first (`Offboarding.offboard`)
+    // Offboarding: the org admission lock first (`Offboarding.offboard`).
     await this.orgLock.lockForRemoval(orgId);
     if (!(await this.orgLock.tryLock(orgId))) return undefined;
     const row = await this.db
@@ -1001,7 +634,7 @@ export class DirectorySync {
     if (row?.source !== source) return undefined;
     if (!(await this.availability.platformAllows("directory", plugin))) throw new DirectoryPaused();
     const result = await this.offboarding.offboard(orgId, accountId, "directory");
-    // the revocation markers and events follow the root commit (hints; none after a rollback)
+    // Revocation markers and events follow the root commit (hints; none after a rollback).
     afterCommit(() => this.offboarding.afterOffboard(result));
     return result;
   }

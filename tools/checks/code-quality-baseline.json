@@ -1594,17 +1594,8 @@
   "packages/kernel/src/net/websocket.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/orgs/directory-sync.ts": {
-    "lines": 1024,
-    "complexFunctions": 1,
-    "nestedTernaries": 7
-  },
   "packages/kernel/src/orgs/invitations.service.ts": {
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/orgs/settings.service.ts": {
-    "lines": 1146,
-    "complexFunctions": 1
   },
   "packages/kernel/src/packages/npm.ts": {
     "complexFunctions": 1
