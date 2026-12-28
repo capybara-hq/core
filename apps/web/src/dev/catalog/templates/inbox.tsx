@@ -19,18 +19,58 @@ import { TraceSummary } from "../table";
 
 const noop = () => {};
 
-type Approval = { id: string; agent: string; action: string; at: string };
+type Approval = {
+  id: string;
+  agent: string;
+  key: string;
+  title: string;
+  reason: string;
+  detail: string;
+  at: string;
+};
 
-const QUEUE: Approval[] = [
-  { id: "run_8f2j9p", agent: "support-triage", action: "ticket.reply · ¥820 退款", at: "13:20:48" },
-  { id: "run_8f2jw9", agent: "contract-review", action: "doc.sign · 合同盖章", at: "13:58:40" },
-  { id: "run_8f2j5a", agent: "support-triage", action: "ticket.reply · ¥640 退款", at: "13:12:30" },
-  { id: "run_8f2hx4", agent: "kb-ingest", action: "index.write · 覆盖索引", at: "12:58:02" },
-];
+const QUEUE = [
+  {
+    id: "run_8f2j9p",
+    agent: "support-triage",
+    key: "ticket.reply",
+    title: "¥820 退款",
+    reason: "需审批 > ¥500",
+    detail: "客户申请退款 ¥820，超过自动审批上限 ¥500。",
+    at: "13:20:48",
+  },
+  {
+    id: "run_8f2jw9",
+    agent: "contract-review",
+    key: "doc.sign",
+    title: "合同盖章",
+    reason: "需审批",
+    detail: "请核对合同版本和签署方，再授权盖章。",
+    at: "13:58:40",
+  },
+  {
+    id: "run_8f2j5a",
+    agent: "support-triage",
+    key: "ticket.reply",
+    title: "¥640 退款",
+    reason: "需审批 > ¥500",
+    detail: "客户申请退款 ¥640，超过自动审批上限 ¥500。",
+    at: "13:12:30",
+  },
+  {
+    id: "run_8f2hx4",
+    agent: "kb-ingest",
+    key: "index.write",
+    title: "覆盖索引",
+    reason: "需审批",
+    detail: "写入将覆盖当前索引，请核对目标知识库。",
+    at: "12:58:02",
+  },
+] satisfies [Approval, ...Approval[]];
 
 function InboxBody() {
   const [open, setOpen] = useState(false);
-  const [active, setActive] = useState("run_8f2j9p");
+  const [active, setActive] = useState(QUEUE[0].id);
   const item = QUEUE.find((a) => a.id === active) ?? QUEUE[0];
   return (
     <InboxPage
@@ -39,14 +79,14 @@ function InboxBody() {
       header={{
         path: [{ label: "capybara", href: "/dev/ui" }, { label: "inbox" }],
         title: "审批",
-        count: "7",
+        count: String(QUEUE.length),
       }}
       list={
         <ListDetailList
           label="审批队列"
           items={QUEUE.map((a) => ({
             id: a.id,
-            title: a.action,
+            title: `${a.key} · ${a.title}`,
             meta: a.agent,
             at: a.at,
             waiting: true,
@@ -58,13 +98,13 @@ function InboxBody() {
           }}
         />
       }
-      title={item?.action ?? ""}
+      title={`${item.key} · ${item.title}`}
       status={<StatusMark status="waiting" />}
       facts={[
-        { label: "智能体", value: item?.agent ?? "" },
-        { label: "键", value: "ticket.reply", mono: true },
-        { label: "运行", value: item?.id ?? "" },
-        { label: "时间", value: item?.at ?? "" },
+        { label: "智能体", value: item.agent },
+        { label: "键", value: item.key, mono: true },
+        { label: "运行", value: item.id },
+        { label: "时间", value: item.at },
       ]}
       factsLabel="详情"
       actionRow={{
@@ -74,9 +114,11 @@ function InboxBody() {
       }}
     >
       <Stack gap={8}>
-        <Text>ticket.reply（需审批 &gt; ¥500）</Text>
-        <Text tone="muted">客户申请退款 ¥820，超过自动审批上限 ¥500。</Text>
-        <TraceSummary />
+        <Text>
+          {item.key}（{item.reason}）
+        </Text>
+        <Text tone="muted">{item.detail}</Text>
+        {item.key === "ticket.reply" ? <TraceSummary /> : null}
       </Stack>
     </InboxPage>
   );

@@ -512,7 +512,12 @@ for (const hasTouch of [false, true]) {
           await page.evaluate(() => document.fonts.ready);
           const actions = page.locator(".cb-actionrow:visible").getByRole("button");
           const row = page.locator(".cb-ld-row").nth(1);
-          if (width === 320) await row.tap();
+          if (width === 320) {
+            await row.tap();
+            const detail = page.locator('[data-part="detail-pane"]');
+            await expect(detail.getByText("doc.sign", { exact: true })).toBeVisible();
+            await expect(detail.getByText(/客户申请退款/)).toHaveCount(0);
+          }
           await expect(actions).toHaveCount(3);
           await expect
             .poll(() =>
