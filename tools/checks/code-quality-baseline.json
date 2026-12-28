@@ -1335,11 +1335,6 @@
   "packages/kernel/src/kubernetes/watch.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/lifecycle/kernel-lifecycle.ts": {
-    "lines": 865,
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/log-loki.ts": {
     "nestedTernaries": 1
   },
@@ -1390,9 +1385,6 @@
   },
   "packages/kernel/src/packages/tgz.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/platform/exclusions.ts": {
-    "lines": 1162
   },
   "packages/kernel/src/platform/ops/agent-skills.ops.ts": {
     "nestedTernaries": 2
@@ -1587,14 +1579,6 @@
   },
   "packages/kernel/src/sandbox/service-network-snapshot.ts": {
     "nestedTernaries": 1
-  },
-  "packages/kernel/src/setup/setup-checks.service.ts": {
-    "lines": 995,
-    "complexFunctions": 2
-  },
-  "packages/kernel/src/shares/shares.service.ts": {
-    "lines": 931,
-    "nestedTernaries": 2
   },
   "packages/kernel/src/skills/catalog.ts": {
     "nestedTernaries": 4
