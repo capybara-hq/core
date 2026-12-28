@@ -1400,10 +1400,6 @@
   "packages/kernel/src/conversations/event-log.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/conversations/events.ts": {
-    "lines": 2617,
-    "complexFunctions": 1
-  },
   "packages/kernel/src/conversations/external/external-conversations.service.ts": {
     "lines": 2353,
     "complexFunctions": 3,
