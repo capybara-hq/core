@@ -2463,6 +2463,7 @@ export interface EmbeddingRequestHookPayload {
     agentId?: undefined;
     agentVersion?: undefined;
     conversationId?: undefined;
+    conversationKind?: never;
     dimensions?: number;
     embeddingPurpose: string;
     extension: string;
@@ -3556,7 +3557,7 @@ export interface HookParentScope {
 export interface HookPayloads {
     "agent.deleted": AgentDeletedPayload;
     "model.request": ModelRequestHookPayload;
-    "model.response": ModelResponseHookPayload | ImageResponseHookPayload;
+    "model.response": ModelResponseHookPayload | LocalTitleResponseHookPayload | ImageResponseHookPayload;
     "org.deleted": OrgDeletedPayload;
     "org.member_removed": OrgMemberRemovedPayload;
     "run.lifecycle": RunLifecyclePayload;
@@ -3840,6 +3841,7 @@ export interface ImageRequestHookPayload {
     agentVersion?: number;
     callId?: string;
     conversationId?: string;
+    conversationKind?: never;
     extension?: string;
     imagePurpose?: string;
     model: string;
@@ -3862,6 +3864,7 @@ export interface ImageResponseHookPayload {
     agentVersion?: number;
     callId?: string;
     conversationId?: string;
+    conversationKind?: never;
     errorCode?: string;
     extension?: string;
     imagePurpose?: string;
@@ -4319,6 +4322,54 @@ export type LocalObservationMachineFrame = {
 export function localObservationMaxRows(maxBytes: number): number;
 
 // @public
+export interface LocalTitleHookScope {
+    accountId: string;
+    agentId?: never;
+    agentVersion?: never;
+    conversationId: string;
+    conversationKind: "local";
+    orgId: string;
+    parent?: never;
+    runId: "";
+}
+
+// @public
+export interface LocalTitleRequestHookPayload extends LocalTitleHookScope {
+    attempt: 1;
+    model: string;
+    provider: string;
+    purpose: "title";
+    request: Readonly<HookModelRequest>;
+    step: 0;
+}
+
+// @public
+export interface LocalTitleResponseHookPayload extends LocalTitleHookScope {
+    attempt: 1;
+    content: readonly ContentBlock[];
+    errorCode?: string;
+    latencyMs: number;
+    model: string;
+    outcome: "ok" | "failed";
+    provider: string;
+    purpose: "title";
+    step: 0;
+    stopReason: string | null;
+    usage: ModelUsage | null;
+}
+
+// @public
+export interface LocalTitleUsageReportPayload extends LocalTitleHookScope {
+    eventId: string;
+    extension?: never;
+    model: string;
+    occurredAt: string;
+    provider: string;
+    purpose: "title";
+    usage: ModelUsage;
+}
+
+// @public
 export interface Logger {
     error(msg: string, fields?: Record<string, unknown>): void;
     info(msg: string, fields?: Record<string, unknown>): void;
@@ -4611,6 +4662,7 @@ export type ModelCallPurpose = "step" | "compaction" | "title" | "web_fetch" | "
 // @public
 export interface ModelCallRequestHookPayload extends HookScope {
     attempt: number;
+    conversationKind?: never;
     model: string;
     provider: string;
     purpose: Exclude<ModelCallPurpose, "image">;
@@ -4740,12 +4792,13 @@ export interface ModelRequest {
 }
 
 // @public
-export type ModelRequestHookPayload = ModelCallRequestHookPayload | UnscopedModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
+export type ModelRequestHookPayload = ModelCallRequestHookPayload | LocalTitleRequestHookPayload | UnscopedModelCallRequestHookPayload | EmbeddingRequestHookPayload | ImageRequestHookPayload;
 
 // @public
 export interface ModelResponseHookPayload extends HookScope {
     attempt: number;
     content: readonly ContentBlock[];
+    conversationKind?: never;
     errorCode?: string;
     latencyMs: number;
     model: string;
@@ -7079,6 +7132,24 @@ export const STANDARD_KNOBS: readonly StandardKnob[];
 export type StandardKnob = "effort" | "thinking" | "temperature" | "maxOutputTokens";
 
 // @public
+export interface StandardUsageReportPayload {
+    accountId?: string;
+    agentId?: string;
+    conversationId?: string;
+    conversationKind?: "chat" | "eval";
+    eventId: string;
+    extension?: string;
+    model: string;
+    occurredAt: string;
+    orgId: string;
+    parent?: HookParentScope;
+    provider: string;
+    purpose: UsagePurpose;
+    runId?: string;
+    usage: ModelUsage;
+}
+
+// @public
 export interface StaticConfigField {
     hot: boolean;
     path: string;
@@ -8264,6 +8335,7 @@ export interface UnscopedModelCallRequestHookPayload {
     agentVersion?: undefined;
     attempt: number;
     conversationId?: undefined;
+    conversationKind?: never;
     model: string;
     orgId: string;
     parent?: undefined;
@@ -8326,22 +8398,7 @@ export interface UsageCounterRequest {
 export type UsagePurpose = ModelCallPurpose | "embedding";
 
 // @public
-export interface UsageReportPayload {
-    accountId?: string;
-    agentId?: string;
-    conversationId?: string;
-    conversationKind?: "chat" | "eval";
-    eventId: string;
-    extension?: string;
-    model: string;
-    occurredAt: string;
-    orgId: string;
-    parent?: HookParentScope;
-    provider: string;
-    purpose: UsagePurpose;
-    runId?: string;
-    usage: ModelUsage;
-}
+export type UsageReportPayload = StandardUsageReportPayload | LocalTitleUsageReportPayload;
 
 // @public
 export function validateAllowHost(h: string): string[];
