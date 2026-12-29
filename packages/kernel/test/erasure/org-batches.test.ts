@@ -141,6 +141,13 @@ it("erases the deleted org's directories and read positions with their conversat
     insert into capybara.conversations (id, org_id, account_id, kind, external) values
       ('rules-conv-a','rules-target','rules-alice','external','{}'),
       ('rules-conv-b','rules-survivor','rules-bob','external','{}');
+    insert into capybara.local_stop_intents (org_id,conversation_id,message_seq,click_seq) values
+      ('rules-target','rules-conv-a',1,2),('rules-survivor','rules-conv-b',1,3);
+    insert into capybara.conversation_local_read_slots
+      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at)
+    values
+      ('rules-target','rules-conv-a','rules-alice','rules-dev-a','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds'),
+      ('rules-survivor','rules-conv-b','rules-bob','rules-dev-b','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds');
     insert into capybara.conversation_output_reads (org_id, conversation_id, account_id, latest_seq) values
       ('rules-target','rules-conv-a','rules-alice',1),
       ('rules-survivor','rules-conv-b','rules-bob',2);
@@ -170,6 +177,11 @@ it("erases the deleted org's directories and read positions with their conversat
       /^(device_private_hosts|conversation_)/,
     );
   });
+  for (const table of ["local_stop_intents", "conversation_local_read_slots"] as const) {
+    expect(await db.selectFrom(table).select("conversation_id").execute()).toEqual([
+      { conversation_id: "rules-conv-b" },
+    ]);
+  }
   expect(
     await db.selectFrom("conversation_output_reads").select("conversation_id").execute(),
   ).toEqual([{ conversation_id: "rules-conv-b" }]);
