@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.277
+
+### Patch Changes
+
+- 46acdaa: Align sidebar group headings, conversations and load-more rows on desktop. Keep the conversation menu target intact while reducing its hover and open highlight.
+- 1719d4e: Keep the focused process summary visible when keyboard users expand or collapse tool steps.
+- dde9574: Keep the safe mode exit label inside its button when the banner is narrow.
+
 ## 0.1.0-rc.276
 
 ### Patch Changes
