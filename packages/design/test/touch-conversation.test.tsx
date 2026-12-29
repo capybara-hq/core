@@ -59,7 +59,11 @@ describe("touch rules (stylesheets)", () => {
       "auto minmax(0, 1fr) auto auto auto",
     );
     expect(touch(".cb-composer-input")["font-size"]).toBe("16px");
-    expect(touch(".cb-composer-input")["max-height"]).toBe("min(20dvh, 140px)");
+    const caps = rules
+      .filter((r) => r.at === MOBILE_SIZE_QUERY && r.selector.includes(".cb-composer-input"))
+      .map((r) => r.decls["max-height"])
+      .filter(Boolean);
+    expect(caps).toEqual(["min(20dvh, 140px)", "round(down, min(20dvh, 140px), 1lh)"]);
     expect(rules.filter((r) => r.selector.includes(".cb-composer::before"))).toEqual([]);
     expect(
       rules.filter(
@@ -342,7 +346,7 @@ describe("the approval card on touch", () => {
     expect(touch(grid)).toMatchObject({
       display: "grid",
       "grid-template-columns": "repeat(2, minmax(0, 1fr))",
-      "row-gap": "0",
+      "row-gap": "var(--cb-space-1)",
     });
     expect(
       rules.find((r) => r.at === "tool-approval (min-width: 556px)" && r.selector === grid)?.decls[

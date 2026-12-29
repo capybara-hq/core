@@ -2849,8 +2849,12 @@ button.cb-property-row {
     line-height: 24px;
     min-height: 26px;
     max-height: min(20dvh, 140px);
-    /* Keep the top line intact when a long draft follows its end caret. */
-    @supports (max-height: round(down, 140px, 1lh)) {
+  }
+  /* Keep the top line intact when a long draft follows its end caret. */
+  @supports (max-height: round(down, 140px, 1lh)) {
+    .cb-composer-input,
+    .cb-composer-editor .cb-composer-editor-placeholder,
+    .cb-composer-editor .cb-composer-editor-ghost {
       max-height: round(down, min(20dvh, 140px), 1lh);
     }
   }
@@ -3093,7 +3097,7 @@ button.cb-property-row {
   .cb-hcard-actions[data-scope-grid="true"] {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 0;
+    row-gap: var(--cb-space-1);
   }
   .cb-hcard-actions[data-scope-grid="true"] > .cb-hcard-note {
     grid-column: 1 / -1;
