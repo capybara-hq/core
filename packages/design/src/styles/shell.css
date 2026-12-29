@@ -474,16 +474,15 @@
   padding-bottom: 0;
 }
 @media (min-width: 600px) {
-  /* Let the action's 2px outline and 2px offset fit inside the clip. Cancel the padding
-     in flow so the name band still starts immediately after the path row. */
-  .cb-template-head[data-band="true"] {
-    padding-bottom: var(--cb-space-1);
-    margin-bottom: calc(-1 * var(--cb-space-1));
+  /* Band actions sit flush with the head's clip and the scrolling body below. */
+  .cb-template-head[data-band="true"] .cb-pageheader-actions :focus-visible {
+    outline-offset: -2px;
   }
-  /* Paint the actions above scrolling content. Raising the padded head itself would
-     intercept pointer events at the top of the body. */
-  .cb-template-head[data-band="true"] .cb-pageheader-actions {
-    z-index: 1;
+  /* The accent outline would disappear against a primary button's fill. */
+  .cb-template-head[data-band="true"]
+    .cb-pageheader-actions
+    .cb-btn[data-variant="primary"]:focus-visible {
+    outline-color: currentColor;
   }
 }
 /* One content width for every frame (spec §4.3). */

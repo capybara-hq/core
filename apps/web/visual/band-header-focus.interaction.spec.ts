@@ -32,6 +32,13 @@ for (const [width, height] of [
         bodyScroll: await body.evaluate((el) => [el.scrollLeft, el.scrollTop]),
       });
       const before = await layout();
+      const box = before.button;
+      if (!box) throw new Error("Missing Rename button");
+      const x = Math.floor(box.x + box.width / 2);
+      const stroke = (y: number) =>
+        page.screenshot({ clip: { x: x - 10, y, width: 20, height: 1 } });
+      const bottom = box.y + box.height;
+      const unfocused = [await stroke(box.y), await stroke(box.y + 1)];
       await head.getByRole("link", { name: "Devices" }).press("Tab");
       await expect(rename).toBeFocused();
       expect(await layout()).toEqual(before);
@@ -48,15 +55,17 @@ for (const [width, height] of [
           gap: top - button.bottom,
           hitsBody: body.contains(hit),
           outline: style.outlineStyle,
-          extent: Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset),
+          width: style.outlineWidth,
+          offset: style.outlineOffset,
           clearance: head.getBoundingClientRect().bottom - button.bottom,
         };
       });
       expect(edge.gap).toBe(0);
       expect(edge.hitsBody).toBe(true);
       expect(edge.outline).toBe("solid");
-      expect(edge.extent).toBe(4);
-      expect(edge.clearance).toBeGreaterThanOrEqual(edge.extent);
+      expect(edge.width).toBe("2px");
+      expect(edge.offset).toBe("-2px");
+      expect(edge.clearance).toBe(0);
 
       // Scroll body content behind the outline and return from the first body tab.
       await page.keyboard.press("Tab");
@@ -70,21 +79,23 @@ for (const [width, height] of [
       await expect(rename).toBeFocused();
       expect(await layout()).toEqual(scrolled);
 
-      // The solid middle of the bottom stroke must paint like the unobstructed top stroke.
-      const box = before.button;
-      if (!box) throw new Error("Missing Rename button");
-      const x = Math.floor(box.x + box.width / 2);
-      const stroke = (y: number) =>
-        page.screenshot({ clip: { x: x - 10, y, width: 20, height: 2 } });
-      const bottom = box.y + box.height;
       expect(
         await body.evaluate(
           (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
           { x, y: bottom + 3 },
         ),
       ).toBe(true);
-      const topStroke = await stroke(box.y - 4);
-      expect(await stroke(bottom + 2)).toEqual(topStroke);
+      // Compare mirrored rows. In forced colors the outline blends differently over the
+      // outer border and the inner fill. Both rows must change on focus.
+      for (const [inset, baseline] of unfocused.entries()) {
+        const topStroke = await stroke(box.y + inset);
+        expect(topStroke).not.toEqual(baseline);
+        expect(await stroke(bottom - 1 - inset)).toEqual(topStroke);
+      }
+
+      await rename.evaluate((el) => el.setAttribute("disabled", ""));
+      await expect(rename).not.toBeFocused();
+      await expect(rename).toHaveCSS("outline-style", "none");
     });
   }
 }
