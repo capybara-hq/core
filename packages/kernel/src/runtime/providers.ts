@@ -1,44 +1,26 @@
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
-  assertValidDeclarations,
   type EmbeddingRequestHookPayload,
   type EmbedRequest,
   type EmbedResult,
-  type ExtensionManifest,
-  type ExtensionPointRef,
   type ImageGenerateRequest,
   type ImageGenerateResult,
   type ImageRequestHookPayload,
-  isModelError,
-  isValidImageGenerationInfo,
   type Logger,
   type ModelCallOptions,
-  type ModelEmbeddingInfo,
-  ModelError,
-  type ModelErrorKind,
   type ModelInfo,
   type ModelKind,
   type ModelProvider,
   type ModelRequest,
   type ModelStreamEvent,
-  parseExtensionPoint,
   validateModelCache,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
 import type { Redis } from "ioredis";
-import type { z } from "zod";
 import type { ModelRef } from "../agents/definition.js";
 import { ApiError } from "../errors.js";
-import { deploymentConfigHash } from "../extensions/config-hash.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
-import {
-  inheritIsolatedPoint,
-  isIsolatedPoint,
-  isolatedCallBudget,
-} from "../extensions/isolated/cold-start.js";
-import { MODEL_RESOLUTION, type ModelResolution } from "../extensions/isolated/model-resolution.js";
-import { missingOverridable } from "../extensions/org-levels.js";
+import { inheritIsolatedPoint, isIsolatedPoint } from "../extensions/isolated/cold-start.js";
 import {
   PlatformCapabilityPolicy,
   PlatformCapabilityPolicyModule,
@@ -64,164 +46,54 @@ import {
   type LocalTitleDispatch,
   type ModelAttempt,
 } from "./model-request-policy.js";
-
+import {
+  applyListEnablement,
+  applyOrgCatalogEnablement,
+  buildIsolatedModelCall,
+  collectProviders,
+  type ExpectedKind,
+  type KernelModelInfo,
+  LIST_FAILURE_TTL_SECONDS,
+  LIST_MODELS_TIMEOUT,
+  listErrorKindOf,
+  listFailedKey,
+  listModelsWithTimeout,
+  MODELS_TTL_SECONDS,
+  modelsKey,
+  type OrgProviderState,
+  type PlatformProviderState,
+  type ProviderChatUsability,
+  type ProviderEntry,
+  type ProviderHost,
+  ProviderListError,
+  type ProviderStatus,
+  type ProviderTarget,
+  type ResolvedModelInfo,
+  resolveProviderTarget,
+  settledToProviderStatus,
+  toChatUsability,
+  unavailableTargetMessage,
+  validateListedModel,
+  warnDroppedModel,
+} from "./provider-helpers.js";
 import { RunExecution } from "./run-execution.js";
 
 export { type ChatRequestSite, ModelRequestDenied } from "./model-request-policy.js";
-
-/** 供应商模型列表在 Redis 中的缓存时长（秒）。 */
-const MODELS_TTL_SECONDS = 600;
-/**
- * Optional provider: the `listModels()` time limit (ms) instead of the config's
- * `models.listTimeoutMs` (tests).
- */
-export const LIST_MODELS_TIMEOUT = Symbol("LIST_MODELS_TIMEOUT");
-/**
- * 列表视图（后台模型页、组织模型页）里列模型失败的供应商在这么多秒内直接标 error、不再请求（Redis，多副本共享）。
- * 只用于列表；`resolve`（运行时）照常每次请求，失败由降级梯子重试。
- */
-export const LIST_FAILURE_TTL_SECONDS = 15;
-/**
- * How long the "model dropped from the list" warn is not repeated for the same (provider, model,
- * config digest): the list is re-read every {@link MODELS_TTL_SECONDS}, the warn is not.
- */
-const DROPPED_WARN_TTL_SECONDS = 24 * 3600;
-
-/**
- * The shape of a cached model list. 2: every entry carries its normalised `kind` (model platform
- * providers); a format-1 entry has none, and a kernel reading it found no chat model at all.
- */
-const MODELS_CACHE_FORMAT = 2;
-
-// A child sees the org even when it inherits platform config. Scope success, failure and
-// dropped-entry markers together, including a distinct namespace for platform reads.
-function catalogHash(p: ProviderEntry, orgId: string | undefined, hash: string | undefined) {
-  if (!isIsolatedPoint(p.impl)) return hash;
-  return (
-    "isolated-" +
-    createHash("sha256")
-      .update(JSON.stringify([orgId ?? null, hash]))
-      .digest("hex")
-  );
-}
-
-/**
- * The model list's cache key (`@Cacheable` stores it as `cache:<key>`). It carries the
- * plugin version and the digest of the effective config the list was read with (see
- * {@link ProviderRegistry}): after an upgrade (the parameter declarations may have changed) or a
- * config change (models added or removed) every replica validates the new list at once instead of
- * waiting for the old entry's TTL. The digest is only a hash, never config text (no secret in the
- * key). Old keys expire by TTL. Entries without a version / digest (test doubles) use `-`.
- * `f<n>` is the shape of the cached entry ({@link MODELS_CACHE_FORMAT}): a kernel that changes what
- * it caches bumps it, so during a rolling upgrade it never reads a list an older kernel wrote.
- */
-const modelsKey = (p: ProviderEntry, hash: string | undefined) =>
-  `capk:models:${p.plugin}:f${MODELS_CACHE_FORMAT}:${p.version ?? "-"}:${hash ?? "-"}`;
-/**
- * Why a provider's model list failed, as the views report it: the provider's `ModelError` kind
- * (`timeout` too when the kernel's `models.listTimeoutMs` passed), else `unknown`.
- */
-export type ListErrorKind = ModelErrorKind | "unknown";
-
-const MODEL_ERROR_KINDS: ReadonlySet<string> = new Set<ModelErrorKind>([
-  "rate_limited",
-  "overloaded",
-  "server",
-  "timeout",
-  "network",
-  "auth",
-  "invalid_request",
-  "context_overflow",
-  "refusal",
-  "aborted",
-]);
-
-/** The kind of a failed list (the `ProviderListError`'s cause, or a failure marker's value). */
-function listErrorKindOf(cause: unknown): ListErrorKind {
-  if (isModelError(cause)) return cause.kind;
-  if (typeof cause === "string" && MODEL_ERROR_KINDS.has(cause)) return cause as ModelErrorKind;
-  return "unknown";
-}
-
-/** 列表视图的失败标记（{@link LIST_FAILURE_TTL_SECONDS}），与模型列表同样按版本与配置摘要区分。 */
-const listFailedKey = (p: ProviderEntry, hash: string | undefined) =>
-  `capk:models-failed:${p.plugin}:${p.version ?? "-"}:${hash ?? "-"}`;
-const droppedKey = (plugin: string, hash: string | undefined, model: string) =>
-  `capk:models-dropped:${plugin}:${hash ?? "-"}:${model}`;
-
-/**
- * The digest of an org's own copy of the config. `deploymentConfigHash` masks secrets, and a copy
- * usually differs from the platform only by its key, so the org id goes into the digest: a copy
- * never shares the platform's list (or another org's), whose key may see other models.
- */
-const copyHash = (orgId: string, schema: z.ZodTypeAny | undefined, config: unknown) =>
-  createHash("sha256")
-    .update(`${orgId}\0${deploymentConfigHash(schema, config)}`)
-    .digest("hex")
-    .slice(0, 16);
-
-interface ProviderEntry {
-  plugin: string;
-  impl: ModelProvider;
-  version?: string | undefined;
-  /** The platform config's digest (`deploymentConfigHash`), shared by every following org. */
-  configHash?: string | undefined;
-}
-
-/**
- * The host view the registry needs: a subset of `ExtensionRegistry` (version, digest and
- * `current` optional, for test doubles).
- */
-export interface ProviderHost {
-  list(extensionPointName: string): {
-    plugin: string;
-    capability: ExtensionPointRef;
-    impl: unknown;
-    version?: string;
-    configHash?: string;
-  }[];
-  /**
-   * The running instance: its manifest (deployment schema), its platform config and that config
-   * as the extension sees it (what a platform call passes).
-   */
-  current?(
-    plugin: string,
-  ): { manifest: ExtensionManifest; config: unknown; extensionConfig: unknown } | undefined;
-}
-
-const CAPABILITY = "model-provider";
-
-/** The model kinds this kernel knows; another kind (a newer plugin) is listed as `other`. */
-const KNOWN_KINDS: ReadonlySet<string> = new Set<ModelKind>([
-  "chat",
-  "embedding",
-  "rerank",
-  "image_generation",
-  "video_generation",
-  "speech_to_text",
-  "text_to_speech",
-]);
-
-/** A listed model with its kind normalised: absent means `chat`, an unknown kind is `other`. */
-export type KernelModelInfo = Omit<ModelInfo, "kind"> & { kind: ModelKind | "other" };
-
-/**
- * A model of a view that shows disabled models too: the platform view of `listWithStatus` (`disabled`
- * = on the platform's list) and an org's `catalog` (`disabled` = on the org's list). Absent in the
- * enabled-only views.
- */
-export type ListedModelInfo = KernelModelInfo & { disabled?: boolean };
-
-/** A model `resolve` returns: only `chat`, `embedding` and `image_generation` models are callable. */
-export type ResolvedModelInfo = Omit<ModelInfo, "kind"> & {
-  kind: "chat" | "embedding" | "image_generation";
-};
-
-/**
- * The kind a `resolve` caller needs (default `chat`: every streaming caller); `callable` accepts
- * any callable kind (a purpose target checked against the purpose's own kind).
- */
-export type ExpectedKind = "chat" | "embedding" | "image_generation" | "callable";
+export {
+  type ExpectedKind,
+  type KernelModelInfo,
+  LIST_FAILURE_TTL_SECONDS,
+  LIST_MODELS_TIMEOUT,
+  type ListErrorKind,
+  type ListedModelInfo,
+  type OrgProviderState,
+  type PlatformProviderState,
+  type ProviderChatUsability,
+  type ProviderHost,
+  ProviderListError,
+  type ProviderStatus,
+  type ResolvedModelInfo,
+} from "./provider-helpers.js";
 
 const localTitleOrg = Symbol("localTitleOrg");
 
@@ -467,79 +339,6 @@ export async function prepareImageGeneration(
   };
 }
 
-export type PlatformProviderState = "ok" | "error" | "org_configured";
-export type OrgProviderState = "ok" | "error" | "needs_config";
-
-/**
- * A provider's model listing. Configuration states have no models or failure detail:
- * `org_configured` is the platform view of an org-managed connection and `needs_config` means
- * the organization's effective configuration is incomplete.
- */
-export interface ProviderStatus<
-  State extends PlatformProviderState | OrgProviderState = PlatformProviderState | OrgProviderState,
-> {
-  provider: string;
-  plugin: string;
-  status: State;
-  /** In the platform inventory, false when this provider is paused for runtime use. */
-  available?: false;
-  /** The kernel's diagnostic for a failed list. */
-  error?: string;
-  errorKind?: ListErrorKind;
-  models: ListedModelInfo[];
-}
-
-/**
- * Whether a provider gives an agent something to pick in an org ({@link ProviderRegistry.chatUsability}):
- * `usable`, at least one enabled chat model; `list_failed`, its list failed (`errorKind`);
- * `no_chat_models`, it lists but no chat model is on in the org (`orgCanEnable`: a chat model the
- * platform left on is on the org's own disabled list, so an org admin can switch one on).
- */
-export type ProviderChatUsability =
-  | { provider: string; state: "usable" }
-  | { provider: string; state: "list_failed"; errorKind: ListErrorKind }
-  | { provider: string; state: "no_chat_models"; orgCanEnable: boolean };
-
-const positiveInt = (n: unknown): boolean => typeof n === "number" && Number.isInteger(n) && n > 0;
-
-/**
- * Whether an embedding model's info is usable: at least one dimension, every dimension and the
- * limits positive integers, and `defaultDimensions` one of `dimensions`. A model failing this is
- * dropped from the list (every default call on it would fail validation).
- */
-function isValidEmbeddingInfo(e: ModelEmbeddingInfo): boolean {
-  return (
-    Array.isArray(e.dimensions) &&
-    e.dimensions.length > 0 &&
-    e.dimensions.every(positiveInt) &&
-    positiveInt(e.defaultDimensions) &&
-    e.dimensions.includes(e.defaultDimensions) &&
-    positiveInt(e.maxInputTokens) &&
-    positiveInt(e.maxBatch)
-  );
-}
-
-/**
- * 供应商的 `listModels()` 失败（上游不可用等）。仍是 `agent.model_unavailable`，HTTP 调用方照常
- * 得到该错误码；运行时（`runModelStep`）据此类型把它当作可重试的失败交给降级梯子，
- * 与「供应商未安装 / 模型不存在 / 参数声明不合规」（不可重试）区分开。
- */
-export class ProviderListError extends ApiError {
-  constructor(
-    readonly provider: string,
-    cause: unknown,
-  ) {
-    super("agent.model_unavailable", `Model provider ${provider} failed to list its models`);
-    this.name = "ProviderListError";
-    this.cause = cause;
-  }
-}
-
-/** Where a provider's calls for one org (or the platform) go: the call options and list digest. */
-type Target =
-  | { ok: true; call: ModelCallOptions; hash: string | undefined }
-  | { ok: false; reason: "org_configured" | "needs_config" | "not_enabled" };
-
 /**
  * The model provider registry: a provider is an extension that provides `model-provider@2` (the
  * provider's name is the plugin's name).
@@ -584,51 +383,6 @@ export class ProviderRegistry {
   ) {}
 
   /**
-   * `listModels()` with a time limit: a timeout counts as a failure; the provider's call runs on in
-   * the background and its result is dropped. An isolated provider's limit adds the lane cold start
-   * budget ({@link isolatedCallBudget}).
-   */
-  private async listModelsWithTimeout(
-    impl: ModelProvider,
-    call: ModelCallOptions,
-  ): Promise<ModelInfo[]> {
-    // An isolated provider's first listing may wait for its lane to start: as for every
-    // isolated call (#1824), the cold start is outside the configured limit (#1519).
-    const limitMs = this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs;
-    const ms = isolatedCallBudget(impl, limitMs);
-    let timer: NodeJS.Timeout | undefined;
-    const controller = isIsolatedPoint(impl) ? new AbortController() : undefined;
-    const options = controller
-      ? {
-          ...call,
-          signal: controller.signal,
-          [MODEL_RESOLUTION]: {
-            ...(call.orgId === undefined
-              ? { scope: "platform" as const }
-              : { scope: "org" as const, orgId: call.orgId }),
-            deadline: performance.now() + ms,
-            limitMs,
-          } satisfies ModelResolution,
-        }
-      : call;
-    const call$ = Promise.resolve().then(() => impl.listModels(options));
-    call$.catch(() => {});
-    try {
-      return await Promise.race([
-        call$,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller?.abort(new DOMException("Model listing expired", "TimeoutError"));
-            reject(new ModelError("timeout", `listModels timed out after ${ms}ms`));
-          }, ms);
-        }),
-      ]);
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /**
    * Whether a model provider is usable in `orgId` (org readiness, web-order spec §3.8,
    * `ReadinessService`), from extension state, platform policy, org switches and config: never calls
    * a vendor, so a provider whose vendor is down still counts. True when a provider loaded on this
@@ -652,69 +406,19 @@ export class ProviderRegistry {
     return this.availability.allows("model-provider", provider);
   }
 
-  /** One implementation per plugin, in the order plugins first appear; another major is ignored. */
   private providers(): ProviderEntry[] {
-    const chosen = new Map<string, ProviderEntry>();
-    for (const p of this.host.list(CAPABILITY)) {
-      if (parseExtensionPoint(p.capability).major !== 2) {
-        this.log?.warn("unsupported model-provider major version; ignored", {
-          provider: p.plugin,
-          capability: p.capability,
-        });
-        continue;
-      }
-      if (chosen.has(p.plugin)) continue;
-      chosen.set(p.plugin, {
-        plugin: p.plugin,
-        impl: p.impl as ModelProvider,
-        version: p.version,
-        configHash: p.configHash,
-      });
-    }
-    return [...chosen.values()];
+    return collectProviders(this.host, this.log);
   }
 
-  /**
-   * The call options and list digest of `p` for `orgId`, or for the platform when `orgId` is
-   * undefined (the admin view). An org: its effective config (not valid -> `needs_config`); the
-   * platform's digest while it follows the platform, a per-org one for its copy.
-   * Isolated listings also bind the scope. The platform: its
-   * own config (a required overridable field left empty -> `org_configured`). `on`: the
-   * extensions enabled in the org (`ModelEnablement.enabledIn`); a provider not in it ->
-   * `not_enabled`. Unused for the platform.
-   */
-  private async target(
+  private target(
     p: ProviderEntry,
     orgId: string | undefined,
     on: ReadonlySet<string> = new Set(),
-  ): Promise<Target> {
-    const inst = this.host.current?.(p.plugin);
-    const schema = inst?.manifest.config?.deployment as z.ZodTypeAny | undefined;
-    if (orgId === undefined) {
-      if (schema && missingOverridable(schema, inst?.config).length > 0) {
-        return { ok: false, reason: "org_configured" };
-      }
-      return {
-        ok: true,
-        call: { config: inst?.extensionConfig },
-        hash: catalogHash(p, orgId, p.configHash),
-      };
-    }
-    if (!on.has(p.plugin)) return { ok: false, reason: "not_enabled" };
-    const eff = await this.effective.get(orgId, p.plugin);
-    if (!eff.ok) return { ok: false, reason: "needs_config" };
-    return {
-      ok: true,
-      call: { orgId, config: eff.config },
-      hash: catalogHash(
-        p,
-        orgId,
-        eff.source === "platform" ? p.configHash : copyHash(orgId, schema, eff.config),
-      ),
-    };
+  ): Promise<ProviderTarget> {
+    return resolveProviderTarget(this.host, this.effective, p, orgId, on);
   }
 
-  private models(p: ProviderEntry, t: Target & { ok: true }): Promise<KernelModelInfo[]> {
+  private models(p: ProviderEntry, t: ProviderTarget & { ok: true }): Promise<KernelModelInfo[]> {
     return this.validatedModels(modelsKey(p, t.hash), p, t.call, t.hash);
   }
 
@@ -727,44 +431,32 @@ export class ProviderRegistry {
     hash: string | undefined,
   ): Promise<KernelModelInfo[]> {
     const { plugin: provider, impl } = p;
+    const limitMs = this.listTimeoutOverride ?? this.config.get().models.listTimeoutMs;
     let models: ModelInfo[];
     try {
-      models = await this.listModelsWithTimeout(impl, call);
+      models = await listModelsWithTimeout(impl, call, limitMs);
     } catch (err) {
       throw new ProviderListError(provider, err);
     }
+    const hasEmbed = typeof impl.embed === "function";
     const out: KernelModelInfo[] = [];
     for (const m of models) {
-      const kind: ModelKind | "other" =
-        m.kind === undefined ? "chat" : KNOWN_KINDS.has(m.kind) ? m.kind : "other";
-      let problem: string | undefined;
-      let cause: unknown;
-      if (kind === "chat") {
-        try {
-          assertValidDeclarations(provider, m.parameters);
-        } catch (err) {
-          problem = "invalid parameter declarations";
-          cause = err;
-        }
-      } else if (kind === "embedding") {
-        if (!m.embedding) problem = "an embedding model without embedding info";
-        else if (!isValidEmbeddingInfo(m.embedding)) problem = "malformed embedding info";
-        else if (typeof impl.embed !== "function") {
-          problem = "an embedding model from a provider without embed";
-        }
-      } else if (kind === "image_generation") {
-        // absent info (or a provider without generateImage) stays listed, list-only
-        if (m.imageGeneration !== undefined && !isValidImageGenerationInfo(m.imageGeneration)) {
-          problem = "malformed image generation info";
-        }
-      }
-      if (problem !== undefined) {
-        await this.warnDropped(provider, m.id, hash, problem, cause);
+      const checked = validateListedModel(provider, hasEmbed, m);
+      if (!checked.ok) {
+        await warnDroppedModel(
+          this.kv,
+          this.log,
+          provider,
+          m.id,
+          hash,
+          checked.problem,
+          checked.cause,
+        );
         continue;
       }
-      // an invalid cache declaration never drops the model: the kernel treats it as not caching
-      // (trustedCache) and says so once per list load (idle compaction spec §9.2)
-      const cacheProblem = kind === "chat" ? validateModelCache(m.cache) : null;
+      // An invalid cache declaration never drops the model: the kernel treats it as not caching
+      // (trustedCache) and says so once per list load (idle compaction spec §9.2).
+      const cacheProblem = checked.kind === "chat" ? validateModelCache(m.cache) : null;
       if (cacheProblem !== null) {
         this.log?.warn("model cache declaration invalid; treated as not caching", {
           provider,
@@ -772,50 +464,29 @@ export class ProviderRegistry {
           problem: cacheProblem,
         });
       }
-      out.push({ ...m, kind });
+      out.push({ ...m, kind: checked.kind });
     }
     return out;
   }
 
-  /** One warn per (provider, model, config digest) within {@link DROPPED_WARN_TTL_SECONDS}. */
-  private async warnDropped(
-    provider: string,
-    model: string,
-    hash: string | undefined,
-    problem: string,
-    cause: unknown,
-  ): Promise<void> {
-    const key = droppedKey(provider, hash, model);
-    if ((await this.kv.get(key)) !== null) return;
-    await this.kv.set(key, "1", "EX", DROPPED_WARN_TTL_SECONDS);
-    this.log?.warn("model dropped from the provider's list", {
-      provider,
-      model,
-      problem,
-      ...(cause !== undefined && { err: cause }),
-    });
-  }
-
   /**
-   * 每个供应商及其模型（按插件加载顺序），for `orgId`：列模型失败或在该组织需要配置的供应商跳过。Only
-   * enabled models (neither the platform nor the org disabled them, spec B §5.3), optionally of
-   * one `kind`.
+   * Each provider and its models (in plugin load order) for `orgId`: providers that failed to list
+   * or need configuration in the org are skipped. Only enabled models (neither the platform nor the
+   * org disabled them, spec B §5.3), optionally of one `kind`.
    */
   async list(
     orgId: string,
     opts: { kind?: ModelKind | "other" } = {},
   ): Promise<{ provider: string; models: KernelModelInfo[] }[]> {
-    return (await this.listWithStatus(orgId)).flatMap((p) =>
-      p.status === "ok"
-        ? [
-            {
-              provider: p.provider,
-              models:
-                opts.kind === undefined ? p.models : p.models.filter((m) => m.kind === opts.kind),
-            },
-          ]
-        : [],
-    );
+    return (await this.listWithStatus(orgId)).flatMap((p) => {
+      if (p.status !== "ok") return [];
+      return [
+        {
+          provider: p.provider,
+          models: opts.kind === undefined ? p.models : p.models.filter((m) => m.kind === opts.kind),
+        },
+      ];
+    });
   }
 
   /**
@@ -829,12 +500,7 @@ export class ProviderRegistry {
       this.enablement.disabled(null),
       this.enablement.disabled(orgId),
     ]);
-    return statuses.map((p) => ({
-      ...p,
-      models: p.models
-        .filter((m) => !platform.has(modelKey(p.provider, m.id)))
-        .map((m) => ({ ...m, disabled: org.has(modelKey(p.provider, m.id)) })),
-    }));
+    return applyOrgCatalogEnablement(statuses, platform, org);
   }
 
   /**
@@ -845,23 +511,7 @@ export class ProviderRegistry {
    * listed (the {@link hasProvider} gate); the others are left out, never called.
    */
   async chatUsability(orgId: string): Promise<ProviderChatUsability[]> {
-    const out: ProviderChatUsability[] = [];
-    for (const p of await this.catalog(orgId)) {
-      if (p.status === "error") {
-        if (p.errorKind !== undefined) {
-          out.push({ provider: p.provider, state: "list_failed", errorKind: p.errorKind });
-        }
-        continue;
-      }
-      if (p.status !== "ok") continue;
-      const chat = p.models.filter((m) => m.kind === "chat");
-      out.push(
-        chat.some((m) => !m.disabled)
-          ? { provider: p.provider, state: "usable" }
-          : { provider: p.provider, state: "no_chat_models", orgCanEnable: chat.length > 0 },
-      );
-    }
-    return out;
+    return toChatUsability(await this.catalog(orgId));
   }
 
   /**
@@ -878,16 +528,7 @@ export class ProviderRegistry {
       this.enablement.disabled(null),
       orgId === undefined ? Promise.resolve(new Set<string>()) : this.enablement.disabled(orgId),
     ]);
-    return statuses.map((p) => ({
-      ...p,
-      models:
-        orgId === undefined
-          ? p.models.map((m) => ({ ...m, disabled: platform.has(modelKey(p.provider, m.id)) }))
-          : p.models.filter((m) => {
-              const key = modelKey(p.provider, m.id);
-              return !platform.has(key) && !org.has(key);
-            }),
-    }));
+    return applyListEnablement(statuses, orgId, platform, org);
   }
 
   /**
@@ -937,29 +578,9 @@ export class ProviderRegistry {
         },
       ),
     );
-    return settled.map((r, i): ProviderStatus => {
+    return settled.map((r, i) => {
       const { p, available } = providers[i] as (typeof providers)[number];
-      const provider = p.plugin;
-      const base = {
-        provider,
-        plugin: provider,
-        ...(available ? {} : { available: false as const }),
-      };
-      if (r.status === "fulfilled") {
-        if (typeof r.value === "string") {
-          return { ...base, status: r.value, models: [] };
-        }
-        return { ...base, status: "ok", models: r.value };
-      }
-      this.log?.warn("model provider listModels failed; skipped", { provider, err: r.reason });
-      const error =
-        r.reason instanceof ApiError
-          ? r.reason.message
-          : `Model provider ${provider} failed to list its models`;
-      const errorKind = listErrorKindOf(
-        r.reason instanceof ProviderListError ? r.reason.cause : r.reason,
-      );
-      return { ...base, status: "error", error, errorKind, models: [] };
+      return settledToProviderStatus(p.plugin, available, r, this.log);
     });
   }
 
@@ -976,19 +597,7 @@ export class ProviderRegistry {
     const instance = assertTitleMapping && this.host.current?.(ref.provider);
     const { p, t, info } = await this.lookup(orgId, ref, opts.kind ?? "chat");
     const budgets = this.budgets;
-    const config = isIsolatedPoint(p.impl) ? this.config.get() : undefined;
-    const call = config
-      ? {
-          ...t.call,
-          [MODEL_RESOLUTION]: {
-            scope: "org",
-            orgId,
-            info: structuredClone(info),
-            mediaBytes: config.attachments.requestMediaBytes,
-            idleMs: config.runtime.streamIdleMs,
-          } satisfies ModelResolution,
-        }
-      : t.call;
+    const call = buildIsolatedModelCall(p.impl, t.call, orgId, info, () => this.config.get());
     return {
       provider: bindProvider(
         p.impl,
@@ -1052,7 +661,7 @@ export class ProviderRegistry {
     orgId: string | undefined,
     ref: ModelRef,
     kind: ExpectedKind,
-  ): Promise<{ p: ProviderEntry; t: Target & { ok: true }; info: ResolvedModelInfo }> {
+  ): Promise<{ p: ProviderEntry; t: ProviderTarget & { ok: true }; info: ResolvedModelInfo }> {
     const unavailable = () =>
       new ApiError(
         "agent.model_unavailable",
@@ -1076,11 +685,7 @@ export class ProviderRegistry {
     if (!t.ok) {
       throw new ApiError(
         "agent.model_unavailable",
-        t.reason === "org_configured"
-          ? `Model provider ${ref.provider} is configured by each organization`
-          : t.reason === "not_enabled"
-            ? `Model provider ${ref.provider} is not enabled in this organization`
-            : `Model provider ${ref.provider} needs configuration in this organization`,
+        unavailableTargetMessage(ref.provider, t.reason),
       );
     }
     await this.assertProviderAvailable(ref.provider);
