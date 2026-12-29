@@ -23,7 +23,10 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conversationTopic } from "../../src/conversations/event-log.js";
-import { externalCallJob } from "../../src/conversations/external/external-calls.js";
+import {
+  EXTERNAL_CALL_JOBS,
+  externalCallJob,
+} from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
 import {
@@ -1612,6 +1615,30 @@ async function checkLocalRead(
   });
 }
 
+function stopIntents(source: KernelSchemaDb, conversationId: string) {
+  return source
+    .selectFrom("local_stop_intents")
+    .select(["message_seq", "click_seq"])
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .orderBy("message_seq")
+    .execute();
+}
+
+// Model the relay deleting the row before the worker acts. Do this in the
+// writer's transaction to keep the real worker from racing the assertions.
+async function relayStop(via: TestKernel, conversationId: string) {
+  const reader = via.app.get(KernelDb);
+  await stopInTx(reader, via.app.get(OutboxService), orgId, conversationId);
+  const { numDeletedRows } = await reader
+    .deleteFrom("outbox")
+    .where("org_id", "=", orgId)
+    .where("job_name", "=", EXTERNAL_CALL_JOBS.stop)
+    .where(sql<string>`data->>'conversationId'`, "=", conversationId)
+    .executeTakeFirst();
+  expect(numDeletedRows).toBe(1n);
+}
+
 it("pins the admitted authority and refuses stale or interrupted local reads", async () => {
   const choices = { model: "opus", effort: "high" };
   const { launch, conversationId, terminal, received } = await firstExchange(choices);
@@ -1716,9 +1743,24 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
       await sql`ROLLBACK TO SAVEPOINT before_change`.execute(reader.db);
     }
     expect(await read()).toEqual(expected);
-    await stopInTx(reader, a.app.get(OutboxService), orgId, conversationId);
-    expect(await read(), "Stop targets the open turn").toBeNull();
+    await relayStop(a, conversationId);
+    expect(await read(), "Stop after relay").toBeNull();
+    await relayStop(a, conversationId);
+    expect(await stopIntents(reader.db, conversationId)).toHaveLength(1);
+    await sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
+      SELECT org_id,id,last_seq+1,'external_turn','{"state":"failed","code":"target_unavailable"}'
+      FROM capybara.conversations WHERE ${id}`.execute(reader.db);
+    expect(await read(), "unattributed failure cannot settle Stop").toBeNull();
+
+    // Another Stop can target a queued interrupt before it has a host decision.
+    await sql`${conversation} SET last_seq=last_seq+2 WHERE ${id}`.execute(reader.db);
+    await sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
+      SELECT org_id,id,last_seq,'external_user_message',${JSON.stringify({ messageId: randomUUID(), text: "next", interrupt: true, deliverySeq: 2 })}::jsonb
+      FROM capybara.conversations WHERE ${id}`.execute(reader.db);
+    await relayStop(a, conversationId);
+    expect(await stopIntents(reader.db, conversationId)).toHaveLength(2);
   });
+  expect(await stopIntents(db, conversationId), "rollback").toEqual([]);
   expect(await latestLaunch(conversationId)).toEqual(evidence);
   expect(received).toHaveLength(1);
 });
@@ -1734,9 +1776,18 @@ it("reads verified idle and pins the next turn across replicas despite a late co
     .where("id", "=", conversationId)
     .executeTakeFirstOrThrow();
   const priorStop = externalCallJob({ orgId, conversationId, call: "stop", seq: Number(last_seq) });
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(() => relayStop(a, conversationId)),
+  );
+  expect(await stopIntents(db, conversationId)).toHaveLength(1);
   await append([terminal], b);
   const expected = { treeId, placementId, model: null, effort: null };
-  await checkLocalRead(a, launch, async (_, read) => {
+  await checkLocalRead(a, launch, async (reader, read) => {
+    expect(await read()).toMatchObject({ ...expected, turnId: null });
+    await relayStop(a, conversationId);
+    expect(await stopIntents(reader.db, conversationId), "late click on a finished turn").toEqual(
+      [],
+    );
     expect(await read()).toMatchObject({ ...expected, turnId: null });
   });
   const sent = await first({
@@ -1758,8 +1809,10 @@ it("reads verified idle and pins the next turn across replicas despite a late co
   );
   await checkLocalRead(b, launch, async (reader, read) => {
     expect(await read()).toMatchObject({ ...expected, turnId });
+    await sql`SAVEPOINT before_legacy_stop`.execute(reader.db);
     expect(await b.app.get(OutboxService).add(priorStop)).toBe(true);
     expect(await read(), "Stop targets the completed turn").toMatchObject({ ...expected, turnId });
+    await sql`ROLLBACK TO SAVEPOINT before_legacy_stop`.execute(reader.db);
     // The event display limit can hide the terminal, leaving only the closed admission.
     await reader
       .deleteFrom("conversation_events")
@@ -1771,6 +1824,13 @@ it("reads verified idle and pins the next turn across replicas despite a late co
       ...expected,
       turnId,
     });
+    await sql`SAVEPOINT before_new_stop`.execute(reader.db);
+    await relayStop(b, conversationId);
+    const pending = await stopIntents(reader.db, conversationId);
+    expect(pending).toHaveLength(1);
+    expect(Number(pending[0]?.message_seq)).toBeGreaterThan(Number(last_seq));
+    expect(await read(), "only the new Stop remains").toBeNull();
+    await sql`ROLLBACK TO SAVEPOINT before_new_stop`.execute(reader.db);
     await reader
       .updateTable("conversations")
       .set({ external_delivered_seq: 1 })

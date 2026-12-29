@@ -666,6 +666,14 @@ export interface ConversationOutputReadsTable {
   read_seq: Int8;
 }
 
+/** 0315: one Stop position per clicked local message, independent of outbox delivery. */
+export interface LocalStopIntentsTable {
+  org_id: string;
+  conversation_id: string;
+  message_seq: Int8;
+  click_seq: Int8;
+}
+
 /** 0006_conversations.sql: append-only conversation event log. */
 export interface ConversationEventsTable {
   conversation_id: string;
@@ -3046,6 +3054,7 @@ export interface KernelDatabase {
   agent_members: AgentMembersTable;
   conversations: ConversationsTable;
   conversation_events: ConversationEventsTable;
+  local_stop_intents: LocalStopIntentsTable;
   conversation_output_reads: ConversationOutputReadsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;

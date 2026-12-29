@@ -26,6 +26,7 @@ import {
   ownedExternal,
   requestItemKey,
 } from "../external-calls.js";
+import { stoppedTurnFinishedAt } from "./delivery-local.js";
 import {
   externalEnded,
   type LiveExternalRow,
@@ -372,6 +373,25 @@ export async function stopInTx(
   orgId: string,
   conversationId: string,
 ): Promise<void> {
-  const { lastSeq: seq } = await lockLiveConversation(db, orgId, conversationId);
+  const { lastSeq: seq, external } = await lockLiveConversation(db, orgId, conversationId);
+  if (external?.extension === "local-agents") {
+    // Prune only proven completions under the conversation lock. Stop may target a
+    // queued interrupt before its admission exists, or be retried after another click.
+    await sql`
+      DELETE FROM capybara.local_stop_intents s
+      WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
+        AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
+    `.execute(db.db);
+    await sql`
+      INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, click_seq)
+      SELECT org_id, conversation_id, seq, ${seq}
+      FROM capybara.conversation_events
+      WHERE org_id=${orgId} AND conversation_id=${conversationId}
+        AND type='external_user_message' AND seq<=${seq}
+        AND NOT ${stoppedTurnFinishedAt(orgId, conversationId, seq)}
+      ORDER BY seq DESC LIMIT 1
+      ON CONFLICT (org_id, conversation_id, message_seq) DO UPDATE SET click_seq=excluded.click_seq
+    `.execute(db.db);
+  }
   await outbox.add(externalCallJob({ orgId, conversationId, call: "stop", seq }));
 }
