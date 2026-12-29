@@ -1,5 +1,12 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.84
+
+### Patch Changes
+
+- 5c6f7cd: Preserve matching local service evidence during macOS startup cleanup when a prior preparation exists. Recovery remains disabled. The device still requires existing stop receipts before retiring pending work.
+- 0e25d9f: Validate fragmented replies for local session command and goal reads with bounded buffering. The private read channel remains disabled until both endpoints can negotiate it.
+
 ## 0.1.0-rc.83
 
 ### Patch Changes
