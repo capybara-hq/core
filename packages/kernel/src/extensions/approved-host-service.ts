@@ -152,13 +152,15 @@ const localGrant = z.strictObject({
   sha512: z.string().regex(/^[0-9a-f]{128}$/),
 });
 
+export type LocalSessionGrant = z.infer<typeof localGrant>;
+
 /** An active read needs the target and host permissions of the very same review.
  * Compare JSONB directly so a malformed stamp cannot be coerced into a generation. */
 export async function approvedLocalSessionPlacement<T extends Revision>(
   db: KernelSchemaDb,
   orgId: string,
   placement: RawBuilder<T>,
-): Promise<{ placement: T; grant: z.infer<typeof localGrant> } | undefined> {
+): Promise<{ placement: T; grant: LocalSessionGrant } | undefined> {
   const columns = sql`,jsonb_build_object(
     'generation',g.generation,'realm',target.local_read_grant->'realm',
     'sha256',g.package_sha,'version',g.version,'sha512',g.sha512) AS grant_identity,
