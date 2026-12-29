@@ -347,9 +347,16 @@ it("erases only the subject's local launch and protects foreign evidence before 
     resume: null,
   });
   const kept = launch("launch-two", other);
+  const keptOptions = { model: "model-b", effort: "high" };
   await db
     .insertInto("device_local_launches")
-    .values([launch("launch-one", subject), kept])
+    .values([
+      {
+        ...launch("launch-one", subject),
+        launch_options: JSON.stringify({ model: "model-a", effort: "low" }),
+      },
+      { ...kept, launch_options: JSON.stringify(keptOptions) },
+    ])
     .execute();
   const residual = () =>
     asPlatform("verify local launch cleanup", () => accountResidual(db, subject));
@@ -364,7 +371,7 @@ it("erases only the subject's local launch and protects foreign evidence before 
   expect(await residual()).toBeUndefined();
   const rows = () =>
     db.selectFrom("device_local_launches").selectAll().where("org_id", "=", orgId).execute();
-  expect(await rows()).toEqual([kept]);
+  expect(await rows()).toEqual([{ ...kept, launch_options: keptOptions }]);
   await db.deleteFrom("conversations").where("org_id", "=", orgId).execute();
   expect(await rows()).toEqual([]);
 });
