@@ -17,6 +17,10 @@
 .cb-detail-band-content {
   margin-top: var(--cb-space-4);
 }
+/* Leave room for the outer focus ring and fractional scroll rounding in either tab direction. */
+.cb-detail-band-content .cb-btn {
+  scroll-margin-block: var(--cb-space-2);
+}
 /* The band-shaped skeleton of a loading band page: the loaded band's height, so nothing jumps. */
 .cb-detail-band-skeleton {
   display: flex;
