@@ -183,6 +183,17 @@
       margin-bottom: calc(var(--cb-space-3) - var(--cb-space-6));
     }
   }
+
+  /* Search fills the space left by the filter, or the entire row when the filter wraps. */
+  :root:not([data-shell], [data-native-nav]) .cb-template[data-template="ListPage"] {
+    & .cb-list-compact-search {
+      max-width: none;
+    }
+    & .cb-list-compact-bar > .cb-segmented {
+      flex: 0 1 auto;
+      max-width: max-content;
+    }
+  }
 }
 
 /* Touch targets own their full row. The visible surfaces use the Web control sizes. */
@@ -291,14 +302,9 @@
     & .cb-list-compact-bar:has(> .cb-segmented) {
       row-gap: var(--cb-space-3);
     }
-    & .cb-list-compact-search {
-      max-width: none;
-    }
     & .cb-list-compact-bar > .cb-segmented {
       height: var(--cb-list-surface);
       margin-block: var(--cb-list-slack);
-      flex: 0 1 auto;
-      max-width: max-content;
     }
     & .cb-list-compact-bar > .cb-segmented > .cb-seg {
       margin-block: calc(-1px - var(--cb-list-slack));
