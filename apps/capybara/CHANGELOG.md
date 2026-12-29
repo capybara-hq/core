@@ -1,5 +1,12 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.280
+
+### Patch Changes
+
+- 813caaf: Lighten the sidebar and soften the current item highlight in the built-in light theme. Update the SDK theme defaults to match.
+- bbbb8d0: Compact the organization switcher in the full sidebar and place the super admin console link between the account and theme controls.
+
 ## 0.1.0-rc.279
 
 ### Patch Changes
