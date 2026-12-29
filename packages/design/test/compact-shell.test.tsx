@@ -514,6 +514,30 @@ describe("the native drawer from the menu button", () => {
     await waitFor(() => expect(document.activeElement === menu).toBe(true));
   });
 
+  it.each([390, 840, 841])(
+    "returns from the drawer's portalled search to the current shell at %i",
+    async (width) => {
+      const media = matchMediaFor(390);
+      window.matchMedia = media.matchMedia;
+      const { container } = render(shell({ drawer: drawerData() }));
+      const menu = menuButton();
+      if (!menu) throw new Error("Missing drawer trigger");
+      menu.focus();
+      await userEvent.keyboard("{Enter}");
+      const search = within(drawerEl() as HTMLElement).getByRole("button", { name: /^搜索/ });
+      search.focus();
+      await userEvent.keyboard("{Enter}test");
+      expect(drawerEl()).toBeNull();
+      act(() => media.resize(width));
+      const destination =
+        width === 390 ? menu : container.querySelector('.cb-sidebar [data-part="search"]');
+      expect(destination).not.toBeNull();
+      expect(document.querySelector<HTMLInputElement>("[cmdk-input]")?.value).toBe("test");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement === destination).toBe(true));
+    },
+  );
+
   it("moves browser search to the drawer on compact and opens the palette", async () => {
     const media = matchMediaFor(840);
     window.matchMedia = media.matchMedia;

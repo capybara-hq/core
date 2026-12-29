@@ -103,8 +103,8 @@ export function Palette({
   emptyText,
   emptyAction,
   notice,
-  captureEscapeFallback,
-}: PaletteProps & { captureEscapeFallback?: () => (() => void) | undefined }) {
+  escapeFallback,
+}: PaletteProps & { escapeFallback?: () => void }) {
   const fallback = useRef<(() => void) | undefined>(undefined);
   const escaped = useRef(false);
   const t = useDesignT();
@@ -137,7 +137,7 @@ export function Palette({
           onOpenAutoFocus={() => {
             focusReturn.capture();
             escaped.current = false;
-            fallback.current = captureEscapeFallback?.();
+            fallback.current = escapeFallback;
           }}
           onEscapeKeyDown={() => {
             escaped.current = true;
