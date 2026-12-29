@@ -1,5 +1,13 @@
-import { expect, it } from "vitest";
+import {
+  DEVICE_ACCESS_KEY_PREFIX,
+  DEVICE_HOST_KEY_PREFIX,
+  type DeviceServiceSpec,
+} from "@capybara-hq/plugin-sdk";
+import { expect, it, vi } from "vitest";
+import { createDeviceAccessApis } from "../../src/ctx/create-ctx/device-access.js";
+import type { DeviceAccessCaller } from "../../src/device-access/device-access.service.js";
 import { offeredDecision, refusalState } from "../../src/device-access/host-decisions.js";
+import { hostPlan, unpack } from "../../src/device-access/host-intents.js";
 import { coversLocalAgent } from "../../src/device-access/host-scope.js";
 import { localRequest } from "../../src/device-access/local-admissions.js";
 import { launchOptions } from "../../src/device-access/local-launches.js";
@@ -191,4 +199,114 @@ it.each(["model", "effort"] as const)("bounds effective %s in well-formed UTF-8 
   expect(start(limit)?.[field]).toBe(limit);
   for (const value of ["", " \t\u3000", "a\0b", "\ud800", "\udfff", `${limit}x`])
     expect(() => start(value)).toThrow(expect.objectContaining({ code: "invalid_request" }));
+});
+
+const localSpec: DeviceServiceSpec = {
+  name: "agents",
+  host: true,
+  runtime: "node",
+  entry: "index.js",
+  args: [],
+  files: { "index.js": Buffer.from("test") },
+};
+const keys = [
+  `${DEVICE_ACCESS_KEY_PREFIX}agents`,
+  `${DEVICE_HOST_KEY_PREFIX}agents`,
+  "provides:conversation-target@1",
+];
+function localCalls(inProcess?: boolean, name = "local-agents", leased = true) {
+  const state = {
+    status: "approved",
+    generation: 1,
+    serving: new Set(keys),
+    hostNoIsolation: false,
+  };
+  const lease = {
+    current: () => state,
+    confirmedAllows: vi.fn((key: string) => state.serving.has(key)),
+  };
+  const revoked = vi.fn(async (_key: string) => {});
+  const ensureHostService = vi.fn(async (_caller: DeviceAccessCaller) => ({ state: "running" }));
+  const api = createDeviceAccessApis(
+    { deviceAccess: () => ({ ensureHostService }) } as never,
+    name,
+    {} as never,
+    { deviceAccess: { services: ["agents"], hostServices: ["agents"] } },
+    { sha256: "a".repeat(64), ...(inProcess !== undefined && { inProcess }) },
+    {
+      lease: leased ? lease : undefined,
+      revoked,
+      lifecycleSignal: new AbortController().signal,
+    } as never,
+    { isDisposing: () => false } as never,
+  ).deviceAccessApi;
+  async function ensure(service = "agents") {
+    const forged = { localReadGrant: { generation: 99, realm: "in-process" } };
+    await api?.ensureHostService({ ...forged } as never, {
+      ...localSpec,
+      ...forged,
+      name: service,
+    });
+    const caller = ensureHostService.mock.calls.at(-1)?.[0];
+    if (!caller) throw new Error("Host call missing");
+    return caller;
+  }
+  return { state, lease, ensure, revoked };
+}
+it.each([true, false])(
+  "preserves the confirmed local caller across consent and rotation (inProcess=%s)",
+  async (inProcess) => {
+    const { state, ensure, revoked } = localCalls(inProcess);
+    if (inProcess) state.serving.add("execution.full-access:server");
+    revoked.mockImplementationOnce(async () => {
+      state.generation = 2;
+    });
+    const caller = await ensure();
+    const proof = { generation: 2, realm: inProcess ? "in-process" : "isolated" };
+    expect(caller.localReadGrant).toEqual(proof);
+    const approved = JSON.stringify(hostPlan(caller, localSpec));
+    state.generation = 3;
+    state.status = "partially_revoked";
+    expect((await ensure()).localReadGrant?.generation).toBe(3);
+    const rotated = unpack(JSON.parse(approved));
+    expect(hostPlan(rotated.caller, rotated.spec).caller.localReadGrant).toEqual(proof);
+  },
+);
+it("omits unverifiable local caller evidence without blocking ordinary host service", async () => {
+  const { state, lease, ensure } = localCalls(false);
+  for (const key of keys) {
+    state.serving.delete(key);
+    expect(await ensure()).not.toHaveProperty("localReadGrant");
+    state.serving.add(key);
+  }
+  for (const generation of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    state.generation = generation;
+    expect(await ensure()).not.toHaveProperty("localReadGrant");
+  }
+  state.generation = 1;
+  state.status = "retired";
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
+  state.status = "approved";
+  lease.confirmedAllows.mockReturnValue(false);
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
+
+  expect(await localCalls().ensure()).not.toHaveProperty("localReadGrant");
+  expect(await localCalls(false, "another").ensure()).not.toHaveProperty("localReadGrant");
+  expect(await localCalls(false).ensure("other")).not.toHaveProperty("localReadGrant");
+});
+
+it("keeps legacy plans without a lease unproven through replay", async () => {
+  const caller = await localCalls(false, "local-agents", false).ensure();
+  expect(caller).not.toHaveProperty("localReadGrant");
+  const legacy = unpack(JSON.parse(JSON.stringify(hostPlan(caller, localSpec))));
+  expect(hostPlan(legacy.caller, legacy.spec).caller).not.toHaveProperty("localReadGrant");
+});
+
+it("requires current server full access even on a host without isolation", async () => {
+  const { state, ensure, lease } = localCalls(true);
+  state.hostNoIsolation = true;
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
+  state.serving.add("execution.full-access:server");
+  lease.confirmedAllows.mockImplementation((key) => key !== "execution.full-access:server");
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
 });

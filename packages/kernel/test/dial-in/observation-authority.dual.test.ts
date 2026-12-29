@@ -13,6 +13,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { LocalObservationProjection } from "../../src/conversations/external/local-observation-projection.js";
 import { confirmTree } from "../../src/devices/grant-lifecycle.js";
 import {
+  readLocalSessionPlacement,
   readObservationService,
   revalidateObservationService,
 } from "../../src/dial-in/observation-authority.js";
@@ -52,7 +53,9 @@ const plugin = "local-agents";
 const provider = "device-local";
 const hostKey = `${DEVICE_HOST_KEY_PREFIX}agents`;
 const accessKey = `${DEVICE_ACCESS_KEY_PREFIX}agents`;
+const targetKey = "provides:conversation-target@1";
 const keys = [hostKey, accessKey, fullAccessKey("device")];
+const readKeys = [...keys, targetKey];
 const sha256 = "a".repeat(64);
 const sha512 = "b".repeat(128);
 const version = "1.0.0";
@@ -76,7 +79,7 @@ beforeAll(async () => {
   orgId = await createOrg(await session(a, "owner"));
   await enableExtensions(db.pool, orgId, plugin, provider);
   await withOrgScope(orgId, async () => {
-    await install(plugin, sha256, sha512, keys);
+    await install(plugin, sha256, sha512, readKeys);
     await install(provider, "c".repeat(64), "d".repeat(128), [
       dialKey,
       "provides:device-provider@2",
@@ -100,25 +103,7 @@ async function install(plugin: string, sha256: string, sha512: string, keys: str
       source_ref: "test",
     })
     .execute();
-  await db
-    .insertInto("extension_revision_grants")
-    .values({
-      plugin,
-      version,
-      sha512,
-      generation: 1,
-      keys: JSON.stringify(keys),
-      purposes: JSON.stringify(keys.map((key) => ({ key, zh: "测试", en: "Fixture" }))),
-      purposes_digest: "0".repeat(64),
-      realms: JSON.stringify(keys.includes(hostKey) ? { device: [hostKey] } : {}),
-      review_hash: "fixture",
-      approval_scope: "all",
-      source: "review",
-      authority: "super_admin",
-      publisher_evidence: "none",
-      approved_by: null,
-    })
-    .execute();
+  await approve(plugin, sha512, keys, 1);
   await db
     .insertInto("extension_installs")
     .values({
@@ -130,6 +115,28 @@ async function install(plugin: string, sha256: string, sha512: string, keys: str
       approved_version: version,
       approved_sha512: sha512,
       approved_generation: 1,
+    })
+    .execute();
+}
+
+async function approve(plugin: string, sha512: string, keys: string[], generation: number) {
+  await db
+    .insertInto("extension_revision_grants")
+    .values({
+      plugin,
+      version,
+      sha512,
+      generation,
+      keys: JSON.stringify(keys),
+      purposes: JSON.stringify(keys.map((key) => ({ key, zh: "测试", en: "Fixture" }))),
+      purposes_digest: "0".repeat(64),
+      realms: JSON.stringify(keys.includes(hostKey) ? { device: [hostKey] } : {}),
+      review_hash: "fixture",
+      approval_scope: "all",
+      source: "review",
+      authority: "super_admin",
+      publisher_evidence: "none",
+      approved_by: null,
     })
     .execute();
 }
@@ -161,11 +168,12 @@ async function fixture() {
     .select("digest")
     .where("placement_id", "=", placementId)
     .executeTakeFirstOrThrow();
-  const plan = (caller: object) =>
+  const plan = (caller: object, overrides: object = {}) =>
     JSON.stringify({
       caller: { extension: plugin, services: ["agents"], hostServices: ["agents"], ...caller },
       digest,
       service: "local-agents.agents",
+      ...overrides,
     });
   await placement()
     .set({ spec: plan({ sha256 }) })
@@ -204,6 +212,7 @@ async function fixture() {
     service,
     placement,
     plan,
+    active: () => readLocalSessionPlacement(reader, identity, frame),
     recheck: () => revalidateObservationService(reader, service),
   };
 }
@@ -641,9 +650,44 @@ it("requires an active dial-in provider and a running instance", () =>
     expect(await recheck()).toBeUndefined();
   }));
 
+const isolated = { generation: 1, realm: "isolated" };
+const installedGrant = { ...isolated, version, sha256, sha512 };
+
+it("keeps passive observation available without exact persisted local read authority", () =>
+  withOrgScope(orgId, async () => {
+    const { placement, plan, active, recheck, service } = await fixture();
+    for (const localReadGrant of [
+      undefined,
+      null,
+      [],
+      "isolated",
+      {},
+      { generation: 1 },
+      { realm: "isolated" },
+      { ...isolated, generation: "1" },
+      { ...isolated, generation: 1.5 },
+      { ...isolated, realm: "server" },
+      { ...isolated, extra: true },
+    ]) {
+      await placement()
+        .set({ spec: plan({ sha256, localReadGrant }) })
+        .execute();
+      expect(await recheck()).toEqual(service);
+      expect(await active(), JSON.stringify(localReadGrant)).toBeUndefined();
+    }
+    await placement()
+      .set({ spec: plan({ sha256, revision: {}, localReadGrant: isolated }) })
+      .execute();
+    expect(await active()).toBeUndefined();
+    await placement()
+      .set({ spec: plan({ sha256, localReadGrant: isolated }) })
+      .execute();
+    expect(await active()).toEqual({ service, grant: installedGrant });
+  }));
+
 it("requires the config-declared revision's exact live serving digest", () =>
   withOrgScope(orgId, async () => {
-    const { placement, plan, recheck, service } = await fixture();
+    const { placement, plan, recheck, service, active } = await fixture();
     const replicaId = randomUUID();
     const status = replicaStatusFor(db.pool, replicaId);
     const write = (servingSha512: string) =>
@@ -658,9 +702,10 @@ it("requires the config-declared revision's exact live serving digest", () =>
         servingSha512,
       });
     await placement()
-      .set({ spec: plan({ revision: { version, sha512 } }) })
+      .set({ spec: plan({ revision: { version, sha512 }, localReadGrant: isolated }) })
       .execute();
     expect(await recheck()).toBeUndefined();
+    expect(await active()).toBeUndefined();
     const installed = await db
       .deleteFrom("extension_installs")
       .where("name", "=", plugin)
@@ -669,16 +714,209 @@ it("requires the config-declared revision's exact live serving digest", () =>
     try {
       await write("e".repeat(128));
       expect(await recheck()).toBeUndefined();
+      expect(await active()).toBeUndefined();
       await write(sha512);
       expect(await recheck()).toEqual(service);
+      expect(await active()).toEqual({ service, grant: { ...installedGrant, sha256: null } });
+      await placement()
+        .set({
+          spec: plan({ revision: { version, sha512, extra: true }, localReadGrant: isolated }),
+        })
+        .execute();
+      expect(await active()).toBeUndefined();
+      await placement()
+        .set({ spec: plan({ revision: { version, sha512 }, localReadGrant: isolated }) })
+        .execute();
       await db
         .updateTable("extension_replica_status")
         .where("replica_id", "=", replicaId)
         .set({ heartbeat_at: new Date(0) })
         .execute();
       expect(await recheck()).toBeUndefined();
+      expect(await active()).toBeUndefined();
     } finally {
       await db.deleteFrom("extension_replica_status").where("replica_id", "=", replicaId).execute();
       await db.insertInto("extension_installs").values(installed).execute();
+    }
+  }));
+
+async function activeFixture() {
+  const f = await fixture();
+  const setProof = (localReadGrant: typeof isolated, overrides?: object) =>
+    f
+      .placement()
+      .set({ spec: f.plan({ sha256, localReadGrant }, overrides) })
+      .execute();
+  await setProof(isolated);
+  expect(await f.active()).toEqual({ service: f.service, grant: installedGrant });
+  return { ...f, setProof };
+}
+
+it("requires the authenticated placement and a matching ready plan with no pending rotation", () =>
+  withOrgScope(orgId, async () => {
+    const { placement, identity, frame, active, setProof, recheck, service } =
+      await activeFixture();
+    for (const field of Object.keys(identity))
+      expect(
+        await readLocalSessionPlacement(reader, { ...identity, [field]: randomUUID() }, frame),
+      ).toBeUndefined();
+    expect(await withOrgScope(randomUUID(), active)).toBeUndefined();
+    expect(
+      await readLocalSessionPlacement(reader, identity, { ...frame, placementId: randomUUID() }),
+    ).toBeUndefined();
+    expect(
+      await readLocalSessionPlacement(reader, identity, {
+        ...frame,
+        digest: `sha256:${"e".repeat(64)}`,
+      }),
+    ).toBeUndefined();
+    for (const overrides of [
+      { digest: `sha256:${"e".repeat(64)}` },
+      { service: "local-agents.other" },
+    ]) {
+      await setProof(isolated, overrides);
+      expect(await active()).toBeUndefined();
+    }
+    await setProof(isolated);
+    for (const change of [
+      { status: "sealed" },
+      { next_spec: "{}" },
+      { rotation_from: randomUUID() },
+    ] as const) {
+      await placement().set(change).execute();
+      expect(await active()).toBeUndefined();
+      expect(await recheck()).toEqual(service);
+      await placement().set({ status: "ready", next_spec: null, rotation_from: null }).execute();
+    }
+    expect(await active()).toEqual({ service, grant: installedGrant });
+  }));
+
+const localGrant = () => db.updateTable("extension_revision_grants").where("plugin", "=", plugin);
+
+it("does not lend a new approval generation to a placement of the identical package", () =>
+  withOrgScope(orgId, async () => {
+    const { active, recheck, service, setProof } = await activeFixture();
+    const pointer = () => db.updateTable("extension_installs").where("name", "=", plugin);
+    const replacement = { ...isolated, generation: 2 };
+    try {
+      await localGrant().set({ state: "revoked" }).execute();
+      await approve(plugin, sha512, readKeys, 2);
+      await setProof(replacement);
+      expect(await active()).toBeUndefined();
+      await setProof(isolated);
+      await pointer().set({ approved_generation: 2 }).execute();
+      expect(await recheck()).toEqual(service);
+      expect(await active()).toBeUndefined();
+      await setProof(replacement);
+      expect(await active()).toEqual({ service, grant: { ...installedGrant, generation: 2 } });
+    } finally {
+      await pointer().set({ approved_generation: 1 }).execute();
+      await db
+        .deleteFrom("extension_revision_grants")
+        .where("plugin", "=", plugin)
+        .where("generation", "=", 2)
+        .execute();
+      await localGrant().set({ state: "approved" }).execute();
+    }
+  }));
+
+it("requires live org approval, device realm and every active service key on each replica read", () =>
+  withOrgScope(orgId, async () => {
+    const { active, service, recheck } = await activeFixture();
+    try {
+      for (const key of readKeys) {
+        await localGrant()
+          .set({ state: "partially_revoked", disabled_keys: JSON.stringify([key]) })
+          .execute();
+        expect(await active(), key).toBeUndefined();
+      }
+      expect(await recheck()).toEqual(service);
+      await localGrant()
+        .set({ state: "approved", disabled_keys: "[]", retired_keys: JSON.stringify([targetKey]) })
+        .execute();
+      expect(await active()).toBeUndefined();
+      expect(await recheck()).toEqual(service);
+      await localGrant().set({ retired_keys: "[]", approval_scope: "named" }).execute();
+      expect(await active()).toBeUndefined();
+      await localGrant()
+        .set({ approval_scope: "all", realms: JSON.stringify({ device: [hostKey, 1] }) })
+        .execute();
+      expect(await active()).toBeUndefined();
+      await localGrant().set({ realms: "{}" }).execute();
+      expect(await active()).toBeUndefined();
+    } finally {
+      await localGrant()
+        .set({
+          state: "approved",
+          disabled_keys: "[]",
+          retired_keys: "[]",
+          approval_scope: "all",
+          realms: JSON.stringify({ device: [hostKey] }),
+        })
+        .execute();
+    }
+  }));
+
+it.each(["host.no-isolation", "execution.config.unsupported"])(
+  "requires live server full access and the reviewed reason %s for in-process reads",
+  (reason) =>
+    withOrgScope(orgId, async () => {
+      const { active, service, setProof, recheck } = await activeFixture();
+      const inProcess = { ...isolated, realm: "in-process" };
+      const server = fullAccessKey("server");
+      const realms = JSON.stringify({ device: [hostKey], server: [reason] });
+      await setProof(inProcess);
+      expect(await active()).toBeUndefined();
+      try {
+        await localGrant().set({ realms }).execute();
+        expect(await active()).toBeUndefined();
+        await localGrant()
+          .set({
+            keys: JSON.stringify([...readKeys, server]),
+            realms: JSON.stringify({ device: [hostKey], server: [] }),
+          })
+          .execute();
+        expect(await active()).toBeUndefined();
+        await localGrant().set({ realms }).execute();
+        expect(await active()).toEqual({ service, grant: { ...installedGrant, ...inProcess } });
+        await localGrant()
+          .set({ retired_forcing: JSON.stringify({ server: [reason] }) })
+          .execute();
+        expect(await active()).toBeUndefined();
+        expect(await recheck()).toEqual(service);
+        await localGrant()
+          .set({
+            retired_forcing: "{}",
+            state: "partially_revoked",
+            disabled_keys: JSON.stringify([server]),
+          })
+          .execute();
+        expect(await active()).toBeUndefined();
+      } finally {
+        await localGrant()
+          .set({
+            keys: JSON.stringify(readKeys),
+            realms: JSON.stringify({ device: [hostKey] }),
+            state: "approved",
+            retired_forcing: "{}",
+            disabled_keys: "[]",
+          })
+          .execute();
+      }
+    }),
+);
+
+it("stops active reads on the other replica as soon as withdrawal begins", () =>
+  withOrgScope(orgId, async () => {
+    const { active } = await activeFixture();
+    const id = randomUUID();
+    try {
+      await db
+        .insertInto("device_withdrawals")
+        .values({ org_id: orgId, id, scope: "org-provider", provider })
+        .execute();
+      expect(await active()).toBeUndefined();
+    } finally {
+      await db.deleteFrom("device_withdrawals").where("id", "=", id).execute();
     }
   }));

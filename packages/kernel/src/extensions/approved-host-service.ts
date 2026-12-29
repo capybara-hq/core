@@ -5,9 +5,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { type RawBuilder, sql } from "kysely";
+import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { freshReplica, grantReachesOrg, liveGrant, servesKey } from "./approved-permissions.js";
-import { grantHostServices, type RevisionGrant } from "./revision-grants.js";
+import { effectiveRealms, grantHostServices, type RevisionGrant } from "./revision-grants.js";
 
 type Revision = {
   package_sha: string | null;
@@ -91,23 +92,101 @@ export async function approvedHostPlacements<T extends Revision>(
   placement: RawBuilder<T>,
   limit: number,
 ): Promise<T[]> {
-  const active = currentGrants(db, orgId, plugin, [
-    DEVICE_ACCESS_KEY_PREFIX + service,
-    DEVICE_HOST_KEY_PREFIX + service,
-  ]);
   const { rows } = await sql<{ placement: T; approval: HostGrant }>`
-    SELECT to_jsonb(target) AS placement,jsonb_build_object(
-      'state',g.state,'keys',g.keys,'disabledKeys',g.disabled_keys,'retiredKeys',g.retired_keys,
-      'realms',g.realms,'retiredForcing',g.retired_forcing) AS approval
-    FROM (${placement}) target
-    JOIN (${active}) g ON (
-      (target.package_sha=g.package_sha AND target.config_version IS NULL AND target.config_digest IS NULL)
-      OR (target.package_sha IS NULL AND g.package_sha IS NULL
-        AND target.config_version=g.version AND target.config_digest=g.sha512))
+    ${hostPlacements(db, orgId, plugin, service, placement)}
     LIMIT ${limit + 1}
   `.execute(db);
   if (rows.length > limit) return [];
   return rows
     .filter((row) => grantHostServices(row.approval).includes(service))
     .map((row) => row.placement);
+}
+
+function hostPlacements(
+  db: KernelSchemaDb,
+  orgId: string,
+  plugin: string,
+  service: string,
+  placement: RawBuilder<Revision>,
+  extraKeys: string[] = [],
+  extraColumns = sql``,
+) {
+  const active = currentGrants(db, orgId, plugin, [
+    DEVICE_ACCESS_KEY_PREFIX + service,
+    DEVICE_HOST_KEY_PREFIX + service,
+    ...extraKeys,
+  ]);
+  return sql`
+    SELECT to_jsonb(target) AS placement,jsonb_build_object(
+      'state',g.state,'keys',g.keys,'disabledKeys',g.disabled_keys,'retiredKeys',g.retired_keys,
+      'realms',g.realms,'retiredForcing',g.retired_forcing) AS approval
+    ${extraColumns}
+    FROM (${placement}) target
+    JOIN (${active}) g ON (
+      (target.package_sha=g.package_sha AND target.config_version IS NULL AND target.config_digest IS NULL)
+      OR (target.package_sha IS NULL AND g.package_sha IS NULL
+        AND target.config_version=g.version AND target.config_digest=g.sha512))
+  `;
+}
+
+const keys = z.array(z.string().regex(/\S/));
+const forcing = z.strictObject({ server: keys, browser: keys, device: keys }).partial();
+const hostApproval = z.object({
+  keys,
+  disabledKeys: keys,
+  retiredKeys: keys,
+  realms: forcing,
+  retiredForcing: forcing,
+});
+const localGrant = z.strictObject({
+  generation: z.number().int().positive(),
+  realm: z.enum(["isolated", "in-process"]),
+  sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/)
+    .nullable(),
+  version: z
+    .string()
+    .min(1)
+    .refine((version) => version.trim() === version),
+  sha512: z.string().regex(/^[0-9a-f]{128}$/),
+});
+
+/** An active read needs the target and host permissions of the very same review.
+ * Compare JSONB directly so a malformed stamp cannot be coerced into a generation. */
+export async function approvedLocalSessionPlacement<T extends Revision>(
+  db: KernelSchemaDb,
+  orgId: string,
+  placement: RawBuilder<T>,
+): Promise<{ placement: T; grant: z.infer<typeof localGrant> } | undefined> {
+  const columns = sql`,jsonb_build_object(
+    'generation',g.generation,'realm',target.local_read_grant->'realm',
+    'sha256',g.package_sha,'version',g.version,'sha512',g.sha512) AS grant_identity,
+    target.local_read_grant=jsonb_build_object(
+      'generation',g.generation,'realm',target.local_read_grant->'realm') AS matches`;
+  const { rows } = await sql<{
+    placement: T;
+    approval: HostGrant;
+    grant_identity: unknown;
+    matches: boolean;
+  }>`
+    ${hostPlacements(
+      db,
+      orgId,
+      "local-agents",
+      "agents",
+      placement,
+      ["provides:conversation-target@1"],
+      columns,
+    )}
+    LIMIT 2
+  `.execute(db);
+  const [row] = rows;
+  if (rows.length !== 1 || !row?.matches || !hostApproval.safeParse(row.approval).success) return;
+  const grant = localGrant.safeParse(row.grant_identity);
+  if (!grant.success || !grantHostServices(row.approval).includes("agents")) return;
+  // Match server placement: effectiveRealms requires the live full-access key and
+  // at least one reviewed reason left after retirement. Host isolation is only one reason.
+  if (grant.data.realm === "in-process" && !effectiveRealms(row.approval).server) return;
+  return { placement: row.placement, grant: grant.data };
 }
