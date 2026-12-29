@@ -37,6 +37,18 @@ export function followDraftEnd(root: HTMLElement): () => void {
   let frame = 0;
   let composing = false;
   let top = root.scrollTop;
+  let userScroll = false;
+  let gestureFrame = 0;
+  const noteScrollIntent = () => {
+    if (!composing || gestureFrame) return;
+    userScroll = true;
+    const before = root.scrollTop;
+    gestureFrame = requestAnimationFrame(() => {
+      gestureFrame = 0;
+      // A gesture at the boundary must not suppress the next keyboard resize.
+      if (root.scrollTop >= before) userScroll = false;
+    });
+  };
   const remember = () => {
     // A delayed scroll from the last resize may arrive after new text has wrapped.
     if ((frame || composing) && root.scrollTop >= top) return;
@@ -47,8 +59,11 @@ export function followDraftEnd(root: HTMLElement): () => void {
     }
   };
   const update = () => {
-    // Reflow can clamp the scroll offset. At a stable width a decrease means manual scrollback.
-    const reflow = root.clientWidth !== width;
+    // During composition the keyboard can grow and shrink the viewport before one observer
+    // delivery. The intermediate height may already have clamped scrollTop.
+    const reflow =
+      root.clientWidth !== width || (composing && !userScroll && root.clientHeight !== height);
+    userScroll = false;
     if (!reflow && root.scrollTop < top && !nearEnd()) pinned = false;
     // Keep tracking dimensions during composition so scrollback after rotation still wins.
     if (!composing && pinned && editingEnd(root)) root.scrollTop = root.scrollHeight;
@@ -71,17 +86,24 @@ export function followDraftEnd(root: HTMLElement): () => void {
     composing = true;
   };
   const finish = () => {
+    // The commit can precede ResizeObserver. Sample the clamp while following is still suspended.
+    if (composing) update();
     composing = false;
     afterInput();
   };
+  root.addEventListener("wheel", noteScrollIntent, { passive: true });
+  root.addEventListener("touchmove", noteScrollIntent, { passive: true });
   root.addEventListener("compositionstart", start);
   root.addEventListener("compositionend", finish);
   root.addEventListener("scroll", remember);
   root.addEventListener("input", afterInput);
   return () => {
+    root.removeEventListener("wheel", noteScrollIntent);
+    root.removeEventListener("touchmove", noteScrollIntent);
     root.removeEventListener("compositionstart", start);
     root.removeEventListener("compositionend", finish);
     observer.disconnect();
+    cancelAnimationFrame(gestureFrame);
     cancelAnimationFrame(frame);
     root.removeEventListener("scroll", remember);
     root.removeEventListener("input", afterInput);
