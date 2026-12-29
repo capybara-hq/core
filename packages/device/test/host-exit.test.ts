@@ -8,6 +8,7 @@ import { DEVICE_SERVICE_SOCKET_ENV } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
+import { macOrphanProcesses, type ProcessRow } from "../src/exec/mac-orphans.js";
 import { HostConsent } from "../src/services/host-consent.js";
 import {
   type GroupDriver,
@@ -104,6 +105,20 @@ function hostEnsure(source: string, placement = { generation: 1, placementId: "p
   };
 }
 
+// A withdrawn entry never passes the gate and cannot fork. Keep all live rows and
+// any exit linked to the child, but don't let unrelated Z/E rows adopted by launchd
+// veto this fixture's receipt during either the initial check or the restart sweep.
+function withdrawnSessions(pid: number) {
+  const visible = (row: Pick<ProcessRow, "pid" | "ppid" | "pgid" | "sid" | "exiting">) =>
+    !row.exiting || row.pid === pid || row.ppid === pid || row.pgid === pid || row.sid === pid;
+  const list = macOrphanProcesses.list;
+  const scoped = vi
+    .spyOn(macOrphanProcesses, "list")
+    .mockImplementation(async (roots) => (await list(roots)).filter(visible));
+  cleanups.push(async () => scoped.mockRestore());
+  return async (scan?: HostScanOptions) => (await hostSessions(scan)).filter(visible);
+}
+
 async function fixture(
   onSpawn?: (c: ChildProcess) => void,
   failure?: string,
@@ -119,6 +134,7 @@ async function fixture(
   consent.set("hostServices", true);
   const ledger = new Placements(deviceDir);
   const lostObservation = vi.fn();
+  let sessions: ReturnType<typeof withdrawnSessions> | undefined;
   const open = () => {
     const supervisor = new ServiceSupervisor({
       deviceDir,
@@ -192,6 +208,8 @@ async function fixture(
                 visiblePids.add(String(process.pid));
                 visiblePids.add(String(child.pid));
               }
+              if (process.platform === "darwin" && child.pid)
+                sessions = withdrawnSessions(child.pid);
               consent.set("hostServices", false);
             },
           }),
@@ -212,6 +230,7 @@ async function fixture(
           await sweepHostLeftovers(records, {
             containment,
             ...(service && { service }),
+            ...(sessions && { sessions }),
             confirmExit: (name, token) => ledger.confirmExit(name, token),
           })
         )?.length === 0,
