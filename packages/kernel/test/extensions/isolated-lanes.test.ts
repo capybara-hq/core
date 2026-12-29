@@ -2373,6 +2373,8 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     return { usage, observer };
   }
 
+  const checkoutDeadlineMs = 50;
+
   /**
    * A test-written child that does the same work traced or not (one broker callback), attaches
    * two checkout waits to its terminal frame (one failed when the call fails) and then answers,
@@ -2393,7 +2395,12 @@ describe("capacity limits and metrics (task 1.2c)", () => {
       }
       if (outcome === "exhausted") throw new IsolatedRpcError("overloaded");
       if (outcome === "deadline") {
-        await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+        // Expire the RPC after the broker callback and samples, even on a slow lane start.
+        const aborted = new Promise((resolve) =>
+          signal.addEventListener("abort", resolve, { once: true }),
+        );
+        vi.advanceTimersByTime(checkoutDeadlineMs);
+        await aborted;
         throw new Error("aborted");
       }
       return frame.diagnostics
@@ -2410,6 +2417,9 @@ describe("capacity limits and metrics (task 1.2c)", () => {
     "records the checkout waits of a call that %s, and the kernel adds no callback (#1519)",
     async (_title, outcome, expected) => {
       declaresTables = true;
+      if (outcome === "deadline") {
+        vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      }
       const plugin = `metrics-pg-${outcome}`;
       const { observer } = observed(plugin);
       const lanes = supervisor(undefined, `revision-pg-${outcome}`, vi.fn(), undefined, observer);
@@ -2427,7 +2437,7 @@ describe("capacity limits and metrics (task 1.2c)", () => {
         const scope = {
           ...org("big"),
           ...(traced && { diagnosticCallId: "call-pg" }),
-          ...(outcome === "deadline" && { deadline: performance.now() + 50 }),
+          ...(outcome === "deadline" && { deadline: performance.now() + checkoutDeadlineMs }),
         };
         const call = lanes.invoke("run", [], scope);
         return "resolves" in expected
