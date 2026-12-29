@@ -1679,9 +1679,9 @@ describe("Sidebar rail", () => {
     expect(sw.textContent).toBe("示");
     const admin = screen.getByRole("link", { name: "管理后台" });
     expect(admin.closest(".cb-sidebar-foot")).toBeNull();
-    expect(
-      admin.closest(".cb-sidebar-admin")?.nextElementSibling?.classList.contains("cb-sidebar-foot"),
-    ).toBe(true);
+    const middle = nav.closest(".cb-sidebar-rail-scroll");
+    expect(middle?.lastElementChild).toBe(admin.closest(".cb-sidebar-admin"));
+    expect(middle?.nextElementSibling?.classList.contains("cb-sidebar-foot")).toBe(true);
     // More opens the same flyout
     await userEvent.click(within(nav).getByRole("button", { name: "更多" }));
     expect((await screen.findByRole("menu")).getAttribute("data-side")).toBe("right");

@@ -262,6 +262,7 @@ export function SidebarPanel({
       compactDrawer={compactDrawer}
     />
   );
+  const fullBody = compactDrawer ? <div className="cb-sidebar-scroll">{body}</div> : body;
   const adminEntry =
     ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
       <AdminEntry href={ctx.adminHref} rail={rail} />
@@ -289,10 +290,14 @@ export function SidebarPanel({
         {rail ? null : <BrandRowTools p={p} variant={variant} inDrawer={inDrawer} />}
       </div>
       {rail ? (
-        <RailTools p={p} responsive={responsive} mediumRail={mediumRail} drawer={drawer} />
-      ) : null}
-      {compactDrawer ? <div className="cb-sidebar-scroll">{body}</div> : body}
-      {rail ? adminEntry : null}
+        <div className="cb-sidebar-rail-scroll">
+          <RailTools p={p} responsive={responsive} mediumRail={mediumRail} drawer={drawer} />
+          {body}
+          {adminEntry}
+        </div>
+      ) : (
+        fullBody
+      )}
       <Account
         account={account}
         rail={rail}
