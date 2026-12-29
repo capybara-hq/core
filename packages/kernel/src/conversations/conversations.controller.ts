@@ -276,7 +276,10 @@ export class ConversationsController {
     @Param("id") id: string,
   ): Promise<{ conversation: ConversationView & { owner: PersonRef | null } }> {
     const p = requireUser(principal);
-    return { conversation: await this.conversations.getWithOwner(org.orgId, id, p.account.id) };
+    const interactive = p.via === "session" && !!p.sessionId;
+    return {
+      conversation: await this.conversations.getWithOwner(org.orgId, id, p.account.id, interactive),
+    };
   }
 
   /**

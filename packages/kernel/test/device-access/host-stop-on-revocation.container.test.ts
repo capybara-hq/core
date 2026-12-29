@@ -80,6 +80,7 @@ import { publishConversationState } from "../../src/invalidation/audiences.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import type { KernelOverride } from "../../src/overrides.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
@@ -87,7 +88,7 @@ import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { installObservationProvider } from "../dial-in/observation-plugin.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -1154,6 +1155,12 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
     const { deviceId, conversationId, messageId, second, pending, decisions, received, delivered } =
       start;
     const predecessor = await seedPredecessor(start, "ready");
+    const detail = async () => {
+      const read = await start.first({ method: "GET", url: `${start.url}/${conversationId}` });
+      expect(read.statusCode, read.body).toBe(200);
+      return read.json().conversation;
+    };
+    expect(await detail()).toHaveProperty("localStartReview.remainingMs");
     const provider = await withOrgScope(orgId, () =>
       b.app
         .get(ExtensionPointDefaults)
@@ -1171,6 +1178,7 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
         payload: { intentId: pending.id, allow: true },
       });
       expect(approved.statusCode, approved.body).toBe(201);
+      expect(await detail()).not.toHaveProperty("localStartReview");
       await waitFor(
         async () =>
           target.mock.calls.length > 0 ||
@@ -3811,6 +3819,28 @@ it("projects local start reviews to the owner including the earliest unloaded re
   expect(detail.localStartReview.remainingMs).toBeLessThanOrEqual(30000);
   const viewer = await session(a, "owner");
   expect((await viewer({ method: "GET", url: `${url}/${conversationId}` })).statusCode).toBe(404);
+  const { token } = await apiTokensFor(db).createPersonal(accountId, { name: "cli" });
+  const tokenRead = await a.http.inject({
+    method: "GET",
+    url: `${url}/${conversationId}`,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(tokenRead.statusCode, tokenRead.body).toBe(200);
+  expect.soft(tokenRead.json().conversation).not.toHaveProperty("localStartReview");
+  const op = a.app.get(PlatformOperations).get("conversations.get");
+  if (!op) throw new Error("Expected conversations.get");
+  const result = await withOrgScope(orgId, () =>
+    op.run(op.input.parse({ conversationId }), {
+      orgId,
+      actorAccountId: accountId,
+      agentId: randomUUID(),
+      conversationId: randomUUID(),
+      runId: randomUUID(),
+      signal: new AbortController().signal,
+    }),
+  );
+  expect(result).toMatchObject({ conversation: { id: conversationId } });
+  expect(result).not.toHaveProperty("conversation.localStartReview");
   await db
     .updateTable("device_host_decisions")
     .set({ expires_at: sql<Date>`clock_timestamp()+interval '20 seconds'` })
