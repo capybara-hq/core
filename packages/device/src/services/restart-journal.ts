@@ -10,6 +10,7 @@ import {
   realpathSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { currentBootId } from "../boot-id.js";
 import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
 import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import {
@@ -22,6 +23,7 @@ import {
   writePrivate,
 } from "../state.js";
 import { BOOT_UUID_RE } from "./host-launcher/records.js";
+import type { Placements } from "./placements.js";
 import {
   inspectRestartEvidence,
   inspectRestartExit,
@@ -414,8 +416,8 @@ export function checkpointRestartExit(
       );
       check(existing.staged);
       const exitIdentity = inspectRestartExit({
-        staged: existing.staged,
         ...input,
+        staged: existing.staged,
         deviceDir: input.cred.dir,
         candidate,
         observedBootId,
@@ -466,4 +468,42 @@ export function verifyRestartExit(
     },
     true,
   );
+}
+
+/** One synchronous sweep per record directory. Only the eligible observed
+ * launch can stage an exit. Ordinary cleanup still owns all exit decisions.
+ */
+export function restartSweep(c: Connection, placements: Placements) {
+  let published: string | undefined;
+  let observation: (Source & { service: string; originalBootId: string }) | undefined;
+  return {
+    observeRestart(service: string, originalBootId: string) {
+      if (c.platform !== "darwin" || service !== "local-agents.agents") return;
+      const source = { ...c, service, originalBootId, currentBootId: currentBootId() };
+      captureRestartEvidence(source);
+      observation = source;
+    },
+    confirmExit(name: string, token: string) {
+      const input = observation?.service === name ? observation : undefined;
+      published = placements.confirmExit(
+        name,
+        token,
+        input ? (st) => stageRestartExit(input, st) : undefined,
+      )
+        ? name
+        : undefined;
+    },
+    beforeRemove(name: string) {
+      if (c.platform !== "darwin" || name !== "local-agents.agents") return;
+      const input = observation;
+      observation = undefined;
+      if (input && checkpointRestartExit(input)) return;
+      // A freshly published exit already invalidated every prior file identity.
+      if (published === name) return;
+      // An interrupted prior sweep may already have recorded an exit checkpoint.
+      // Losing the launcher after a conflicting retry must not validate that old exit.
+      if (lstatSync(join(c.stateDir, fileName), { throwIfNoEntry: false }))
+        placements.invalidateExitObservation(name);
+    },
+  };
 }

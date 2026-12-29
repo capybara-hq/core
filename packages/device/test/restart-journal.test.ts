@@ -544,3 +544,45 @@ it("rejects an identical replacement before the first exit checkpoint", () => {
   writePrivate(placement, readFileSync(placement, "utf8"));
   expect(checkpointRestartExit(capture)).toBe(false);
 });
+
+it.each(["before exit", "after exit", "after checkpoint", "after removal"])(
+  "rechecks the ordinary cleanup cut %s without settling any tree",
+  async (cut) => {
+    const f = fixture();
+    const { prep, capture } = f;
+    const verify = {
+      ...capture,
+      scope: prep.scope,
+      expected: prep.expected,
+      unoccupied: true,
+      now: () => 1200,
+    };
+    expect(prepareRestartEvidence(prep)).toBe(true);
+    if (cut === "before exit") expect(await startup(f, nextBoot, "interrupt")).toBeNull();
+    if (cut === "after exit" || cut === "after checkpoint") {
+      expect(captureRestartEvidence(capture)).toBe(true);
+      new Placements(prep.cred.dir).confirmExit(capture.service, token, (st) =>
+        stageRestartExit(capture, st),
+      );
+      if (cut === "after checkpoint") expect(checkpointRestartExit(capture)).toBe(true);
+    }
+    if (cut === "after removal") expect(await startup(f, nextBoot)).toEqual([]);
+    else expect(verifyRestartExit(verify)).toBe(false);
+    expect(await startup(f, nextBoot)).toEqual([]);
+    expectFenced(f);
+    expect(verifyRestartExit(verify)).toBe(true);
+    expectFenced(f);
+  },
+);
+
+it.each(["occupant", "launcher", "observer"] as const)(
+  "cannot reuse an exit checkpoint after retry with conflicting %s",
+  async (fault) => {
+    const f = exitedFixture();
+    expect(checkpointRestartExit(f.capture)).toBe(true);
+    if (fault === "launcher") writePrivate(f.host, readFileSync(f.host, "utf8"));
+    expect(await startup(f, nextBoot, fault === "launcher" ? undefined : fault)).toEqual([]);
+    expectFenced(f);
+    expect(verifyRestartExit({ ...f.verify, now: () => 1200 })).toBe(false);
+  },
+);

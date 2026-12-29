@@ -221,9 +221,21 @@ export class Placements {
   }
   confirmExit(name: string, token: string, observe?: Parameters<typeof writePrivate>[2]) {
     const b = this.read(name);
-    if (!b || typeof b.launch !== "object") return;
+    if (!b || typeof b.launch !== "object") return false;
     if (b.launch.token !== token) throw Error("Host launch record does not match pending cleanup");
     writePrivate(this.file(name), exitBytes(b), observe);
+    return true;
+  }
+  /** Fence stale checkpoint reuse before removing contradictory launch evidence. */
+  invalidateExitObservation(name: string) {
+    const b = this.read(name);
+    if (
+      b?.launch === "exited" &&
+      b.pending.length &&
+      b.mutation !== undefined &&
+      b.mutation < Number.MAX_SAFE_INTEGER
+    )
+      this.save(name, b);
   }
   retire(name: string, placementId: string) {
     const b = this.requireExit(name);
