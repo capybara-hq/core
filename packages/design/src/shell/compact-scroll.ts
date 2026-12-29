@@ -19,7 +19,8 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
 const ACTION_ROW = ":scope > .cb-actionrow, :scope > .cb-skeleton-group > .cb-actionrow";
-const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"]`;
+const KEYBOARD_MENU = '[data-cb-trigger="menu"]:focus-visible';
+const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"], ${KEYBOARD_MENU}`;
 
 function isScrollKey(e: KeyboardEvent): boolean {
   if (!SCROLL_KEYS.has(e.key)) return false;
@@ -28,11 +29,23 @@ function isScrollKey(e: KeyboardEvent): boolean {
 }
 
 // A horizontal settings rail can cover the top of the body. A side rail cannot.
-function stickyNavBottom(body: HTMLElement, field: DOMRect): number {
-  const nav = body.querySelector(".cb-settings-nav");
+function stickyNavBottom(nav: Element | null, field: DOMRect): number {
   if (!nav || getComputedStyle(nav).position !== "sticky") return 0;
   const rect = nav.getBoundingClientRect();
   return rect.right > field.left && rect.left < field.right ? rect.bottom : 0;
+}
+
+function compactBottom(el: HTMLElement, rect: DOMRect, box: DOMRect, actions: Element | null) {
+  const bottom = Math.min(box.bottom, actions?.getBoundingClientRect().top ?? box.bottom);
+  if (el.dataset.fab !== "true" || document.documentElement.dataset.shell !== "desktop")
+    return bottom;
+  const button = el.querySelector('[data-head-primary="true"] > .cb-btn');
+  const fab = button?.getBoundingClientRect();
+  if (!button || !fab?.height || fab.left >= rect.right || fab.right <= rect.left) return bottom;
+  // During a WKWebView resize a fixed button can still report its old viewport
+  // position. Its height and resolved bottom inset already match the new layout.
+  const inset = parseFloat(getComputedStyle(button).bottom) || 0;
+  return Math.min(bottom, box.bottom - inset - fab.height);
 }
 
 // Switching between the compact frame and the wider body preserves focus but not
@@ -47,9 +60,13 @@ function revealAfterResize(frame: HTMLElement, compact: boolean) {
   if (!target.clientHeight) return;
   const view = target.getBoundingClientRect();
   const rect = field.getBoundingClientRect();
-  const top = Math.max(view.top + (compact ? floatRowOf(frame) : 0), stickyNavBottom(body, rect));
+  const top = Math.max(
+    view.top + (compact ? floatRowOf(frame) : 0),
+    stickyNavBottom(body.querySelector(".cb-settings-nav"), rect),
+    compact ? stickyNavBottom(frame.querySelector(".cb-list-compact-bar"), rect) : 0,
+  );
   const actions = compact ? frame.querySelector(ACTION_ROW) : null;
-  const bottom = Math.min(view.bottom, actions?.getBoundingClientRect().top ?? view.bottom);
+  const bottom = compact ? compactBottom(frame, rect, view, actions) : view.bottom;
   if (!rect.height || (rect.top >= top && rect.bottom <= bottom)) return;
   const gap = parseFloat(getComputedStyle(target).fontSize) / 2 || 0;
   const room = rect.top - top - gap;
@@ -106,7 +123,7 @@ export function useCompactScroll(
       return;
     revealAfterResize(scroller, compact);
     // Header wrapping can change the new scrollport after the breakpoint notification.
-    // Follow the actual body size only while this edit is still active.
+    // Follow the actual body size only while this control still has focus.
     if (compact || typeof ResizeObserver === "undefined") return;
     const body = field.closest(".cb-body-content");
     if (!body) return;
@@ -178,24 +195,19 @@ export function useCompactScroll(
       if (actions?.contains(field)) return;
       const box = el.getBoundingClientRect();
       const rect = field.getBoundingClientRect();
-      let bottom = actions?.getBoundingClientRect().top ?? box.bottom;
-      if (el.dataset.fab === "true" && document.documentElement.dataset.shell === "desktop") {
-        const button = el.querySelector('[data-head-primary="true"] > .cb-btn');
-        const fab = button?.getBoundingClientRect();
-        if (button && fab?.height && fab.left < rect.right && fab.right > rect.left) {
-          // During a WKWebView resize a fixed button can still report its old viewport
-          // position. Its height and resolved bottom inset already match the new layout.
-          const inset = parseFloat(getComputedStyle(button).bottom) || 0;
-          bottom = Math.min(bottom, box.bottom - inset - fab.height);
-        }
-      }
+      const bottom = compactBottom(el, rect, box, actions);
       const gap = parseFloat(getComputedStyle(el).fontSize) / 2 || 0;
-      const overlap = rect.bottom + gap - Math.min(box.bottom, bottom);
+      const overlap = rect.bottom + gap - bottom;
       // Never push the first line of a tall editor behind the floating title.
       const room = rect.top - box.top - floatRow - gap;
       if (overlap > 0 && room > 0) el.scrollTop += Math.ceil(Math.min(overlap, room));
     };
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    // Chromium can apply the compact layout before the frame gets its new height.
+    const onSize = () => {
+      if (document.activeElement?.matches(KEYBOARD_MENU)) revealAfterResize(el, true);
+      else reveal();
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onSize);
     observer?.observe(el);
     const actions = actionRow();
     if (actions) observer?.observe(actions, { box: "border-box" });

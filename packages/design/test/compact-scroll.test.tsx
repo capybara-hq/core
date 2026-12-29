@@ -387,6 +387,90 @@ describe("useCompactScroll", () => {
     p.scroller.remove();
   });
 
+  it.each([
+    { shell: "web", x: 280, bottom: 592 },
+    { shell: "desktop", x: 280, bottom: 520 },
+    { shell: "desktop", x: 10, bottom: 592 },
+  ])("keeps the focused menu at x=$x visible on compact $shell", ({ shell, x, bottom }) => {
+    const mm = matchMediaFor(1440);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.fontSize = "16px";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    const trigger = document.createElement("button");
+    trigger.dataset.cbTrigger = "menu";
+    body.append(trigger);
+    p.scroller.append(body);
+    p.scroller.dataset.fab = "true";
+    const action = document.createElement("div");
+    action.dataset.headPrimary = "true";
+    const button = document.createElement("button");
+    button.className = "cb-btn";
+    button.style.bottom = "16px";
+    button.getBoundingClientRect = () => new DOMRect(248, 528, 56, 56);
+    action.append(button);
+    p.scroller.append(action);
+    const root = document.documentElement;
+    const previous = root.dataset.shell;
+    root.dataset.shell = shell;
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe(element: Element) {
+          if (element === p.scroller) resize = this.callback;
+        }
+        disconnect() {}
+      },
+    );
+    try {
+      trigger.getBoundingClientRect = () => new DOMRect(x, 636 - p.scroller.scrollTop, 24, 24);
+      render(<Probe {...p.els} />);
+      trigger.focus();
+      const compactRect = p.scroller.getBoundingClientRect;
+      p.scroller.getBoundingClientRect = () => new DOMRect(0, 0, 320, 900);
+      act(() => mm.resize(320));
+      expect(p.scroller.scrollTop).toBe(0);
+      p.scroller.getBoundingClientRect = compactRect;
+      resize();
+      expect(trigger.getBoundingClientRect().bottom).toBe(bottom);
+      expect(document.activeElement).toBe(trigger);
+    } finally {
+      vi.unstubAllGlobals();
+      if (previous === undefined) delete root.dataset.shell;
+      else root.dataset.shell = previous;
+      p.scroller.remove();
+    }
+  });
+
+  it("keeps a restored menu trigger below the sticky list bar", () => {
+    const mm = matchMediaFor(720);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.fontSize = "16px";
+    const bar = document.createElement("div");
+    bar.className = "cb-list-compact-bar";
+    bar.style.position = "sticky";
+    bar.getBoundingClientRect = () => new DOMRect(0, 0, 320, 52);
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    const trigger = document.createElement("button");
+    trigger.dataset.cbTrigger = "menu";
+    body.append(trigger);
+    p.scroller.append(bar, body);
+    p.scroller.scrollTop = 250;
+    trigger.getBoundingClientRect = () => new DOMRect(288, 258 - p.scroller.scrollTop, 24, 24);
+    render(<Probe {...p.els} />);
+    trigger.focus();
+    act(() => mm.resize(320));
+    expect(trigger.getBoundingClientRect().top).toBe(60);
+    p.scroller.remove();
+  });
+
   it("accounts for a header reflow after switching to the wider body", () => {
     const mm = matchMediaFor(390);
     window.matchMedia = mm.matchMedia;
