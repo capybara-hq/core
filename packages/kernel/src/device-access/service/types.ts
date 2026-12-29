@@ -82,6 +82,8 @@ export interface DeviceAccessCaller {
   sha256?: string | null;
   /** A config-declared instance's revision (no package): its grant is keyed by it. */
   revision?: { version: string; sha512: string };
+  /** Host-only evidence from the local target lease when this placement was requested. */
+  localReadGrant?: { generation: number; realm: "isolated" | "in-process" };
   /** True once the calling instance is being replaced or unloaded (it drains its calls). */
   superseded?: () => boolean;
   /**

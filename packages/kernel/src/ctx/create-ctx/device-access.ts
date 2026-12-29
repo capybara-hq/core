@@ -1,4 +1,5 @@
 import {
+  CONVERSATION_TARGET_EXTENSION_POINT,
   DEVICE_ACCESS_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
   DEVICE_LOOPBACK_PORTS_KEY,
@@ -246,6 +247,33 @@ function buildDeviceAccessCaller(
   };
 }
 
+// Capture only the invoking lease. Missing evidence leaves ordinary host services available.
+function localReadGrant(
+  name: string,
+  service: unknown,
+  { inProcess }: ExtensionIdentity,
+  { lease }: ExtensionAuthority,
+): DeviceAccessCaller["localReadGrant"] {
+  if (name !== "local-agents" || service !== "agents" || typeof inProcess !== "boolean" || !lease)
+    return;
+  const state = lease.current();
+  if (
+    !state ||
+    (state.status !== "approved" && state.status !== "partially_revoked") ||
+    (inProcess && state.hostNoIsolation !== true)
+  )
+    return;
+  const { generation } = state;
+  if (generation === undefined || !Number.isSafeInteger(generation) || generation <= 0) return;
+  const keys = [
+    DEVICE_ACCESS_KEY_PREFIX + service,
+    DEVICE_HOST_KEY_PREFIX + service,
+    `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`,
+  ];
+  if (!keys.every((key) => state.serving.has(key) && lease.confirmedAllows(key))) return;
+  return { generation, realm: inProcess ? "in-process" : "isolated" };
+}
+
 function createLoopbackListingSupport(
   deps: KernelDeps,
   name: string,
@@ -399,8 +427,12 @@ export function createDeviceAccessApis(
               revokeSiteGrant: async (scope) => backend().revokeSiteGrant(who(), scope),
               // host services: the approved manifest's hostServices, on the person's own machine
               ensureHostService: async (at, spec) => {
-                await host(nameOf(spec));
-                return backend().ensureHostService(who(), at, spec);
+                const svc = nameOf(spec);
+                await host(svc);
+                const current = who();
+                const grant = localReadGrant(name, svc, identity, authority);
+                if (grant) current.localReadGrant = grant;
+                return backend().ensureHostService(current, at, spec);
               },
               hostRequest: async (at, req) => {
                 const snap = { ...req };

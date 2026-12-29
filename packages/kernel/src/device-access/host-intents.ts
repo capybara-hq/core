@@ -32,9 +32,18 @@ import { lockHostDevice } from "./host-gate.js";
 import type { HostInvocation } from "./person-handles.js";
 
 export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
-  const { extension, services, hostServices, sha256, revision } = caller;
+  const { extension, services, hostServices, sha256, revision, localReadGrant } = caller;
+  const service = deviceServiceId(extension, spec.name);
   return {
-    caller: { extension, services, hostServices, sha256, revision, loopbackPorts: false },
+    caller: {
+      extension,
+      services,
+      hostServices,
+      sha256,
+      revision,
+      loopbackPorts: false,
+      ...(service === LOCAL_SERVICE && localReadGrant && { localReadGrant }),
+    },
     spec: {
       ...spec,
       files: Object.fromEntries(
@@ -45,7 +54,7 @@ export function hostPlan(caller: DeviceAccessCaller, spec: DeviceServiceSpec) {
       ),
     },
     digest: deviceServiceFilesDigest(spec.files),
-    service: deviceServiceId(extension, spec.name),
+    service,
   };
 }
 export type HostPlan = ReturnType<typeof hostPlan>;
