@@ -13,6 +13,13 @@ import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js"
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import { DialInProtocolError } from "./dial-in-error.js";
 import {
+  LOCAL_SESSION_READ_MAX_FRAME_BYTES,
+  type LocalSessionReadReply,
+  type LocalSessionReadRequest,
+  parseLocalSessionReadReply,
+  parseLocalSessionReadRequest,
+} from "./local-session-read.js";
+import {
   type ServiceNetworkAccessAck,
   serviceNetworkAccessAckSchema,
 } from "./service-network-access.js";
@@ -116,6 +123,8 @@ export type DialInMachineFrame =
    */
   | { type: "settled"; fence: string; challenge: string; ok: false }
   | { type: "settled"; fence: string; challenge: string; ok: true; proof: "reboot"; bootId: string }
+  /** Connection-local registration or reply. Never forward to a provider or store as an RPC result. */
+  | { type: "local-session-read"; body: LocalSessionReadReply }
   /** The answer to the kernel's `req` with the same `id`. */
   | { type: "res"; id: string; body: unknown }
   /** An unsolicited frame, handed to {@link DialInHandler.onFrame}. */
@@ -130,6 +139,19 @@ export type DialInMachineFrame =
  * Negotiation alone never authorizes service access or establishes process state.
  */
 export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean {
+  return offersHostFeature(provider, frame, "localObservationV1");
+}
+
+/** Check this authenticated hello only. A transport offer grants no access to a session. */
+export function offersLocalSessionReadV1(provider: string, frame: DialInMachineFrame): boolean {
+  return offersHostFeature(provider, frame, "localSessionReadV1");
+}
+
+function offersHostFeature(
+  provider: string,
+  frame: DialInMachineFrame,
+  feature: "localObservationV1" | "localSessionReadV1",
+): boolean {
   if (
     provider !== "device-local" ||
     frame.type !== "hello" ||
@@ -141,7 +163,7 @@ export function offersLocalObservationV1(provider: string, frame: DialInMachineF
   const features = body.features;
   if (
     !Array.isArray(features) ||
-    !features.includes("localObservationV1") ||
+    !features.includes(feature) ||
     !features.every((f) => typeof f === "string")
   )
     return false;
@@ -187,7 +209,11 @@ export type DialInKernelFrame =
       binaryStreamData?: true;
       /** Only for this authenticated connection after {@link offersLocalObservationV1} succeeds. */
       localObservationV1?: true;
+      /** Only for this authenticated connection after {@link offersLocalSessionReadV1} succeeds. */
+      localSessionReadV1?: true;
     }
+  /** Read or check on this connection only, after session read negotiation. */
+  | { type: "local-session-read"; body: LocalSessionReadRequest }
   /**
    * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
    * `transportBoundMs` at send from this connection's conservative timing bound.
@@ -344,7 +370,18 @@ const streamFrames = [
   z.strictObject({ type: z.literal("stream-close"), streamId: id, reason }),
 ] as const;
 
+function sessionReadFrame<T>(decode: (value: unknown) => T | undefined) {
+  return z.strictObject({
+    type: z.literal("local-session-read"),
+    body: z
+      .unknown()
+      .transform(decode)
+      .refine((value) => value !== undefined),
+  });
+}
+
 const machineFrame = z.discriminatedUnion("type", [
+  sessionReadFrame(parseLocalSessionReadReply),
   z.strictObject({
     type: z.literal("hello"),
     protocol: z
@@ -387,8 +424,8 @@ const machineFrame = z.discriminatedUnion("type", [
 
 /**
  * Strictly parses one machine frame: the text must be at most `maxBytes` UTF-8 bytes (checked
- * before `JSON.parse`), an object of a known `type` with exactly that type's keys. `body` is kept
- * as parsed. Reserved audit observations reject duplicate fields. Throws {@link DialInProtocolError}.
+ * before `JSON.parse`), an object of a known `type` with exactly that type's keys. Session read
+ * bodies are normalized. Provider bodies stay opaque. Throws {@link DialInProtocolError}.
  * A `maxBytes` that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInMachineFrame(text: string, maxBytes: number): DialInMachineFrame {
@@ -427,6 +464,7 @@ export function parseDialInMachineFrame(text: string, maxBytes: number): DialInM
 }
 
 const STRICT_MEMBER_KINDS = new Set([
+  "local-session-read",
   "debt.settled",
   "debt.settle",
   "debt.complete",
@@ -457,8 +495,9 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
     throw new RangeError(`maxBytes must be a positive integer, got ${maxBytes}`);
   // a UTF-16 code unit is at least one UTF-8 byte: the length alone may already decide it
-  if (text.length > maxBytes || new TextEncoder().encode(text).byteLength > maxBytes)
-    throw new DialInProtocolError(`frame exceeds ${maxBytes} bytes`);
+  if (text.length > maxBytes) throw new DialInProtocolError(`frame exceeds ${maxBytes} bytes`);
+  const bytes = new TextEncoder().encode(text).byteLength;
+  if (bytes > maxBytes) throw new DialInProtocolError(`frame exceeds ${maxBytes} bytes`);
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -467,11 +506,13 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   }
   const kind =
     typeof parsed === "object" && parsed !== null && "type" in parsed ? parsed.type : undefined;
+  if (kind === "local-session-read" && bytes > LOCAL_SESSION_READ_MAX_FRAME_BYTES)
+    throw new DialInProtocolError("Session read frame too large");
   const r = selectFrameSchema(schema, kind).safeParse(parsed);
   if (typeof kind === "string" && STRICT_MEMBER_KINDS.has(kind)) {
-    if (!r.success) throw new DialInProtocolError("Invalid connection or debt frame");
+    if (!r.success) throw new DialInProtocolError("Invalid dial-in frame");
     if (memberCount(text) !== countObjectMembers(parsed))
-      throw new DialInProtocolError("Duplicate connection or debt member");
+      throw new DialInProtocolError("Duplicate dial-in member");
   }
   if (!r.success) {
     const issue = r.error.issues[0];
@@ -491,6 +532,7 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
+  sessionReadFrame(parseLocalSessionReadRequest),
   debtChallenge,
   z
     .strictObject({ type: z.literal("debt.complete"), ...debtPair })
@@ -507,6 +549,7 @@ const kernelFrame = z.discriminatedUnion("type", [
     maxFrameBytes: z.number().int().min(1024).max(Number.MAX_SAFE_INTEGER),
     binaryStreamData: z.literal(true).optional(),
     localObservationV1: z.literal(true).optional(),
+    localSessionReadV1: z.literal(true).optional(),
   }),
   z.strictObject({
     type: z.literal("req"),
@@ -525,7 +568,8 @@ const kernelFrame = z.discriminatedUnion("type", [
 /**
  * The machine's side of {@link parseDialInMachineFrame}: strictly parses one kernel frame, at most
  * `maxBytes` UTF-8 bytes (checked before `JSON.parse`), an object of a known `type` with exactly
- * that type's keys; `body` is kept as parsed. Throws {@link DialInProtocolError}; a `maxBytes`
+ * that type's keys. Session read bodies are normalized.
+ * Provider bodies stay opaque. Throws {@link DialInProtocolError}; a `maxBytes`
  * that is not a positive integer throws a `RangeError`.
  */
 export function parseDialInKernelFrame(text: string, maxBytes: number): DialInKernelFrame {

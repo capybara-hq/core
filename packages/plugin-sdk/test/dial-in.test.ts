@@ -12,6 +12,7 @@ import {
   isDialInAnswerTimeoutError,
   isSandboxScopeDeniedError,
   offersLocalObservationV1,
+  offersLocalSessionReadV1,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
   SandboxScopeDeniedError,
@@ -41,6 +42,41 @@ describe("local observation negotiation", () => {
   };
   const offers = (value: unknown) =>
     offersLocalObservationV1("device-local", parse(hello({ body: value })));
+
+  it("offers session reads independently on a valid authenticated host-services hello", () => {
+    const readBody = { ...body, features: ["hostServices", "localSessionReadV1"] };
+    const frame = parse(hello({ body: readBody }));
+    expect(offersLocalSessionReadV1("device-local", frame)).toBe(true);
+    expect(offersLocalObservationV1("device-local", frame)).toBe(false);
+    expect(offersLocalSessionReadV1("another-provider", frame)).toBe(false);
+    for (const invalid of [
+      hello({ body }),
+      hello({ body: readBody, protocol: "other/10" }),
+      hello({ body: { ...readBody, consent: { ...consent, hostServices: false } } }),
+      hello({ body: { ...readBody, features: ["localSessionReadV1"] } }),
+      hello({ body: { ...readBody, features: [...readBody.features, false] } }),
+      { type: "event", body: readBody },
+    ])
+      expect(offersLocalSessionReadV1("device-local", parse(invalid))).toBe(false);
+    const both = parse(hello({ body: { ...body, features: [...features, "localSessionReadV1"] } }));
+    expect(offersLocalObservationV1("device-local", both)).toBe(true);
+    expect(offersLocalSessionReadV1("device-local", both)).toBe(true);
+  });
+
+  it("accepts session reads only as an optional true flag on ready", () => {
+    const ready = { type: "ready", connectionId: "c", maxFrameBytes: 4096 };
+    for (const flags of [{}, { localObservationV1: true, binaryStreamData: true }]) {
+      const accepted = { ...ready, ...flags, localSessionReadV1: true };
+      expect(parseDialInKernelFrame(JSON.stringify(accepted), 4096)).toStrictEqual(accepted);
+    }
+    for (const value of [false, 1, "true", {}, null])
+      expect(() =>
+        parseDialInKernelFrame(JSON.stringify({ ...ready, localSessionReadV1: value }), 4096),
+      ).toThrow(DialInProtocolError);
+    expect(() =>
+      parse(hello({ transport: { maxFrameBytes: 4096, localSessionReadV1: true } })),
+    ).toThrow(DialInProtocolError);
+  });
 
   it("uses only the current local hello and leaves the provider's feature vocabulary unchanged", () => {
     const frame = parse(hello({ body }));

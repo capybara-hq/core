@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  DialInProtocolError,
+  parseDialInKernelFrame as fromKernel,
+  parseDialInMachineFrame as fromMachine,
   LOCAL_SESSION_READ_MAX_FRAME_BYTES,
   type LocalSessionReadReply,
   type LocalSessionReadRequest,
@@ -295,5 +298,59 @@ describe("existing local session bodies", () => {
       expect(matches(request, unavailable)).toBe(false);
       expect(matches({ ...request, method: "readLocalGoal" }, unavailable)).toBe(false);
     }
+  });
+});
+
+describe("local session read dial-in envelopes", () => {
+  const envelope = (body: unknown) => ({ type: "local-session-read", body });
+  const wire = (body: unknown) => JSON.stringify(envelope(body));
+  const cap = LOCAL_SESSION_READ_MAX_FRAME_BYTES;
+
+  it("allows only the normalized bodies in their own direction", () => {
+    for (const request of [read, check]) {
+      expect(fromKernel(wire(request), cap)).toStrictEqual(envelope(parseRequest(request)));
+      expect(() => fromMachine(wire(request), cap)).toThrow(DialInProtocolError);
+    }
+    for (const reply of [ready, result, goal, checked]) {
+      expect(fromMachine(wire(reply), cap)).toStrictEqual(envelope(parseReply(reply)));
+      expect(() => fromKernel(wire(reply), cap)).toThrow(DialInProtocolError);
+    }
+  });
+
+  it("counts raw UTF-8 envelope bytes including whitespace at both ceilings", () => {
+    for (const [parse, body] of [
+      [fromKernel, { ...read, model: "😀" }],
+      [fromMachine, result],
+    ] as const) {
+      for (const limit of [1024, cap * 2]) {
+        const raw = wire(body);
+        const padded = raw + " ".repeat(Math.min(limit, cap) - Buffer.byteLength(raw));
+        expect(parse(padded, limit)).toStrictEqual(envelope(body));
+        expect(() => parse(`${padded} `, limit)).toThrow(DialInProtocolError);
+      }
+    }
+  });
+
+  it("rejects duplicate and private fields without reflecting them", () => {
+    for (const [parse, body] of [
+      [fromKernel, read],
+      [fromMachine, result],
+    ] as const) {
+      for (const raw of [
+        JSON.stringify({ type: "local-session-read" }),
+        wire(null),
+        wire(body).replace('"body":', '"body":"private","body":'),
+        wire(body).replace('"kind":', '"k\\u0069nd":"private","kind":'),
+        wire({ ...body, private: "private" }),
+        JSON.stringify({ ...envelope(body), private: "private" }),
+        wire({ ...body, kind: "private" }),
+      ]) {
+        expect(() => parse(raw, cap)).toThrow(DialInProtocolError);
+        expect(() => parse(raw, cap)).not.toThrow(/private/);
+      }
+    }
+    const nested = wire(result).replace('"source":', '"source":"private","source":');
+    expect(() => fromMachine(nested, cap)).toThrow(DialInProtocolError);
+    expect(() => fromKernel(wire({ ...read, model: "\ud800" }), cap)).toThrow(DialInProtocolError);
   });
 });
