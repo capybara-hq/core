@@ -3101,6 +3101,7 @@ button.cb-property-row {
   }
   .cb-hcard-actions[data-scope-grid="true"] > .cb-hcard-note {
     grid-column: 1 / -1;
+    margin-left: 0;
   }
   .cb-hcard-actions[data-scope-grid="true"] > .cb-btn {
     position: relative;

@@ -353,7 +353,10 @@ describe("the approval card on touch", () => {
         "grid-template-columns"
       ],
     ).toBe("repeat(4, minmax(0, 1fr))");
-    expect(touch(`${grid} > .cb-hcard-note`)["grid-column"]).toBe("1 / -1");
+    expect(touch(`${grid} > .cb-hcard-note`)).toMatchObject({
+      "grid-column": "1 / -1",
+      "margin-left": "0",
+    });
     expect(touch(`${grid} > .cb-btn`)).toMatchObject({
       "min-height": "calc(var(--cb-touch-primary) - 2 * var(--cb-space-2))",
       "margin-block": "var(--cb-space-2)",
