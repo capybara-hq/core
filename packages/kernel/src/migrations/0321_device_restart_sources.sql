@@ -2,21 +2,9 @@
 -- All roles currently allow approvals.decide. Status changes to the global
 -- account use the existing cross-org machine revocation transaction (0319).
 -- Never try to fan out from accounts under a single org's RLS scope.
-CREATE OR REPLACE FUNCTION restart_membership_changed() RETURNS trigger
-LANGUAGE plpgsql SET search_path = capybara, pg_temp AS $$
-BEGIN
-  IF TG_OP='UPDATE' AND (OLD.org_id,OLD.account_id)=(NEW.org_id,NEW.account_id) THEN
-    RETURN NULL;
-  END IF;
-  UPDATE capybara.device_restart_cursors c
-     SET authority_generation=c.authority_generation+1
-   WHERE (c.org_id,c.account_id) IN ((OLD.org_id,OLD.account_id),(NEW.org_id,NEW.account_id));
-  RETURN NULL;
-END
-$$;
-CREATE OR REPLACE TRIGGER restart_membership_change
-  AFTER INSERT OR DELETE OR UPDATE OF org_id,account_id ON memberships
-  FOR EACH ROW EXECUTE FUNCTION restart_membership_changed();
+-- Membership removal in orgs/offboarding.ts soft-deletes every live
+-- personal device in the same transaction (0319). Taking a cursor at
+-- membership deletion would invert the conversation -> cursor lock order.
 
 -- Match each side independently. A conversation can move off the device,
 -- and its old binding (including its machine identity) still matters.
@@ -70,16 +58,27 @@ CREATE OR REPLACE TRIGGER restart_instance_change
   FOR EACH ROW EXECUTE FUNCTION restart_instance_changed();
 
 -- A settled tree suppresses a claim, even if it has no remaining binding.
--- Bound the reverse lookup to this enrollment's placement on history erasure.
+-- Bound the reverse lookup to this enrollment's placement on direct insertion.
 CREATE INDEX IF NOT EXISTS restart_message_placement ON device_host_decisions(org_id,device_id,placement_id)
   WHERE kind='message';
 
-CREATE OR REPLACE FUNCTION restart_stop_matters(s device_provider_stop_evidence) RETURNS boolean
+CREATE OR REPLACE FUNCTION restart_stop_matters(s device_provider_stop_evidence, removing boolean) RETURNS boolean
 LANGUAGE plpgsql SET search_path = capybara, pg_temp AS $$
 BEGIN
   IF s.retired_at IS NOT NULL THEN RETURN false; END IF;
   IF s.settled_at IS NULL THEN RETURN true; END IF;
   IF s.source_kind<>'binding' OR s.target_kind<>'tree' THEN RETURN false; END IF;
+  -- A concurrent claim can still see a deleted settlement and skip its
+  -- own increment. Do not rely on seeing that claim here. Match only the
+  -- canonical target prefix used by readRestartWork, never parse legacy text.
+  IF removing THEN
+    RETURN EXISTS (
+      SELECT FROM capybara.device_service_placements p
+      WHERE p.org_id=s.org_id AND p.device_id=s.device_id AND p.extension='local-agents'
+        AND p.service='agents' AND p.machine_id=s.machine_id AND p.epoch=s.epoch
+        AND p.status='sealed' AND starts_with(s.target_id,'['||to_json(p.placement_id)::text||',"')
+    );
+  END IF;
   RETURN EXISTS (
     SELECT FROM capybara.device_service_placements p
     JOIN capybara.device_host_decisions m
@@ -175,8 +174,8 @@ BEGIN
     ) THEN RETURN NULL; END IF;
     IF TG_TABLE_NAME='device_provider_stop_evidence' THEN
       -- 0279 makes all columns except settlement and retirement immutable.
-      prior := TG_OP<>'INSERT' AND capybara.restart_stop_matters(OLD);
-      following := TG_OP='INSERT' AND capybara.restart_stop_matters(NEW);
+      prior := TG_OP<>'INSERT' AND capybara.restart_stop_matters(OLD,true);
+      following := TG_OP='INSERT' AND capybara.restart_stop_matters(NEW,false);
     ELSIF TG_TABLE_NAME='device_local_launches' THEN
       prior := TG_OP<>'INSERT' AND capybara.restart_launch_matters(OLD);
       following := TG_OP<>'DELETE' AND capybara.restart_launch_matters(NEW);

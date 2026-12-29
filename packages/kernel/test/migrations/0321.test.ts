@@ -198,16 +198,29 @@ it("fences an orphan becoming active when it moves from another placement", asyn
   });
 });
 
-it("tracks membership loss in the owning org and leaves the same account's other org alone", async () => {
+it("keeps the cursor available to an unarchive until offboarding locks conversations", async () => {
   await rollback(async (tx) => {
+    await sql`SELECT id FROM devices WHERE org_id='o' AND owner_account_id='a'
+      ORDER BY id FOR NO KEY UPDATE`.execute(tx);
     await sql`DELETE FROM memberships WHERE org_id='o' AND account_id='a'`.execute(tx);
+    // A concurrent conversation writer can still take the cursor in that order.
+    await db.transaction().execute(async (other) => {
+      await sql`SELECT id FROM capybara.conversations WHERE id='chat-tree_C'
+        FOR NO KEY UPDATE NOWAIT`.execute(other);
+      const result = await sql`SELECT FROM capybara.device_restart_cursors WHERE device_id='d'
+        FOR NO KEY UPDATE NOWAIT`.execute(other);
+      expect(result.rows).toHaveLength(1);
+    });
+    await sql`SELECT id FROM conversations WHERE org_id='o' AND account_id='a'
+      FOR NO KEY UPDATE`.execute(tx);
+    await sql`UPDATE devices SET deleted_at=now() WHERE org_id='o' AND owner_account_id='a'`.execute(
+      tx,
+    );
     expect(await generations(tx)).toEqual([2, 1, 2]);
-    await sql`INSERT INTO memberships(org_id,account_id,role) VALUES ('o','a','owner')`.execute(tx);
-    expect(await generations(tx)).toEqual([3, 1, 3]);
   });
 });
 
-it("tracks a missing historical settlement only while it suppresses a claim", async () => {
+it("fences removal of a settlement at the sealed placement even after a claim is pruned", async () => {
   await rollback(async (tx) => {
     await sql.raw(stop("old")).execute(tx);
     await sql.raw(orphanClaim).execute(tx);
@@ -220,7 +233,7 @@ it("tracks a missing historical settlement only while it suppresses a claim", as
     expect(await generations(tx)).toEqual([3, 1, 1]);
     await sql`DELETE FROM device_host_decisions WHERE id='msg';
     DELETE FROM device_provider_stop_evidence WHERE source_id='prior'`.execute(tx);
-    expect(await generations(tx)).toEqual([3, 1, 1]);
+    expect(await generations(tx)).toEqual([4, 1, 1]);
   });
 });
 
@@ -244,6 +257,10 @@ it("ignores boot, instance reports, unrelated conversations, accepted follow-ups
   await rollback(async (tx) => {
     const rows = await readRestartWork(tx, target);
     await sql`
+    INSERT INTO device_provider_stop_evidence(org_id,device_id,source_kind,source_id,target_kind,target_id,machine_id,epoch,settled_at)
+      SELECT org_id,device_id,'binding','prior','tree','["elsewhere","old"]',machine_id,epoch,now()
+      FROM device_service_placements;
+    DELETE FROM device_provider_stop_evidence WHERE source_id='prior';
     UPDATE devices SET report_at=now();
     UPDATE device_machines SET last_seen_at=now(),program_run_id=gen_random_uuid(),boot_id=gen_random_uuid();
     UPDATE device_instances SET status='suspended',last_used_at=now(),handle=handle||'{"label":"new"}';
@@ -301,4 +318,43 @@ it("applies twice without resetting cursors or escaping the writer's forced org 
     await sql`RESET ROLE; SET LOCAL capybara.scope='platform'`.execute(tx);
     expect(await generations(tx)).toEqual([3, 1, 1]);
   });
+});
+
+it("fences a settlement removal racing a newly committed historical claim", async () => {
+  // Both transactions must commit. Keep this database separate from the rollback fixture.
+  const isolated = await startTestPostgres();
+  const separate = createDb(isolated.url, 2);
+  const client = kernelDb(separate);
+  try {
+    await migrate(isolated.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
+    const enrollment = await seedRestartEnrollment(client);
+    await seedRestartWork(client, enrollment);
+    await client.transaction().execute(async (tx) => {
+      await sql`SET LOCAL search_path TO capybara,public`.execute(tx);
+      await sql.raw(stop("old")).execute(tx);
+      await sql`INSERT INTO device_restart_cursors(org_id,device_id,account_id,machine_id,service)
+        SELECT org_id,device_id,account_id,id,'local-agents.agents' FROM device_machines`.execute(
+        tx,
+      );
+    });
+    await client.transaction().execute(async (remover) => {
+      await sql`DELETE FROM capybara.device_provider_stop_evidence WHERE source_id='prior'`.execute(
+        remover,
+      );
+      await client.transaction().execute(async (writer) => {
+        await sql`SET LOCAL search_path TO capybara,public`.execute(writer);
+        await sql.raw(orphanClaim).execute(writer);
+        expect(await readRestartWork(writer, enrollment)).toHaveLength(3);
+      });
+    });
+    expect(await readRestartWork(client, enrollment)).toBeUndefined();
+    const cursor = await client
+      .selectFrom("device_restart_cursors")
+      .select("authority_generation")
+      .executeTakeFirstOrThrow();
+    expect(cursor.authority_generation).toBe("2");
+  } finally {
+    await separate.destroy();
+    await isolated.stop();
+  }
 });
