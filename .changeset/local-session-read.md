@@ -1,5 +1,8 @@
 ---
 "@capybara-hq/plugin-sdk": patch
+"@capybara-hq/kernel": patch
+"@capybara-hq/device": patch
 ---
 
-Add strict body parsers and reply matching for existing local session catalog and goal reads.
+Validate command and goal read messages for existing local sessions. Reject unsolicited
+messages and inherited offers. This update does not enable local session reads.
