@@ -11,6 +11,8 @@ import {
 } from "./conversation-lists.js";
 import { externalActions } from "./external/external-actions.js";
 import { attachLocalProcesses } from "./external/local-processes.js";
+import { ageStartReview, localStartReviews } from "./external/local-start-reviews.js";
+import { pageClock } from "./external/page-clock.js";
 import { nativeActionsSql } from "./native-actions.js";
 import type { ConversationListRow } from "./service/types.js";
 
@@ -66,13 +68,8 @@ export async function attachSidebarHints(
         groups.map((group) => group.key),
       )
     : visible.where("id", "in", ids);
-  const external = await externalActions(
-    db,
-    orgId,
-    accountId,
-    serving,
-    sql`SELECT id, group_key, display_id FROM ${candidates} AS matches`,
-  );
+  const matches = sql`SELECT id, group_key, display_id FROM ${candidates} AS matches`;
+  const external = await externalActions(db, orgId, accountId, serving, matches);
 
   // Aggregate before returning to the kernel, including for groups containing many
   // unloaded rows. Only the current page needs individual conversation IDs.
@@ -89,12 +86,26 @@ export async function attachSidebarHints(
   }
   for (const group of groups) assign(group, byGroup.get(group.key));
   for (const conversation of conversations) assign(conversation, byId.get(conversation.id));
+  if (serving.includes("local-agents")) {
+    const { byGroup, byId } = await localStartReviews(db.db, orgId, accountId, matches);
+    for (const group of groups) {
+      const remainingMs = byGroup.get(group.key);
+      if (remainingMs) group.localStartReview = { remainingMs };
+    }
+    for (const row of conversations) {
+      const remainingMs = byId.get(row.id);
+      if (remainingMs) row.localStartReview = { remainingMs };
+    }
+  }
   // A replacement can commit between snapshots. Keep a pending decision visible
   // and never pair it with an end from a different launch.
+  const elapsed = pageClock();
   await attachLocalProcesses(
     db,
     scope,
-    conversations.filter((c) => !c.pendingActions?.length),
+    conversations.filter((c) => !c.localStartReview && !c.pendingActions?.length),
     opts.observations,
   );
+  const cost = elapsed();
+  for (const target of [...groups, ...conversations]) ageStartReview(target, cost);
 }

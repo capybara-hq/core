@@ -8,6 +8,8 @@ import { type AgentTreeNode, readAgentTree } from "../agent-tree.js";
 import { agentIdOf } from "../conversation-agent.js";
 import type { ConversationEvent } from "../events.js";
 import { TARGET_POINT } from "../external/external-calls.js";
+import { ageStartReview, localStartReviews } from "../external/local-start-reviews.js";
+import { pageClock } from "../external/page-clock.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -134,6 +136,16 @@ export async function getConversation(
       view.external.unconfirmedMode = latest.mode;
       if (latest.restorable && row.archived_at === null) view.external.archivedMode = latest.mode;
     }
+    if (row.archived_at === null) {
+      const { byId } = await localStartReviews(
+        host.db.db,
+        orgId,
+        viewerAccountId,
+        sql`SELECT ${conversationId}::text AS id, ${conversationId}::text AS display_id, ''::text AS group_key`,
+      );
+      const remainingMs = byId.get(conversationId);
+      if (remainingMs) view.localStartReview = { remainingMs };
+    }
   }
   return view;
 }
@@ -158,7 +170,10 @@ export async function getWithOwnerTx(
   viewerAccountId: string,
 ): Promise<ConversationView & { owner: PersonRef | null }> {
   const conversation = await host.get(orgId, conversationId, viewerAccountId);
-  return { ...conversation, owner: await host.person(conversation.accountId) };
+  const elapsed = pageClock();
+  const owner = await host.person(conversation.accountId);
+  ageStartReview(conversation, elapsed());
+  return { ...conversation, owner };
 }
 
 export async function writableConversation(

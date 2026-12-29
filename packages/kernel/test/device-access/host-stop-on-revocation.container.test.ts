@@ -30,6 +30,7 @@ import {
   externalCallJob,
 } from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { localStartReviews } from "../../src/conversations/external/local-start-reviews.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
@@ -3797,4 +3798,167 @@ it("does not offer a retained mode when archive dropped the initial launch", asy
     payload: { text: "resume", expectedLocalModeRevision: 2 },
   });
   expect(refused.json()).toMatchObject({ error: { code: "conversation.external_ended" } });
+});
+
+it("projects local start reviews to the owner including the earliest unloaded review", async () => {
+  const { first, second, url, conversationId, pending, deviceId, decisions, accountId } =
+    await localStart();
+  const read = async () =>
+    (await second({ method: "GET", url: `${url}/${conversationId}` })).json().conversation;
+  const detail = await read();
+  expect(detail.localStartReview).toStrictEqual({ remainingMs: expect.any(Number) });
+  expect(detail.localStartReview.remainingMs).toBeGreaterThan(0);
+  expect(detail.localStartReview.remainingMs).toBeLessThanOrEqual(30000);
+  const viewer = await session(a, "owner");
+  expect((await viewer({ method: "GET", url: `${url}/${conversationId}` })).statusCode).toBe(404);
+  await db
+    .updateTable("device_host_decisions")
+    .set({ expires_at: sql<Date>`clock_timestamp()+interval '20 seconds'` })
+    .where("id", "=", pending.id)
+    .execute();
+  const created = await first({
+    method: "POST",
+    url: `${url}/first-message`,
+    payload: {
+      deviceId,
+      target: { extension: "local-agents", targetKey: "claude" },
+      message: { text: "second conversation", clientMessageId: randomUUID(), locale: "en" },
+    },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const nextId = created.json().conversation.id as string;
+  await waitFor(
+    async () =>
+      (await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("conversation_id", "=", nextId)
+        .where("kind", "=", "start")
+        .executeTakeFirst()) ?? null,
+  );
+  const groups = async () =>
+    (await second({ method: "GET", url: `${url}/groups?perGroup=1` })).json().groups[0];
+  await withOrgScope(orgId, async () => {
+    let queries = 0;
+    const observed = a.app.get(KernelDb).db.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        queries++;
+        return result;
+      },
+    });
+    const candidates = sql`select id, id as display_id, '' as group_key from capybara.conversations
+      where org_id=${orgId} and account_id=${accountId}`;
+    const hints = await localStartReviews(observed, orgId, accountId, candidates);
+    expect(queries).toBe(1);
+    expect(hints.byId.size).toBe(2);
+  });
+  const group = await groups();
+  expect(group.more).toBe(true);
+  expect(group.localStartReview.remainingMs).toBeLessThanOrEqual(20000);
+  const [row] = group.conversations;
+  expect(row.id).toBe(nextId);
+  expect(row.localStartReview.remainingMs).toBeGreaterThan(20000);
+  for (const item of [row, group]) {
+    expect(item).not.toHaveProperty("pendingActions");
+    expect(item).not.toHaveProperty("localProcess");
+  }
+  const overflow = await first({
+    method: "GET",
+    url: `${url}?locationKey=${group.key}&after=${group.next}`,
+  });
+  expect(overflow.json().conversations).toMatchObject([
+    { id: conversationId, localStartReview: { remainingMs: expect.any(Number) } },
+  ]);
+  const answer = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: false },
+  });
+  expect(answer.statusCode, answer.body).toBeLessThan(300);
+  expect(await read()).not.toHaveProperty("localStartReview");
+  expect((await groups()).localStartReview.remainingMs).toBeGreaterThan(20000);
+});
+
+it("withdraws local start reviews when the first input or its authority changes", async () => {
+  const { accountId, conversationId, pending, machineId } = await localStart();
+  const reader = a.app.get(KernelDb);
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      const read = async () =>
+        (
+          await localStartReviews(
+            reader.db,
+            orgId,
+            accountId,
+            sql`
+      SELECT ${conversationId}::text AS id,${conversationId}::text AS display_id,''::text AS group_key`,
+          )
+        ).byId.get(conversationId);
+      expect(await read()).toBeGreaterThan(0);
+      const start = sql`UPDATE capybara.device_host_decisions`;
+      const review = sql`org_id=${orgId} AND id=${pending.id}`;
+      const c = sql`UPDATE capybara.conversations`;
+      const id = sql`org_id=${orgId} AND id=${conversationId}`;
+      const duplicate = sql`INSERT INTO capybara.device_host_decisions
+      (id,org_id,device_id,account_id,conversation_id,turn_id,kind,scope,expires_at)
+      SELECT ${randomUUID()},org_id,device_id,account_id,conversation_id,turn_id`;
+      for (const [label, change] of [
+        ["setup", sql`${start} SET conversation_id=NULL,turn_id=NULL WHERE ${review}`],
+        ["different owner", sql`${start} SET account_id=${ownerId} WHERE ${review}`],
+        ["different message", sql`${start} SET turn_id=${randomUUID()} WHERE ${review}`],
+        ["decided", sql`${start} SET decision='{"allow":true}' WHERE ${review}`],
+        ["closed", sql`${start} SET closed_at=now() WHERE ${review}`],
+        ["expired", sql`${start} SET expires_at=now() WHERE ${review}`],
+        [
+          "ambiguous",
+          sql`${duplicate},kind,scope,expires_at FROM capybara.device_host_decisions WHERE ${review}`,
+        ],
+        [
+          "claimed",
+          sql`${duplicate},'message','{}',NULL FROM capybara.device_host_decisions WHERE ${review}`,
+        ],
+        ["archived", sql`${c} SET archived_at=now() WHERE ${id}`],
+        ["dropped", sql`${c} SET external_delivered_seq=-1 WHERE ${id}`],
+        ["delivered", sql`${c} SET external_delivered_seq=1 WHERE ${id}`],
+        [
+          "terminal",
+          sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
+        VALUES(${orgId},${conversationId},2,'external_turn','{"state":"failed"}')`,
+        ],
+        [
+          "mode",
+          sql`UPDATE capybara.device_person_modes SET revision=revision+1 WHERE org_id=${orgId} AND conversation_id=${conversationId}`,
+        ],
+        [
+          "ceiling",
+          sql`UPDATE capybara.device_machines SET consent_revision=consent_revision+1 WHERE org_id=${orgId} AND id=${machineId}`,
+        ],
+        [
+          "withdrawal",
+          sql`INSERT INTO capybara.device_withdrawals(org_id,id,scope) VALUES(${orgId},${randomUUID()},'org')`,
+        ],
+        ["epoch", sql`${start} SET scope=jsonb_set(scope,'{epoch}','"stale"') WHERE ${review}`],
+        ["service", sql`${start} SET scope=jsonb_set(scope,'{service}','"other"') WHERE ${review}`],
+        [
+          "consents",
+          sql`${start} SET scope=jsonb_set(scope,'{revisions}','[0,0]') WHERE ${review}`,
+        ],
+        [
+          "grant",
+          sql`${start} SET scope=jsonb_set(scope,'{caller,localReadGrant,generation}','999') WHERE ${review}`,
+        ],
+        [
+          "package",
+          sql`${start} SET scope=jsonb_set(scope,'{caller,revision,sha512}','"other"') WHERE ${review}`,
+        ],
+      ] as const) {
+        await sql`SAVEPOINT change`.execute(reader.db);
+        await change.execute(reader.db);
+        expect(await read(), label).toBeUndefined();
+        await sql`ROLLBACK TO SAVEPOINT change`.execute(reader.db);
+      }
+      expect(await read()).toBeGreaterThan(0);
+    }),
+  );
 });

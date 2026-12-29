@@ -17,6 +17,7 @@ import {
   type ObservationService,
 } from "./local-observation-bindings.js";
 import { launchContext } from "./local-processes.js";
+import { pageClock } from "./page-clock.js";
 
 type Positive = { state: "running" | "idle"; remainingMs: number };
 type Page = Map<string, Positive>;
@@ -91,17 +92,6 @@ function* split(page: Map<string, Batch>) {
     for (let i = 0; i < bindings.length; i += MAX_BATCH)
       yield { service, bindings: bindings.slice(i, i + MAX_BATCH) };
   }
-}
-
-function pageClock() {
-  const start = performance.now();
-  const wall = Date.now();
-  return () => {
-    const elapsed = performance.now() - start;
-    const delta = Date.now() - wall;
-    if (elapsed < 0 || delta < 0 || Math.abs(elapsed - delta) > 100) return Infinity;
-    return Math.ceil(Math.max(elapsed, delta)) + 1;
-  };
 }
 
 async function collect<T, R>(
