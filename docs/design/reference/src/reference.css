@@ -5497,12 +5497,20 @@ div.r-textarea textarea {
 .r-tpl-head[data-stats] > .r-stats {
   margin-top: var(--cb-layout-head-content);
 }
+[data-ref-block^="template-trace-"] .r-tpl {
+  height: auto;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+}
+[data-ref-block^="template-trace-"] .r-tpl-head {
+  padding-inline: 0;
+}
 .r-trace {
   display: grid;
   flex: 1;
   grid-template-columns: minmax(0, 1fr) 400px;
   min-height: 0;
-  padding: 0 var(--cb-content-pad, 32px);
+  padding-bottom: var(--cb-layout-head-content);
 }
 .r-trace-wf {
   min-width: 0;
@@ -5535,6 +5543,59 @@ div.r-textarea textarea {
   height: 28px;
   border-left: 1px solid var(--cb-line);
 }
+
+.r-wf-fields {
+  display: grid;
+  grid-template-columns: 4em 1fr;
+  column-gap: var(--cb-space-3);
+  margin: 0;
+}
+.r-wf-fields dt, .r-wf-row[data-result] .r-wf-ms { color: var(--cb-muted); }
+.r-wf-fields dd { margin: 0; }
+.r-wf-row[data-selected="true"] {
+  background: var(--cb-selected);
+  box-shadow: inset 2px 0 0 var(--cb-ink);
+}
+.r-wf-row[data-result] { font-variant-numeric: tabular-nums; }
+.r-wf-row[data-result] .r-wf-name { align-items: baseline; gap: var(--cb-space-2); white-space: nowrap; }
+.r-wf-name > span:first-child {
+  flex: none;
+  width: 5ch;
+  color: var(--cb-faint);
+  font-size: var(--cb-type-micro-size);
+  line-height: var(--cb-type-micro-line);
+}
+.r-wf-row:is([data-depth="0"], [data-depth="1"]) .r-wf-name > span:nth-child(2) { font-weight: 600; }
+.r-wf-name > span:nth-child(3) {
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-small-line);
+}
+.r-wf-row[data-result] .r-wf-track { position: relative; }
+.r-wf-row[data-result] .r-wf-track span {
+  position: absolute;
+  top: 10px;
+  min-width: 2px;
+  height: 8px;
+  background: var(--cb-line-strong);
+}
+.r-wf-row[data-result="failed"] .r-wf-track span { background: var(--cb-fail); }
+.r-wf-row[data-result="running"] .r-wf-track span { background: var(--cb-accent); }
+.r-wf-row[data-depth="3"] .r-wf-track span {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--cb-line-strong);
+}
+.r-wf-row[data-result="waiting"] .r-wf-track span { box-shadow: inset 0 0 0 1px var(--cb-accent); }
+.r-wf-row[data-result] .r-wf-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cb-space-1);
+  color: var(--cb-muted);
+}
+.r-wf-row[data-result="failed"] .r-wf-status { color: var(--cb-fail); }
+.r-wf-row[data-result="running"] .r-wf-status { color: var(--cb-accent); }
+.r-wf-row[data-result="waiting"] .r-wf-status { color: var(--cb-warn); }
+.r-wf-row[data-result] .r-wf-ms { text-align: right; }
 
 /* The conversation page while it loads (spec §5.4): the title bar's bar, the thread's user box. */
 .r-title[data-loading="true"] {

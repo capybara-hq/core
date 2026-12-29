@@ -634,6 +634,46 @@
     return `<div class="r-tpl r-list-content" aria-busy="${loading}"><div class="r-tpl-head">${head}<div class="r-ph-tabs"><div class="r-ph-tablist" role="tablist">${tabs}</div></div></div><div class="r-tpl-body"><div class="r-tpl-main" data-part="content">${search}${body}</div></div></div>`;
   }
 
+  // Loaded trace from the catalog example. Keep the timeline independent of the live renderer.
+  function traceDefault() {
+    const metrics = [
+      ["总 TOKEN", "12,408"], ["成本（估算）", "0.0412 USD"], ["调用数", "6"], ["耗时", "6.8s"],
+    ];
+    const properties = [["创建者", "grant"], ["模型", "claude-sonnet"], ["版本", "v12"], ["可见性", "组织"]];
+    const states = {
+      running: ["spinner", "运行中"], success: ["check", "成功"],
+      failed: ["circle-x", "失败"], waiting: ["pause", "待审批"],
+    };
+    // Depth, type, caption, start, end, duration, state and optional usage. The range is 6.4 s.
+    const spans = [
+      [0, "运行", "run · v12", 0, 6400, "—", "running"],
+      [1, "步骤", "step 0", 200, 5400, "5.2s", "success"],
+      [2, "模型", "anthropic/claude-opus-5-5", 200, 1100, "900ms", "failed"],
+      [2, "模型", "model-fake/fake-1", 1100, 2900, "1.8s", "success", "↑9,214 ↓312"],
+      [2, "工具", "mcp__kb__search", 2900, 3212, "312ms", "success"],
+      [2, "工具", "mcp__crm__refund_order", 3300, 5400, "2.1s", "success"],
+      [3, "等待", "approval", 3300, 5100, "1.8s", "success"],
+      [1, "步骤", "step 1", 5500, 6400, "—", "running"],
+      [2, "模型", "model-fake/fake-1", 5500, 6400, "—", "running"],
+      [2, "工具", "mcp__ticket__reply", 6400, 6400, "—", "running"],
+      [3, "等待", "approval", 6400, 6400, "—", "waiting"],
+    ];
+    const rows = spans.map(([depth, kind, label, start, end, duration, state, usage], i) => {
+      const [glyph, status] = states[state];
+      return `<div class="r-wf-row" data-depth="${depth}" data-result="${state}" data-selected="${i === 1}">
+        <div class="r-wf-name" style="padding-left:${16 * depth}px"><span>${kind}</span><span>${label}</span>${usage ? `<span>${usage}</span>` : ""}</div>
+        <div class="r-wf-track"><span style="left:${start / 64}%;width:${(end - start) / 64}%"></span></div>
+        <div><span class="r-wf-status">${icon(glyph, 12)}${status}</span></div><div class="r-wf-ms">${duration}</div></div>`;
+    }).join("");
+    const stats = metrics.map(([key, value]) =>
+      `<div class="r-stat"><div class="r-stat-label">${key}</div><div class="r-stat-value">${value}</div></div>`).join("");
+    const fields = properties.map(([key, value]) => `<dt>${key}</dt><dd>${value}</dd>`).join("");
+    const head = `<header class="r-ph"><div class="r-ph-row"><div class="r-ph-text"><h1 class="r-ph-title">退款工单 A1043</h1></div><div class="r-ph-actions"><button class="r-btn" data-variant="default">编辑</button></div></div></header>`;
+    return `<div class="r-tpl"><div class="r-tpl-head" data-stats>${head}<div class="r-stats">${stats}</div></div>
+      <div class="r-tpl-body"><div class="r-trace"><div class="r-trace-wf"><div class="r-wf">${rows}</div></div>
+      <div class="r-trace-detail"><section class="r-boxcard"><header class="r-boxcard-head">工具调用 · mcp__crm__refund_order</header><div class="r-boxcard-body"><dl class="r-wf-fields">${fields}</dl></div></section></div></div></div></div>`;
+  }
+
   /** The trace page while loading: stat slots, 11 waterfall rows (the loaded fixture's spans), a card. */
   function traceLoading() {
     const stat = `<div class="r-stat r-lstat" data-part="stat-card"><div class="r-stat-label">${skelText("55%", "small")}</div><div class="r-stat-value">${skelText("45%", "metric")}</div></div>`;
@@ -741,6 +781,7 @@
     "form-sections": formSections,
     "list-page": listPage,
     "list-content": listContent,
+    "trace-default": traceDefault,
     "trace-loading": traceLoading,
     "form-page": formPage,
     "icon-grid": iconGrid,
