@@ -839,7 +839,7 @@ it("requires live org approval, device realm and every active service key on eac
       await localGrant().set({ retired_keys: "[]", approval_scope: "named" }).execute();
       expect(await active()).toBeUndefined();
       await localGrant()
-        .set({ approval_scope: "all", realms: JSON.stringify({ device: hostKey }) })
+        .set({ approval_scope: "all", realms: JSON.stringify({ device: [hostKey, 1] }) })
         .execute();
       expect(await active()).toBeUndefined();
       await localGrant().set({ realms: "{}" }).execute();
