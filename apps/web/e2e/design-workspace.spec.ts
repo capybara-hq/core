@@ -393,6 +393,55 @@ for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
 
+    for (const rotate of hasTouch ? [false, true] : [false]) {
+      const scenario = rotate ? "rotation and Back" : "a narrow resize and Escape";
+      test(`an open select keeps its filter visible through ${scenario}`, async ({ page }) => {
+        const compact = { width: 320, height: 640 };
+        const landscape = { width: 640, height: 320 };
+        await page.setViewportSize(rotate ? compact : { width: 1440, height: 844 });
+        await page.goto("/dev/ui/components");
+        const select = page.locator('button.cb-select[value="model-80"]');
+        await expect(select).toBeVisible();
+        await expect(page.locator("[data-ref-pending]")).toHaveCount(0);
+        await page.evaluate(() => document.fonts.ready);
+        await select.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        const filter = page.locator("input.cb-cmenu-filter");
+        if (hasTouch) {
+          await select.tap();
+          await expect(page.getByRole("option", { selected: true })).toBeFocused();
+          await filter.tap();
+        } else {
+          await select.press("Enter");
+        }
+        await expect(filter).toBeFocused();
+        await page.keyboard.type("080");
+        await expect(page.getByRole("option")).toHaveCount(1);
+
+        for (const size of rotate ? [landscape, compact] : [compact]) {
+          await page.setViewportSize(size);
+          if (hasTouch) {
+            // Leaving compact releases the overlay entry and can restore its old scroll position.
+            await expect
+              .poll(() => page.evaluate(() => !!history.state?.cbOverlay))
+              .toBe(size === compact);
+          }
+          await expect(select).toBeInViewport({ ratio: 1 });
+          await expect(filter).toBeInViewport({ ratio: 1 });
+          await expect(filter).toBeFocused();
+          await expect(filter).toHaveValue("080");
+        }
+
+        if (rotate) await page.evaluate(() => history.back());
+        else await page.keyboard.press("Escape");
+        if (hasTouch)
+          await expect.poll(() => page.evaluate(() => !!history.state?.cbOverlay)).toBe(false);
+        await expect(select).toBeFocused();
+        await expect(select).toBeInViewport({ ratio: 1 });
+        await expect(select).toHaveAttribute("aria-expanded", "false");
+        await expect(select).toHaveAttribute("value", "model-80");
+      });
+    }
+
     test("the focused field stays visible when the form changes scroll containers", async ({
       page,
     }) => {
