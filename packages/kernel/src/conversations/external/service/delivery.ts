@@ -1,6 +1,7 @@
 import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { ExternalRef } from "../../../db/kernel-schema.js";
+import { recordUndispatchedSend } from "../../../device-access/host-decisions.js";
 import type { SkippedHostStart } from "../../../device-access/person-handles.js";
 import type { ExtensionPointDefaults, PointProvider } from "../../../extensions/point-defaults.js";
 import type { KernelConfigService } from "../../../infra/config/kernel-config.service.js";
@@ -16,7 +17,6 @@ import {
   isLocalAnswerDecisionDeliverable,
   localReceipt,
   precheckLocalMessage,
-  recordUndispatchedSend,
   stoppedTurnFinished,
 } from "./delivery-local.js";
 import {
@@ -495,7 +495,7 @@ export async function dropDeliveryTx(
       .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
       .execute();
   if (d.call === "send" && (await markDeliveredTx(db, outbox, d, seq)))
-    await recordUndispatchedSend(db, d, seq);
+    await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
   const row = await db
     .selectFrom("conversations")
     .select("id")

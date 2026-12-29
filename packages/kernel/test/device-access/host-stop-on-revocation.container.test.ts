@@ -1773,6 +1773,65 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
   expect(received).toHaveLength(1);
 });
 
+it("reconciles an unsent receipt arriving after the timeout already advanced the cursor", async () => {
+  const { launch, conversationId, terminal, append } = await firstExchange();
+  const { accountId, deviceId, placementId, service } = launch;
+  const evidence = await latestLaunch(conversationId);
+  if (!evidence) throw Error("Missing launch");
+  await append([terminal]);
+  const reader = a.app.get(KernelDb);
+  const eventLog = a.app.get(EventLog);
+  const outbox = a.app.get(OutboxService);
+  const input = { text: "delayed", interrupt: false };
+  // Prepare wins the conversation lock. The timed-out worker sees the open
+  // claim when it advances the cursor, before the host can persist its refusal.
+  const { prepared, stop } = await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      await lockHostDevice(reader.db, a.app.get(PermissionAuthorityLock), launch);
+      const { event } = await sendInTx(
+        { db: reader, eventLog, outbox: { add: async () => true } },
+        orgId,
+        conversationId,
+        accountId,
+        input,
+      );
+      if (event.type !== "external_user_message") throw Error("Missing send");
+      const { messageId } = event.payload;
+      const prepared = await a.app
+        .get(LocalAdmissions)
+        .prepare(
+          { orgId, accountId, deviceId, call: null },
+          service,
+          placementId,
+          evidence.instance_id,
+          Buffer.from(JSON.stringify({ op: "send", conversationId, messageId, ...input })),
+          { conversationId, call: "send", messageId },
+        );
+      if (!prepared) throw Error("Missing claim");
+      await relayStop(a, conversationId);
+      const stop = { orgId, conversationId, call: "stop" as const, seq: event.seq };
+      await dropDeliveryTx(
+        reader,
+        eventLog,
+        outbox,
+        { orgId, conversationId, call: "send", seq: 2 },
+        2,
+      );
+      expect(await stoppedTurnFinished(reader, stop)).toBe(false);
+      return { prepared, stop };
+    }),
+  );
+  await withOrgScope(orgId, async () => {
+    const other = b.app.get(KernelDb);
+    expect(await stoppedTurnFinished(other, stop)).toBe(false);
+    await b.app.get(LocalAdmissions).finish(prepared, undefined, true);
+    expect(await stoppedTurnFinished(other, stop)).toBe(true);
+  });
+  await checkLocalRead(a, launch, async (_, read) => {
+    expect(await read()).toMatchObject({ turnId: null });
+  });
+});
+
 it("keeps Stop on the preceding turn across definitively dropped interrupts and fences late admission", async () => {
   const { launch, conversationId, terminal, append, first, url, received, delivered } =
     await firstExchange();

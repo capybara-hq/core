@@ -74,32 +74,6 @@ export function stoppedTurnFinishedAt(
   )`;
 }
 
-// The cursor advance just won the conversation lock. Admission holds the same
-// lock and rejects this tombstone, so even a late provider cannot claim the send.
-export async function recordUndispatchedSend(db: KernelDb, d: ExternalCallJobData, seq: number) {
-  await sql`
-    INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, undispatched, click_seq)
-    SELECT c.org_id, c.id, input.seq, true, NULL::bigint
-    FROM capybara.conversations c
-    JOIN capybara.conversation_events input ON input.org_id=c.org_id AND input.conversation_id=c.id
-    WHERE c.org_id=${d.orgId} AND c.id=${d.conversationId} AND c.external->>'extension'='local-agents'
-      AND input.type='external_user_message' AND (input.payload->>'deliverySeq')::bigint=${seq}
-      AND input.payload->>'messageId' IS NOT NULL
-      AND NOT EXISTS (
-        SELECT 1 FROM capybara.device_host_decisions msg
-        WHERE msg.org_id=c.org_id AND msg.conversation_id=c.id
-          AND msg.kind='message' AND msg.turn_id=input.payload->>'messageId'
-          -- A closed refusal becomes final only when the cursor advances.
-          -- Unknown, accepted and still-open claims cannot prove non-acceptance.
-          AND (msg.closed_at IS NULL OR (msg.decision->>'outcome' IN (
-            'tree_gone', 'placement_sealed', 'reconciliation_pending', 'unsent'
-          )) IS NOT TRUE)
-      )
-    ON CONFLICT (org_id, conversation_id, message_seq)
-      DO UPDATE SET undispatched=true
-  `.execute(db.db);
-}
-
 export async function localReceipt(
   db: KernelDb,
   d: ExternalCallJobData,
