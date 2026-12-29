@@ -51,7 +51,7 @@ A **theme** (a plugin's contribution, spec `docs/superpowers/specs/2026-11-08-th
 | `bg` | `#161615` | `#FDFDFC` | The paper: the page, the conversation and the right panel from 600 up (§4), and every compact page |
 | `panel` | `#1E1E1C` | `#F9F8F5` | Cards on the paper: object cards and lists, tables, stat cards, form section fields, property sections, the tool box, code and io; one step from the paper toward the middle (layered shell rule 3) |
 | `panel-2` | `#1B1B19` | `#FBFAF8` | Half a step from the paper toward `panel`: action row, right-panel ground as a sheet, code inside a box |
-| `sidebar` | `#10100F` | `#F3F3F0` | The ground: the sidebar and the shell's gutters from 600 up (§4) |
+| `sidebar` | `#10100F` | `#F1F1EE` | The ground: the sidebar and the shell's gutters from 600 up (§4) |
 | `sidebar-active` | `rgba(255,255,255,0.07)` | `rgba(26,26,24,0.068)` | Current nav item or conversation in the sidebar |
 | `raised` | `#252523` | `#FFFFFF` | What floats over the paper: menus, popovers, dialogs, sheets, drawers, the palette, tooltips, toasts, floating inline cards, the composer; one step beyond `panel` |
 | `field` | `#252523` | `#FFFFFF` | The ground of a form control (inputs, textareas, selects, steppers, the segmented track, checkbox and radio boxes): white in light so a control reads on a card, a lighter inset in dark |

@@ -47,7 +47,7 @@ describe("tokens.css", () => {
 
   it("uses warm white for the light sidebar and a subtle current item", () => {
     expect(Object.fromEntries(themeTokens("light"))).toMatchObject({
-      sidebar: "#F3F3F0",
+      sidebar: "#F1F1EE",
       "sidebar-active": "rgba(26,26,24,0.068)",
       bg: "#FDFDFC",
       panel: "#F9F8F5",

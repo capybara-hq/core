@@ -7611,7 +7611,7 @@ export const THEME_TOKENS: {
         };
         readonly sidebar: {
             readonly dark: "#10100F";
-            readonly light: "#F3F3F0";
+            readonly light: "#F1F1EE";
         };
         readonly "sidebar-active": {
             readonly dark: "rgba(255,255,255,0.07)";
