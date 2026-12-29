@@ -85,6 +85,28 @@ async function openTemplate(page: Page, width = 1440, javaScriptEnabled = true) 
 const titleButton = (page: Page, name: string) =>
   page.locator('[data-part="title-bar"]').getByRole("button", { name, exact: true });
 
+for (const forcedColors of ["none", "active"] as const) {
+  test(`the spreadsheet keeps its keyboard focus ring inside the scrollport (forced colors: ${forcedColors})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 400, height: 276 });
+    await page.emulateMedia({ forcedColors, reducedMotion: "reduce" });
+    await openInteractive(page, TEMPLATE);
+    const tab = page.getByRole("tab", { selected: true });
+    const preview = page.locator(".cb-preview-scroll:has([data-part=preview-table])");
+    await tab.focus();
+    await page.keyboard.press("Tab");
+    await expect(preview).toBeFocused();
+    await expect(preview).toHaveCSS("outline-style", "solid");
+    await expect(preview).toHaveCSS("outline-width", "2px");
+    await expect(preview).toHaveCSS("outline-offset", "-2px");
+    await page.keyboard.press("ArrowDown");
+    await expect.poll(() => preview.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await page.keyboard.press("Shift+Tab");
+    await expect(tab).toBeFocused();
+  });
+}
+
 test("opening a panel closes properties and vice versa", async ({ page }) => {
   await openTemplate(page);
   const panel = page.locator('[data-part="panel-slot"]');
