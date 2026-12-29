@@ -3079,6 +3079,12 @@ export interface KernelDatabase {
   devices: DevicesTable;
   device_instances: DeviceInstancesTable;
   device_defaults: DeviceDefaultsTable;
+  device_restart_cursors: RestartCursor;
+  device_restart_attempts: RestartAttempt;
+  device_restart_work: RestartWork;
+  device_restart_reviews: RestartReview;
+  device_restart_challenges: RestartChallenge;
+  device_restart_receipts: RestartReceipt;
   device_machines: DeviceMachinesTable;
   device_relogin: DeviceReloginTable;
   device_delegations: DeviceDelegationsTable;
@@ -4217,4 +4223,104 @@ export interface DeviceReloginTable {
   provider: NullableText;
   machine: ColumnType<unknown, string | null | undefined, string | null>;
   expires_at: TsNullable;
+}
+
+// 0317: Device restart proof history is independent of ordinary stop receipts.
+interface RestartEnrollment extends DeviceOwnerColumns {
+  machine_id: string;
+  service: "local-agents.agents";
+}
+
+interface RestartSnapshot extends DeviceOwnerColumns {
+  snapshot_id: string;
+}
+
+interface RestartLease extends RestartSnapshot {
+  connection_id: string;
+  issued_at: ColumnType<Date, Date | string, Date | string>;
+  deadline: ColumnType<Date, Date | string, Date | string>;
+}
+
+export interface RestartCursor extends RestartEnrollment {
+  high_water: Int8;
+  authority_generation: Int8;
+}
+
+export interface RestartAttempt extends RestartEnrollment {
+  snapshot_id: string;
+  sequence: ColumnType<string, string | number, string | number>;
+  authority_generation: ColumnType<string, string | number, string | number>;
+  pin: string;
+  epoch: string;
+  placement_id: string;
+  generation: number;
+  digest: string;
+  entry: string;
+  seal_digest: string;
+  boot_id: string;
+  scope_digest: string;
+  tree_count: number;
+  created_at: ColumnType<Date, Date | string, Date | string>;
+  expires_at: ColumnType<Date, Date | string, Date | string>;
+  phase:
+    | "collecting"
+    | "preparing"
+    | "prepared"
+    | "observed"
+    | "delivering"
+    | "finishing"
+    | "finished"
+    | "expired"
+    | "abandoned";
+  observed_boot_id: string | null;
+  review_id: string | null;
+  decision_id: string | null;
+  committed_at: TsNullable;
+  journal_complete_at: TsNullable;
+  finished_at: TsNullable;
+}
+
+export interface RestartWork extends RestartSnapshot {
+  ordinal: number;
+  tree_id: string;
+  instance_id: string;
+  binding_id: string;
+  binding_revision: number;
+  conversation_id: string;
+  start_id: string;
+  dispatched_at: ColumnType<Date, Date | string, Date | string>;
+  decision_digest: string;
+  launch_digest: string;
+  mode_id: string;
+  mode_revision: number;
+  host_consent_id: string;
+  host_consent_revision: number;
+  service_consent_id: string;
+  service_consent_revision: number;
+}
+
+export interface RestartReview extends RestartLease {
+  review_id: string;
+  session_hash: string;
+  observed_boot_id: string;
+  consumed_at: TsNullable;
+  invalidated_at: TsNullable;
+}
+
+export interface RestartChallenge extends RestartLease {
+  attempt: string;
+  nonce: string;
+  phase: "prepare" | "observe" | "confirm" | "deliver" | "finish";
+  review_id: string | null;
+  decision_id: string | null;
+  observed_boot_id: string | null;
+  closed_at: TsNullable;
+  verified_outcome: "proof" | "progress" | "complete" | "finished" | null;
+}
+
+export interface RestartReceipt extends RestartSnapshot {
+  attempt: string;
+  decision_id: string;
+  tree_id: string;
+  acknowledged_at: ColumnType<Date, Date | string, Date | string>;
 }

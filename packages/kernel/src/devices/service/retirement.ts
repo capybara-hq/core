@@ -2,6 +2,7 @@ import { sql } from "kysely";
 import { oweHostServicesStopOnDevices } from "../../device-access/host-service-stop.js";
 import { revokeSiteGrantsOfDevice } from "../../device-access/site-grants.js";
 import { reloginMachineBlocker } from "../../dial-in/relogin-ownership.js";
+import { eraseHistoricalRestartBatch } from "../../erasure/restart-history.js";
 import { audit } from "../../identity/audit.js";
 import { roleAtLeast } from "../../orgs/roles.js";
 import { oweDeviceDestroy } from "../../sandbox/jobs.js";
@@ -193,6 +194,8 @@ export async function eraseHistoricalMachine(
     // machine keeps it. Revoking the active credential above stays possible.
     const decision = await reloginMachineBlocker(host.db, machine.id);
     if (decision) return { blocked: decision };
+    const restart = await eraseHistoricalRestartBatch(host.db, orgId, accountId, machine.id);
+    if (restart) return restart;
     await host.db
       .deleteFrom("device_machines")
       .where("org_id", "=", orgId)
