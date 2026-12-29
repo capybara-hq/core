@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { fsyncSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LOCAL_AGENT_PLACEMENT_TREE_LIMIT } from "@capybara-hq/plugin-sdk";
@@ -166,4 +166,29 @@ it("moves legacy placement bytes forward only on write and refuses corrupt or ex
     expect(() => store.confirmExit(service, token)).toThrow();
     expect(bytes()).toBe(original);
   }
+});
+
+it("resyncs an uncertain retirement without advancing the placement again", ({
+  onTestFinished,
+}) => {
+  const { store, service, p, bytes, read, cleanup } = fixture();
+  onTestFinished(() => {
+    setFsForTest(undefined);
+    cleanup();
+  });
+  const retire = () => store.retire(service, p.placementId);
+  setFsForTest({
+    fsyncSync(fd) {
+      if (read().retiredCurrent) throw Error("directory sync failed");
+      fsyncSync(fd);
+    },
+  });
+  expect(retire).toThrow(/directory sync failed/);
+  expect(read()).toMatchObject({ retiredCurrent: true, mutation: 2 });
+  const visible = bytes();
+  expect(retire).toThrow(/directory sync failed/);
+  expect(bytes()).toBe(visible);
+  setFsForTest(undefined);
+  retire();
+  expect(bytes()).toBe(visible);
 });

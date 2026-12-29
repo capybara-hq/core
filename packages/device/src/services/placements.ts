@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   DEVICE_SERVICE_ID_RE,
   LOCAL_AGENT_PLACEMENT_TREE_LIMIT,
@@ -9,7 +9,7 @@ import {
   type TreeStop,
 } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
-import { writePrivate } from "../state.js";
+import { syncDir, writePrivate } from "../state.js";
 import { encodeMutation, exitBytes, placementMutation } from "./placement-mutation.js";
 
 const hash = (id: string) => createHash("sha256").update(id).digest("hex");
@@ -240,7 +240,11 @@ export class Placements {
   retire(name: string, placementId: string) {
     const b = this.requireExit(name);
     if (b.placementId !== placementId || b.pending.length) throw Error("Host retirement pending");
-    if (b.retiredCurrent) return;
+    if (b.retiredCurrent) {
+      // A previous rename can be visible even though its directory sync failed.
+      syncDir(dirname(this.file(name)));
+      return;
+    }
     b.retiredCurrent = true;
     this.save(name, b);
   }
