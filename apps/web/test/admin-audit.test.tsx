@@ -220,6 +220,34 @@ describe("/admin/audit（ListPage）", () => {
     expect(screen.getByText("10,000+")).toBeTruthy();
   });
 
+  it.each(["model-fake", "Model Fake", null])(
+    "shows the raw audit target once and preserves a distinct label (%s)",
+    async (targetLabel) => {
+      const target = "model-fake";
+      const item = event("9", "catalog.removed", "Grant", {
+        target,
+        targetLabel,
+        targetDeleted: true,
+      });
+      await renderRouteWithCache(
+        "/admin/audit",
+        routes(() => json(200, answer([item]))),
+        {
+          locale: "en",
+        },
+      );
+      const table = screen.getByRole("table", { name: en.admin.audit.listLabel });
+      const row = within(table)
+        .getByText(targetLabel ?? target)
+        .closest("tr") as HTMLElement;
+      await userEvent.setup().click(row);
+      const detail = within(await screen.findByRole("dialog"));
+      expect(detail.getAllByText(target)).toHaveLength(1);
+      if (targetLabel && targetLabel !== target) expect(detail.getByText(targetLabel)).toBeTruthy();
+      expect(detail.getByText(en.admin.audit.targetDeleted)).toBeTruthy();
+    },
+  );
+
   it("a deleted target shows its name with 已删除; a missing target is a dash", async () => {
     await renderRouteWithCache(
       "/admin/audit",

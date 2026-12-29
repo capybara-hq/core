@@ -492,7 +492,7 @@ function AuditDetailCell({ column, event }: { column: Column<AuditEvent>; event:
   if (column.key === "target" && event.target !== null) {
     return (
       <>
-        {event.targetLabel && (
+        {event.targetLabel && event.targetLabel !== event.target && (
           <Text variant="prose" pre>
             {event.targetLabel}
           </Text>
