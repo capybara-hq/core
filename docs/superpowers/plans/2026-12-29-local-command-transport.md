@@ -6,6 +6,9 @@ until the receiver, lifecycle and live authority checks are all present.
 
 ## 1. Contract and inert readers
 
+For the read path in steps 1 and 2, follow the
+[existing-session read plan](2026-12-29-existing-session-reads.md).
+
 SDK owner. Define closed catalog, goal observation, command, receipt and
 result decoders in packages/plugin-sdk. Expose optional callbacks on
 conversation-target@1 with person-bound arguments. Keep catalog and goal
