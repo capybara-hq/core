@@ -31,15 +31,10 @@ export type BackgroundStoppedBy = "person" | "deletion" | "subagent_end";
 
 /** The finish options of a stop asked for by `by`: who stopped it decides whether it may wake. */
 export function stoppedByOpts(by: CancelRequester | null): { stoppedBy?: BackgroundStoppedBy } {
-  const stoppedBy: BackgroundStoppedBy | undefined =
-    by === "person"
-      ? "person"
-      : by === "conversation_deleted"
-        ? "deletion"
-        : by === "subagent_end"
-          ? "subagent_end"
-          : undefined;
-  return stoppedBy === undefined ? {} : { stoppedBy };
+  if (by === "person") return { stoppedBy: "person" };
+  if (by === "conversation_deleted") return { stoppedBy: "deletion" };
+  if (by === "subagent_end") return { stoppedBy: "subagent_end" };
+  return {};
 }
 
 /** The idempotency key of a task's `background_task_finished` event. */

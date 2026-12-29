@@ -153,6 +153,12 @@ export class AgentProfileService {
         )
         .execute();
     }
+    let channel: "api" | "agent" | "web" = "web";
+    if (actorTokenId !== undefined) {
+      channel = "api";
+    } else if (auditDetail !== undefined) {
+      channel = "agent";
+    }
     await audit(t, {
       actorAccountId,
       ...(actorTokenId !== undefined && { actorTokenId }),
@@ -161,7 +167,7 @@ export class AgentProfileService {
       target: agentId,
       detail: {
         fields,
-        channel: actorTokenId !== undefined ? "api" : auditDetail !== undefined ? "agent" : "web",
+        channel,
         ...auditDetail,
       },
     });

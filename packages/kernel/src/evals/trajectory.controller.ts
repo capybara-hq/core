@@ -87,15 +87,15 @@ export class TrajectoryController {
     @ZQuery(TrajectoryDetailQueryDto) q: z.infer<typeof DetailQuery>,
   ): Promise<TrajectoryDetail> {
     const user = requireUser(principal);
-    const window: RunWindow | undefined =
-      q.runId !== undefined
-        ? { runId: q.runId }
-        : q.limit !== undefined || q.before !== undefined
-          ? {
-              limit: q.limit ?? DEFAULT_RUN_PAGE,
-              ...(q.before !== undefined && { before: q.before }),
-            }
-          : undefined;
+    let window: RunWindow | undefined;
+    if (q.runId !== undefined) {
+      window = { runId: q.runId };
+    } else if (q.limit !== undefined || q.before !== undefined) {
+      window = {
+        limit: q.limit ?? DEFAULT_RUN_PAGE,
+        ...(q.before !== undefined && { before: q.before }),
+      };
+    }
     return this.trajectories.get(
       org.orgId,
       user.account.id,

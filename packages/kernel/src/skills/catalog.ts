@@ -137,8 +137,10 @@ export async function resolveSkills(
   );
   // One skill per name: the agent's own, then an org skill or copy, then a platform skill; ties by
   // id
-  const rank = (r: SkillVersionRow) =>
-    r.scope === "agent" ? 0 : r.platformSkillId === r.id ? 2 : 1;
+  const rank = (r: SkillVersionRow): number => {
+    if (r.scope === "agent") return 0;
+    return r.platformSkillId === r.id ? 2 : 1;
+  };
   const byName = new Map<string, SkillVersionRow>();
   for (const r of rows) {
     const prev = byName.get(r.name);
@@ -192,9 +194,7 @@ export async function resolveSkills(
       origin: replaced?.origin ?? "org",
     });
   }
-  return [...effective.values()].sort((a, b) =>
-    a.skill.name < b.skill.name ? -1 : a.skill.name > b.skill.name ? 1 : 0,
-  );
+  return [...effective.values()].sort((a, b) => compareStrings(a.skill.name, b.skill.name));
 }
 
 /**
@@ -262,9 +262,7 @@ export async function applyCatalogBudget(
   const tier = await tierOf();
   const order = described
     .map((s, i) => ({ s, i, t: tier(s) }))
-    .sort((a, b) =>
-      a.t !== b.t ? a.t - b.t : a.s.name < b.s.name ? -1 : a.s.name > b.s.name ? 1 : a.i - b.i,
-    );
+    .sort((a, b) => a.t - b.t || compareStrings(a.s.name, b.s.name) || a.i - b.i);
   const cut = new Set<number>();
   let total = 0;
   for (const { i } of order) {
@@ -468,4 +466,10 @@ export class SkillsCatalogService {
     ]);
     return Math.max(...written.map((e) => e.seq));
   }
+}
+
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }

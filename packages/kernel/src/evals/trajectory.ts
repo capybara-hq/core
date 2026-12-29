@@ -272,41 +272,49 @@ function skillForkOf(
   };
 }
 
-function buildRun(
-  { started, events }: RunEvents,
-  forks: ReadonlyMap<number, ForkInvocation>,
-): TrajectoryRun {
-  const runId = started.runId ?? "";
-  const endEvent = events.find(
-    (e): e is Ev<"run_finished" | "run_failed" | "run_aborted"> =>
-      e.type === "run_finished" || e.type === "run_failed" || e.type === "run_aborted",
-  );
-  const end: TrajectoryRun["end"] =
-    endEvent === undefined
-      ? null
-      : endEvent.type === "run_finished"
-        ? { kind: "finished", detail: endEvent.payload.reason }
-        : endEvent.type === "run_failed"
-          ? { kind: "failed", detail: endEvent.payload.error.code }
-          : // 评测回放被停下时给出具体原因（capped / too_many_errors / claim_lost / cancelled / shutdown）
-            { kind: "aborted", detail: endEvent.payload.detail ?? endEvent.payload.reason };
+function runEndOf(
+  endEvent: Ev<"run_finished" | "run_failed" | "run_aborted"> | undefined,
+): TrajectoryRun["end"] {
+  if (endEvent === undefined) return null;
+  if (endEvent.type === "run_finished") {
+    return { kind: "finished", detail: endEvent.payload.reason };
+  }
+  if (endEvent.type === "run_failed") {
+    return { kind: "failed", detail: endEvent.payload.error.code };
+  }
+  // Include the specific stop reason when an eval replay is aborted
+  // (capped / too_many_errors / claim_lost / cancelled / shutdown)
+  return { kind: "aborted", detail: endEvent.payload.detail ?? endEvent.payload.reason };
+}
 
+function modelCallOutcome(
+  ok: boolean,
+  last: boolean,
+  msg: Ev<"assistant_message"> | undefined,
+  end: TrajectoryRun["end"],
+): "ok" | "pending" | "failed" {
+  if (ok) return "ok";
+  if (last && msg === undefined && end === null) return "pending";
+  return "failed";
+}
+
+function indexRunEvents(events: ConversationEvent[]) {
   const modelCalls = new Map<number, Ev<"model_call">[]>();
   const assistants = new Map<number, Ev<"assistant_message">[]>();
   const usages = new Map<number, Ev<"usage">[]>();
   const compactions: Ev<"usage">[] = [];
-  const toolStarts = new Map<string, Ev<"tool_call_started">>(); // callId → 最后一次
+  const toolStarts = new Map<string, Ev<"tool_call_started">>(); // callId -> latest
   const toolResults = new Map<string, Ev<"tool_result">>();
-  const approvals = new Map<string, Ev<"approval_requested">>(); // callId → 最近一次
-  const decisions = new Map<string, Ev<"approval_decided">>(); // approvalId → 决定
-  const questions = new Map<string, Ev<"question_asked">>(); // callId → 最近一次
-  const answers = new Map<string, Ev<"question_answered">>(); // questionId → 结果
-  const toolDenials = new Map<string, Ev<"hook_denied">>(); // callId → denial
-  const networkBlocks = new Map<string, Ev<"network_blocked">>(); // callId → refused hosts
-  const modelDenials = new Map<number, Ev<"hook_denied">>(); // step → denial
-  const dispatches = new Map<string, Ev<"subagent_dispatched">>(); // callId → dispatch
-  const childEnds = new Map<string, Ev<"subagent_finished">>(); // childRunId → end
-  /** 步骤里出现过的调用 id（按首次出现），用于给不在 assistant_message 里的调用兜底。 */
+  const approvals = new Map<string, Ev<"approval_requested">>(); // callId -> latest
+  const decisions = new Map<string, Ev<"approval_decided">>(); // approvalId -> decision
+  const questions = new Map<string, Ev<"question_asked">>(); // callId -> latest
+  const answers = new Map<string, Ev<"question_answered">>(); // questionId -> answer
+  const toolDenials = new Map<string, Ev<"hook_denied">>(); // callId -> denial
+  const networkBlocks = new Map<string, Ev<"network_blocked">>(); // callId -> refused hosts
+  const modelDenials = new Map<number, Ev<"hook_denied">>(); // step -> denial
+  const dispatches = new Map<string, Ev<"subagent_dispatched">>(); // callId -> dispatch
+  const childEnds = new Map<string, Ev<"subagent_finished">>(); // childRunId -> end
+  /** Call ids seen in each step (in first-seen order), as a fallback for calls missing from assistant_message. */
   const stepCalls = new Map<number, string[]>();
   const steps = new Set<number>();
   const noteCall = (step: number, callId: string) => {
@@ -387,6 +395,57 @@ function buildRun(
     }
   }
 
+  return {
+    modelCalls,
+    assistants,
+    usages,
+    compactions,
+    toolStarts,
+    toolResults,
+    approvals,
+    decisions,
+    questions,
+    answers,
+    toolDenials,
+    networkBlocks,
+    modelDenials,
+    dispatches,
+    childEnds,
+    stepCalls,
+    steps,
+  };
+}
+
+function buildRun(
+  { started, events }: RunEvents,
+  forks: ReadonlyMap<number, ForkInvocation>,
+): TrajectoryRun {
+  const runId = started.runId ?? "";
+  const endEvent = events.find(
+    (e): e is Ev<"run_finished" | "run_failed" | "run_aborted"> =>
+      e.type === "run_finished" || e.type === "run_failed" || e.type === "run_aborted",
+  );
+  const end = runEndOf(endEvent);
+  const {
+    modelCalls,
+    assistants,
+    usages,
+    compactions,
+    toolStarts,
+    toolResults,
+    approvals,
+    decisions,
+    questions,
+    answers,
+    toolDenials,
+    networkBlocks,
+    modelDenials,
+    dispatches,
+    childEnds,
+    stepCalls,
+    steps,
+  } = indexRunEvents(events);
+
   const totals: TrajectoryRun["totals"] = {
     usage: zeroUsage(),
     cost: emptyUsageCost(),
@@ -399,7 +458,8 @@ function buildRun(
     .sort((a, b) => a - b)
     .map((step) => {
       const calls = modelCalls.get(step) ?? [];
-      // 回复与用量按该步最后一次 model_call 之后的第一条配对（步骤被重新发起时，较早的属于之前的尝试）
+      // Pair replies and usage with the first entry after the last model_call of this step
+      // (earlier entries belong to previous attempts if the step was retried)
       const after = calls.at(-1)?.seq ?? Number.NEGATIVE_INFINITY;
       const msg = assistants.get(step)?.find((x) => x.seq > after);
       const u = usages.get(step)?.find((x) => x.seq > after);
@@ -417,7 +477,7 @@ function buildRun(
           fallback: c.payload.fallback,
           startedAt: iso(c.createdAt),
           latencyMs: ok ? ms(c.createdAt, u.createdAt) : null,
-          outcome: ok ? "ok" : last && msg === undefined && end === null ? "pending" : "failed",
+          outcome: modelCallOutcome(ok, last, msg, end),
           usage: callUsage,
           cost,
           request: c.payload.request,

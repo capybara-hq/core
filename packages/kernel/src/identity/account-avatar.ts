@@ -185,11 +185,12 @@ export async function withAvatarUrls(
     const r = rows.get(a.id);
     const avatar = ownAvatar(r?.account_avatar);
     const sso = safeSsoUrl(r?.account_sso_avatar_url);
-    const avatarSource: AccountView["avatarSource"] = avatar
-      ? { kind: "upload" }
-      : sso !== null && r?.sso_avatar_source
-        ? { kind: "identity", source: r.sso_avatar_source }
-        : null;
+    let avatarSource: AccountView["avatarSource"] = null;
+    if (avatar) {
+      avatarSource = { kind: "upload" };
+    } else if (sso !== null && r?.sso_avatar_source) {
+      avatarSource = { kind: "identity", source: r.sso_avatar_source };
+    }
     return {
       ...a,
       avatarUrl: accountAvatarUrl({ id: a.id, avatar, ssoAvatarUrl: sso }),

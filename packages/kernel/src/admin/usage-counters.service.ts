@@ -190,11 +190,14 @@ export class UsageCountersService {
       return { extension, status: "ready", latestObservationAt, observations };
     } catch (err) {
       // a provider error drops this one source; the report and the other sources stand
-      const status = signal.aborted
-        ? "timed_out"
-        : err instanceof IsolatedRpcError && err.code === "invalid"
-          ? "invalid"
-          : "unavailable";
+      let status: "timed_out" | "invalid" | "unavailable";
+      if (signal.aborted) {
+        status = "timed_out";
+      } else if (err instanceof IsolatedRpcError && err.code === "invalid") {
+        status = "invalid";
+      } else {
+        status = "unavailable";
+      }
       // the class and closed code only: an in-process provider's message may carry what it read
       this.log.warn("usage counter source failed; it is left out", {
         orgId,

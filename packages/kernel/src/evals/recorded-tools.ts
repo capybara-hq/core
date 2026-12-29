@@ -81,24 +81,22 @@ export function matchKey(toolKey: string, input: unknown): string {
 
 type Payload<T> = T & Record<string, unknown>;
 
-/**
- * 快照运行里有结果的工具调用，按调用出现的顺序（assistant 消息的 seq、块的顺序）。
- * 没有 `tool_result` 的调用（运行中止等）不算记录。
- */
-export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
-  const own = s.events.filter((e) => e.runId === s.runId);
-  const results = new Map<
-    string,
-    Payload<{
-      content: string;
-      isError: boolean;
-      recovery?: RecordedCall["recovery"];
-      loadedTools?: string[];
-      contentTypes?: string[];
-      review?: unknown;
-      media?: ReadMedia[];
-    }>
-  >();
+type ToolResultPayload = Payload<{
+  content: string;
+  isError: boolean;
+  recovery?: RecordedCall["recovery"];
+  loadedTools?: string[];
+  contentTypes?: string[];
+  review?: unknown;
+  media?: ReadMedia[];
+}>;
+
+function indexToolResults(own: CaseSnapshot["events"]): {
+  results: Map<string, ToolResultPayload>;
+  resultSeq: Map<string, number>;
+  started: Map<string, string>;
+} {
+  const results = new Map<string, ToolResultPayload>();
   const resultSeq = new Map<string, number>();
   const started = new Map<string, string>();
   for (const e of own) {
@@ -111,6 +109,10 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
       if (!started.has(p.callId)) started.set(p.callId, p.specHash);
     }
   }
+  return { results, resultSeq, started };
+}
+
+function indexDevicePaths(own: CaseSnapshot["events"]): Map<number, DevicePathsPayload> {
   // a device_paths event belongs to the step of the assistant message before it, and holds
   // for that step's calls and every later step's (until the next one)
   const pathsOf = new Map<number, DevicePathsPayload>();
@@ -133,6 +135,41 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
     }
     if (current !== undefined) pathsOf.set(a, current);
   }
+  return pathsOf;
+}
+
+function buildRecordedCall(
+  call: { id: string; name: string; input: unknown },
+  r: ToolResultPayload,
+  specHash: string,
+  resultSeq: number,
+  paths: DevicePathsPayload | undefined,
+): RecordedCall {
+  return {
+    toolKey: call.name,
+    inputKey: matchKey(call.name, call.input),
+    content: r.content,
+    isError: r.isError,
+    ...(r.recovery !== undefined && { recovery: r.recovery }),
+    ...(r.loadedTools !== undefined && { loadedTools: r.loadedTools }),
+    ...(r.contentTypes !== undefined && { contentTypes: r.contentTypes }),
+    specHash,
+    ...(paths !== undefined && { devicePaths: paths }),
+    ...(r.review !== undefined && {
+      review: recordedReview(r.review, resultSeq),
+    }),
+    ...(r.media !== undefined && { media: structuredClone(r.media) }),
+  };
+}
+
+/**
+ * Tool calls with results in a snapshot run, ordered by appearance (assistant message seq, then
+ * block order). Calls without a `tool_result` (e.g. aborted runs) are not recorded.
+ */
+export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
+  const own = s.events.filter((e) => e.runId === s.runId);
+  const { results, resultSeq, started } = indexToolResults(own);
+  const pathsOf = indexDevicePaths(own);
   const out: RecordedCall[] = [];
   for (const e of own) {
     if (e.type !== "assistant_message") continue;
@@ -143,21 +180,9 @@ export function recordedCalls(s: CaseSnapshot): RecordedCall[] {
       const call = b as unknown as { id: string; name: string; input: unknown };
       const r = results.get(call.id);
       if (!r) continue;
-      out.push({
-        toolKey: call.name,
-        inputKey: matchKey(call.name, call.input),
-        content: r.content,
-        isError: r.isError,
-        ...(r.recovery !== undefined && { recovery: r.recovery }),
-        ...(r.loadedTools !== undefined && { loadedTools: r.loadedTools }),
-        ...(r.contentTypes !== undefined && { contentTypes: r.contentTypes }),
-        specHash: started.get(call.id) ?? "",
-        ...(paths !== undefined && { devicePaths: paths }),
-        ...(r.review !== undefined && {
-          review: recordedReview(r.review, resultSeq.get(call.id) ?? 0),
-        }),
-        ...(r.media !== undefined && { media: structuredClone(r.media) }),
-      });
+      out.push(
+        buildRecordedCall(call, r, started.get(call.id) ?? "", resultSeq.get(call.id) ?? 0, paths),
+      );
     }
   }
   return out;

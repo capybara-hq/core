@@ -117,45 +117,21 @@ export class PendingConnectorsService {
       .where("deleted_at", "is", null)
       .executeTakeFirst();
     if (!c) throw connectorNotFound();
-    if ("template" in entry.source) {
-      if (c.platform_template_id !== entry.source.template) throw mismatch("template");
-    } else if (c.connector !== entry.source.needs.protocol) {
-      throw mismatch("protocol");
-    }
-    // an authorization-code connector before its first snapshot has no tools to pick from: never
-    // bind "all" blind and drop the entry's policies; the entry stays pending (fix round 1)
-    if (c.tools_synced_at === null) throw mismatch("not_synced");
+    validateBindConnector(entry, c);
     const rows = await t
       .selectFrom("connector_tools")
       .select(["name", "status"])
       .where("connector_id", "=", c.id)
       .orderBy("name")
       .execute();
-    const offered = rows.map((r) => r.name);
-    const dropped: string[] = [];
-    // an entry naming no tools takes them all (P4-T6-2)
-    let names: "all" | string[] = "all";
-    if (entry.tools !== undefined && entry.tools.length > 0) {
-      const present = entry.tools.filter((n) => offered.includes(n));
-      if (present.length === 0) throw mismatch("tools");
-      for (const n of entry.tools) if (!present.includes(n)) dropped.push(`tools.${n}`);
-      // naming every enabled tool of this connector is "all": 另存为模板 writes an agent's
-      // 全部工具 as the enabled names (P4-11), and binding gives it back as 全部工具 (P4-T6-12)
-      const enabled = rows.filter((r) => r.status === "enabled").map((r) => r.name);
-      const coversAll = enabled.length > 0 && enabled.every((n) => present.includes(n));
-      names = coversAll ? "all" : present;
-    }
-    const kept = names === "all" ? offered : names;
-    const toolPolicies = { ...def.toolPolicies };
-    for (const [n, p] of Object.entries(entry.policies ?? {})) {
-      if (!kept.includes(n)) {
-        dropped.push(`policies.${n}`);
-        continue;
-      }
-      const k = connectorToolKey(c.slug, n);
-      const prev = toolPolicies[k];
-      if (prev === undefined || prev === "allow" || RANK[p] > RANK[prev]) toolPolicies[k] = p;
-    }
+    const { names, kept, offered, dropped } = resolveBoundTools(entry, rows);
+    const toolPolicies = mergeBoundPolicies(
+      def.toolPolicies,
+      entry.policies,
+      kept,
+      c.slug,
+      dropped,
+    );
     // tools are on by default (tools default-on spec §3): binding an entry that names some tools
     // turns the connector's other tools off for this agent; one taking them all leaves it all on
     const off = names === "all" ? [] : offered.filter((n) => !names.includes(n));
@@ -298,4 +274,62 @@ export class PendingConnectorsService {
       .executeTakeFirst();
     return row?.id ?? null;
   }
+}
+
+type PendingEntry = NonNullable<AgentDefinition["pendingConnectors"]>[number];
+
+function validateBindConnector(
+  entry: PendingEntry,
+  c: { platform_template_id: string | null; connector: string; tools_synced_at: Date | null },
+): void {
+  if ("template" in entry.source) {
+    if (c.platform_template_id !== entry.source.template) throw mismatch("template");
+  } else if (c.connector !== entry.source.needs.protocol) {
+    throw mismatch("protocol");
+  }
+  // an authorization-code connector before its first snapshot has no tools to pick from: never
+  // bind "all" blind and drop the entry's policies; the entry stays pending (fix round 1)
+  if (c.tools_synced_at === null) throw mismatch("not_synced");
+}
+
+function resolveBoundTools(
+  entry: PendingEntry,
+  rows: readonly { name: string; status: string }[],
+): { names: "all" | string[]; kept: string[]; offered: string[]; dropped: string[] } {
+  const offered = rows.map((r) => r.name);
+  const dropped: string[] = [];
+  // an entry naming no tools takes them all (P4-T6-2)
+  let names: "all" | string[] = "all";
+  if (entry.tools !== undefined && entry.tools.length > 0) {
+    const present = entry.tools.filter((n) => offered.includes(n));
+    if (present.length === 0) throw mismatch("tools");
+    for (const n of entry.tools) if (!present.includes(n)) dropped.push(`tools.${n}`);
+    // naming every enabled tool of this connector is "all": saving as a template writes an
+    // agent's all-tools setting as the enabled names (P4-11), and binding restores it (P4-T6-12)
+    const enabled = rows.filter((r) => r.status === "enabled").map((r) => r.name);
+    const coversAll = enabled.length > 0 && enabled.every((n) => present.includes(n));
+    names = coversAll ? "all" : present;
+  }
+  const kept = names === "all" ? offered : names;
+  return { names, kept, offered, dropped };
+}
+
+function mergeBoundPolicies(
+  existing: AgentDefinition["toolPolicies"],
+  entryPolicies: PendingEntry["policies"],
+  kept: readonly string[],
+  slug: string,
+  dropped: string[],
+): AgentDefinition["toolPolicies"] {
+  const toolPolicies = { ...existing };
+  for (const [n, p] of Object.entries(entryPolicies ?? {})) {
+    if (!kept.includes(n)) {
+      dropped.push(`policies.${n}`);
+      continue;
+    }
+    const k = connectorToolKey(slug, n);
+    const prev = toolPolicies[k];
+    if (prev === undefined || prev === "allow" || RANK[p] > RANK[prev]) toolPolicies[k] = p;
+  }
+  return toolPolicies;
 }

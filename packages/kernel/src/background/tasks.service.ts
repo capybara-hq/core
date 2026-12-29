@@ -336,15 +336,7 @@ export class BackgroundTasks {
     tail: number,
   ): Promise<LiveRead> {
     if (task.executionRef === null || task.deviceId === null) {
-      return {
-        kind: "unavailable",
-        reason:
-          task.status === "running"
-            ? "starting"
-            : task.lostReason === "stop_unconfirmed" || task.lostReason === "stop_confirmed"
-              ? "read_failed"
-              : "not_started",
-      };
+      return { kind: "unavailable", reason: missingRefReason(task) };
     }
     if (!(await this.sandbox.availableFor(task.deviceId, orgId))) {
       return { kind: "unavailable", reason: "unavailable" };
@@ -373,28 +365,42 @@ export class BackgroundTasks {
       if (r.value === null) return { kind: "unavailable", reason: "output_missing" };
       return { kind: "ok", value: { text: r.value.text, truncated: r.value.truncated } };
     } catch (e) {
-      if (isSandboxGoneError(e)) return { kind: "unavailable", reason: "rebuilt" };
-      if (e instanceof ApiError && e.code.startsWith("device.")) {
-        return {
-          kind: "unavailable",
-          reason: e.code === "device.offline" ? "device_offline" : "no_access",
-        };
-      }
-      // a provider's typed refusal is no access; the kernel's own instance check, a missing
-      // background capability, a protocol or transport failure, a bad ref, capacity or a timeout
-      // is a failed read: never a 500, and a finished task still gets its finish summary
-      if (isSandboxScopeDeniedError(e)) return { kind: "unavailable", reason: "no_access" };
-      if (
-        e instanceof ManagedRefError ||
-        e instanceof ManagedInstanceMismatchError ||
-        e instanceof ManagedOutputCapacityError ||
-        e instanceof DeviceProtocolError ||
-        e instanceof ToolError ||
-        (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))
-      ) {
-        return { kind: "unavailable", reason: "read_failed" };
-      }
+      const mapped = classifyManagedReadError(e);
+      if (mapped !== null) return mapped;
       throw e;
     }
   }
+}
+
+function missingRefReason(task: BackgroundTaskRow): "starting" | "read_failed" | "not_started" {
+  if (task.status === "running") return "starting";
+  if (task.lostReason === "stop_unconfirmed" || task.lostReason === "stop_confirmed") {
+    return "read_failed";
+  }
+  return "not_started";
+}
+
+function classifyManagedReadError(e: unknown): LiveRead | null {
+  if (isSandboxGoneError(e)) return { kind: "unavailable", reason: "rebuilt" };
+  if (e instanceof ApiError && e.code.startsWith("device.")) {
+    return {
+      kind: "unavailable",
+      reason: e.code === "device.offline" ? "device_offline" : "no_access",
+    };
+  }
+  // a provider's typed refusal is no access; the kernel's own instance check, a missing
+  // background capability, a protocol or transport failure, a bad ref, capacity or a timeout
+  // is a failed read: never a 500, and a finished task still gets its finish summary
+  if (isSandboxScopeDeniedError(e)) return { kind: "unavailable", reason: "no_access" };
+  if (
+    e instanceof ManagedRefError ||
+    e instanceof ManagedInstanceMismatchError ||
+    e instanceof ManagedOutputCapacityError ||
+    e instanceof DeviceProtocolError ||
+    e instanceof ToolError ||
+    (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError"))
+  ) {
+    return { kind: "unavailable", reason: "read_failed" };
+  }
+  return null;
 }

@@ -424,10 +424,7 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
   }
 
   const ranked = [...orgs.values()].sort(
-    (a, b) =>
-      b.tokens - a.tokens ||
-      b.runs - a.runs ||
-      (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0),
+    (a, b) => b.tokens - a.tokens || b.runs - a.runs || compareStrings(a.orgId, b.orgId),
   );
   const rest = ranked.slice(USAGE_TOP_ORGS);
   const restCost = emptyUsageCost();
@@ -450,4 +447,10 @@ function summarize(input: { firstDay: string; tokens: TokenRow[]; runs: RunRow[]
       cost: restCost,
     },
   };
+}
+
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
 }

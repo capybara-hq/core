@@ -316,35 +316,44 @@ export class E2bInventory {
       byOrg.set(action.org_id, [...(byOrg.get(action.org_id) ?? []), action]);
     for (const [org, list] of byOrg) {
       signal.throwIfAborted();
-      // Two replicas never act for one org at once (the cron lock aside: a manual run).
-      const lock = await this.lockService.acquire(`device-e2b-inventory-${org}`, {
-        ttlMs: 60_000,
-        waitMs: 0,
-      });
-      if (!lock) continue;
-      try {
-        // Unresolved DELETEs first, but at most UNRESOLVED_PER_ORG of them: rows stuck at E2B
-        // (a refused head key) can never take the budget fresh orphans need.
-        let budget = PER_ORG;
-        let retries = UNRESOLVED_PER_ORG;
-        const ordered = [
-          ...list.filter((a) => unresolved(a.phase)),
-          ...list.filter((a) => !unresolved(a.phase)),
-        ];
-        for (const action of ordered) {
-          if (budget <= 0 || lock.lost.aborted) break;
-          const retry = unresolved(action.phase);
-          if (retry && retries <= 0) continue;
-          if (await this.act(action, signal, report)) {
-            budget--;
-            if (retry) retries--;
-          }
-        }
-      } finally {
-        await lock.release();
-      }
+      await this.actForOrg(org, list, signal, report);
     }
     return report;
+  }
+
+  private async actForOrg(
+    org: string,
+    list: Action[],
+    signal: AbortSignal,
+    report: InventoryReport,
+  ): Promise<void> {
+    // Two replicas never act for one org at once (the cron lock aside: a manual run).
+    const lock = await this.lockService.acquire(`device-e2b-inventory-${org}`, {
+      ttlMs: 60_000,
+      waitMs: 0,
+    });
+    if (!lock) return;
+    try {
+      // Unresolved DELETEs first, but at most UNRESOLVED_PER_ORG of them: rows stuck at E2B
+      // (a refused head key) can never take the budget fresh orphans need.
+      let budget = PER_ORG;
+      let retries = UNRESOLVED_PER_ORG;
+      const ordered = [
+        ...list.filter((a) => unresolved(a.phase)),
+        ...list.filter((a) => !unresolved(a.phase)),
+      ];
+      for (const action of ordered) {
+        if (budget <= 0 || lock.lost.aborted) break;
+        const retry = unresolved(action.phase);
+        if (retry && retries <= 0) continue;
+        if (await this.act(action, signal, report)) {
+          budget--;
+          if (retry) retries--;
+        }
+      }
+    } finally {
+      await lock.release();
+    }
   }
 
   private recordUnavailable(reason: "markers" | "closed" | "no_head" | "endpoint") {

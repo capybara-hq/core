@@ -288,56 +288,19 @@ export class SkillChangesService {
     const approved = body.decision === "approve";
     let version = p.version;
     if (approved && req.kind === "share") {
-      await assertCustomAllowed(this.db.db, "customSkills");
-      await assertShareableName(this.db, orgId, skill.name);
-      await shareSkillIn(this.db, {
-        skillId: skill.id,
-        agentId: req.agent_id,
-        maintainerAccountId: req.requested_by_account,
-      });
-      await audit(this.db.db, {
-        actorAccountId: accountId,
-        ...(actorTokenId !== undefined && { actorTokenId }),
-        orgId,
-        action: "skill.shared",
-        target: skill.id,
-        detail: {
-          name: skill.name,
-          agentId: req.agent_id,
-          maintainer: req.requested_by_account,
-          requestId: id,
-        },
-      });
+      await this.applyApprovedShare(orgId, id, accountId, actorTokenId, req, skill);
     } else if (approved) {
-      if (pkg === undefined) throw new Error("an approved version needs its files");
-      await assertCustomAllowed(this.db.db, "customSkills");
-      // Joins this transaction without storage I/O: the version is the org skill's next one, the
-      // draft prefix its files; a skill the org promoted gets the platform version prepared before
-      const out = await this.skills.createVersionFromFiles(orgId, accountId, pkg, {
-        prefix: req.object_prefix,
-        stored: owner !== undefined ? { owner } : {},
-        ...(actorTokenId !== undefined && { actorTokenId }),
-        auditDetail: {
-          requestId: id,
-          agentId: req.agent_id,
-          requestedBy: req.requested_by_account,
-        },
-      });
-      version = out.version;
-      const own = await this.db
-        .selectFrom("skill_versions")
-        .select("object_prefix")
-        .where("skill_id", "=", skill.id)
-        .where("version", "=", out.version)
-        .executeTakeFirst();
-      if (own?.object_prefix !== req.object_prefix) {
-        // Served from elsewhere (the platform row): the draft is not a version's files
-        const seq = await revertTrialCatalog(this.catalogDeps, req);
-        if (seq !== null && req.requested_in_conversation !== null) {
-          drafts.seqs.push([req.requested_in_conversation, seq]);
-        }
-        drafts.prefixes.push(req.object_prefix);
-      }
+      version = await this.applyApprovedVersion(
+        orgId,
+        id,
+        accountId,
+        actorTokenId,
+        req,
+        skill,
+        pkg,
+        owner,
+        drafts,
+      );
     }
     const updated = await this.db
       .updateTable("skill_change_requests")
@@ -374,17 +337,92 @@ export class SkillChangesService {
     // A rejected version: the proposing conversation goes back to the current version at once
     // and the draft is deleted; a rejected share changes nothing
     if (!approved && req.kind === "version") {
-      const seq = await revertTrialCatalog(this.catalogDeps, req);
-      if (seq !== null && req.requested_in_conversation !== null) {
-        drafts.seqs.push([req.requested_in_conversation, seq]);
-      }
-      drafts.prefixes.push(req.object_prefix);
+      await this.revertDraftIn(req, drafts);
     }
     return {
       updated,
       drafts,
       usedOwner: approved && req.kind === "version" && owner !== undefined,
     };
+  }
+
+  private async applyApprovedShare(
+    orgId: string,
+    id: string,
+    accountId: string,
+    actorTokenId: string | undefined,
+    req: Selectable<SkillChangeRequestsTable>,
+    skill: { id: string; name: string },
+  ): Promise<void> {
+    await assertCustomAllowed(this.db.db, "customSkills");
+    await assertShareableName(this.db, orgId, skill.name);
+    await shareSkillIn(this.db, {
+      skillId: skill.id,
+      agentId: req.agent_id,
+      maintainerAccountId: req.requested_by_account,
+    });
+    await audit(this.db.db, {
+      actorAccountId: accountId,
+      ...(actorTokenId !== undefined && { actorTokenId }),
+      orgId,
+      action: "skill.shared",
+      target: skill.id,
+      detail: {
+        name: skill.name,
+        agentId: req.agent_id,
+        maintainer: req.requested_by_account,
+        requestId: id,
+      },
+    });
+  }
+
+  private async applyApprovedVersion(
+    orgId: string,
+    id: string,
+    accountId: string,
+    actorTokenId: string | undefined,
+    req: Selectable<SkillChangeRequestsTable>,
+    skill: { id: string },
+    pkg: SkillPackageInput | undefined,
+    owner: OwnerVersion | undefined,
+    drafts: CancelledDrafts,
+  ): Promise<number> {
+    if (pkg === undefined) throw new Error("an approved version needs its files");
+    await assertCustomAllowed(this.db.db, "customSkills");
+    // Joins this transaction without storage I/O: the version is the org skill's next one, the
+    // draft prefix its files; a skill the org promoted gets the platform version prepared before
+    const out = await this.skills.createVersionFromFiles(orgId, accountId, pkg, {
+      prefix: req.object_prefix,
+      stored: owner !== undefined ? { owner } : {},
+      ...(actorTokenId !== undefined && { actorTokenId }),
+      auditDetail: {
+        requestId: id,
+        agentId: req.agent_id,
+        requestedBy: req.requested_by_account,
+      },
+    });
+    const own = await this.db
+      .selectFrom("skill_versions")
+      .select("object_prefix")
+      .where("skill_id", "=", skill.id)
+      .where("version", "=", out.version)
+      .executeTakeFirst();
+    if (own?.object_prefix !== req.object_prefix) {
+      // Served from elsewhere (the platform row): the draft is not a version's files
+      await this.revertDraftIn(req, drafts);
+    }
+    return out.version;
+  }
+
+  private async revertDraftIn(
+    req: Selectable<SkillChangeRequestsTable>,
+    drafts: CancelledDrafts,
+  ): Promise<void> {
+    const seq = await revertTrialCatalog(this.catalogDeps, req);
+    if (seq !== null && req.requested_in_conversation !== null) {
+      drafts.seqs.push([req.requested_in_conversation, seq]);
+    }
+    drafts.prefixes.push(req.object_prefix);
   }
 
   private reread(orgId: string, id: string): Promise<Selectable<SkillChangeRequestsTable>> {

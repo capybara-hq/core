@@ -151,21 +151,12 @@ export class AccountErasure {
       return;
     }
     if (work.stage === "pending") {
-      const incomplete = new Date(account.updated_at.getTime() + IN_FLIGHT_WINDOW_MS);
-      if (incomplete.getTime() > Date.now()) {
-        await this.defer(work, "account-admission-drain", incomplete);
-        return;
-      }
-      if (
-        !(await this.externalEvidence(work, accountId, storedStorage.data.storageIdentity == null))
-      ) {
-        await this.defer(work, "external-cleanup-unverified");
-        return;
-      }
-      await this.requests.advance(work, "account-orgs", null, new Date(), {
-        inaccessibleSince: account.updated_at.toISOString(),
-        storageIdentity: observedStorage,
-      });
+      await this.runPendingStage(
+        work,
+        account,
+        observedStorage,
+        storedStorage.data.storageIdentity == null,
+      );
       return;
     }
 
@@ -175,44 +166,75 @@ export class AccountErasure {
       return;
     }
     if (work.stage === "account-orgs") {
-      const org = await this.db
-        .selectFrom("orgs")
-        .select("id")
-        .$if(progress.data.afterOrg !== undefined, (q) =>
-          q.where("id", ">", progress.data.afterOrg as string),
-        )
-        .orderBy("id")
-        .limit(1)
-        .executeTakeFirst();
-      if (!org) {
-        await this.requests.advance(work, "account-external", null, new Date());
-        return;
-      }
-      const batch = await withOrgScope(org.id, () =>
-        this.orgBatch(
-          org.id,
-          accountId,
-          new Date(progress.data.inaccessibleSince),
-          progress.data.file,
-        ),
-      );
-      if (batch.blocked) {
-        await this.defer(work, batch.blocked);
-        return;
-      }
-      if (batch.external && batch.intent && batch.intent.phase === progress.data.file?.phase)
-        return { kind: "file", accountId, intent: batch.intent, storageIdentity: observedStorage };
-      await this.requests.advance(work, "account-orgs", null, new Date(), {
-        ...progress.data,
-        ...(batch.intent && { file: batch.intent }),
-        ...(batch.done && { afterOrg: org.id }),
-      });
-      return;
+      return this.runAccountOrgsStage(work, accountId, progress.data, observedStorage);
     }
     if (work.stage === "account-external")
       return { kind: "avatar", accountId, storageIdentity: observedStorage };
     if (work.stage !== "account-final") return;
-    if (!progress.data.historyComplete) {
+    return this.runAccountFinalStage(work, accountId, progress.data, history);
+  }
+
+  private async runPendingStage(
+    work: ErasureRow,
+    account: { id: string; updated_at: Date },
+    observedStorage: string,
+    unknownStorage: boolean,
+  ): Promise<void> {
+    const incomplete = new Date(account.updated_at.getTime() + IN_FLIGHT_WINDOW_MS);
+    if (incomplete.getTime() > Date.now()) {
+      await this.defer(work, "account-admission-drain", incomplete);
+      return;
+    }
+    if (!(await this.externalEvidence(work, account.id, unknownStorage))) {
+      await this.defer(work, "external-cleanup-unverified");
+      return;
+    }
+    await this.requests.advance(work, "account-orgs", null, new Date(), {
+      inaccessibleSince: account.updated_at.toISOString(),
+      storageIdentity: observedStorage,
+    });
+  }
+
+  private async runAccountOrgsStage(
+    work: ErasureRow,
+    accountId: string,
+    progress: z.infer<typeof Progress>,
+    observedStorage: string,
+  ): Promise<AccountExternal | undefined> {
+    const org = await this.db
+      .selectFrom("orgs")
+      .select("id")
+      .$if(progress.afterOrg !== undefined, (q) => q.where("id", ">", progress.afterOrg as string))
+      .orderBy("id")
+      .limit(1)
+      .executeTakeFirst();
+    if (!org) {
+      await this.requests.advance(work, "account-external", null, new Date());
+      return;
+    }
+    const batch = await withOrgScope(org.id, () =>
+      this.orgBatch(org.id, accountId, new Date(progress.inaccessibleSince), progress.file),
+    );
+    if (batch.blocked) {
+      await this.defer(work, batch.blocked);
+      return;
+    }
+    if (batch.external && batch.intent && batch.intent.phase === progress.file?.phase)
+      return { kind: "file", accountId, intent: batch.intent, storageIdentity: observedStorage };
+    await this.requests.advance(work, "account-orgs", null, new Date(), {
+      ...progress,
+      ...(batch.intent && { file: batch.intent }),
+      ...(batch.done && { afterOrg: org.id }),
+    });
+  }
+
+  private async runAccountFinalStage(
+    work: ErasureRow,
+    accountId: string,
+    progress: z.infer<typeof Progress>,
+    history: Awaited<ReturnType<typeof accountHistoryPage>> | undefined,
+  ): Promise<AccountExternal | undefined> {
+    if (!progress.historyComplete) {
       if (!history) return;
       await this.requests.advance(
         work,
@@ -220,7 +242,7 @@ export class AccountErasure {
         null,
         new Date(),
         {
-          ...progress.data,
+          ...progress,
           historyComplete: history.next === undefined,
           historyCursor: history.next,
         },

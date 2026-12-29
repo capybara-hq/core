@@ -751,8 +751,12 @@ export class AuditLogService {
             )
             .execute();
     const known = new Map(accounts.map((a) => [a.id, a]));
-    const byName = (a: string | null, b: string | null) =>
-      a === b ? 0 : a === null ? 1 : b === null ? -1 : a.localeCompare(b);
+    const byName = (a: string | null, b: string | null): number => {
+      if (a === b) return 0;
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return a.localeCompare(b);
+    };
     return {
       accounts: aIds
         .map((id): AuditActorAccount => {

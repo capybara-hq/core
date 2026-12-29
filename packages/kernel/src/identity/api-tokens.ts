@@ -179,11 +179,12 @@ export class ApiTokenService {
 
   /** 校验令牌明文；未知、已吊销、已过期或前缀不对一律返回 null。 */
   async authenticate(token: string): Promise<ApiTokenRecord | null> {
-    const kind = token.startsWith(PREFIX.personal)
-      ? "personal"
-      : token.startsWith(PREFIX.service)
-        ? "service"
-        : undefined;
+    let kind: "personal" | "service" | undefined;
+    if (token.startsWith(PREFIX.personal)) {
+      kind = "personal";
+    } else if (token.startsWith(PREFIX.service)) {
+      kind = "service";
+    }
     if (!kind) return null;
     return asPlatform("Authenticate the token before an org is known", async () => {
       // org-filter: deployment-wide lookup by token hash before any org is known; the record carries

@@ -196,9 +196,50 @@ export function checkSkillFiles(
   };
 }
 
+function validateZipEntry(
+  entry: yauzl.Entry,
+  total: number,
+):
+  | "skip"
+  | {
+      max: number;
+      tooBig: () => SkillArchiveError;
+      tooMuch: () => SkillArchiveError;
+    } {
+  const name = entry.fileName;
+  if (ignored(name)) return "skip";
+  const type = (entry.externalFileAttributes >>> 16) & 0xffff & S_IFMT;
+  if (type === S_IFLNK) throw problem([`${name}: symbolic links are not allowed`]);
+  if (name.endsWith("/")) {
+    if (type !== 0 && type !== S_IFDIR) throw problem([`${name}: not a regular file`]);
+    return "skip";
+  }
+  if (type !== 0 && type !== S_IFREG) {
+    throw problem([`${name}: only regular files are allowed (not a regular file)`]);
+  }
+  if (entry.isEncrypted()) throw problem([`${name}: encrypted entries are not supported`]);
+  if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
+    throw problem([`${name}: unsupported compression method ${entry.compressionMethod}`]);
+  }
+  const tooBig = () => problem([`${name}: file is larger than ${SKILL_LIMITS.fileBytes} bytes`]);
+  const tooMuch = () =>
+    problem([`package is larger than ${SKILL_LIMITS.totalBytes} bytes in total`]);
+  if (entry.uncompressedSize > SKILL_LIMITS.fileBytes) throw tooBig();
+  if (total + entry.uncompressedSize > SKILL_LIMITS.totalBytes) throw tooMuch();
+  if (
+    entry.uncompressedSize > RATIO_MIN_BYTES &&
+    entry.uncompressedSize > Math.max(1, entry.compressedSize) * MAX_COMPRESSION_RATIO
+  ) {
+    throw problem([`${name}: suspicious compression ratio (possible zip bomb)`]);
+  }
+  const remaining = SKILL_LIMITS.totalBytes - total;
+  return { max: Math.min(SKILL_LIMITS.fileBytes, remaining), tooBig, tooMuch };
+}
+
 /**
- * 读 zip 里的全部普通文件（规则与上限见文件头；`maxBytes` 为 zip 本身的上限），不去外层目录、不看内容。
- * 不合法 → {@link SkillArchiveError}。
+ * Reads all regular files in a zip archive (rules and limits at the top of the file; `maxBytes` is
+ * the limit on the zip archive itself), without stripping outer directories or inspecting content.
+ * Throws {@link SkillArchiveError} if invalid.
  */
 export async function readZipFiles(
   bytes: Uint8Array,
@@ -233,34 +274,9 @@ export async function readZipFiles(
     for await (const entry of zip.eachEntry()) {
       const name = entry.fileName;
       current = name;
-      if (ignored(name)) continue;
-      const type = (entry.externalFileAttributes >>> 16) & 0xffff & S_IFMT;
-      if (type === S_IFLNK) throw invalid([`${name}: symbolic links are not allowed`]);
-      if (name.endsWith("/")) {
-        if (type !== 0 && type !== S_IFDIR) throw invalid([`${name}: not a regular file`]);
-        continue;
-      }
-      if (type !== 0 && type !== S_IFREG) {
-        throw invalid([`${name}: only regular files are allowed (not a regular file)`]);
-      }
-      if (entry.isEncrypted()) throw invalid([`${name}: encrypted entries are not supported`]);
-      if (entry.compressionMethod !== 0 && entry.compressionMethod !== 8) {
-        throw invalid([`${name}: unsupported compression method ${entry.compressionMethod}`]);
-      }
-      const tooBig = () =>
-        invalid([`${name}: file is larger than ${SKILL_LIMITS.fileBytes} bytes`]);
-      const tooMuch = () =>
-        invalid([`package is larger than ${SKILL_LIMITS.totalBytes} bytes in total`]);
-      if (entry.uncompressedSize > SKILL_LIMITS.fileBytes) throw tooBig();
-      if (total + entry.uncompressedSize > SKILL_LIMITS.totalBytes) throw tooMuch();
-      if (
-        entry.uncompressedSize > RATIO_MIN_BYTES &&
-        entry.uncompressedSize > Math.max(1, entry.compressedSize) * MAX_COMPRESSION_RATIO
-      ) {
-        throw invalid([`${name}: suspicious compression ratio (possible zip bomb)`]);
-      }
-      const remaining = SKILL_LIMITS.totalBytes - total;
-      const max = Math.min(SKILL_LIMITS.fileBytes, remaining);
+      const checked = validateZipEntry(entry, total);
+      if (checked === "skip") continue;
+      const { max, tooBig, tooMuch } = checked;
       const { data, sha256 } = await readEntry(zip, entry, max, () =>
         max < SKILL_LIMITS.fileBytes ? tooMuch() : tooBig(),
       );
