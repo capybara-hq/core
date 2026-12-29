@@ -50,19 +50,24 @@ import {
   oweHostServicesStopOfExtension,
 } from "../../src/device-access/host-service-stop.js";
 import { HostServiceStopSweepJob } from "../../src/device-access/host-service-stop-sweep.js";
+import { placementLockKey } from "../../src/device-access/host-services/errors.js";
 import {
   consentDetailsOf,
   HOST_NOT_OWNER_TEXT,
   HOST_SCOPE_TEXT,
   HostServiceAccess,
 } from "../../src/device-access/host-services.js";
-import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import {
+  issuePersonHandle,
+  personOf,
+  type SetupObservation,
+} from "../../src/device-access/person-handles.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
-import { ExtensionHost } from "../../src/extensions/host.js";
+import { ExtensionHost, type LoadedUiContribution } from "../../src/extensions/host.js";
 import { INVOCATION_PERSON } from "../../src/extensions/isolated/codecs/device-access.js";
 import { personUse } from "../../src/extensions/isolated/device-access-broker/common.js";
 import { uiPerson } from "../../src/extensions/isolated/revision/types.js";
@@ -73,6 +78,7 @@ import {
   runOutsideTransaction,
   TransactionHost,
 } from "../../src/infra/database/transaction-host.js";
+import { LockService } from "../../src/infra/lock/lock.service.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
@@ -538,9 +544,12 @@ describe("host device services", () => {
     expect(await startAudits(deviceId)).toHaveLength(1);
   });
 
-  it("hands the owner only the exact setup review across the component action bridge", async () => {
-    const me = await newMember();
-    const { deviceId } = await machineOf(me, { approve: false });
+  function setupPage(
+    me: Member,
+    deviceId: string,
+    action: NonNullable<LoadedUiContribution["action"]>,
+    frame: () => "page" | "host" = () => "page",
+  ) {
     const host = k.app.get(ExtensionHost);
     const original = host
       .uiContributions()
@@ -564,36 +573,116 @@ describe("host device services", () => {
     vi.spyOn(host, "checkRevisionKey").mockImplementation((name, key, sha) =>
       name === EXT && key === BROWSER_FULL_ACCESS_KEY ? true : checkKey(name, key, sha),
     );
+    vi.spyOn(host, "uiContributions").mockImplementation(() => [
+      {
+        ...original,
+        contribution: { ...original.contribution, kind: "component", frame: frame() },
+        action,
+      },
+    ]);
+    return { setup, pending };
+  }
+
+  it.each(["rollback", "late commit"])(
+    "ignores an owner setup review after %s",
+    async (outcome) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me, { approve: false });
+      const locks = k.app.get(LockService);
+      const run = locks.run.bind(locks);
+      let release!: () => void;
+      const held = new Promise<void>((r) => {
+        release = r;
+      });
+      let prepared!: () => void;
+      const reached = new Promise<void>((r) => {
+        prepared = r;
+      });
+      // Open the outer transaction inside the real placement lock. Prepare joins it, so the
+      // refusal is available while its host decision is still uncommitted.
+      vi.spyOn(locks, "run").mockImplementation((key, options, fn) =>
+        run(key, options, async (handle) => {
+          if (key !== placementLockKey(deviceId, EXT, "echo-host")) return fn(handle);
+          const error = await k.app.get(TransactionHost).run(async () => {
+            try {
+              await fn(handle);
+              throw Error("Expected setup refusal");
+            } catch (e) {
+              if (!(e instanceof DeviceAccessError) || e.code !== "host_consent_missing") throw e;
+              const inside = await pending();
+              expect(inside.pending).toHaveLength(1);
+              if (outcome === "rollback") throw e;
+              prepared();
+              await held;
+              return e;
+            }
+          });
+          throw error;
+        }),
+      );
+      let completion: ReturnType<typeof refusal> | undefined;
+      let observed: SetupObservation | undefined;
+      const { setup, pending } = setupPage(me, deviceId, async (args) => {
+        if (args.scope === "platform") throw Error("Expected org scope");
+        observed = personOf(args.person)?.setup;
+        completion = refusal(
+          access.ensureHostService(
+            CALLER,
+            { person: args.person, deviceId },
+            echoHostServiceSpec(),
+          ),
+        );
+        if (outcome === "rollback") await completion;
+        else await Promise.race([reached, completion]);
+        return { toast: { zh: "测试", en: "Review" }, tone: "error" };
+      });
+      try {
+        expect(await setup()).not.toHaveProperty("hostReview");
+        expect(observed?.attempts).toBe(1);
+        expect(observed?.review).toBeUndefined();
+        expect((await pending()).pending).toHaveLength(0);
+      } finally {
+        release();
+        await completion;
+      }
+      expect((await completion)?.code).toBe("host_consent_missing");
+      expect((await pending()).pending).toHaveLength(outcome === "rollback" ? 0 : 1);
+      expect(observed?.review).toBeUndefined();
+    },
+  );
+
+  it("hands the owner only the exact setup review across the component action bridge", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
     const forged = { deviceId, service: KEY, digest: "forged", intentId: randomUUID() };
     let attempts = 1;
     let frame: "page" | "host" = "page";
     let detached = false;
-    vi.spyOn(host, "uiContributions").mockImplementation(() => [
-      {
-        ...original,
-        contribution: { ...original.contribution, kind: "component", frame },
-        action: async (args) => {
-          if (args.scope === "platform") throw Error("Expected org scope");
-          for (let i = 0; i < attempts; i++) {
-            const at = personUse(
-              { mode: "org", orgId, ...uiPerson(args, 5000).exchange },
-              orgId,
-              undefined,
-              { person: INVOCATION_PERSON, deviceId },
-            );
-            await expect(
-              access.ensureHostService(CALLER, at, echoHostServiceSpec()),
-            ).rejects.toMatchObject({ code: "host_consent_missing" });
-          }
-          return {
-            toast: { zh: "测试", en: "Review" },
-            ...(detached ? {} : { tone: "error" as const }),
-            hostReview: forged,
-            invalidate: ["status"],
-          };
-        },
+    const { setup, pending } = setupPage(
+      me,
+      deviceId,
+      async (args) => {
+        if (args.scope === "platform") throw Error("Expected org scope");
+        for (let i = 0; i < attempts; i++) {
+          const at = personUse(
+            { mode: "org", orgId, ...uiPerson(args, 5000).exchange },
+            orgId,
+            undefined,
+            { person: INVOCATION_PERSON, deviceId },
+          );
+          await expect(
+            access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+          ).rejects.toMatchObject({ code: "host_consent_missing" });
+        }
+        return {
+          toast: { zh: "测试", en: "Review" },
+          ...(detached ? {} : { tone: "error" as const }),
+          hostReview: forged,
+          invalidate: ["status"],
+        };
       },
-    ]);
+      () => frame,
+    );
     const first = await setup();
     const { pending: rows } = await pending();
     expect(rows).toHaveLength(1);
