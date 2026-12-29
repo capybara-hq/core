@@ -121,3 +121,28 @@ export const hostWithoutSupervisor = (entries: PermissionInventoryEntry[]) => {
   const placements = entries.flatMap((e) => e.placements);
   return placements.length > 0 && placements.every((p) => p.host === "not_configured");
 };
+
+/** Only move routine replica lines into revision details. Keep disagreements and warnings inline. */
+export function canSummarizePlacements(row: PermissionInventoryEntry, hostWide: boolean): boolean {
+  const first = row.placements[0];
+  return (
+    !!first &&
+    row.status === "granted" &&
+    row.decision.status === "granted" &&
+    row.decision.wouldServe &&
+    !pendingCandidate(row) &&
+    !row.grant?.withdrawn.length &&
+    !row.decision.missingPurposes.length &&
+    !Object.keys(row.decision.uncoveredForcing ?? {}).length &&
+    row.placements.every(
+      (item) =>
+        item.version === row.revision.version &&
+        item.placement === first.placement &&
+        item.placement !== "pending_review" &&
+        item.placement !== "unavailable" &&
+        !item.hostReasonRetired &&
+        !Object.keys(item.uncovered).length &&
+        (item.host === "available" || (hostWide && item.host === "not_configured")),
+    )
+  );
+}

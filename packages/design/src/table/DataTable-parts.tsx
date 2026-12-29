@@ -393,6 +393,7 @@ export function DataTableRow<T>({
 export function DataTableCompactList<T>({
   label,
   labels,
+  summary,
   columns,
   rows,
   rowKey,
@@ -408,6 +409,7 @@ export function DataTableCompactList<T>({
 }: {
   label: string;
   labels: DataTableProps<T>["compactLabels"];
+  summary: DataTableProps<T>["compactSummary"];
   columns: Column<T>[];
   rows: T[];
   rowKey: (row: T) => string;
@@ -430,6 +432,7 @@ export function DataTableCompactList<T>({
       aria-label={label}
       data-part="table-compact"
       data-labels={labels}
+      data-summary={summary && !labels && !expand ? "true" : undefined}
     >
       <CompactHeader columns={columns} menuLabel={rowMenu ? t("table.rowActions") : undefined} />
       <div {...ROLE.rowgroup}>

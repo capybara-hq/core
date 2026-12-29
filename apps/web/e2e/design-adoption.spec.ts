@@ -165,6 +165,127 @@ test.describe("Touch management boundaries", () => {
     }
   });
 
+  test("narrow plugin lists keep readable headings and full touch targets", async ({
+    page,
+    baseURL,
+  }) => {
+    await signIn(page);
+    if (!baseURL) throw new Error("The Web test requires a base URL");
+    await page.context().addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL }]);
+    await page.setViewportSize({ width: 320, height: 844 });
+    for (const path of ["/plugins", "/admin/plugins", "/admin/plugins/inventory"]) {
+      await surface(page, path, "ListPage");
+      const card = path === "/plugins";
+      await expect(
+        page
+          .locator(
+            card
+              ? "main .cb-object-card:visible"
+              : "main :is(.cb-table-row,.cb-table-compact-row):visible",
+          )
+          .first(),
+      ).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("lang", /^en/);
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      const heading = page.locator("main .cb-pageheader-title").first();
+      await expect
+        .poll(() => heading.evaluate((el) => el.scrollWidth - el.clientWidth))
+        .toBeLessThanOrEqual(1);
+      if (card || path === "/admin/plugins") {
+        const tab = page
+          .locator(card ? "main .cb-settings-nav-item:visible" : "main .cb-tab:visible")
+          .first();
+        await expect(tab).toHaveCSS("height", card ? "30px" : "44px");
+        if (!card) {
+          await expect(tab).toHaveCSS("border-block-start-width", "12px");
+          await expect(tab).toHaveCSS("background-clip", "padding-box");
+        }
+        await expect
+          .poll(() =>
+            tab.evaluate((element) => {
+              const rect = element.getBoundingClientRect();
+              const center = rect.top + rect.height / 2;
+              return [-21, 21].every((offset) =>
+                element.contains(
+                  document.elementFromPoint(rect.left + rect.width / 2, center + offset),
+                ),
+              );
+            }),
+          )
+          .toBe(true);
+      }
+      if (!card) {
+        const summary = page.locator("main .cb-table-compact[data-summary=true]:visible");
+        const first = summary.locator(".cb-table-compact-row").first();
+        await expect(first.getByRole("cell")).toHaveCount(
+          await summary.getByRole("columnheader").count(),
+        );
+        if (path === "/admin/plugins/inventory") {
+          const trigger = first.getByRole("button", { name: "Revision details" });
+          await trigger.tap();
+          const details = page.getByRole("dialog");
+          await expect(details).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(trigger).toBeFocused();
+        }
+      }
+      const actions = [page.locator("main .cb-pageheader-actions .cb-btn:visible").first()];
+      if (path !== "/admin/plugins") {
+        const area = card ? ".cb-object-card-foot" : ":is(.cb-table-cell,.cb-table-compact-row)";
+        actions.push(page.locator(`main ${area} .cb-btn[data-density="dense"]:visible`).first());
+      }
+      for (const action of actions) {
+        await action.scrollIntoViewIfNeeded();
+        await expect(action).toHaveCSS("height", "28px");
+        await expect
+          .poll(() =>
+            action.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return [-21, 21].every((offset) =>
+                el.contains(
+                  document.elementFromPoint(
+                    rect.x + rect.width / 2,
+                    rect.y + rect.height / 2 + offset,
+                  ),
+                ),
+              );
+            }),
+          )
+          .toBe(true);
+      }
+    }
+  });
+
+  for (const kind of ["mobile", "desktop"] as const) {
+    test(`narrow ${kind} shell retains its list controls without native navigation`, async ({
+      page,
+    }) => {
+      await page.addInitScript((kind) => {
+        Object.defineProperty(window, "capybaraShell", {
+          value: {
+            version: 1,
+            kind,
+            platform: kind === "desktop" ? "windows" : "ios",
+            capabilities: {},
+            on: () => () => {},
+          },
+        });
+      }, kind);
+      await signIn(page);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await surface(page, "/plugins", "ListPage");
+      await expect(page.locator("html")).toHaveAttribute("data-shell", kind);
+      const search = page.locator(".cb-list-compact-search .cb-input:visible");
+      await expect(search).toHaveCSS("height", "44px");
+      await expect(search).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
+      if (kind === "desktop") {
+        const action = page.locator('main [data-head-primary="true"] > .cb-btn:visible');
+        await expect(action).toHaveCSS("position", "fixed");
+        await expect(action).toHaveCSS("height", "52px");
+      }
+    });
+  }
+
   test("native touch keeps readable lists and hands off restricted routes", async ({ page }) => {
     await page.addInitScript(() => {
       Object.defineProperty(window, "capybaraShell", {

@@ -83,6 +83,7 @@ export function DataTable<T>({
   rowLabel,
   compactLead,
   compactLabels,
+  compactSummary,
   sort,
   pagination,
   paging,
@@ -210,6 +211,7 @@ export function DataTable<T>({
     <DataTableCompactList<T>
       label={label}
       labels={labels}
+      summary={compactSummary}
       columns={columns}
       rows={rows}
       rowKey={rowKey}

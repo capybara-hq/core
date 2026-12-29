@@ -110,6 +110,16 @@ describe("ListPage with a section nav", () => {
     },
   );
 
+  it.each([320, 390, 599])("keeps section navigation before the list controls at %i", (width) => {
+    const { container } = renderAtClass(width, records());
+    const column = container.querySelector(".cb-settings-content") as HTMLElement;
+    const tabs = screen.getByRole("tablist");
+    const search = screen.getByRole("searchbox");
+    expect(column.contains(search)).toBe(true);
+    expect(tabs.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("searchbox")).toHaveLength(1);
+  });
+
   it("at 390 the nav is a row in the content; the compact bar keeps the search and the tabs", () => {
     const { container } = renderAtClass(390, records());
     expect(container.querySelector('[data-part="settings-nav"]')).not.toBeNull();

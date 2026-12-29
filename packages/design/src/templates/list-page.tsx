@@ -29,6 +29,7 @@ import {
   useRegisterShellPage,
 } from "../shell/index";
 import { HeadSearch } from "../shell/page-header";
+import { useShellKind } from "../shell/shell-environment";
 import { type Column, DataTable } from "../table/index";
 import {
   LoadingStats,
@@ -124,11 +125,10 @@ function assertScope(scope: ListScope | undefined, filters: ReactNode): void {
  *
  * Compact (below 600; responsive system spec §3.1, §2.6, §5.4; design spec §5.1, §6.65): the
  * template root is the page's one scroller (`TemplateFrame`). The head is the compact head with
- * its primary as the floating action button (`primaryForm="fab"`, the `data-fab` CSS form, §6.62)
- * and its count the header's, else the first tab's (D10). The search, the head's tabs (segmented
- * for two or three) and the `scope` chips leave the head for one quick-return bar
- * (`data-part="list-compact-bar"`), a direct child of the scroller, sticky under the floating row
- * and slid away while the frame reports `barHidden`. The two placements go through `ClassForms`
+ * its primary in the title row on Web and its count from the header or first tab (D10).
+ * Compact Web places the search after the tabs. Sectioned lists put these controls under
+ * the section navigation. Otherwise the bar is a direct child of the scroller and slides
+ * away while the frame reports `barHidden`. The two placements go through `ClassForms`
  * (one search field after hydration); before hydration the compact stylesheet hides the head's
  * tab row. The field `filters` join the rail in the Body's Filter bottom sheet. Medium and
  * expanded keep the tabs alone in the head's tab row (none without tabs), and the search leads the
@@ -197,6 +197,7 @@ export function ListPage({
   const { head, fab, primaryAction } = resolveListHeader(header, empty, loading);
   useRegisterShellPage(buildListShellPage(primaryAction));
   const sectioned = sectionNav !== undefined;
+  const web = useShellKind() === null;
   const tabItems = head.tabs ?? [];
   const tabSlots = tabItems.length === 0 ? (head.loading?.tabs ?? 0) : 0;
   const hasBar = hasListCompactBar(tabItems, head.search, scope, tabSlots);
@@ -212,6 +213,8 @@ export function ListPage({
       scopeControl={scopeControl}
     />
   ) : null;
+  const compactControls = hasBar ? <ClassForms compact={compactBar} wide={null} /> : null;
+  const placement = placeListControls(web && sectioned, compactControls, bar);
   const shownHead = selectListHead(head, form, hasBar, sectioned, tabItems);
   const content = (
     <ListPageContent
@@ -240,7 +243,7 @@ export function ListPage({
   const page = (
     <>
       <TemplateHead header={loading ? loadingHeader(shownHead) : shownHead} primaryForm="fab" />
-      {hasBar ? <ClassForms compact={compactBar} wide={null} /> : null}
+      {placement.top}
       <Body
         layout={rail != null ? "rail" : "single"}
         rail={rail}
@@ -249,6 +252,7 @@ export function ListPage({
         {...(hasFilters && filterCount !== undefined ? { filterCount } : {})}
       >
         <SectionColumn
+          controls={placement.column}
           {...(sectionNav ? { sectionNav } : {})}
           tabs={sectioned ? head.tabs : undefined}
           activeTab={head.activeTab}
@@ -267,7 +271,7 @@ export function ListPage({
   return (
     <TemplateFrame
       template="ListPage"
-      bar={bar}
+      bar={placement.sticky}
       rootRef={rootRef}
       data-fab={fab ? "true" : undefined}
       data-compact-bar={hasBar ? "true" : undefined}
@@ -286,6 +290,13 @@ function resolveLoadingStatsCount(
 ): number {
   if (!loading || (metrics ?? []).length > 0) return 0;
   return stats ?? 0;
+}
+
+// A sectioned Web list places the controls after navigation, outside the quick-return bar.
+function placeListControls(inColumn: boolean, controls: ReactNode, bar: HTMLElement | null) {
+  return inColumn
+    ? { top: null, column: controls, sticky: null }
+    : { top: controls, column: null, sticky: bar };
 }
 
 function hasListCompactBar(
@@ -461,6 +472,12 @@ function ListCompactBar({
   scopeControl: ReactNode;
 }) {
   const t = useDesignT();
+  const web = useShellKind() === null;
+  const compactSearch = search ? (
+    <div className="cb-list-compact-search" data-part="list-compact-search">
+      <HeadSearch search={search} />
+    </div>
+  ) : null;
   let tabsNode: ReactNode = null;
   if (tabItems.length > 0) {
     tabsNode = (
@@ -484,12 +501,9 @@ function ListCompactBar({
   }
   return (
     <div ref={setBar} className="cb-list-compact-bar" data-part="list-compact-bar">
-      {search ? (
-        <div className="cb-list-compact-search" data-part="list-compact-search">
-          <HeadSearch search={search} />
-        </div>
-      ) : null}
+      {web ? null : compactSearch}
       {tabsNode}
+      {web ? compactSearch : null}
       {scopeControl}
     </div>
   );
@@ -597,6 +611,7 @@ function ListFilterRow({
  * (under the head's tab row) and the children.
  */
 function SectionColumn({
+  controls,
   sectionNav,
   tabs,
   activeTab,
@@ -604,6 +619,7 @@ function SectionColumn({
   callout,
   children,
 }: {
+  controls: ReactNode;
   sectionNav?: { nav: SettingsNavGroup[]; active: string };
   tabs: PageHeaderProps["tabs"] | undefined;
   activeTab: string | undefined;
@@ -646,6 +662,7 @@ function SectionColumn({
             {description}
           </p>
         ) : null}
+        {controls}
         {callout ? <Callout {...callout} /> : null}
         {children}
       </div>

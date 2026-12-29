@@ -20,6 +20,7 @@ import { NoAccess } from "../../../../../components/NoAccess";
 import { usePluginsHead } from "../../../../../components/PluginsHead";
 import { usePagePath, usePathWord } from "../../../../../components/shell/path";
 import {
+  canSummarizePlacements,
   hasUnsupportedHost,
   hostWithoutSupervisor,
   inventoryPluginHref,
@@ -58,6 +59,7 @@ function InventoryRead() {
   const columns: Column<PermissionInventoryEntry>[] = [
     {
       key: "plugin",
+      compact: "hidden",
       header: t("plugin"),
       wrap: true,
       cell: (row) => (
@@ -73,7 +75,25 @@ function InventoryRead() {
       ),
     },
     {
+      key: "name",
+      header: t("plugin"),
+      compact: "title",
+      compactOnly: true,
+      cell: (row) => <TextLink href={inventoryPluginHref(row)}>{row.plugin}</TextLink>,
+    },
+    {
+      key: "version",
+      header: t("version"),
+      compact: "subtitle",
+      compactOnly: true,
+      cell: (row) =>
+        row.required
+          ? `${versionLabel(row.revision.version)} · ${t("required")}`
+          : versionLabel(row.revision.version),
+    },
+    {
       key: "status",
+      compact: "trailing",
       header: t("statusTitle"),
       wrap: true,
       cell: (row) => {
@@ -94,11 +114,29 @@ function InventoryRead() {
     },
     {
       key: "decision",
+      compact: "hidden",
       header: t("admissionTitle"),
       wrap: true,
       cell: (row) => (
         <AdmissionDetail row={row} t={t} hostWide={hostWide} onDetails={() => setDetails(row)} />
       ),
+    },
+    {
+      key: "summary",
+      header: t("admissionTitle"),
+      compactOnly: true,
+      compact: "meta",
+      cell: (row) =>
+        canSummarizePlacements(row, hostWide) ? (
+          <Stack direction="row" gap={8} align="center" justify="between" wrap>
+            <Text variant="small" tone="muted">
+              {t("admitted")}
+            </Text>
+            <RevisionButton t={t} onDetails={() => setDetails(row)} />
+          </Stack>
+        ) : (
+          <AdmissionDetail row={row} t={t} hostWide={hostWide} onDetails={() => setDetails(row)} />
+        ),
     },
   ];
   if (read.kind === "loading") {
@@ -131,6 +169,7 @@ function InventoryRead() {
       <DataTable
         label={t("title")}
         columns={columns}
+        compactSummary
         rows={read.data.entries}
         rowKey={(row) => row.plugin}
         state="ready"
@@ -149,6 +188,9 @@ function InventoryRead() {
         {details !== null && (
           <Stack gap={12}>
             <Text tone="muted">{t("source", { source: details.source })}</Text>
+            {canSummarizePlacements(details, hostWide) && (
+              <ReplicaLines row={details} t={t} hostWide={hostWide} />
+            )}
             {details.revision.sha512 !== null && (
               <CodeBlock title="SHA-512" text={details.revision.sha512} />
             )}
@@ -156,6 +198,21 @@ function InventoryRead() {
         )}
       </Sheet>
     </ListPage>
+  );
+}
+
+function RevisionButton({ t, onDetails }: { t: T; onDetails(): void }) {
+  return (
+    <Button
+      density="dense"
+      onClick={(event) => {
+        // WebKit does not focus tapped buttons. Give the controlled Sheet a return target.
+        event.currentTarget.focus({ preventScroll: true });
+        onDetails();
+      }}
+    >
+      {t("artifact")}
+    </Button>
   );
 }
 
@@ -176,6 +233,42 @@ function AdmissionDetail({
   return (
     <Stack gap={4}>
       <Text>{t(row.decision.wouldServe ? "admitted" : "admissionBlocked")}</Text>
+      <ReplicaLines row={row} t={t} hostWide={hostWide} />
+      {withdrawn.length > 0 && (
+        <Disclosure summary={t("withdrawn", { count: withdrawn.length })} defaultOpen>
+          {!row.required && (
+            <LinkButton href={adminExtensionHref({ name: row.plugin })} density="dense">
+              {t("disableExtension")}
+            </LinkButton>
+          )}
+          <CodeBlock text={withdrawn.join("\n")} />
+          {row.grant?.serving.length ? (
+            <>
+              <Text variant="h3">{t("serving")}</Text>
+              <CodeBlock text={row.grant.serving.join("\n")} />
+            </>
+          ) : null}
+        </Disclosure>
+      )}
+      <Stack direction="row">
+        <RevisionButton t={t} onDetails={onDetails} />
+      </Stack>
+    </Stack>
+  );
+}
+
+function ReplicaLines({
+  row,
+  t,
+  hostWide,
+}: {
+  row: PermissionInventoryEntry;
+  t: T;
+  hostWide: boolean;
+}) {
+  return (
+    <>
+      {" "}
       {row.placements.map((execution) => (
         <Stack key={execution.replicaId} gap={4}>
           <Text tone="muted">
@@ -201,27 +294,6 @@ function AdmissionDetail({
           )}
         </Stack>
       ))}
-      {withdrawn.length > 0 && (
-        <Disclosure summary={t("withdrawn", { count: withdrawn.length })} defaultOpen>
-          {!row.required && (
-            <LinkButton href={adminExtensionHref({ name: row.plugin })} density="dense">
-              {t("disableExtension")}
-            </LinkButton>
-          )}
-          <CodeBlock text={withdrawn.join("\n")} />
-          {row.grant?.serving.length ? (
-            <>
-              <Text variant="h3">{t("serving")}</Text>
-              <CodeBlock text={row.grant.serving.join("\n")} />
-            </>
-          ) : null}
-        </Disclosure>
-      )}
-      <Stack direction="row">
-        <Button density="dense" onClick={onDetails}>
-          {t("artifact")}
-        </Button>
-      </Stack>
-    </Stack>
+    </>
   );
 }

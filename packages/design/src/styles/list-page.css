@@ -46,7 +46,7 @@
   }
   /* The phone's search field (responsive system spec §0 item 2): filled ground, no border; the
      mobile sizes make it 44 high with 16 px text. */
-  .cb-list-compact-search .cb-input {
+  :root[data-shell] .cb-list-compact-search .cb-input {
     border-color: transparent;
     background: var(--cb-selected);
   }
@@ -118,5 +118,150 @@
     > .cb-table-box {
     border: 0;
     border-radius: 0;
+  }
+}
+
+/* Keep the list heading and actions together when they fit. Let the whole action
+   group wrap before truncating a short title. The description gets its own line. */
+@media not all and (min-width: 600px) {
+  :root:not([data-shell]) .cb-template[data-template="ListPage"] {
+    & .cb-pageheader-row:not([data-avatar="true"]) {
+      flex-wrap: wrap;
+      align-items: center;
+      row-gap: var(--cb-space-1);
+      column-gap: var(--cb-space-2);
+
+      & > .cb-pageheader-text {
+        display: contents;
+      }
+      & .cb-pageheader-titleline {
+        flex: 1 0 max-content;
+        max-width: 100%;
+      }
+      & > .cb-pageheader-actions {
+        flex: 0 1 auto;
+        max-width: 100%;
+        margin-inline-start: auto;
+      }
+      & .cb-pageheader-text > :is(.cb-pageheader-description, .cb-pageheader-disclosure) {
+        order: 2;
+        flex: 1 1 100%;
+        margin-block: 0;
+      }
+    }
+    & .cb-list-compact-bar {
+      flex-flow: row wrap;
+      align-items: center;
+      gap: var(--cb-space-1) var(--cb-space-2);
+    }
+    & .cb-list-compact-bar > :not(.cb-list-compact-search, .cb-select-root) {
+      flex: 1 1 100%;
+      min-width: 0;
+      max-width: 100%;
+    }
+    & .cb-list-compact-search {
+      flex: 1 1 144px;
+      min-width: 0;
+      max-width: 240px;
+    }
+    & .cb-list-compact-bar > .cb-select-root {
+      flex: 0 1 auto;
+      max-width: 100%;
+    }
+    /* Let metadata take a second line before a single action drops to its own row. */
+    & .cb-object-card-foot:has(.cb-btn):not(:has(.cb-btn ~ .cb-btn)) .cb-object-card-meta {
+      flex: 1 1 9em;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    & .cb-settings-description + .cb-class-form > .cb-list-compact-bar {
+      margin-top: calc(var(--cb-space-3) - var(--cb-space-6));
+    }
+    & .cb-settings-content .cb-list-compact-bar {
+      position: static;
+      padding: 0;
+      margin-bottom: calc(var(--cb-space-3) - var(--cb-space-6));
+    }
+  }
+}
+
+/* Touch targets own their full row. The visible surfaces use the Web control sizes. */
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-shell]) .cb-template[data-template="ListPage"] {
+    /* Align the underline with the scroll edge. The space above the label
+       belongs to this tab, inside its own scrollport. */
+    & :is(.cb-list-compact-bar, .cb-pageheader-tabs, .cb-settings-tabs) .cb-tabs > .cb-tab {
+      --cb-tab-surface: 32px;
+      height: var(--cb-touch-hit);
+      border-block-start: calc(var(--cb-touch-hit) - var(--cb-tab-surface)) solid transparent;
+      background-clip: padding-box;
+      min-width: var(--cb-touch-hit);
+      justify-content: center;
+      padding-inline: 10px;
+      font-size: var(--cb-type-small-size);
+
+      @media (forced-colors: active) {
+        /* Forced colors paint transparent borders and suppress the selected tab's shadow. */
+        border-block-start: 0;
+        padding-block-start: calc(var(--cb-touch-hit) - var(--cb-tab-surface));
+        position: relative;
+
+        &:is([data-state="selected"], [aria-current="page"])::after {
+          content: "";
+          position: absolute;
+          inset: auto 0 0;
+          border-bottom: 2px solid Highlight;
+        }
+      }
+    }
+
+    & .cb-pageheader-actions .cb-btn[data-density="default"]:not(.cb-icon-btn),
+    &
+      :is(.cb-object-card-foot, .cb-table-compact-row, .cb-table-cell)
+      .cb-btn[data-density="dense"]:not(.cb-icon-btn),
+    & :is(.cb-list-compact-bar, .cb-list-filters) > .cb-select-root > .cb-select,
+    & :is(.cb-list-search, .cb-list-compact-search) .cb-input {
+      --cb-control-default: 28px;
+      --cb-control-dense: 28px;
+      position: relative;
+      font-size: var(--cb-type-small-size);
+      margin-block: calc((var(--cb-touch-hit) - var(--cb-control-default)) / 2);
+
+      &:is(.cb-btn) {
+        min-width: var(--cb-touch-hit);
+        padding-inline: var(--cb-space-2);
+        gap: var(--cb-space-1);
+      }
+      &:is(.cb-btn, .cb-select)::after {
+        position: absolute;
+        inset-inline: 0;
+        top: 50%;
+        height: var(--cb-touch-hit);
+        transform: translateY(-50%);
+        content: "";
+      }
+    }
+    /* The existing card padding already surrounds a single action with enough room
+       for its hit area. Keep the extra space when controls can wrap into two rows. */
+    &
+      .cb-object-card-foot:has(.cb-btn[data-density="dense"]):not(
+        :has(.cb-btn ~ .cb-btn, .cb-icon-btn, .cb-switch)
+      ) {
+      min-height: 28px;
+
+      & .cb-btn[data-density="dense"] {
+        margin-block: 0;
+      }
+    }
+
+    & :is(.cb-list-search, .cb-list-compact-search) .cb-input input {
+      height: var(--cb-touch-hit);
+      margin-block: calc((var(--cb-field-height) - 2px - var(--cb-touch-hit)) / 2);
+      padding-inline: var(--cb-space-2);
+      font-size: max(16px, 1em);
+    }
+    & :is(.cb-list-search, .cb-list-compact-search) input::placeholder {
+      font-size: var(--cb-type-small-size);
+    }
   }
 }
