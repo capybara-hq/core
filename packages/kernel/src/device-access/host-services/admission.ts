@@ -245,7 +245,13 @@ export async function runOnDevice<T>(
       a.signal,
     );
   } catch (e) {
-    if (isProviderRefusal(e, "host_consent_missing")) {
+    // Only the kernel can report a new start review. A malformed provider error
+    // must not carry this field through the pass-through paths or the cause.
+    const flagged = typeof e === "object" && e !== null && "startReviewRequested" in e;
+    if (
+      isProviderRefusal(e, "host_consent_missing") ||
+      (flagged && e instanceof DeviceAccessError && e.code === "host_consent_missing")
+    ) {
       const id = deviceServiceId(caller.extension, service);
       const details = consentDetailsOf(e);
       host.log.info("Host service refused for consent", {
@@ -255,10 +261,15 @@ export async function runOnDevice<T>(
         reason: details?.reason ?? "unknown",
       });
       throw new DeviceAccessError("host_consent_missing", hostConsentText(details, id), {
-        cause: e,
+        ...(!flagged && { cause: e }),
         ...(details !== undefined && { details }),
       });
     }
+    if (flagged)
+      throw new DeviceAccessError(
+        "provider_unavailable",
+        "The device provider returned an invalid error.",
+      );
     if (e instanceof DeviceAccessError) throw e;
     // a provider that cannot run device services, refused with its own SDK copy's class
     if (isProviderRefusal(e, "capability_missing"))

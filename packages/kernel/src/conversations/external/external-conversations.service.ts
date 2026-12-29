@@ -63,6 +63,7 @@ import {
   finalizeDeliverySuccess,
   handleDeliveryError,
   markDeliveredTx,
+  notifyDroppedDelivery,
   type OweMessageSuffix,
   oweMessageTx,
   oweTailIfDeliverable,
@@ -395,12 +396,13 @@ export class ExternalConversationsService {
   /** Stop (`POST …/abort` on an external conversation): `stop` owed. */
   async stop(orgId: string, conversationId: string, accountId: string): Promise<void> {
     await writableExternal(this.db, this.points, orgId, conversationId, accountId);
-    await this.stopIn(orgId, conversationId);
+    const dropped = await this.stopIn(orgId, conversationId);
+    if (dropped !== null) await notifyDroppedDelivery(this.eventLog, conversationId, dropped);
   }
 
   @Transactional()
-  private async stopIn(orgId: string, conversationId: string): Promise<void> {
-    await stopInTx(this.db, this.outbox, orgId, conversationId);
+  private async stopIn(orgId: string, conversationId: string): Promise<number | null> {
+    return stopInTx(this.db, this.outbox, this.eventLog, orgId, conversationId);
   }
 
   // ---- delivery (the worker's `ExternalCallsProcessor`) ----

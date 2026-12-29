@@ -344,6 +344,7 @@ export class LocalAdmissions {
       .where("device_id", "=", deviceId)
       .where("deleted_at", "is", null)
       .where("archived_at", "is", null)
+      .where("external_delivered_seq", ">=", "0")
       .forUpdate()
       .executeTakeFirst();
     if (conv?.external?.extension !== "local-agents") throw reject();

@@ -19,6 +19,8 @@ import {
   startTestRedis,
   type TestContainer,
 } from "@capybara-hq/testing";
+import { getQueueToken } from "@nestjs/bullmq";
+import { Job, type Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -37,7 +39,7 @@ import {
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
 import { sendInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
-import { TITLE_QUEUE } from "../../src/conversations/titles.js";
+import { TITLE_QUEUE, type TitleJob } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -682,7 +684,7 @@ it("rejects an unconfirmed local project before target discovery and again at co
   }
 });
 
-async function localStart(
+async function beginLocalStart(
   reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
   beforeEnsure?: () => Promise<void>,
   choices: { model?: string; effort?: string } = {},
@@ -744,24 +746,6 @@ async function localStart(
       ).external_delivered_seq,
     ) === seq;
   const decisions = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
-  const pending = await waitFor(
-    async () => {
-      const row = await db
-        .selectFrom("device_host_decisions")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .where("turn_id", "=", messageId)
-        .where("kind", "=", "start")
-        .where("closed_at", "is", null)
-        .executeTakeFirst();
-      return row ?? null;
-    },
-    30000,
-    "first launch awaiting service consent",
-  );
-  expect(received).toHaveLength(0);
-  expect(await delivered(0)).toBe(true);
   const redeliver = (seq: number, last = false) =>
     withOrgScope(orgId, () =>
       a.app
@@ -785,12 +769,122 @@ async function localStart(
     conversationId,
     messageId,
     decisions,
-    pending,
     received,
     delivered,
     redeliver,
   };
 }
+
+async function localStart(...args: Parameters<typeof beginLocalStart>) {
+  const start = await beginLocalStart(...args);
+  const { conversationId, messageId, received, delivered } = start;
+  const pending = await waitFor(
+    async () => {
+      const row = await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("turn_id", "=", messageId)
+        .where("kind", "=", "start")
+        .where("closed_at", "is", null)
+        .executeTakeFirst();
+      return row ?? null;
+    },
+    30000,
+    "first launch awaiting service consent",
+  );
+  expect(received).toHaveLength(0);
+  expect(await delivered(0)).toBe(true);
+  return { ...start, pending };
+}
+
+it("rejects a late ensure after Stop before first review creation", async () => {
+  const host = b.app.get(HostServiceAccess);
+  const ensure = host.ensure.bind(host);
+  const release = gate();
+  const entered = gate();
+  const append = vi.spyOn(b.app.get(ExternalConversationsService), "appendExternal");
+  const spy = vi.spyOn(host, "ensure").mockImplementation(async (...args) => {
+    if (args[0].extension !== "local-agents") return ensure(...args);
+    entered.open();
+    await release.promise;
+    return ensure(...args);
+  });
+  onTestFinished(() => {
+    release.open();
+    append.mockRestore();
+    spy.mockRestore();
+  });
+  const { first, url, conversationId, delivered, received, redeliver } = await beginLocalStart();
+  await entered.promise;
+  const abort = () => first({ method: "POST", url: `${url}/${conversationId}/abort` });
+  expect((await abort()).statusCode).toBe(202);
+  expect(await delivered(-1)).toBe(true);
+  expect((await abort()).statusCode).toBe(202);
+  release.open();
+  await waitFor(
+    async () =>
+      append.mock.calls.some(
+        ([, args], i) =>
+          args.conversationId === conversationId &&
+          append.mock.settledResults[i]?.type === "fulfilled",
+      ),
+    10000,
+    "late target failure handled by the mirror",
+  );
+  expect(append).toHaveBeenCalledWith(
+    "local-agents",
+    {
+      orgId,
+      conversationId,
+      events: [
+        { type: "external_turn", payload: { state: "failed", code: "host_consent_missing" } },
+      ],
+    },
+    expect.any(Function),
+  );
+  await redeliver(1, true);
+  expect(
+    await db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "start")
+      .execute(),
+  ).toEqual([]);
+  expect(received).toEqual([]);
+  expect(await firstTurnEvidence(conversationId)).toEqual({
+    claims: [],
+    turns: [{ state: "failed", code: "start_failed" }],
+  });
+});
+
+it("keeps an admitted first dispatch on the ordinary Stop path before receipt", async () => {
+  const release = gate();
+  onTestFinished(() => release.open());
+  const { second, decisions, pending, received, delivered, conversationId } = await localStart(
+    async () => {
+      await release.promise;
+      return { ok: true };
+    },
+  );
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(() => relayStop(a, conversationId)),
+  );
+  expect(await delivered(0)).toBe(true);
+  release.open();
+  await waitFor(() => delivered(1), 30000, "first dispatch receipt");
+  expect(received).toHaveLength(1);
+});
 
 it("pins the configured local target to the approved placement on both replicas", async () => {
   const {
@@ -1325,43 +1419,179 @@ async function watchDroppedTurn(conversationId: string) {
   };
 }
 
-it.each(["deny", "expire"])("closes the first start without dispatch on %s", async (outcome) => {
-  const { second, decisions, pending, received, delivered, redeliver, conversationId } =
-    await localStart();
-  const checkState = await watchDroppedTurn(conversationId);
-  if (outcome === "deny") {
-    const denied = await second({
-      method: "POST",
-      url: decisions,
-      payload: { intentId: pending.id, allow: false },
+type Start = Awaited<ReturnType<typeof localStart>>;
+
+async function firstTurnEvidence(conversationId: string) {
+  const claims = await db
+    .selectFrom("device_host_decisions")
+    .select("turn_id")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("kind", "=", "message")
+    .execute();
+  const turns = await db
+    .selectFrom("conversation_events")
+    .select("payload")
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .where("type", "=", "external_turn")
+    .execute();
+  return { claims, turns: turns.map((r) => r.payload) };
+}
+
+// Hold the original invocation after the review commits but before the target can
+// catch the error. A duplicate on A now contends with B's original delivery lock.
+async function heldReview() {
+  const host = b.app.get(HostServiceAccess);
+  const ensure = host.ensure.bind(host);
+  const release = gate();
+  let waiting: DeviceAccessError | undefined;
+  const spy = vi.spyOn(host, "ensure").mockImplementation(async (...args) => {
+    try {
+      return await ensure(...args);
+    } catch (error) {
+      if (
+        args[0].extension === "local-agents" &&
+        error instanceof DeviceAccessError &&
+        error.code === "host_consent_missing"
+      ) {
+        waiting = error;
+        await release.promise;
+      }
+      throw error;
+    }
+  });
+  onTestFinished(() => {
+    release.open();
+    spy.mockRestore();
+  });
+  const start = await localStart();
+  const refusal = await waitFor(
+    async () => waiting ?? null,
+    10000,
+    "committed review awaiting the original return",
+  );
+  expect(refusal.startReviewRequested).toBe(true);
+  const { conversationId, messageId, redeliver, delivered, received } = start;
+  await redeliver(1, true);
+  expect(await delivered(0)).toBe(true);
+  expect(received).toEqual([]);
+  expect(await firstTurnEvidence(conversationId)).toEqual({ claims: [], turns: [] });
+  const candidate = await titleCandidate(conversationId);
+  expect(candidate).toMatchObject({ turnId: messageId, rollout: "first_exchange" });
+  expect(candidate?.binding).toBeUndefined();
+  expect(await titleIntents(conversationId)).toEqual([]);
+  return { start, release: release.open };
+}
+
+async function replayTitle({
+  conversationId,
+  accountId,
+  messageId,
+}: Pick<Start, "conversationId" | "accountId" | "messageId">) {
+  const key = { orgId, accountId, conversationId, turnId: messageId };
+  const queue = b.app.get<Queue>(getQueueToken(TITLE_QUEUE));
+  await b.app
+    .get(TitleProcessor)
+    .process(
+      new Job<TitleJob>(
+        queue,
+        "local-title",
+        key,
+        {},
+        `local-title-${conversationId}-${messageId}`,
+      ),
+    );
+}
+
+it.each(["deny", "expire", "stop", "archive"])(
+  "closes the first start without dispatch on %s",
+  async (outcome) => {
+    const capture = await captureTitles();
+    const { start, release } = await heldReview();
+    const {
+      first,
+      second,
+      url,
+      decisions,
+      pending,
+      received,
+      delivered,
+      redeliver,
+      conversationId,
+    } = start;
+    await replayTitle(start);
+    expect(capture.titles).toEqual([]);
+    const checkState = await watchDroppedTurn(conversationId);
+    if (outcome === "stop" || outcome === "archive") {
+      const path = `${url}/${conversationId}`;
+      const stopped =
+        outcome === "stop"
+          ? await first({ method: "POST", url: `${path}/abort` })
+          : await first({ method: "PATCH", url: path, payload: { archived: true } });
+      expect(stopped.statusCode, stopped.body).toBe(outcome === "stop" ? 202 : 200);
+      if (outcome === "stop") expect(await delivered(-1)).toBe(true);
+      const late = await second({
+        method: "POST",
+        url: decisions,
+        payload: { intentId: pending.id, allow: true },
+      });
+      if (outcome === "stop") expect(late.statusCode, late.body).toBe(409);
+      // An archived conversation's device decision may still be valid independently.
+      if (late.statusCode === 409) expect(late.json().error.code).toBe("conflict");
+      else expect(late.statusCode, late.body).toBe(201);
+      if (outcome === "archive") {
+        // Delivery skips archived conversations. Restore before replay to prove
+        // that the original mode stays revoked even after that guard is gone.
+        const restored = await first({ method: "PATCH", url: path, payload: { archived: false } });
+        expect(restored.statusCode, restored.body).toBe(200);
+      }
+    } else if (outcome === "deny") {
+      const denied = await second({
+        method: "POST",
+        url: decisions,
+        payload: { intentId: pending.id, allow: false },
+      });
+      expect(denied.statusCode, denied.body).toBe(201);
+    } else {
+      await db
+        .updateTable("device_host_decisions")
+        .set({ expires_at: sql<Date>`clock_timestamp()-interval '1 minute'` })
+        .where("org_id", "=", orgId)
+        .where("id", "=", pending.id)
+        .execute();
+    }
+    await redeliver(1, true);
+    release();
+    await waitFor(
+      async () => {
+        await redeliver(1);
+        return (await delivered(-1)) || (await delivered(1));
+      },
+      30000,
+      "first message closed",
+    );
+    await redeliver(1, true);
+    expect(await delivered(-1)).toBe(true);
+    expect(await firstTurnEvidence(conversationId)).toEqual({
+      claims: [],
+      turns: [{ state: "failed", code: "start_failed" }],
     });
-    expect(denied.statusCode, denied.body).toBe(201);
-  } else {
-    await db
-      .updateTable("device_host_decisions")
-      .set({ expires_at: sql<Date>`clock_timestamp()-interval '1 minute'` })
+    expect((await titleCandidate(conversationId))?.binding).toBeUndefined();
+    expect(await titleIntents(conversationId)).toEqual([]);
+    await replayTitle(start);
+    expect(capture.titles).toEqual([]);
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select("closed_at")
       .where("org_id", "=", orgId)
       .where("id", "=", pending.id)
-      .execute();
-  }
-  await waitFor(
-    async () => {
-      await redeliver(1);
-      return delivered(-1);
-    },
-    30000,
-    "first message closed",
-  );
-  const row = await db
-    .selectFrom("device_host_decisions")
-    .select("closed_at")
-    .where("org_id", "=", orgId)
-    .where("id", "=", pending.id)
-    .executeTakeFirstOrThrow();
-  expect(row.closed_at).toBeInstanceOf(Date);
-  expect(received).toHaveLength(0);
-  await checkState("ended");
-});
+      .executeTakeFirstOrThrow();
+    expect(row.closed_at).toBeInstanceOf(Date);
+    expect(received).toHaveLength(0);
+    await checkState("ended");
+  },
+);
 
 async function titleCandidate(conversationId: string) {
   const row = await db
@@ -1525,6 +1755,10 @@ it("keeps death before acceptance and ignores a late death during a replacement 
 
 async function firstExchange(choices: { model?: string; effort?: string } = {}) {
   const start = await localStart(undefined, undefined, choices);
+  return approveExchange(start);
+}
+
+async function approveExchange(start: Start, release?: () => void) {
   const { first, decisions, pending, delivered, conversationId, received, messageId } = start;
   const approved = await first({
     method: "POST",
@@ -1532,6 +1766,11 @@ async function firstExchange(choices: { model?: string; effort?: string } = {}) 
     payload: { intentId: pending.id, allow: true },
   });
   expect(approved.statusCode, approved.body).toBe(201);
+  if (release) {
+    await start.redeliver(1, true);
+    expect(await delivered(0)).toBe(true);
+    release();
+  }
   await waitFor(() => delivered(1), 30000, "first title admission");
   const launch = received[0];
   if (!launch) throw Error("No launch");
@@ -1642,7 +1881,7 @@ function stopIntents(source: KernelSchemaDb, conversationId: string) {
 // writer's transaction to keep the real worker from racing the assertions.
 async function relayStop(via: TestKernel, conversationId: string) {
   const reader = via.app.get(KernelDb);
-  await stopInTx(reader, via.app.get(OutboxService), orgId, conversationId);
+  await stopInTx(reader, via.app.get(OutboxService), via.app.get(EventLog), orgId, conversationId);
   const { numDeletedRows } = await reader
     .deleteFrom("outbox")
     .where("org_id", "=", orgId)
@@ -2126,10 +2365,7 @@ it.each(["legacy candidate", "same-text rename", "spent attempt"])(
   },
 );
 
-it("dispatches one admitted exchange through the title worker despite replay on the other replica", async () => {
-  const { conversationId, launch, message, terminal, append } = await firstExchange();
-  const turnId = terminal.payload.turnId;
-  const jobId = `local-title-${conversationId}-${turnId}`;
+async function captureTitles() {
   await db
     .insertInto("model_purpose_mappings")
     .values({
@@ -2150,8 +2386,55 @@ it("dispatches one admitted exchange through the title worker despite replay on 
   const capture = captureProviderRequests();
   capture.install();
   onTestFinished(() => capture.restore());
+  return capture;
+}
+
+it("protects a manual title chosen while the first start awaits review", async () => {
+  const capture = await captureTitles();
+  const { start, release } = await heldReview();
+  const { conversationId, second, url } = start;
+  const renamed = await second({
+    method: "PATCH",
+    url: `${url}/${conversationId}`,
+    payload: { title: "My choice" },
+  });
+  expect(renamed.statusCode, renamed.body).toBe(200);
+  const { message, terminal, append } = await approveExchange(start, release);
+  await append([message("answer"), terminal], b);
+  await replayTitle(start);
+  expect(capture.titles).toEqual([]);
+  expect(await titleIntents(conversationId)).toEqual([]);
+  expect(
+    await db
+      .selectFrom("conversations")
+      .select(["title", "title_source", "local_title_candidate"])
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .executeTakeFirstOrThrow(),
+  ).toEqual({ title: "My choice", title_source: "manual", local_title_candidate: null });
+});
+
+it("dispatches one admitted exchange through the title worker despite replay on the other replica", async () => {
+  const capture = await captureTitles();
+  const { start, release } = await heldReview();
+  const { conversationId, launch, message, terminal, append } = await approveExchange(
+    start,
+    release,
+  );
+  await start.redeliver(1, true);
+  expect(start.received).toHaveLength(1);
+  expect(await firstTurnEvidence(conversationId)).toEqual({
+    claims: [{ turn_id: start.messageId }],
+    turns: [],
+  });
+  const turnId = terminal.payload.turnId;
+  const jobId = `local-title-${conversationId}-${turnId}`;
   const events = [message("answer"), terminal];
   await append(events, b);
+  expect((await firstTurnEvidence(conversationId)).turns).toMatchObject([
+    { state: "ended", turnId },
+  ]);
+  expect(await titleIntents(conversationId)).toHaveLength(1);
   const intent = await db
     .selectFrom("outbox")
     .select(["id", "data"])
@@ -2296,6 +2579,7 @@ it.each([
   "late output limit",
   "late request",
 ])("permanently invalidates local title evidence on %s", async (cause) => {
+  const capture = cause === "conflict" ? await captureTitles() : undefined;
   const { conversationId, message, terminal, append, launch } = await firstExchange();
   expect((await titleCandidate(conversationId))?.binding).toBeDefined();
   await append([message("first")]);
@@ -2365,6 +2649,14 @@ it.each([
   await append([terminal], b);
   expect(await titleIntents(conversationId)).toEqual([]);
   expect(await titleCandidate(conversationId)).toBeNull();
+  if (capture) {
+    await replayTitle({
+      conversationId,
+      accountId: launch.accountId,
+      messageId: terminal.payload.turnId,
+    });
+    expect(capture.titles).toEqual([]);
+  }
 });
 
 async function acknowledgedLaunch() {

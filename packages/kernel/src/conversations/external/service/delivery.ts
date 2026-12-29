@@ -484,16 +484,6 @@ export async function dropDeliveryTx(
   seq: number,
 ): Promise<number | null> {
   const started = d.call !== "start";
-  if (!started)
-    await db
-      .updateTable("device_host_decisions")
-      .set({ closed_at: sql<Date>`clock_timestamp()` })
-      .where("org_id", "=", d.orgId)
-      .where("conversation_id", "=", d.conversationId)
-      .where("kind", "=", "start")
-      .where("closed_at", "is", null)
-      .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
-      .execute();
   if (d.call === "send" && (await markDeliveredTx(db, outbox, d, seq)))
     await recordUndispatchedSend(db.db, d, { deliverySeq: seq });
   const row = await db
@@ -516,6 +506,17 @@ export async function dropDeliveryTx(
   const changed = await update.executeTakeFirst();
   // a start delivered meanwhile (a concurrent delivery moved the cursor) is not dropped
   if (!started && Number(changed.numUpdatedRows) === 0) return null;
+  // Take the conversation lock before closing reviews, as Stop does. Once the
+  // start is definitively dropped, even an unexpired review cannot resume it.
+  if (!started)
+    await db
+      .updateTable("device_host_decisions")
+      .set({ closed_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", d.orgId)
+      .where("conversation_id", "=", d.conversationId)
+      .where("kind", "=", "start")
+      .where("closed_at", "is", null)
+      .execute();
   const [event] = await eventLog.appendIn(d.conversationId, [
     {
       type: "external_turn",
@@ -536,7 +537,15 @@ export async function dropAndNotifyDelivery(
 ): Promise<void> {
   const toSeq = await dropIn(d, seq);
   if (toSeq === null) return;
+  await notifyDroppedDelivery(eventLog, d.conversationId, toSeq);
+}
+
+export async function notifyDroppedDelivery(
+  eventLog: Pick<EventLog, "notify" | "publishChanged">,
+  conversationId: string,
+  toSeq: number,
+) {
   // Clients read the conversation state separately from the failed turn event.
-  await eventLog.notify(d.conversationId, toSeq);
-  await eventLog.publishChanged(d.conversationId, "external_state");
+  await eventLog.notify(conversationId, toSeq);
+  await eventLog.publishChanged(conversationId, "external_state");
 }

@@ -499,16 +499,22 @@ export class DeviceAccessError extends Error {
   readonly code: DeviceAccessErrorCode;
   /** A consent refusal's reason ({@link DeviceConsentRefusalDetails}). */
   readonly details?: DeviceConsentRefusalDetails;
+  /** The kernel committed an owner review for the first host service start. This grants no access. */
+  declare readonly startReviewRequested?: true;
 
   constructor(
     code: DeviceAccessErrorCode,
     message: string,
-    opts?: { cause?: unknown; details?: DeviceConsentRefusalDetails },
+    opts?: { cause?: unknown; details?: DeviceConsentRefusalDetails; startReviewRequested?: true },
   ) {
     super(message, opts && "cause" in opts ? { cause: opts.cause } : undefined);
     this.name = "DeviceAccessError";
     this.code = code;
-    if (opts?.details !== undefined) this.details = opts.details;
+    if (opts?.details !== undefined) {
+      this.details = opts.details;
+    } else if (code === "host_consent_missing" && opts?.startReviewRequested === true) {
+      this.startReviewRequested = true;
+    }
   }
 }
 

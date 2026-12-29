@@ -26,9 +26,11 @@ import {
   ownedExternal,
   requestItemKey,
 } from "../external-calls.js";
+import { dropDeliveryTx } from "./delivery.js";
 import { stoppedTurnFinishedAt } from "./delivery-local.js";
 import {
   externalEnded,
+  findUserMessage,
   type LiveExternalRow,
   lockLiveConversation,
   notFound,
@@ -370,11 +372,47 @@ export async function answerInTx(
 export async function stopInTx(
   db: KernelDb,
   outbox: Pick<OutboxService, "add">,
+  eventLog: Pick<EventLog, "appendIn">,
   orgId: string,
   conversationId: string,
-): Promise<void> {
-  const { lastSeq: seq, external } = await lockLiveConversation(db, orgId, conversationId);
+): Promise<number | null> {
+  // Serialize with first review creation and decisions before locking the
+  // conversation. Stop must work even on an offline or unsettled device.
+  await sql`
+    SELECT d.id FROM capybara.devices d
+    JOIN capybara.conversations c ON c.org_id=d.org_id AND c.device_id=d.id
+    WHERE d.org_id=${orgId} AND c.id=${conversationId}
+      AND c.external->>'extension'='local-agents' AND c.external_delivered_seq=0
+    FOR NO KEY UPDATE OF d
+  `.execute(db.db);
+  const live = await lockLiveConversation(db, orgId, conversationId);
+  const { lastSeq: seq, external } = live;
   if (external?.extension === "local-agents") {
+    if (startDropped(live)) return null;
+    if (Number(live.external_delivered_seq) === 0) {
+      const first = await findUserMessage(db, orgId, conversationId, 1);
+      // Admission takes this same conversation lock. Even an unresolved
+      // dispatch needs an ordinary Stop once it has a durable message claim.
+      if (
+        first &&
+        !(await db
+          .selectFrom("device_host_decisions")
+          .select("id")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("turn_id", "=", first.messageId)
+          .where("kind", "=", "message")
+          .executeTakeFirst())
+      ) {
+        return dropDeliveryTx(
+          db,
+          eventLog,
+          outbox,
+          { orgId, conversationId, call: "start", seq: 1 },
+          1,
+        );
+      }
+    }
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
     // A dropped message must stay excluded from delayed retries, even when
@@ -402,4 +440,5 @@ export async function stopInTx(
     `.execute(db.db);
   }
   await outbox.add(externalCallJob({ orgId, conversationId, call: "stop", seq }));
+  return null;
 }

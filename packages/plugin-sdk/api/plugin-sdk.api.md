@@ -1773,9 +1773,11 @@ export class DeviceAccessError extends Error {
     constructor(code: DeviceAccessErrorCode, message: string, opts?: {
         cause?: unknown;
         details?: DeviceConsentRefusalDetails;
+        startReviewRequested?: true;
     });
     readonly code: DeviceAccessErrorCode;
     readonly details?: DeviceConsentRefusalDetails;
+    readonly startReviewRequested?: true;
 }
 
 // @public

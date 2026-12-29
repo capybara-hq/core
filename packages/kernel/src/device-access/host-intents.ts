@@ -78,10 +78,11 @@ type Start = HostPlan & {
   ceilingRevision: number;
   revisions: number[];
 };
-export const missing = () =>
+export const missing = (review?: "startReviewRequested") =>
   new DeviceAccessError(
     "host_consent_missing",
     "Review this service and its files in your device settings before starting it.",
+    review === "startReviewRequested" ? { startReviewRequested: true } : undefined,
   );
 export const restarting = () =>
   new DeviceAccessError(
@@ -182,7 +183,7 @@ export class HostIntents {
     epoch: string,
     ceilingRevision: number,
     first: { conversationId: string; messageId: string } | undefined,
-  ): Promise<null> {
+  ): Promise<"startReviewRequested" | null> {
     const revisions = (await this.latest(w, machineId, epoch, plan.service)).map(
       (r) => r?.revision ?? 0,
     );
@@ -233,15 +234,15 @@ export class HostIntents {
       .returning("expires_at")
       .executeTakeFirstOrThrow();
     if (!created.expires_at) throw staleDecision();
-    if (first)
-      await this.outbox.add({
-        ...externalCallJob(
-          { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
-          `consent-${id}-expiry`,
-        ),
-        runAt: created.expires_at,
-      });
-    return null;
+    if (!first) return null;
+    await this.outbox.add({
+      ...externalCallJob(
+        { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
+        `consent-${id}-expiry`,
+      ),
+      runAt: created.expires_at,
+    });
+    return "startReviewRequested";
   }
 
   private async prepareExistingPlacement(
@@ -335,6 +336,41 @@ export class HostIntents {
     };
   }
 
+  // After lockHostDevice, serialize new reviews with admission and ordinary
+  // delivery drops. Existing grants still allow recovery of a claimed message.
+  private async liveFirstConsent(
+    w: DeviceOwner,
+    first: { conversationId: string; messageId: string },
+    allowed: boolean,
+  ) {
+    const conversation = this.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", w.orgId)
+      .where("id", "=", first.conversationId)
+      .where("account_id", "=", w.accountId)
+      .where("device_id", "=", w.deviceId)
+      .where("deleted_at", "is", null)
+      .where("archived_at", "is", null)
+      .where("external_delivered_seq", allowed ? ">=" : "=", "0");
+    const live = await (allowed ? conversation : conversation.forUpdate()).executeTakeFirst();
+    if (!live) throw missing();
+    if (!allowed) {
+      // Read after taking the lock so a concurrent admission's claim is visible.
+      // Delivery checks this identity before consulting any start review.
+      const claim = await this.db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("conversation_id", "=", first.conversationId)
+        .where("turn_id", "=", first.messageId)
+        .where("kind", "=", "message")
+        .executeTakeFirst();
+      if (claim) throw missing();
+    }
+    return firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId);
+  }
+
   @Transactional()
   async prepare(
     w: DeviceOwner,
@@ -360,8 +396,8 @@ export class HostIntents {
       service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
         ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
         : undefined;
-    const prior =
-      first && (await firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId));
+    const allowed = await serverAllows(this.db.db, w, "service", service, digest);
+    const prior = first && (await this.liveFirstConsent(w, first, allowed));
     if (
       prior &&
       (prior.state !== "approved" ||
@@ -372,7 +408,7 @@ export class HostIntents {
         prior.epoch !== epoch)
     )
       throw missing();
-    if (!(await serverAllows(this.db.db, w, "service", service, digest))) {
+    if (!allowed) {
       if (prior || !interactive) throw missing();
       return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
     }

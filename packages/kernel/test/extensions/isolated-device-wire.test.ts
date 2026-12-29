@@ -432,6 +432,18 @@ describe("closed device failures", () => {
       expect(decoded).toBeInstanceOf(sdk.DeviceAccessError);
       expect((decoded as sdk.DeviceAccessError).details).toEqual(details);
     });
+  it("keeps kernel start review evidence out of provider and generic broker errors", () => {
+    const spoof = new sdk.DeviceAccessError("host_consent_missing", "Device access was refused", {
+      startReviewRequested: true,
+    });
+    for (const encode of [encodeDeviceError, encodeDeviceBrokerError]) {
+      const wire = encode(spoof);
+      expect(wire).not.toHaveProperty("startReviewRequested");
+      expect(() => decodeDeviceError({ ...wire, startReviewRequested: true }, context)).toThrow(
+        IsolatedRpcError,
+      );
+    }
+  });
   it("rejects invalid details on both paths, including unknown reasons", () => {
     for (const [code, details] of [
       ["not_owner", { reason: "disabled" }],

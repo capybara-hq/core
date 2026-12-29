@@ -265,6 +265,29 @@ describe("device-provider@2", () => {
     }
   });
 
+  it("signals a committed start review only for missing host consent without a refusal", () => {
+    const opts = { startReviewRequested: true } as const;
+    const message = "Check host consent.";
+    const review = new DeviceAccessError("host_consent_missing", message, opts);
+    expectTypeOf(review.startReviewRequested).toEqualTypeOf<true | undefined>();
+    expect(review.startReviewRequested).toBe(true);
+    expect(review.code).toBe("host_consent_missing");
+    expect(review.details).toBeUndefined();
+
+    const missing = new DeviceAccessError("host_consent_missing", message);
+    expect(missing).not.toHaveProperty("startReviewRequested");
+    const restarting = new DeviceAccessError("host_service_restarting", "Restarting.", opts);
+    expect(restarting).not.toHaveProperty("startReviewRequested");
+    for (const reason of DEVICE_CONSENT_REFUSAL_REASONS) {
+      const refusal = new DeviceAccessError("host_consent_missing", message, {
+        ...opts,
+        details: { reason },
+      });
+      expect(refusal.details).toEqual({ reason });
+      expect(refusal).not.toHaveProperty("startReviewRequested");
+    }
+  });
+
   it("recognizes local ceiling refusals and rejects old prompt messages", () => {
     for (const reason of DEVICE_CONSENT_REFUSAL_REASONS) {
       const denied = new SandboxScopeDeniedError(

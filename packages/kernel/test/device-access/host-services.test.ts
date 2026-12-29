@@ -22,7 +22,9 @@ import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -62,7 +64,10 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  runOutsideTransaction,
+  TransactionHost,
+} from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -360,6 +365,7 @@ const refusal = async (p: Promise<unknown>) => {
     await p;
   } catch (e) {
     expect(e).toBeInstanceOf(DeviceAccessError);
+    expect(e).not.toHaveProperty("startReviewRequested");
     return { code: (e as DeviceAccessError).code, message: (e as DeviceAccessError).message };
   }
   throw new Error("expected a DeviceAccessError");
@@ -892,6 +898,267 @@ describe("host device services", () => {
         .where("id", "=", id)
         .execute();
     }
+  });
+
+  async function localStart(hostServices = true) {
+    await enableExtensions(raw, orgId, "local-agents");
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me, {
+      approve: false,
+      hello: { consent: consentOf({ hostServices }) },
+    });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const messageId = randomUUID();
+    const caller = {
+      ...CALLER,
+      extension: "local-agents",
+      services: ["agents"],
+      hostServices: ["agents"],
+    };
+    const scope = (member: Member) => ({
+      deviceId,
+      person: issuePersonHandle(
+        orgId,
+        member.accountId,
+        deviceId,
+        { call: "start", conversationId, messageId },
+        accountAuthority({ accountId: member.accountId, conversationId }),
+      ),
+    });
+    const ensure = (at = scope(me), files = echoHostServiceSpec()) =>
+      access.ensureHostService(caller, at, { ...files, name: "agents" });
+    const reviews = () =>
+      db
+        .selectFrom("device_host_decisions")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("kind", "=", "start")
+        .execute();
+    return { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews };
+  }
+
+  it("signals only creation of the exact first start review, even with an unrelated setup review", async () => {
+    const { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews } =
+      await localStart();
+    expect((await refusal(ensure(person(me, deviceId)))).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+    const outbox = vi.spyOn(k.app.get(OutboxService), "add");
+    const first = ensure();
+    await expect(first).rejects.toMatchObject({
+      code: "host_consent_missing",
+      startReviewRequested: true,
+    });
+    await expect(first).rejects.not.toMatchObject({ details: expect.anything() });
+    const rows = await reviews();
+    expect(rows).toMatchObject([
+      {
+        device_id: deviceId,
+        account_id: me.accountId,
+        turn_id: messageId,
+        decision: null,
+        closed_at: null,
+        scope: {
+          service: LOCAL_SERVICE,
+          machineId,
+          epoch: hostCeiling.epoch,
+          ceilingRevision: 1,
+          digest: deviceServiceFilesDigest(echoHostServiceSpec().files),
+          revisions: [0, 0],
+        },
+      },
+    ]);
+    const [row] = rows;
+    if (!row) throw Error("Missing start review");
+    expect(outbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: `ext-start-${conversationId}-1-consent-${row.id}-expiry`,
+        runAt: row.expires_at,
+      }),
+    );
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect((await refusal(ensure(scope(await newMember())))).code).toBe("not_personal_device");
+    // Simulate an earlier approval without a surviving device grant.
+    await db
+      .updateTable("device_host_decisions")
+      .set({
+        closed_at: new Date(),
+        decision: JSON.stringify({ actor: me.accountId, allow: true }),
+      })
+      .where("id", "=", row.id)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect((await refusal(ensure(scope(me), v2()))).code).toBe("host_consent_missing");
+    await db
+      .updateTable("device_host_decisions")
+      .set({ scope: JSON.stringify({ ...(row.scope as object), machineId: randomUUID() }) })
+      .where("id", "=", row.id)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toHaveLength(1);
+    expect(await placements(deviceId)).toEqual([]);
+  });
+
+  it("refuses a new review after the first message was delivered", async () => {
+    const { conversationId, ensure, reviews } = await localStart();
+    await db
+      .updateTable("conversations")
+      .set({ external_delivered_seq: "1" })
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("refuses a new review for changed files after an unsent message claim", async () => {
+    const { conversationId, messageId, deviceId, me, ensure, reviews } = await localStart();
+    await approveFixture(db, orgId, deviceId, me.accountId, LOCAL_SERVICE, echoHostServiceSpec());
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: me.accountId,
+        device_id: deviceId,
+        conversation_id: conversationId,
+        turn_id: messageId,
+        kind: "message",
+        placement_id: randomUUID(),
+        tree_id: randomUUID(),
+        scope: "{}",
+        dispatched_at: new Date(),
+        closed_at: new Date(),
+        decision: JSON.stringify({ outcome: "unsent", launch: true }),
+      })
+      .execute();
+    expect((await refusal(ensure(undefined, v2()))).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("serializes new review creation with an ordinary last-attempt drop", async () => {
+    const { conversationId, ensure, reviews } = await localStart();
+    const reader = k.app.get(KernelDb);
+    const { attempt } = await inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        const dropped = await dropDeliveryTx(
+          reader,
+          k.app.get(EventLog),
+          k.app.get(OutboxService),
+          { orgId, conversationId, call: "start", seq: 1 },
+          1,
+        );
+        expect(dropped).not.toBeNull();
+        // Hold the drop open until the independent ensure either finishes or waits on it.
+        const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() pid`.execute(reader.db);
+        const [holder] = rows;
+        if (!holder) throw Error("Missing drop transaction");
+        let settled = false;
+        const done = () => {
+          settled = true;
+        };
+        const attempt = runOutsideTransaction(() => ensure());
+        void attempt.then(done, done);
+        await waitFor(
+          async () => {
+            if (settled) return true;
+            const blocked = await sql`
+              SELECT 1 FROM pg_stat_activity
+              WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%conversations%'
+            `.execute(raw);
+            return blocked.rows.length > 0;
+          },
+          10000,
+          "ensure waiting on drop",
+        );
+        return { attempt };
+      }),
+    );
+    expect((await refusal(attempt)).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("does not signal a start review when the machine ceiling is disabled", async () => {
+    const { ensure, reviews } = await localStart(false);
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("rolls back the start review without signalling when its expiry job cannot commit", async () => {
+    const { ensure, reviews, conversationId } = await localStart();
+    const outbox = k.app.get(OutboxService);
+    const add = outbox.add.bind(outbox);
+    const rollback = Error("expiry failed");
+    vi.spyOn(outbox, "add").mockImplementation(async (job) => {
+      const added = await add(job);
+      if (job.jobId.startsWith(`ext-start-${conversationId}-1-consent-`)) throw rollback;
+      return added;
+    });
+    await expect(ensure()).rejects.toBe(rollback);
+    expect(await reviews()).toEqual([]);
+  });
+
+  it.each(["sdk", "malformed"])(
+    "strips a start review flag supplied by an in-process device provider (%s)",
+    async (kind) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      const fake = vi.fn(async () => {
+        const refusal = new DeviceAccessError("host_consent_missing", "provider refusal", {
+          startReviewRequested: true,
+        });
+        if (kind === "malformed") refusal.name = "ProviderError";
+        throw refusal;
+      });
+      const sandbox = k.app.get(SandboxService);
+      const dispatch = sandbox.withDeviceServices.bind(sandbox);
+      vi.spyOn(sandbox, "withDeviceServices").mockImplementationOnce((ctx, admit, fn, signal) =>
+        dispatch(
+          ctx,
+          admit,
+          (h, p, sig, receipt) => fn(h, { ...p, ensureService: fake }, sig, receipt),
+          signal,
+        ),
+      );
+      const failed = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+      expect((await refusal(failed)).code).toBe("host_consent_missing");
+      expect(fake).toHaveBeenCalledOnce();
+      await expect(failed).rejects.not.toHaveProperty("cause.startReviewRequested");
+    },
+  );
+
+  it("keeps the start intent for a malformed flagged object thrown during install", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const install = vi.fn().mockRejectedValue({
+      code: "host_consent_missing",
+      startReviewRequested: true,
+    });
+    const sandbox = k.app.get(SandboxService);
+    const dispatch = sandbox.withDeviceServices.bind(sandbox);
+    vi.spyOn(sandbox, "withDeviceServices")
+      .mockImplementationOnce(dispatch) // Let the ifRunning probe finish normally.
+      .mockImplementationOnce((ctx, admit, fn, signal) =>
+        dispatch(
+          ctx,
+          admit,
+          (h, p, sig, receipt) => fn(h, { ...p, ensureService: install }, sig, receipt),
+          signal,
+        ),
+      );
+    const failed = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+    expect((await refusal(failed)).code).toBe("provider_unavailable");
+    expect(install).toHaveBeenCalledOnce();
+    expect(await placements(deviceId)).toEqual([
+      { extension: EXT, service: "echo-host", digest: null, started_at: null, stop_owed_at: null },
+    ]);
+    const start = await db
+      .selectFrom("device_host_service_starts")
+      .select("state")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    expect(start.state).toBe("waiting");
   });
 
   it("keeps an open file review stable across page refreshes without extending it", async () => {
