@@ -108,6 +108,65 @@ const TARGET_PARAMS: Record<SetupGuidePlace, readonly (keyof GuideTargetQuery)[]
   "device-connection": [],
 };
 
+async function resolveChannelConnectionPlace(
+  ctx: PlaceContext,
+  values: Record<string, string | null>,
+  reasons: Record<string, UnresolvedReason>,
+  signIn: string | null,
+): Promise<{ target: GuideTarget | null; storedMode: string | null }> {
+  const connection =
+    ctx.query.connectionId === undefined
+      ? undefined
+      : await liveConnection(ctx, ctx.query.connectionId);
+  const base = webhookBase(ctx.config);
+  values.webhookUrl =
+    connection !== undefined && base !== undefined ? webhookUrlOf(base, connection.id) : null;
+  reasons.webhookUrl = connection === undefined ? "not_saved" : "webhook_base";
+  values.signInCallbackUrl = signIn;
+  const typed = ctx.query.name?.trim();
+  values.connectionName = connection?.name ?? (typed === undefined || typed === "" ? null : typed);
+  reasons.connectionName = "no_name";
+  if (connection === undefined) return { target: null, storedMode: null };
+  return {
+    target: { kind: "channel-connection", id: connection.id },
+    storedMode: connection.inbound_mode,
+  };
+}
+
+async function resolveConnectorTemplatePlace(
+  ctx: PlaceContext,
+  values: Record<string, string | null>,
+  reasons: Record<string, UnresolvedReason>,
+  publicUrl: string | null,
+  signIn: string | null,
+): Promise<{ target: GuideTarget | null; template: string | null }> {
+  const templates = ctx.guide.templates ?? [];
+  const asked = ctx.query.templateId;
+  if (asked !== undefined && !templates.includes(asked)) {
+    throw invalidQuery(
+      "templateId",
+      `templateId must be one of the guide's templates: ${templates.join(", ")}`,
+    );
+  }
+  const connector =
+    ctx.query.connectorId === undefined
+      ? undefined
+      : await liveConnector(ctx, ctx.query.connectorId, asked === undefined ? templates : [asked]);
+  const fallbackTemplate = templates.length === 1 ? (templates[0] ?? null) : null;
+  const template = connector?.template_id ?? asked ?? fallbackTemplate;
+  values.oauthCallbackUrl = publicUrl === null ? null : `${publicUrl}${OAUTH_CALLBACK_PATH}`;
+  values.signInCallbackUrl = signIn;
+  values.templateId = template;
+  values.templateName = template === null ? null : await templateName(ctx, template);
+  reasons.templateId = "no_template";
+  reasons.templateName = "no_template";
+  values.connectorName = connector?.name ?? null;
+  reasons.connectorName = "no_connector";
+  const target: GuideTarget | null =
+    connector !== undefined ? { kind: "connector", id: connector.id } : null;
+  return { target, template };
+}
+
 /**
  * The variable values of a place for one rendering (spec §6.3): the common ones, then the place's
  * own from its target. Throws 400 `validation_failed` for another place's target parameter and 404
@@ -137,51 +196,15 @@ export async function resolvePlace(ctx: PlaceContext): Promise<PlaceResolution> 
   let template: string | null = null;
 
   if (place === "channel-connection") {
-    const connection =
-      ctx.query.connectionId === undefined
-        ? undefined
-        : await liveConnection(ctx, ctx.query.connectionId);
-    const base = webhookBase(ctx.config);
-    values.webhookUrl =
-      connection !== undefined && base !== undefined ? webhookUrlOf(base, connection.id) : null;
-    reasons.webhookUrl = connection === undefined ? "not_saved" : "webhook_base";
-    values.signInCallbackUrl = signIn;
-    const typed = ctx.query.name?.trim();
-    values.connectionName =
-      connection?.name ?? (typed === undefined || typed === "" ? null : typed);
-    reasons.connectionName = "no_name";
-    if (connection !== undefined) {
-      target = { kind: "channel-connection", id: connection.id };
-      storedMode = connection.inbound_mode;
-    }
+    ({ target, storedMode } = await resolveChannelConnectionPlace(ctx, values, reasons, signIn));
   } else if (place === "connector-template") {
-    const templates = ctx.guide.templates ?? [];
-    const asked = ctx.query.templateId;
-    if (asked !== undefined && !templates.includes(asked)) {
-      throw invalidQuery(
-        "templateId",
-        `templateId must be one of the guide's templates: ${templates.join(", ")}`,
-      );
-    }
-    const connector =
-      ctx.query.connectorId === undefined
-        ? undefined
-        : await liveConnector(
-            ctx,
-            ctx.query.connectorId,
-            asked === undefined ? templates : [asked],
-          );
-    template =
-      connector?.template_id ?? asked ?? (templates.length === 1 ? (templates[0] ?? null) : null);
-    values.oauthCallbackUrl = publicUrl === null ? null : `${publicUrl}${OAUTH_CALLBACK_PATH}`;
-    values.signInCallbackUrl = signIn;
-    values.templateId = template;
-    values.templateName = template === null ? null : await templateName(ctx, template);
-    reasons.templateId = "no_template";
-    reasons.templateName = "no_template";
-    values.connectorName = connector?.name ?? null;
-    reasons.connectorName = "no_connector";
-    if (connector !== undefined) target = { kind: "connector", id: connector.id };
+    ({ target, template } = await resolveConnectorTemplatePlace(
+      ctx,
+      values,
+      reasons,
+      publicUrl,
+      signIn,
+    ));
   } else if (place === "extension-deployment") {
     values.signInCallbackUrl = signIn;
   }

@@ -267,12 +267,7 @@ export function identitySourceShapeFits(keys: readonly string[]): boolean {
   const policies = keys.filter((key) => key.startsWith(IDENTITY_EXCHANGE_KEY_PREFIX));
   const exchange = policies[0]?.slice(IDENTITY_EXCHANGE_KEY_PREFIX.length);
   // Match the reviewed OAuth endpoint, never a plugin name or a socket destination.
-  const vendor = exchange?.startsWith("https://slack.com/")
-    ? "slack"
-    : exchange?.startsWith("https://open.larksuite.com/") ||
-        exchange?.startsWith("https://open.feishu.cn/")
-      ? "lark"
-      : undefined;
+  const vendor = exchangeVendor(exchange);
   const mixed =
     keys.includes("provides:channel@1") &&
     policies.length === 1 &&
@@ -304,7 +299,32 @@ export function identitySourceShapeFits(keys: readonly string[]): boolean {
   return !identity || (policy && !outside);
 }
 
-export function executionDecision(input: ExecutionInput): ExecutionDecision {
+function exchangeVendor(exchange: string | undefined): "slack" | "lark" | undefined {
+  if (exchange?.startsWith("https://slack.com/")) return "slack";
+  if (
+    exchange?.startsWith("https://open.larksuite.com/") ||
+    exchange?.startsWith("https://open.feishu.cn/")
+  )
+    return "lark";
+  return undefined;
+}
+
+function collectDeviceProviderForcing(input: ExecutionInput, forcingKey: string): string[] {
+  const out: string[] = [];
+  for (const transport of deviceProviderTransports(input.keys)) {
+    if (
+      !ISOLATED_DEVICE_TRANSPORTS.includes(transport) ||
+      (transport !== "dial-in" && !deviceBrokerName(input.plugin))
+    )
+      out.push(`${forcingKey}:${transport}`);
+  }
+  return out;
+}
+
+function collectForcingKeys(input: ExecutionInput): {
+  forcing: Record<ExecutionRealm, string[]>;
+  unknownKeys: string[];
+} {
   const forcing: Record<ExecutionRealm, string[]> = { server: [], browser: [], device: [] };
   const unknownKeys: string[] = [];
   // a schema outside the subset forces full access, whether or not it declares a field
@@ -316,40 +336,59 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
       forcing.server.push(key);
     } else if (forced) {
       if (forced.forcingKey === UNQUALIFIED_DEVICE_PROVIDER) {
-        for (const transport of deviceProviderTransports(input.keys)) {
-          if (
-            !ISOLATED_DEVICE_TRANSPORTS.includes(transport) ||
-            (transport !== "dial-in" && !deviceBrokerName(input.plugin))
-          )
-            forcing.server.push(`${forced.forcingKey}:${transport}`);
-        }
+        forcing.server.push(...collectDeviceProviderForcing(input, forced.forcingKey));
       } else forcing[forced.realm].push(forced.forcingKey);
     }
   }
   if (!dialInShapeFits(input.keys)) forcing.server.push(DIAL_IN_SHAPE_UNSUPPORTED_KEY);
-  // An identity source outside the sign-in slice would be placed isolated and then refused by the
-  // admission (the same predicate): it runs in process instead. Only then: a server another key
-  // already forces keeps its keys, so a channel that also signs people in (Lark, Slack) keeps the
-  // grant it was reviewed under.
-  if (
-    input.host !== "not_configured" &&
-    forcing.server.length === 0 &&
-    !identitySourceShapeFits(input.keys)
-  ) {
-    forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
+  if (input.host !== "not_configured" && forcing.server.length === 0) {
+    // An identity source outside the sign-in slice would be placed isolated and then refused by the
+    // admission (the same predicate): it runs in process instead. Only then: a server another key
+    // already forces keeps its keys, so a channel that also signs people in (Lark, Slack) keeps the
+    // grant it was reviewed under.
+    if (!identitySourceShapeFits(input.keys)) forcing.server.push(IDENTITY_SHAPE_UNSUPPORTED_KEY);
+    // The isolated tier hands an extension no secret value (3.3a prerequisite (b)): a secret field
+    // no reviewed broker uses could only work in process, so it forces the server there. Only then,
+    // as above: a server another key already forces keeps its keys.
+    if (forcing.server.length === 0 && input.unbrokeredSecrets?.length) {
+      forcing.server.push(
+        ...input.unbrokeredSecrets.map((f) => `${SECRET_UNBROKERED_KEY_PREFIX}${f}`),
+      );
+    }
   }
-  // The isolated tier hands an extension no secret value (3.3a prerequisite (b)): a secret field
-  // no reviewed broker uses could only work in process, so it forces the server there. Only then,
-  // as above: a server another key already forces keeps its keys.
-  if (
-    input.host !== "not_configured" &&
-    forcing.server.length === 0 &&
-    input.unbrokeredSecrets?.length
-  ) {
-    forcing.server.push(
-      ...input.unbrokeredSecrets.map((f) => `${SECRET_UNBROKERED_KEY_PREFIX}${f}`),
-    );
+  return { forcing, unknownKeys };
+}
+
+function decideServerPlacement(input: ExecutionInput, serverForcing: string[]): RealmPlacement {
+  if (!input.server) return { mode: "none" };
+  const keys = sorted(serverForcing);
+  if (input.host === "not_configured") {
+    return { mode: "full-access", forcingKeys: sorted([...keys, HOST_NO_ISOLATION_KEY]) };
   }
+  if (keys.length > 0) return { mode: "full-access", forcingKeys: keys };
+  if (input.host === "failing") return { mode: "unavailable", reason: "isolation_unavailable" };
+  return { mode: "isolated" };
+}
+
+function decideBrowserPlacement(input: ExecutionInput, browserForcing: string[]): RealmPlacement {
+  if (input.client !== undefined) {
+    if (input.client.realm === "isolated" && ISOLATED_CLIENT_REALM_AVAILABLE) {
+      return { mode: "isolated" };
+    }
+    return {
+      mode: "full-access",
+      forcingKeys: sorted(browserForcing.length > 0 ? browserForcing : [CLIENT_KEY]),
+    };
+  }
+  if (browserForcing.length > 0) {
+    // client declarations without a client entry still need the page's privileges to mean anything
+    return { mode: "full-access", forcingKeys: sorted(browserForcing) };
+  }
+  return { mode: "none" };
+}
+
+export function executionDecision(input: ExecutionInput): ExecutionDecision {
+  const { forcing, unknownKeys } = collectForcingKeys(input);
   if (!input.server && input.client === undefined) {
     return {
       kind: "declarative",
@@ -362,34 +401,8 @@ export function executionDecision(input: ExecutionInput): ExecutionDecision {
     };
   }
 
-  let server: RealmPlacement = { mode: "none" };
-  if (input.server) {
-    const keys = sorted(forcing.server);
-    if (input.host === "not_configured") {
-      server = { mode: "full-access", forcingKeys: sorted([...keys, HOST_NO_ISOLATION_KEY]) };
-    } else if (keys.length > 0) {
-      server = { mode: "full-access", forcingKeys: keys };
-    } else if (input.host === "failing") {
-      server = { mode: "unavailable", reason: "isolation_unavailable" };
-    } else {
-      server = { mode: "isolated" };
-    }
-  }
-
-  let browser: RealmPlacement = { mode: "none" };
-  if (input.client !== undefined) {
-    browser =
-      input.client.realm === "isolated" && ISOLATED_CLIENT_REALM_AVAILABLE
-        ? { mode: "isolated" }
-        : {
-            mode: "full-access",
-            forcingKeys: sorted(forcing.browser.length > 0 ? forcing.browser : [CLIENT_KEY]),
-          };
-  } else if (forcing.browser.length > 0) {
-    // client declarations without a client entry still need the page's privileges to mean anything
-    browser = { mode: "full-access", forcingKeys: sorted(forcing.browser) };
-  }
-
+  const server = decideServerPlacement(input, forcing.server);
+  const browser = decideBrowserPlacement(input, forcing.browser);
   const device: RealmPlacement =
     forcing.device.length > 0
       ? { mode: "full-access", forcingKeys: sorted(forcing.device) }

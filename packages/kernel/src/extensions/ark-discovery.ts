@@ -80,16 +80,16 @@ const result = z.object({
 const failed = (
   reason: Extract<ArkDiscoveryResult, { ok: false }>["reason"],
 ): ArkDiscoveryResult => ({ ok: false, reason });
-async function parse(response: Response, privateValues: string[]): Promise<ArkDiscoveryResult> {
-  // These statuses are conclusive even for an empty, malformed or oversized vendor body.
-  if (response.status === 401 || response.status === 403 || response.status === 429) {
-    await response.body?.cancel().catch(() => {});
-    if (response.status === 401) return failed("management_credentials_invalid");
-    return failed(response.status === 403 ? "management_access_denied" : "management_vendor_error");
-  }
+async function readBoundedJson(
+  response: Response,
+): Promise<{ ok: true; raw: unknown } | { ok: false; result: ArkDiscoveryResult }> {
   const reader = response.body?.getReader();
-  if (!reader)
-    return failed(response.ok ? "management_invalid_response" : "management_vendor_error");
+  if (!reader) {
+    return {
+      ok: false,
+      result: failed(response.ok ? "management_invalid_response" : "management_vendor_error"),
+    };
+  }
   const chunks: Buffer[] = [];
   let bytes = 0;
   try {
@@ -99,31 +99,48 @@ async function parse(response: Response, privateValues: string[]): Promise<ArkDi
       bytes += value.byteLength;
       if (bytes > 1024 * 1024) {
         await reader.cancel();
-        return failed("management_invalid_response");
+        return { ok: false, result: failed("management_invalid_response") };
       }
       chunks.push(Buffer.from(value));
     }
   } finally {
     reader.releaseLock();
   }
-  let raw: unknown;
   try {
-    raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return { ok: true, raw: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
   } catch {
-    return failed(response.ok ? "management_invalid_response" : "management_vendor_error");
+    return {
+      ok: false,
+      result: failed(response.ok ? "management_invalid_response" : "management_vendor_error"),
+    };
   }
-  const error = getPath(raw, "ResponseMetadata.Error");
-  const code = getPath(error, "Code");
-  if (typeof code === "string") {
-    if (
-      /^(invalidaccesskey|signaturedoesnotmatch|invalidcredential|invalidauthorization)/i.test(code)
-    )
-      return failed("management_credentials_invalid");
-    if (/access[_-]?denied|permission|forbidden|unauthorizedoperation/i.test(code))
-      return failed("management_access_denied");
+}
+
+function classifyVendorError(code: unknown): ArkDiscoveryResult | undefined {
+  if (typeof code !== "string") return undefined;
+  if (
+    /^(invalidaccesskey|signaturedoesnotmatch|invalidcredential|invalidauthorization)/i.test(code)
+  )
+    return failed("management_credentials_invalid");
+  if (/access[_-]?denied|permission|forbidden|unauthorizedoperation/i.test(code))
+    return failed("management_access_denied");
+  return undefined;
+}
+
+async function parse(response: Response, privateValues: string[]): Promise<ArkDiscoveryResult> {
+  // These statuses are conclusive even for an empty, malformed or oversized vendor body.
+  if (response.status === 401 || response.status === 403 || response.status === 429) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 401) return failed("management_credentials_invalid");
+    return failed(response.status === 403 ? "management_access_denied" : "management_vendor_error");
   }
+  const body = await readBoundedJson(response);
+  if (!body.ok) return body.result;
+  const error = getPath(body.raw, "ResponseMetadata.Error");
+  const classified = classifyVendorError(getPath(error, "Code"));
+  if (classified) return classified;
   if (!response.ok || error != null) return failed("management_vendor_error");
-  const parsed = result.safeParse(getPath(raw, "Result"));
+  const parsed = result.safeParse(getPath(body.raw, "Result"));
   if (!parsed.success) return failed("management_invalid_response");
   const { TotalCount, Items } = parsed.data;
   const projected = {

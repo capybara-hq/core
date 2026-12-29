@@ -440,6 +440,131 @@ export async function runDeviceBroker(
   }
 }
 
+function assertBoundPreconditions(
+  bound: BoundDeviceCall,
+  codec: Options["codec"],
+  cancel: Options["cancel"],
+  hold: Options["hold"],
+): void {
+  const { revision, orgId, mode } = codec.scope;
+  const org = currentScope();
+  requireBound(
+    org?.kind === "org" &&
+      org.orgId === orgId &&
+      !cancel?.aborted &&
+      (!cancel || bound.method === "exec") &&
+      (bound.method === "openStream") === !!hold &&
+      !hold?.attached,
+  );
+  requireBound(
+    mode === "org" &&
+      orgId &&
+      orgId === bound.orgId &&
+      revision === bound.revision &&
+      bound.point === DEVICE_PROVIDER_EXTENSION_POINT &&
+      bound.holder &&
+      bound.generation &&
+      bound.deviceId &&
+      bound.instanceId &&
+      !deviceCalls.has(codec),
+  );
+}
+
+function isHostRefusal(bound: BoundDeviceCall, attempted: boolean, error: unknown): boolean {
+  return (
+    republishRefusal(error) ||
+    (bound.method === "ensureService" && !attempted && error instanceof ServiceFrameError) ||
+    (bound.method === "serviceRequest" &&
+      !attempted &&
+      error instanceof ServiceRequestBudgetError) ||
+    ((bound.method === "exec" || bound.method === "startBackground") && isDockerFrameRefusal(error))
+  );
+}
+
+function scanOutcomeForSecrets(outcome: unknown, protectedValues: ReadonlySet<string>): void {
+  const wire = deviceJson(outcome, CODEC_CONTROL_BYTES);
+  // Scan the complete logical response, including echoes split between output fields.
+  const parts: string[] = [];
+  JSON.parse(wire, (_k, v: unknown) => {
+    if (typeof v === "string") parts.push(v);
+    return v;
+  });
+  const joined = parts.join("");
+  deviceJson(joined, CODEC_CONTROL_BYTES);
+  for (const value of protectedValues) requireBound(!joined.includes(value));
+}
+
+function projectDeviceOutcome(
+  observed: DeviceEvidence | undefined,
+  outcome: unknown,
+  secret: boolean,
+  method: BoundDeviceCall["method"],
+): unknown {
+  if (!observed) return outcome;
+  if (secret || method !== "lowerCeiling") return { method, receipt: randomUUID() };
+  return outcome;
+}
+
+function buildDeviceScope(
+  bound: BoundDeviceCall,
+  codec: Options["codec"],
+  engine: Awaited<ReturnType<Options["effective"]>>["engine"],
+  lifetimeSignal: AbortSignal,
+): {
+  scope: Invocation;
+  deviceWork: ReturnType<typeof deviceControlFor> | "exec" | undefined;
+  callback: string;
+} {
+  const { role, orgId, mode } = codec.scope;
+  const callback = `device-provider.${bound.method}`;
+  const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
+  const scheduled = scheduledDeviceMethod(
+    bound.method,
+    engine.kind === "device-local" ? engine.timeoutMs : undefined,
+  );
+  const limits = deviceProviderCodec.methods[scheduled];
+  const scope: Invocation = {
+    mode,
+    orgId,
+    role,
+    codec,
+    config: {},
+    signal: lifetimeSignal,
+    deadline: bound.parentDeadline,
+    ...(deviceWork && { deviceWork }),
+    ...("lease" in limits && {
+      work: "stream",
+      // A leased local request still has only its startup budget in the codec here.
+      // Keep the capture deadline. At readiness the codec also enforces the caller's limit.
+      lease: {
+        hardMs: Math.min(
+          limits.maxTimeoutMs,
+          scheduled === "serviceRequest.leased" || scheduled === "ensureService.leased"
+            ? bound.parentDeadline - performance.now()
+            : codec.remainingMs(),
+        ),
+      },
+    }),
+  };
+  return { scope, deviceWork, callback };
+}
+
+function assertExpectedStep(
+  step: unknown,
+  expected: { step: string; localIds: readonly string[] },
+): void {
+  requireBound(step && typeof step === "object" && Reflect.ownKeys(step).length === 2);
+  const refs = Object.getOwnPropertyDescriptor(step, "localIds")?.value;
+  requireBound(
+    Object.getOwnPropertyDescriptor(step, "step")?.value === expected.step &&
+      Array.isArray(refs) &&
+      Reflect.ownKeys(refs).length === expected.localIds.length + 1 &&
+      (refs.length === 0 ||
+        Object.getOwnPropertyDescriptor(refs, "0")?.value === expected.localIds[0]) &&
+      isDeepStrictEqual(step, expected),
+  );
+}
+
 async function invokeBound(
   bound: BoundDeviceCall,
   { codec, lanes, effective, cancel, store, execInputs, hold }: Options,
@@ -452,28 +577,8 @@ async function invokeBound(
   let sends = 0;
   let refused: Error | undefined;
   try {
-    const { role, revision, orgId, mode } = codec.scope;
-    const org = currentScope();
-    requireBound(
-      org?.kind === "org" &&
-        org.orgId === orgId &&
-        !cancel?.aborted &&
-        (!cancel || bound.method === "exec") &&
-        (bound.method === "openStream") === !!hold &&
-        !hold?.attached,
-    );
-    requireBound(
-      mode === "org" &&
-        orgId &&
-        orgId === bound.orgId &&
-        revision === bound.revision &&
-        bound.point === DEVICE_PROVIDER_EXTENSION_POINT &&
-        bound.holder &&
-        bound.generation &&
-        bound.deviceId &&
-        bound.instanceId &&
-        !deviceCalls.has(codec),
-    );
+    const { role, orgId, mode } = codec.scope;
+    assertBoundPreconditions(bound, codec, cancel, hold);
     deviceCalls.add(codec);
     const check = async () => {
       lifetime.signal.throwIfAborted();
@@ -536,54 +641,19 @@ async function invokeBound(
       },
     );
     await check();
-    const callback = `device-provider.${bound.method}`;
-    const deviceWork = bound.method === "exec" ? "exec" : deviceControlFor(callback);
-    const engine = effectiveConfig.engine;
-    const scheduled = scheduledDeviceMethod(
-      bound.method,
-      engine.kind === "device-local" ? engine.timeoutMs : undefined,
-    );
-    const limits = deviceProviderCodec.methods[scheduled];
-    const scope: Invocation = {
-      mode,
-      orgId,
-      role,
+    const { scope, deviceWork, callback } = buildDeviceScope(
+      bound,
       codec,
-      config: {},
-      signal: lifetime.signal,
-      deadline: bound.parentDeadline,
-      ...(deviceWork && { deviceWork }),
-      ...("lease" in limits && {
-        work: "stream",
-        // A leased local request still has only its startup budget in the codec here.
-        // Keep the capture deadline. At readiness the codec also enforces the caller's limit.
-        lease: {
-          hardMs: Math.min(
-            limits.maxTimeoutMs,
-            scheduled === "serviceRequest.leased" || scheduled === "ensureService.leased"
-              ? bound.parentDeadline - performance.now()
-              : codec.remainingMs(),
-          ),
-        },
-      }),
-    };
+      effectiveConfig.engine,
+      lifetime.signal,
+    );
     const ticket = new Ticket(bound, async (step, signal, current, authoritySignal) => {
       if (hold) {
         heldCurrent = current;
         lifetime.follow(authoritySignal);
       }
-      requireBound(
-        !cancel?.aborted && step && typeof step === "object" && Reflect.ownKeys(step).length === 2,
-      );
-      const refs = Object.getOwnPropertyDescriptor(step, "localIds")?.value;
-      requireBound(
-        Object.getOwnPropertyDescriptor(step, "step")?.value === prepared.step.step &&
-          Array.isArray(refs) &&
-          Reflect.ownKeys(refs).length === prepared.step.localIds.length + 1 &&
-          (refs.length === 0 ||
-            Object.getOwnPropertyDescriptor(refs, "0")?.value === prepared.step.localIds[0]) &&
-          isDeepStrictEqual(step, prepared.step),
-      );
+      requireBound(!cancel?.aborted);
+      assertExpectedStep(step, prepared.step);
       const active = {
         ...bound,
         signal,
@@ -600,43 +670,17 @@ async function invokeBound(
         outcome = await prepared.dispatch(active);
       } catch (error) {
         // Kept host-side: the child sees only a public failure, and its reply cannot make one.
-        if (
-          republishRefusal(error) ||
-          (bound.method === "ensureService" && !attempted && error instanceof ServiceFrameError) ||
-          (bound.method === "serviceRequest" &&
-            !attempted &&
-            error instanceof ServiceRequestBudgetError) ||
-          ((bound.method === "exec" || bound.method === "startBackground") &&
-            isDockerFrameRefusal(error))
-        )
-          refused = error;
+        if (isHostRefusal(bound, attempted, error)) refused = error as Error;
         throw error;
       }
       await active.check();
       const secret = Object.keys(credentials).length > 0;
-      if (secret) {
-        const wire = deviceJson(outcome, CODEC_CONTROL_BYTES);
-        // Scan the complete logical response, including echoes split between output fields.
-        const parts: string[] = [];
-        JSON.parse(wire, (_k, v: unknown) => {
-          if (typeof v === "string") parts.push(v);
-          return v;
-        });
-        const joined = parts.join("");
-        deviceJson(joined, CODEC_CONTROL_BYTES);
-        for (const value of protectedValues) requireBound(!joined.includes(value));
-      }
+      if (secret) scanOutcomeForSecrets(outcome, protectedValues);
       // The child relays work it never performs, so it never needs the result: file bytes,
       // command output and receipts stay on the host. Only an exact echo of this one-use
       // receipt settles the independently held outcome. A reduction alone returns the
       // outcome, because the provider checks its own acknowledgement against it.
-      const projection = !observed
-        ? outcome
-        : secret
-          ? { method: bound.method, receipt: randomUUID() }
-          : bound.method === "lowerCeiling"
-            ? outcome
-            : { method: bound.method, receipt: randomUUID() };
+      const projection = projectDeviceOutcome(observed, outcome, secret, bound.method);
       // An aborted, oversized or rejected callback never becomes settlement evidence.
       return {
         projection,

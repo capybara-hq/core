@@ -374,6 +374,18 @@ function checkData(value: unknown, depth = 0): void {
   }
 }
 
+function extractCallHandle(a: DeviceCall["args"]) {
+  if ("h" in a) return a.h;
+  if ("device" in a) return a.device.handle;
+  return null;
+}
+
+function extractCallPolicy(a: DeviceCall["args"]) {
+  if ("req" in a) return a.req.rules;
+  if ("rules" in a) return a.rules;
+  return undefined;
+}
+
 function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parseDeviceDescriptor>) {
   if (!descriptor.methods.includes(call.method)) invalid();
   const d = descriptor.declarations;
@@ -388,13 +400,13 @@ function checkDeclaredCall(call: DeviceCall, descriptor: ReturnType<typeof parse
   // Full-access device-local persists its own binding generation. After a placement
   // change the broker fences by instance creation time and connection instead.
   // Remove only this validated field from the parsed copy before sending the call.
-  const handle = "h" in a ? a.h : "device" in a ? a.device.handle : null;
+  const handle = extractCallHandle(a);
   if (handle?.generation !== undefined) {
     if (!descriptor.local || !handle.roots) invalid();
     Reflect.deleteProperty(handle, "generation");
   }
   if ("req" in a && (a.req.authoritySource !== undefined) !== d.owner) invalid();
-  const policy = "req" in a ? a.req.rules : "rules" in a ? a.rules : undefined;
+  const policy = extractCallPolicy(a);
   if (!policy) return;
   if (
     (policy.writeRoots === "instance") === d.owner ||
@@ -521,24 +533,107 @@ function checkOutput(result: { stdout: string; stderr: string }, limit: number) 
   if (min > limit) invalid();
 }
 
+function parseListResult(limit: number, value: unknown) {
+  const result = codecValue(listing, value);
+  if (!result) return null;
+  const { entries, truncated } = result;
+  if (entries.length > limit || (truncated && entries.length !== limit)) invalid();
+  let prev = "";
+  for (const entry of entries) {
+    if (entry.name <= prev) invalid();
+    prev = entry.name;
+  }
+  return result;
+}
+
+function parseScanResult(rawBase: string, value: unknown) {
+  const items = codecValue(scan, value);
+  const base = rawBase.replace(/\/$/, "");
+  let prev = "";
+  for (const item of items) {
+    if (item.path <= prev || item.suggestedName !== item.path.split("/").at(-1)) invalid();
+    if (item.path !== base) {
+      if (!item.path.startsWith(`${base}/`)) invalid();
+      const parts = item.path.slice(base.length + 1).split("/");
+      if (
+        parts.length > sdk.MAX_DEVICE_SCAN_DEPTH ||
+        parts.some(
+          (part, i) =>
+            part.startsWith(".") ||
+            sdk.DEVICE_SCAN_SKIPPED_DIRS.includes(part) ||
+            (!i && sdk.DEVICE_SCAN_SKIPPED_BASE_DIRS.includes(part)),
+        )
+      )
+        invalid();
+    }
+    prev = item.path;
+  }
+  return items;
+}
+
+function parseServiceStatusResult(
+  call: Extract<DeviceCall, { method: "ensureService" | "serviceStatus" }>,
+  value: unknown,
+) {
+  const result = codecValue(status, value);
+  const expected = call.method === "ensureService" ? call.args.spec.name : call.args.name;
+  if (
+    result.name !== expected ||
+    (result.state === "running") !== (result.startedAt !== null) ||
+    (result.state === "stopped" && result.filesDigest)
+  )
+    invalid();
+  if (call.method === "ensureService" && !call.args.ifRunning) {
+    if (
+      result.state !== "running" ||
+      (result.filesDigest &&
+        result.filesDigest !== sdk.deviceServiceFilesDigest(call.args.spec.files))
+    )
+      invalid();
+  }
+  return result;
+}
+
+function parseLowerCeilingResult(
+  lower: Extract<DeviceCall, { method: "lowerCeiling" }>["args"]["lower"],
+  value: unknown,
+  ceiling?: sdk.MachineConsent,
+) {
+  if (
+    !ceiling ||
+    lower.epoch !== ceiling.epoch ||
+    lower.revision !== ceiling.revision ||
+    (lower.hostServices === false && ceiling.hostServices) ||
+    (lower.outsideSandbox === false && ceiling.outsideSandbox)
+  )
+    invalid();
+  return sdk.parseLowerCeilingAck(value, ceiling);
+}
+
+function parseBackgroundTailResult(
+  args: Extract<DeviceCall, { method: "backgroundTail" }>["args"],
+  value: unknown,
+) {
+  const result = parseOpResult("backgroundTail", value);
+  const delta = result.nextByte - args.fromByte;
+  if (
+    delta < 0 ||
+    delta > args.maxBytes ||
+    (!result.stdout && !result.stderr && (delta || result.truncated))
+  )
+    invalid();
+  checkOutput(result, delta);
+  return result;
+}
+
 function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsent) {
   switch (call.method) {
     case "report":
       // Reports are display data under SDK shape and field limits. Only diagnostics
       // use the error text policy. Command output and binary payloads have byte budgets.
       return sdk.parseDeviceReport(value);
-    case "lowerCeiling": {
-      const lower = call.args.lower;
-      if (
-        !ceiling ||
-        lower.epoch !== ceiling.epoch ||
-        lower.revision !== ceiling.revision ||
-        (lower.hostServices === false && ceiling.hostServices) ||
-        (lower.outsideSandbox === false && ceiling.outsideSandbox)
-      )
-        invalid();
-      return sdk.parseLowerCeilingAck(value, ceiling);
-    }
+    case "lowerCeiling":
+      return parseLowerCeilingResult(call.args.lower, value, ceiling);
     case "stopTree":
       return sdk.parseTreeStop(value, call.args.tree);
     case "stopHostService":
@@ -577,18 +672,8 @@ function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsen
       if (result.state === "exited" && result.exitCode === undefined) invalid();
       return result;
     }
-    case "backgroundTail": {
-      const result = parseOpResult("backgroundTail", value);
-      const delta = result.nextByte - call.args.fromByte;
-      if (
-        delta < 0 ||
-        delta > call.args.maxBytes ||
-        (!result.stdout && !result.stderr && (delta || result.truncated))
-      )
-        invalid();
-      checkOutput(result, delta);
-      return result;
-    }
+    case "backgroundTail":
+      return parseBackgroundTailResult(call.args, value);
     case "kill": {
       const receipt = codecValue(object({ killed: tags, stopped: tags }), value);
       const issued = new Set(call.args.tags);
@@ -607,63 +692,13 @@ function resultFor(call: DeviceCall, value: unknown, ceiling?: sdk.MachineConsen
     }
     case "stat":
       return parseOpResult("stat", value);
-    case "list": {
-      const result = codecValue(listing, value);
-      if (!result) return null;
-      const { entries, truncated } = result;
-      if (entries.length > call.args.limit || (truncated && entries.length !== call.args.limit))
-        invalid();
-      let prev = "";
-      for (const entry of entries) {
-        if (entry.name <= prev) invalid();
-        prev = entry.name;
-      }
-      return result;
-    }
-    case "scan": {
-      const items = codecValue(scan, value);
-      const base = call.args.base.replace(/\/$/, "");
-      let prev = "";
-      for (const item of items) {
-        if (item.path <= prev || item.suggestedName !== item.path.split("/").at(-1)) invalid();
-        if (item.path !== base) {
-          if (!item.path.startsWith(`${base}/`)) invalid();
-          const parts = item.path.slice(base.length + 1).split("/");
-          if (
-            parts.length > sdk.MAX_DEVICE_SCAN_DEPTH ||
-            parts.some(
-              (part, i) =>
-                part.startsWith(".") ||
-                sdk.DEVICE_SCAN_SKIPPED_DIRS.includes(part) ||
-                (!i && sdk.DEVICE_SCAN_SKIPPED_BASE_DIRS.includes(part)),
-            )
-          )
-            invalid();
-        }
-        prev = item.path;
-      }
-      return items;
-    }
+    case "list":
+      return parseListResult(call.args.limit, value);
+    case "scan":
+      return parseScanResult(call.args.base, value);
     case "ensureService":
-    case "serviceStatus": {
-      const result = codecValue(status, value);
-      const expected = call.method === "ensureService" ? call.args.spec.name : call.args.name;
-      if (
-        result.name !== expected ||
-        (result.state === "running") !== (result.startedAt !== null) ||
-        (result.state === "stopped" && result.filesDigest)
-      )
-        invalid();
-      if (call.method === "ensureService" && !call.args.ifRunning) {
-        if (
-          result.state !== "running" ||
-          (result.filesDigest &&
-            result.filesDigest !== sdk.deviceServiceFilesDigest(call.args.spec.files))
-        )
-          invalid();
-      }
-      return result;
-    }
+    case "serviceStatus":
+      return parseServiceStatusResult(call, value);
     case "serviceRequest":
       return codecValue(body, value);
     case "openStream":

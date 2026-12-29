@@ -153,6 +153,11 @@ async function openDevice(
   const fs = ["createFileSystem", "destroyFileSystem", "destroyFileSystemByName"].includes(
     call.method,
   );
+  let expectedInstanceId: string;
+  if (fs) expectedInstanceId = names.fileSystem;
+  else if (call.method === "create" || call.method === "destroyByName")
+    expectedInstanceId = names.container;
+  else expectedInstanceId = i.resourceId;
   const a = call.args;
   insist(
     bound.provider === "device-docker" &&
@@ -162,12 +167,7 @@ async function openDevice(
       bound.method === call.method &&
       !bound.connection &&
       bound.generation === (fs ? profile.fileSystem.allocationId : i.allocationId) &&
-      bound.instanceId ===
-        (fs
-          ? names.fileSystem
-          : call.method === "create" || call.method === "destroyByName"
-            ? names.container
-            : i.resourceId) &&
+      bound.instanceId === expectedInstanceId &&
       (!("h" in a) || a.h.id === bound.instanceId) &&
       (!("fileSystem" in a) || a.fileSystem.id === names.fileSystem) &&
       (!("name" in a) || dockerServiceMethods.has(call.method) || a.name === names.fileSystem) &&

@@ -228,16 +228,11 @@ export class ConfigCredentialBroker {
     return level;
   }
 
-  private destination(
-    target: Target,
+  private resolveDestinationLevel(
+    target: Exclude<Target, { kind: "origin" }>,
     config: CallConfig,
     fields: readonly string[],
-    workspaceRefused?: WorkspaceRefusal,
-  ): { url: URL; endpoint?: string } {
-    if (target.kind === "origin") {
-      if (!isCanonicalSecretOrigin(target.origin)) return refuse();
-      return { url: new URL(target.origin) };
-    }
+  ) {
     // Each field choosing the destination follows the config URL field rules.
     const sources =
       target.kind === "vendor-region" ? vendorRegionFields(target.profile) : [target.field];
@@ -256,6 +251,20 @@ export class ConfigCredentialBroker {
         (config.source === "platform" && !inheritedOrgModel(config)))
     )
       return refuse();
+    return level;
+  }
+
+  private destination(
+    target: Target,
+    config: CallConfig,
+    fields: readonly string[],
+    workspaceRefused?: WorkspaceRefusal,
+  ): { url: URL; endpoint?: string } {
+    if (target.kind === "origin") {
+      if (!isCanonicalSecretOrigin(target.origin)) return refuse();
+      return { url: new URL(target.origin) };
+    }
+    const level = this.resolveDestinationLevel(target, config, fields);
     if (target.kind === "vendor-region") {
       // The profile derives the origin; no URL from config, the plugin or the child.
       const base = "scope" in config ? vendorRegionBase(target.profile, config.config) : undefined;
@@ -391,6 +400,61 @@ export class ConfigCredentialBroker {
     );
   }
 
+  private assertClaimRequest(
+    ref: ConfigReference,
+    url: URL,
+    method: string,
+    redirect: "follow" | "error" | "manual",
+    headers: RequestInit["headers"] | undefined,
+    workspaceOrigin: boolean,
+    workspaceRefused?: WorkspaceRefusal,
+  ): void {
+    const d = ref.declaration;
+    if (ref.origin !== url.origin) {
+      if (workspaceOrigin) workspaceRefused?.("workspace_origin");
+      refuse();
+    }
+    if (workspaceOrigin && redirect !== "error") {
+      workspaceRefused?.("workspace_redirect");
+      refuse();
+    }
+    if (
+      method !== d.method ||
+      (d.platformCredential
+        ? redirect !== "error" || url.href !== ref.origin + ref.prefix
+        : !containsPath(ref.prefix, url.pathname)) ||
+      (d.destination.kind === "vendor-region" &&
+        (!("scope" in ref.config) ||
+          !vendorRequestAllowed(
+            d,
+            {
+              config: ref.config.config,
+              model: "model" in ref.config ? ref.config.model : undefined,
+            },
+            url,
+            method,
+            headers,
+          )))
+    )
+      refuse();
+    if (
+      "scope" in ref.config &&
+      d.destination.kind !== "vendor-region" &&
+      !dashScopeHeadersAllowed(new Headers(headers))
+    )
+      refuse();
+    const route = declaredModelRoute(d);
+    if ("scope" in ref.config && route) {
+      const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
+      if (
+        url.href !== url.origin + url.pathname + url.search ||
+        route.policy(d.operation, path + url.search, "", method, modelIds(route, ref.config))
+          ?.declared !== d.pathPrefix
+      )
+        refuse();
+    }
+  }
+
   claim(
     id: string,
     url: URL,
@@ -419,49 +483,7 @@ export class ConfigCredentialBroker {
       d.destination.kind === "vendor-region" &&
       d.destination.profile === "bailian-v1" &&
       !Object.values(BAILIAN_REGION_PROFILE.shared).some((origin) => origin === ref.origin);
-    if (ref.origin !== url.origin) {
-      if (workspaceOrigin) workspaceRefused?.("workspace_origin");
-      return refuse();
-    }
-    if (workspaceOrigin && redirect !== "error") {
-      workspaceRefused?.("workspace_redirect");
-      return refuse();
-    }
-    if (
-      method !== ref.declaration.method ||
-      (ref.declaration.platformCredential
-        ? redirect !== "error" || url.href !== ref.origin + ref.prefix
-        : !containsPath(ref.prefix, url.pathname)) ||
-      (ref.declaration.destination.kind === "vendor-region" &&
-        (!("scope" in ref.config) ||
-          !vendorRequestAllowed(
-            ref.declaration,
-            {
-              config: ref.config.config,
-              model: "model" in ref.config ? ref.config.model : undefined,
-            },
-            url,
-            method,
-            headers,
-          )))
-    )
-      return refuse();
-    if (
-      "scope" in ref.config &&
-      ref.declaration.destination.kind !== "vendor-region" &&
-      !dashScopeHeadersAllowed(new Headers(headers))
-    )
-      return refuse();
-    const route = declaredModelRoute(d);
-    if ("scope" in ref.config && route) {
-      const path = url.pathname.slice(ref.prefix.length - d.pathPrefix.length);
-      if (
-        url.href !== url.origin + url.pathname + url.search ||
-        route.policy(d.operation, path + url.search, "", method, modelIds(route, ref.config))
-          ?.declared !== d.pathPrefix
-      )
-        return refuse();
-    }
+    this.assertClaimRequest(ref, url, method, redirect, headers, workspaceOrigin, workspaceRefused);
     // The request may run for its operation's budget from the claim, within the invocation's
     // deadline (the reference's own expiry only bounded when it could be claimed).
     const ends = Math.min(

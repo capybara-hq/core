@@ -11,12 +11,13 @@ import {
   identityExchangeKey,
   identityTenantExchangeKey,
 } from "@capybara-hq/plugin-sdk";
-import { createLocalJWKSet, errors, jwtVerify } from "jose";
+import { createLocalJWKSet } from "jose";
 import { z } from "zod";
 import { type ConfigField, configFields, getPath } from "../../../config/fields.js";
 import type { KernelExtensionContext } from "../../../ctx/create-ctx.js";
 import { platformField } from "../../org-levels.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
+import { verifyOidcExchange, verifyProfileExchange } from "./identity-source-verify.js";
 import { identityCallbackReply, oauthId, reference, url } from "./identity-wire.js";
 import { type CodecInvocation, codecValue, type ExtensionCodec } from "./index.js";
 
@@ -42,10 +43,6 @@ export class IsolatedIdentityRefused extends Error {
     this.name = "IsolatedIdentityRefused";
   }
 }
-const claims = z.record(z.string(), z.unknown());
-const idTokenResponse = z.object({ id_token: token });
-const accessTokenResponse = z.object({ access_token: token, token_type: z.string().optional() });
-
 const refuse = (): never => {
   throw new IsolatedRpcError("refused");
 };
@@ -383,6 +380,35 @@ export class IdentityExchange {
   }
 }
 
+function collectExchangeSecrets(
+  fields: { code: string; code_verifier?: string },
+  clientSecret: string,
+  exchange: unknown,
+): (string | undefined)[] {
+  const privateValues: (string | undefined)[] = [fields.code, clientSecret, fields.code_verifier];
+  if (exchange !== null && typeof exchange === "object") {
+    for (const key of ["id_token", "access_token", "refresh_token"] as const) {
+      const value = (exchange as Record<string, unknown>)[key];
+      if (typeof value === "string" && value !== "") privateValues.push(value);
+    }
+  }
+  return privateValues;
+}
+
+function assertNoLeakedSecrets(
+  identity: ExternalIdentity,
+  privateValues: readonly (string | undefined)[],
+): void {
+  for (const value of Object.values(identity)) {
+    if (
+      typeof value === "string" &&
+      privateValues.some((secret) => secret && value.includes(secret))
+    ) {
+      refuse();
+    }
+  }
+}
+
 export function identityExchange(
   ctx: Pick<KernelExtensionContext, "net" | "identityExchangeGrant" | "log">,
   plugin: string,
@@ -425,128 +451,29 @@ export function identityExchange(
         },
         network,
       );
-      const privateValues = [fields.code, config.clientSecret, fields.code_verifier];
-      if (exchange !== null && typeof exchange === "object") {
-        for (const key of ["id_token", "access_token", "refresh_token"] as const) {
-          const value = (exchange as Record<string, unknown>)[key];
-          if (typeof value === "string" && value !== "") privateValues.push(value);
-        }
-      }
-      let result: Record<string, unknown>;
+      const privateValues = collectExchangeSecrets(fields, config.clientSecret, exchange);
+      const verifyDeps = {
+        ctx,
+        policy,
+        config,
+        oauth,
+        live,
+        tenantKey,
+        privateValues,
+        setStage: (next: ExchangeStage) => {
+          stage = next;
+        },
+        readJson: (targetUrl: string, init: RequestInit) =>
+          readJson(ctx.net, targetUrl, init, network),
+        loadJwks: (jwksUrl: string, missed?: Jwks) =>
+          jwks.load(jwksUrl, () => readJson(ctx.net, jwksUrl, { signal: live }, network), missed),
+        refuse,
+      };
       const verification = policy.verification;
-      if (verification.kind === "oidc") {
-        const { id_token } = codecValue(idTokenResponse, exchange);
-        const readKeys = (missed?: Jwks) => {
-          stage = "jwks";
-          return jwks.load(
-            verification.jwksUrl,
-            () => readJson(ctx.net, verification.jwksUrl, { signal: live }, network),
-            missed,
-          );
-        };
-        const verify = (keySet: Jwks) => {
-          // A shared lookup never extends this callback's deadline or grant.
-          live.throwIfAborted();
-          stage = "verify";
-          return jwtVerify(id_token, keySet, {
-            issuer: verification.issuers,
-            audience: config.clientId,
-            algorithms: verification.algorithms,
-            requiredClaims: ["sub", "nonce", "iat", "exp", ...verification.requiredClaims],
-          });
-        };
-        const keys = await readKeys();
-        const { payload } = await verify(keys).catch(async (error: unknown) => {
-          if (!(error instanceof errors.JWKSNoMatchingKey) || live.aborted) throw error;
-          return verify(await readKeys(keys));
-        });
-        if (
-          typeof payload.sub !== "string" ||
-          !payload.sub ||
-          payload.nonce !== oauth.nonce ||
-          ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) &&
-            payload.azp !== config.clientId)
-        )
-          return refuse();
-        result = payload;
-      } else {
-        if (verification.kind === "lark-profile" && codecValue(claims, exchange).code !== 0)
-          return refuse();
-        const { access_token, token_type } = codecValue(accessTokenResponse, exchange);
-        if (
-          (token_type !== undefined && token_type.toLowerCase() !== "bearer") ||
-          !/^[A-Za-z0-9._~+/-]+=*$/.test(access_token)
-        )
-          return refuse();
-        stage = "profile";
-        const profile = codecValue(
-          claims,
-          (
-            await readJson(
-              ctx.net,
-              verification.profileUrl,
-              {
-                signal: live,
-                headers: { authorization: `Bearer ${access_token}` },
-              },
-              network,
-            )
-          ).value,
-        );
-        result =
-          verification.envelope === undefined
-            ? profile
-            : codecValue(claims, profile[verification.envelope]);
-        if (verification.kind === "lark-profile") {
-          if (profile.code !== 0 || !tenantKey) return refuse();
-          const expected = codecValue(oauthId, result.tenant_key);
-          codecValue(oauthId, result.open_id);
-          const confirm = await ctx.identityExchangeGrant?.(tenantKey);
-          if (!confirm || confirm.aborted) return refuse();
-          const tenantToken = codecValue(
-            z.object({
-              code: z.literal(0),
-              tenant_access_token: token.regex(/^[A-Za-z0-9._~+/-]+=*$/),
-            }),
-            (
-              await readJson(
-                ctx.net,
-                verification.tenantTokenUrl,
-                {
-                  method: "POST",
-                  signal: live,
-                  headers: { "content-type": "application/json" },
-                  body: JSON.stringify({
-                    app_id: config.clientId,
-                    app_secret: config.clientSecret,
-                  }),
-                },
-                network,
-              )
-            ).value,
-          ).tenant_access_token;
-          privateValues.push(tenantToken);
-          const tenant = codecValue(
-            z.object({
-              code: z.literal(0),
-              data: z.object({ tenant: z.object({ tenant_key: oauthId }) }),
-            }),
-            (
-              await readJson(
-                ctx.net,
-                verification.tenantQueryUrl,
-                {
-                  method: "GET",
-                  signal: live,
-                  headers: { authorization: `Bearer ${tenantToken}` },
-                },
-                network,
-              )
-            ).value,
-          );
-          if (tenant.data.tenant.tenant_key !== expected) return refuse();
-        }
-      }
+      const result =
+        verification.kind === "oidc"
+          ? await verifyOidcExchange(exchange, verification, verifyDeps)
+          : await verifyProfileExchange(exchange, verification, verifyDeps);
       stage = "grant";
       if (tenantKey) {
         const confirmed = await ctx.identityExchangeGrant?.(tenantKey);
@@ -557,14 +484,7 @@ export function identityExchange(
       live.throwIfAborted();
       stage = "identity";
       const identity = deriveIdentity(plugin, policy, result, config.projection);
-      for (const value of Object.values(identity)) {
-        if (
-          typeof value === "string" &&
-          privateValues.some((secret) => secret && value.includes(secret))
-        ) {
-          return refuse();
-        }
-      }
+      assertNoLeakedSecrets(identity, privateValues);
       return identity;
     },
     (phase) => ctx.log.warn("Isolated identity exchange refused", { stage: phase ?? stage }),
