@@ -82,6 +82,7 @@ export const rowRules: OrgRule[] = [
   // Leaves of devices, conversations and approvals: removed before any of their parents.
   rule("conversation_device_directories", "id"),
   rule("local_stop_intents", "org_id, conversation_id, message_seq"),
+  rule("conversation_local_read_slots", "org_id, conversation_id, method"),
   rule("conversation_output_reads", "org_id, conversation_id, account_id"),
   rule("device_delegations", "id"),
   rule("device_private_hosts", "id"),

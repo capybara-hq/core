@@ -657,6 +657,20 @@ export interface ConversationSubject {
  */
 export type ConversationKind = "chat" | "eval" | "subagent" | "external";
 
+/** 0316: owner-bound attempts, independent for catalog and goal. */
+export interface ConversationLocalReadSlotsTable {
+  org_id: string;
+  conversation_id: string;
+  account_id: string;
+  device_id: string;
+  method: "readLocalCommands" | "readLocalGoal";
+  sequence: Int8;
+  request_id: string;
+  started_at: Ts;
+  expires_at: Ts;
+  finished: Generated<boolean>;
+}
+
 /** 0312: sparse positions in the owner's committed conversation output. */
 export interface ConversationOutputReadsTable {
   org_id: string;
@@ -3055,6 +3069,7 @@ export interface KernelDatabase {
   conversations: ConversationsTable;
   conversation_events: ConversationEventsTable;
   local_stop_intents: LocalStopIntentsTable;
+  conversation_local_read_slots: ConversationLocalReadSlotsTable;
   conversation_output_reads: ConversationOutputReadsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;

@@ -1,0 +1,140 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "kysely";
+import type { LocalOwner } from "../../../device-access/host-decisions.js";
+import { lockHostDevice } from "../../../device-access/host-gate.js";
+import type { LocalReadMethod } from "../../../device-access/local-read-person.js";
+import type { KernelDb } from "../../../infra/database/kernel-db.js";
+import { currentScope } from "../../../infra/database/org-scope.js";
+import { currentStore } from "../../../infra/database/transaction-host.js";
+import {
+  assertAuthorityHeld,
+  type PermissionAuthorityLock,
+} from "../../../sandbox/permission-authority-lock.js";
+import { lockLiveConversation } from "./shared.js";
+
+export type LocalReadSlot = Readonly<
+  LocalOwner & {
+    method: LocalReadMethod;
+    sequence: string;
+    requestId: string;
+    expiresAt: number;
+  }
+>;
+
+function scoped(db: KernelDb, who: LocalOwner, method: LocalReadMethod) {
+  const scope = currentScope();
+  return (
+    scope?.kind === "org" &&
+    scope.orgId === who.orgId &&
+    currentStore()?.pool === db.pool &&
+    (method === "readLocalCommands" || method === "readLocalGoal")
+  );
+}
+
+async function liveOwner(db: KernelDb, who: LocalOwner, method: LocalReadMethod) {
+  const { orgId, deviceId, accountId, conversationId } = who;
+  assertAuthorityHeld("device", deviceId);
+  const device = await db
+    .selectFrom("devices")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("id", "=", deviceId)
+    .where("owner_kind", "=", "personal")
+    .where("owner_account_id", "=", accountId)
+    .where("deleted_at", "is", null)
+    .where("logged_out_at", "is", null)
+    .executeTakeFirst();
+  if (!device) return false;
+  const live = await lockLiveConversation(db, orgId, conversationId);
+  return (
+    live.account_id === accountId &&
+    live.device_id === deviceId &&
+    live.external?.extension === "local-agents" &&
+    (method !== "readLocalGoal" || live.external.targetKey === "codex")
+  );
+}
+
+/** Start in the owner's org transaction, before device or conversation lock waits.
+ * This only orders attempts. Callers must independently verify the binding, scope,
+ * serving grant and live connection before using a read. Commit before I/O. */
+export async function reserveLocalReadSlot(
+  db: KernelDb,
+  authority: Pick<PermissionAuthorityLock, "acquire">,
+  owner: LocalOwner,
+  method: LocalReadMethod,
+): Promise<LocalReadSlot | null> {
+  const { orgId, deviceId, accountId, conversationId } = owner;
+  const who = { orgId, deviceId, accountId, conversationId };
+  if (!scoped(db, who, method)) return null;
+  const start = await db
+    .selectNoFrom(sql<Date>`date_trunc('milliseconds', clock_timestamp())`.as("at"))
+    .executeTakeFirstOrThrow();
+  await lockHostDevice(db.db, authority, who);
+  if (!(await liveOwner(db, who, method))) return null;
+  const requestId = randomUUID();
+  const { rows } = await sql<{ sequence: string; expires_at: Date }>`
+    INSERT INTO capybara.conversation_local_read_slots AS slot
+      (org_id, conversation_id, account_id, device_id, method, sequence, request_id, started_at, expires_at)
+    SELECT ${orgId}, ${conversationId}, ${accountId}, ${deviceId}, ${method}, 1, ${requestId},
+      ${start.at}, ${start.at}::timestamptz + interval '30 seconds'
+    WHERE clock_timestamp() < ${start.at}::timestamptz + interval '30 seconds'
+    ON CONFLICT (org_id, conversation_id, method) DO UPDATE SET
+      account_id = excluded.account_id, device_id = excluded.device_id,
+      sequence = slot.sequence + 1, request_id = excluded.request_id,
+      started_at = excluded.started_at, expires_at = excluded.expires_at, finished = false
+    WHERE clock_timestamp() < excluded.expires_at
+    RETURNING sequence, expires_at
+  `.execute(db.db);
+  const row = rows[0];
+  if (!row) return null;
+  return Object.freeze({
+    ...who,
+    method,
+    sequence: row.sequence,
+    requestId,
+    expiresAt: row.expires_at.getTime(),
+  });
+}
+
+function pending(slot: LocalReadSlot) {
+  return sql<boolean>`conversation_id = ${slot.conversationId}
+    AND account_id = ${slot.accountId} AND device_id = ${slot.deviceId}
+    AND method = ${slot.method} AND sequence = ${slot.sequence}
+    AND request_id = ${slot.requestId} AND NOT finished
+    AND expires_at = ${new Date(slot.expiresAt)} AND clock_timestamp() < expires_at`;
+}
+
+/** Reacquire lockHostDevice in each new transaction before checking or finishing. */
+export async function currentLocalReadSlot(db: KernelDb, slot: LocalReadSlot): Promise<boolean> {
+  if (!scoped(db, slot, slot.method) || !(await liveOwner(db, slot, slot.method))) return false;
+  const row = await db
+    .selectFrom("conversation_local_read_slots")
+    .select("request_id")
+    .where("org_id", "=", slot.orgId)
+    .where(pending(slot))
+    .executeTakeFirst();
+  return !!row;
+}
+
+/** Consume a pending attempt at most once. This records neither success nor support. */
+export async function finishLocalReadSlot(db: KernelDb, slot: LocalReadSlot): Promise<boolean> {
+  if (!scoped(db, slot, slot.method) || !(await liveOwner(db, slot, slot.method))) return false;
+  // An UPDATE can evaluate its predicate before waiting for a row lock. Take
+  // that lock first so the final clock check includes even a slot-only wait.
+  await db
+    .selectFrom("conversation_local_read_slots")
+    .select("request_id")
+    .where("org_id", "=", slot.orgId)
+    .where("conversation_id", "=", slot.conversationId)
+    .where("method", "=", slot.method)
+    .forUpdate()
+    .executeTakeFirst();
+  const row = await db
+    .updateTable("conversation_local_read_slots")
+    .set({ finished: true })
+    .where("org_id", "=", slot.orgId)
+    .where(pending(slot))
+    .returning("request_id")
+    .executeTakeFirst();
+  return !!row;
+}

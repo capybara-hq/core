@@ -119,6 +119,7 @@ const rules: Rule[] = [
       "automation_acceptance",
       "automation_offers",
       "connector_tool_account_policies",
+      "conversation_local_read_slots",
       "conversation_output_reads",
       "directory_exclusions",
       "device_defaults",
