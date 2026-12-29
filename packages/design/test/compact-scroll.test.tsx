@@ -415,14 +415,31 @@ describe("useCompactScroll", () => {
     const root = document.documentElement;
     const previous = root.dataset.shell;
     root.dataset.shell = shell;
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: () => void) {}
+        observe(element: Element) {
+          if (element === p.scroller) resize = this.callback;
+        }
+        disconnect() {}
+      },
+    );
     try {
       trigger.getBoundingClientRect = () => new DOMRect(x, 636 - p.scroller.scrollTop, 24, 24);
       render(<Probe {...p.els} />);
       trigger.focus();
+      const compactRect = p.scroller.getBoundingClientRect;
+      p.scroller.getBoundingClientRect = () => new DOMRect(0, 0, 320, 900);
       act(() => mm.resize(320));
+      expect(p.scroller.scrollTop).toBe(0);
+      p.scroller.getBoundingClientRect = compactRect;
+      resize();
       expect(trigger.getBoundingClientRect().bottom).toBe(bottom);
       expect(document.activeElement).toBe(trigger);
     } finally {
+      vi.unstubAllGlobals();
       if (previous === undefined) delete root.dataset.shell;
       else root.dataset.shell = previous;
       p.scroller.remove();

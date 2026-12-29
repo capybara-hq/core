@@ -19,7 +19,8 @@ const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
 const ACTION_ROW = ":scope > .cb-actionrow, :scope > .cb-skeleton-group > .cb-actionrow";
-const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"], [data-cb-trigger="menu"]:focus-visible`;
+const KEYBOARD_MENU = '[data-cb-trigger="menu"]:focus-visible';
+const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"], ${KEYBOARD_MENU}`;
 
 function isScrollKey(e: KeyboardEvent): boolean {
   if (!SCROLL_KEYS.has(e.key)) return false;
@@ -198,7 +199,12 @@ export function useCompactScroll(
       const room = rect.top - box.top - floatRow - gap;
       if (overlap > 0 && room > 0) el.scrollTop += Math.ceil(Math.min(overlap, room));
     };
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    // Chromium can apply the compact layout before the frame gets its new height.
+    const onSize = () => {
+      if (document.activeElement?.matches(KEYBOARD_MENU)) revealAfterResize(el, true);
+      else reveal();
+    };
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onSize);
     observer?.observe(el);
     const actions = actionRow();
     if (actions) observer?.observe(actions, { box: "border-box" });
