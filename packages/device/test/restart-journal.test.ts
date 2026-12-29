@@ -15,19 +15,26 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEVICE_PROTOCOL_VERSION } from "@capybara-hq/plugin-sdk/device-protocol";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { currentBootId } from "../src/boot-id.js";
+import { sweepHostLeftovers } from "../src/services/host-launcher.js";
+import { Placements } from "../src/services/placements.js";
 import {
   cancelRestartEvidence,
   captureRestartEvidence,
   prepareRestartEvidence,
 } from "../src/services/restart-journal.js";
+import { createStagedDevice } from "../src/staged-device.js";
 import { setFsForTest, writeCredential, writePrivate } from "../src/state.js";
+
+vi.mock("../src/boot-id.js", () => ({ currentBootId: vi.fn() }));
 
 const oldBoot = "bafbdedc-3743-4eee-8000-4237be6f70ec";
 const nextBoot = "d5b25249-4e95-46e9-acb7-857baad5c428";
 const token = "ab".repeat(16);
 const roots: string[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   setFsForTest(undefined);
   for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true });
 });
@@ -105,7 +112,7 @@ function fixture() {
   const path = join(stateDir, "restart-journal.json");
   const text = () => readFileSync(path, "utf8");
   const read = () => JSON.parse(text());
-  return { prep, capture, path, text, read, host, placement, launch };
+  return { root, prep, capture, path, text, read, host, placement, launch };
 }
 
 it("only observes a pre-existing attempt and keeps both boots without writing the source files", () => {
@@ -317,4 +324,137 @@ it("leaves the journal unchanged under state contention and refuses another plat
   expect(readFileSync(lock, "utf8")).toBe(String(process.pid));
   rmSync(lock);
   expect(captureRestartEvidence(capture)).toBe(true);
+});
+
+/** Exercise the staged startup sweep with only the synthetic connection and process table. */
+async function startup(
+  f: ReturnType<typeof fixture>,
+  boot: string | undefined,
+  fault?: "interrupt" | "occupant" | "observer",
+) {
+  vi.mocked(currentBootId).mockReturnValue(boot);
+  vi.spyOn(Date, "now").mockReturnValue(1100);
+  const kill = vi.fn<typeof process.kill>(() => true);
+  let run: Promise<number[] | null> | undefined;
+  const device = createStagedDevice({
+    stateDir: f.prep.stateDir,
+    cred: f.prep.cred,
+    platform: "darwin",
+    home: f.root,
+    tempBase: f.root,
+    hostLoginEnv: async () => ({}),
+    log: () => {},
+    sweepHostLeftovers: (dir, options) => {
+      run = sweepHostLeftovers(dir, {
+        ...options,
+        processes: () => (fault === "occupant" ? [{ pid: 402, text: token }] : []),
+        sessions: () => [],
+        kill,
+        ...(fault === "observer" && {
+          observeRestart: () => {
+            throw Error("observation failed");
+          },
+        }),
+        ...(fault === "interrupt" && {
+          confirmExit: () => {
+            throw Error("interrupted before placement update");
+          },
+        }),
+      });
+      return run;
+    },
+  });
+  try {
+    expect(run).toBeDefined();
+    const result = await run;
+    expect(kill).not.toHaveBeenCalled();
+    return result;
+  } finally {
+    if (existsSync(f.placement)) {
+      await expect(device.dispose()).rejects.toThrow(/Host (exit unverified|tree cleanup pending)/);
+    } else await device.dispose();
+    expect(kill).not.toHaveBeenCalled();
+  }
+}
+
+function expectFenced(f: ReturnType<typeof fixture>) {
+  const placements = new Placements(f.prep.cred.dir);
+  const { service, treeIds, digest, entry, placementId } = f.prep.expected;
+  expect(placements.read(service)).toMatchObject({
+    launch: "exited",
+    pending: treeIds,
+    stopping: treeIds,
+    stopped: [],
+  });
+  expect(() => placements.retire(service, placementId)).toThrow(/pending/);
+  expect(() =>
+    placements.install(service, { placementId: "next", generation: 5 }, digest, entry),
+  ).toThrow(/unsettled/);
+  expect(existsSync(f.host)).toBe(false);
+}
+
+it.each([false, true])(
+  "captures before exit without settling trees (interrupted %s)",
+  async (interrupt) => {
+    const f = fixture();
+    expect(prepareRestartEvidence(f.prep)).toBe(true);
+    if (interrupt) {
+      expect(await startup(f, nextBoot, "interrupt")).toBeNull();
+      expect(existsSync(f.host)).toBe(true);
+      expect(f.read().row.phase).toBe("captured");
+    }
+    expect(await startup(f, nextBoot)).toEqual([]);
+    expect(f.read().row).toMatchObject({
+      phase: "captured",
+      observedBootId: nextBoot,
+      candidate: f.prep.expected,
+    });
+    expectFenced(f);
+    const saved = f.text();
+    expect(await startup(f, nextBoot)).toEqual([]);
+    expect(f.text()).toBe(saved);
+    expectFenced(f);
+  },
+);
+
+it.each([oldBoot, undefined, "invalid"])("refuses to infer restart from boot %s", async (boot) => {
+  const f = fixture();
+  expect(prepareRestartEvidence(f.prep)).toBe(true);
+  expect(await startup(f, boot)).toBeNull();
+  expect(existsSync(f.host)).toBe(true);
+  expect(f.read().row.phase).toBe("prepared");
+});
+
+it.each(["token", "journal", "credential", "cancelled", "absent", "launcher", "placement"])(
+  "preserves ordinary sweep after loss of %s evidence",
+  async (loss) => {
+    const f = fixture();
+    if (loss !== "absent") expect(prepareRestartEvidence(f.prep)).toBe(true);
+    if (loss === "token") f.launch("de".repeat(16));
+    if (loss === "journal") rmSync(f.path);
+    if (loss === "credential")
+      writeCredential(f.prep.stateDir, { ...f.prep.cred, credential: "different" });
+    if (loss === "cancelled") expect(cancelRestartEvidence(f.prep)).toBe(true);
+    if (loss === "launcher") rmSync(f.host);
+    if (loss === "placement") rmSync(f.placement);
+    const before = existsSync(f.path) ? f.text() : undefined;
+    expect(await startup(f, nextBoot)).toEqual([]);
+    expect(existsSync(f.path) ? f.text() : undefined).toBe(before);
+    if (loss === "launcher") {
+      expect(() => new Placements(f.prep.cred.dir).requireExit(f.prep.expected.service)).toThrow(
+        /unverified/,
+      );
+    } else if (loss === "placement") {
+      expect(existsSync(f.host)).toBe(false);
+      expect(existsSync(f.placement)).toBe(false);
+    } else expectFenced(f);
+  },
+);
+
+it.each(["occupant", "observer"] as const)("keeps trees fenced on %s conflict", async (fault) => {
+  const f = fixture();
+  expect(prepareRestartEvidence(f.prep)).toBe(true);
+  expect(await startup(f, nextBoot, fault)).toEqual([]);
+  expect(f.read().row.phase).toBe("prepared");
+  expectFenced(f);
 });

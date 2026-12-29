@@ -167,10 +167,26 @@ function killMatchingProcesses(
 function finalizeSweepRecords(
   loaded: LoadedSweepRecords,
   containment: HostContainment,
+  processes: readonly SweepProcess[],
   o: SweepOptions,
 ): boolean {
   for (const [file, rec] of loaded.records) {
     const name = basename(file, ".json");
+    // A matching token after a reboot contradicts the observation. Veto capture
+    // without making a rebooted record authority to signal a process.
+    if (
+      o.observeRestart &&
+      loaded.rebooted.has(file) &&
+      rec.bootId &&
+      rec.observation !== undefined &&
+      !processes.some((p) => p.text.includes(rec.token))
+    ) {
+      try {
+        o.observeRestart(name, rec.bootId);
+      } catch {
+        // Missing restart evidence leaves trees fenced. Ordinary exit cleanup still runs.
+      }
+    }
     try {
       // A legacy record can be cleaned up but cannot satisfy a placement token.
       if (rec.observation !== undefined) o.confirmExit?.(name, rec.token);
@@ -233,7 +249,7 @@ async function sweepOnce(dir: string, o: SweepOptions): Promise<number[] | null>
   if (killed.length || processes.some((p) => loaded.tokens.some((t) => p.text.includes(t))))
     return killed.length ? killed : null;
   if (evaluated.pending) return null;
-  return finalizeSweepRecords(loaded, containment, o) ? killed : null;
+  return finalizeSweepRecords(loaded, containment, processes, o) ? killed : null;
 }
 
 /**

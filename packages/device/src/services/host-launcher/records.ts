@@ -112,6 +112,8 @@ export interface SweepOptions {
   service?: string;
   sessions?: (o?: HostScanOptions) => HostRow[] | Promise<HostRow[]>;
   containment?: HostContainment;
+  /** Synchronous observation before a rebooted launch loses its token. Cannot authorize exit. */
+  observeRestart?: (name: string, originalBootId: string) => void;
   confirmExit?: (name: string, token: string) => void;
   processes?: () => SweepProcess[] | Promise<SweepProcess[]>;
   /** Cancels the scans; the records then stay owed. */
