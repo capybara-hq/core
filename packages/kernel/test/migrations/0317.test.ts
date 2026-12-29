@@ -157,7 +157,7 @@ async function observe() {
   await verify("observe", 1);
   await update().set({ phase: "observed" }).execute();
 }
-function issue(boot = observed, seconds = 302, id: string = review) {
+function issue(boot = observed, seconds = 302, id: string = review, issued = 2) {
   return kernelDb(db)
     .insertInto("device_restart_reviews")
     .values({
@@ -166,7 +166,7 @@ function issue(boot = observed, seconds = 302, id: string = review) {
       connection_id: connection,
       session_hash: hash,
       review_id: id,
-      issued_at: at(2),
+      issued_at: at(issued),
       deadline: at(seconds),
     })
     .execute();
@@ -307,6 +307,38 @@ it("limits reviews to the observed boot, owner and lifetime and consumes them on
   await reject(commit());
   await reject(sql`UPDATE capybara.device_restart_reviews SET invalidated_at=NULL`.execute(db));
   await reject(issue(observed, 302, randomUUID()));
+});
+
+it("requires an observation strictly after cancellation to open a replacement review", async () => {
+  await observe();
+  await issue();
+  const replacement = randomUUID();
+  const reopen = () => issue(observed, 305, replacement, 5);
+  const reviews = kernelDb(db);
+  await reviews
+    .updateTable("device_restart_reviews")
+    .set({ invalidated_at: at(3) })
+    .where("org_id", "=", "one")
+    .where("review_id", "=", review)
+    .executeTakeFirstOrThrow();
+
+  await reject(reopen());
+  await verify("observe", 3);
+  await reject(reopen());
+  await verify("observe", 4);
+  await reopen();
+  expect(
+    await reviews
+      .selectFrom("device_restart_reviews")
+      .select(["review_id", "issued_at", "invalidated_at"])
+      .where("org_id", "=", "one")
+      .where("snapshot_id", "=", snapshot.snapshot_id)
+      .orderBy("issued_at")
+      .execute(),
+  ).toEqual([
+    { review_id: review, issued_at: at(2), invalidated_at: at(3) },
+    { review_id: replacement, issued_at: at(5), invalidated_at: null },
+  ]);
 });
 
 function challenge(seconds: number, nonce: string, connectionId: string = connection) {
