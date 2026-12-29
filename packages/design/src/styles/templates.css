@@ -1732,6 +1732,20 @@ a.cb-object-name:hover {
 .cb-callout > svg {
   flex: none;
 }
+/* Keep the icon beside the first line even when the message wraps or contains a stack. */
+.cb-callout:not([data-framed="false"]):not(:has(> .cb-callout-actions)) > svg {
+  align-self: flex-start;
+  margin-block-start: calc((var(--cb-type-body-line) - 16px) / 2);
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Let the consent label use half the stack gap on each side without enlarging its square. */
+  .cb-callout[data-tone="warn"] > .cb-callout-text > .cb-stack > .cb-check {
+    min-block-size: var(--cb-touch-hit);
+    box-sizing: border-box;
+    padding-block: calc((var(--cb-touch-hit) - var(--cb-type-body-line)) / 2);
+    margin-block: calc(-1 * var(--cb-space-1));
+  }
+}
 .cb-callout[data-tone="info"] > svg {
   color: var(--cb-faint);
 }
