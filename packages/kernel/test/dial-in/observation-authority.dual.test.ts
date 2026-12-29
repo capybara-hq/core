@@ -2,11 +2,9 @@ import { randomUUID } from "node:crypto";
 import {
   DEVICE_ACCESS_KEY_PREFIX,
   DEVICE_HOST_KEY_PREFIX,
-  DIAL_IN_KEY_PREFIX,
   decodeLocalObservationMachineFrame,
   encodeLocalObservationMachineFrame,
 } from "@capybara-hq/plugin-sdk";
-import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
@@ -44,6 +42,12 @@ import {
   startKernel,
   type TestKernel,
 } from "../helpers/runs.js";
+import {
+  approveObservationPlugin,
+  dialKey,
+  installObservationPlugin,
+  installObservationProvider,
+} from "./observation-plugin.js";
 
 let pg: TestContainer, redis: TestContainer;
 let a: TestKernel, b: TestKernel;
@@ -59,7 +63,6 @@ const readKeys = [...keys, targetKey];
 const sha256 = "a".repeat(64);
 const sha512 = "b".repeat(128);
 const version = "1.0.0";
-const dialKey = DIAL_IN_KEY_PREFIX + DEVICE_DIAL_IN_PROTOCOL;
 
 beforeAll(async () => {
   [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
@@ -79,67 +82,10 @@ beforeAll(async () => {
   orgId = await createOrg(await session(a, "owner"));
   await enableExtensions(db.pool, orgId, plugin, provider);
   await withOrgScope(orgId, async () => {
-    await install(plugin, sha256, sha512, readKeys);
-    await install(provider, "c".repeat(64), "d".repeat(128), [
-      dialKey,
-      "provides:device-provider@2",
-    ]);
+    await installObservationPlugin(db, plugin, sha256, sha512, readKeys);
+    await installObservationProvider(db);
   });
 });
-
-async function install(plugin: string, sha256: string, sha512: string, keys: string[]) {
-  await db
-    .insertInto("extension_packages")
-    .values({
-      name: plugin,
-      sha256,
-      sha512,
-      version,
-      package_name: `@test/${plugin}`,
-      size: 1,
-      section: "{}",
-      blob_store: "pg",
-      source: "file",
-      source_ref: "test",
-    })
-    .execute();
-  await approve(plugin, sha512, keys, 1);
-  await db
-    .insertInto("extension_installs")
-    .values({
-      name: plugin,
-      sha256,
-      version,
-      source: "file",
-      desired_state: "enabled",
-      approved_version: version,
-      approved_sha512: sha512,
-      approved_generation: 1,
-    })
-    .execute();
-}
-
-async function approve(plugin: string, sha512: string, keys: string[], generation: number) {
-  await db
-    .insertInto("extension_revision_grants")
-    .values({
-      plugin,
-      version,
-      sha512,
-      generation,
-      keys: JSON.stringify(keys),
-      purposes: JSON.stringify(keys.map((key) => ({ key, zh: "测试", en: "Fixture" }))),
-      purposes_digest: "0".repeat(64),
-      realms: JSON.stringify(keys.includes(hostKey) ? { device: [hostKey] } : {}),
-      review_hash: "fixture",
-      approval_scope: "all",
-      source: "review",
-      authority: "super_admin",
-      publisher_evidence: "none",
-      approved_by: null,
-    })
-    .execute();
-}
 
 afterAll(async () => {
   await Promise.all([a?.close(), b?.close()]);
@@ -876,7 +822,7 @@ it("does not lend a new approval generation to a placement of the identical pack
     const replacement = { ...isolated, generation: 2 };
     try {
       await localGrant().set({ state: "revoked" }).execute();
-      await approve(plugin, sha512, readKeys, 2);
+      await approveObservationPlugin(db, plugin, sha512, readKeys, 2);
       await setProof(replacement);
       expect(await active()).toBeUndefined();
       await setProof(isolated);

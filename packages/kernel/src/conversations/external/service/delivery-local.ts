@@ -1,5 +1,5 @@
 import { DeviceAccessError } from "@capybara-hq/plugin-sdk";
-import { sql } from "kysely";
+import { type RawBuilder, sql } from "kysely";
 import {
   currentTurn,
   LOCAL_SERVICE,
@@ -25,35 +25,40 @@ export interface LocalDeliveryConversation {
  */
 export async function stoppedTurnFinished(db: KernelDb, d: ExternalCallJobData): Promise<boolean> {
   if (d.seq === undefined) return false;
-  const events = db
-    .selectFrom("conversation_events")
-    .where("org_id", "=", d.orgId)
-    .where("conversation_id", "=", d.conversationId);
-  const atClick = events
-    .select(sql<string>`payload->>'messageId'`.as("message_id"))
-    .where("type", "=", "external_user_message")
-    .where("seq", "<=", String(d.seq))
-    .orderBy("seq", "desc")
-    .limit(1);
-  const terminal = await events
-    .select("seq")
-    .where("type", "=", "external_turn")
-    .where(sql<string>`payload->>'treeId'`, "is not", null)
-    .where(sql<string>`payload->>'turnId'`, "=", atClick)
-    .executeTakeFirst();
-  if (terminal) return true;
-  // Delivery can reach the daily display limit. Only an accepted, closed message
-  // establishes completion here. An unsent claim may still be reclaimed.
-  return !!(await db
-    .selectFrom("device_host_decisions")
-    .select("id")
-    .where("org_id", "=", d.orgId)
-    .where("conversation_id", "=", d.conversationId)
-    .where("kind", "=", "message")
-    .where("turn_id", "=", atClick)
-    .where(sql<string>`decision->>'outcome'`, "=", "accepted")
-    .where("closed_at", "is not", null)
-    .executeTakeFirst());
+  const { rows } = await sql<{ finished: boolean }>`
+    SELECT ${stoppedTurnFinishedAt(d.orgId, d.conversationId, d.seq)} AS finished
+  `.execute(db.db);
+  return rows[0]?.finished === true;
+}
+
+// Share the same completion proof with read admission, which checks all owed
+// stops in a single query. A missing click position cannot establish completion.
+export function stoppedTurnFinishedAt(
+  orgId: string,
+  conversationId: string,
+  seq: number | RawBuilder<unknown>,
+) {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM (
+      SELECT input.payload->>'messageId' AS message_id
+      FROM capybara.conversation_events input
+      WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
+        AND input.type='external_user_message' AND input.seq<=${seq}
+      ORDER BY input.seq DESC LIMIT 1
+    ) clicked
+    WHERE EXISTS (
+      SELECT 1 FROM capybara.conversation_events terminal
+      WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
+        AND terminal.type='external_turn' AND terminal.payload->>'treeId' IS NOT NULL
+        AND terminal.payload->>'turnId'=clicked.message_id
+    ) OR EXISTS (
+      -- The daily display limit can omit the terminal. An unsent claim can be reclaimed.
+      SELECT 1 FROM capybara.device_host_decisions msg
+      WHERE msg.org_id=${orgId} AND msg.conversation_id=${conversationId}
+        AND msg.kind='message' AND msg.turn_id=clicked.message_id
+        AND msg.decision->>'outcome'='accepted' AND msg.closed_at IS NOT NULL
+    )
+  )`;
 }
 
 export async function localReceipt(
