@@ -473,6 +473,14 @@
 .cb-template-head[data-band="true"] {
   padding-bottom: 0;
 }
+@media (min-width: 600px) {
+  /* Let the action's 2px outline and 2px offset fit inside the clip. Cancel the padding
+     in flow so the name band still starts immediately after the path row. */
+  .cb-template-head[data-band="true"] {
+    padding-bottom: var(--cb-space-1);
+    margin-bottom: calc(-1 * var(--cb-space-1));
+  }
+}
 /* One content width for every frame (spec §4.3). */
 .cb-template-head-frame[data-width="content"],
 .cb-body-frame[data-width="content"] {
