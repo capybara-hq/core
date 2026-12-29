@@ -77,8 +77,18 @@ export class IncomingRequests {
     writer.credit(frame.bytes, frame.events);
   }
 
+  private clearIncomingTimer(id: number): void {
+    const timer = this.incomingTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.incomingTimers.delete(id);
+    }
+    this.transferTerms.delete(id);
+  }
+
   handleCancel(frame: RpcCancelFrame): void {
     if (frame.id > this.lastReceived) throw new IsolatedRpcError("invalid");
+    this.clearIncomingTimer(frame.id);
     this.incoming.get(frame.id)?.abort(new IsolatedRpcError(frame.code ?? "cancelled"));
   }
 
@@ -95,6 +105,7 @@ export class IncomingRequests {
     if (term) {
       const now = performance.now();
       if (now >= term.expiresAt) {
+        this.clearIncomingTimer(frame.id);
         ctrl.abort(new IsolatedRpcError("deadline"));
         return;
       }
@@ -104,7 +115,10 @@ export class IncomingRequests {
     clearTimeout(this.incomingTimers.get(frame.id));
     this.incomingTimers.set(
       frame.id,
-      setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), duration),
+      setTimeout(() => {
+        this.clearIncomingTimer(frame.id);
+        ctrl.abort(new IsolatedRpcError("deadline"));
+      }, duration),
     );
   }
 
@@ -142,6 +156,7 @@ export class IncomingRequests {
     this.incoming.clear();
     for (const timer of this.incomingTimers.values()) clearTimeout(timer);
     this.incomingTimers.clear();
+    this.transferTerms.clear();
   }
 
   private isOverloaded(method: string, reserved: ReservedRpcSlot | undefined): boolean {
@@ -168,15 +183,13 @@ export class IncomingRequests {
     }
     this.incomingTimers.set(
       frame.id,
-      setTimeout(() => ctrl.abort(new IsolatedRpcError("deadline")), frame.timeoutMs),
+      setTimeout(() => {
+        this.clearIncomingTimer(frame.id);
+        ctrl.abort(new IsolatedRpcError("deadline"));
+      }, frame.timeoutMs),
     );
     // Every terminal frame acknowledges that the handler has exited.
-    const clear = () => {
-      clearTimeout(this.incomingTimers.get(frame.id));
-      this.incomingTimers.delete(frame.id);
-      this.transferTerms.delete(frame.id);
-    };
-    ctrl.signal.addEventListener("abort", clear, { once: true });
+    const clear = () => this.clearIncomingTimer(frame.id);
     this.incoming.set(frame.id, ctrl);
     if (reserved) this.incomingControls.add(reserved);
     else if (this.options.waits?.methods.has(frame.method)) this.waiting.add(frame.id);
@@ -277,35 +290,45 @@ export class IncomingRequests {
     }
   }
 
-  private async executeHandler(
+  private executeHandler(
     frame: RpcRequest,
     ctrl: AbortController,
     attached: RpcTerminal,
     trace: IsolatedRpcFrameDiagnostic | undefined,
     diagnosticCallId: string | undefined,
-  ): Promise<unknown> {
+  ): unknown {
     const handler = (this.accepted ?? this.options.streams)?.get(frame.method);
     if (handler) {
-      const writer = new StreamWriter(ctrl, (payload) =>
-        this.host.write(
-          { v: VERSION, t: "data", id: frame.id, payload },
-          undefined,
-          diagnosticCallId,
-        ),
-      );
-      this.writers.set(frame.id, writer);
-      if (trace) trace.dispatchedAt = diagnosticClock();
-      try {
-        await handler(frame.payload, ctrl.signal, writer);
-        return writer.finish();
-      } finally {
-        writer.dispose();
-        this.writers.delete(frame.id);
-      }
+      return this.executeStreamHandler(frame, ctrl, handler, trace, diagnosticCallId);
     }
     if (!this.options.handle) throw new IsolatedRpcError("refused");
     if (trace) trace.dispatchedAt = diagnosticClock();
     return this.options.handle(frame.method, frame.payload, ctrl.signal, attached);
+  }
+
+  private async executeStreamHandler(
+    frame: RpcRequest,
+    ctrl: AbortController,
+    handler: NonNullable<ReturnType<NonNullable<IsolatedRpcOptions["streams"]>["get"]>>,
+    trace: IsolatedRpcFrameDiagnostic | undefined,
+    diagnosticCallId: string | undefined,
+  ): Promise<unknown> {
+    const writer = new StreamWriter(ctrl, (payload) =>
+      this.host.write(
+        { v: VERSION, t: "data", id: frame.id, payload },
+        undefined,
+        diagnosticCallId,
+      ),
+    );
+    this.writers.set(frame.id, writer);
+    if (trace) trace.dispatchedAt = diagnosticClock();
+    try {
+      await handler(frame.payload, ctrl.signal, writer);
+      return writer.finish();
+    } finally {
+      writer.dispose();
+      this.writers.delete(frame.id);
+    }
   }
 
   private takeRequestTotals(
