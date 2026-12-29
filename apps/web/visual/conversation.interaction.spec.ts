@@ -529,6 +529,26 @@ for (const width of [390, 768, 1280]) {
         }
       });
 
+      test("keyboard toggles keep the process summary in view", async ({ page }) => {
+        await page.keyboard.press("Control+Alt+f");
+        await expect(page.locator('[data-flow="finish"]')).toHaveCount(1);
+        const summary = page.locator('[data-part="process-head"] button[data-part="tool-line"]');
+        await expect(summary).toHaveAttribute("aria-expanded", "false");
+        for (const key of ["Enter", "Space"]) {
+          await summary.press(key);
+          await expect(summary).toHaveAttribute("aria-expanded", String(key === "Enter"));
+          await expect(summary).toBeFocused();
+          await expect(summary).toBeInViewport({ ratio: 1 });
+          const visible = await summary.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return el.contains(
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+            );
+          });
+          expect(visible).toBe(true);
+        }
+      });
+
       test("keeps a focused step until blur and reverses history in place", async ({ page }) => {
         const log = page.getByRole("log");
         const steps = log.locator('[data-part="rail-step"]');
