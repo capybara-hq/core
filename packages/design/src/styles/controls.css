@@ -1132,6 +1132,56 @@
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+button.cb-tool-policy-title {
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: var(--cb-control-default);
+  padding: 0;
+  border: 0;
+  border-radius: var(--cb-radius-sm);
+  background: none;
+  font: inherit;
+  text-align: start;
+  text-decoration: underline dotted var(--cb-muted);
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+button.cb-tool-policy-title:hover,
+button.cb-tool-policy-title[aria-expanded="true"] {
+  text-decoration: underline;
+}
+button.cb-tool-policy-title:focus-visible {
+  outline: 2px solid var(--cb-accent);
+  outline-offset: 2px;
+}
+.cb-popover[data-part="tool-policy-info"] {
+  max-height: var(--radix-popover-content-available-height, 100dvh);
+  overflow-y: auto;
+}
+.cb-tool-policy-info {
+  width: min(288px, 100vw - 64px);
+  overflow-wrap: anywhere;
+  color: var(--cb-muted);
+}
+.cb-tool-policy-info strong {
+  font-size: var(--cb-type-small-size);
+  font-weight: 500;
+}
+.cb-tool-policy-info code {
+  display: block;
+  margin-top: var(--cb-space-1);
+  color: var(--cb-ink);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-body-size);
+  font-weight: 400;
+  line-height: var(--cb-type-body-line);
+}
+.cb-tool-policy-info p {
+  margin: var(--cb-space-2) 0 0;
+  white-space: pre-wrap;
+  font-size: var(--cb-type-prose-small-size);
+  line-height: var(--cb-type-prose-small-line);
+}
 .cb-tool-policy-text[data-check="none"] > .cb-tool-policy-note {
   padding-left: 0;
 }
@@ -1334,6 +1384,10 @@
    (20 for the 52 high prominent one); an icon-only button stays a square of the control height.
    Text fields pad their text 12 from the border. */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  button.cb-tool-policy-title {
+    min-inline-size: min(100%, var(--cb-touch-hit));
+    min-block-size: var(--cb-touch-hit);
+  }
   .cb-btn:not(.cb-icon-btn),
   .cb-btn[data-density="dense"]:not(.cb-icon-btn),
   .cb-chip,

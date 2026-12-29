@@ -281,9 +281,11 @@ test.describe("touch draft resizing", () => {
     });
     const remaining = () =>
       input.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    const height = () => input.evaluate((el) => el.clientHeight);
+    await expect.poll(height).toBe(120);
     await expect.poll(remaining).toBeLessThanOrEqual(1);
     await page.setViewportSize({ width: 402, height: 415 });
-    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    await expect.poll(height).toBe(72);
     await expect.poll(remaining).toBeLessThanOrEqual(1);
     await expect(input).toBeFocused();
     const suffix = "end".repeat(45);
@@ -295,7 +297,7 @@ test.describe("touch draft resizing", () => {
     });
     await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(36);
     await page.setViewportSize({ width: 402, height: 640 });
-    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeGreaterThan(100);
+    await expect.poll(height).toBe(120);
     await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(36);
   });
 

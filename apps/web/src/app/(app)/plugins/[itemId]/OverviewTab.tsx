@@ -231,9 +231,10 @@ function BundleSection({
           disabled={!canSwitch || busy}
           onChange={change}
         />
-        {status !== undefined && !status.locked && item.setup !== "install_failed" && (
-          <Text tone={status.tone}>{status.label}</Text>
-        )}
+        {status !== undefined &&
+          !status.locked &&
+          !status.enabled &&
+          item.setup !== "install_failed" && <Text tone={status.tone}>{status.label}</Text>}
         {lines.map((l) => (
           <Text
             key={l.text}

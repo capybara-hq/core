@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
-import { createAgent, OBJECT_ROW_MENU } from "./support/chat";
+import { createAgent, designZh, OBJECT_ROW_MENU } from "./support/chat";
 import { hydrated } from "./support/nav";
 import { signIn } from "./support/sign-in";
 
@@ -371,7 +371,8 @@ test("git marketplace: add a repository in the admin console -> refresh -> insta
   await page.goto(detail);
   await expect(page.getByText("v1.1.0", { exact: true })).toBeVisible();
   const status = page.getByRole("region", { name: P.bundle.title, exact: true });
-  await expect(status.getByText(P.status.enabled, { exact: true })).toBeVisible();
+  await expect(status.getByText(designZh("switch.on"), { exact: true })).toBeVisible();
+  await expect(status.getByText(P.status.enabled, { exact: true })).toHaveCount(0);
   await expect(bundleSwitch(page, "笔记")).toHaveAttribute("aria-checked", "true");
   await page.goto(`${detail}?tab=components`);
   await expect(orgSkills.getByText("notes-extra", { exact: true })).toBeVisible();

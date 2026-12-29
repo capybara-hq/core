@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -62,6 +63,49 @@ function latestIndex(values: (number | null)[], current: number | undefined): nu
 
 function fill(template: string, args: Record<string, string>): string {
   return Object.entries(args).reduce((s, [k, v]) => s.replace(`{${k}}`, v), template);
+}
+
+/** Keep both endpoints and leave at least 4 px between dates. Hidden labels remain
+ * measurable so font loads and changes to the widest label also update the spacing. */
+function TrendDates({ x, columns }: { x: TrendChartProps["x"]; columns: CSSProperties }) {
+  const axis = useRef<HTMLDivElement>(null);
+  const [step, setStep] = useState(1);
+  useLayoutEffect(() => {
+    const row = axis.current;
+    if (!row || !x.length) return;
+    const labels = Array.from(row.children);
+    const measure = () => {
+      const slot = row.getBoundingClientRect().width / labels.length;
+      if (!slot) return;
+      const widest = Math.max(...labels.map((label) => label.getBoundingClientRect().width));
+      setStep(Math.ceil((widest + 4) / slot));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(row);
+    for (const label of labels) observer.observe(label);
+    return () => observer.disconnect();
+  }, [x]);
+
+  return (
+    <div ref={axis} className="cb-trend-x" aria-hidden="true" style={columns}>
+      {x.map((pos, i) => {
+        const visible =
+          i === 0 || i === x.length - 1 || (i >= step && (x.length - 1 - i) % step === 0);
+        return (
+          <span
+            key={pos.key}
+            className="cb-trend-x-label"
+            data-part={visible ? "trend-chart-x" : undefined}
+            style={visible ? undefined : { visibility: "hidden" }}
+          >
+            {pos.label}
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 /**
@@ -146,8 +190,6 @@ export function TrendChart({
   };
 
   const columns = { gridTemplateColumns: `repeat(${Math.max(n, 1)}, minmax(0, 1fr))` };
-  // label every position, or every k-th from the last when they are many (they stay readable)
-  const step = Math.max(1, Math.ceil(n / 8));
 
   let tooltip: ReactNode = null;
   let liveText: ReactNode = null;
@@ -348,13 +390,7 @@ export function TrendChart({
         </div>
         {tooltip}
       </div>
-      <div className="cb-trend-x" aria-hidden="true" style={columns}>
-        {x.map((pos, i) => (
-          <span key={pos.key} className="cb-trend-x-label" data-part="trend-chart-x">
-            {(n - 1 - i) % step === 0 ? pos.label : ""}
-          </span>
-        ))}
-      </div>
+      <TrendDates x={x} columns={columns} />
       <div className="cb-sr-only" aria-live="polite" data-part="trend-chart-live">
         {liveText}
       </div>

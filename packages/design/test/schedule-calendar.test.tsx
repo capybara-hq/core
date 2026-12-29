@@ -379,6 +379,47 @@ describe("ScheduleCalendar keyboard", () => {
     expect(tabbable.map((b) => b.dataset.key)).toEqual(["i:r14"]);
   });
 
+  it("splits only a constrained range between the arrows and keeps its full accessible text", () => {
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const rangeLabel = "2026-12-28 – 2027-01-03";
+      const { container } = cal(
+        { rangeLabel, rangeLines: ["2026 – 2027", "12-28 – 01-03"], refreshing: true },
+        "en",
+      );
+      const slot = parts(container, "schedule-calendar-range")[0] as HTMLElement;
+      const label = within(slot).getByText(rangeLabel);
+      expect(slot.previousElementSibling?.getAttribute("aria-label")).toBe("Previous week");
+      expect(slot.nextElementSibling?.getAttribute("aria-label")).toBe("Next week");
+      vi.spyOn(label, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 180, 21));
+      const width = vi.spyOn(slot, "getBoundingClientRect");
+      width.mockReturnValue(new DOMRect(0, 0, 120, 44));
+      act(resize);
+      expect(within(slot).getByText("2026 – 2027").parentElement?.getAttribute("aria-hidden")).toBe(
+        "true",
+      );
+      expect(within(slot).getByText("12-28 – 01-03")).toBeTruthy();
+      expect(within(slot).getByText(rangeLabel)).toBe(label);
+      expect(grid(container).getAttribute("aria-label")).toBe(rangeLabel);
+      width.mockReturnValue(new DOMRect(0, 0, 180, 44));
+      act(resize);
+      expect(within(slot).queryByText("2026 – 2027")).toBeNull();
+      expect(live(container)).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("announces a new range label in the polite live region", () => {
     const p = props();
     const view = (q: ScheduleCalendarProps) => (
@@ -643,7 +684,7 @@ describe("ScheduleCalendar states", () => {
     expect(parts(grid(container), "schedule-calendar-block").length).toBeGreaterThan(0);
   });
 
-  it("refreshing: a spinner beside the range label", () => {
+  it("refreshing: a spinner in the toolbar", () => {
     const { container } = cal({ refreshing: true });
     expect(container.querySelector('[data-part="schedule-calendar-refreshing"]')).not.toBeNull();
   });

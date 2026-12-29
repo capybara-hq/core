@@ -860,6 +860,38 @@
 .cb-status-page-action {
   margin-top: 12px;
 }
+.cb-status-page[data-standalone] {
+  padding-block: clamp(48px, 16vh, 144px) 24px;
+  text-wrap: balance;
+}
+.cb-status-page[data-standalone] .cb-status-page-action {
+  max-width: 100%;
+  margin-block-start: 4px;
+}
+.cb-status-page[data-standalone] .cb-btn {
+  position: relative;
+  min-width: 64px;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  margin-block: 8px;
+  padding: 3px 12px;
+  font-size: var(--cb-type-body-size);
+  line-height: 20px;
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  .cb-status-page[data-standalone] .cb-btn {
+    font-size: var(--cb-type-small-size);
+  }
+}
+/* Extend the hit area into the reserved margins for a 44px target. */
+.cb-status-page[data-standalone] .cb-btn::after {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  height: var(--cb-touch-hit);
+  transform: translateY(-50%);
+}
 /* Actions stacked full width on compact (responsive system spec §3.5): a StatusPage's actions one
    under another, an OnboardingPage step's action on its own line under the step's text. */
 @media not all and (min-width: 600px) {
@@ -1706,6 +1738,20 @@ a.cb-object-name:hover {
 }
 .cb-callout > svg {
   flex: none;
+}
+/* Keep the icon beside the first line even when the message wraps or contains a stack. */
+.cb-callout:not([data-framed="false"]):not(:has(> .cb-callout-actions)) > svg {
+  align-self: flex-start;
+  margin-block-start: calc((var(--cb-type-body-line) - 16px) / 2);
+}
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Let the consent label use half the stack gap on each side without enlarging its square. */
+  .cb-callout[data-tone="warn"] > .cb-callout-text > .cb-stack > .cb-check {
+    min-block-size: var(--cb-touch-hit);
+    box-sizing: border-box;
+    padding-block: calc((var(--cb-touch-hit) - var(--cb-type-body-line)) / 2);
+    margin-block: calc(-1 * var(--cb-space-1));
+  }
 }
 .cb-callout[data-tone="info"] > svg {
   color: var(--cb-faint);
@@ -2890,6 +2936,9 @@ li:first-child > .cb-ld-row {
   margin-bottom: var(--cb-space-2);
 }
 @media not all and (min-width: 600px) {
+  .cb-template[data-template="TracePage"] .cb-stat-card {
+    padding-inline: clamp(var(--cb-space-2), 6%, var(--cb-space-3));
+  }
   .cb-trace[data-open="true"] > .cb-trace-waterfall,
   .cb-trace[data-open="false"] > .cb-trace-detail {
     display: none;

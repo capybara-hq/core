@@ -376,7 +376,9 @@ describe("the kernel is starting (ruling R2)", () => {
   it("refreshes every 3 s for 60 s, then offers 重试", async () => {
     vi.useFakeTimers();
     render(intl(<KernelStarting />));
-    expect(screen.getByText(zh.errors.page.starting, { selector: "h2" })).toBeTruthy();
+    const heading = screen.getByRole("heading", { level: 1, name: zh.errors.page.starting });
+    expect(screen.getByText(zh.errors.page.starting)).toBe(heading);
+    expect(screen.getByText(zh.errors.page.startingDescription)).toBeTruthy();
     expect(document.querySelector('[data-template="StatusPage"][data-kind="maintenance"]')).toBe(
       document.querySelector('[data-template="StatusPage"]'),
     );
@@ -388,8 +390,15 @@ describe("the kernel is starting (ruling R2)", () => {
     act(() => vi.advanceTimersByTime(9_000));
     expect(router.refresh).toHaveBeenCalledTimes(20);
     const retry = screen.getByRole("button", { name: zh.errors.page.retry });
+    expect(screen.getByText(zh.errors.page.starting)).toBe(heading);
+    expect(screen.getByText(zh.errors.page.startingStill)).toBeTruthy();
+    expect(retry.closest('[data-stack="true"]')).toBeNull();
     act(() => retry.click());
     expect(router.refresh).toHaveBeenCalledTimes(21);
+    expect(screen.queryByRole("button", { name: zh.errors.page.retry })).toBeNull();
+    expect(screen.getByText(zh.errors.page.startingDescription)).toBeTruthy();
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(router.refresh).toHaveBeenCalledTimes(22);
   });
 });
 

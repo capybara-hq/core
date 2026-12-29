@@ -53,3 +53,31 @@ describe("touch rows", () => {
     expect(under(templates, null, ".cb-item-list-row")?.["min-height"]).toBe("var(--cb-row-roomy)");
   });
 });
+
+describe("callout layout", () => {
+  it("aligns the icon to the first body line in framed callouts without actions", () => {
+    expect(
+      under(
+        templates,
+        null,
+        '.cb-callout:not([data-framed="false"]):not(:has(> .cb-callout-actions)) > svg',
+      ),
+    ).toMatchObject({
+      "align-self": "flex-start",
+      "margin-block-start": "calc((var(--cb-type-body-line) - 16px) / 2)",
+    });
+  });
+
+  it("enlarges the consent label on touch only and keeps the checkbox square small", () => {
+    const label = '.cb-callout[data-tone="warn"] > .cb-callout-text > .cb-stack > .cb-check';
+    expect(under(templates, null, label)).toBeUndefined();
+    expect(under(templates, MOBILE_SIZE_QUERY, label)).toMatchObject({
+      "min-block-size": "var(--cb-touch-hit)",
+      "padding-block": "calc((var(--cb-touch-hit) - var(--cb-type-body-line)) / 2)",
+    });
+    expect(under(parseCss(css("controls.css")), null, ".cb-box")).toMatchObject({
+      width: "14px",
+      height: "14px",
+    });
+  });
+});

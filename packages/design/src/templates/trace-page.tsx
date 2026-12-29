@@ -1,10 +1,11 @@
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { IconButton } from "../controls/index";
 import { SkeletonGroup, SkeletonText } from "../display/index";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 import { Body, type PageHeaderProps } from "../shell/index";
 import { useRegisterShellPage } from "../shell/shell-page";
+import { useSizeClass } from "../shell/size-class";
 import { LoadingCards, LoadingStats, loadingHeader, TemplateFrame, TemplateHead } from "./frame";
 
 /** Waterfall rows and stat slots a loading trace page draws when it is not told how many (§5.11). */
@@ -62,6 +63,33 @@ export function TracePage({
 }) {
   const t = useDesignT();
   const isOpen = open === true;
+  const compact = useSizeClass() === "compact";
+  const list = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const previous = useRef({ compact, isOpen });
+  const hiddenFocus = useRef(false);
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { compact, isOpen };
+    const active = document.activeElement;
+    const lostFocus = hiddenFocus.current && active === document.body;
+    hiddenFocus.current = false;
+    const resized = before.compact !== compact && isOpen;
+    const listFocused = list.current?.contains(active) || lostFocus;
+    const detailFocused =
+      active === panel.current ||
+      panel.current?.querySelector(".cb-trace-back")?.contains(active) ||
+      lostFocus;
+    const opened = compact && isOpen && !before.isOpen;
+    const closed = compact && !isOpen && before.isOpen;
+    if (opened || (resized && compact && listFocused)) {
+      panel.current?.focus();
+    } else if (closed || (resized && !compact && detailFocused)) {
+      const tree = list.current?.querySelector<HTMLElement>('[role="tree"]');
+      tree?.focus({ preventScroll: true });
+      tree?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [compact, isOpen]);
   const back = useRef(onBack);
   back.current = onBack;
   const shellBack = useCallback(() => back.current?.(), []);
@@ -73,11 +101,32 @@ export function TracePage({
         {loading && !known ? <LoadingStats count={loading.stats ?? LOADING_STATS} /> : null}
       </TemplateHead>
       <Body layout="single" width="content">
-        <div className="cb-trace" data-open={isOpen ? "true" : "false"}>
-          <div className="cb-trace-waterfall">
+        <div
+          className="cb-trace"
+          data-open={isOpen ? "true" : "false"}
+          onBlurCapture={(event) => {
+            // CSS may hide the focused pane before the media query subscription runs.
+            const pane = event.target.closest(".cb-trace-waterfall, .cb-trace-back");
+            hiddenFocus.current =
+              !event.relatedTarget && !!pane && getComputedStyle(pane).display === "none";
+          }}
+        >
+          <div ref={list} className="cb-trace-waterfall">
             {loading ? <LoadingWaterfall rows={loading.spans ?? LOADING_SPANS} /> : waterfall}
           </div>
-          <div className="cb-trace-detail">
+          <section
+            ref={panel}
+            className="cb-trace-detail"
+            aria-label={compact && isOpen && onBack ? t("waterfall.detail") : undefined}
+            tabIndex={isOpen ? -1 : undefined}
+            onKeyDown={(e) => {
+              if (compact && isOpen && onBack && e.key === "Escape" && !e.defaultPrevented) {
+                e.preventDefault();
+                e.stopPropagation();
+                onBack();
+              }
+            }}
+          >
             {onBack ? (
               <div className="cb-trace-back" data-part="back-bar">
                 <IconButton
@@ -89,7 +138,7 @@ export function TracePage({
               </div>
             ) : null}
             {loading ? <LoadingCards count={1} /> : detail}
-          </div>
+          </section>
         </div>
       </Body>
     </>

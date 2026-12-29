@@ -208,7 +208,11 @@ function ToolScopeActions({
   const t = useDesignT();
   const actionOrder = useActionOrder();
   return (
-    <div className="cb-hcard-actions" data-stack={stackActions(scopes.length + 1)}>
+    <div
+      className="cb-hcard-actions"
+      data-stack={stackActions(scopes.length + 1)}
+      data-scope-grid={scopes.length === 3 || undefined}
+    >
       {actionOrder(
         scopes.map((scope, i) => (
           <ScopeChoice

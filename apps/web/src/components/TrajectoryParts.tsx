@@ -12,8 +12,9 @@ import {
   Text,
 } from "@capybara-hq/design";
 import { useLocale, useTranslations } from "next-intl";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { Link } from "../i18n/navigation";
+import { useHashItem } from "../lib/hash-item";
 import type { PersonRef } from "../lib/people";
 import { toolLabelOfKey, toolLabelText } from "../lib/tool-label";
 import {
@@ -90,19 +91,51 @@ function useRecordedCost(): (cost: UsageCost | null) => string {
   };
 }
 
+/** Only opened spans create history entries. Browsing or closing keeps the active row. */
+export function useTrajectorySpan(sources: ReadonlyMap<string, SpanSource>) {
+  const hash = useHashItem("span");
+  const id = hash.id !== null && sources.has(hash.id) ? hash.id : null;
+  const [cursor, navigate] = useState<string | null>(null);
+  const close = () => {
+    // A deep link can open a span before the user has moved through the tree.
+    if (id !== null) navigate(id);
+    hash.close();
+  };
+  const open = (next: string) => {
+    // Browser Back bypasses close, including after a wide trace becomes compact.
+    navigate(next);
+    hash.open(next);
+  };
+  return { open, isOpen: id !== null, close, navigate, selected: id ?? cursor };
+}
+
 /** Header metrics cover the loaded runs. */
 export function useTrajectoryMetrics(runs: TrajectoryRun[]): MetricProps[] {
   const t = useTranslations("trajectories.detail.metrics");
   const recordedCost = useRecordedCost();
   const tokens = runs.reduce((n, r) => n + usageTotal(r.totals.usage), 0);
   const cost = sumUsageCosts(runs.map((run) => run.totals.cost));
+  const unpriced =
+    cost.unpricedTokens > 0 &&
+    cost.historicalUnknownTokens === 0 &&
+    Object.keys(cost.amounts).length === 0;
+  const price = unpriced ? (
+    <Stack gap={4}>
+      {t("unknownCost")}
+      <Text variant="small" tone="muted">
+        {t("unpricedSummary", { count: cost.unpricedTokens })}
+      </Text>
+    </Stack>
+  ) : (
+    recordedCost(runs.length === 0 ? null : cost)
+  );
   const calls = runs.reduce((n, r) => n + r.totals.modelCalls + r.totals.toolCalls, 0);
   const durations = runs.flatMap((r) =>
     r.totals.durationMs === null ? [] : [r.totals.durationMs],
   );
   return [
     { label: t("tokens"), value: grouped.format(tokens) },
-    { label: t("cost"), value: recordedCost(runs.length === 0 ? null : cost) },
+    { label: t("cost"), value: price },
     { label: t("calls"), value: grouped.format(calls) },
     {
       label: t("duration"),

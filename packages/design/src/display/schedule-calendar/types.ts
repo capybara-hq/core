@@ -60,6 +60,8 @@ export type ScheduleCalendarProps = {
   onRange(range: "week" | "month"): void;
   /** Range label (e.g. "2026-11-09 – 11-15" / "2026-11"): toolbar label, grid name, and live text. */
   rangeLabel: string;
+  /** Optional visual alternative when the full label does not fit between the arrows. */
+  rangeLines?: readonly [string, string];
   /** Org admins only: mine / all scope switcher. */
   scope?: {
     value: "mine" | "all";

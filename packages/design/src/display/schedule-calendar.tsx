@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton } from "../controls/button";
 import { Icon } from "../icons/icon";
 import { Menu, type MenuItem } from "../overlays/menus";
@@ -15,6 +15,44 @@ export type {
   ScheduleCalendarProps,
   ScheduleCalendarState,
 } from "./schedule-calendar/types";
+
+function CalendarRange({
+  rangeLabel,
+  rangeLines,
+}: Pick<ScheduleCalendarProps, "rangeLabel" | "rangeLines">) {
+  const slot = useRef<HTMLSpanElement>(null);
+  const label = useRef<HTMLSpanElement>(null);
+  const [compact, setCompact] = useState(false);
+  const canSplit = !!rangeLines;
+  useLayoutEffect(() => {
+    const available = slot.current;
+    const full = label.current;
+    if (!canSplit || !available || !full) return;
+    // Keep the full text in flow to measure font and width changes in either layout.
+    const measure = () =>
+      setCompact(full.getBoundingClientRect().width > available.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(available);
+    observer.observe(full);
+    return () => observer.disconnect();
+  }, [canSplit]);
+  const lines = compact && rangeLines;
+  return (
+    <span className="cb-scal-range" data-part="schedule-calendar-range" ref={slot}>
+      <span className="cb-scal-full" data-split={canSplit ? String(compact) : undefined}>
+        <span ref={label}>{rangeLabel}</span>
+      </span>
+      {lines ? (
+        <span className="cb-scal-lines" aria-hidden="true">
+          <span>{lines[0]}</span>
+          <span>{lines[1]}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
 
 /**
  * The calendar of scheduled task runs (spec §6.40; scheduled tasks calendar design §4, §6, §7):
@@ -78,6 +116,7 @@ export function ScheduleCalendar(props: ScheduleCalendarProps) {
           icon={<Icon name="chevron-left" />}
           onClick={() => onNavigate("prev")}
         />
+        <CalendarRange {...props} />
         <IconButton
           label={t(
             view === "month" && range !== "agenda"
@@ -87,16 +126,13 @@ export function ScheduleCalendar(props: ScheduleCalendarProps) {
           icon={<Icon name="chevron-right" />}
           onClick={() => onNavigate("next")}
         />
-        <span className="cb-scal-range" data-part="schedule-calendar-range">
-          {rangeLabel}
-        </span>
         {refreshing ? (
           <span
             className="cb-scal-spin"
             data-part="schedule-calendar-refreshing"
             aria-hidden="true"
           >
-            <Icon name="spinner" size={14} />
+            <Icon name="spinner" size={12} />
           </span>
         ) : null}
         <span className="cb-scal-tools-end">

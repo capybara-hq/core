@@ -2,9 +2,21 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DesignProvider, formatSpanDuration, type Span, SpanWaterfall } from "../src/index";
+import {
+  DesignProvider,
+  formatSpanDuration,
+  type Span,
+  SpanWaterfall,
+  TracePage,
+} from "../src/index";
 
-afterEach(cleanup);
+import { renderAtClass } from "./width";
+
+const originalMedia = window.matchMedia;
+afterEach(() => {
+  cleanup();
+  window.matchMedia = originalMedia;
+});
 
 const wrap = (ui: React.ReactElement, locale: "zh" | "en" = "zh") =>
   render(<DesignProvider locale={locale}>{ui}</DesignProvider>);
@@ -64,6 +76,97 @@ function Controlled({ onSelect }: { onSelect?: (id: string) => void }) {
     />
   );
 }
+
+function Trace() {
+  const [cursor, setCursor] = useState("r");
+  const [open, setOpen] = useState<string | null>(null);
+  return (
+    <TracePage
+      header={{ title: "Trace", path: [] }}
+      open={open !== null}
+      onBack={() => setOpen(null)}
+      waterfall={
+        <SpanWaterfall
+          spans={SPANS}
+          selectedId={open ?? cursor}
+          onNavigate={setCursor}
+          onSelect={setOpen}
+          labels={{ empty: "Empty" }}
+        />
+      }
+      detail={<section aria-label="Details">{open}</section>}
+    />
+  );
+}
+
+it("navigates without opening compact details, restores focus on return and selects immediately at 600px", async () => {
+  const user = userEvent.setup();
+  const { resize } = renderAtClass(599, <Trace />);
+  const tree = screen.getByRole("tree");
+  const detail = screen.getByRole("region", { name: "Details" });
+  const rows = within(tree).getAllByRole("treeitem");
+  const active = (i: number) => {
+    expect(document.activeElement).toBe(tree);
+    expect(tree.getAttribute("aria-activedescendant")).toBe(rows[i]?.id);
+    expect(rows[i]?.getAttribute("aria-selected")).toBe("true");
+  };
+  tree.focus();
+  await user.keyboard("{End}{ArrowUp}");
+  active(3);
+  expect(detail.textContent).toBe("");
+  await user.keyboard("{Home}{ArrowDown}");
+  active(1);
+  expect(detail.textContent).toBe("");
+  await user.keyboard("{Enter}");
+  expect(detail.textContent).toBe("s");
+  expect(document.activeElement).toBe(detail.closest(".cb-trace-detail"));
+  await user.keyboard("{Escape}");
+  active(1);
+  await user.keyboard(" ");
+  expect(detail.textContent).toBe("s");
+  await user.click(screen.getByRole("button", { name: "返回" }));
+  active(1);
+  await user.click(within(tree).getByText("approval"));
+  expect(detail.textContent).toBe("w");
+  await user.keyboard("{Escape}");
+  active(4);
+  resize(600);
+  await user.keyboard("{Home}");
+  expect(detail.textContent).toBe("r");
+  await user.keyboard("{ArrowDown}{Escape}");
+  expect(detail.textContent).toBe("s");
+});
+
+it("moves focus with the selected span across widths without stealing unrelated focus", async () => {
+  const user = userEvent.setup();
+  const { resize } = renderAtClass(
+    600,
+    <>
+      <button type="button">Other</button>
+      <Trace />
+    </>,
+  );
+  const tree = screen.getByRole("tree");
+  const detail = screen.getByRole("region", { name: "Details" });
+  tree.focus();
+  await user.keyboard("{ArrowDown}");
+  resize(599);
+  expect(document.activeElement).toBe(detail.closest(".cb-trace-detail"));
+  resize(600);
+  expect(document.activeElement).toBe(tree);
+  resize(599);
+  await user.keyboard("{Escape}");
+  expect(detail.textContent).toBe("");
+  expect(document.activeElement).toBe(tree);
+  resize(600);
+  await user.keyboard("{End}");
+  const other = screen.getByRole("button", { name: "Other" });
+  other.focus();
+  resize(599);
+  expect(document.activeElement).toBe(other);
+  resize(600);
+  expect(document.activeElement).toBe(other);
+});
 
 describe("SpanWaterfall", () => {
   it("tree 语义：每个 span 一行，层级、选中、状态与耗时", () => {

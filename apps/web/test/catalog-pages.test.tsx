@@ -1318,6 +1318,26 @@ describe("/plugins/extensions/[name]: the extension's own page", () => {
     },
   );
 
+  it.each(LOCALES)(
+    "only a reader without the switch needs the separate enabled status (%s)",
+    async (locale) => {
+      const p = msgs[locale].plugins;
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => item(),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+      });
+      await renderDetail({ locale, me: MEMBER });
+      const reader = await screen.findByRole("region", { name: p.bundle.title });
+      expect(within(reader).queryByRole("switch")).toBeNull();
+      expect(within(reader).getByText(p.status.enabled)).toBeTruthy();
+      cleanup();
+      await renderDetail({ locale });
+      expect((await bundleSwitch(locale, "crm")).getAttribute("aria-checked")).toBe("true");
+      const status = screen.getByRole("region", { name: p.bundle.title });
+      expect(within(status).queryByText(p.status.enabled)).toBeNull();
+    },
+  );
+
   it("a plugin the platform keeps on (not built in) says why its switch is locked", async () => {
     stubApi({
       [`GET ${ORG}/catalog/${ID}`]: () => item({ switchable: false }),

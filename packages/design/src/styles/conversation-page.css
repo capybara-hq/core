@@ -2850,6 +2850,14 @@ button.cb-property-row {
     min-height: 26px;
     max-height: min(20dvh, 140px);
   }
+  /* Keep the top line intact when a long draft follows its end caret. */
+  @supports (max-height: round(down, 140px, 1lh)) {
+    .cb-composer-input,
+    .cb-composer-editor .cb-composer-editor-placeholder,
+    .cb-composer-editor .cb-composer-editor-ghost {
+      max-height: round(down, min(20dvh, 140px), 1lh);
+    }
+  }
   .cb-composer-box > .cb-composer-editor {
     margin-bottom: 2px;
   }
@@ -3082,12 +3090,45 @@ button.cb-property-row {
     flex: 0 0 auto;
     width: 100%;
   }
+  /* Only the four standard tool decisions share rows. Measure the card, including in split view. */
+  .cb-hcard:has(> .cb-hcard-actions[data-scope-grid="true"]) {
+    container: tool-approval / inline-size;
+  }
+  .cb-hcard-actions[data-scope-grid="true"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: var(--cb-space-1);
+  }
+  .cb-hcard-actions[data-scope-grid="true"] > .cb-hcard-note {
+    grid-column: 1 / -1;
+    margin-left: 0;
+  }
+  .cb-hcard-actions[data-scope-grid="true"] > .cb-btn {
+    position: relative;
+    overflow: visible;
+    min-height: calc(var(--cb-touch-primary) - 2 * var(--cb-space-2));
+    margin-block: var(--cb-space-2);
+    padding: var(--cb-space-1) var(--cb-pad-default-y);
+    overflow-wrap: anywhere;
+  }
+  /* Extend the hit area through both 8px margins from inside the 1px border. */
+  .cb-hcard-actions[data-scope-grid="true"] > .cb-btn::before {
+    content: "";
+    position: absolute;
+    inset: -9px 0;
+  }
   .cb-tool-group > .cb-tool-line {
     width: 100%;
     min-height: var(--cb-touch-hit);
   }
   .cb-tool-group > .cb-tool-line > .cb-tool-label {
     flex: 1 1 auto;
+  }
+}
+
+@container tool-approval (min-width: 556px) {
+  .cb-hcard-actions[data-scope-grid="true"] {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 

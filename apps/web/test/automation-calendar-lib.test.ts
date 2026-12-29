@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   automationsSearch,
   automationsUrlOf,
+  calendarRangeLabels,
   collapsedState,
   collapsedWords,
   dayIn,
@@ -11,7 +12,6 @@ import {
   parseViewCookie,
   rangeBounds,
   rangeDays,
-  rangeLabel,
   refId,
   shiftDate,
   startOfDay,
@@ -143,9 +143,15 @@ describe("schedule calendar: ranges", () => {
   });
 
   it("labels a week by its days and a month by its year and month", () => {
-    expect(rangeLabel("week", "2026-11-12")).toBe("2026-11-09 – 11-15");
-    expect(rangeLabel("week", "2026-12-31")).toBe("2026-12-28 – 2027-01-03");
-    expect(rangeLabel("month", "2026-11-12")).toBe("2026-11");
+    expect(calendarRangeLabels("week", "2026-11-12")).toEqual({
+      rangeLabel: "2026-11-09 – 11-15",
+      rangeLines: ["2026", "11-09 – 11-15"],
+    });
+    expect(calendarRangeLabels("week", "2026-12-31")).toEqual({
+      rangeLabel: "2026-12-28 – 2027-01-03",
+      rangeLines: ["2026 – 2027", "12-28 – 01-03"],
+    });
+    expect(calendarRangeLabels("month", "2026-11-12")).toEqual({ rangeLabel: "2026-11" });
   });
 });
 

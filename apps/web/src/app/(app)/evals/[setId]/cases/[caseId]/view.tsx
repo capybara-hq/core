@@ -11,9 +11,9 @@ import {
   SpanDetail,
   useSpanLabels,
   useTrajectoryMetrics,
+  useTrajectorySpan,
 } from "../../../../../../components/TrajectoryParts";
 import type { EvalCaseDetail } from "../../../../../../lib/evals";
-import { useHashItem } from "../../../../../../lib/hash-item";
 import type { PersonRef } from "../../../../../../lib/people";
 import { retryOnMountOf } from "../../../../../../lib/query/client";
 import { evalCaseQuery, evalSetQuery } from "../../../../../../lib/query/evals";
@@ -78,10 +78,10 @@ function CaseTrajectory({
   const tt = useTranslations("trajectories.detail");
   const runs = detail.trajectory;
   const { spans, sources } = indexTrajectory(runs, useSpanLabels());
-  const metrics = useTrajectoryMetrics(runs);
   // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
-  const hashSpan = useHashItem("span");
-  const selected = hashSpan.id;
+  const hashSpan = useTrajectorySpan(sources);
+  const selected = hashSpan.selected;
+  const metrics = useTrajectoryMetrics(runs);
   const own = `run:${detail.case.sourceRunId}`;
   let selectedId: string | null;
   if (selected !== null && sources.has(selected)) {
@@ -101,7 +101,7 @@ function CaseTrajectory({
         title: t("case.title", { title: detail.case.title }),
         metrics,
       }}
-      open={hashSpan.id !== null && sources.has(hashSpan.id)}
+      open={hashSpan.isOpen}
       onBack={hashSpan.close}
       waterfall={
         <Stack gap={0}>
@@ -112,6 +112,7 @@ function CaseTrajectory({
             label={tt("waterfall")}
             spans={spans}
             selectedId={selectedId}
+            onNavigate={hashSpan.navigate}
             onSelect={hashSpan.open}
             labels={{ empty: tt("empty") }}
           />

@@ -3324,8 +3324,8 @@
         "name": "Tool",
         "policy": "Default policy"
       },
-      "hintManage": "Use the switch to enable or disable a tool. Hover a tool’s name to see its full name and description.",
-      "hintRead": "Hover a tool’s name to see its full name and description.",
+      "hintManage": "Use the switch to enable or disable a tool. Select a tool’s name to see its full name and description.",
+      "hintRead": "Select a tool’s name to see its full name and description.",
       "search": "Search tools",
       "noMatch": "No matching tools",
       "groups": {
@@ -4505,6 +4505,7 @@
         "costWithCoverage": "{amount} ({coverage})",
         "unpricedTokens": "{count, number} unpriced tokens",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
+        "unpricedSummary": "{count, number} unpriced tokens",
         "unknownCost": "Price unavailable",
         "tokens": "Total tokens",
         "cost": "Cost (est.)",

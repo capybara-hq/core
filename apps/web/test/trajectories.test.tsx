@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -503,6 +503,84 @@ describe("轨迹详情（TracePage）", () => {
     expect(within(list).queryByText("run · v3")).toBeNull();
     const kind = container.querySelector('[data-span="run:r1"] .cb-waterfall-kind');
     expect(kind?.textContent).toBe("运行");
+  });
+
+  it.each(["zh", "en"] as const)(
+    "shows unpriced token coverage below the trace price in %s",
+    async (locale) => {
+      const base = run();
+      base.totals.cost = { amounts: {}, unpricedTokens: 2240, historicalUnknownTokens: 0 };
+      stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([base])) });
+      const { container } = await renderRouteWithCache(
+        "/trajectories/c1",
+        {
+          ...NO_MEMBERS,
+          ...lastStubRoutes(),
+        },
+        { locale },
+      );
+      const metrics = within(container.querySelector('[data-part="stat-cards"]') as HTMLElement);
+      expect(metrics.getByText(msgs[locale].trajectories.detail.metrics.unknownCost)).toBeTruthy();
+      expect(
+        metrics.getByText(locale === "zh" ? "2,240 token 未定价" : "2,240 unpriced tokens"),
+      ).toBeTruthy();
+    },
+  );
+
+  it("restores the step on browser back after narrowing an open trace", async () => {
+    let compact = false;
+    const changes = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      get matches() {
+        return compact && query === "not all and (min-width: 600px)";
+      },
+      addEventListener: (_: string, fn: () => void) => changes.add(fn),
+      removeEventListener: (_: string, fn: () => void) => changes.delete(fn),
+    }));
+    window.history.replaceState(null, "", "/trajectories/c1");
+    stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run()])) });
+    await renderRouteWithCache("/trajectories/c1", { ...NO_MEMBERS, ...lastStubRoutes() });
+    const tree = await screen.findByRole("tree");
+    const step = within(tree).getAllByRole("treeitem")[1];
+    tree.focus();
+    await userEvent.setup().keyboard("{ArrowDown}");
+    expect(decodeURIComponent(window.location.hash)).toBe(`#span=${step?.dataset.span}`);
+    act(() => {
+      compact = true;
+      for (const notify of [...changes]) notify();
+    });
+    expect(document.activeElement?.classList.contains("cb-trace-detail")).toBe(true);
+    act(() => {
+      window.history.replaceState(null, "", "/trajectories/c1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(document.activeElement).toBe(tree);
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
+  });
+
+  it("keeps compact keyboard navigation usable for an unknown span hash", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      matches: query === "not all and (min-width: 600px)",
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    window.history.replaceState(null, "", "/trajectories/c1#span=missing");
+    stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run()])) });
+    await renderRouteWithCache("/trajectories/c1", { ...NO_MEMBERS, ...lastStubRoutes() });
+    const tree = await screen.findByRole("tree");
+    const step = within(tree).getAllByRole("treeitem")[1];
+    tree.focus();
+    const user = userEvent.setup();
+    await user.keyboard("{ArrowDown}");
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
+    expect(window.location.hash).toBe("#span=missing");
+    await user.keyboard("{Enter}");
+    expect(decodeURIComponent(window.location.hash)).toBe(`#span=${step?.dataset.span}`);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tree);
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
   });
 
   it("labels historical usage without a price", async () => {
