@@ -113,6 +113,11 @@ export type PendingAction = "approval" | "question" | "unknown";
 export interface ConversationGroup {
   /** Includes matching conversations beyond the current row page. */
   pendingActions?: PendingAction[];
+  /**
+   * Earliest expiry among the owner's live local start reviews across all matching rows.
+   * Independent of pendingActions. This display hint grants no authority.
+   */
+  localStartReview?: ConversationListRow["localStartReview"];
   key: string;
   location: Location;
   total: number;

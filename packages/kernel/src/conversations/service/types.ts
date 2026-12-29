@@ -59,6 +59,11 @@ export interface ConversationView {
    * the state the target last reported; null for every other kind.
    */
   external: ExternalConversationView | null;
+  /**
+   * Owner-only hint for a live local start review, separate from pendingActions.
+   * The remaining lifetime is a positive integer up to 600000 ms. It grants no authority.
+   */
+  localStartReview?: { remainingMs: number };
   accountId: string;
   title: string | null;
   /** Who wrote `title`: the title job, a rename, or nobody yet (UI refresh B). */
