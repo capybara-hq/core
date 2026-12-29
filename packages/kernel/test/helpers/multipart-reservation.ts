@@ -12,6 +12,7 @@ import { PluginDeploymentConfigLock } from "../../src/extensions/locks.js";
 import type { PersonalStorageIdentity } from "../../src/extensions/personal-storage.js";
 import type { CleanupReservation } from "../../src/extensions/storage-cleanup-policy.js";
 import { claimCases, delayChange, exerciseClaimWindow } from "./multipart-claim-window.js";
+import { heldClock } from "./multipart-config-pair.js";
 import { replica } from "./multipart-delivery.js";
 import { fixture, key, valid } from "./multipart-loopback.js";
 import { writerProgress } from "./multipart-writer.js";
@@ -98,8 +99,11 @@ async function checkModes(
     expect(trace).toEqual([exclusive]);
     await owner.create("text/plain");
     expect(trace).toEqual([exclusive, exclusive]);
-    owner.cancel();
-    await vi.waitFor(() => expect(terminal()?.releaseConfirmed).toBe(true), { interval: 2 });
+    {
+      using _clock = heldClock();
+      owner.cancel();
+      await vi.waitFor(() => expect(terminal()?.releaseConfirmed).toBe(true), { interval: 2 });
+    }
     expect(methods.mock.calls).toEqual([[], ["POST"], ["DELETE"]]);
     expect(trace).toEqual([
       exclusive,
@@ -201,10 +205,13 @@ export async function exerciseReservation(
               after.credential_generation === policy.credential_generation &&
               after.state === "enabled",
           ).toBe(true);
-          owner.cancel();
-          await vi.waitFor(() => expect(terminals[0]?.releaseConfirmed).toBe(true), {
-            interval: 2,
-          });
+          {
+            using _clock = heldClock();
+            owner.cancel();
+            await vi.waitFor(() => expect(terminals[0]?.releaseConfirmed).toBe(true), {
+              interval: 2,
+            });
+          }
           expect(methods.mock.calls).toEqual([["POST"], ["DELETE"], ["DELETE"]]);
         } else {
           await checkModes(cli, url, reservation, owner, () => terminals[0]);

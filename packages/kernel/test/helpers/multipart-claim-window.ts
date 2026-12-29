@@ -12,6 +12,7 @@ import {
 } from "../../src/extensions/storage-cleanup-policy.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { accountsFor } from "./identity.js";
+import { heldClock } from "./multipart-config-pair.js";
 import type { replica } from "./multipart-delivery.js";
 import { gate } from "./multipart-loopback.js";
 import { withdrawalProof } from "./multipart-withdraw-proof.js";
@@ -189,6 +190,7 @@ export async function exerciseClaimWindow(
     }
   });
   let preparation: Promise<void> | undefined;
+  let clock: ReturnType<typeof heldClock> | undefined;
   try {
     await owner.create("text/plain");
     if (withdraw) {
@@ -202,11 +204,15 @@ export async function exerciseClaimWindow(
     if (!prior || prior.epoch !== policy.epoch) throw Error("Stale cleanup epoch");
     expect(prior.state).toBe(withdraw ? "whole" : "enabled");
     notices.pause();
+    const crossPeriod = scenario === "claim-withdraw-prepare-private";
+    // Keep real clocks only while align(true) intentionally proves a superseded proof lapses.
+    if (!crossPeriod) clock = heldClock();
     owner.cancel();
     if (alignment) {
-      preparation = alignment.align(scenario === "claim-withdraw-prepare-private");
+      preparation = alignment.align(crossPeriod);
       await Promise.race([preparation, finishing.promise]);
       if (!alignment.current()) throw Error("Withdrawal preparation ended without proof");
+      if (crossPeriod) clock = heldClock();
     }
     await Promise.race([held.promise, finishing.promise]);
     expect(capture.mock.calls).toEqual([["POST"], ["DELETE"]]);
@@ -267,6 +273,7 @@ export async function exerciseClaimWindow(
     expect(await attempts()).toEqual([]);
     return rollback;
   } finally {
+    clock?.[Symbol.dispose]();
     alignment?.stop();
     resume.open();
     refresh.open();

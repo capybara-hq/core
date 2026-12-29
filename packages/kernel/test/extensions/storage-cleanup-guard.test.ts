@@ -305,3 +305,33 @@ it.each(["renew", "watchdog", "shutdown"] as const)(
     expect(close).toHaveBeenCalledOnce();
   },
 );
+
+it("does not regress a newer claim proof when an earlier refresh resolves late", async () => {
+  const f = fixture();
+  await f.guard.start();
+  const slowRefresh = gate();
+  const nextRefresh = gate();
+  let checkCount = 0;
+  f.verify.mockImplementation(async (claim: boolean) => {
+    if (claim) return;
+    checkCount++;
+    if (checkCount === 2) await slowRefresh.promise;
+    else if (checkCount >= 3) await nextRefresh.promise;
+  });
+  f.guard.cancel();
+  await f.guard.read();
+  await vi.advanceTimersByTimeAsync(50);
+  expect(checkCount).toBe(2);
+  await vi.advanceTimersByTimeAsync(25);
+  await f.guard.before("DELETE");
+  slowRefresh.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(80);
+  expect(f.guard.signal.aborted).toBe(false);
+  expect(() => f.guard.ready("DELETE")).not.toThrow();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(f.guard.signal.aborted).toBe(true);
+  f.guard.finish(true);
+  nextRefresh.resolve();
+});
