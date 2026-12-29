@@ -491,10 +491,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       : `<figure class="r-reason" data-part="reason"><figcaption class="r-muted r-small" data-part="reason-label">智能体的理由</figcaption><blockquote class="r-reason-text" data-part="reason-text">${esc(X.reason)}</blockquote></figure>`;
     const lead = `<div class="r-small" data-part="command-reason">${esc(scope ? X.scopeLead : X.lead)}</div>`;
     const facts = scope
-      ? `<dl class="r-facts" data-part="facts">${X.facts
+      ? `<dl class="r-approval-facts" data-part="facts">${X.facts
           .map(
             (f) =>
-              `<div class="r-fact"><dt class="r-fact-k" data-part="fact-label">${esc(f.label)}</dt>${f.values.map((v) => `<dd class="r-fact-v" data-part="fact-value">${esc(v)}</dd>`).join("")}</div>`,
+              `<div class="r-approval-fact"><dt class="r-approval-fact-k" data-part="fact-label">${esc(f.label)}</dt>${f.values.map((v) => `<dd class="r-approval-fact-v" data-part="fact-value">${esc(v)}</dd>`).join("")}</div>`,
           )
           .join("")}</dl>`
       : "";
@@ -516,8 +516,8 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const D = X.directory;
     const head = `<div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">智能体想写入这个文件，允许吗？</strong><span class="r-muted r-small">Write</span>${toolKey("Write")}</div>`;
     const lead = `<div class="r-small" data-part="command-reason">${esc(D.lead)}</div>`;
-    const facts = `<dl class="r-facts" data-part="facts"><div class="r-fact"><dt class="r-fact-k" data-part="fact-label">${esc(X.facts[0].label)}</dt><dd class="r-fact-v" data-part="fact-value">${esc(D.path)}</dd></div></dl>`;
-    const cmd = `<figure class="r-codeblock" data-framed="false" data-part="code-block"><figcaption class="r-codeblock-lang">路径</figcaption><pre>${esc(D.file)}</pre></figure>`;
+    const facts = `<dl class="r-approval-facts" data-part="facts"><div class="r-approval-fact"><dt class="r-approval-fact-k" data-part="fact-label">${esc(X.facts[0].label)}</dt><dd class="r-approval-fact-v" data-part="fact-value">${esc(D.path)}</dd></div></dl>`;
+    const cmd = `<figure class="r-codeblock" data-framed="false" data-part="code-block"><figcaption class="r-codeblock-title">路径</figcaption><pre>${esc(D.file)}</pre></figure>`;
     const actions = `<div class="r-card-actions">${btn(D.allow, "primary")}${btn("拒绝", "default")}</div>`;
     const hint = `<div class="r-muted r-small" data-part="scope-hint">${esc(D.hint)}</div>`;
     return `<div class="r-card" data-pending role="group" aria-label="智能体想写入这个文件，允许吗？">${head}${lead}${facts}${cmd}${actions}${hint}</div>`;
@@ -558,7 +558,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return `<div class="r-tline">${icon("x", 12)}<span class="r-tlabel">${esc(W.who)} 拒绝了 ${esc(W.denied.tool)} <span class="r-faint">${esc(W.denied.toolKey)}</span><span class="r-muted"> · 「${esc(W.denied.reason)}」</span><span class="r-faint"> · ${esc(W.denied.at)}</span></span></div>`;
     if (String(o.state).startsWith("secure-input")) return secureInput(o);
     const scopes = o.state === "pending-once" ? ["once"] : A.scopes;
-    const head = `<div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>需要你批准</strong><span class="r-muted r-small">${esc(A.tool)}</span>${toolKey(A.toolKey)}</div>`;
+    const head = `<div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">需要你批准</strong><span class="r-muted r-small">${esc(A.tool)}</span>${toolKey(A.toolKey)}</div>`;
     const summary =
       o.state === "pending-summary" ? `<div class="r-small" data-part="summary">${esc(A.summary)}</div>` : "";
     const args = `<div class="r-args">${kv(A.args, " r-kv-capped")}<button class="r-linkbtn r-small">查看完整输入</button></div>`;
@@ -588,7 +588,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       const host = `<div class="r-net-hosts"><span class="r-net-host"><code class="r-code">${esc(N.privateHost)}</code></span></div>`;
       const allow = `<span class="r-choice">${btn("在这台设备上允许", "primary")}<span class="r-muted r-small" data-part="scope-hint">从下一条命令起生效</span></span>`;
       const actions = `<div class="r-card-actions" data-hints>${allow}${btn("拒绝", "default")}</div>`;
-      return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>这条命令访问内网地址时被拦下了，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
+      return `<div class="r-card" data-pending data-variant="private" role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">${title}</strong></div><div>这条命令访问内网地址时被拦下了，需要你允许。</div><pre class="r-net-cmd">${esc(N.privateCommand)}</pre>${host}${actions}</div>`;
     }
     // a private address decided: remembered on the device (the person), or this run only (the
     // review model or Full access)
@@ -633,7 +633,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
           ? choice("加入此设备的列表", "primary", "下次使用这台设备时生效")
           : once;
     const actions = `<div class="r-card-actions" data-hints>${choices}${btn("拒绝", "default")}</div>`;
-    return `<div class="r-card" data-pending role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong>${title}</strong></div><div>${body}</div><pre class="r-net-cmd">${esc(N.command)}</pre>${hosts}${actions}</div>`;
+    return `<div class="r-card" data-pending role="group"><div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">${title}</strong></div><div>${body}</div><pre class="r-net-cmd">${esc(N.command)}</pre>${hosts}${actions}</div>`;
   }
 
   // Network facts (spec §6.16.11a): the org and address layers, one info callout each.
