@@ -22,18 +22,20 @@ import {
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { conversationTopic } from "../../src/conversations/event-log.js";
+import { conversationTopic, EventLog } from "../../src/conversations/event-log.js";
 import {
   EXTERNAL_CALL_JOBS,
   externalCallJob,
 } from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
+import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
 import {
   callLocalReadProvider,
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
-import { stopInTx } from "../../src/conversations/external/service/writes.js";
+import { sendInTx, stopInTx } from "../../src/conversations/external/service/writes.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -1752,8 +1754,13 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
       FROM capybara.conversations WHERE ${id}`.execute(reader.db);
     expect(await read(), "unattributed failure cannot settle Stop").toBeNull();
 
+    await sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
+      SELECT org_id,id,last_seq+2,'external_turn',${JSON.stringify({ ...terminal.payload, treeId: randomUUID() })}::jsonb
+      FROM capybara.conversations WHERE ${id}`.execute(reader.db);
+    expect(await read(), "a different tree cannot settle the claimed turn").toBeNull();
+
     // Another Stop can target a queued interrupt before it has a host decision.
-    await sql`${conversation} SET last_seq=last_seq+2 WHERE ${id}`.execute(reader.db);
+    await sql`${conversation} SET last_seq=last_seq+3 WHERE ${id}`.execute(reader.db);
     await sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
       SELECT org_id,id,last_seq,'external_user_message',${JSON.stringify({ messageId: randomUUID(), text: "next", interrupt: true, deliverySeq: 2 })}::jsonb
       FROM capybara.conversations WHERE ${id}`.execute(reader.db);
@@ -1763,6 +1770,85 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
   expect(await stopIntents(db, conversationId), "rollback").toEqual([]);
   expect(await latestLaunch(conversationId)).toEqual(evidence);
   expect(received).toHaveLength(1);
+});
+
+it("settles Stop on a definitively dropped interrupt and fences a late admission", async () => {
+  const { launch, conversationId, terminal, append, first, url, received, delivered } =
+    await firstExchange();
+  const { accountId, deviceId, placementId, service } = launch;
+  const evidence = await latestLaunch(conversationId);
+  if (!evidence) throw Error("Missing launch");
+  const reader = a.app.get(KernelDb);
+  const eventLog = a.app.get(EventLog);
+  const outbox = a.app.get(OutboxService);
+  const input = { text: "interrupt", interrupt: true };
+  const { messageId, seq } = await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      // Drive the send's drop ourselves, without racing a real send worker.
+      const { event } = await sendInTx(
+        { db: reader, eventLog, outbox: { add: async () => true } },
+        orgId,
+        conversationId,
+        accountId,
+        input,
+      );
+      if (event.type !== "external_user_message") throw Error("Missing send");
+      await relayStop(a, conversationId);
+      const stop = { orgId, conversationId, call: "stop" as const, seq: event.seq };
+      expect(await stoppedTurnFinished(reader, stop)).toBe(false);
+      await dropDeliveryTx(
+        reader,
+        eventLog,
+        outbox,
+        { orgId, conversationId, call: "send", seq: 2 },
+        2,
+      );
+      expect(await stoppedTurnFinished(reader, stop)).toBe(true);
+      await relayStop(a, conversationId);
+      expect(await stopIntents(reader.db, conversationId)).toEqual([
+        { message_seq: String(event.seq), click_seq: null },
+      ]);
+      return { messageId: event.payload.messageId, seq: event.seq };
+    }),
+  );
+  await expect(
+    withOrgScope(orgId, () =>
+      b.app
+        .get(LocalAdmissions)
+        .prepare(
+          { orgId, accountId, deviceId, call: null },
+          service,
+          placementId,
+          evidence.instance_id,
+          Buffer.from(JSON.stringify({ op: "send", conversationId, messageId, ...input })),
+          { conversationId, call: "send", messageId },
+        ),
+    ),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+  await append([terminal], b);
+  const sent = await first({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "next", clientMessageId: randomUUID() },
+  });
+  expect(sent.statusCode, sent.body).toBe(202);
+  await waitFor(() => delivered(3), 30000, "turn after dropped interrupt");
+  const next = received[1];
+  if (next?.action.kind !== "turn") throw Error("Missing next turn");
+  const turnId = next.action.messageId;
+  await withOrgScope(orgId, () =>
+    b.app
+      .get(ExternalConversationsService)
+      .setExternalState("local-agents", { orgId, conversationId, state: "running" }, () => {}),
+  );
+  await checkLocalRead(b, launch, async (source, read) => {
+    expect(await read()).toMatchObject({ turnId });
+    await relayStop(b, conversationId);
+    expect(await stoppedTurnFinished(source, { orgId, conversationId, call: "stop", seq })).toBe(
+      true,
+    );
+    expect(await read()).toBeNull();
+  });
 });
 
 it("reads verified idle and pins the next turn across replicas despite a late completion", async () => {

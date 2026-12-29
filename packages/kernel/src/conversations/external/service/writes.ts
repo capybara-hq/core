@@ -380,7 +380,7 @@ export async function stopInTx(
     await sql`
       DELETE FROM capybara.local_stop_intents s
       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
-        AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
+        AND NOT s.undispatched AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
     `.execute(db.db);
     await sql`
       INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, click_seq)

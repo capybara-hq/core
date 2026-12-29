@@ -685,7 +685,8 @@ export interface LocalStopIntentsTable {
   org_id: string;
   conversation_id: string;
   message_seq: Int8;
-  click_seq: Int8;
+  click_seq: ColumnType<string | null, number | string | null, number | string | null>;
+  undispatched: Generated<boolean>;
 }
 
 /** 0006_conversations.sql: append-only conversation event log. */

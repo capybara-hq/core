@@ -37,7 +37,7 @@ async function settledInput(db: KernelDb, who: LocalOwner, treeId: string) {
       )
       AND NOT EXISTS (
         SELECT 1 FROM capybara.local_stop_intents s
-        WHERE s.org_id=c.org_id AND s.conversation_id=c.id
+        WHERE s.org_id=c.org_id AND s.conversation_id=c.id AND NOT s.undispatched
           AND NOT ${stoppedTurnFinishedAt(who.orgId, who.conversationId, sql`s.click_seq`)}
       )
       AND NOT EXISTS (

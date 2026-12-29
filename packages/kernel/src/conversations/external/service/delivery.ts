@@ -16,6 +16,7 @@ import {
   isLocalAnswerDecisionDeliverable,
   localReceipt,
   precheckLocalMessage,
+  recordUndispatchedSend,
   stoppedTurnFinished,
 } from "./delivery-local.js";
 import {
@@ -493,7 +494,8 @@ export async function dropDeliveryTx(
       .where("closed_at", "is", null)
       .where("expires_at", "<=", sql<Date>`clock_timestamp()`)
       .execute();
-  if (d.call === "send") await markDeliveredTx(db, outbox, d, seq);
+  if (d.call === "send" && (await markDeliveredTx(db, outbox, d, seq)))
+    await recordUndispatchedSend(db, d, seq);
   const row = await db
     .selectFrom("conversations")
     .select("id")

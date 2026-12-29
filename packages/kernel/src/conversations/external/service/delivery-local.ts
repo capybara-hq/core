@@ -40,17 +40,27 @@ export function stoppedTurnFinishedAt(
 ) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM (
-      SELECT input.payload->>'messageId' AS message_id
+      SELECT input.seq, input.payload->>'messageId' AS message_id
       FROM capybara.conversation_events input
       WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
         AND input.type='external_user_message' AND input.seq<=${seq}
       ORDER BY input.seq DESC LIMIT 1
     ) clicked
     WHERE EXISTS (
+      SELECT 1 FROM capybara.local_stop_intents dropped
+      WHERE dropped.org_id=${orgId} AND dropped.conversation_id=${conversationId}
+        AND dropped.message_seq=clicked.seq AND dropped.undispatched
+    ) OR EXISTS (
       SELECT 1 FROM capybara.conversation_events terminal
       WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
         AND terminal.type='external_turn' AND terminal.payload->>'treeId' IS NOT NULL
         AND terminal.payload->>'turnId'=clicked.message_id
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.device_host_decisions claim
+          WHERE claim.org_id=${orgId} AND claim.conversation_id=${conversationId}
+            AND claim.kind='message' AND claim.turn_id=clicked.message_id
+            AND claim.tree_id IS DISTINCT FROM terminal.payload->>'treeId'
+        )
     ) OR EXISTS (
       -- The daily display limit can omit the terminal. An unsent claim can be reclaimed.
       SELECT 1 FROM capybara.device_host_decisions msg
@@ -59,6 +69,27 @@ export function stoppedTurnFinishedAt(
         AND msg.decision->>'outcome'='accepted' AND msg.closed_at IS NOT NULL
     )
   )`;
+}
+
+// The cursor advance just won the conversation lock. Admission holds the same
+// lock and rejects this tombstone, so even a late provider cannot claim the send.
+export async function recordUndispatchedSend(db: KernelDb, d: ExternalCallJobData, seq: number) {
+  await sql`
+    INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, undispatched, click_seq)
+    SELECT c.org_id, c.id, input.seq, true, NULL::bigint
+    FROM capybara.conversations c
+    JOIN capybara.conversation_events input ON input.org_id=c.org_id AND input.conversation_id=c.id
+    WHERE c.org_id=${d.orgId} AND c.id=${d.conversationId} AND c.external->>'extension'='local-agents'
+      AND input.type='external_user_message' AND (input.payload->>'deliverySeq')::bigint=${seq}
+      AND input.payload->>'messageId' IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM capybara.device_host_decisions msg
+        WHERE msg.org_id=c.org_id AND msg.conversation_id=c.id
+          AND msg.kind='message' AND msg.turn_id=input.payload->>'messageId'
+      )
+    ON CONFLICT (org_id, conversation_id, message_seq)
+      DO UPDATE SET undispatched=true, click_seq=NULL
+  `.execute(db.db);
 }
 
 export async function localReceipt(

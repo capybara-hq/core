@@ -4,7 +4,11 @@ CREATE TABLE IF NOT EXISTS local_stop_intents (
   org_id text NOT NULL,
   conversation_id text NOT NULL,
   message_seq bigint NOT NULL CHECK (message_seq > 0),
-  click_seq bigint NOT NULL CHECK (click_seq >= message_seq),
+  -- A send dropped before admission settles even a future click. Keep that
+  -- proof for delayed Stop retries until conversation deletion.
+  undispatched boolean NOT NULL DEFAULT false,
+  click_seq bigint CHECK (click_seq >= message_seq),
+  CHECK ((click_seq IS NULL) = undispatched),
   PRIMARY KEY (org_id, conversation_id, message_seq),
   FOREIGN KEY (org_id, conversation_id) REFERENCES conversations(org_id, id) ON DELETE CASCADE
 );
