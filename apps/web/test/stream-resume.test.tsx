@@ -8,12 +8,13 @@ import { NextIntlClientProvider } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { useConversation } from "../src/components/conversation/useConversation";
+import { useInvalidationStream } from "../src/components/shell/use-invalidation-stream";
 import type { ConversationEvent } from "../src/lib/conversations";
 import { type EventWindow, eventsQuery } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
 import { onForeground } from "../src/lib/sse";
 import { json, stubApi } from "./support/api";
-import { CONV, FakeEventSource, userMsg } from "./support/conversation";
+import { CONV, ev, FakeEventSource, userMsg } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
 import { testQueryClient } from "./support/query";
 
@@ -30,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   FakeEventSource.instances = [];
@@ -183,5 +185,125 @@ describe("the conversation stream back in the foreground", () => {
     view.unmount();
     act(becomeVisible);
     expect(FakeEventSource.instances).toHaveLength(1);
+  });
+});
+
+describe("quiet first local send", () => {
+  function Owner() {
+    const { connected } = useInvalidationStream("o1");
+    const c = useConversation("o1", "c1", "a1");
+    return <p data-testid="review">{connected && c.localStartReview ? "review" : "idle"}</p>;
+  }
+  const advance = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  async function quiet(accountId = "a1", modeRevision = 1) {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
+    const qc = testQueryClient();
+    const first = ev(
+      1,
+      "external_user_message",
+      { deliverySeq: 1, messageId: "u", interrupt: false, text: "hi" },
+      null,
+    );
+    qc.setQueryData(eventsQuery("o1", "c1").queryKey, win([first]));
+    let pending = false;
+    const calls = stubApi({
+      [`GET ${BASE}`]: () =>
+        json(
+          200,
+          CONV("c1", {
+            kind: "external",
+            external: { extension: "local-agents", state: "idle", modeRevision },
+            accountId,
+            agentId: null,
+            deviceId: "d1",
+            lastSeq: 1,
+            ...(pending && { localStartReview: { remainingMs: 30000 } }),
+          }),
+        ),
+    });
+    render(
+      <QueryClientProvider client={qc}>
+        <NextIntlClientProvider locale="en" messages={en}>
+          <Owner />
+        </NextIntlClientProvider>
+      </QueryClientProvider>,
+    );
+    await advance(10);
+    expect(FakeEventSource.instances).toHaveLength(2);
+    act(() => {
+      for (const stream of FakeEventSource.instances) stream.emit("open");
+    });
+    await advance(10);
+    expect(screen.getByTestId("review").textContent).toBe("idle");
+    calls.length = 0;
+    const thread = FakeEventSource.instances.find((s) => s.url.includes("/conversations/"));
+    if (!thread) throw new Error("Missing conversation stream");
+    return {
+      calls,
+      thread,
+      create: () => {
+        pending = true;
+      },
+    };
+  }
+  it("discovers a committed review after both streams open without a creation hint", async () => {
+    const { create, calls } = await quiet();
+    create();
+    await advance(10000);
+    expect(calls.map((c) => c.url)).toEqual([BASE]);
+    expect(screen.getByTestId("review").textContent).toBe("review");
+    await advance(20000);
+    expect(calls).toHaveLength(1);
+  });
+  it.each(["draft", "archive", "progress", "terminal", "hidden"])(
+    "stops discovery after %s",
+    async (reason) => {
+      const { thread, calls } = await quiet();
+      act(() => {
+        if (reason === "draft") thread.emit("external_draft", { messageId: "a", text: "hi" });
+        if (reason === "archive") thread.emit("changed", { what: "archived" });
+        if (reason === "progress")
+          thread.emit(
+            "event",
+            ev(
+              2,
+              "external_activity",
+              { activityId: "a", status: "running", title: "Working" },
+              null,
+            ),
+          );
+        if (reason === "terminal")
+          thread.emit("event", ev(2, "external_turn", { state: "failed" }, null));
+        if (reason === "hidden") {
+          visibility = "hidden";
+          document.dispatchEvent(new Event("visibilitychange"));
+        }
+      });
+      await advance(50);
+      calls.length = 0;
+      await advance(90000);
+      expect(calls).toHaveLength(0);
+    },
+  );
+  it.each([
+    ["other", 1],
+    ["a1", 0],
+    ["a1", 2],
+  ] as const)("skips discovery for account %s and revision %i", async (accountId, revision) => {
+    const { calls } = await quiet(accountId, revision);
+    await advance(90000);
+    expect(calls).toHaveLength(0);
+  });
+  it("bounds reads even if no reply ever arrives", async () => {
+    const { calls } = await quiet();
+    await advance(600000);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.length).toBeLessThanOrEqual(20);
+    calls.length = 0;
+    await advance(600000);
+    expect(calls).toHaveLength(0);
   });
 });

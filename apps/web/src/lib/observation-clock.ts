@@ -175,7 +175,7 @@ export class ObservationClock {
     this.stamps.set(sample, { id: row.id, activity: { state }, start, lifetime: remainingMs });
   }
 
-  private active() {
+  active() {
     return !this.detached && !this.offline && !this.suspended && foreground();
   }
 
