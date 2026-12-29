@@ -1,5 +1,37 @@
 # @capybara-hq/kernel
 
+## 0.1.0-rc.241
+
+### Patch Changes
+
+- cfbfe80: Record model and effort choices for new local agent launches and reject starts that contradict explicit conversation choices. Leave earlier launches and restarts without start options unknown.
+- 9c03cc8: Prepare separate, owner-bound reads for local command suggestions and goal status.
+  The read callbacks cannot use their person handle to start services or write conversation events.
+  This change adds no user-facing operations.
+- 320863f: Validate command and goal observations from existing local sessions. Target providers must
+  explicitly opt into each read method and return its immutable observation unchanged.
+- e4dbc07: Keep outstanding local Stop requests visible after job handoff. Track command and goal read attempts independently so a late result cannot replace a newer request.
+- 03e38d0: Bind local session read preparation to the serving conversation target, its effective configuration and its reviewed grant. Discard stale registrations after a plugin change.
+- 3a8ef45: Record the reviewed extension grant and execution mode for new local agent service placements. Require matching current approval when checking placement eligibility for existing-session reads.
+- b68ebec: Validate command and goal read messages for existing local sessions. Reject unsolicited
+  messages and inherited offers. This update does not enable local session reads.
+- aff96ac: Tell local conversation targets when the kernel has committed the first message's host service
+  review and its expiry job. Keep setup requests and device refusals separate.
+  
+  Stop an unclaimed first message immediately, including while file approval is pending.
+  Late approval or redelivery cannot launch that message.
+- b657fd1: Show the owner when a first local message is waiting for host service approval. Link to the
+  device review and refresh the conversation and sidebar when the decision changes.
+- 9413e24: Check the current owner, admitted launch options and active turn before preparing a local session read. Reject ambiguous deliveries and stale device bindings.
+- Updated dependencies [bbd0cbc]
+- Updated dependencies [4f8a523]
+- Updated dependencies [320863f]
+- Updated dependencies [8406010]
+- Updated dependencies [b68ebec]
+- Updated dependencies [872b1b4]
+- Updated dependencies [167464d]
+  - @capybara-hq/plugin-sdk@0.1.0-rc.164
+
 ## 0.1.0-rc.240
 
 ### Patch Changes

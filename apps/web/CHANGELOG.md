@@ -1,5 +1,30 @@
 # @capybara-hq/web
 
+## 0.1.0-rc.276
+
+### Patch Changes
+
+- 1e9b966: Show the target once in audit details when its display name and identifier are identical.
+- 7419427: Open conversation menus on a completed tap so touching the mode trigger cannot also select a different permission mode.
+- b657fd1: Show the owner when a first local message is waiting for host service approval. Link to the
+  device review and refresh the conversation and sidebar when the decision changes.
+- 742feec: Keep trace steps browsable by keyboard on narrow screens, fit dates and long drafts to available space, and refine tool details, approvals, startup and plugin review controls.
+- Updated dependencies [de89a10]
+- Updated dependencies [78fffb6]
+- Updated dependencies [7419427]
+- Updated dependencies [50634b6]
+- Updated dependencies [31b0c3a]
+- Updated dependencies [189a2a9]
+- Updated dependencies [0609c90]
+- Updated dependencies [e70dca5]
+- Updated dependencies [742feec]
+- Updated dependencies [5c94fb4]
+- Updated dependencies [e44a5e8]
+- Updated dependencies [21c0f95]
+- Updated dependencies [f2b0cfe]
+- Updated dependencies [c8ac2e6]
+  - @capybara-hq/design@0.2.0-rc.81
+
 ## 0.1.0-rc.275
 
 ### Patch Changes

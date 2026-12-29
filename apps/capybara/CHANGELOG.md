@@ -1,5 +1,41 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.276
+
+### Patch Changes
+
+- 1e9b966: Show the target once in audit details when its display name and identifier are identical.
+- 78fffb6: Keep the end of a long touch draft visible when the keyboard or window changes size.
+- 7419427: Open conversation menus on a completed tap so touching the mode trigger cannot also select a different permission mode.
+- 50634b6: Keep the end of a touch draft in view when keyboard resizes coalesce during IME composition.
+- 31b0c3a: Keep list filters and card menus compact on touch screens while preserving the full tap target.
+  Reveal the full filter when keyboard navigation crosses the edge of the scrollable list.
+- b657fd1: Show the owner when a first local message is waiting for host service approval. Link to the
+  device review and refresh the conversation and sidebar when the decision changes.
+- 189a2a9: Keep a tap on a card's More menu from also opening its long-press action sheet in touch browsers.
+- 0609c90: Keep the new conversation editor and send action visible above a landscape touch keyboard.
+- e70dca5: Keep the active form field in view when a browser window switches between compact and wider layouts.
+- 742feec: Keep trace steps browsable by keyboard on narrow screens, fit dates and long drafts to available space, and refine tool details, approvals, startup and plugin review controls.
+- 5c94fb4: Keep list titles and actions readable on narrow screens. Place search after navigation and use
+  compact Web controls with full-height touch targets.
+  Group plugin status with the name and keep exceptional replica states visible in the permission inventory.
+- e44a5e8: Keep keyboard-focused menu triggers visible when switching between wide and compact page layouts.
+- 21c0f95: Keep keyboard focus visible when expanding long tool output, with the collapse button one Tab away.
+- f2b0cfe: Keep browser inputs, selectors and number fields compact on touch screens while retaining full-sized touch targets.
+- c8ac2e6: Keep browser form and wizard actions together on narrow screens and prevent the action bar from
+  clipping touch targets on larger screens.
+- Updated dependencies [cfbfe80]
+- Updated dependencies [9c03cc8]
+- Updated dependencies [320863f]
+- Updated dependencies [e4dbc07]
+- Updated dependencies [03e38d0]
+- Updated dependencies [3a8ef45]
+- Updated dependencies [b68ebec]
+- Updated dependencies [aff96ac]
+- Updated dependencies [b657fd1]
+- Updated dependencies [9413e24]
+  - @capybara-hq/kernel@0.1.0-rc.241
+
 ## 0.1.0-rc.275
 
 ### Patch Changes
