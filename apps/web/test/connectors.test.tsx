@@ -1000,7 +1000,7 @@ describe("连接器详情（DetailPage）", () => {
   });
 
   it.each(LOCALES)(
-    "工具页签：每行是标题或不带前缀的名字（键与说明在悬停提示），按只读 / 可能写入分组计数，可搜索（%s）",
+    "opens tool details by name and filters read and write groups (%s)",
     async (locale) => {
       const m = msgs[locale];
       const reads = [
@@ -1043,7 +1043,7 @@ describe("连接器详情（DetailPage）", () => {
         [g.read, "5"],
         [g.write, "4"],
       ]);
-      // the declared title, else the bare name; the key never shows, it is the hover text
+      // The compact row shows the declared title or bare name until details open.
       const titled = within(read).getByText("Read channel");
       expect(titled.getAttribute("title")).toBe("mcp__fixture__read_channel\nread_channel things");
       expect(within(write).getByText("send_message").getAttribute("title")).toBe(
@@ -1054,6 +1054,11 @@ describe("连接器详情（DetailPage）", () => {
       expect(screen.queryByText("send_message things")).toBeNull();
       // nine tools: a filter over both groups, by display name or bare name
       const user = userEvent.setup();
+      await user.click(titled);
+      const info = await screen.findByRole("dialog");
+      expect(info.querySelector("code")?.textContent).toBe("mcp__fixture__read_channel");
+      expect(within(info).getByText("read_channel things")).toBeTruthy();
+      await user.keyboard("{Escape}");
       const search = screen.getByRole("searchbox", { name: m.connectors.tools.search });
       await user.type(search, "message");
       expect(
