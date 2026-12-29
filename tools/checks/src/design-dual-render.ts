@@ -124,6 +124,49 @@ export function dualRenderFindings(file: string, program: Node, lineOf: (o: numb
   return out;
 }
 
+function stalePendingMessage(
+  file: string,
+  path: string,
+  foundCount: number,
+  where: string,
+): string {
+  if (!existsSync(file)) {
+    return `"${path}": the file does not exist; remove the entry from ${where}`;
+  }
+  if (foundCount === 0) {
+    return `no dual render left in "${path}": remove the entry from ${where} (the list only shrinks)`;
+  }
+  return `${foundCount} dual render(s) left in "${path}": lower max to ${foundCount} in ${where}`;
+}
+
+function applyPendingRatchet(
+  designSrcDir: string,
+  hidden: Map<DualRenderPending, Finding[]>,
+  pending: readonly DualRenderPending[],
+  out: Finding[],
+): void {
+  const where = "DUAL_RENDER_PENDING in tools/checks/src/design-dual-render.ts";
+  for (const e of pending) {
+    const file = join(designSrcDir, ...e.path.split("/"));
+    const found = hidden.get(e) ?? [];
+    if (found.length > e.max) {
+      for (const f of found) {
+        out.push({
+          ...f,
+          message: `${f.message} (pending "${e.path}" allows ${e.max}, found ${found.length})`,
+        });
+      }
+    } else if (found.length < e.max) {
+      out.push({
+        file,
+        line: 1,
+        rule: DUAL_RENDER_STALE_RULE,
+        message: stalePendingMessage(file, e.path, found.length, where),
+      });
+    }
+  }
+}
+
 /** The rule over `packages/design/src`, with the ratchet. */
 export function dualRenderTreeFindings(
   designSrcDir: string,
@@ -137,7 +180,6 @@ export function dualRenderTreeFindings(
     if (isParseError(p)) raw.push(p);
     else raw.push(...dualRenderFindings(file, p.program, p.lineOf));
   }
-  const where = "DUAL_RENDER_PENDING in tools/checks/src/design-dual-render.ts";
   const hidden = new Map<DualRenderPending, Finding[]>();
   const out: Finding[] = [];
   for (const f of raw) {
@@ -145,27 +187,6 @@ export function dualRenderTreeFindings(
     if (e) hidden.set(e, [...(hidden.get(e) ?? []), f]);
     else out.push(f);
   }
-  for (const e of pending) {
-    const file = join(designSrcDir, ...e.path.split("/"));
-    const found = hidden.get(e) ?? [];
-    if (found.length > e.max) {
-      for (const f of found)
-        out.push({
-          ...f,
-          message: `${f.message} (pending "${e.path}" allows ${e.max}, found ${found.length})`,
-        });
-    } else if (found.length < e.max) {
-      out.push({
-        file,
-        line: 1,
-        rule: DUAL_RENDER_STALE_RULE,
-        message: !existsSync(file)
-          ? `"${e.path}": the file does not exist; remove the entry from ${where}`
-          : found.length === 0
-            ? `no dual render left in "${e.path}": remove the entry from ${where} (the list only shrinks)`
-            : `${found.length} dual render(s) left in "${e.path}": lower max to ${found.length} in ${where}`,
-      });
-    }
-  }
+  applyPendingRatchet(designSrcDir, hidden, pending, out);
   return out;
 }

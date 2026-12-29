@@ -165,7 +165,9 @@ export function withoutFilesOnMain(
     .filter((line) => {
       const parts = line.split("\t");
       const kind = parts[0]?.[0];
-      const added = kind === "A" ? parts[1] : kind === "C" || kind === "R" ? parts[2] : undefined;
+      let added: string | undefined;
+      if (kind === "A") added = parts[1];
+      else if (kind === "C" || kind === "R") added = parts[2];
       return added === undefined || !onMain(added);
     })
     .join("\n");

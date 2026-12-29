@@ -132,13 +132,291 @@ function lineOf(text: string, path: string): number {
   return text.slice(0, at).split("\n").length;
 }
 
+type BadToken = (path: string, message: string, rule?: string) => void;
+
+function validateThemedGroup(
+  json: Record<string, unknown>,
+  group: "color" | "shadow",
+  valid: (v: string) => boolean,
+  what: string,
+  themedNames: Set<string>,
+  bad: BadToken,
+): void {
+  const g = json[group];
+  if (!isObject(g) || Object.keys(g).length === 0) {
+    bad(group, "must be a non-empty object");
+    return;
+  }
+  for (const [name, entry] of Object.entries(g)) {
+    const path = `${group}.${name}`;
+    if (!NAME_RE.test(name)) bad(path, "name must match [a-z][a-z0-9-]*");
+    if (themedNames.has(name)) bad(path, "name is already used by another color or shadow");
+    themedNames.add(name);
+    if (!isObject(entry)) {
+      bad(path, "must be an object with dark, light and purpose");
+      continue;
+    }
+    for (const theme of THEMES) {
+      const v = entry[theme];
+      if (v === undefined) bad(`${path}.${theme}`, "is missing");
+      else if (typeof v !== "string" || !valid(v)) bad(`${path}.${theme}`, `must be ${what}`);
+    }
+    if (typeof entry.purpose !== "string" || entry.purpose.trim() === "") {
+      bad(`${path}.purpose`, "must be a non-empty string");
+    }
+    for (const k of Object.keys(entry)) {
+      if (k !== "dark" && k !== "light" && k !== "purpose") bad(`${path}.${k}`, "unknown key");
+    }
+  }
+}
+
+function validateSizeSection(size: unknown, bad: BadToken): void {
+  if (!isObject(size)) {
+    bad("size", "must be an object");
+    return;
+  }
+  for (const k of Object.keys(size)) {
+    if (!(k in SIZE_GROUPS)) {
+      bad(`size.${k}`, `unknown group; allowed: ${Object.keys(SIZE_GROUPS).join(", ")}`);
+    }
+  }
+  for (const [group, pair] of Object.entries(SIZE_GROUPS)) {
+    const g = size[group];
+    if (group === "touch" && g === undefined) continue;
+    if (!isObject(g) || Object.keys(g).length === 0) {
+      bad(`size.${group}`, "must be a non-empty object");
+      continue;
+    }
+    for (const [step, v] of Object.entries(g)) {
+      const path = `size.${group}.${step}`;
+      if (!STEP_RE.test(step)) bad(path, "step name must match [a-z0-9][a-z0-9-]*");
+      if (pair === undefined) {
+        if (!isPositiveInt(v)) bad(path, "must be a positive integer (px)");
+      } else if (!Array.isArray(v) || v.length !== 2 || !v.every(isPositiveInt)) {
+        bad(path, `must be [${pair.join(", ")}], two positive integers (px)`);
+      }
+    }
+  }
+}
+
+function validateMotionAndEase(json: Record<string, unknown>, bad: BadToken): void {
+  const motion = json.motion;
+  if (!isObject(motion) || !("hover" in motion)) {
+    bad("motion", "must be an object with at least hover");
+  } else {
+    for (const [name, v] of Object.entries(motion)) {
+      if (!STEP_RE.test(name)) bad(`motion.${name}`, "name must match [a-z0-9][a-z0-9-]*");
+      if (typeof v !== "string" || !MOTION_RE.test(v)) bad(`motion.${name}`, "must be like 120ms");
+    }
+  }
+  const ease = json.ease;
+  if (ease === undefined) return;
+  if (!isObject(ease)) {
+    bad("ease", "must be an object");
+    return;
+  }
+  for (const [name, v] of Object.entries(ease)) {
+    if (!STEP_RE.test(name)) bad(`ease.${name}`, "name must match [a-z0-9][a-z0-9-]*");
+    if (typeof v !== "string" || !EASE_RE.test(v)) {
+      bad(`ease.${name}`, "must be a keyword or cubic-bezier(a, b, c, d)");
+    }
+  }
+}
+
+function platformBaseGroup(group: string, motion: unknown, ease: unknown): unknown {
+  if (group === "motion") return motion;
+  if (group === "ease") return ease;
+  return undefined;
+}
+
+function validatePlatformOverrides(
+  name: string,
+  over: Record<string, unknown>,
+  motion: unknown,
+  ease: unknown,
+  bad: BadToken,
+): void {
+  for (const [group, v] of Object.entries(over)) {
+    const path = `platform.${name}.${group}`;
+    const base = platformBaseGroup(group, motion, ease);
+    const re = group === "motion" ? MOTION_RE : EASE_RE;
+    if (base === undefined || !isObject(v)) {
+      bad(path, "must be motion or ease, an object");
+      continue;
+    }
+    for (const [step, value] of Object.entries(v)) {
+      if (!isObject(base) || !(step in base)) bad(`${path}.${step}`, "overrides no token");
+      if (typeof value !== "string" || !re.test(value)) bad(`${path}.${step}`, "bad value");
+    }
+  }
+}
+
+function validatePlatformSection(
+  platform: unknown,
+  motion: unknown,
+  ease: unknown,
+  bad: BadToken,
+): void {
+  if (platform === undefined) return;
+  if (!isObject(platform)) {
+    bad("platform", "must be an object");
+    return;
+  }
+  for (const [name, over] of Object.entries(platform)) {
+    if (!PLATFORMS.includes(name)) bad(`platform.${name}`, `must be one of ${PLATFORMS}`);
+    if (!isObject(over)) {
+      bad(`platform.${name}`, "must be an object with motion and/or ease");
+      continue;
+    }
+    validatePlatformOverrides(name, over, motion, ease, bad);
+  }
+}
+
+function validateFontSection(font: unknown, bad: BadToken): void {
+  if (!isObject(font)) {
+    bad("font", "must be an object with mono and prose");
+    return;
+  }
+  for (const k of ["mono", "prose"]) {
+    const v = font[k];
+    if (typeof v !== "string" || !SAFE_CSS_RE.test(v)) bad(`font.${k}`, "must be a font stack");
+  }
+  if (font.code !== undefined && (typeof font.code !== "string" || !SAFE_CSS_RE.test(font.code))) {
+    bad("font.code", "must be a font stack");
+  }
+  for (const k of Object.keys(font)) {
+    if (k !== "mono" && k !== "prose" && k !== "code") bad(`font.${k}`, "unknown key");
+  }
+}
+
+function validateTouchSizeGroup(group: string, steps: unknown, size: unknown, bad: BadToken): void {
+  const path = `touch.size.${group}`;
+  if (!(TOUCH_GROUPS as readonly string[]).includes(group)) {
+    bad(path, `unknown group; allowed: ${TOUCH_GROUPS.join(", ")}`);
+    return;
+  }
+  const base = isObject(size) ? size[group] : undefined;
+  if (!isObject(steps)) {
+    bad(path, "must be an object of steps");
+    return;
+  }
+  for (const [step, v] of Object.entries(steps)) {
+    const sp = `${path}.${step}`;
+    if (!isObject(base) || !(step in base)) {
+      bad(sp, "overrides no token");
+      continue;
+    }
+    if (group === "type") {
+      if (!Array.isArray(v) || v.length !== 2 || !v.every(isPositiveInt)) {
+        bad(sp, "must be [size, line], two positive integers (px)");
+      } else if ((v[0] as number) < TOUCH_MIN_TYPE) {
+        bad(
+          sp,
+          `a touch type size is at least ${TOUCH_MIN_TYPE}px, not ${v[0]}`,
+          "tokens-touch-type",
+        );
+      }
+    } else if (!isPositiveInt(v)) {
+      bad(sp, "must be a positive integer (px)");
+    }
+  }
+}
+
+function validateTouchFont(tf: unknown, bad: BadToken): void {
+  if (tf === undefined) return;
+  if (!isObject(tf)) {
+    bad("touch.font", "must be an object");
+    return;
+  }
+  for (const [k, v] of Object.entries(tf)) {
+    if (k !== "mono" && k !== "prose") bad(`touch.font.${k}`, "overrides no token");
+    else if (typeof v !== "string" || !SAFE_CSS_RE.test(v))
+      bad(`touch.font.${k}`, "must be a font stack");
+  }
+}
+
+function validateTouchSection(touch: unknown, size: unknown, bad: BadToken): void {
+  if (touch === undefined) return;
+  if (!isObject(touch)) {
+    bad("touch", "must be an object with font and/or size");
+    return;
+  }
+  for (const k of Object.keys(touch)) {
+    if (k !== "font" && k !== "size") bad(`touch.${k}`, "unknown key; allowed: font, size");
+  }
+  validateTouchFont(touch.font, bad);
+  const ts = touch.size;
+  if (ts === undefined) return;
+  if (!isObject(ts)) {
+    bad("touch.size", "must be an object");
+    return;
+  }
+  for (const [group, steps] of Object.entries(ts)) {
+    validateTouchSizeGroup(group, steps, size, bad);
+  }
+}
+
+function validateZAndReadability(json: Record<string, unknown>, bad: BadToken): void {
+  const z = json.z;
+  if (!isObject(z)) {
+    bad("z", "must be an object");
+  } else {
+    for (const [name, v] of Object.entries(z)) {
+      if (!STEP_RE.test(name)) bad(`z.${name}`, "name must match [a-z0-9][a-z0-9-]*");
+      if (!isPositiveInt(v)) bad(`z.${name}`, "must be a positive integer");
+    }
+  }
+  const colors = isObject(json.color) ? json.color : {};
+  if (!Array.isArray(json.contrast)) {
+    bad("contrast", "must be an array of [foreground, background, floor]");
+  } else {
+    json.contrast.forEach((p: unknown, i: number) => {
+      const ok =
+        Array.isArray(p) &&
+        (p.length === 3 || (p.length === 4 && typeof p[3] === "string")) &&
+        typeof p[0] === "string" &&
+        typeof p[1] === "string" &&
+        typeof p[2] === "number" &&
+        p[2] >= 1;
+      if (!ok) {
+        bad("contrast", `entry ${i} must be [foreground, background, floor >= 1, surface?]`);
+        return;
+      }
+      for (const name of [p[0], p[1], ...p.slice(3)] as string[]) {
+        if (!(name in colors)) bad("contrast", `entry ${i} names an unknown color token "${name}"`);
+      }
+    });
+  }
+  if (json.separation === undefined) return;
+  if (!Array.isArray(json.separation)) {
+    bad("separation", "must be an array of [ground, surface, minDeltaL]");
+    return;
+  }
+  json.separation.forEach((p: unknown, i: number) => {
+    const ok =
+      Array.isArray(p) &&
+      p.length === 3 &&
+      typeof p[0] === "string" &&
+      typeof p[1] === "string" &&
+      typeof p[2] === "number" &&
+      p[2] > 0;
+    if (!ok) {
+      bad("separation", `entry ${i} must be [ground, surface, minDeltaL > 0]`);
+      return;
+    }
+    for (const name of [p[0], p[1]] as string[]) {
+      if (!(name in colors)) bad("separation", `entry ${i} names an unknown color token "${name}"`);
+    }
+  });
+}
+
 /** Parses and validates tokens.json. `tokens` is set only when there are no findings. */
 export function parseTokens(
   text: string,
   file: string,
 ): { tokens?: DesignTokens; findings: Finding[] } {
   const findings: Finding[] = [];
-  const bad = (path: string, message: string, rule = "tokens-invalid") =>
+  const bad: BadToken = (path, message, rule = "tokens-invalid") =>
     findings.push({
       file,
       line: lineOf(text, path),
@@ -168,248 +446,28 @@ export function parseTokens(
   if (json.version !== 1) bad("version", "must be 1");
 
   const themedNames = new Set<string>();
-  const themed = (group: "color" | "shadow", valid: (v: string) => boolean, what: string) => {
-    const g = json[group];
-    if (!isObject(g) || Object.keys(g).length === 0) {
-      bad(group, "must be a non-empty object");
-      return;
-    }
-    for (const [name, entry] of Object.entries(g)) {
-      const path = `${group}.${name}`;
-      if (!NAME_RE.test(name)) bad(path, "name must match [a-z][a-z0-9-]*");
-      if (themedNames.has(name)) bad(path, "name is already used by another color or shadow");
-      themedNames.add(name);
-      if (!isObject(entry)) {
-        bad(path, "must be an object with dark, light and purpose");
-        continue;
-      }
-      for (const theme of THEMES) {
-        const v = entry[theme];
-        if (v === undefined) bad(`${path}.${theme}`, "is missing");
-        else if (typeof v !== "string" || !valid(v)) bad(`${path}.${theme}`, `must be ${what}`);
-      }
-      if (typeof entry.purpose !== "string" || entry.purpose.trim() === "") {
-        bad(`${path}.purpose`, "must be a non-empty string");
-      }
-      for (const k of Object.keys(entry)) {
-        if (k !== "dark" && k !== "light" && k !== "purpose") bad(`${path}.${k}`, "unknown key");
-      }
-    }
-  };
-  themed(
+  validateThemedGroup(
+    json,
     "color",
     (v) => HEX_RE.test(v) || RGBA_RE.test(v) || MIX_RE.test(v),
     "an uppercase #RRGGBB, rgba(r,g,b,a) or color-mix(...)",
+    themedNames,
+    bad,
   );
-  themed("shadow", (v) => SAFE_CSS_RE.test(v), "a CSS shadow value");
-
-  const size = json.size;
-  if (!isObject(size)) {
-    bad("size", "must be an object");
-  } else {
-    for (const k of Object.keys(size)) {
-      if (!(k in SIZE_GROUPS))
-        bad(`size.${k}`, `unknown group; allowed: ${Object.keys(SIZE_GROUPS).join(", ")}`);
-    }
-    for (const [group, pair] of Object.entries(SIZE_GROUPS)) {
-      const g = size[group];
-      if (group === "touch" && g === undefined) continue;
-      if (!isObject(g) || Object.keys(g).length === 0) {
-        bad(`size.${group}`, "must be a non-empty object");
-        continue;
-      }
-      for (const [step, v] of Object.entries(g)) {
-        const path = `size.${group}.${step}`;
-        if (!STEP_RE.test(step)) bad(path, "step name must match [a-z0-9][a-z0-9-]*");
-        if (pair === undefined) {
-          if (!isPositiveInt(v)) bad(path, "must be a positive integer (px)");
-        } else if (!Array.isArray(v) || v.length !== 2 || !v.every(isPositiveInt)) {
-          bad(path, `must be [${pair.join(", ")}], two positive integers (px)`);
-        }
-      }
-    }
-  }
-
-  const motion = json.motion;
-  if (!isObject(motion) || !("hover" in motion)) {
-    bad("motion", "must be an object with at least hover");
-  } else {
-    for (const [name, v] of Object.entries(motion)) {
-      if (!STEP_RE.test(name)) bad(`motion.${name}`, "name must match [a-z0-9][a-z0-9-]*");
-      if (typeof v !== "string" || !MOTION_RE.test(v)) bad(`motion.${name}`, "must be like 120ms");
-    }
-  }
-
-  const ease = json.ease;
-  if (ease !== undefined) {
-    if (!isObject(ease)) bad("ease", "must be an object");
-    else {
-      for (const [name, v] of Object.entries(ease)) {
-        if (!STEP_RE.test(name)) bad(`ease.${name}`, "name must match [a-z0-9][a-z0-9-]*");
-        if (typeof v !== "string" || !EASE_RE.test(v))
-          bad(`ease.${name}`, "must be a keyword or cubic-bezier(a, b, c, d)");
-      }
-    }
-  }
-  const platform = json.platform;
-  if (platform !== undefined) {
-    if (!isObject(platform)) bad("platform", "must be an object");
-    else {
-      for (const [name, over] of Object.entries(platform)) {
-        if (!PLATFORMS.includes(name)) bad(`platform.${name}`, `must be one of ${PLATFORMS}`);
-        if (!isObject(over)) {
-          bad(`platform.${name}`, "must be an object with motion and/or ease");
-          continue;
-        }
-        for (const [group, v] of Object.entries(over)) {
-          const path = `platform.${name}.${group}`;
-          const base = group === "motion" ? motion : group === "ease" ? ease : undefined;
-          const re = group === "motion" ? MOTION_RE : EASE_RE;
-          if (base === undefined || !isObject(v)) {
-            bad(path, "must be motion or ease, an object");
-            continue;
-          }
-          for (const [step, value] of Object.entries(v)) {
-            if (!isObject(base) || !(step in base)) bad(`${path}.${step}`, "overrides no token");
-            if (typeof value !== "string" || !re.test(value)) bad(`${path}.${step}`, "bad value");
-          }
-        }
-      }
-    }
-  }
-
-  const font = json.font;
-  if (!isObject(font)) {
-    bad("font", "must be an object with mono and prose");
-  } else {
-    for (const k of ["mono", "prose"]) {
-      const v = font[k];
-      if (typeof v !== "string" || !SAFE_CSS_RE.test(v)) bad(`font.${k}`, "must be a font stack");
-    }
-    if (
-      font.code !== undefined &&
-      (typeof font.code !== "string" || !SAFE_CSS_RE.test(font.code))
-    ) {
-      bad("font.code", "must be a font stack");
-    }
-    for (const k of Object.keys(font)) {
-      if (k !== "mono" && k !== "prose" && k !== "code") bad(`font.${k}`, "unknown key");
-    }
-  }
-
-  const touch = json.touch;
-  if (touch !== undefined) {
-    if (!isObject(touch)) bad("touch", "must be an object with font and/or size");
-    else {
-      for (const k of Object.keys(touch)) {
-        if (k !== "font" && k !== "size") bad(`touch.${k}`, "unknown key; allowed: font, size");
-      }
-      const tf = touch.font;
-      if (tf !== undefined) {
-        if (!isObject(tf)) bad("touch.font", "must be an object");
-        else {
-          for (const [k, v] of Object.entries(tf)) {
-            if (k !== "mono" && k !== "prose") bad(`touch.font.${k}`, "overrides no token");
-            else if (typeof v !== "string" || !SAFE_CSS_RE.test(v))
-              bad(`touch.font.${k}`, "must be a font stack");
-          }
-        }
-      }
-      const ts = touch.size;
-      if (ts !== undefined) {
-        if (!isObject(ts)) bad("touch.size", "must be an object");
-        else {
-          for (const [group, steps] of Object.entries(ts)) {
-            const path = `touch.size.${group}`;
-            if (!(TOUCH_GROUPS as readonly string[]).includes(group)) {
-              bad(path, `unknown group; allowed: ${TOUCH_GROUPS.join(", ")}`);
-              continue;
-            }
-            const base = isObject(size) ? size[group] : undefined;
-            if (!isObject(steps)) {
-              bad(path, "must be an object of steps");
-              continue;
-            }
-            for (const [step, v] of Object.entries(steps)) {
-              const sp = `${path}.${step}`;
-              if (!isObject(base) || !(step in base)) {
-                bad(sp, "overrides no token");
-                continue;
-              }
-              if (group === "type") {
-                if (!Array.isArray(v) || v.length !== 2 || !v.every(isPositiveInt)) {
-                  bad(sp, "must be [size, line], two positive integers (px)");
-                } else if ((v[0] as number) < TOUCH_MIN_TYPE) {
-                  bad(
-                    sp,
-                    `a touch type size is at least ${TOUCH_MIN_TYPE}px, not ${v[0]}`,
-                    "tokens-touch-type",
-                  );
-                }
-              } else if (!isPositiveInt(v)) {
-                bad(sp, "must be a positive integer (px)");
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  const z = json.z;
-  if (!isObject(z)) {
-    bad("z", "must be an object");
-  } else {
-    for (const [name, v] of Object.entries(z)) {
-      if (!STEP_RE.test(name)) bad(`z.${name}`, "name must match [a-z0-9][a-z0-9-]*");
-      if (!isPositiveInt(v)) bad(`z.${name}`, "must be a positive integer");
-    }
-  }
-
-  const colors = isObject(json.color) ? json.color : {};
-  if (!Array.isArray(json.contrast)) {
-    bad("contrast", "must be an array of [foreground, background, floor]");
-  } else {
-    json.contrast.forEach((p: unknown, i: number) => {
-      const ok =
-        Array.isArray(p) &&
-        (p.length === 3 || (p.length === 4 && typeof p[3] === "string")) &&
-        typeof p[0] === "string" &&
-        typeof p[1] === "string" &&
-        typeof p[2] === "number" &&
-        p[2] >= 1;
-      if (!ok) {
-        bad("contrast", `entry ${i} must be [foreground, background, floor >= 1, surface?]`);
-        return;
-      }
-      for (const name of [p[0], p[1], ...p.slice(3)] as string[]) {
-        if (!(name in colors)) bad("contrast", `entry ${i} names an unknown color token "${name}"`);
-      }
-    });
-  }
-  if (json.separation !== undefined) {
-    if (!Array.isArray(json.separation)) {
-      bad("separation", "must be an array of [ground, surface, minDeltaL]");
-    } else {
-      json.separation.forEach((p: unknown, i: number) => {
-        const ok =
-          Array.isArray(p) &&
-          p.length === 3 &&
-          typeof p[0] === "string" &&
-          typeof p[1] === "string" &&
-          typeof p[2] === "number" &&
-          p[2] > 0;
-        if (!ok) {
-          bad("separation", `entry ${i} must be [ground, surface, minDeltaL > 0]`);
-          return;
-        }
-        for (const name of [p[0], p[1]] as string[]) {
-          if (!(name in colors))
-            bad("separation", `entry ${i} names an unknown color token "${name}"`);
-        }
-      });
-    }
-  }
+  validateThemedGroup(
+    json,
+    "shadow",
+    (v) => SAFE_CSS_RE.test(v),
+    "a CSS shadow value",
+    themedNames,
+    bad,
+  );
+  validateSizeSection(json.size, bad);
+  validateMotionAndEase(json, bad);
+  validatePlatformSection(json.platform, json.motion, json.ease, bad);
+  validateFontSection(json.font, bad);
+  validateTouchSection(json.touch, json.size, bad);
+  validateZAndReadability(json, bad);
 
   if (findings.length > 0) return { findings };
   return { tokens: json as DesignTokens, findings };

@@ -163,76 +163,93 @@ export function checkTestingImports(root: string): Finding[] {
   return findings;
 }
 
-export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): Finding[] {
-  const allowedInCore = new Set(opts.allowedInCore ?? CORE_PLUGINS);
-  const findings: Finding[] = [];
-  const mappingFile = join(root, TEST_PLUGINS_FILE);
-  const mapping = existsSync(mappingFile)
-    ? (JSON.parse(readFileSync(mappingFile, "utf8")) as Record<string, unknown>)
-    : {};
-  const packages = workspacePackages(root);
-  const plugins = new Map(
-    packages.filter((p) => p.dir.startsWith("plugins/")).map((p) => [p.dir.slice(8), p]),
-  );
-  const pluginByPackage = new Map([...plugins].map(([dir, p]) => [p.name, dir]));
+function scanPackageTestFile(
+  file: string,
+  root: string,
+  pkg: Pkg,
+  key: string,
+  allowed: Set<string>,
+  plugins: Map<string, Pkg>,
+  pluginByPackage: Map<string, string>,
+  allowedInCore: Set<string>,
+  used: Map<string, Set<string>>,
+  findings: Finding[],
+): void {
+  const source = readFileSync(file, "utf8");
+  if (source.includes(IGNORE_FILE)) return;
+  for (const r of findPluginRefs(file, source, root, pluginByPackage)) {
+    if (r.dynamic) {
+      findings.push({
+        file,
+        line: r.line,
+        rule: "test-plugin-dynamic",
+        message:
+          "plugin path with an interpolated name: write each plugin path literally so " +
+          `${TEST_PLUGINS_FILE} can be checked against it`,
+      });
+      continue;
+    }
+    const target = plugins.get(r.plugin);
+    if (target === undefined || target.dir === pkg.dir) continue;
+    if (!used.has(key)) used.set(key, new Set());
+    used.get(key)?.add(r.plugin);
+    if (!pkg.dir.startsWith("plugins/") && !allowedInCore.has(r.plugin)) {
+      findings.push({
+        file,
+        line: r.line,
+        rule: "test-plugins-official",
+        message:
+          `core tests may load no official plugin except ${[...allowedInCore].join(", ")} ` +
+          `(loads plugins/${r.plugin}): test the plugin's behaviour in plugins/${r.plugin}/test ` +
+          "and the kernel contract on a core fake (@capybara-hq/testing fixtures)",
+      });
+    }
+    if (pkg.deps.has(target.name) || allowed.has(r.plugin)) continue;
+    findings.push({
+      file,
+      line: r.line,
+      rule: "test-plugin-undeclared",
+      message:
+        `loads plugins/${r.plugin}, which ${pkg.dir}/package.json doesn't depend on: add ` +
+        `"${r.plugin}" to "${key}" in ${TEST_PLUGINS_FILE} so diff-based CI reruns these ` +
+        "tests when the plugin changes",
+    });
+  }
+}
+
+function mappingEntryProblem(
+  name: string,
+  key: string,
+  pkgDir: string,
+  pkg: Pkg,
+  plugins: Map<string, Pkg>,
+  used: Map<string, Set<string>>,
+): string | undefined {
+  const pluginPkg = plugins.get(name);
+  if (!pluginPkg) return `"${name}" is not a directory under plugins/`;
+  if (!used.get(key)?.has(name)) {
+    return `no file under ${key} references plugins/${name} any more: remove it`;
+  }
+  if (pkg.deps.has(pluginPkg.name)) {
+    return `${pkgDir}/package.json already depends on plugins/${name}: remove it`;
+  }
+  return undefined;
+}
+
+function checkTestPluginMapping(
+  root: string,
+  mappingFile: string,
+  mapping: Record<string, unknown>,
+  packages: Pkg[],
+  plugins: Map<string, Pkg>,
+  used: Map<string, Set<string>>,
+  findings: Finding[],
+): void {
   const mappingLine = (key: string) => {
     const text = existsSync(mappingFile) ? readFileSync(mappingFile, "utf8") : "";
     const i = text.indexOf(`"${key}"`);
     return i < 0 ? 1 : lineAt(text, i);
   };
-
-  const used = new Map<string, Set<string>>();
-  for (const pkg of packages) {
-    for (const sub of TEST_ROOTS) {
-      const key = `${pkg.dir}/${sub}`;
-      const listed = mapping[key];
-      const allowed = new Set(Array.isArray(listed) ? listed.map(String) : []);
-      for (const file of listFiles(join(root, pkg.dir, sub))) {
-        const source = readFileSync(file, "utf8");
-        if (source.includes(IGNORE_FILE)) continue;
-        const refs = findPluginRefs(file, source, root, pluginByPackage);
-        for (const r of refs) {
-          if (r.dynamic) {
-            findings.push({
-              file,
-              line: r.line,
-              rule: "test-plugin-dynamic",
-              message:
-                "plugin path with an interpolated name: write each plugin path literally so " +
-                `${TEST_PLUGINS_FILE} can be checked against it`,
-            });
-            continue;
-          }
-          const target = plugins.get(r.plugin);
-          if (target === undefined || target.dir === pkg.dir) continue;
-          if (!used.has(key)) used.set(key, new Set());
-          used.get(key)?.add(r.plugin);
-          if (!pkg.dir.startsWith("plugins/") && !allowedInCore.has(r.plugin)) {
-            findings.push({
-              file,
-              line: r.line,
-              rule: "test-plugins-official",
-              message:
-                `core tests may load no official plugin except ${[...allowedInCore].join(", ")} ` +
-                `(loads plugins/${r.plugin}): test the plugin's behaviour in plugins/${r.plugin}/test ` +
-                "and the kernel contract on a core fake (@capybara-hq/testing fixtures)",
-            });
-          }
-          if (pkg.deps.has(target.name) || allowed.has(r.plugin)) continue;
-          findings.push({
-            file,
-            line: r.line,
-            rule: "test-plugin-undeclared",
-            message:
-              `loads plugins/${r.plugin}, which ${pkg.dir}/package.json doesn't depend on: add ` +
-              `"${r.plugin}" to "${key}" in ${TEST_PLUGINS_FILE} so diff-based CI reruns these ` +
-              "tests when the plugin changes",
-          });
-        }
-      }
-    }
-  }
-
   for (const [key, listed] of Object.entries(mapping)) {
     if (key.startsWith("$")) continue;
     const line = mappingLine(key);
@@ -252,13 +269,7 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
       continue;
     }
     for (const name of listed.map(String)) {
-      const problem = !plugins.has(name)
-        ? `"${name}" is not a directory under plugins/`
-        : !used.get(key)?.has(name)
-          ? `no file under ${key} references plugins/${name} any more: remove it`
-          : pkg.deps.has(plugins.get(name)?.name ?? "")
-            ? `${pkgDir}/package.json already depends on plugins/${name}: remove it`
-            : undefined;
+      const problem = mappingEntryProblem(name, key, pkgDir, pkg, plugins, used);
       if (problem !== undefined) {
         findings.push({
           file: mappingFile,
@@ -269,5 +280,44 @@ export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): F
       }
     }
   }
+}
+
+export function checkTestPlugins(root: string, opts: TestPluginsOptions = {}): Finding[] {
+  const allowedInCore = new Set(opts.allowedInCore ?? CORE_PLUGINS);
+  const findings: Finding[] = [];
+  const mappingFile = join(root, TEST_PLUGINS_FILE);
+  const mapping = existsSync(mappingFile)
+    ? (JSON.parse(readFileSync(mappingFile, "utf8")) as Record<string, unknown>)
+    : {};
+  const packages = workspacePackages(root);
+  const plugins = new Map(
+    packages.filter((p) => p.dir.startsWith("plugins/")).map((p) => [p.dir.slice(8), p]),
+  );
+  const pluginByPackage = new Map([...plugins].map(([dir, p]) => [p.name, dir]));
+  const used = new Map<string, Set<string>>();
+
+  for (const pkg of packages) {
+    for (const sub of TEST_ROOTS) {
+      const key = `${pkg.dir}/${sub}`;
+      const listed = mapping[key];
+      const allowed = new Set(Array.isArray(listed) ? listed.map(String) : []);
+      for (const file of listFiles(join(root, pkg.dir, sub))) {
+        scanPackageTestFile(
+          file,
+          root,
+          pkg,
+          key,
+          allowed,
+          plugins,
+          pluginByPackage,
+          allowedInCore,
+          used,
+          findings,
+        );
+      }
+    }
+  }
+
+  checkTestPluginMapping(root, mappingFile, mapping, packages, plugins, used, findings);
   return findings;
 }

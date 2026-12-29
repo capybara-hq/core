@@ -210,12 +210,154 @@ function handRows(text: string, header: string): { key: string; line: number }[]
 const topicId = (file: string) => file.replace(/\.md$/, "");
 const lineAt = (text: string, index: number) => text.slice(0, index).split("\n").length;
 
+type AddFinding = (rule: string, file: string, line: number, message: string) => void;
+
+function checkGeneratedSection(
+  root: string,
+  path: string,
+  id: string,
+  name: string,
+  body: string,
+  line: number,
+  points: Record<string, ExtensionPointInfo>,
+  templateFields: readonly AgentTemplateField[],
+  add: AddFinding,
+): void {
+  const expected = render(root, name, id, points, templateFields);
+  if (expected === null) {
+    add("agent-docs-stale", path, line, `unknown generated section "${name}" in topic "${id}"`);
+    return;
+  }
+  if (body === expected) return;
+  const wanted = rowKeys(expected);
+  const have = rowKeys(body);
+  const what = KEY_KIND[name] ?? "row";
+  let explained = false;
+  for (const k of wanted) {
+    if (!have.includes(k)) {
+      explained = true;
+      add(
+        "agent-docs-missing",
+        path,
+        line,
+        `${what} "${k}" is in the code but absent from the "${name}" table; run pnpm gen:agent-docs`,
+      );
+    }
+  }
+  for (const k of have) {
+    if (!wanted.includes(k)) {
+      explained = true;
+      add(
+        "agent-docs-orphan",
+        path,
+        line,
+        `${what} "${k}" is in the "${name}" table but gone from the code; run pnpm gen:agent-docs`,
+      );
+    }
+  }
+  if (!explained) {
+    add(
+      "agent-docs-stale",
+      path,
+      line,
+      `generated section "${name}" is not what the generator renders; run pnpm gen:agent-docs (never edit it by hand)`,
+    );
+  }
+}
+
+function checkTopicFile(
+  root: string,
+  dir: string,
+  file: string,
+  points: Record<string, ExtensionPointInfo>,
+  templateFields: readonly AgentTemplateField[],
+  add: AddFinding,
+): void {
+  const id = topicId(file);
+  const path = join(dir, file);
+  if (id.startsWith("extension-points/") && !points[id.slice("extension-points/".length)]) {
+    add(
+      "agent-docs-orphan",
+      path,
+      1,
+      `no extension point "${id.slice("extension-points/".length)}" exists; delete this topic`,
+    );
+    return;
+  }
+  const text = readFileSync(path, "utf8");
+  const required = id.startsWith("extension-points/") ? "extension-point" : REQUIRED_SECTIONS[id];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(SECTION_RE)) {
+    const name = m[1] as string;
+    const body = m[2] as string;
+    seen.add(name);
+    checkGeneratedSection(
+      root,
+      path,
+      id,
+      name,
+      body,
+      lineAt(text, m.index),
+      points,
+      templateFields,
+      add,
+    );
+  }
+  const title = /^#\s+(.+)$/m.exec(text)?.[1] ?? "";
+  if (!USAGE_TOPICS.has(id) && !title.startsWith("Authoring:")) {
+    add(
+      "agent-docs-missing",
+      path,
+      1,
+      `topic "${id}" title "${title}" must start with "Authoring:" (using the platform is covered by operations)`,
+    );
+  }
+  const fieldSet: Record<string, string[]> = {
+    "plugin-format": schemaFields(root, "plugin.v1.schema.json").map((f) => f.name),
+    "connector-templates": schemaFields(root, "connector-template.v1.schema.json").map(
+      (f) => f.name,
+    ),
+    "agent-templates": templateFields.map((f) => f.name),
+  };
+  const known = fieldSet[id];
+  if (known) {
+    for (const r of handRows(text, "Field")) {
+      if (!known.includes(r.key)) {
+        add(
+          "agent-docs-orphan",
+          path,
+          r.line,
+          `field "${r.key}" has a row in a hand-written table but is gone from the code; delete the row`,
+        );
+      }
+    }
+  }
+  for (const r of handRows(text, "Extension point")) {
+    if (!points[r.key]) {
+      add(
+        "agent-docs-orphan",
+        path,
+        r.line,
+        `extension point "${r.key}" has a row in a hand-written table but no longer exists; delete the row`,
+      );
+    }
+  }
+  if (required && !seen.has(required)) {
+    add(
+      "agent-docs-missing",
+      path,
+      1,
+      `topic "${id}" must carry the generated section "${required}"`,
+    );
+  }
+}
+
 export function checkAgentDocs(root: string, opts: AgentDocsOptions = {}): Finding[] {
   const points = opts.points ?? EXTENSION_POINTS;
   const templateFields = opts.agentTemplateFields ?? AGENT_TEMPLATE_FIELDS;
   const dir = join(root, AGENT_DOCS_DIR);
   const findings: Finding[] = [];
-  const add = (rule: string, file: string, line: number, message: string) =>
+  const add: AddFinding = (rule, file, line, message) =>
     findings.push({ rule, file, line, message });
   const files = new Set(topicFiles(dir));
 
@@ -236,113 +378,7 @@ export function checkAgentDocs(root: string, opts: AgentDocsOptions = {}): Findi
   }
 
   for (const file of files) {
-    const id = topicId(file);
-    const path = join(dir, file);
-    if (id.startsWith("extension-points/") && !points[id.slice("extension-points/".length)]) {
-      add(
-        "agent-docs-orphan",
-        path,
-        1,
-        `no extension point "${id.slice("extension-points/".length)}" exists; delete this topic`,
-      );
-      continue;
-    }
-    const text = readFileSync(path, "utf8");
-    const required = id.startsWith("extension-points/") ? "extension-point" : REQUIRED_SECTIONS[id];
-    const seen = new Set<string>();
-    for (const m of text.matchAll(SECTION_RE)) {
-      const name = m[1] as string;
-      const body = m[2] as string;
-      const line = lineAt(text, m.index);
-      seen.add(name);
-      const expected = render(root, name, id, points, templateFields);
-      if (expected === null) {
-        add("agent-docs-stale", path, line, `unknown generated section "${name}" in topic "${id}"`);
-        continue;
-      }
-      if (body === expected) continue;
-      const wanted = rowKeys(expected);
-      const have = rowKeys(body);
-      const what = KEY_KIND[name] ?? "row";
-      let explained = false;
-      for (const k of wanted) {
-        if (!have.includes(k)) {
-          explained = true;
-          add(
-            "agent-docs-missing",
-            path,
-            line,
-            `${what} "${k}" is in the code but absent from the "${name}" table; run pnpm gen:agent-docs`,
-          );
-        }
-      }
-      for (const k of have) {
-        if (!wanted.includes(k)) {
-          explained = true;
-          add(
-            "agent-docs-orphan",
-            path,
-            line,
-            `${what} "${k}" is in the "${name}" table but gone from the code; run pnpm gen:agent-docs`,
-          );
-        }
-      }
-      if (!explained) {
-        add(
-          "agent-docs-stale",
-          path,
-          line,
-          `generated section "${name}" is not what the generator renders; run pnpm gen:agent-docs (never edit it by hand)`,
-        );
-      }
-    }
-    const title = /^#\s+(.+)$/m.exec(text)?.[1] ?? "";
-    if (!USAGE_TOPICS.has(id) && !title.startsWith("Authoring:")) {
-      add(
-        "agent-docs-missing",
-        path,
-        1,
-        `topic "${id}" title "${title}" must start with "Authoring:" (using the platform is covered by operations)`,
-      );
-    }
-    const fieldSet: Record<string, string[]> = {
-      "plugin-format": schemaFields(root, "plugin.v1.schema.json").map((f) => f.name),
-      "connector-templates": schemaFields(root, "connector-template.v1.schema.json").map(
-        (f) => f.name,
-      ),
-      "agent-templates": templateFields.map((f) => f.name),
-    };
-    const known = fieldSet[id];
-    if (known) {
-      for (const r of handRows(text, "Field")) {
-        if (!known.includes(r.key)) {
-          add(
-            "agent-docs-orphan",
-            path,
-            r.line,
-            `field "${r.key}" has a row in a hand-written table but is gone from the code; delete the row`,
-          );
-        }
-      }
-    }
-    for (const r of handRows(text, "Extension point")) {
-      if (!points[r.key]) {
-        add(
-          "agent-docs-orphan",
-          path,
-          r.line,
-          `extension point "${r.key}" has a row in a hand-written table but no longer exists; delete the row`,
-        );
-      }
-    }
-    if (required && !seen.has(required)) {
-      add(
-        "agent-docs-missing",
-        path,
-        1,
-        `topic "${id}" must carry the generated section "${required}"`,
-      );
-    }
+    checkTopicFile(root, dir, file, points, templateFields, add);
   }
   findings.push(...checkSpecRules(root));
   return findings;
