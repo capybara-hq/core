@@ -3373,7 +3373,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     },
   );
 
-  it("keeps one device link when a legacy failure overtakes a local start review", async () => {
+  async function renderIdleStartReview() {
     const data = external("idle");
     apiExternal("idle", log.slice(0, 1), {
       [`GET ${BASE}`]: () =>
@@ -3387,7 +3387,23 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     });
     const { container } = await renderChat();
     await screen.findByText(en.chat.external.startReview);
-    const es = FakeEventSource.instances[0] as FakeEventSource;
+    return { container, es: FakeEventSource.instances[0] as FakeEventSource };
+  }
+
+  it("hides the local start review as soon as the first reply streams", async () => {
+    const { es } = await renderIdleStartReview();
+    const device = { name: en.chat.project.viewDevice };
+    act(() => es.emit("external_draft", { messageId: "m1", text: "" }));
+    expect(screen.getByRole("link", device)).toBeTruthy();
+    act(() => es.emit("external_draft", { messageId: "m1", text: "Streaming" }));
+    expect(screen.getByText("Streaming")).toBeTruthy();
+    expect(screen.queryByText(en.chat.external.startReview)).toBeNull();
+    expect(screen.queryByRole("link", device)).toBeNull();
+    expect(screen.getByText("fix the bug")).toBeTruthy();
+  });
+
+  it("keeps one device link when a legacy failure overtakes a local start review", async () => {
+    const { container, es } = await renderIdleStartReview();
     act(() =>
       es.emit("event", x(2, "external_turn", { state: "failed", code: "host_consent_missing" })),
     );

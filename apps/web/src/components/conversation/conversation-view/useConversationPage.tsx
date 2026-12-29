@@ -125,6 +125,7 @@ function buildPageLoading(
 // already carries its own device link, and a reply ends the first-start wait.
 function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
   if (!conv.localStartReview) return false;
+  if (Object.values(conv.state.externalDrafts).some((text) => text !== "")) return false;
   const first = conv.events[0];
   return (
     first?.type === "external_user_message" &&
