@@ -93,12 +93,35 @@ const orphanLaunch = `INSERT INTO device_local_launches
     SELECT org_id,device_id,account_id,machine_id,epoch,'extra','other','different.service',digest,placement_id,'old',
       'unlinked','mode',1,'host',1,'service',1,NULL,false,false FROM device_service_placements`;
 
+it("fences entry into archive and keeps the increment after a pure unarchive", async () => {
+  await rollback(async (tx) => {
+    const rows = await readRestartWork(tx, target);
+    await sql`UPDATE conversations SET archived_at=now() WHERE id='chat-tree_C'`.execute(tx);
+    expect(await readRestartWork(tx, target)).toBeUndefined();
+    expect(await generations(tx)).toEqual([2, 1, 1]);
+    await sql`UPDATE conversations SET archived_at=NULL WHERE id='chat-tree_C'`.execute(tx);
+    expect(await readRestartWork(tx, target)).toEqual(rows);
+    expect(await generations(tx)).toEqual([2, 1, 1]);
+  });
+});
+
 it.each([
-  [
-    "archive",
-    "UPDATE conversations SET archived_at=now() WHERE id='chat-tree_C'",
-    "UPDATE conversations SET archived_at=NULL WHERE id='chat-tree_C'",
-  ],
+  "project_path='/other'",
+  "device_id='peer'",
+  "external=external-'targetKey'",
+  "deleted_at=now()",
+])("still fences unarchive with a simultaneous change to %s", async (change) => {
+  await rollback(async (tx) => {
+    await sql`UPDATE conversations SET archived_at=now() WHERE id='chat-tree_C'`.execute(tx);
+    await sql
+      .raw(`UPDATE conversations SET archived_at=NULL, ${change} WHERE id='chat-tree_C'`)
+      .execute(tx);
+    expect(await readRestartWork(tx, target)).toBeUndefined();
+    expect(await generations(tx)).toEqual([3, 1, 1]);
+  });
+});
+
+it.each([
   [
     "device move",
     "UPDATE conversations SET device_id='peer' WHERE id='chat-tree_C'",
@@ -320,7 +343,9 @@ it("applies twice without resetting cursors or escaping the writer's forced org 
   });
 });
 
-it("fences a settlement removal racing a newly committed historical claim", async () => {
+async function committedFixture(
+  run: (client: KernelSchemaDb, enrollment: typeof target) => Promise<void>,
+) {
   // Both transactions must commit. Keep this database separate from the rollback fixture.
   const isolated = await startTestPostgres();
   const separate = createDb(isolated.url, 2);
@@ -329,6 +354,48 @@ it("fences a settlement removal racing a newly committed historical claim", asyn
     await migrate(isolated.url, { schema: "capybara", dir: KERNEL_MIGRATIONS_DIR });
     const enrollment = await seedRestartEnrollment(client);
     await seedRestartWork(client, enrollment);
+    await run(client, enrollment);
+  } finally {
+    await separate.destroy();
+    await isolated.stop();
+  }
+}
+
+it("lets unarchive finish while offboarding holds the pending relogin cursor", async () => {
+  await committedFixture(async (client) => {
+    await sql`INSERT INTO capybara.device_restart_cursors(org_id,device_id,account_id,machine_id,service)
+      SELECT org_id,device_id,account_id,id,'local-agents.agents' FROM capybara.device_machines;
+      UPDATE capybara.conversations SET archived_at=now() WHERE id='chat-tree_C';
+      INSERT INTO capybara.device_relogin (org_id,device_id,candidate_hash,code_hash,predecessor_id,
+        account_id,session_id,provider,machine,expires_at)
+      SELECT org_id,device_id,repeat('a',64),repeat('b',64),id,
+        account_id,'session','device-local','{}',now()+interval '1 minute'
+      FROM capybara.device_machines WHERE device_id='d'`.execute(client);
+    await client.transaction().execute(async (remover) => {
+      await sql`SELECT id FROM capybara.devices WHERE id='d' FOR NO KEY UPDATE;
+        UPDATE capybara.device_relogin SET outcome='cancelled',account_id=NULL,
+          session_id=NULL,provider=NULL,machine=NULL,expires_at=NULL;
+        DELETE FROM capybara.memberships WHERE org_id='o' AND account_id='a'`.execute(remover);
+      await client.transaction().execute(async (writer) => {
+        // The outer transaction deliberately retains the cursor until this writer finishes.
+        await sql`SET LOCAL lock_timeout='1s'`.execute(writer);
+        const result = await sql`UPDATE capybara.conversations SET archived_at=NULL
+          WHERE id='chat-tree_C' AND archived_at IS NOT NULL RETURNING id`.execute(writer);
+        expect(result.rows).toHaveLength(1);
+      });
+      await sql`SELECT id FROM capybara.conversations WHERE account_id='a' FOR NO KEY UPDATE NOWAIT;
+        UPDATE capybara.devices SET deleted_at=now() WHERE id='d'`.execute(remover);
+    });
+    const cursor = await client
+      .selectFrom("device_restart_cursors")
+      .select("authority_generation")
+      .executeTakeFirstOrThrow();
+    expect(cursor.authority_generation).toBe("5");
+  });
+});
+
+it("fences a settlement removal racing a newly committed historical claim", async () => {
+  await committedFixture(async (client, enrollment) => {
     await client.transaction().execute(async (tx) => {
       await sql`SET LOCAL search_path TO capybara,public`.execute(tx);
       await sql.raw(stop("old")).execute(tx);
@@ -353,8 +420,5 @@ it("fences a settlement removal racing a newly committed historical claim", asyn
       .select("authority_generation")
       .executeTakeFirstOrThrow();
     expect(cursor.authority_generation).toBe("2");
-  } finally {
-    await separate.destroy();
-    await isolated.stop();
-  }
+  });
 });

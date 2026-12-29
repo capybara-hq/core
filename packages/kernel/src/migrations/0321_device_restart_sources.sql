@@ -23,14 +23,19 @@ END
 $$;
 -- The matching launch has a cascading FK to this conversation. Its deletion
 -- is covered by restart_launch_changed. No fresh insert can restore a launch.
+-- Archive entry already invalidates a snapshot, and an archived conversation
+-- cannot be captured. A pure unarchive must not wait for the cursor while
+-- holding the conversation: offboarding can cancel a pending relogin (0319)
+-- before locking conversations. Check identity changes in either direction.
 CREATE OR REPLACE TRIGGER restart_conversation_change
   AFTER UPDATE OF org_id,id,account_id,device_id,kind,external,project_path,archived_at,deleted_at ON conversations
   FOR EACH ROW WHEN (
+    (OLD.archived_at IS NULL AND NEW.archived_at IS NOT NULL) OR
     (OLD.org_id,OLD.id,OLD.account_id,OLD.device_id,OLD.kind,OLD.external->>'extension',
-     OLD.external->>'targetKey',OLD.project_path,OLD.archived_at IS NULL,OLD.deleted_at IS NULL)
+     OLD.external->>'targetKey',OLD.project_path,OLD.deleted_at IS NULL)
     IS DISTINCT FROM
     (NEW.org_id,NEW.id,NEW.account_id,NEW.device_id,NEW.kind,NEW.external->>'extension',
-     NEW.external->>'targetKey',NEW.project_path,NEW.archived_at IS NULL,NEW.deleted_at IS NULL)
+     NEW.external->>'targetKey',NEW.project_path,NEW.deleted_at IS NULL)
   ) EXECUTE FUNCTION restart_conversation_changed();
 
 -- A new instance or lost handle breaks the match. A status report, lease
