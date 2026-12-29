@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isPromise } from "node:util/types";
 import {
   type ConversationTarget,
   type LocalCommandCatalogObservation,
@@ -46,7 +47,7 @@ function parseObservation(method: LocalReadMethod, raw: unknown): ReadInput {
   throw new TypeError("Invalid local read observation");
 }
 
-function readCallback(impl: ConversationTarget, method: LocalReadMethod) {
+function readDescriptor(impl: ConversationTarget, method: LocalReadMethod) {
   if (method !== "readLocalCommands" && method !== "readLocalGoal") return;
   const flags: unknown = Object.getOwnPropertyDescriptor(impl, "localReadInputV1")?.value;
   if (
@@ -55,36 +56,85 @@ function readCallback(impl: ConversationTarget, method: LocalReadMethod) {
     Object.getOwnPropertyDescriptor(flags, method)?.value !== true
   )
     return;
-  const read = impl[method];
-  if (typeof read === "function") return read;
+  const descriptor = Object.getOwnPropertyDescriptor(impl, method);
+  if (typeof descriptor?.value === "function") return descriptor;
 }
 
-/** Probe the reviewed implementation before device I/O. Dispatch checks it again. */
-export function supportsLocalRead(impl: ConversationTarget, method: LocalReadMethod): boolean {
+declare const preparedMethod: unique symbol;
+export type PreparedLocalRead<M extends LocalReadMethod> = { readonly [preparedMethod]: M };
+
+interface Pin {
+  readonly method: LocalReadMethod;
+  readonly extension: string;
+  readonly impl: ConversationTarget;
+  readonly config: unknown;
+  readonly read: NonNullable<ConversationTarget[LocalReadMethod]>;
+  readonly current: () => boolean;
+}
+
+// A process-local capability for this invocation only, consumed before the first await.
+const pins = new WeakMap<object, Pin>();
+
+/** Pin the reviewed implementation before device I/O. Never invoke the raw descriptor:
+ * the registry may wrap it in a fresh serving gate on every lookup. */
+export function prepareLocalRead<M extends LocalReadMethod>(
+  provider: PointProvider<ConversationTarget>,
+  method: M,
+): PreparedLocalRead<M> | undefined {
   return withoutMirrorWrites(() => {
     try {
-      return readCallback(impl, method) !== undefined;
+      const { extension, impl, config } = provider;
+      const descriptor = readDescriptor(impl, method);
+      if (!descriptor) return;
+      const read = impl[method];
+      if (typeof read !== "function") return;
+      const current = () =>
+        provider.extension === extension &&
+        provider.impl === impl &&
+        provider.config === config &&
+        isDeepStrictEqual(readDescriptor(impl, method), descriptor);
+      if (!current()) return;
+      const ticket = Object.freeze({}) as PreparedLocalRead<M>;
+      pins.set(ticket, { method, extension, impl, config, read, current });
+      return ticket;
     } catch {
-      return false;
+      return;
     }
   });
 }
 
 /** The caller must already have authorized this owner and resolved the org's effective provider. */
 export function callLocalReadProvider<M extends LocalReadMethod>(
-  provider: PointProvider<ConversationTarget>,
-  scope: LocalReadScope & ReadInput & { readonly method: M },
+  ticket: PreparedLocalRead<M>,
+  scope: LocalReadScope & ReadInput & { readonly method: NoInfer<M> },
   timeoutMs: number,
 ): ReturnType<NonNullable<ConversationTarget[M]>>;
 export async function callLocalReadProvider(
-  provider: PointProvider<ConversationTarget>,
+  ticket: PreparedLocalRead<LocalReadMethod>,
   scope: LocalReadScope & ReadInput,
   timeoutMs: number,
 ): Promise<Observation> {
   return withoutMirrorWrites(async () => {
-    const { extension, impl, config } = provider;
-    const { method, orgId, accountId, deviceId, conversationId, signal: outer, check } = scope;
-    if (extension !== scope.extension || !Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)
+    const pin = pins.get(ticket);
+    pins.delete(ticket);
+    if (!pin) throw new TypeError("Invalid local read binding");
+    const { extension, impl, config, read, current } = pin;
+    const {
+      method,
+      orgId,
+      accountId,
+      deviceId,
+      conversationId,
+      signal: outer,
+      check,
+      confirm,
+    } = scope;
+    if (
+      method !== pin.method ||
+      extension !== scope.extension ||
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs <= 0
+    )
       throw new TypeError("Invalid local read binding");
     outer.throwIfAborted();
     const budget = Math.min(timeoutMs, 30_000);
@@ -105,11 +155,14 @@ export async function callLocalReadProvider(
       deviceId,
       conversationId,
       signal,
+      confirm,
       check() {
         outer.throwIfAborted();
         const allowed = check();
-        if (allowed === true) checkDeadline();
-        return allowed;
+        if (allowed !== true) return allowed;
+        const valid = current();
+        checkDeadline();
+        return valid;
       },
     });
     // Abort listeners run in the aborting caller's context, which may allow writes.
@@ -134,12 +187,12 @@ export async function callLocalReadProvider(
         person,
         config,
       };
-      const unsupported = Symbol("unsupported");
-      const pending = Promise.resolve().then<unknown>(() => {
+      const pending = Promise.resolve().then<unknown>(async () => {
         assertLive();
-        const read = readCallback(impl, method);
+        const grant = confirm(signal);
+        if (!isPromise(grant) || (await grant) !== true)
+          throw new Error("Local read authority expired");
         assertLive();
-        if (!read) return unsupported;
         return Reflect.apply(read, impl, [args]);
       });
       let raw: unknown;
@@ -150,7 +203,6 @@ export async function callLocalReadProvider(
         throw new Error("Local read failed");
       }
       assertLive();
-      if (raw === unsupported) return { state: "unavailable", reason: "unsupported" };
       const reply = parseObservation(method, raw);
       if (!isDeepStrictEqual(reply.observation, original.observation))
         throw new TypeError("Invalid local read observation");
