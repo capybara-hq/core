@@ -415,7 +415,11 @@ export function pickLabelledOrgs(
   return new Set(
     counts
       .filter(({ members }) => members >= minMembers)
-      .sort((a, b) => b.members - a.members || (a.orgId < b.orgId ? -1 : a.orgId > b.orgId ? 1 : 0))
+      .sort((a, b) => {
+        if (b.members !== a.members) return b.members - a.members;
+        if (a.orgId < b.orgId) return -1;
+        return a.orgId > b.orgId ? 1 : 0;
+      })
       .slice(0, Math.max(0, maxOrgs))
       .map(({ orgId }) => orgId),
   );

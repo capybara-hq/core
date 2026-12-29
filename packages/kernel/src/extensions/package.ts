@@ -258,7 +258,10 @@ export async function readExtensionPackage(
       if (file.includes("/") || !MIGRATION_FILE_RE.test(file)) continue;
       migrationSql.push({ file, sql: utf8(path, data) });
     }
-    migrationSql.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
+    migrationSql.sort((a, b) => {
+      if (a.file < b.file) return -1;
+      return a.file > b.file ? 1 : 0;
+    });
   }
   if (issues.length > 0) throw new ExtensionPackageError(issues);
 

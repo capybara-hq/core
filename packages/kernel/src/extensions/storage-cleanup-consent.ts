@@ -219,25 +219,11 @@ export class StorageCleanupConsent {
     return this.checkLockedReplica(expected);
   }
 
-  private async checkLockedReplica(expected?: Capture) {
-    const p = await this.policy.current();
-    if (expected) {
-      const { original, lease, generation } = expected;
-      if (
-        !p ||
-        p.profile_generation !== lease.profile_generation ||
-        p.grant_generation !== generation ||
-        (original &&
-          (p.epoch !== original.epoch ||
-            p.credential_generation !== original.credential_generation))
-      )
-        throw new CleanupFenceError();
-      await this.policy.lockCapture({ ...p, ...lease }, !original);
-    }
-    // Pending has no installed schema and cannot serve. Acquisition requires installation.
-    // A withdrawn binding still constrains new leases. Otherwise a mismatched
-    // replica could outlive withdrawal and share a later same-config approval.
-    if (!p || p.state === "pending") return { valid: true };
+  private async resolveStoragePackage(
+    p: NonNullable<Awaited<ReturnType<StorageCleanupPolicy["current"]>>>,
+  ): Promise<
+    { ok: false } | { ok: true; pkg: { section: unknown; package_name: string | null } | undefined }
+  > {
     // During a deferred upgrade the disabled policy keeps the predecessor's receipt.
     // Parse the new signing configuration with the installed target's reviewed schema.
     const installed =
@@ -258,7 +244,7 @@ export class StorageCleanupConsent {
       (!installed.approved_sha512 ||
         (installed.migrated_sha !== p.sha256 && installed.migrated_sha !== installed.sha256))
     )
-      return { valid: false };
+      return { ok: false };
     const pkg = await this.kdb.db
       .selectFrom("extension_packages")
       .select(["section", "package_name"])
@@ -268,6 +254,31 @@ export class StorageCleanupConsent {
       .where("sha512", "=", upgrading ? (installed.approved_sha512 ?? "") : p.sha512)
       .where("blob_store", "=", "pg")
       .executeTakeFirst();
+    return { ok: true, pkg };
+  }
+
+  private async checkLockedReplica(expected?: Capture) {
+    const p = await this.policy.current();
+    if (expected) {
+      const { original, lease, generation } = expected;
+      if (
+        !p ||
+        p.profile_generation !== lease.profile_generation ||
+        p.grant_generation !== generation ||
+        (original &&
+          (p.epoch !== original.epoch ||
+            p.credential_generation !== original.credential_generation))
+      )
+        throw new CleanupFenceError();
+      await this.policy.lockCapture({ ...p, ...lease }, !original);
+    }
+    // Pending has no installed schema and cannot serve. Acquisition requires installation.
+    // A withdrawn binding still constrains new leases. Otherwise a mismatched
+    // replica could outlive withdrawal and share a later same-config approval.
+    if (!p || p.state === "pending") return { valid: true };
+    const resolved = await this.resolveStoragePackage(p);
+    if (!resolved.ok) return { valid: false };
+    const { pkg } = resolved;
     const section = pkg?.section as PluginExtensionSection | undefined;
     if (
       expected &&

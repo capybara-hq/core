@@ -81,7 +81,10 @@ export function grantPurposeRows(
   const realms = Object.entries(decision.fullAccess) as [ExecutionRealm, string[]][];
   const full = realms.map(([realm]) => fullAccessPurpose(realm));
   return {
-    rows: [...rows, ...full].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+    rows: [...rows, ...full].sort((a, b) => {
+      if (a.key < b.key) return -1;
+      return a.key > b.key ? 1 : 0;
+    }),
     missing,
   };
 }
@@ -192,6 +195,37 @@ const sortedRealms = (realms: Partial<Record<ExecutionRealm, readonly string[]>>
     ]),
   ) as Partial<Record<ExecutionRealm, string[]>>;
 
+function resolveWithdrawals(
+  preserveWithdrawals: ReviewInput["preserveWithdrawals"],
+  previous: RevisionGrant | undefined,
+): RevisionGrant | undefined {
+  if (preserveWithdrawals === "revocations" && previous) {
+    return { ...previous, retiredKeys: [], retiredForcing: {} };
+  }
+  return preserveWithdrawals ? previous : undefined;
+}
+
+function classifyRowChange(
+  row: PurposeRow,
+  old: PurposeRow | undefined,
+  realm: ExecutionRealm | undefined,
+  serving: ReadonlySet<string>,
+  withdrawn: ReadonlySet<string>,
+  realms: Partial<Record<ExecutionRealm, string[]>>,
+  previousRealms: Partial<Record<ExecutionRealm, string[]>>,
+): RowChange {
+  if (withdrawn.has(row.key) || (realm !== undefined && realms[realm] === undefined)) {
+    return "withdrawn";
+  }
+  if (!old) return "added";
+  if (!serving.has(row.key)) return "regranted";
+  const covered = new Set(realm ? (previousRealms[realm] ?? []) : []);
+  const broadened =
+    realm !== undefined && (realms[realm] ?? []).some((forcing) => !covered.has(forcing));
+  if (broadened) return "broadened";
+  return old.zh === row.zh && old.en === row.en ? "retained" : "purpose_changed";
+}
+
 /** The canonical display of a review: what the approver sees, in a stable order. */
 export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const execution = executionDecision({
@@ -214,12 +248,7 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   const fullAccessRealm = new Map(
     EXECUTION_REALMS.map((realm) => [fullAccessKey(realm), realm] as const),
   );
-  const withdrawals =
-    input.preserveWithdrawals === "revocations" && previous
-      ? { ...previous, retiredKeys: [], retiredForcing: {} }
-      : input.preserveWithdrawals
-        ? previous
-        : undefined;
+  const withdrawals = resolveWithdrawals(input.preserveWithdrawals, previous);
   const withdrawn = new Set([
     ...(withdrawals?.disabledKeys ?? []),
     ...(withdrawals?.retiredKeys ?? []),
@@ -244,23 +273,15 @@ export function reviewDisplay(input: ReviewInput): ReviewDisplay {
   );
   const reviewRows: ReviewRow[] = rows.map((row) => {
     const [match] = permissionCatalogMatches(row.key);
-    const old = before.get(row.key);
-    const realm = fullAccessRealm.get(row.key);
-    const covered = new Set(realm ? (previousRealms[realm] ?? []) : []);
-    const broadened =
-      realm !== undefined && (realms[realm] ?? []).some((forcing) => !covered.has(forcing));
-    const change: RowChange =
-      withdrawn.has(row.key) || (realm !== undefined && realms[realm] === undefined)
-        ? "withdrawn"
-        : !old
-          ? "added"
-          : !serving.has(row.key)
-            ? "regranted"
-            : broadened
-              ? "broadened"
-              : old.zh === row.zh && old.en === row.en
-                ? "retained"
-                : "purpose_changed";
+    const change = classifyRowChange(
+      row,
+      before.get(row.key),
+      fullAccessRealm.get(row.key),
+      serving,
+      withdrawn,
+      realms,
+      previousRealms,
+    );
     return {
       ...row,
       ...((platformKeys.has(row.key) || isPlatformOriginKey(row.key)) && {

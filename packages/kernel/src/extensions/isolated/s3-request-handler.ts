@@ -33,7 +33,10 @@ export function s3RequestHandler(
       { abortSignal, requestTimeout }: { abortSignal?: unknown; requestTimeout?: number } = {},
     ) {
       const query = Object.entries(request.query ?? {})
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .sort(([a], [b]) => {
+          if (a < b) return -1;
+          return a > b ? 1 : 0;
+        })
         .flatMap(([key, value]) => {
           const encoded = escapeQuery(key);
           if (value === null) return encoded;

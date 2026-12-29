@@ -106,6 +106,77 @@ export const MIGRATION_LOCK_TIMEOUT_MS = 30_000;
  * once, checks it against them and runs those bytes ({@link ReviewedMigrationFiles}); without
  * migrations it records `migrated_sha` directly. Throws on a migration error (no `migrated_sha`).
  */
+async function checkMigrationTarget(
+  d: MigrateLockDeps,
+  client: pg.Client,
+  name: string,
+  sha256: string,
+  staged?: InstallWarmPermit,
+): Promise<"run" | "migrated" | "busy"> {
+  if (staged) {
+    if (staged.plugin !== name || staged.sha256 !== sha256) return "busy";
+    const target = await warmInstallQuery(d.db, staged)
+      .where("a.phase", "=", "warming")
+      .select("a.migrated_at")
+      .executeTakeFirst();
+    if (!target) return "busy";
+    return target.migrated_at !== null ? "migrated" : "run";
+  }
+  const row = (
+    await client.query<{ sha256: string; migrated_sha: string | null }>(
+      "SELECT sha256, migrated_sha FROM capybara.extension_installs WHERE name = $1",
+      [name],
+    )
+  ).rows[0];
+  if (row?.sha256 !== sha256) return "busy";
+  return row.migrated_sha === sha256 ? "migrated" : "run";
+}
+
+async function runExtensionMigrations(
+  d: MigrateLockDeps,
+  name: string,
+  sha256: string,
+  migrations: ReviewedMigrationSource,
+  staged?: InstallWarmPermit,
+): Promise<void> {
+  const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
+  const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
+  const extensionDb = await connectionOf(d.extensionDb);
+  const run = async (connection: ExtensionDbConnection) => {
+    // Staged review intents authorize only expansion. They cannot start a host service.
+    if (!staged) await assertHostMigrationGrant(d.db, name, sha256, migrations.hostServices);
+    // abort-any(rare): once per extension migration
+    return migrate(
+      connection.url,
+      { schema: pluginSchemaName(name), dir: migrations.dir, reviewed: migrations.reviewed },
+      {
+        connectTimeoutMs: d.connectTimeoutMs,
+        signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
+        extensionLogin: connection.login,
+        expandOnly: staged !== undefined,
+        ...(d.timeoutMs !== undefined && {
+          statementTimeoutMs: d.timeoutMs,
+          lockTimeoutMs: Math.min(d.timeoutMs, MIGRATION_LOCK_TIMEOUT_MS),
+        }),
+      },
+    );
+  };
+  try {
+    await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
+      connectTimeoutMs: d.connectTimeoutMs,
+      ...(d.extensionRecovery && { recovery: d.extensionRecovery }),
+    });
+  } catch (e) {
+    if (timeout?.aborted && !d.signal?.aborted) {
+      throw new Error(
+        `plugin ${name}: migrations did not finish within ${Math.round((d.timeoutMs as number) / 1000)}s (extensionHost.migrationTimeoutSeconds); the migration session was terminated`,
+        { cause: e },
+      );
+    }
+    throw e;
+  }
+}
+
 export async function ensureMigrated(
   d: MigrateLockDeps,
   name: string,
@@ -126,61 +197,10 @@ export async function ensureMigrated(
       [`${MIGRATE_LOCK_PREFIX}${name}`],
     );
     if (lock.rows[0]?.ok !== true) return "busy";
-    if (staged) {
-      if (staged.plugin !== name || staged.sha256 !== sha256) return "busy";
-      const target = await warmInstallQuery(d.db, staged)
-        .where("a.phase", "=", "warming")
-        .select("a.migrated_at")
-        .executeTakeFirst();
-      if (!target) return "busy";
-      if (target.migrated_at !== null) return "migrated";
-    } else {
-      const row = (
-        await client.query<{ sha256: string; migrated_sha: string | null }>(
-          "SELECT sha256, migrated_sha FROM capybara.extension_installs WHERE name = $1",
-          [name],
-        )
-      ).rows[0];
-      if (row?.sha256 !== sha256) return "busy";
-      if (row.migrated_sha === sha256) return "migrated";
-    }
+    const targetState = await checkMigrationTarget(d, client, name, sha256, staged);
+    if (targetState !== "run") return targetState;
     if (migrations !== undefined) {
-      const timeout = d.timeoutMs === undefined ? undefined : AbortSignal.timeout(d.timeoutMs);
-      const signals = [d.signal, timeout].filter((x): x is AbortSignal => x !== undefined);
-      const extensionDb = await connectionOf(d.extensionDb);
-      const run = async (connection: ExtensionDbConnection) => {
-        // Staged review intents authorize only expansion. They cannot start a host service.
-        if (!staged) await assertHostMigrationGrant(d.db, name, sha256, migrations.hostServices);
-        // abort-any(rare): once per extension migration
-        return migrate(
-          connection.url,
-          { schema: pluginSchemaName(name), dir: migrations.dir, reviewed: migrations.reviewed },
-          {
-            connectTimeoutMs: d.connectTimeoutMs,
-            signal: signals.length > 0 ? AbortSignal.any(signals) : undefined,
-            extensionLogin: connection.login,
-            expandOnly: staged !== undefined,
-            ...(d.timeoutMs !== undefined && {
-              statementTimeoutMs: d.timeoutMs,
-              lockTimeoutMs: Math.min(d.timeoutMs, MIGRATION_LOCK_TIMEOUT_MS),
-            }),
-          },
-        );
-      };
-      try {
-        await withExtensionCredential(extensionDb, d.extensionCandidates, run, {
-          connectTimeoutMs: d.connectTimeoutMs,
-          ...(d.extensionRecovery && { recovery: d.extensionRecovery }),
-        });
-      } catch (e) {
-        if (timeout?.aborted && !d.signal?.aborted) {
-          throw new Error(
-            `plugin ${name}: migrations did not finish within ${Math.round((d.timeoutMs as number) / 1000)}s (extensionHost.migrationTimeoutSeconds); the migration session was terminated`,
-            { cause: e },
-          );
-        }
-        throw e;
-      }
+      await runExtensionMigrations(d, name, sha256, migrations, staged);
     }
     if (staged) {
       // The install still serves A. Mark only the exact attempt under the migration lock.
@@ -202,7 +222,7 @@ export async function ensureMigrated(
     );
     ran = true;
   } finally {
-    // 会话结束即释放咨询锁（不把持锁连接还给任何池）
+    // Closing the session releases the advisory lock (never return a locked connection to a pool).
     await client.end().catch(() => {});
   }
   if (ran) {

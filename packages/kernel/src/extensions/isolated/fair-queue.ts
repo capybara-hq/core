@@ -243,30 +243,41 @@ export class FairQueue {
       const first = this.waiting.entries().next();
       if (first.done) return false;
       const [key, org] = first.value;
-      for (const [principalKey, principal] of org.principals) {
-        for (const [conversationKey, conversation] of principal.conversations) {
-          // A full unary slot cannot block a ready stream in the same conversation.
-          const tried = new Set<WorkKind | "foreground">();
-          for (const request of conversation) {
-            // A viewer can use the stream capacity protected from long foreground calls.
-            const kind = request.deviceStream === "foreground" ? "foreground" : request.work;
-            if (tried.has(kind)) continue;
-            tried.add(kind);
-            if (!request.admit()) continue;
-            if (org.credit <= 0) org.credit = request.policy?.weight ?? 1;
-            org.credit--;
-            this.remove(request);
-            rotate(principal.conversations, conversationKey, conversation);
-            rotate(org.principals, principalKey, principal);
-            if (org.credit <= 0) rotate(this.waiting, key, org);
-            return true;
-          }
-        }
-      }
+      if (this.tryAdmitFromOrg(key, org)) return true;
       // Blocked traffic earns no credit while other orgs run.
       org.credit = 0;
       rotate(this.waiting, key, org);
     }
     return false;
+  }
+
+  private tryAdmitFromOrg(key: string | undefined, org: Org): boolean {
+    for (const [principalKey, principal] of org.principals) {
+      for (const [conversationKey, conversation] of principal.conversations) {
+        const request = this.tryAdmitFromConversation(conversation);
+        if (!request) continue;
+        if (org.credit <= 0) org.credit = request.policy?.weight ?? 1;
+        org.credit--;
+        this.remove(request);
+        rotate(principal.conversations, conversationKey, conversation);
+        rotate(org.principals, principalKey, principal);
+        if (org.credit <= 0) rotate(this.waiting, key, org);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private tryAdmitFromConversation(conversation: Set<FairRequest>): FairRequest | undefined {
+    // A full unary slot cannot block a ready stream in the same conversation.
+    const tried = new Set<WorkKind | "foreground">();
+    for (const request of conversation) {
+      // A viewer can use the stream capacity protected from long foreground calls.
+      const kind = request.deviceStream === "foreground" ? "foreground" : request.work;
+      if (tried.has(kind)) continue;
+      tried.add(kind);
+      if (request.admit()) return request;
+    }
+    return undefined;
   }
 }

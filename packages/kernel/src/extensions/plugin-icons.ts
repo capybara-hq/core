@@ -286,7 +286,12 @@ export class PluginIcons {
     const paths = row.paths?.[key];
     if (!hashes || !paths) throw missing();
     const dark = query.scheme === "dark" && hashes.dark !== undefined;
-    const path = typeof paths === "string" ? paths : dark ? paths.dark : paths.light;
+    let path: string | undefined;
+    if (typeof paths === "string") {
+      path = paths;
+    } else {
+      path = dark ? paths.dark : paths.light;
+    }
     const digest = dark ? hashes.dark : hashes.light;
     const meta = path && row.files.find((f) => f.path === packagePath(path) && f.sha256 === digest);
     if (!meta) throw missing();
@@ -347,14 +352,18 @@ export class PluginIcons {
 
   /** The URL of an icon source on the reader's routes (template or catalog item route). */
   private sourceUrl(s: IconSource, scope: PluginIconScope): string {
-    const path =
-      s.kind === "template"
-        ? scope.kind === "admin"
+    let path: string;
+    if (s.kind === "template") {
+      path =
+        scope.kind === "admin"
           ? `/api/v1/admin/catalog/connector-templates/${enc(s.id)}/icon`
-          : `/api/v1/orgs/${enc(scope.orgId)}/connector-templates/${enc(s.id)}/icon`
-        : scope.kind === "admin"
+          : `/api/v1/orgs/${enc(scope.orgId)}/connector-templates/${enc(s.id)}/icon`;
+    } else {
+      path =
+        scope.kind === "admin"
           ? `/api/v1/admin/catalog/items/${enc(s.id)}/icon`
           : `/api/v1/orgs/${enc(scope.orgId)}/catalog/${enc(s.id)}/icon`;
+    }
     return `${path}?v=${enc(s.version)}`;
   }
 

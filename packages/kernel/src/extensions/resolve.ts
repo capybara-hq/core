@@ -120,10 +120,7 @@ export class ExtensionResolveError extends Error {
  * participates in ordering and cycle detection when present. Storage permission implies ordering
  * after the object-store provider. The approval gate marks missing storage providers pending.
  */
-export function resolveExtensions(
-  manifests: ExtensionManifest[],
-  sdkVersion: string,
-): ExtensionManifest[] {
+function validateManifestBasics(manifests: ExtensionManifest[], sdkVersion: string): void {
   const seen = new Set<string>();
   for (const m of manifests) {
     if (seen.has(m.name))
@@ -140,7 +137,9 @@ export function resolveExtensions(
       );
     }
   }
+}
 
+function validateProvidedPoints(manifests: ExtensionManifest[]): void {
   for (const m of manifests) {
     for (const ref of m.provides) {
       const { name, major } = parseExtensionPoint(ref);
@@ -161,7 +160,11 @@ export function resolveExtensions(
       }
     }
   }
+}
 
+function buildProviderMap(
+  manifests: ExtensionManifest[],
+): Map<ExtensionPointRef, ExtensionManifest[]> {
   const providers = new Map<ExtensionPointRef, ExtensionManifest[]>();
   for (const m of manifests) {
     for (const cap of m.provides) providers.set(cap, [...(providers.get(cap) ?? []), m]);
@@ -189,6 +192,16 @@ export function resolveExtensions(
       }
     }
   }
+  return providers;
+}
+
+export function resolveExtensions(
+  manifests: ExtensionManifest[],
+  sdkVersion: string,
+): ExtensionManifest[] {
+  validateManifestBasics(manifests, sdkVersion);
+  validateProvidedPoints(manifests);
+  const providers = buildProviderMap(manifests);
 
   const done = new Set<string>();
   const visiting: string[] = [];

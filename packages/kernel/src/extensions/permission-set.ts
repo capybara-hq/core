@@ -195,7 +195,10 @@ export interface PermissionSet {
   warningsDigest?: string;
 }
 
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const cmp = (a: string, b: string) => {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+};
 const sortedUnique = <T extends string>(xs: readonly T[] | undefined) =>
   [...new Set(xs ?? [])].sort(cmp);
 
@@ -298,6 +301,117 @@ export async function computePermissionSet(
  * 由已提取的各项拼出规范化的权限集合（排序去重）：{@link computePermissionSet}（真实模块）与
  * 插件包的 `permissionSetOfPackage`（静态 manifest + 迁移 SQL）共用，保证两边同形。
  */
+function buildCredentialAndStoragePermissions(p: ExtensionPermissions) {
+  return {
+    secrets: p.secrets === true,
+    ...(p.pushDelivery?.length && {
+      pushDelivery: [...p.pushDelivery].sort((a, b) => cmp(a.id, b.id)),
+    }),
+    ...(p.arkDiscovery && { arkDiscovery: p.arkDiscovery }),
+    ...(p.credentialPlacements?.length && {
+      credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
+    }),
+    ...(p.channelCredentials?.length && {
+      channelCredentials: [...p.channelCredentials].sort(
+        (a, b) => cmp(a.scheme, b.scheme) || cmp(a.operation, b.operation),
+      ),
+    }),
+    ...(p.identityPolicy !== undefined && { identityPolicy: p.identityPolicy }),
+    ...(p.secretReferences?.length && {
+      secretReferences: [...p.secretReferences].sort((a, b) =>
+        cmp(secretReferenceKey(a.name, a), secretReferenceKey(b.name, b)),
+      ),
+    }),
+    ...(p.secretsRawRead?.length && {
+      secretsRawRead: [...p.secretsRawRead].sort((a, b) => cmp(a.name, b.name)),
+    }),
+    storage: p.storage === true,
+    ...(p.kv && { kv: true as const }),
+    ...(p.lock && { lock: true as const }),
+    ...(p.bus && { bus: true as const }),
+    ...(p.queue && { queue: true as const }),
+    ...(p.outbox && { outbox: true as const }),
+  };
+}
+
+function buildCapabilityPermissions(p: ExtensionPermissions) {
+  return {
+    http: (p.http ?? [])
+      .map((r) => ({ method: r.method, path: r.path, access: r.access, ...routeFacts(r) }))
+      .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
+    tools: sortedUnique(p.tools),
+    ...(p.silentTools?.length && { silentTools: sortedUnique(p.silentTools) }),
+    hooks: sortedUnique(p.hooks),
+    // only when declared: sets of plugins without policy hooks stay as they were
+    ...(p.policyHooks && p.policyHooks.length > 0
+      ? { policyHooks: sortedUnique(p.policyHooks) }
+      : {}),
+    models: (p.models ?? [])
+      .map((m) => ({ purpose: m.purpose, kind: m.kind }))
+      .sort((a, b) => cmp(a.purpose, b.purpose)),
+    network: sortedUnique(p.network),
+    client: p.client === true,
+    ui: {
+      views: sortedUnique(p.ui?.views),
+      embeds: sortedUnique(p.ui?.embeds),
+      components: sortedUnique(p.ui?.components),
+      ...(p.ui?.queries?.length && { queries: sortedUnique(p.ui.queries) }),
+      ...(p.ui?.actions?.length && { actions: sortedUnique(p.ui.actions) }),
+    },
+    // only when declared: sets of plugins without setup checks stay as they were
+    ...(p.setupChecks && p.setupChecks.length > 0
+      ? { setupChecks: sortedUnique(p.setupChecks) }
+      : {}),
+  };
+}
+
+function buildDomainAndNetworkPermissions(p: ExtensionPermissions) {
+  return {
+    // only when declared: sets of plugins without a dial-in channel stay as they were
+    ...(p.dialIn ? { dialIn: { protocol: p.dialIn.protocol } } : {}),
+    // only when declared, likewise
+    ...(p.deviceAccess
+      ? {
+          deviceAccess: {
+            services: sortedUnique(p.deviceAccess.services),
+            ...(p.deviceAccess.loopbackPorts === true && { loopbackPorts: true as const }),
+            ...(p.deviceAccess.siteAccess === true && { siteAccess: true as const }),
+            ...(p.deviceAccess.hostServices && p.deviceAccess.hostServices.length > 0
+              ? { hostServices: sortedUnique(p.deviceAccess.hostServices) }
+              : {}),
+          },
+        }
+      : {}),
+    // only when declared, likewise
+    ...(p.triggers ? { triggers: { emit: sortedUnique(p.triggers.emit) } } : {}),
+    // only when declared, likewise
+    ...(p.inbox === true ? { inbox: true as const } : {}),
+    ...(p.agents?.read === true ? { agents: { read: true as const } } : {}),
+    ...(p.conversations?.subjects === true ? { conversations: { subjects: true as const } } : {}),
+    ...(p.people?.read === true && {
+      people: {
+        read: true as const,
+        ...(p.people.fields?.length && { fields: sortedUnique(p.people.fields) }),
+      },
+    }),
+    ...(p.personalCredentials === true && { personalCredentials: true as const }),
+    // only when declared: raw egress (its purpose kept for the review); one blocking key
+    ...(p.fullAccess?.rawEgress
+      ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
+      : {}),
+    // only when declared: private endpoints (purposes kept for the review)
+    ...(p.net?.privateEndpoints?.length
+      ? {
+          net: {
+            privateEndpoints: p.net.privateEndpoints
+              .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
+              .sort((a, b) => cmp(a.alias, b.alias)),
+          },
+        }
+      : {}),
+  };
+}
+
 export function buildPermissionSet(input: {
   provides: readonly string[];
   requires?: readonly string[] | undefined;
@@ -320,102 +434,9 @@ export function buildPermissionSet(input: {
     tables: sortedUnique(input.tables),
     ...(input.purposes?.size && { purposes: Object.fromEntries(input.purposes) }),
     permissions: {
-      secrets: p.secrets === true,
-      ...(p.pushDelivery?.length && {
-        pushDelivery: [...p.pushDelivery].sort((a, b) => cmp(a.id, b.id)),
-      }),
-      ...(p.arkDiscovery && { arkDiscovery: p.arkDiscovery }),
-      ...(p.credentialPlacements?.length && {
-        credentialPlacements: [...p.credentialPlacements].sort((a, b) => cmp(a.id, b.id)),
-      }),
-      ...(p.channelCredentials?.length && {
-        channelCredentials: [...p.channelCredentials].sort(
-          (a, b) => cmp(a.scheme, b.scheme) || cmp(a.operation, b.operation),
-        ),
-      }),
-      ...(p.identityPolicy !== undefined && { identityPolicy: p.identityPolicy }),
-      ...(p.secretReferences?.length && {
-        secretReferences: [...p.secretReferences].sort((a, b) =>
-          cmp(secretReferenceKey(a.name, a), secretReferenceKey(b.name, b)),
-        ),
-      }),
-      ...(p.secretsRawRead?.length && {
-        secretsRawRead: [...p.secretsRawRead].sort((a, b) => cmp(a.name, b.name)),
-      }),
-      storage: p.storage === true,
-      ...(p.kv && { kv: true as const }),
-      ...(p.lock && { lock: true as const }),
-      ...(p.bus && { bus: true as const }),
-      ...(p.queue && { queue: true as const }),
-      ...(p.outbox && { outbox: true as const }),
-      http: (p.http ?? [])
-        .map((r) => ({ method: r.method, path: r.path, access: r.access, ...routeFacts(r) }))
-        .sort((a, b) => cmp(`${a.method} ${a.path}`, `${b.method} ${b.path}`)),
-      tools: sortedUnique(p.tools),
-      ...(p.silentTools?.length && { silentTools: sortedUnique(p.silentTools) }),
-      hooks: sortedUnique(p.hooks),
-      // only when declared: sets of plugins without policy hooks stay as they were
-      ...(p.policyHooks && p.policyHooks.length > 0
-        ? { policyHooks: sortedUnique(p.policyHooks) }
-        : {}),
-      models: (p.models ?? [])
-        .map((m) => ({ purpose: m.purpose, kind: m.kind }))
-        .sort((a, b) => cmp(a.purpose, b.purpose)),
-      network: sortedUnique(p.network),
-      client: p.client === true,
-      ui: {
-        views: sortedUnique(p.ui?.views),
-        embeds: sortedUnique(p.ui?.embeds),
-        components: sortedUnique(p.ui?.components),
-        ...(p.ui?.queries?.length && { queries: sortedUnique(p.ui.queries) }),
-        ...(p.ui?.actions?.length && { actions: sortedUnique(p.ui.actions) }),
-      },
-      // only when declared: sets of plugins without setup checks stay as they were
-      ...(p.setupChecks && p.setupChecks.length > 0
-        ? { setupChecks: sortedUnique(p.setupChecks) }
-        : {}),
-      // only when declared: sets of plugins without a dial-in channel stay as they were
-      ...(p.dialIn ? { dialIn: { protocol: p.dialIn.protocol } } : {}),
-      // only when declared, likewise
-      ...(p.deviceAccess
-        ? {
-            deviceAccess: {
-              services: sortedUnique(p.deviceAccess.services),
-              ...(p.deviceAccess.loopbackPorts === true && { loopbackPorts: true as const }),
-              ...(p.deviceAccess.siteAccess === true && { siteAccess: true as const }),
-              ...(p.deviceAccess.hostServices && p.deviceAccess.hostServices.length > 0
-                ? { hostServices: sortedUnique(p.deviceAccess.hostServices) }
-                : {}),
-            },
-          }
-        : {}),
-      // only when declared, likewise
-      ...(p.triggers ? { triggers: { emit: sortedUnique(p.triggers.emit) } } : {}),
-      // only when declared, likewise
-      ...(p.inbox === true ? { inbox: true as const } : {}),
-      ...(p.agents?.read === true ? { agents: { read: true as const } } : {}),
-      ...(p.conversations?.subjects === true ? { conversations: { subjects: true as const } } : {}),
-      ...(p.people?.read === true && {
-        people: {
-          read: true as const,
-          ...(p.people.fields?.length && { fields: sortedUnique(p.people.fields) }),
-        },
-      }),
-      ...(p.personalCredentials === true && { personalCredentials: true as const }),
-      // only when declared: raw egress (its purpose kept for the review); one blocking key
-      ...(p.fullAccess?.rawEgress
-        ? { fullAccess: { rawEgress: { purpose: p.fullAccess.rawEgress.purpose } } }
-        : {}),
-      // only when declared: private endpoints (purposes kept for the review)
-      ...(p.net?.privateEndpoints?.length
-        ? {
-            net: {
-              privateEndpoints: p.net.privateEndpoints
-                .map((e) => ({ alias: e.alias, purpose: { zh: e.purpose.zh, en: e.purpose.en } }))
-                .sort((a, b) => cmp(a.alias, b.alias)),
-            },
-          }
-        : {}),
+      ...buildCredentialAndStoragePermissions(p),
+      ...buildCapabilityPermissions(p),
+      ...buildDomainAndNetworkPermissions(p),
     },
     ...(input.warningsDigest ? { warningsDigest: input.warningsDigest } : {}),
   };
