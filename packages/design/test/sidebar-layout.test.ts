@@ -135,12 +135,19 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
       "min-width": "var(--cb-row-default)",
       height: "var(--cb-control-default)",
     });
+    expect(declsOf(".cb-sidebar-row-menu", mouse).position).toBe("relative");
+    expect(declsOf(".cb-sidebar-row-menu .cb-icon", mouse)).toMatchObject({
+      position: "absolute",
+      "grid-area": "auto",
+      "inset-inline-end": "0",
+      width: "var(--cb-control-dense)",
+      height: "var(--cb-control-dense)",
+      "border-radius": "var(--cb-radius-control-dense)",
+    });
     for (const state of [":hover", '[data-state="open"]']) {
-      expect(declsOf(`.cb-sidebar-row-menu${state}::before`, mouse)).toMatchObject({
-        width: "22px",
-        height: "22px",
-        position: "absolute",
-      });
+      expect(declsOf(`.cb-sidebar-row-menu${state} .cb-icon`, mouse).background).toBe(
+        "var(--cb-hover)",
+      );
     }
   });
 

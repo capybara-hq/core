@@ -90,6 +90,65 @@ test("rail: icons only; 会话 opens the conversations sheet; Esc closes it and 
   await expect(conversations).toBeFocused();
 });
 
+test("mouse actions align at the row end without moving the conversation title", async ({
+  page,
+}) => {
+  await open(page);
+  const group = block(page, "sidebar-default").locator(".cb-sidebar-group").first();
+  const header = group.locator(".cb-sidebar-group-head");
+  const plus = header.locator(".cb-icon-btn");
+  await header.hover();
+  await plus.hover();
+  const hover = await plus.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
+  const create = await plus.boundingBox();
+  const head = await header.boundingBox();
+  if (!create || !head) throw new Error("Missing group action");
+  expect(create).toMatchObject({ width: 24, height: 24 });
+  expect(head.width + head.x - create.x - create.width / 2).toBe(16);
+  await expect(plus).toHaveCSS("border-radius", "5px");
+  const row = group.locator('[data-part="conversation-row"]').first();
+  const menu = row.locator('[data-part="row-menu"]');
+  const dots = menu.locator(".cb-icon");
+  const time = menu.locator("time");
+  const title = row.locator('[data-part="conversation"] .cb-sidebar-label');
+  const widths = new Set<number>();
+  // Exercise both widths without relying on the date of the fixture or the system clock.
+  for (const label of ["刚刚", "59 分钟前"]) {
+    await header.hover();
+    await time.evaluate((el, text) => {
+      el.textContent = text;
+    }, label);
+    await expect(time).toBeVisible();
+    const before = await title.boundingBox();
+    const target = await menu.boundingBox();
+    if (!before || !target) throw new Error("Missing conversation action");
+    expect(target.width).toBeGreaterThanOrEqual(32);
+    expect(target.height).toBe(28);
+    widths.add(target.width);
+    await menu.hover();
+    await expect(time).toBeHidden();
+    await expect(dots).toHaveCSS("background-color", hover);
+    await expect(dots).toHaveCSS("border-radius", "5px");
+    const box = await row.boundingBox();
+    if (!box) throw new Error("Missing conversation row");
+    expect(await dots.boundingBox()).toMatchObject({
+      x: create.x,
+      y: box.y + (box.height - create.height) / 2,
+      width: create.width,
+      height: create.height,
+    });
+    expect(await title.boundingBox()).toEqual(before);
+    expect(await menu.boundingBox()).toEqual(target);
+  }
+  expect(widths.size).toBe(2);
+  await menu.click({ position: { x: 2, y: 14 } });
+  await expect(menu).toHaveAttribute("data-state", "open");
+  await expect(dots).toHaveCSS("background-color", hover);
+});
+
 test("long titles truncate inside the 256 sidebar", async ({ page }) => {
   await open(page);
   const b = block(page, "sidebar-long-title");

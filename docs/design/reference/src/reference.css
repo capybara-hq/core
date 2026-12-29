@@ -1068,6 +1068,7 @@ div.r-textarea textarea {
   line-height: 18px;
 }
 .r-row-menu {
+  position: relative;
   flex: none;
   display: inline-grid;
   place-items: center;
@@ -1083,8 +1084,16 @@ div.r-textarea textarea {
   grid-area: 1 / 1;
 }
 .r-row-menu .cb-icon {
-  width: 13px;
-  height: 13px;
+  position: absolute;
+  grid-area: auto;
+  inset-block: 0;
+  inset-inline-end: 0;
+  margin-block: auto;
+  box-sizing: border-box;
+  width: var(--cb-control-dense);
+  height: var(--cb-control-dense);
+  padding: 5px;
+  border-radius: var(--cb-radius-control-dense);
   visibility: hidden;
 }
 .r-conv-row:is([data-state], :hover, :focus-within) .r-row-menu .cb-icon,
@@ -1096,20 +1105,11 @@ div.r-textarea textarea {
   visibility: hidden;
 }
 .r-row-menu:is(:hover, [data-state="open"]) {
-  position: relative;
-  isolation: isolate;
   color: var(--cb-ink);
 }
-.r-row-menu:is(:hover, [data-state="open"])::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  margin: auto;
-  width: 22px;
-  height: 22px;
-  z-index: -1;
-  background: var(--cb-selected);
-  border-radius: var(--cb-radius-control-default);
+.r-group-head > .r-icon-btn:hover,
+.r-row-menu:is(:hover, [data-state="open"]) .cb-icon {
+  background: var(--cb-hover);
 }
 .r-group > .r-conv-more {
   padding-inline-start: var(--cb-space-4);

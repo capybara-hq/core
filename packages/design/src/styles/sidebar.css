@@ -741,30 +741,30 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   .cb-sidebar-unread .cb-sidebar-label {
     font-weight: 500;
   }
-  .cb-sidebar-row-menu .cb-icon {
-    width: 13px;
-    height: 13px;
+  /* The timestamp sizes the target. Anchor only the dense icon box to the same edge as New. */
+  .cb-sidebar-row-menu {
+    position: relative;
   }
-  /* Paint behind the dots without resizing the timestamp slot or the focus ring. */
+  .cb-sidebar-row-menu .cb-icon {
+    position: absolute;
+    grid-area: auto;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin-block: auto;
+    box-sizing: border-box;
+    width: var(--cb-control-dense);
+    height: var(--cb-control-dense);
+    padding: 5px;
+    border-radius: var(--cb-radius-control-dense);
+  }
   .cb-sidebar-row-menu:hover,
   .cb-sidebar-row-menu[data-state="open"] {
-    position: relative;
-    isolation: isolate;
     background: transparent;
     color: var(--cb-ink);
   }
-  .cb-sidebar-row-menu:hover::before,
-  .cb-sidebar-row-menu[data-state="open"]::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    margin: auto;
-    width: 22px;
-    height: 22px;
-    z-index: -1;
-    background: var(--cb-selected);
-    border-radius: var(--cb-radius-control-default);
-    pointer-events: none;
+  .cb-sidebar-row-menu:hover .cb-icon,
+  .cb-sidebar-row-menu[data-state="open"] .cb-icon {
+    background: var(--cb-hover);
   }
 }
 .cb-sidebar-hint {
