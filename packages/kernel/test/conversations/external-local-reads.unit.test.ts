@@ -819,7 +819,7 @@ it("checks the same grant and caller again inside isolated dispatch", () =>
     };
     const f = servingFixture(
       bindLocalReads(
-        { kind: "conversation-target", id: "target", localReadInputV1: v1 },
+        { kind: "conversation-target", id: "conversation-target", localReadInputV1: v1 },
         send,
         "local-agents",
       ),
@@ -877,7 +877,7 @@ it("accepts a bound isolated broker reply outside the request context", () =>
     try {
       const f = servingFixture(
         bindLocalReads(
-          { kind: "conversation-target", id: "target", localReadInputV1: v1 },
+          { kind: "conversation-target", id: "conversation-target", localReadInputV1: v1 },
           send,
           "local-agents",
         ),
