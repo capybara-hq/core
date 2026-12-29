@@ -186,6 +186,18 @@ describe("CardGrid at 390", () => {
     expect(sheetItems()).toEqual(["开始会话", "设置", "运行记录"]);
   });
 
+  it("a tap on More opens only its menu when WebKit releases outside the card", () => {
+    vi.useFakeTimers();
+    renderAtClass(390, grid([card()]));
+    const more = screen.getByRole("button", { name: "更多操作" });
+    touch("pointerdown", more.querySelector("svg") ?? more);
+    expect(screen.getByRole("menu")).toBeTruthy();
+    touch("pointerup", document.documentElement);
+    act(() => vi.advanceTimersByTime(500));
+    expect(sheet()).toBeNull();
+    expect(screen.getByRole("menu")).toBeTruthy();
+  });
+
   it("long press opens the same sheet, and its release does not navigate", () => {
     vi.useFakeTimers();
     renderAtClass(390, three());
