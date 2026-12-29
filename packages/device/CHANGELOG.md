@@ -1,5 +1,12 @@
 # @capybara-hq/device
 
+## 0.1.0-rc.83
+
+### Patch Changes
+
+- b68ebec: Validate command and goal read messages for existing local sessions. Reject unsolicited
+  messages and inherited offers. This update does not enable local session reads.
+
 ## 0.1.0-rc.82
 
 ### Patch Changes

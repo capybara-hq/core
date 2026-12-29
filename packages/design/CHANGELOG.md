@@ -1,5 +1,28 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.81
+
+### Patch Changes
+
+- de89a10: Return focus to the conversation menu trigger when a dialog opened from a menu item closes.
+- 78fffb6: Keep the end of a long touch draft visible when the keyboard or window changes size.
+- 7419427: Open conversation menus on a completed tap so touching the mode trigger cannot also select a different permission mode.
+- 50634b6: Keep the end of a touch draft in view when keyboard resizes coalesce during IME composition.
+- 31b0c3a: Keep list filters and card menus compact on touch screens while preserving the full tap target.
+  Reveal the full filter when keyboard navigation crosses the edge of the scrollable list.
+- 189a2a9: Keep a tap on a card's More menu from also opening its long-press action sheet in touch browsers.
+- 0609c90: Keep the new conversation editor and send action visible above a landscape touch keyboard.
+- e70dca5: Keep the active form field in view when a browser window switches between compact and wider layouts.
+- 742feec: Keep trace steps browsable by keyboard on narrow screens, fit dates and long drafts to available space, and refine tool details, approvals, startup and plugin review controls.
+- 5c94fb4: Keep list titles and actions readable on narrow screens. Place search after navigation and use
+  compact Web controls with full-height touch targets.
+  Group plugin status with the name and keep exceptional replica states visible in the permission inventory.
+- e44a5e8: Keep keyboard-focused menu triggers visible when switching between wide and compact page layouts.
+- 21c0f95: Keep keyboard focus visible when expanding long tool output, with the collapse button one Tab away.
+- f2b0cfe: Keep browser inputs, selectors and number fields compact on touch screens while retaining full-sized touch targets.
+- c8ac2e6: Keep browser form and wizard actions together on narrow screens and prevent the action bar from
+  clipping touch targets on larger screens.
+
 ## 0.2.0-rc.80
 
 ### Patch Changes

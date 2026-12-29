@@ -1,5 +1,23 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.164
+
+### Patch Changes
+
+- bbd0cbc: Validate local command receipts and distinguish goal state from the outcome of stopping a turn.
+  These parsers do not dispatch operations or verify device authority.
+- 4f8a523: Add strict value parsers for local command catalogs, goal observations and explicit goal actions.
+  Parsing does not authorize commands or start a local process.
+- 320863f: Validate command and goal observations from existing local sessions. Target providers must
+  explicitly opt into each read method and return its immutable observation unchanged.
+- 8406010: Add bounded length-prefixed frames for private local session reads and the ready handshake.
+- b68ebec: Validate command and goal read messages for existing local sessions. Reject unsolicited
+  messages and inherited offers. This update does not enable local session reads.
+- 872b1b4: Expose `DeviceAccessError.startReviewRequested` so local targets can distinguish a committed
+  first-start review from other missing host consent errors.
+- 167464d: Add optional conversation target types for separate owner-bound reads of local commands and goals.
+  These declarations do not enable dispatch or grant host access.
+
 ## 0.1.0-rc.163
 
 ### Patch Changes
