@@ -690,12 +690,14 @@ async function beginLocalStart(
   reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
   beforeEnsure?: () => Promise<void>,
   choices: { model?: string; effort?: string } = {},
+  prior?: "approved",
 ) {
   const programRunId = randomUUID();
   const m = await placed({ via: a, programRunId });
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
   setFakeHostConsent(deviceId, service, true);
+  if (prior === "approved") await seedPredecessor(m, "ready", true);
   const handle = hostMachine(deviceId, machineId, EXT);
   const received: ServiceAdmission[] = [];
   const respond = async (raw: unknown) => {
@@ -1101,8 +1103,13 @@ it("holds the first start across a delayed placement_sealed rotation and binding
 });
 
 async function seedPredecessor(
-  { deviceId, accountId, machineId }: Awaited<ReturnType<typeof localStart>>,
+  {
+    deviceId,
+    accountId,
+    machineId,
+  }: Pick<Awaited<ReturnType<typeof placed>>, "deviceId" | "accountId" | "machineId">,
   status: "installing" | "ready",
+  approved = false,
 ) {
   const key = { orgId, deviceId, extension: "local-agents", service: "agents" };
   const predecessor = randomUUID();
@@ -1115,6 +1122,24 @@ async function seedPredecessor(
     { ...CALLER, extension: key.extension, services: ["agents"], hostServices: ["agents"] },
     spec,
   );
+  if (approved) {
+    // placed() already granted hostServices on this enrollment.
+    await db
+      .insertInto("device_owner_consents")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: accountId,
+        device_id: deviceId,
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
+        kind: "service",
+        service: old.service,
+        files_digest: old.digest,
+        decision: JSON.stringify({ accountId, allow: true, digest: old.digest }),
+      })
+      .execute();
+  }
   await db
     .insertInto("device_service_placements")
     .values({
@@ -1147,6 +1172,46 @@ async function seedPredecessor(
   }
   return predecessor;
 }
+
+it("shows a replacement review when the previous digest was approved before first send", async () => {
+  const { first, second, conversationId, url, pending, decisions, deviceId, received, delivered } =
+    await localStart(undefined, undefined, {}, "approved");
+  const review = await db
+    .selectFrom("device_host_decisions as r")
+    .innerJoin("device_owner_consents as o", "o.device_id", "r.device_id")
+    .select(
+      sql<boolean>`o.files_digest <> r.scope->>'digest' AND r.scope->'revisions'='[1,1]'::jsonb`.as(
+        "replacement",
+      ),
+    )
+    .where("r.org_id", "=", orgId)
+    .where("o.org_id", "=", orgId)
+    .where("r.id", "=", pending.id)
+    .where("o.device_id", "=", deviceId)
+    .where("o.service", "=", "local-agents.agents")
+    .where("o.revoked_at", "is", null)
+    .executeTakeFirstOrThrow();
+  expect(review.replacement).toBe(true);
+  const detail = async (via: typeof first) => {
+    const response = await via({ method: "GET", url: `${url}/${conversationId}` });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().conversation;
+  };
+  for (const via of [first, second]) {
+    const row = await detail(via);
+    expect(row.localStartReview.remainingMs).toBeGreaterThan(0);
+    expect(row).not.toHaveProperty("localProcess");
+  }
+  expect(await delivered(0)).toBe(true);
+  const denied = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: false },
+  });
+  expect(denied.statusCode, denied.body).toBe(201);
+  expect(await detail(first)).not.toHaveProperty("localStartReview");
+  expect(received).toEqual([]);
+});
 
 it.each(["ready", "expired", "during ensure", "during claim"])(
   "holds an approved start before calling the target while the old digest rotates (%s)",
