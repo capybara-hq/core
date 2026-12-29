@@ -50,7 +50,78 @@ function classify(reply: Reply): Outcome {
   if (reply.stopReason !== "end_turn" || reply.content.length !== 1 || block?.type !== "text")
     return "invalid";
   const text = block.text.trim();
-  return text === "STUCK" ? "stuck" : text === "PROGRESS" ? "progress" : "invalid";
+  if (text === "STUCK") return "stuck";
+  if (text === "PROGRESS") return "progress";
+  return "invalid";
+}
+
+async function recordLoopCheckDenial(
+  deps: CheckDeps,
+  ctx: LoopContext,
+  step: number,
+  resultKey: string,
+  denial: HookDenial,
+  resultEvent: AppendEvent,
+): Promise<void> {
+  // This denial belongs to the optional call only. A main-step hook_denied
+  // event would incorrectly block the next main request after recovery.
+  const site = {
+    orgId: ctx.orgId,
+    conversationId: ctx.conversationId,
+    runId: ctx.runId,
+    accountId: ctx.triggerAccountId,
+    agentId: ctx.agentId,
+    idemKey: resultKey,
+  };
+  const entry = hookDeniedAudit(
+    site,
+    hookDeniedEvent(site, "model.request", denial, { step, attempt: 1 }).payload,
+    denial,
+  );
+  entry.detail = { ...entry.detail, purpose: "loop_check" };
+  const written = await deps.stepLog.appendAudited(ctx.conversationId, [resultEvent], entry);
+  if (written[0]) await deps.eventLog.notify(ctx.conversationId, written[0].seq);
+}
+
+function appendLoopCheckBill(
+  deps: CheckDeps,
+  ctx: LoopContext,
+  scope: ReturnType<typeof hookScope>,
+  step: number,
+  key: string,
+  bill: { provider: string; model: string; usage: ModelUsage },
+  reply: Reply | undefined,
+  sentAt: number,
+  events: AppendEvent[],
+): void {
+  const { provider, model, usage } = bill;
+  events.push({
+    type: "usage",
+    runId: ctx.runId,
+    idemKey: `${key}:usage`,
+    payload: { step, provider, model, ...usage, purpose: "loop_check" },
+  });
+  if (scope && deps.hooks && !ctx.signal.aborted)
+    fireObserve(
+      deps.hooks,
+      "model.response",
+      {
+        ...scope,
+        provider,
+        model,
+        purpose: "loop_check",
+        step,
+        attempt: 1,
+        outcome: reply ? "ok" : "failed",
+        content: reply?.content ?? [],
+        stopReason: reply?.stopReason ?? null,
+        usage: reply?.usage ?? null,
+        latencyMs: Date.now() - sentAt,
+        ...(!reply && { errorCode: "model.unknown" }),
+      },
+      ctx.signal,
+      deps.log,
+    );
 }
 
 /** A dispatch without a result is ambiguous after a crash. Never send it again. */
@@ -145,56 +216,12 @@ export async function checkProgress(
     bounded.dispose();
   }
   if (denial) {
-    // This denial belongs to the optional call only. A main-step hook_denied
-    // event would incorrectly block the next main request after recovery.
-    const site = {
-      orgId,
-      conversationId,
-      runId,
-      accountId: ctx.triggerAccountId,
-      agentId: ctx.agentId,
-      idemKey: resultKey,
-    };
-    const entry = hookDeniedAudit(
-      site,
-      hookDeniedEvent(site, "model.request", denial, { step, attempt: 1 }).payload,
-      denial,
-    );
-    entry.detail = { ...entry.detail, purpose: "loop_check" };
-    const written = await deps.stepLog.appendAudited(conversationId, [result("denied")], entry);
-    if (written[0]) await deps.eventLog.notify(conversationId, written[0].seq);
+    await recordLoopCheckDenial(deps, ctx, step, resultKey, denial, result("denied"));
     return false;
   }
   const events = [result(outcome)];
   if (bill) {
-    const { provider, model, usage } = bill;
-    events.push({
-      type: "usage",
-      runId,
-      idemKey: `${key}:usage`,
-      payload: { step, provider, model, ...usage, purpose: "loop_check" },
-    });
-    if (scope && deps.hooks && !ctx.signal.aborted)
-      fireObserve(
-        deps.hooks,
-        "model.response",
-        {
-          ...scope,
-          provider,
-          model,
-          purpose: "loop_check",
-          step,
-          attempt: 1,
-          outcome: reply ? "ok" : "failed",
-          content: reply?.content ?? [],
-          stopReason: reply?.stopReason ?? null,
-          usage: reply?.usage ?? null,
-          latencyMs: Date.now() - sentAt,
-          ...(!reply && { errorCode: "model.unknown" }),
-        },
-        ctx.signal,
-        deps.log,
-      );
+    appendLoopCheckBill(deps, ctx, scope, step, key, bill, reply, sentAt, events);
   }
   await appendCounted(
     deps,

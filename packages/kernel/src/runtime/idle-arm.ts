@@ -215,19 +215,7 @@ export class IdleArm {
         .orderBy("seq")
         .execute()
     ).map(toEvent);
-    const resolved = new Map<string, { provider: BoundProvider; info: ResolvedModelInfo }>();
-    for (const e of calls) {
-      if (e.type !== "model_call") continue;
-      const key = modelKey(e.payload.provider, e.payload.model);
-      if (resolved.has(key)) continue;
-      resolved.set(
-        key,
-        await this.models.resolve(conv.org_id, {
-          provider: e.payload.provider,
-          model: e.payload.model,
-        }),
-      );
-    }
+    const resolved = await this.resolveCallModels(conv.org_id, calls);
     const infoOf = (provider: string, model: string) =>
       resolved.get(modelKey(provider, model))?.info;
     const last = lastStepCall(calls);
@@ -287,28 +275,55 @@ export class IdleArm {
     reason = failing();
     if (reason !== undefined) return skip(reason);
 
+    known.settled = await this.isSettled(conv.id, calls);
+
+    return this.armed(runId, conv, known);
+  }
+
+  private async resolveCallModels(
+    orgId: string,
+    calls: readonly ConversationEvent[],
+  ): Promise<Map<string, { provider: BoundProvider; info: ResolvedModelInfo }>> {
+    const resolved = new Map<string, { provider: BoundProvider; info: ResolvedModelInfo }>();
+    for (const e of calls) {
+      if (e.type !== "model_call") continue;
+      const key = modelKey(e.payload.provider, e.payload.model);
+      if (resolved.has(key)) continue;
+      resolved.set(
+        key,
+        await this.models.resolve(orgId, {
+          provider: e.payload.provider,
+          model: e.payload.model,
+        }),
+      );
+    }
+    return resolved;
+  }
+
+  private async isSettled(
+    conversationId: string,
+    calls: readonly ConversationEvent[],
+  ): Promise<boolean> {
     const latestCallSeq = Math.max(
       ...calls.filter((e) => e.type === "model_call").map((e) => e.seq),
     );
     // org-filter: conv is the finishing run's conversation, already resolved in its org
     const tail = (
-      await t
+      await this.kdb.db
         .selectFrom("conversation_events")
         .select(EVENT_COLUMNS)
-        .where("conversation_id", "=", conv.id)
+        .where("conversation_id", "=", conversationId)
         .where("seq", ">=", String(latestCallSeq))
         .orderBy("seq")
         .execute()
     ).map(toEvent);
     // at the run's end: anything after the last reply the model has not answered (a tool result,
     // a message or finished task the run did not absorb) is unsettled
-    known.settled = !unansweredAfterReply(tail, {
+    return !unansweredAfterReply(tail, {
       coversUpToSeq: Number.POSITIVE_INFINITY,
       absorbedUpToSeq: Number.POSITIVE_INFINITY,
       openers: [],
     });
-
-    return this.armed(runId, conv, known);
   }
 
   /** The final decision over every fact gathered: the intent, or undefined with the skip logged. */

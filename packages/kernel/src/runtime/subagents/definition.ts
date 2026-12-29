@@ -99,6 +99,15 @@ export function stricterPolicies(
   return out;
 }
 
+function intersectAllow(
+  own: readonly string[] | undefined,
+  parentAllow: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (own === undefined) return parentAllow;
+  if (parentAllow === undefined) return own;
+  return own.filter((k) => parentAllow.includes(k));
+}
+
 /**
  * A child's key filter (tools default-on spec §4): `deny` = the parent's own filter's (a nested
  * child), {@link CHILD_REMOVED_TOOLS}, `Agent` when the child is at the depth limit, and the
@@ -122,12 +131,7 @@ function childFilter(
     ]),
   ];
   const own = template?.tools === undefined ? undefined : [...new Set(template.tools)];
-  const allow =
-    own === undefined
-      ? parent?.allow
-      : parent?.allow === undefined
-        ? own
-        : own.filter((k) => parent.allow?.includes(k));
+  const allow = intersectAllow(own, parent?.allow);
   return { ...(allow !== undefined && { allow: [...allow] }), deny };
 }
 
@@ -344,6 +348,49 @@ function orgAgentDefinition(
   };
 }
 
+async function resolveTemplateSource(
+  d: EffectiveDefinitionDeps,
+  orgId: string,
+  parent: AgentDefinition,
+  entry: RosterEntry,
+): Promise<{ template: TemplateLike | null; ref: EffectiveDefinition["template"] }> {
+  if (entry.source === "inline") {
+    const template = parent.subagents?.inline?.find((t) => t.name === entry.type) ?? null;
+    if (!template) throw new SubagentTypeGoneError(entry.type);
+    return { template, ref: { source: "inline" } };
+  }
+  if (entry.source === "plugin") {
+    const id = entry.templateId ?? "";
+    const row = (await loadTemplates(d.db, orgId, [id])).get(id);
+    if (!row) throw new SubagentTypeGoneError(entry.type);
+    return {
+      template: row.template,
+      ref: {
+        source: "plugin",
+        id: row.id,
+        version: row.version,
+        ...(row.plugin ? { plugin: row.plugin } : {}),
+        ...(row.platformTemplateId !== undefined && { platformTemplateId: row.platformTemplateId }),
+      },
+    };
+  }
+  return { template: null, ref: { source: entry.source } };
+}
+
+async function applyTemplateEffort(
+  registry: Pick<ProviderRegistry, "resolve">,
+  orgId: string,
+  model: ModelRef,
+  modelParams: AgentDefinition["modelParams"],
+  effort: TemplateLike["effort"],
+): Promise<AgentDefinition["modelParams"]> {
+  if (effort === undefined) return modelParams;
+  const decl = await effortDecl(registry, orgId, model);
+  if (!decl) return modelParams;
+  const v = sanitizeParams([decl], { [decl.key]: effort }).value[decl.key];
+  return v !== undefined ? { ...modelParams, [decl.key]: v } : modelParams;
+}
+
 /**
  * The effective definition of a sub-agent at its first dispatch (spec §5.3–§5.5):
  * - `general` / `inline` / `plugin`: the parent's definition narrowed by the template (tools by
@@ -375,25 +422,7 @@ export async function effectiveDefinition(
   const runtimeMax = d.config.get().runtime.maxSteps;
   const { parent, entry } = a;
 
-  let template: TemplateLike | null = null;
-  let ref: EffectiveDefinition["template"] = { source: entry.source };
-  if (entry.source === "inline") {
-    template = parent.subagents?.inline?.find((t) => t.name === entry.type) ?? null;
-    if (!template) throw new SubagentTypeGoneError(entry.type);
-  } else if (entry.source === "plugin") {
-    const row = (await loadTemplates(d.db, a.orgId, [entry.templateId ?? ""])).get(
-      entry.templateId ?? "",
-    );
-    if (!row) throw new SubagentTypeGoneError(entry.type);
-    template = row.template;
-    ref = {
-      source: "plugin",
-      id: row.id,
-      version: row.version,
-      ...(row.plugin ? { plugin: row.plugin } : {}),
-      ...(row.platformTemplateId !== undefined && { platformTemplateId: row.platformTemplateId }),
-    };
-  }
+  const { template, ref } = await resolveTemplateSource(d, a.orgId, parent, entry);
 
   const toolPolicies = stricterPolicies(parent.toolPolicies ?? {}, template?.toolPolicies ?? {});
   // skills default-on (spec §6.1): the parent's catalog, narrowed by the template's
@@ -411,14 +440,13 @@ export async function effectiveDefinition(
   );
   const tier = a.tier ?? template?.model ?? "inherit";
   const m = await resolveTier(d, a.orgId, parent, tier);
-  let modelParams = m.modelParams;
-  if (template?.effort !== undefined) {
-    const decl = await effortDecl(d.registry, a.orgId, m.model);
-    if (decl) {
-      const v = sanitizeParams([decl], { [decl.key]: template.effort }).value[decl.key];
-      if (v !== undefined) modelParams = { ...modelParams, [decl.key]: v };
-    }
-  }
+  const modelParams = await applyTemplateEffort(
+    d.registry,
+    a.orgId,
+    m.model,
+    m.modelParams,
+    template?.effort,
+  );
   const definition: AgentDefinition = {
     name: childName(parent.name, entry.type),
     avatarUrl: parent.avatarUrl,

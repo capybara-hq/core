@@ -623,78 +623,10 @@
   "packages/kernel/src/retention/purge-batch.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/runtime/context/fit.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/context/permission-profile.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/runtime/context/plugin-context.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/context/project-root.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/context/run-context.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/context/skills.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/runtime/context/tokens.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/hook-calls.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/idle-arm.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/idle-compaction.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/langgraph-loop.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/loop-check.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/loop-guard.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/plugin-context.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/project/knowledge.ts": {
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/runtime/providers.ts": {
     "lines": 1141,
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/runtime/run-finish.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/subagents/definition.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/runtime/subagents/deliveries.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/runtime/subagents/messages.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/subagents/roster.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/runtime/write-base.ts": {
-    "complexFunctions": 1
   },
   "packages/kernel/src/sandbox/device-engine-guard/create-body.ts": {
     "complexFunctions": 1

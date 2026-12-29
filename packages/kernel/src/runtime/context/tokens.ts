@@ -12,9 +12,11 @@ const BYTES_PER_TOKEN = 3;
 /** 未解析的文档引用（不应出现在发出的请求里）的保守估算。 */
 const UNRESOLVED_DOCUMENT_TOKENS = 1000;
 
-/** base64 解码后的字节数（按长度计算，不解码）。 */
+/** Decoded byte length of a base64 string (computed from length without decoding). */
 function base64Bytes(data: string): number {
-  const pad = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0;
+  let pad = 0;
+  if (data.endsWith("==")) pad = 2;
+  else if (data.endsWith("=")) pad = 1;
   return Math.max(0, Math.floor((data.length / 4) * 3) - pad);
 }
 

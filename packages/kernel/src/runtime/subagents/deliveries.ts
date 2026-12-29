@@ -165,13 +165,7 @@ export class SubagentDeliveries {
     const handedBack = await this.handedBack(row);
     if (handedBack && status === "completed") return this.finishSilentlyIn(row, r.finished);
     await this.eventLog.appendIn(row.parentConversationId, [finishedEvent(row, r.finished)]);
-    const text = handedBack
-      ? ""
-      : status === "failed"
-        ? (r.errorMessage ?? "")
-        : status === "aborted" || status === "timed_out"
-          ? ""
-          : r.reply;
+    const text = finishedDeliveryText(handedBack, status, r);
     const seq = await this.deliverIn(row, {
       kind: "finished",
       status,
@@ -240,4 +234,15 @@ export class SubagentDeliveries {
       .executeTakeFirst();
     return conv?.title ?? "";
   }
+}
+
+function finishedDeliveryText(
+  handedBack: boolean,
+  status: EventPayload<"subagent_finished">["status"],
+  r: Pick<NonNullable<Awaited<ReturnType<typeof childResult>>>, "errorMessage" | "reply">,
+): string {
+  if (handedBack) return "";
+  if (status === "failed") return r.errorMessage ?? "";
+  if (status === "aborted" || status === "timed_out") return "";
+  return r.reply;
 }

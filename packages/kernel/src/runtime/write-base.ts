@@ -117,46 +117,16 @@ export class TopLevelStrings {
 
   private step(c: string): void {
     if (this.inString) {
-      if (this.escaped) {
-        this.escaped = false;
-        this.keep(c);
-      } else if (c === "\\") {
-        this.escaped = true;
-        this.keep(c);
-      } else if (c === '"') {
-        this.closeString();
-      } else {
-        this.keep(c);
-      }
+      this.stepInString(c);
       return;
     }
     switch (c) {
-      case '"': {
-        this.inString = true;
-        this.role = null;
-        if (this.depth !== 1) return;
-        if (this.expectKey) {
-          this.role = { kind: "key" };
-          this.keyRaw = "";
-          return;
-        }
-        const w = this.valueOf === null ? undefined : this.states.get(this.valueOf);
-        if (w !== undefined && w.state.openedAt === 0 && !w.state.dead) {
-          w.state.openedAt = ++this.events;
-          this.role = { kind: "value", ...w };
-        }
+      case '"':
+        this.openString();
         return;
-      }
       case "{":
       case "[":
-        // the top level must be an object
-        if (this.depth === 0 && c === "[") {
-          this.ended = true;
-          return;
-        }
-        if (this.depth === 1) this.killValueOf();
-        this.depth++;
-        if (this.depth === 1) this.expectKey = true;
+        this.openContainer(c);
         return;
       case "}":
       case "]":
@@ -182,6 +152,47 @@ export class TopLevelStrings {
         if (this.depth === 1) this.killValueOf();
         else if (this.depth === 0) this.ended = true;
     }
+  }
+
+  private stepInString(c: string): void {
+    if (this.escaped) {
+      this.escaped = false;
+      this.keep(c);
+    } else if (c === "\\") {
+      this.escaped = true;
+      this.keep(c);
+    } else if (c === '"') {
+      this.closeString();
+    } else {
+      this.keep(c);
+    }
+  }
+
+  private openString(): void {
+    this.inString = true;
+    this.role = null;
+    if (this.depth !== 1) return;
+    if (this.expectKey) {
+      this.role = { kind: "key" };
+      this.keyRaw = "";
+      return;
+    }
+    const w = this.valueOf === null ? undefined : this.states.get(this.valueOf);
+    if (w !== undefined && w.state.openedAt === 0 && !w.state.dead) {
+      w.state.openedAt = ++this.events;
+      this.role = { kind: "value", ...w };
+    }
+  }
+
+  private openContainer(c: string): void {
+    // the top level must be an object
+    if (this.depth === 0 && c === "[") {
+      this.ended = true;
+      return;
+    }
+    if (this.depth === 1) this.killValueOf();
+    this.depth++;
+    if (this.depth === 1) this.expectKey = true;
   }
 
   /** The value about to come at depth 1 is not a string: its property gives nothing. */

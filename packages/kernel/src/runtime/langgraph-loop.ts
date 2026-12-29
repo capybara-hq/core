@@ -211,51 +211,49 @@ export class LangGraphLoop implements AgentLoop {
     const deps = this.stepDeps;
     const hooks = this.hooks;
 
+    const isBudgetUsedUp = async (): Promise<boolean> => {
+      if (ctx.parent === undefined) return false;
+      const budgetRunId = ctx.parent.budgetRunId ?? (await budgetRunOf(deps.db, ctx.parent.runId));
+      return subagentBudgetUsedUp(deps.db, deps.config, ctx.orgId, budgetRunId);
+    };
+
+    const runLoopGuardStep = async (
+      s: State,
+    ): Promise<{ done: Partial<State> } | { fingerprints: LoopFingerprint[] }> => {
+      if (!deps.loopGuard || ctx.conversationKind === "eval" || s.lastStopReason !== "tool_use") {
+        return { fingerprints: [] };
+      }
+      ctx.restoreConsumed?.(s.consumedUpToSeq);
+      if (ctx.signal.aborted) return { done: { outcome: "aborted" } };
+      const check = await deps.loopGuard(ctx, s);
+      if (check === "stop") return { done: { outcome: "aborted", stoppedByInitiator: true } };
+      if (!Array.isArray(check)) throw new LoopSuspended(check);
+      if (ctx.shutdown.aborted) throw new LoopInterrupted();
+      if (timedOut()) return { done: { outcome: "max_duration" } };
+      if (ctx.signal.aborted) return { done: { outcome: "aborted" } };
+      // A billed auxiliary check can consume the remaining budget of a child tree.
+      if (check.at(-1)?.checked && (await isBudgetUsedUp())) {
+        return { done: { step: s.step + 1, budgetWrapUp: true } };
+      }
+      return { fingerprints: check };
+    };
+
     const prepare = async (s: State): Promise<Partial<State>> => {
       if (ctx.shutdown.aborted) throw new LoopInterrupted();
-      // 先查截止时间、再吸收（R33）：超时结束的运行不得消费它没有回复的消息，
-      // 否则 consumed_seq 越过它们、也不会再起新一轮。
+      // Check deadline before absorbing (R33): a timed-out run must not consume messages it did
+      // not reply to, or consumed_seq would skip past them without starting another turn.
       if (timedOut()) return { outcome: "max_duration" };
       // a sub-agent stops before its next request once its tree used its token budget (spec §8.3,
       // agent map §6: on the budget run; fresh read, in-flight requests of others may overshoot by
       // one each). A run that made a step hands back what it found in one final tool-less call
       // (one more over); a run stopped before its first step (a wake of a stopped tree) has
       // nothing new to report and ends at once.
-      if (
-        ctx.parent !== undefined &&
-        (await subagentBudgetUsedUp(
-          deps.db,
-          deps.config,
-          ctx.orgId,
-          ctx.parent.budgetRunId ?? (await budgetRunOf(deps.db, ctx.parent.runId)),
-        ))
-      ) {
+      if (await isBudgetUsedUp()) {
         return s.step > 0 ? { step: s.step + 1, budgetWrapUp: true } : { outcome: "budget" };
       }
-      let fingerprints: LoopFingerprint[] = [];
-      if (deps.loopGuard && ctx.conversationKind !== "eval" && s.lastStopReason === "tool_use") {
-        ctx.restoreConsumed?.(s.consumedUpToSeq);
-        if (ctx.signal.aborted) return { outcome: "aborted" };
-        const check = await deps.loopGuard(ctx, s);
-        if (check === "stop") return { outcome: "aborted", stoppedByInitiator: true };
-        if (!Array.isArray(check)) throw new LoopSuspended(check);
-        fingerprints = check;
-        if (ctx.shutdown.aborted) throw new LoopInterrupted();
-        if (timedOut()) return { outcome: "max_duration" };
-        if (ctx.signal.aborted) return { outcome: "aborted" };
-        // A billed auxiliary check can consume the remaining budget of a child tree.
-        if (
-          check.at(-1)?.checked &&
-          ctx.parent &&
-          (await subagentBudgetUsedUp(
-            deps.db,
-            deps.config,
-            ctx.orgId,
-            ctx.parent.budgetRunId ?? (await budgetRunOf(deps.db, ctx.parent.runId)),
-          ))
-        )
-          return { step: s.step + 1, budgetWrapUp: true };
-      }
+      const guard = await runLoopGuardStep(s);
+      if ("done" in guard) return guard.done;
+      let { fingerprints } = guard;
       let consumed = s.consumedUpToSeq;
       // the run's first prepare (also when it runs again after a suspend on its fork's sub-agent)
       const firstStep = s.step === 0;
@@ -278,16 +276,7 @@ export class LangGraphLoop implements AgentLoop {
         }
         if (r.kind === "end") return { consumedUpToSeq: consumed, outcome: "completed" };
       }
-      if (
-        absorbed.some(
-          (e) =>
-            e.type === "user_message" &&
-            !e.payload.schedule &&
-            !e.payload.automationEvent &&
-            !e.payload.dispatch,
-        )
-      )
-        fingerprints = [];
+      if (absorbed.some(isHumanUserMessage)) fingerprints = [];
       return { step: s.step + 1, consumedUpToSeq: consumed, outcome: null, fingerprints };
     };
 
@@ -368,7 +357,7 @@ export class LangGraphLoop implements AgentLoop {
       await hooks.afterModelStep?.(ctx.runId, s.step, r);
       return {
         lastStopReason: r.aborted ? "aborted" : r.stopReason,
-        outcome: r.aborted && !timedOut() ? "aborted" : budget || r.budget ? "budget" : "max_steps",
+        outcome: wrapUpOutcome(r.aborted, timedOut(), budget || Boolean(r.budget)),
       };
     };
 
@@ -403,4 +392,21 @@ export class LangGraphLoop implements AgentLoop {
       .addEdge("wrapUp", END)
       .compile({ checkpointer: this.saver });
   }
+}
+
+function isHumanUserMessage(
+  e: Awaited<ReturnType<LoopContext["pendingAbsorbable"]>>[number],
+): boolean {
+  return (
+    e.type === "user_message" &&
+    !e.payload.schedule &&
+    !e.payload.automationEvent &&
+    !e.payload.dispatch
+  );
+}
+
+function wrapUpOutcome(aborted: boolean, timedOut: boolean, budget: boolean): EndKind {
+  if (aborted && !timedOut) return "aborted";
+  if (budget) return "budget";
+  return "max_steps";
 }
