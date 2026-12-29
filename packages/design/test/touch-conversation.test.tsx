@@ -328,15 +328,47 @@ describe("the approval card on touch", () => {
     expect(approve.getAttribute("data-variant")).toBe("primary");
   });
 
-  it("stacks more than two decisions while retaining the mobile action order", () => {
+  it("lays out four tool decisions in two or four columns in mobile action order", () => {
     touchDevice();
     wrap(<ApprovalBlock {...approval} scopes={["once", "session", "always"]} />);
     expect(names()).toEqual(["拒绝", "本会话内都批准", "总是批准", "批准"]);
     expect(screen.getByRole("button", { name: "批准" }).getAttribute("data-variant")).toBe(
       "primary",
     );
-    expect(document.querySelector(".cb-hcard-actions")?.getAttribute("data-stack")).toBe("true");
+    const grid = '.cb-hcard-actions[data-scope-grid="true"]';
+    expect(document.querySelector(grid)?.getAttribute("data-stack")).toBe("true");
     expect(touch(".cb-hcard-actions > .cb-btn")).toMatchObject({ flex: "1 1 0", "min-width": "0" });
+    expect(touch(`.cb-hcard:has(> ${grid})`).container).toBe("tool-approval / inline-size");
+    expect(touch(grid)).toMatchObject({
+      display: "grid",
+      "grid-template-columns": "repeat(2, minmax(0, 1fr))",
+      "row-gap": "0",
+    });
+    expect(
+      rules.find((r) => r.at === "tool-approval (min-width: 556px)" && r.selector === grid)?.decls[
+        "grid-template-columns"
+      ],
+    ).toBe("repeat(4, minmax(0, 1fr))");
+    expect(touch(`${grid} > .cb-hcard-note`)["grid-column"]).toBe("1 / -1");
+    expect(touch(`${grid} > .cb-btn`)).toMatchObject({
+      "min-height": "calc(var(--cb-touch-primary) - 2 * var(--cb-space-2))",
+      "margin-block": "var(--cb-space-2)",
+    });
+    expect(touch(`${grid} > .cb-btn::before`).inset).toBe("-9px 0");
+  });
+
+  it("keeps three decisions and four caller-defined choices stacked", () => {
+    touchDevice();
+    wrap(<ApprovalBlock {...approval} scopes={["once", "session"]} />);
+    const actions = ["a", "b", "c", "d"].map((id) => ({
+      id,
+      label: id,
+      kind: "other" as const,
+      onSelect: noop,
+    }));
+    wrap(<ApprovalBlock {...approval} actions={actions} />);
+    expect(document.querySelectorAll('.cb-hcard-actions[data-stack="true"]')).toHaveLength(2);
+    expect(document.querySelector("[data-scope-grid]")).toBeNull();
   });
 
   it("keeps 批准 first outside touch", () => {
