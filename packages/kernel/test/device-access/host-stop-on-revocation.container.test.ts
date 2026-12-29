@@ -804,19 +804,16 @@ it("rejects a late ensure after Stop before first review creation", async () => 
   const ensure = host.ensure.bind(host);
   const release = gate();
   const entered = gate();
-  const done = gate();
+  const append = vi.spyOn(b.app.get(ExternalConversationsService), "appendExternal");
   const spy = vi.spyOn(host, "ensure").mockImplementation(async (...args) => {
     if (args[0].extension !== "local-agents") return ensure(...args);
     entered.open();
     await release.promise;
-    try {
-      return await ensure(...args);
-    } finally {
-      done.open();
-    }
+    return ensure(...args);
   });
   onTestFinished(() => {
     release.open();
+    append.mockRestore();
     spy.mockRestore();
   });
   const { first, url, conversationId, delivered, received, redeliver } = await beginLocalStart();
@@ -826,7 +823,27 @@ it("rejects a late ensure after Stop before first review creation", async () => 
   expect(await delivered(-1)).toBe(true);
   expect((await abort()).statusCode).toBe(202);
   release.open();
-  await done.promise;
+  await waitFor(
+    async () =>
+      append.mock.calls.some(
+        ([, args], i) =>
+          args.conversationId === conversationId &&
+          append.mock.settledResults[i]?.type === "fulfilled",
+      ),
+    10000,
+    "late target failure handled by the mirror",
+  );
+  expect(append).toHaveBeenCalledWith(
+    "local-agents",
+    {
+      orgId,
+      conversationId,
+      events: [
+        { type: "external_turn", payload: { state: "failed", code: "host_consent_missing" } },
+      ],
+    },
+    expect.any(Function),
+  );
   await redeliver(1, true);
   expect(
     await db
@@ -1519,7 +1536,8 @@ it.each(["deny", "expire", "stop", "archive"])(
         url: decisions,
         payload: { intentId: pending.id, allow: true },
       });
-      // A device decision may still be valid independently of this turn.
+      if (outcome === "stop") expect(late.statusCode, late.body).toBe(409);
+      // An archived conversation's device decision may still be valid independently.
       if (late.statusCode === 409) expect(late.json().error.code).toBe("conflict");
       else expect(late.statusCode, late.body).toBe(201);
       if (outcome === "archive") {

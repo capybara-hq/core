@@ -79,8 +79,14 @@ export default defineExtension({
             cwd: null,
           });
         } catch (error) {
-          // The target can report a display-only failure and return without throwing.
-          if ((error as { code?: string }).code !== "host_consent_missing") throw error;
+          if (!(error instanceof DeviceAccessError) || error.code !== "host_consent_missing")
+            throw error;
+          if (error.startReviewRequested) return;
+          await ctx.conversations.appendExternal({
+            orgId: a.orgId,
+            conversationId,
+            events: [{ type: "external_turn", payload: { state: "failed", code: error.code } }],
+          });
         }
       },
       async send(a) {

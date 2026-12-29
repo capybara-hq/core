@@ -20,7 +20,7 @@ import type { AppendEvent, EventLog } from "../../event-log.js";
 import type { ConversationEvent } from "../../events.js";
 import { requestItemKey, TARGET_POINT } from "../external-calls.js";
 import { mirrorScope } from "../mirror-scope.js";
-import { errMsg, requestResolvedKey, START_DROPPED_SEQ } from "./shared.js";
+import { errMsg, requestResolvedKey, START_DROPPED_SEQ, startDropped } from "./shared.js";
 import { settleTitleBatch } from "./title-settlement.js";
 
 /** The fixed title of a request's inbox item (an empty title, or the item's shortest form). */
@@ -173,13 +173,20 @@ export async function ownExternalRow(
   lock: boolean,
 ): Promise<{
   state: ExternalConversationState;
+  droppedLocalStart: boolean;
   accountId: string;
   deviceId: string | null;
   candidate: LocalTitleCandidate | null;
 }> {
   let q = db
     .selectFrom("conversations")
-    .select(["external_state", "account_id", "device_id", "local_title_candidate"])
+    .select([
+      "external_state",
+      "external_delivered_seq",
+      "account_id",
+      "device_id",
+      "local_title_candidate",
+    ])
     .where("id", "=", conversationId)
     .where("org_id", "=", orgId)
     .where("kind", "=", "external")
@@ -195,6 +202,7 @@ export async function ownExternalRow(
     );
   return {
     state: row.external_state,
+    droppedLocalStart: extension === "local-agents" && startDropped(row),
     accountId: row.account_id,
     deviceId: row.device_id,
     candidate: extension === "local-agents" ? row.local_title_candidate : null,
@@ -220,7 +228,7 @@ export async function appendExternalTx(
   incoming: ExternalEvent[],
   fence: () => void,
 ): Promise<{ toSeq: number | null; limited: boolean }> {
-  const { accountId, deviceId, candidate } = await ownExternalRow(
+  const { accountId, deviceId, candidate, droppedLocalStart } = await ownExternalRow(
     deps.db,
     extension,
     orgId,
@@ -235,6 +243,19 @@ export async function appendExternalTx(
   const known = await knownRequests(deps.db, orgId, conversationId, events);
   const projected = events
     .filter((e) => e.type !== "tree_ended")
+    // Stop can settle the first start before a delayed ensure reports missing
+    // consent. Keep the kernel failure and any attributed device evidence.
+    .filter(
+      (e) =>
+        !(
+          droppedLocalStart &&
+          e.type === "external_turn" &&
+          e.payload.state === "failed" &&
+          e.payload.code === "host_consent_missing" &&
+          !e.payload.turnId &&
+          !e.payload.treeId
+        ),
+    )
     // closing a request the conversation never had is a no-op (one answered already shares the
     // resolution key with its answer, so it is not written either)
     .filter((e) => e.type !== "external_request_closed" || known.has(e.payload.requestId))
