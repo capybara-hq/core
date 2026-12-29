@@ -142,50 +142,51 @@ test("word delete removes the previous token", async ({ page }) => {
   await expect(tokens(b)).toHaveCount(0);
 });
 
+async function composing(page: Page, editor: Locator, browserName: string, text: string) {
+  if (browserName === "chromium") {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", {
+      text,
+      selectionStart: text.length,
+      selectionEnd: text.length,
+    });
+    return {
+      commit: async () => {
+        await cdp.send("Input.insertText", { text });
+      },
+    };
+  }
+  // WebKit has no IME driver: the composition events around a trusted insertion, then desktop
+  // WebKit's commit (`insertFromComposition`, nothing left to insert: the text is in place)
+  await editor.evaluate((el, data) => {
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
+    el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data }));
+  }, text);
+  await page.keyboard.insertText(text);
+  return {
+    commit: async () => {
+      await editor.evaluate((el, data) => {
+        el.dispatchEvent(
+          new InputEvent("beforeinput", {
+            bubbles: true,
+            cancelable: true,
+            inputType: "insertFromComposition",
+            data: "",
+          }),
+        );
+        el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
+      }, text);
+    },
+  };
+}
+
 test("IME composition holds triggers and Enter", async ({ page, browserName }) => {
   const b = await open(page, "empty");
   const editor = editorOf(b);
   const probe = probeOf(b);
   await editor.click();
   await page.keyboard.type("ask ");
-  const composing = async (text: string) => {
-    if (browserName === "chromium") {
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Input.imeSetComposition", {
-        text,
-        selectionStart: text.length,
-        selectionEnd: text.length,
-      });
-      return {
-        commit: async () => {
-          await cdp.send("Input.insertText", { text });
-        },
-      };
-    }
-    // WebKit has no IME driver: the composition events around a trusted insertion, then desktop
-    // WebKit's commit (`insertFromComposition`, nothing left to insert: the text is in place)
-    await editor.evaluate((el, data) => {
-      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "" }));
-      el.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data }));
-    }, text);
-    await page.keyboard.insertText(text);
-    return {
-      commit: async () => {
-        await editor.evaluate((el, data) => {
-          el.dispatchEvent(
-            new InputEvent("beforeinput", {
-              bubbles: true,
-              cancelable: true,
-              inputType: "insertFromComposition",
-              data: "",
-            }),
-          );
-          el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data }));
-        }, text);
-      },
-    };
-  };
-  const ime = await composing("@");
+  const ime = await composing(page, editor, browserName, "@");
   // the intermediate text opens nothing
   await expect(probe).toHaveAttribute("data-trigger", "null");
   // ↵ during the composition (an IME's confirm key) never sends
@@ -263,4 +264,110 @@ test("grows to 8 lines then scrolls", async ({ page }) => {
   expect(full.scrolls).toBe(true);
   // nothing was sent by Shift+Enter
   await expect(probeOf(b)).toHaveAttribute("data-submits", "0");
+});
+
+test.describe("touch draft resizing", () => {
+  test.use({ hasTouch: true, viewport: { width: 402, height: 756 } });
+
+  test("a shorter viewport follows the end caret without interrupting scrollback", async ({
+    page,
+  }) => {
+    const input = editorOf(await open(page, "empty"));
+    const draft = "long draft ".repeat(90);
+    await input.fill(draft);
+    await caretAt(input, 0, draft.length);
+    await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    const remaining = () =>
+      input.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+    await expect.poll(remaining).toBeLessThanOrEqual(1);
+    await page.setViewportSize({ width: 402, height: 415 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    await expect.poll(remaining).toBeLessThanOrEqual(1);
+    await expect(input).toBeFocused();
+    const suffix = "end".repeat(45);
+    await page.keyboard.insertText(suffix);
+    await expect(input).toHaveText(`${draft}${suffix}`);
+    await expect.poll(remaining).toBeLessThanOrEqual(1);
+    await input.evaluate((el) => {
+      el.scrollTop = 36;
+    });
+    await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(36);
+    await page.setViewportSize({ width: 402, height: 640 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeGreaterThan(100);
+    await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(36);
+  });
+
+  test("resizing does not move a selection to the draft end", async ({ page }) => {
+    const input = editorOf(await open(page, "empty"));
+    await input.fill("long draft ".repeat(90));
+    await caretAt(input, 0, 0);
+    await page.keyboard.press("Shift+ArrowRight");
+    const selected = () => input.evaluate(() => window.getSelection()?.toString());
+    await expect.poll(selected).toBe("l");
+    const before = await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    await page.setViewportSize({ width: 402, height: 415 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    await expect.poll(selected).toBe("l");
+    expect(await input.evaluate((el) => el.scrollTop)).toBe(before);
+  });
+
+  test("a final line break keeps the empty line visible across resize", async ({ page }) => {
+    const input = editorOf(await open(page, "empty"));
+    await input.fill("long draft ".repeat(90));
+    await page.keyboard.press("Shift+Enter");
+    await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.setViewportSize({ width: 402, height: 415 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    const gap = () => input.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+    await page.keyboard.insertText("more");
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+  });
+
+  test("follow waits for composition to finish", async ({ page, browserName }) => {
+    const input = editorOf(await open(page, "empty"));
+    const draft = "long draft ".repeat(90);
+    await input.fill(draft);
+    await caretAt(input, 0, draft.length);
+    const ime = await composing(page, input, browserName, "ni");
+    await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await page.setViewportSize({ width: 402, height: 415 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
+    const gap = () => input.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+    await input.evaluate(() => new Promise(requestAnimationFrame));
+    expect(await gap()).toBeGreaterThan(0);
+    await ime.commit();
+    await expect.poll(gap).toBeLessThanOrEqual(1);
+  });
+
+  test("scrollback during composition survives a width change", async ({ page }) => {
+    const input = editorOf(await open(page, "empty"));
+    const draft = "long draft ".repeat(90);
+    await input.fill(draft);
+    await caretAt(input, 0, draft.length);
+    await input.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      // The reference column itself has a fixed width.
+      el.style.width = "300px";
+    });
+    await input.evaluate(async (el) => {
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+      el.scrollTop = 36;
+      await new Promise(requestAnimationFrame);
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      await new Promise(requestAnimationFrame);
+    });
+    expect(await input.evaluate((el) => el.scrollTop)).toBe(36);
+  });
 });

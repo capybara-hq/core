@@ -31,6 +31,7 @@ import {
   useState,
 } from "react";
 import { useDesignT } from "../../provider";
+import { useMobileSizes } from "../../shell/touch";
 import { useHydrated } from "../../shell/use-media-query";
 import type { ComposerMenuCaret, ComposerMenuCombobox } from "../composer-menu";
 import {
@@ -40,6 +41,7 @@ import {
   PROGRAMMATIC_TAG,
   registerComposerCommands,
 } from "./commands";
+import { followDraftEnd } from "./follow-end";
 import {
   $plainWithCaret,
   $readSegments,
@@ -159,6 +161,12 @@ function Bridge({
   setShown(s: ComposerSegment[]): void;
 }): null {
   const [editor] = useLexicalComposerContext();
+  const touch = useMobileSizes();
+  useEffect(() => {
+    if (!touch || typeof ResizeObserver === "undefined") return;
+    const root = editor.getRootElement();
+    if (root) return followDraftEnd(root);
+  }, [editor, touch]);
   const latest = useRef(props);
   latest.current = props;
   const emitted = useRef<ComposerSegment[]>(normalizeSegments(props.segments));
