@@ -1,224 +1,38 @@
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { startTestPostgres } from "@capybara-hq/testing";
-import { type Insertable, sql } from "kysely";
-import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { kernelDb, type RestartWork } from "../../src/db/kernel-schema.js";
-import { createDb } from "../../src/db/pool.js";
+import { sql } from "kysely";
+import { expect, it } from "vitest";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import {
   eraseHistoricalRestartBatch,
   restartBlocker,
   restartHistory,
 } from "../../src/erasure/restart-history.js";
-import { migrateThrough } from "./migrate-through.js";
+import {
+  at,
+  begin,
+  commit,
+  connection,
+  consume,
+  db,
+  deliver,
+  done,
+  enrollment,
+  finish,
+  issue,
+  observe,
+  observed,
+  receipt,
+  restartFixture,
+  review,
+  scope,
+  snapshot,
+  update,
+  upgrade,
+  verify,
+  work,
+} from "./restart-fixture.js";
 
-let pg: Awaited<ReturnType<typeof startTestPostgres>>, db: ReturnType<typeof createDb>;
-
-async function upgrade() {
-  const migration = await readFile(
-    new URL("../../src/migrations/0317_device_restart.sql", import.meta.url),
-    "utf8",
-  );
-  await sql.raw(`SET LOCAL search_path TO capybara, public; ${migration}`).execute(db);
-}
-
-beforeAll(async () => {
-  pg = await startTestPostgres();
-  await migrateThrough(pg.url, "0316");
-  db = createDb(pg.url, 1);
-  await sql`
-    INSERT INTO capybara.orgs (id,slug,name) VALUES ('one','one','One'),('two','two','Two');
-    INSERT INTO capybara.accounts (id,display_name) VALUES ('a','Alice'),('b','Bob');
-    INSERT INTO capybara.devices (id,org_id,owner_kind,owner_account_id)
-      VALUES ('dev','one','personal','a'),('other','two','personal','b');
-    INSERT INTO capybara.device_machines (org_id,device_id,account_id,credential_hash,name,os,arch)
-      VALUES ('one','dev','a','hash','Test','darwin','arm64');
-  `.execute(db);
-  await upgrade();
-  expect((await sql`SELECT FROM capybara.device_restart_cursors`.execute(db)).rows).toEqual([]);
-  const rows = await kernelDb(db)
-    .selectFrom("device_machines")
-    .select("id")
-    .executeTakeFirstOrThrow();
-  enrollment.machine_id = rows.id;
-});
-afterAll(async () => {
-  await db?.destroy();
-  await pg?.stop();
-});
-
-const owner = { org_id: "one", account_id: "a", device_id: "dev" };
-const enrollment = { ...owner, machine_id: "", service: "local-agents.agents" as const };
-const snapshot = { ...owner, snapshot_id: randomUUID() };
-const observed = randomUUID(),
-  connection = randomUUID(),
-  review = randomUUID(),
-  decision = randomUUID();
-const hash = "b".repeat(64);
-const start = Date.UTC(2026, 1, 1);
-const at = (seconds: number) => new Date(start + seconds * 1000);
-const scope = {
-  boot_id: randomUUID(),
-  pin: hash,
-  epoch: "epoch",
-  placement_id: "placement",
-  generation: 1,
-  digest: `sha256:${hash}`,
-  entry: "bin/service.js",
-  seal_digest: hash,
-  scope_digest: hash,
-  created_at: at(0),
-  expires_at: at(86400),
-  tree_count: 2,
-  authority_generation: 1,
-  phase: "collecting" as const,
-};
-function begin(sequence = 1, id: string = snapshot.snapshot_id) {
-  return kernelDb(db)
-    .insertInto("device_restart_attempts")
-    .values({ ...enrollment, ...scope, snapshot_id: id, sequence })
-    .execute();
-}
-function work(n: number, override: Partial<Insertable<RestartWork>> = {}) {
-  return kernelDb(db)
-    .insertInto("device_restart_work")
-    .values({
-      ...snapshot,
-      ordinal: n,
-      tree_id: `t${n}`,
-      instance_id: "instance",
-      binding_id: `b${n}`,
-      binding_revision: 2,
-      conversation_id: `c${n}`,
-      start_id: `s${n}`,
-      dispatched_at: at(-1),
-      decision_digest: hash,
-      launch_digest: hash,
-      mode_id: "mode",
-      mode_revision: 1,
-      host_consent_id: "host",
-      host_consent_revision: 1,
-      service_consent_id: "service",
-      service_consent_revision: 1,
-      ...override,
-    })
-    .execute();
-}
-function update() {
-  return kernelDb(db)
-    .updateTable("device_restart_attempts")
-    .where("org_id", "=", "one")
-    .where("snapshot_id", "=", snapshot.snapshot_id);
-}
-const delivery = randomUUID();
-// Simulate the verified result only. No credentials, proof generation or live traffic.
-async function verify(
-  phase: "prepare" | "observe" | "confirm" | "deliver" | "finish",
-  issued: number,
-  outcome: "proof" | "progress" | "complete" | "finished" = "proof",
-  attempt = randomUUID(),
-) {
-  const committed = phase === "deliver" || phase === "finish";
-  await kernelDb(db)
-    .insertInto("device_restart_challenges")
-    .values({
-      ...snapshot,
-      attempt,
-      phase,
-      nonce: randomUUID(),
-      connection_id: connection,
-      observed_boot_id: phase === "prepare" ? null : observed,
-      review_id: phase === "confirm" ? review : null,
-      decision_id: committed ? decision : null,
-      issued_at: at(issued),
-      deadline: at(issued + 15),
-    })
-    .execute();
-  await kernelDb(db)
-    .updateTable("device_restart_challenges")
-    .set({ verified_outcome: outcome, closed_at: at(issued) })
-    .where("org_id", "=", "one")
-    .where("attempt", "=", attempt)
-    .execute();
-}
-
-async function observe() {
-  await begin();
-  await work(1);
-  await work(2);
-  await update().set({ phase: "preparing" }).execute();
-  await verify("prepare", 0);
-  await update().set({ phase: "prepared", observed_boot_id: observed }).execute();
-  await verify("observe", 1);
-  await update().set({ phase: "observed" }).execute();
-}
-function issue(boot = observed, seconds = 302, id: string = review, issued = 2) {
-  return kernelDb(db)
-    .insertInto("device_restart_reviews")
-    .values({
-      ...snapshot,
-      observed_boot_id: boot,
-      connection_id: connection,
-      session_hash: hash,
-      review_id: id,
-      issued_at: at(issued),
-      deadline: at(seconds),
-    })
-    .execute();
-}
-function consume(seconds = 3) {
-  return kernelDb(db)
-    .updateTable("device_restart_reviews")
-    .set({ consumed_at: at(seconds) })
-    .where("org_id", "=", "one")
-    .where("review_id", "=", review)
-    .execute();
-}
-function commit(id: string = review) {
-  return update()
-    .set({ phase: "delivering", decision_id: decision, review_id: id, committed_at: at(4) })
-    .execute();
-}
-async function deliver() {
-  await observe();
-  await issue();
-  await consume();
-  await verify("confirm", 3);
-  await commit();
-  await verify("deliver", 90000, "progress", delivery);
-}
-function receipt(n: number, id: string = decision) {
-  return kernelDb(db)
-    .insertInto("device_restart_receipts")
-    .values({
-      ...snapshot,
-      decision_id: id,
-      tree_id: `t${n}`,
-      attempt: delivery,
-      acknowledged_at: at(90000),
-    })
-    .execute();
-}
-const finish = () =>
-  update()
-    .set({ phase: "finishing", journal_complete_at: at(90001) })
-    .execute();
-const done = () =>
-  update()
-    .set({ phase: "finished", finished_at: at(90002) })
-    .execute();
-
-beforeEach(async () => {
-  const tables = restartHistory.map(([table]) => sql.id("capybara", table));
-  await sql`TRUNCATE ${sql.join(tables)}`.execute(db);
-  await kernelDb(db)
-    .updateTable("device_machines")
-    .set({ revoked_at: null })
-    .where("org_id", "=", "one")
-    .execute();
-  await kernelDb(db).insertInto("device_restart_cursors").values(enrollment).execute();
-});
-
+restartFixture("0317");
 const reject = (promise: Promise<unknown>, code = "23514") =>
   expect(promise).rejects.toMatchObject({ code });
 
