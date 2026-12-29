@@ -792,6 +792,10 @@ it("pins the configured local target to the approved placement on both replicas"
     accountId,
     conversationId,
   } = await localStart();
+  const worker = vi.spyOn(b.app.get(HostServiceAccess), "retryHostIntent");
+  onTestFinished(() => {
+    worker.mockRestore();
+  });
   const approved = await first({
     method: "POST",
     url: decisions,
@@ -802,6 +806,17 @@ it("pins the configured local target to the approved placement on both replicas"
   expect(received).toHaveLength(1);
   const serviceWork = () =>
     machine.requests.filter((r) => (r as { op?: string }).op?.startsWith("service."));
+  // Approval enqueues the conversation start and a separate host intent. Its ensure
+  // can finish after delivery, so include both jobs in the service-work baseline.
+  await waitFor(
+    async () =>
+      worker.mock.calls.some(
+        ([job], i) =>
+          job.intentId === pending.id && worker.mock.settledResults[i]?.type === "fulfilled",
+      ),
+    30000,
+    "approved host intent completed",
+  );
   const before = serviceWork();
   const extension = "local-agents";
   // The fixture uses fake-dial-in, so verify the stored caller directly. The gateway
