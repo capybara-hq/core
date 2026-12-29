@@ -1451,8 +1451,12 @@ describe("delivery reliability", () => {
   });
 
   it("a delivery that finds the conversation's lock held ends without a call; the holder owes the tail", async () => {
-    const id = await startConversation("busy");
+    // Finish the start's lock release and tail check before queuing the send.
     hold = true;
+    const id = await startConversation("busy");
+    await loseOwed(id);
+    await deliver({ conversationId: id, call: "start", seq: 1 });
+    expect(await echoes(id)).toEqual(["echo: busy"]);
     expect((await send(id, { text: "after the lock" })).statusCode).toBe(202);
     await loseOwed(id);
     const lock = await k.app.get(LockService).acquire(`external-calls-${id}`, { ttlMs: 30_000 });
