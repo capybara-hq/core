@@ -20,6 +20,7 @@ import { listenForStorageFences } from "../../src/extensions/storage-cleanup-wat
 import { KernelConfigService } from "../../src/infra/config/kernel-config.service.js";
 import { createLogger } from "../../src/log.js";
 import { databaseHandles, NO_OUTBOX } from "./database.js";
+import { heldClock } from "./multipart-config-pair.js";
 import { config, fixture, gate, key, valid } from "./multipart-loopback.js";
 import { runConfig } from "./runs.js";
 
@@ -187,6 +188,7 @@ export async function delivery(
       });
       await Promise.race([transaction, held.promise]);
     }
+    using _clock = stalled ? undefined : heldClock();
     owner.cancel();
     const wire = window === "delayed" || window === "during DELETE";
     // A stalled claim still commits once the lock is free. It is burned, never sent.

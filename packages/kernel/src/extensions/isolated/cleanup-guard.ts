@@ -233,10 +233,12 @@ export class CleanupGuard implements ExchangeGuard {
         this.current();
         // A late answer proves nothing. Ask again.
         if (fresh() <= 0 || version !== this.revision) continue;
+        const keepNewer = this.verified === version && !!this.proof && this.proof() > fresh();
         this.verified = version;
-        this.proof = fresh;
+        if (!keepNewer) this.proof = fresh;
         this.arm();
-        this.periodic = setTimeout(() => this.refresh(), Math.max(1, fresh() - 50));
+        const remaining = this.proof ? this.proof() : fresh();
+        this.periodic = setTimeout(() => this.refresh(), Math.max(1, remaining - 70));
         break;
       } while (!this.signal.aborted);
     };

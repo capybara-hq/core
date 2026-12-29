@@ -339,7 +339,7 @@ export async function exerciseProofWindow(
     origin = performance.now();
     // The paired wait proves lock independence, not that this host keeps up with 100 ms.
     // The other paths must send their DELETE, so a slow turn may not end the evidence either. Their
-    // clocks run only in lapse(). The configuration wait needs real time throughout.
+    // clocks run only in lapse(). The configuration wait needs real time while crossing the proof window.
     clock = contention ? undefined : heldClock();
     cancelling = true;
     known.owner.cancel();
@@ -378,6 +378,8 @@ export async function exerciseProofWindow(
         const crossing = crossProofWindow(holder, pending.owner);
         allowCapture.open();
         const snapshot = await crossing;
+        // Real time is only needed for crossProofWindow above; hold clocks during post-rollback claim/DELETE.
+        clock = heldClock();
         expect(pending.record.capture).toBe("none");
         expect(pending.claim).not.toHaveBeenCalled();
         // Fails here instead of sending late: evidence would lapse for as long as the capture waits.
