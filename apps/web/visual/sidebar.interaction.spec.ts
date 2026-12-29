@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openInteractive } from "./reference-page";
 
 /**
@@ -151,9 +151,24 @@ test("更多 is active while the current page is one of its items", async ({ pag
   );
 });
 
+async function expectAccountActions(sidebar: Locator) {
+  const account = await sidebar.locator('[data-part="account"]').boundingBox();
+  const shield = await sidebar.getByRole("link", { name: "管理后台" }).boundingBox();
+  const theme = await sidebar.getByRole("radiogroup").boundingBox();
+  const panel = await sidebar.boundingBox();
+  if (!account || !shield || !theme || !panel) throw new Error("Missing footer geometry");
+  expect(account.x).toBeGreaterThanOrEqual(panel.x);
+  expect(account.x + account.width).toBeLessThanOrEqual(shield.x);
+  expect(shield.x + shield.width).toBeLessThanOrEqual(theme.x);
+  expect(theme.x + theme.width).toBeLessThanOrEqual(panel.x + panel.width);
+  const center = shield.y + shield.height / 2;
+  expect(account.y + account.height / 2).toBeCloseTo(center);
+  expect(theme.y + theme.height / 2).toBeCloseTo(center);
+}
+
 test("the compact org switcher and the admin shield in the account row", async ({ page }) => {
   await open(page);
-  const b = block(page, "sidebar-account-status");
+  const b = block(page, "sidebar-account-status").locator('.cb-sidebar[data-mode="full"]');
   await expect(b.locator('[data-part="org-switcher"]')).toHaveCSS("height", "34px");
   await expect(b.locator('[data-part="org-initial"]')).toHaveCSS("width", "20px");
   const entry = b.getByRole("link", { name: "管理后台" });
@@ -167,11 +182,9 @@ test("the compact org switcher and the admin shield in the account row", async (
     "data-side",
     "top",
   );
-  const box = await entry.boundingBox();
-  const row = await account.boundingBox();
-  if (!box || !row) throw new Error("Missing footer geometry");
-  expect(box.x).toBeGreaterThanOrEqual(row.x + row.width);
-  expect(box.y + box.height / 2).toBeCloseTo(row.y + row.height / 2);
+  await expectAccountActions(b);
+  await page.keyboard.press("Tab");
+  await expect(b.getByRole("radio", { checked: true })).toBeFocused();
 });
 
 test("many groups: the conversation section scrolls on its own, the account stays pinned", async ({
@@ -413,7 +426,9 @@ test.describe("touch conversation groups", () => {
     }) => {
       await page.setViewportSize({ width: 1024, height });
       await open(page);
-      const sidebar = block(page, "sidebar-default").locator('.cb-sidebar[data-mode="full"]');
+      const sidebar = block(page, "sidebar-account-status").locator(
+        '.cb-sidebar[data-mode="full"]',
+      );
       await sidebar.evaluate((el, height) => {
         el.style.height = `${height}px`;
       }, height);
@@ -431,6 +446,7 @@ test.describe("touch conversation groups", () => {
       const entry = sidebar.locator('[data-part="admin-entry"]');
       await expect(entry).toHaveCSS("width", "44px");
       await expect(entry).toHaveCSS("height", "44px");
+      await expectAccountActions(sidebar);
       const list = sidebar.locator(".cb-sidebar-convs");
       const last = list.locator('[data-part="conversation"]').last();
       await last.focus();

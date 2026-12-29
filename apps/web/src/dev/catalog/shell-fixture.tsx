@@ -47,7 +47,7 @@ export type SidebarFixture = {
   context?: "admin" | "setup";
   /** The setup context's steps: the super admin's (default) or a member's. */
   setup?: "admin" | "member";
-  /** The account row shows a system status (a fail dot) and the menu's foot line. */
+  /** Preview the full footer with the theme switch, status dot and account menu footnote. */
   accountStatus?: boolean;
   /** Draw the account menu open (status head line and foot line included). */
   accountMenu?: boolean;
@@ -191,6 +191,17 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
         : {}),
       ...(o.accountMenu ? { menuOpen: true } : {}),
     },
+    ...(o.accountStatus
+      ? {
+          theme: {
+            label: "配色",
+            value: "dark",
+            lightLabel: "浅色",
+            darkLabel: "深色",
+            onChange: noop,
+          },
+        }
+      : {}),
     ...(o.moreOpen ? { moreOpen: true } : {}),
     ...(o.onboarding
       ? {
