@@ -1221,6 +1221,32 @@ a.cb-stat-card:focus-visible {
       background: transparent;
       color: inherit;
     }
+    /* Keep the ring inside the top row. The link can be wider than its clipped
+       segment, so draw its ring on the segment with room around the text. */
+    & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn):focus-visible {
+      outline-offset: -2px;
+    }
+    & .cb-web-path:has(a:focus-visible) {
+      overflow: visible;
+    }
+    & .cb-web-path > span:has(> a) {
+      /* Reduced motion gives every property a brief transition, even outline-offset. */
+      transition-property: none;
+    }
+    & .cb-web-path > span:has(> a:focus-visible) {
+      margin-inline: calc(-1 * var(--cb-space-1));
+      padding-inline: var(--cb-space-1);
+      border-radius: var(--cb-radius-sm);
+      outline: 2px solid var(--cb-accent);
+      outline-offset: -2px;
+    }
+    & .cb-web-path a:focus-visible {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      vertical-align: top;
+      outline: none;
+    }
     & .cb-floatbar :is(.cb-float-btn, .cb-icon-btn):active {
       background: var(--cb-hover);
     }
