@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
+import type { ConversationTarget, LocalTargetReadCall } from "@capybara-hq/plugin-sdk";
 import {
   grantPackageRevision,
   prepareRlsTestDb,
@@ -502,9 +502,11 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       deviceId = device,
       ordinary = false,
     ) => {
-      const evidence =
+      const evidence: {
+        [K in LocalReadMethod]: Pick<LocalTargetReadCall<K>, "method" | "observation">;
+      }[LocalReadMethod] =
         method === "readLocalCommands"
-          ? ({
+          ? {
               method,
               observation:
                 deviceId === probeDevice
@@ -514,8 +516,8 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
                       source: "acp",
                       commands: [{ name: "find", acceptsInput: true, hint: "<path>" }],
                     },
-            } as const)
-          : ({
+            }
+          : {
               method,
               observation:
                 deviceId === probeDevice
@@ -528,7 +530,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
                       tokenBudget: 10,
                       timeUsedSeconds: 2,
                     },
-            } as const);
+            };
       const input = {
         orgId,
         accountId,
