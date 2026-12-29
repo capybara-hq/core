@@ -101,7 +101,7 @@ export class ObservationClock {
   private renewal: object | undefined;
   private handoff: WeakSet<object> | undefined;
 
-  /** Server, prefetch and cache reads never start this view's clock. */
+  /** Has this view started a first read during the current foreground session? */
   get started() {
     return this.first > 0;
   }
@@ -332,6 +332,10 @@ export class ObservationClock {
       this.offline = event.type === "offline";
     if (event.type === "pagehide" || event.type === "freeze") this.suspended = true;
     if (event.type === "pageshow" || event.type === "resume") this.suspended = false;
+    // A foreground return may precede discovery that a detail is local. Its
+    // old read cannot satisfy the mount check. The epoch rejects late replies
+    // even when the next first read reuses the same sequence number.
+    this.first = 0;
     this.invalidate();
   };
 

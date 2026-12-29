@@ -167,3 +167,34 @@ it("withdraws an active group on route return or focus before its replacement an
   });
   expect(refresh).toHaveBeenCalledTimes(2);
 });
+
+it("rechecks once after a foreground return overtakes the first local detail without a stream", async () => {
+  let resolve!: (response: Response) => void;
+  const first = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  const read = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockImplementation(() => json(200, local(30000)));
+  const { result, calls } = mount(read);
+  await tick(1);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  try {
+    for (const state of ["hidden", "visible"] as const) {
+      visibility.mockReturnValue(state);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    }
+    expect(calls).toHaveLength(1);
+    resolve(json(200, local()));
+    await tick(10);
+    expect(calls).toHaveLength(2);
+    expect(result.current).toBe(true);
+    await tick(1000);
+    expect(calls).toHaveLength(2);
+  } finally {
+    visibility.mockRestore();
+  }
+});
