@@ -2931,6 +2931,9 @@ li:first-child > .cb-ld-row {
   margin-bottom: var(--cb-space-2);
 }
 @media not all and (min-width: 600px) {
+  .cb-template[data-template="TracePage"] .cb-stat-card {
+    padding-inline: clamp(var(--cb-space-2), 6%, var(--cb-space-3));
+  }
   .cb-trace[data-open="true"] > .cb-trace-waterfall,
   .cb-trace[data-open="false"] > .cb-trace-detail {
     display: none;
