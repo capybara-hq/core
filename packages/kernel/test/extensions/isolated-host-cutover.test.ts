@@ -845,3 +845,100 @@ it.each([null, "a".repeat(64)])(
     expect(rawConfigOf).not.toHaveBeenCalled();
   },
 );
+
+function localTarget(isolated: boolean) {
+  const registry = new ExtensionRegistry();
+  const target = { readLocalGoal: vi.fn(async () => "goal") };
+  const raw = isolated ? markIsolatedPoint(target) : target;
+  const cap = "conversation-target@1";
+  const name = "local-agents";
+  const controller = new AbortController();
+  const owner = {
+    name,
+    isolated,
+    disposed: false,
+    signal: controller.signal,
+    inflight: new InflightTracker(name),
+    provided: new Map([[cap, raw]]),
+  };
+  registry.activate(owner as never);
+  const list = () => {
+    const entry = registry.list("conversation-target").find((point) => point.plugin === name);
+    if (!entry) throw new Error("missing local target");
+    return entry;
+  };
+  return { registry, owner, controller, list, cap, raw };
+}
+
+it.each([false, true])("binds only the original local read entry (isolated=%s)", (isolated) => {
+  const { registry, owner, list, raw, cap } = localTarget(isolated);
+  const entry = list();
+  expect(entry.impl === raw).toBe(!isolated);
+  expect(registry.servingLocalReadInstance(entry)).toBe(owner);
+  expect(registry.servingLocalReadInstance({ ...entry })).toBeUndefined();
+  expect(Reflect.set(entry, "impl", {})).toBe(false);
+  expect(Reflect.set(entry, "plugin", plugin)).toBe(false);
+  registry.activate({ ...owner, name: plugin } as never);
+  const other = registry.list("conversation-target").find((point) => point.plugin === plugin);
+  if (!other) throw new Error("missing other target");
+  expect(registry.servingLocalReadInstance(other)).toBeUndefined();
+  registry.registrationsChanged(plugin);
+  registry.deactivate(plugin);
+  registry.registrationsChanged(owner.name);
+  expect(registry.servingLocalReadInstance(entry)).toBe(owner);
+
+  owner.provided.set(cap, { ...raw });
+  expect(registry.servingLocalReadInstance(entry)).toBeUndefined();
+  owner.provided.set(cap, raw);
+  expect(registry.servingLocalReadInstance(entry)).toBeUndefined();
+  const restored = list();
+  owner.provided.delete(cap);
+  registry.registrationsChanged(owner.name);
+  owner.provided.set(cap, raw);
+  expect(registry.servingLocalReadInstance(restored)).toBeUndefined();
+  const fresh = list();
+  expect(registry.servingLocalReadInstance(fresh)).toBe(owner);
+  registry.deactivate(owner.name);
+  registry.activate(owner as never);
+  expect(registry.servingLocalReadInstance(fresh)).toBeUndefined();
+  const current = list();
+  registry.activate(owner as never, () => {
+    expect(registry.servingLocalReadInstance(current)).toBeUndefined();
+  });
+});
+
+it.each([false, true])("requires a matching local read realm (isolated=%s)", (isolated) => {
+  const { registry, owner, list } = localTarget(isolated);
+  owner.isolated = !isolated;
+  expect(registry.servingLocalReadInstance(list())).toBeUndefined();
+});
+
+it("rejects aborted, disposed or withdrawn local read registrations", () => {
+  const { registry, owner, controller, list, cap } = localTarget(false);
+  const entry = list();
+  owner.disposed = true;
+  expect(registry.servingLocalReadInstance(entry)).toBeUndefined();
+  owner.disposed = false;
+  owner.inflight.withdraw([`provides:${cap}`]);
+  expect(registry.servingLocalReadInstance(list())).toBeUndefined();
+  owner.inflight = new InflightTracker(owner.name);
+  controller.abort();
+  expect(registry.servingLocalReadInstance(list())).toBeUndefined();
+});
+
+it("does not reuse an isolated local read wrapper across publications of the same point", async () => {
+  const { registry, owner, list, raw } = localTarget(true);
+  const held = gate();
+  owner.inflight.installGate = { source: {}, config: async () => {}, wait: () => held.promise };
+  const stale = list();
+  const pending = (stale.impl as typeof raw).readLocalGoal();
+  registry.activate(owner as never);
+  held.resolve();
+  await expect(pending).rejects.toBeInstanceOf(LocalLaneDrain);
+  expect(raw.readLocalGoal).not.toHaveBeenCalled();
+  const next = { ...owner, inflight: new InflightTracker(owner.name) };
+  registry.activate(next as never);
+  const entry = list();
+  expect(registry.servingLocalReadInstance(entry)).toBe(next);
+  await expect((entry.impl as typeof raw).readLocalGoal()).resolves.toBe("goal");
+});
