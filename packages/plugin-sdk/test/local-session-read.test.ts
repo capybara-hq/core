@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  readLocalSessionReadBodyLength as bodyLength,
   DialInProtocolError,
+  decodeLocalSessionReadReplyFrame as decodeReply,
+  decodeLocalSessionReadRequestFrame as decodeRequest,
+  encodeLocalSessionReadReplyFrame as encodeReply,
+  encodeLocalSessionReadRequestFrame as encodeRequest,
   parseDialInKernelFrame as fromKernel,
   parseDialInMachineFrame as fromMachine,
   LOCAL_SESSION_READ_MAX_FRAME_BYTES,
@@ -352,5 +357,123 @@ describe("local session read dial-in envelopes", () => {
     const nested = wire(result).replace('"source":', '"source":"private","source":');
     expect(() => fromMachine(nested, cap)).toThrow(DialInProtocolError);
     expect(() => fromKernel(wire({ ...read, model: "\ud800" }), cap)).toThrow(DialInProtocolError);
+  });
+});
+
+function framed(json: string): Buffer {
+  const bytes = Buffer.from(json);
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(bytes.length);
+  return Buffer.concat([header, bytes]);
+}
+
+describe("private local session read frames", () => {
+  const max = LOCAL_SESSION_READ_MAX_FRAME_BYTES;
+  const unicode = { ...read, model: 'α:"\\🎯' };
+
+  it("round trips a single length-prefixed body in each direction including the ready echo", () => {
+    for (const [encode, decode, values] of [
+      [encodeRequest, decodeRequest, [ready, unicode, check]],
+      [encodeReply, decodeReply, [ready, result, goal, checked]],
+    ] as const) {
+      for (const value of values) {
+        const bytes = Buffer.from(encode(value, max) ?? []);
+        expect(bytes.readUInt32BE()).toBe(bytes.length - 4);
+        expect(JSON.parse(bytes.subarray(4).toString())).toStrictEqual(value);
+        const padded = Buffer.concat([Buffer.from("x"), bytes, Buffer.from("y")]);
+        expect(bodyLength(padded.subarray(1, 5), max)).toBe(bytes.length - 4);
+        expect(decode(padded.subarray(1, -1), max)).toStrictEqual(value);
+        expect(encode(value, bytes.length)).toEqual(encode(value, max));
+        expect(decode(bytes, bytes.length)).toStrictEqual(value);
+        expect(encode(value, bytes.length - 1)).toBeUndefined();
+        expect(decode(bytes, bytes.length - 1)).toBeUndefined();
+      }
+    }
+  });
+
+  it("rejects the wrong direction, envelopes and lossy JSON inputs before serialization", () => {
+    const getter = vi.fn(() => {
+      throw Error("private");
+    });
+    for (const [encode, decode, values] of [
+      [encodeRequest, decodeRequest, [result, goal, checked, { ...read, remainingMs: "1" }]],
+      [encodeReply, decodeReply, [read, check, { ...checked, current: 1 }]],
+    ] as const) {
+      for (const value of [...values, { type: "local-session-read", body: ready }]) {
+        expect(encode(value, max)).toBeUndefined();
+        expect(decode(framed(JSON.stringify(value)), max)).toBeUndefined();
+      }
+      expect(encode({ ...ready, extra: undefined }, max)).toBeUndefined();
+      expect(
+        encode(Object.defineProperty({ ...ready }, "kind", { get: getter }), max),
+      ).toBeUndefined();
+      expect(encode({ ...ready, toJSON: getter }, max)).toBeUndefined();
+      expect(getter).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rejects overwritten properties at any depth even when keys use escapes", () => {
+    const json = JSON.stringify(result);
+    for (const key of ["kind", "source"]) {
+      for (const alias of [
+        key,
+        `\\u${key.charCodeAt(0).toString(16).padStart(4, "0")}${key.slice(1)}`,
+      ]) {
+        const duplicate = json.replace(`"${key}":`, `"${alias}":null,"${key}":`);
+        expect(decodeReply(framed(duplicate), max)).toBeUndefined();
+      }
+    }
+  });
+
+  it("rejects a BOM, invalid UTF-8 in an otherwise valid string and invalid JSON", () => {
+    const json = JSON.stringify(unicode);
+    const bytes = framed(json);
+    bytes[bytes.indexOf("α")] = 0xff;
+    for (const input of [bytes, framed(`\ufeff${json}`), framed(json + json), framed("{")]) {
+      expect(decodeRequest(input, max)).toBeUndefined();
+    }
+  });
+
+  it("checks the full frame limit on the header alone and refuses trailing or missing bytes", () => {
+    const json = JSON.stringify(ready);
+    const bytes = framed(json);
+    const header = bytes.subarray(0, 4);
+    for (const invalid of [header.subarray(1), bytes, Buffer.alloc(4), Buffer.alloc(4, 255)]) {
+      expect(bodyLength(invalid, max)).toBeUndefined();
+    }
+    expect(bodyLength(header, bytes.length - 1)).toBeUndefined();
+    for (const invalid of [
+      header,
+      header.subarray(1),
+      bytes.subarray(0, -1),
+      Buffer.concat([bytes, bytes]),
+    ]) {
+      expect(decodeReply(invalid, max)).toBeUndefined();
+    }
+    for (const extra of [0, 1]) {
+      const padded = framed(json.padEnd(max - 4 + extra));
+      expect(bodyLength(padded.subarray(0, 4), max + 1)).toBe(extra ? undefined : max - 4);
+      expect(decodeReply(padded, max + 1)).toEqual(extra ? undefined : ready);
+    }
+  });
+
+  it("never coerces byte inputs or limits", () => {
+    const bytes = framed(JSON.stringify(ready));
+    for (const invalid of [
+      0,
+      -1,
+      NaN,
+      Infinity,
+      max + 0.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      String(max) as unknown as number,
+    ]) {
+      expect(bodyLength(bytes.subarray(0, 4), invalid)).toBeUndefined();
+      expect(decodeRequest(bytes, invalid)).toBeUndefined();
+      expect(encodeRequest(ready, invalid)).toBeUndefined();
+    }
+    for (const invalid of [Array.from(bytes), new Int8Array(bytes), bytes.buffer]) {
+      expect(decodeReply(invalid as unknown as Uint8Array, max)).toBeUndefined();
+    }
   });
 });
