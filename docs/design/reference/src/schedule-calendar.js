@@ -96,7 +96,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon }) => {
       ? `<button class="r-icon-btn" data-variant="ghost" aria-label="视图选项">${icon("sliders")}</button>`
       : seg("视图", [["week", "周"], ["month", "月"]], month ? "month" : "week") +
         (o.scope ? seg("范围", [["mine", S.scope.mine], ["all", S.scope.all]], o.scope) : "");
-    return `<div class="r-scal-toolbar" data-part="schedule-calendar-toolbar"><button class="r-btn" data-variant="default">今天</button><button class="r-icon-btn" data-variant="ghost" aria-label="${month ? "上个月" : "上一周"}">${icon("chevron-left")}</button><button class="r-icon-btn" data-variant="ghost" aria-label="${month ? "下个月" : "下一周"}">${icon("chevron-right")}</button><span class="r-scal-range" data-part="schedule-calendar-range">${esc(o.rangeLabel)}</span><span class="r-scal-tools-end">${end}</span></div>`;
+    return `<div class="r-scal-toolbar" data-part="schedule-calendar-toolbar"><button class="r-btn" data-variant="default">今天</button><button class="r-icon-btn" data-variant="ghost" aria-label="${month ? "上个月" : "上一周"}">${icon("chevron-left")}</button><span class="r-scal-range" data-part="schedule-calendar-range">${esc(o.rangeLabel)}</span><button class="r-icon-btn" data-variant="ghost" aria-label="${month ? "下个月" : "下一周"}">${icon("chevron-right")}</button><span class="r-scal-tools-end">${end}</span></div>`;
   }
 
   function errorLine(o) {
