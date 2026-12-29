@@ -46,8 +46,10 @@ import type {
 } from "../sandbox/permission-call-types.js";
 import type { PermissionConfigProjection } from "../sandbox/permission-config-publication.js";
 
+import type { ConsumedEvents, DirectorySyncCountsJson, GuideAckJson } from "./connection-types.js";
 import type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
 
+export type { ConsumedEvents, DirectorySyncCountsJson, GuideAckJson } from "./connection-types.js";
 export type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
 
 /** 带默认值的时间戳列：插入可省略，读出为 Date。 */
@@ -657,6 +659,20 @@ export interface ConversationSubject {
  */
 export type ConversationKind = "chat" | "eval" | "subagent" | "external";
 
+/** 0316: owner-bound attempts, independent for catalog and goal. */
+export interface ConversationLocalReadSlotsTable {
+  org_id: string;
+  conversation_id: string;
+  account_id: string;
+  device_id: string;
+  method: "readLocalCommands" | "readLocalGoal";
+  sequence: Int8;
+  request_id: string;
+  started_at: Ts;
+  expires_at: Ts;
+  finished: Generated<boolean>;
+}
+
 /** 0312: sparse positions in the owner's committed conversation output. */
 export interface ConversationOutputReadsTable {
   org_id: string;
@@ -664,6 +680,15 @@ export interface ConversationOutputReadsTable {
   account_id: string;
   latest_seq: Int8;
   read_seq: Int8;
+}
+
+/** 0315: one Stop position per clicked local message, independent of outbox delivery. */
+export interface LocalStopIntentsTable {
+  org_id: string;
+  conversation_id: string;
+  message_seq: Int8;
+  click_seq: ColumnType<string | null, number | string | null, number | string | null>;
+  undispatched: Generated<boolean>;
 }
 
 /** 0006_conversations.sql: append-only conversation event log. */
@@ -1028,26 +1053,6 @@ export interface LgCheckpointWritesTable {
 }
 
 /** 0018_channels.sql：组织的渠道连接（非密钥配置；密钥在 secrets `channels:<id>:config`）。 */
-/**
- * `channel_connections.guide_ack` (0099) and `connectors.guide_ack` (0106): the setup guide a
- * target was set up with; `hash` is the v2 drift hash (`setupGuideHash`, admin audience) of
- * `mode` (null for a place without modes).
- */
-export interface GuideAckJson {
-  guideId: string;
-  version: string;
-  hash: string;
-  mode: string | null;
-}
-
-export interface ConsumedEvents {
-  count: number;
-  lastSeen: string;
-  reason: string;
-  degraded: boolean;
-  history: { messageId: string; reason: string; time: string }[];
-}
-
 export interface ChannelConnectionsTable {
   consumed_events: ColumnType<ConsumedEvents | null, string | null | undefined, string | null>;
   id: string;
@@ -1151,15 +1156,6 @@ export interface DirectoryExclusionsTable {
   plugin: string;
   created_at: Ts;
   created_by: string | null;
-}
-
-/** The counts of the last directory sync run (`directory_sync_state.last_counts`). */
-export interface DirectorySyncCountsJson {
-  added: number;
-  removed: number;
-  failed: number;
-  total: number;
-  skippedLastOwner: number;
 }
 
 /**
@@ -3046,6 +3042,8 @@ export interface KernelDatabase {
   agent_members: AgentMembersTable;
   conversations: ConversationsTable;
   conversation_events: ConversationEventsTable;
+  local_stop_intents: LocalStopIntentsTable;
+  conversation_local_read_slots: ConversationLocalReadSlotsTable;
   conversation_output_reads: ConversationOutputReadsTable;
   conversation_queue: ConversationQueueTable;
   file_previewers: FilePreviewersTable;

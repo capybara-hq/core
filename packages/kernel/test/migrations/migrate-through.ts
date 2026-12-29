@@ -20,7 +20,8 @@ export async function migrateThrough(
     | "0286"
     | "0294"
     | "0295"
-    | "0313",
+    | "0313"
+    | "0314",
 ) {
   const dir = await mkdtemp(join(tmpdir(), `cap-${version}-`));
   try {

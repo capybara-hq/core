@@ -153,6 +153,11 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0314 stores model and effort on device_local_launches. Neither choice adds a
 // subject reference. Account and org erasure and the conversation cascade remove
 // both with the launch row under the existing 0311 rules.
+// 0315 stores local message and Stop positions and non-dispatch evidence.
+// 0316 stores the latest command and goal read attempts with no observation.
+// Both cascade with their conversation and have org cleanup rules. Account
+// erasure and residual checks cover a previous owner's slots independently.
+// A slot referencing a device in another org blocks that device's erasure.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -184,5 +189,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "fd90d07d57375a7f66987456536fc611" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "8e8388b67a9dab31b62947d9354f378b" ? undefined : "schema-drift";
 }

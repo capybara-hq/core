@@ -259,6 +259,40 @@ it("erases a former owner's read position without erasing the current owner's po
   expect(await residual()).toBeUndefined();
 });
 
+it("erases a previous owner's local read attempts without deleting a successor's attempt", async () => {
+  const db = kernelDb(pool);
+  const orgId = "slot-org";
+  const subject = "slot-subject";
+  await sql`
+    INSERT INTO capybara.orgs(id,slug,name) VALUES ('slot-org','slot-org','Slot');
+    INSERT INTO capybara.accounts(id,display_name,status,erasure_requested)
+      VALUES ('slot-subject','Erased','disabled',true),('slot-other','Preserved','active',false);
+    INSERT INTO capybara.conversations(id,org_id,account_id,kind,external)
+      VALUES ('slot-one','slot-org','slot-other','external','{}');
+    INSERT INTO capybara.conversation_local_read_slots
+      (org_id,conversation_id,account_id,device_id,method,sequence,request_id,started_at,expires_at)
+    VALUES
+      ('slot-org','slot-one','slot-subject','old','readLocalGoal',1,gen_random_uuid(),now(),now()+interval '30 seconds'),
+      ('slot-org','slot-one','slot-other','new','readLocalCommands',2,gen_random_uuid(),now(),now()+interval '30 seconds');
+  `.execute(db);
+  const residual = () =>
+    asPlatform("verify local read cleanup", () => accountResidual(db, subject));
+  expect(await residual()).toBe("account-reference-conversation_local_read_slots");
+  await withOrgScope(orgId, async () => {
+    expect(await db.transaction().execute((tx) => accountErasureBatch(tx, subject, orgId))).toEqual(
+      { removed: 1 },
+    );
+    expect(
+      await db
+        .selectFrom("conversation_local_read_slots")
+        .select(["account_id", "device_id"])
+        .where("org_id", "=", orgId)
+        .execute(),
+    ).toEqual([{ account_id: "slot-other", device_id: "new" }]);
+  });
+  expect(await residual()).toBeUndefined();
+});
+
 it("clears a former owner's entire title candidate and preserves the new owner's conversations", async () => {
   const db = kernelDb(pool);
   const orgId = "title-org";

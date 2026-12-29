@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConvMenu } from "../src/conversation/menu";
 import {
   Button,
   CommandPalette,
@@ -11,6 +12,8 @@ import {
   DangerConfirm,
   DesignProvider,
   Dialog,
+  Icon,
+  IconButton,
   LinkButton,
   Menu,
   Popover,
@@ -19,7 +22,10 @@ import {
   useToast,
 } from "../src/index";
 
+import { matchMediaFor } from "./width";
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   vi.useRealTimers();
 });
@@ -844,3 +850,38 @@ it.each([false, true])(
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   },
 );
+
+it("returns keyboard focus to the compact shell action after dismissing its dialog", async () => {
+  vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
+  const user = userEvent.setup();
+  function Actions() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <ConvMenu
+          label="More"
+          trigger={<IconButton label="More" icon={<Icon name="more-horizontal" />} />}
+          entries={[{ kind: "item", id: "add", label: "Add", onSelect: () => setOpen(true) }]}
+        />
+        {open && (
+          <Dialog open onOpenChange={setOpen} title="Add to set" footer={null}>
+            <input aria-label="Set" />
+          </Dialog>
+        )}
+      </>
+    );
+  }
+  zh(<Actions />);
+  const trigger = screen.getByRole("button", { name: "More" });
+  await user.tab();
+  await user.keyboard("{Enter}");
+  const add = await screen.findByRole("menuitem", { name: "Add" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(add));
+  await user.keyboard("{Enter}");
+  const dialog = await screen.findByRole("dialog");
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "关闭" })),
+  );
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+});

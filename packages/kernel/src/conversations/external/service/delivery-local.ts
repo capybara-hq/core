@@ -44,6 +44,13 @@ export function stoppedTurnFinishedAt(
       FROM capybara.conversation_events input
       WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
         AND input.type='external_user_message' AND input.seq<=${seq}
+        -- A dropped interrupt never replaced the preceding turn. Skip only
+        -- proven non-dispatches, never search beyond the click or past a completion.
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.local_stop_intents dropped
+          WHERE dropped.org_id=input.org_id AND dropped.conversation_id=input.conversation_id
+            AND dropped.message_seq=input.seq AND dropped.undispatched
+        )
       ORDER BY input.seq DESC LIMIT 1
     ) clicked
     WHERE EXISTS (
@@ -51,6 +58,12 @@ export function stoppedTurnFinishedAt(
       WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
         AND terminal.type='external_turn' AND terminal.payload->>'treeId' IS NOT NULL
         AND terminal.payload->>'turnId'=clicked.message_id
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.device_host_decisions claim
+          WHERE claim.org_id=${orgId} AND claim.conversation_id=${conversationId}
+            AND claim.kind='message' AND claim.turn_id=clicked.message_id
+            AND claim.tree_id IS DISTINCT FROM terminal.payload->>'treeId'
+        )
     ) OR EXISTS (
       -- The daily display limit can omit the terminal. An unsent claim can be reclaimed.
       SELECT 1 FROM capybara.device_host_decisions msg
