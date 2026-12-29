@@ -46,8 +46,10 @@ import type {
 } from "../sandbox/permission-call-types.js";
 import type { PermissionConfigProjection } from "../sandbox/permission-config-publication.js";
 
+import type { ConsumedEvents, DirectorySyncCountsJson, GuideAckJson } from "./connection-types.js";
 import type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
 
+export type { ConsumedEvents, DirectorySyncCountsJson, GuideAckJson } from "./connection-types.js";
 export type { ExternalRef, LocalTitleCandidate } from "./external-conversation-types.js";
 
 /** 带默认值的时间戳列：插入可省略，读出为 Date。 */
@@ -1051,26 +1053,6 @@ export interface LgCheckpointWritesTable {
 }
 
 /** 0018_channels.sql：组织的渠道连接（非密钥配置；密钥在 secrets `channels:<id>:config`）。 */
-/**
- * `channel_connections.guide_ack` (0099) and `connectors.guide_ack` (0106): the setup guide a
- * target was set up with; `hash` is the v2 drift hash (`setupGuideHash`, admin audience) of
- * `mode` (null for a place without modes).
- */
-export interface GuideAckJson {
-  guideId: string;
-  version: string;
-  hash: string;
-  mode: string | null;
-}
-
-export interface ConsumedEvents {
-  count: number;
-  lastSeen: string;
-  reason: string;
-  degraded: boolean;
-  history: { messageId: string; reason: string; time: string }[];
-}
-
 export interface ChannelConnectionsTable {
   consumed_events: ColumnType<ConsumedEvents | null, string | null | undefined, string | null>;
   id: string;
@@ -1174,15 +1156,6 @@ export interface DirectoryExclusionsTable {
   plugin: string;
   created_at: Ts;
   created_by: string | null;
-}
-
-/** The counts of the last directory sync run (`directory_sync_state.last_counts`). */
-export interface DirectorySyncCountsJson {
-  added: number;
-  removed: number;
-  failed: number;
-  total: number;
-  skippedLastOwner: number;
 }
 
 /**
