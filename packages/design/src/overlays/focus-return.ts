@@ -12,9 +12,14 @@ function focusOrigin() {
     const id = menu.getAttribute("aria-labelledby");
     const trigger = id && document.getElementById(id);
     if (!trigger) break;
-    if (trigger.dataset.cbTrigger === "menu" || trigger.hasAttribute("data-cb-menu-origin"))
-      return trigger;
+    // ConvMenu uses a labelled popup button without the generic Menu styling marker.
     menu = trigger.closest('[data-cap-part="menu"]');
+    if (
+      trigger.dataset.cbTrigger === "menu" ||
+      (!menu && trigger.matches('button[aria-haspopup="menu"]'))
+    ) {
+      return trigger;
+    }
   }
   return active;
 }

@@ -372,7 +372,6 @@ export function ConvMenu({
         : { open: isOpen, onOpenChange: setOpen })}
     >
       <RM.Trigger
-        data-cb-menu-origin=""
         ref={triggerRef}
         asChild
         onClick={(event) => {
