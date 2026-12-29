@@ -119,8 +119,7 @@ export function useCompactScroll(
       observer?.disconnect();
       observer = undefined;
     };
-    const onFocus = (event: FocusEvent) => {
-      const field = event.target;
+    const follow = (field: EventTarget | null) => {
       if (
         !(field instanceof HTMLElement) ||
         !lastInputWasKey() ||
@@ -144,6 +143,11 @@ export function useCompactScroll(
       });
       observer.observe(actions, { box: "border-box" });
     };
+    // Switching scrollports keeps the same active element, so no focusin fires
+    // to replace the observer disconnected by the previous layout.
+    const last = previous.current;
+    if (last?.frame === scroller && last.compact !== compact) follow(document.activeElement);
+    const onFocus = (event: FocusEvent) => follow(event.target);
     scroller.addEventListener("focusin", onFocus);
     scroller.addEventListener("focusout", stop);
     return () => {
