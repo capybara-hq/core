@@ -2,10 +2,37 @@
 
 [Coverage rules](spec.md#99-route-and-plugin-coverage) · [Delivery plan](../superpowers/plans/2026-12-25-capybara-design-adoption.md)
 
-This is a development checkpoint, not release acceptance. The inventory at core
-`c8983ee03` and plugins `7c71c1f2` covers 112 App Router entries and 19 cases from
-12 plugin registrations. The local evidence names below are relative to the handoff
-directory `08-D-dev`. The PR tracks later changes and platform results.
+## December 30 checkpoint
+
+The [template inventory](spec.md#99-route-and-plugin-coverage) and the App Router
+file list at core `fb775c5d5` agree on all 112 paths below. The 19 plugin cases cover
+four organization page registrations and eight slots at plugins
+[`fbcbe612`](https://github.com/capybara-hq/plugins/tree/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins).
+A page can have several query states. Inventory counts establish scope only.
+
+- **Touch Web**. The [Chromium run](https://github.com/capybara-hq/core/actions/runs/52601775760)
+  at `e5c4ffee0` exercised the [console entry at 390px](https://github.com/capybara-hq/core/blob/e5c4ffee07cca992348216b9d1c90a32d8684b8c/apps/web/e2e/design-adoption.spec.ts#L149-L165).
+  Management overview at 956px, evaluations at 320px and audit settings at 1440px
+  rendered their Web templates without the desktop notice. Only the separate
+  [simulated iOS shell](https://github.com/capybara-hq/core/blob/e5c4ffee07cca992348216b9d1c90a32d8684b8c/apps/web/e2e/design-adoption.spec.ts#L289-L320)
+  exercised the handoff for evaluations and audit settings. Touch alone does not select that shell.
+- **Installed plugins**. An isolated production build on `e5c4ffee0` with
+  #2909 (`84b06b7ca`), #2910 (`409679d18`) and #2913 (`22a9848f1`) loaded
+  collab and memory `0.1.0-rc.21`. The local handoff under `08-data280/keys/gate44`
+  records 72 role and route combinations in `host/actual.csv` (including 16 expected
+  denials), 32 graph interaction cases and eight project list cases. The role
+  checks used member, org admin and super admin accounts at 320, 390, 840 and 1440px.
+  Project and graph interactions used fixtures.
+- **Open checks**. In the same build, the selected node can fall below the graph
+  at 932 × 360 (`gate44/land.csv`). At 932 × 320 the full sidebar can clip keyboard
+  stops (`short45/walk.json`). Both paths are relative to `08-data280/keys`.
+  Hardware input, screen reader output and deployment sign-off remain separate.
+
+## Earlier browser observations
+
+The original sweep used core `c8983ee03` and plugins `7c71c1f2`. Its local evidence
+paths are relative to `08-D-dev`. The tables retain historical results and mark
+unverified cases as pending. The local agent setup row tracks the current entry.
 
 - **Browser**. Chromium against an isolated Web development server and test kernel.
   The static sweep exercised 66 routes at four locale and size combinations, with
@@ -33,8 +60,7 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
   These runs do not verify live service data, release packages or operating system input.
 - **Input boundaries**. Chromium and WebKit each passed four navigation scenarios
   (`playwright-both.log` and `webkit-both.log`). A narrow fine pointer retains management
-  pages. With touch emulation, audit and evaluation offer the desktop notice while
-  identities, channels and connectors remain readable. Back returns to the list.
+  pages. The earlier touch run predates the Web and shell distinction above.
 - **Open work**. Pending entries, unsupported fixture variants, real phone keyboard,
   assistive technology, Windows and deployment permissions remain separate gates.
 
@@ -169,8 +195,8 @@ directory `08-D-dev`. The PR tracks later changes and platform results.
 | `collab · agent.detail.section AgentItems` | slot | — | slot | — | — | Pending | — |
 | `local-agents · org.page index` | ListPage | — | device grouping, name, version, actions | — | — | Pending | — |
 | `local-agents · org.page ?view=settings` | DetailPage | — | settings | — | — | Pending | — |
-| `local-agents · org.page ?view=detail` | FormPage | — | deviceId, kind, unavailable fallback | — | — | Pending | — |
-| `local-agents · org.page ?view=add` | ListPage | — | add flow | — | — | Pending | — |
+| `local-agents · org.page ?view=detail` | FormPage or DetailPage | — | deviceId, kind, unavailable fallback | — | — | Pending | — |
+| `local-agents · org.page ?view=setup&deviceId=ID` | DetailPage | Test fixture | [Single device setup](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/src/client/page.tsx#L79-L80) | zh/en | — | Explicit selection and invalid IDs tested. Browser review pending | [Client tests](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/test/client.test.ts#L1142) |
 | `memory · org.page overview` | host DetailPage | Test admin, member fixture | legend and actions, selected node, zoom, touch | zh 320/390/840/1440 | Light | Identical selected canvas before and after toggling controls | `../08-D-plugins/focus.log` |
 | `theme-cyberpunk · conversation.properties.section RunHud` | slot | — | slot | — | — | Pending | — |
 | `theme-cyberpunk · shell.overlay Scanlines` | slot | — | slot | — | — | Pending | — |
