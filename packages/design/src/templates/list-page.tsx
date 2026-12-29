@@ -197,7 +197,7 @@ export function ListPage({
   const { head, fab, primaryAction } = resolveListHeader(header, empty, loading);
   useRegisterShellPage(buildListShellPage(primaryAction));
   const sectioned = sectionNav !== undefined;
-  const inColumn = useShellKind() === null && sectioned;
+  const web = useShellKind() === null;
   const tabItems = head.tabs ?? [];
   const tabSlots = tabItems.length === 0 ? (head.loading?.tabs ?? 0) : 0;
   const hasBar = hasListCompactBar(tabItems, head.search, scope, tabSlots);
@@ -214,6 +214,7 @@ export function ListPage({
     />
   ) : null;
   const compactControls = hasBar ? <ClassForms compact={compactBar} wide={null} /> : null;
+  const placement = placeListControls(web && sectioned, compactControls, bar);
   const shownHead = selectListHead(head, form, hasBar, sectioned, tabItems);
   const content = (
     <ListPageContent
@@ -242,7 +243,7 @@ export function ListPage({
   const page = (
     <>
       <TemplateHead header={loading ? loadingHeader(shownHead) : shownHead} primaryForm="fab" />
-      {inColumn ? null : compactControls}
+      {placement.top}
       <Body
         layout={rail != null ? "rail" : "single"}
         rail={rail}
@@ -251,7 +252,7 @@ export function ListPage({
         {...(hasFilters && filterCount !== undefined ? { filterCount } : {})}
       >
         <SectionColumn
-          controls={inColumn ? compactControls : null}
+          controls={placement.column}
           {...(sectionNav ? { sectionNav } : {})}
           tabs={sectioned ? head.tabs : undefined}
           activeTab={head.activeTab}
@@ -270,7 +271,7 @@ export function ListPage({
   return (
     <TemplateFrame
       template="ListPage"
-      bar={inColumn ? null : bar}
+      bar={placement.sticky}
       rootRef={rootRef}
       data-fab={fab ? "true" : undefined}
       data-compact-bar={hasBar ? "true" : undefined}
@@ -289,6 +290,13 @@ function resolveLoadingStatsCount(
 ): number {
   if (!loading || (metrics ?? []).length > 0) return 0;
   return stats ?? 0;
+}
+
+// A sectioned Web list places the controls after navigation, outside the quick-return bar.
+function placeListControls(inColumn: boolean, controls: ReactNode, bar: HTMLElement | null) {
+  return inColumn
+    ? { top: null, column: controls, sticky: null }
+    : { top: controls, column: null, sticky: bar };
 }
 
 function hasListCompactBar(
