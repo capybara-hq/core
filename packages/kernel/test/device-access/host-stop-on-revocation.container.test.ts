@@ -1353,7 +1353,7 @@ async function heldReview() {
   const host = b.app.get(HostServiceAccess);
   const ensure = host.ensure.bind(host);
   const release = gate();
-  let waiting = false;
+  let waiting: DeviceAccessError | undefined;
   const spy = vi.spyOn(host, "ensure").mockImplementation(async (...args) => {
     try {
       return await ensure(...args);
@@ -1363,7 +1363,7 @@ async function heldReview() {
         error instanceof DeviceAccessError &&
         error.code === "host_consent_missing"
       ) {
-        waiting = true;
+        waiting = error;
         await release.promise;
       }
       throw error;
@@ -1374,7 +1374,12 @@ async function heldReview() {
     spy.mockRestore();
   });
   const start = await localStart();
-  await waitFor(async () => waiting, 10000, "committed review awaiting the original return");
+  const refusal = await waitFor(
+    async () => waiting ?? null,
+    10000,
+    "committed review awaiting the original return",
+  );
+  expect(refusal.startReviewRequested).toBe(true);
   const { conversationId, messageId, redeliver, delivered, received } = start;
   await redeliver(1, true);
   expect(await delivered(0)).toBe(true);
