@@ -47,7 +47,7 @@ import { isVisibleReturn, onForeground } from "../../lib/sse";
 import { useConversationRowActions, useConversationRows } from "../conversation-rows";
 import { useDeviceName } from "../use-device-name";
 import { useLocationPages } from "./location-pages";
-import { useLocalActivity } from "./use-local-activity";
+import { useLocalActivity, useLocalStartReviews } from "./use-local-activity";
 
 /** The conversation id of a `/chat/<id>` route. */
 export function activeIdFrom(pathname: string): string | undefined {
@@ -149,6 +149,11 @@ function localAt(row: ConversationListRow, location: ConversationGroup["location
     location.deviceAvailable &&
     row.deviceId === location.deviceId
   );
+}
+
+function pendingActions(actions: ConversationListRow["pendingActions"], review: boolean) {
+  if (!review) return actions;
+  return ["approval" as const, ...(actions ?? []).filter((action) => action !== "approval")];
 }
 
 function observableRows(groups: ConversationGroup[]) {
@@ -385,13 +390,21 @@ export function useConversationGroups(
     () => q.refetch({ cancelRefetch: false }),
     options.visible,
   );
+  const reviewing = useLocalStartReviews(
+    clock,
+    confirmed && !q.failureCount ? page.groups : [],
+    q.refetch,
+    options.visible,
+    pathname,
+  );
   const toRow = (c: ConversationListRow, location: ConversationGroup["location"]) => {
+    const actions = pendingActions(c.pendingActions, localAt(c, location) && reviewing(c));
     const stop = showStops && c.localProcess?.state === "stopped";
     const process = stop ? c.localProcess : activity(c);
     return {
       ...(confirmed && process && localAt(c, location) && { localProcess: process }),
       ...(!q.isPlaceholderData && filter.q === settledQ && c.unread && { unread: true }),
-      ...(currentView && c.pendingActions && { pendingActions: c.pendingActions }),
+      ...(currentView && actions && { pendingActions: actions }),
       agentName: c.agent?.name ?? c.external?.label ?? "",
       agentAvatar: c.agent ? avatarValue(c.agent, orgId) : targetAvatar(c.external?.icon ?? null),
       updatedAt: new Date(c.updatedAt),
@@ -408,6 +421,10 @@ export function useConversationGroups(
   };
   const titles = useLocationTitles(page.groups);
   const groups: SidebarGroup[] = page.groups.map((g, i) => {
+    const actions = pendingActions(
+      g.pendingActions,
+      g.location.kind !== "unbound" && g.location.deviceAvailable && reviewing(g),
+    );
     const representative = g.conversations[0]?.id;
     const canNew =
       g.canNew && g.location.kind !== "unbound" && g.location.deviceAvailable && !view.archived;
@@ -416,7 +433,7 @@ export function useConversationGroups(
       ...(titles[i] ?? { title: "" }),
       kind: g.location.kind === "project" ? "folder" : g.location.kind,
       count: g.total,
-      ...(currentView && g.pendingActions && { pendingActions: g.pendingActions }),
+      ...(currentView && actions && { pendingActions: actions }),
       conversations: g.conversations.map((c) => toRow(c, g.location)),
       more: g.next !== null,
       moreCount: Math.max(0, g.total - g.conversations.length),

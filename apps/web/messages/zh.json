@@ -2038,6 +2038,7 @@
       "idle": "空闲"
     },
     "external": {
+      "startReview": "正在等待你批准启动本地智能体服务。",
       "ended": "已结束",
       "modelLocked": "本地智能体沿用自己的模型和强度",
       "serviceRestarted": "智能体服务已重启",

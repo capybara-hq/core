@@ -184,6 +184,42 @@ describe("local process evidence", () => {
       e.getAttribute("data-observation"),
     );
 
+  it("merges a local start review into the row and collapsed group without losing questions", async () => {
+    let localStartReview: { remainingMs: number } | undefined = { remainingMs: 60000 };
+    stubApi({
+      [url]: () =>
+        json(200, {
+          groups: [
+            {
+              ...mac,
+              pendingActions: ["question"],
+              localStartReview,
+              conversations: [
+                { ...local("Recent"), localStartReview },
+                { ...local("Elsewhere"), deviceId: "other", localStartReview },
+              ],
+            },
+          ],
+          next: null,
+        }),
+    });
+    show("o1");
+    const row = await screen.findByRole("link", { name: "Recent" });
+    expect(within(row).getByText("待审批")).toBeTruthy();
+    expect(
+      within(screen.getByRole("link", { name: "Elsewhere" })).getByText("待回答"),
+    ).toBeTruthy();
+    const toggle = screen.getByRole("button", { name: "Mac", expanded: true });
+    await userEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Mac", description: /待审批/ })).toBe(toggle);
+    localStartReview = undefined;
+    await invalidate();
+    await screen.findByRole("button", { name: "Mac", description: /待回答/ });
+    await userEvent.click(toggle);
+    expect(within(screen.getByRole("link", { name: "Recent" })).getByText("待回答")).toBeTruthy();
+    expect(within(section()).queryByText("待审批")).toBeNull();
+  });
+
   it("defers expiry while hidden and reopens a still-fresh drawer without reading", async () => {
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {

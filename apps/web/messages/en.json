@@ -2038,6 +2038,7 @@
       "idle": "Idle"
     },
     "external": {
+      "startReview": "Waiting for your approval to start the local agent service.",
       "ended": "Ended",
       "modelLocked": "A local agent keeps its own model and effort",
       "serviceRestarted": "Agent service restarted",
