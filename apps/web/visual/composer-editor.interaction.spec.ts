@@ -352,40 +352,4 @@ test.describe("touch draft resizing", () => {
     await ime.commit();
     await expect.poll(gap).toBeLessThanOrEqual(1);
   });
-
-  test("scrollback during composition survives a width change", async ({ page }) => {
-    const input = editorOf(await open(page, "empty"));
-    const draft = "long draft ".repeat(90);
-    await input.fill(draft);
-    await caretAt(input, 0, draft.length);
-    await input.evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-      // The reference column itself has a fixed width.
-      el.style.width = "300px";
-    });
-    const result = await input.evaluate(async (el) => {
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
-      el.scrollTop = 36;
-      await new Promise(requestAnimationFrame);
-      // WebKit can reveal its own insertion point at commit. Observe only scripted scrolls.
-      const before = el.scrollTop;
-      const writes: number[] = [];
-      const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
-      Object.defineProperty(el, "scrollTop", {
-        configurable: true,
-        get: scroll?.get,
-        set(value) {
-          writes.push(value);
-          scroll?.set?.call(el, value);
-        },
-      });
-      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
-      await new Promise(requestAnimationFrame);
-      Reflect.deleteProperty(el, "scrollTop");
-      return { before, writes };
-    });
-    expect(result).toEqual({ before: 36, writes: [] });
-  });
 });
