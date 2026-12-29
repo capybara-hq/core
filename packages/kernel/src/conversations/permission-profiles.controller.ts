@@ -161,34 +161,7 @@ export class PermissionProfilesController {
     const { permission, agentId, target, message, deviceId, project } = body;
     const accountId = requireUser(p).account.id;
     if (target !== undefined) {
-      const mixed = [
-        ...(permission !== undefined ? ["permission"] : []),
-        ...NOT_TARGET_MESSAGE_FIELDS.filter((k) => message[k] !== undefined).map(
-          (k) => `message.${k}`,
-        ),
-      ];
-      if (mixed.length > 0)
-        throw new ApiError(
-          "conversation.target_fields",
-          `A first message to a target takes no ${mixed.join(", ")}`,
-        );
-      const out = await this.external.createWithMessage(org.orgId, accountId, {
-        extension: target.extension,
-        ...(body.projectBinding && { projectBinding: body.projectBinding }),
-        ...(body.locationRef && { locationRef: body.locationRef }),
-        ...(body.confirmedLaunch && { confirmedLaunch: body.confirmedLaunch }),
-        targetKey: target.targetKey,
-        text: message.text,
-        clientMessageId: message.clientMessageId,
-        ...(deviceId !== undefined && { deviceId }),
-        ...(project !== undefined && { project }),
-        ...(body.model !== undefined && { model: body.model }),
-        ...(body.effort !== undefined && { effort: body.effort }),
-        ...(body.mode !== undefined && { mode: body.mode }),
-        ...(message.locale !== undefined && { locale: message.locale }),
-      });
-      reply.status(out.created ? 201 : 200);
-      return { conversation: out.conversation, event: out.event, events: out.events };
+      return this.firstForTarget(org.orgId, accountId, target, body, reply);
     }
     const mixed = (["model", "effort", "mode", "confirmedLaunch"] as const).filter(
       (k) => body[k] !== undefined,
@@ -224,6 +197,49 @@ export class PermissionProfilesController {
       },
       { source: "web", initialPermission: permission, signal: requestSignal(reply) },
     );
+    reply.status(out.created ? 201 : 200);
+    return { conversation: out.conversation, event: out.event, events: out.events };
+  }
+
+  private async firstForTarget(
+    orgId: string,
+    accountId: string,
+    target: NonNullable<z.infer<typeof FirstMessageBody>["target"]>,
+    body: z.infer<typeof FirstMessageBody>,
+    reply: FastifyReply,
+  ): Promise<{
+    conversation: ConversationView;
+    event: ConversationEvent;
+    events: ConversationEvent[];
+  }> {
+    const { permission, message, deviceId, project } = body;
+    const mixed = [
+      ...(permission !== undefined ? ["permission"] : []),
+      ...NOT_TARGET_MESSAGE_FIELDS.filter((k) => message[k] !== undefined).map(
+        (k) => `message.${k}`,
+      ),
+    ];
+    if (mixed.length > 0) {
+      throw new ApiError(
+        "conversation.target_fields",
+        `A first message to a target takes no ${mixed.join(", ")}`,
+      );
+    }
+    const out = await this.external.createWithMessage(orgId, accountId, {
+      extension: target.extension,
+      ...(body.projectBinding && { projectBinding: body.projectBinding }),
+      ...(body.locationRef && { locationRef: body.locationRef }),
+      ...(body.confirmedLaunch && { confirmedLaunch: body.confirmedLaunch }),
+      targetKey: target.targetKey,
+      text: message.text,
+      clientMessageId: message.clientMessageId,
+      ...(deviceId !== undefined && { deviceId }),
+      ...(project !== undefined && { project }),
+      ...(body.model !== undefined && { model: body.model }),
+      ...(body.effort !== undefined && { effort: body.effort }),
+      ...(body.mode !== undefined && { mode: body.mode }),
+      ...(message.locale !== undefined && { locale: message.locale }),
+    });
     reply.status(out.created ? 201 : 200);
     return { conversation: out.conversation, event: out.event, events: out.events };
   }

@@ -91,11 +91,9 @@ function taskTriggerOf(t: OfferedAutomationTemplate): TriggerInput {
 
 /** The comparable part of a stored trigger (a cron's zone is the member's, not the template's). */
 function triggerKey(t: AutomationTrigger | TriggerInput): string {
-  return t.kind === "cron"
-    ? JSON.stringify(["cron", t.expr])
-    : t.kind === "event"
-      ? JSON.stringify(["event", t.source, t.types, t.filter ?? []])
-      : JSON.stringify([t.kind]);
+  if (t.kind === "cron") return JSON.stringify(["cron", t.expr]);
+  if (t.kind === "event") return JSON.stringify(["event", t.source, t.types, t.filter ?? []]);
+  return JSON.stringify([t.kind]);
 }
 
 /** What applying a template update would change (spec §4.4); absent fields stay as they are. */

@@ -33,12 +33,12 @@ export function planSelection(
   pick: { model?: ModelRef | undefined; effort?: string | undefined },
 ): Selection | null {
   if (pick.model === undefined && pick.effort === undefined) return null;
-  const model =
-    pick.model === undefined
-      ? current.model
-      : sameModel(pick.model, agentModel)
-        ? null
-        : { provider: pick.model.provider, model: pick.model.model };
+  let model = current.model;
+  if (pick.model !== undefined) {
+    model = sameModel(pick.model, agentModel)
+      ? null
+      : { provider: pick.model.provider, model: pick.model.model };
+  }
   const modelChanged = !sameSelection(
     { model, effort: null },
     { model: current.model, effort: null },

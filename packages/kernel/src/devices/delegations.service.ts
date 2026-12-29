@@ -289,20 +289,27 @@ export class Delegations {
     return current.revision + 1;
   }
 
+  private async checkedTask(
+    who: DeviceOwner,
+    input: z.infer<typeof DelegationInput>,
+  ): Promise<Awaited<ReturnType<typeof ownedTask>>> {
+    if (!input.taskId) return undefined;
+    const task = await ownedTask(this.db.db, who, input.taskId, true);
+    if (!task) throw new ApiError("not_found", "The target is unavailable on this device.");
+    if (
+      task.updated_at.toISOString() !== input.taskUpdatedAt ||
+      task.device_grant_revision !== input.expectedTaskRevision
+    )
+      throw staleDecision();
+    return task;
+  }
+
   private async writeGrant(who: DeviceOwner, input: z.infer<typeof DelegationInput>) {
     const enrollment = await requireEnrollment(this.db.db, who, input);
     const { machineId, ceiling } = enrollment;
-    const { taskId, conversationId, taskUpdatedAt, expectedRevision } = input;
+    const { taskId, conversationId, expectedRevision } = input;
     const { orgId, deviceId, accountId } = who;
-    const task = taskId ? await ownedTask(this.db.db, who, taskId, true) : undefined;
-    if (taskId && !task)
-      throw new ApiError("not_found", "The target is unavailable on this device.");
-    if (
-      task &&
-      (task.updated_at.toISOString() !== taskUpdatedAt ||
-        task.device_grant_revision !== input.expectedTaskRevision)
-    )
-      throw staleDecision();
+    const task = await this.checkedTask(who, input);
     const scope = await this.checkedScope(who, input, enrollment, task?.device_grant_revision);
     const prior = await this.rows(who)
       .select(["id", "revision", "revoked_at", "scope"])
@@ -331,42 +338,12 @@ export class Delegations {
     const revision = unchanged ? expectedRevision : expectedRevision + 1;
     const enableRevision = await this.outsideEnableRevision(who, input, active ? prior : undefined);
     if (enableRevision !== undefined) {
-      const consentId = randomUUID();
-      const decision = {
-        deviceId,
-        machineId,
-        epoch: ceiling.epoch,
-        kind: "outsideSandbox",
-        enabled: true,
-        revision: enableRevision,
-        source: "session",
+      await this.recordOutsideConsent(who, machineId, ceiling.epoch, enableRevision, {
         conversationId,
         taskId,
         grantId: id,
         grantRevision: revision,
-      };
-      await this.db
-        .insertInto("device_owner_consents")
-        .values({
-          id: consentId,
-          org_id: orgId,
-          device_id: deviceId,
-          account_id: accountId,
-          machine_id: machineId,
-          epoch: ceiling.epoch,
-          kind: "outsideSandbox",
-          revision: decision.revision,
-          decision: JSON.stringify(decision),
-        })
-        .execute();
-      await audit(this.db.db, {
-        orgId,
-        actorAccountId: accountId,
-        action: "device.owner_consent_changed",
-        target: consentId,
-        detail: decision,
       });
-      await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
     }
     if (unchanged) return { delegation: { id, revision, scope, taskId, conversationId } };
     if (prior && !prior.revoked_at && !active)
@@ -388,26 +365,7 @@ export class Delegations {
       starts_at: now,
       decision: JSON.stringify(detail),
     };
-    if (active)
-      await this.db
-        .updateTable("device_delegations")
-        .set(values)
-        .where("org_id", "=", orgId)
-        .where("id", "=", id)
-        .execute();
-    else
-      await this.db
-        .insertInto("device_delegations")
-        .values({
-          ...values,
-          id,
-          org_id: orgId,
-          account_id: accountId,
-          device_id: deviceId,
-          conversation_id: conversationId ?? null,
-          task_id: taskId ?? null,
-        })
-        .execute();
+    await this.upsertDelegationRow(who, id, Boolean(active), { conversationId, taskId }, values);
     const next = {
       ...who,
       id,
@@ -437,6 +395,88 @@ export class Delegations {
       detail,
     });
     return { delegation: { id, revision, scope, taskId, conversationId } };
+  }
+
+  private async recordOutsideConsent(
+    who: DeviceOwner,
+    machineId: string,
+    epoch: string,
+    enableRevision: number,
+    meta: {
+      conversationId: string | undefined;
+      taskId: string | undefined;
+      grantId: string;
+      grantRevision: number;
+    },
+  ) {
+    const { orgId, deviceId, accountId } = who;
+    const consentId = randomUUID();
+    const decision = {
+      deviceId,
+      machineId,
+      epoch,
+      kind: "outsideSandbox",
+      enabled: true,
+      revision: enableRevision,
+      source: "session",
+      conversationId: meta.conversationId,
+      taskId: meta.taskId,
+      grantId: meta.grantId,
+      grantRevision: meta.grantRevision,
+    };
+    await this.db
+      .insertInto("device_owner_consents")
+      .values({
+        id: consentId,
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: accountId,
+        machine_id: machineId,
+        epoch,
+        kind: "outsideSandbox",
+        revision: decision.revision,
+        decision: JSON.stringify(decision),
+      })
+      .execute();
+    await audit(this.db.db, {
+      orgId,
+      actorAccountId: accountId,
+      action: "device.owner_consent_changed",
+      target: consentId,
+      detail: decision,
+    });
+    await this.ceilings.publishLocked({ orgId, deviceId }, "device", false);
+  }
+
+  private async upsertDelegationRow(
+    who: DeviceOwner,
+    id: string,
+    active: boolean,
+    target: { conversationId: string | undefined; taskId: string | undefined },
+    values: { scope: string; revision: number; starts_at: Date; decision: string },
+  ) {
+    const { orgId, deviceId, accountId } = who;
+    if (active) {
+      await this.db
+        .updateTable("device_delegations")
+        .set(values)
+        .where("org_id", "=", orgId)
+        .where("id", "=", id)
+        .execute();
+    } else {
+      await this.db
+        .insertInto("device_delegations")
+        .values({
+          ...values,
+          id,
+          org_id: orgId,
+          account_id: accountId,
+          device_id: deviceId,
+          conversation_id: target.conversationId ?? null,
+          task_id: target.taskId ?? null,
+        })
+        .execute();
+    }
   }
   @Transactional()
   async revoke(who: DeviceOwner, id: string, expectedRevision: number) {

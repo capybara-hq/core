@@ -124,6 +124,35 @@ export type MessageContext = Pick<EventPayload<"user_message">, "sender" | "time
  *
  * The values used are recorded on the message, so the run context is derived from the log.
  */
+function resolveSender(
+  row:
+    | { display_name: string; role: NonNullable<MessageContext["sender"]>["role"] | null }
+    | undefined,
+  anonymous: boolean,
+  senderName: string | undefined,
+): MessageContext["sender"] {
+  if (row === undefined) return undefined;
+  const name = anonymous
+    ? sanitizeSenderName(senderName ?? "") || ANONYMOUS_SENDER_NAME
+    : sanitizeSenderName(row.display_name);
+  if (name === "") return undefined;
+  return anonymous
+    ? { name, role: "guest", anonymous: true }
+    : { name, ...(row.role !== null && { role: row.role }) };
+}
+
+function resolveTimeZone(
+  candidates: readonly (string | null | undefined)[],
+  fallback: string,
+): string {
+  for (const candidate of candidates) {
+    if (candidate !== undefined && candidate !== null && isTimeZone(candidate)) {
+      return candidate;
+    }
+  }
+  return fallback;
+}
+
 export async function readMessageContext(
   t: KernelSchemaDb,
   input: {
@@ -158,31 +187,11 @@ export async function readMessageContext(
     .executeTakeFirst();
   const org = await readOrgSettings(t, input.orgId);
   const anonymous = row?.anonymous !== null && row?.anonymous !== undefined;
-  let sender: MessageContext["sender"];
-  if (row !== undefined) {
-    const name = anonymous
-      ? sanitizeSenderName(input.senderName ?? "") || ANONYMOUS_SENDER_NAME
-      : sanitizeSenderName(row.display_name);
-    if (name !== "") {
-      sender = anonymous
-        ? { name, role: "guest", anonymous: true }
-        : { name, ...(row.role !== null && { role: row.role }) };
-    }
-  }
-  const im = input.im?.timeZone;
-  const own = row?.time_zone ?? null;
-  const browser = input.browser?.timeZone;
-  const override = input.timeZoneOverride;
-  const timeZone =
-    override !== undefined && isTimeZone(override)
-      ? override
-      : im !== undefined && isTimeZone(im)
-        ? im
-        : own !== null && isTimeZone(own)
-          ? own
-          : browser !== undefined && isTimeZone(browser)
-            ? browser
-            : (org.timeZone ?? "UTC");
+  const sender = resolveSender(row, anonymous, input.senderName);
+  const timeZone = resolveTimeZone(
+    [input.timeZoneOverride, input.im?.timeZone, row?.time_zone, input.browser?.timeZone],
+    org.timeZone ?? "UTC",
+  );
   const locale =
     input.im?.locale ??
     input.browser?.locale ??

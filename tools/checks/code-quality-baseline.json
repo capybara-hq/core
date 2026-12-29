@@ -29,25 +29,6 @@
   "packages/kernel/src/audit/full-access.ts": {
     "nestedTernaries": 1
   },
-  "packages/kernel/src/automations/calendar.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/automations/events/guards.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/automations/events/trigger-events.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/automations/run-tracker.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/automations/scan.job.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/automations/templates.service.ts": {
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/background/finish.ts": {
     "nestedTernaries": 2
   },
@@ -61,27 +42,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/channels/actions.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/channels/cards.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/channels/inbound.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/channels/lark-socket.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/channels/progress.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/channels/webhook.ts": {
-    "complexFunctions": 1
-  },
   "packages/kernel/src/client/client-files.ts": {
     "complexFunctions": 1,
     "nestedTernaries": 1
@@ -91,29 +51,6 @@
   },
   "packages/kernel/src/config/schema.ts": {
     "lines": 3450,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/conversations/event-log.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/files.ts": {
-    "nestedTernaries": 5
-  },
-  "packages/kernel/src/conversations/message-context.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 3
-  },
-  "packages/kernel/src/conversations/permission-profiles.controller.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/permission-profiles.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/conversations/prompt-suggestions.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/conversations/selection.ts": {
     "nestedTernaries": 1
   },
   "packages/kernel/src/ctx/durable-envelope.ts": {
@@ -138,32 +75,6 @@
   },
   "packages/kernel/src/device-access/local-admissions.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/devices/delegations.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/devices/device-project-files.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/devices/grant-worker.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/devices/live-delegation.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/devices/owner-decisions.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/devices/retirement.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/devices/withdraw-authority.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 3
-  },
-  "packages/kernel/src/devices/withdrawal-fence.ts": {
-    "nestedTernaries": 1
   },
   "packages/kernel/src/dial-in/control-callback.ts": {
     "nestedTernaries": 2
@@ -229,27 +140,6 @@
   },
   "packages/kernel/src/inbox/platform-inbox.service.ts": {
     "nestedTernaries": 3
-  },
-  "packages/kernel/src/infra/cli/e2b-legacy.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/infra/database/query-trace.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/infra/database/scoped-dialect.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/infra/database/startup-activation-transaction.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/infra/outbox/outbox.dispatcher.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/infra/throttler/principal-throttler.guard.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/infra/validation/zod-validation.pipe.ts": {
-    "nestedTernaries": 1
   },
   "packages/kernel/src/kubernetes/watch.ts": {
     "complexFunctions": 1

@@ -13,6 +13,243 @@ import type { OwnerLock } from "./owner-lock.js";
 
 type Enrollments = Awaited<ReturnType<OwnerLock["lock"]>>;
 
+function unknownCutoverSnapshot<T>(who: DeviceOwner, enrollmentDebts: T[]) {
+  const { orgId, deviceId, accountId } = who;
+  const fence = createHash("sha256")
+    .update(JSON.stringify({ orgId, deviceId, accountId, enrollmentDebts }))
+    .digest("hex");
+  return {
+    detachedId: UNKNOWN_ENROLLMENT,
+    group: {
+      origin: "unknown-at-cutover" as const,
+      hasUnknownEpoch: true,
+      operations: 0,
+      debts: enrollmentDebts.length,
+      services: 0,
+      privateHosts: 0,
+    },
+    enrollmentDebts,
+    bindings: [],
+    dependencies: [],
+    requiresSignIn: false,
+    machineId: null,
+    fence,
+    hosts: { services: [], privateHosts: [] },
+    original: undefined,
+    operationIds: [],
+    operations: [],
+    placements: [],
+    replacement: false,
+    instance: undefined,
+  };
+}
+
+function originOf(
+  op: { instance_machine_id: string | null; legacy: boolean },
+  legacy: Enrollments[number] | undefined,
+  hasMachines: boolean,
+): string | null | undefined {
+  if (op.instance_machine_id !== null) return op.instance_machine_id;
+  if (op.legacy && legacy) return legacy.id;
+  return hasMachines ? undefined : null;
+}
+
+function indexServicePlacements<
+  S extends {
+    placement_id: string | null;
+    extension: string;
+    service: string;
+    digest: string | null;
+  },
+  P extends {
+    placement_id: string;
+    account_id: string;
+    machine_id: string;
+    extension: string;
+    service: string;
+    digest: string;
+  },
+>(
+  services: S[],
+  placed: P[],
+  accountId: string,
+  enrollmentIds: Set<string>,
+  ambiguous: Set<string | null>,
+): Map<string, P> | null {
+  const byPlacement = new Map(placed.map((p) => [p.placement_id, p]));
+  const seen = new Set<string>();
+  for (const service of services) {
+    if (service.placement_id === null) continue;
+    const p = byPlacement.get(service.placement_id);
+    // Without a verified target we cannot exclude any enrollment. Once
+    // the immutable slot identifies one, quarantine only that enrollment.
+    if (!p || p.account_id !== accountId || !enrollmentIds.has(p.machine_id)) return null;
+    if (
+      seen.has(p.placement_id) ||
+      service.extension !== p.extension ||
+      service.service !== p.service ||
+      (service.digest !== null && service.digest !== p.digest)
+    )
+      ambiguous.add(p.machine_id);
+    seen.add(p.placement_id);
+  }
+  return byPlacement;
+}
+
+function indexRecordsByTag<R extends { tag: string; operation_id: string; legacy: boolean }>(
+  records: R[],
+): Map<string, R> | null {
+  const byTag = new Map<string, R>();
+  for (const op of records) {
+    for (const tag of op.legacy ? [op.tag, op.operation_id] : [op.tag]) {
+      if (byTag.has(tag) && byTag.get(tag) !== op) return null;
+      byTag.set(tag, op);
+    }
+  }
+  return byTag;
+}
+
+function resolveSingleHostOrigin<
+  R extends {
+    state: string;
+    method: string | null;
+    instance_machine_id: string | null;
+    legacy: boolean;
+  },
+  H extends { id: string; granted_by: string | null; kill_tags: string[] | null },
+>(
+  h: H,
+  byTag: Map<string, R>,
+  legacy: Enrollments[number] | undefined,
+  hasMachines: boolean,
+  accountId: string,
+  ambiguous: Set<string | null>,
+): { matched: true; origin: string | null } | { matched: false } {
+  const sources = new Set<string | null>();
+  let valid = h.granted_by === accountId;
+  for (const tag of h.kill_tags ?? []) {
+    const op = byTag.get(tag);
+    const source = op ? originOf(op, legacy, hasMachines) : legacy?.id;
+    if (source === undefined) valid = false;
+    else sources.add(source);
+    if (op && (op.state !== "revoked" || (op.method !== "exec" && op.method !== "background")))
+      valid = false;
+  }
+  if (!h.kill_tags?.length && (legacy || !hasMachines)) sources.add(legacy?.id ?? null);
+  // Do not split mixed kill lists or let unrelated, unidentifiable tags
+  // swallow a separately provable enrollment.
+  if (!valid || sources.size !== 1) {
+    for (const source of sources) ambiguous.add(source);
+    return { matched: false };
+  }
+  return { matched: true, origin: [...sources][0] ?? null };
+}
+
+function resolvePrivateHostOrigins<
+  R extends {
+    tag: string;
+    operation_id: string;
+    legacy: boolean;
+    state: string;
+    method: string | null;
+    instance_machine_id: string | null;
+    instance_id: string | null;
+  },
+  H extends { id: string; granted_by: string | null; kill_tags: string[] | null },
+>(
+  privateHosts: H[],
+  records: R[],
+  legacy: Enrollments[number] | undefined,
+  hasMachines: boolean,
+  accountId: string,
+  ambiguous: Set<string | null>,
+): { byTag: Map<string, R>; hostOrigins: Map<string, string | null> } | null {
+  const byTag = indexRecordsByTag(records);
+  if (!byTag) return null;
+  const hostOrigins = new Map<string, string | null>();
+  for (const h of privateHosts) {
+    const res = resolveSingleHostOrigin(h, byTag, legacy, hasMachines, accountId, ambiguous);
+    if (res.matched) hostOrigins.set(h.id, res.origin);
+  }
+  return { byTag, hostOrigins };
+}
+
+function validateCandidateEpochs<
+  R extends { instance_machine_id: string | null; instance_id: string | null },
+  P extends { machine_id: string; epoch: string; extension: string; service: string },
+  D extends { epoch: string | null; tag: string | null; instance_id: string | null },
+  B extends {
+    machine_id: string | null;
+    account_id: string;
+    epoch: string | null;
+    tag: string | null;
+    instance_id: string | null;
+    placement_id: string | null;
+    service: string | null;
+  },
+>(
+  original: Enrollments[number] | undefined,
+  machineId: string | null,
+  accountId: string,
+  placements: P[],
+  enrollmentDebts: D[],
+  bindings: B[],
+  byTag: Map<string, R>,
+  byPlacement: Map<string, P>,
+): { ok: false } | { ok: true; epoch: string | undefined; known: Map<string, string> } {
+  // Missing consent cannot manufacture a new epoch. Preserve each durable
+  // epoch and still cross-check live placement and command identities.
+  let epoch: string | undefined;
+  if (original?.consent != null) {
+    try {
+      epoch = parseMachineConsent(original.consent).epoch;
+    } catch {
+      return { ok: false };
+    }
+  }
+  const compatible = (value: string | null, tag?: string | null) => {
+    if (!value || value === "unattributed-at-cutover") return false;
+    if (value === "unknown-at-cutover") return !!tag;
+    return !epoch || value === epoch;
+  };
+  if (placements.some((p) => !compatible(p.epoch))) return { ok: false };
+  const badDebt = enrollmentDebts.some((d) => {
+    if (!compatible(d.epoch, d.tag)) return true;
+    const op = d.tag && byTag.get(d.tag);
+    return !!op && (op.instance_machine_id !== machineId || op.instance_id !== d.instance_id);
+  });
+  if (badDebt) return { ok: false };
+  const badBinding = bindings.some((b) => {
+    if (
+      !original ||
+      b.machine_id !== machineId ||
+      b.account_id !== accountId ||
+      !compatible(b.epoch, b.tag)
+    )
+      return true;
+    if (b.tag) {
+      const op = byTag.get(b.tag);
+      return !op || op.instance_machine_id !== machineId || op.instance_id !== b.instance_id;
+    }
+    const p = b.placement_id && byPlacement.get(b.placement_id);
+    return (
+      !p ||
+      p.machine_id !== machineId ||
+      p.epoch !== b.epoch ||
+      b.service !== `${p.extension}.${p.service}`
+    );
+  });
+  if (badBinding) return { ok: false };
+  const known = new Map<string, string>();
+  const conflicting = [...bindings, ...enrollmentDebts].some(({ tag, epoch: recorded }) => {
+    if (!tag || !recorded || recorded === "unknown-at-cutover") return false;
+    if (known.has(tag)) return known.get(tag) !== recorded;
+    known.set(tag, recorded);
+    return false;
+  });
+  return conflicting ? { ok: false } : { ok: true, epoch, known };
+}
+
 /** Resolve each outstanding obligation to its recorded enrollment while holding all device
  * and machine locks. An active credential is never itself evidence of the original target. */
 export async function retirementSnapshot(
@@ -51,34 +288,7 @@ export async function retirementSnapshot(
   // commands sharing the same tag, or a later installation of the service.
   const unknown = debts.filter((d) => d.machine_id === UNKNOWN_ENROLLMENT);
   if (unknown.length && unknown.every((d) => d.epoch === "unattributed-at-cutover")) {
-    const enrollmentDebts = unknown;
-    const fence = createHash("sha256")
-      .update(JSON.stringify({ orgId, deviceId, accountId, enrollmentDebts }))
-      .digest("hex");
-    return {
-      detachedId: UNKNOWN_ENROLLMENT,
-      group: {
-        origin: "unknown-at-cutover" as const,
-        hasUnknownEpoch: true,
-        operations: 0,
-        debts: unknown.length,
-        services: 0,
-        privateHosts: 0,
-      },
-      enrollmentDebts,
-      bindings: [],
-      dependencies: [],
-      requiresSignIn: false,
-      machineId: null,
-      fence,
-      hosts: { services: [], privateHosts: [] },
-      original: undefined,
-      operationIds: [],
-      operations: [],
-      placements: [],
-      replacement: false,
-      instance: undefined,
-    };
+    return unknownCutoverSnapshot(who, unknown);
   }
   // Two upgrade fences cannot unambiguously own pre-enrollment rows.
   if (fenced.length > 1) return null;
@@ -137,56 +347,27 @@ export async function retirementSnapshot(
   const enrollmentIds = new Set(
     machines.filter((m) => m.account_id === accountId).map((m) => m.id),
   );
-  const byPlacement = new Map(placed.map((p) => [p.placement_id, p]));
-  const seen = new Set<string>();
-  for (const service of owedHosts.services) {
-    if (service.placement_id === null) continue;
-    const p = byPlacement.get(service.placement_id);
-    // Without a verified target we cannot exclude any enrollment. Once
-    // the immutable slot identifies one, quarantine only that enrollment.
-    if (!p || p.account_id !== accountId || !enrollmentIds.has(p.machine_id)) return null;
-    if (
-      seen.has(p.placement_id) ||
-      service.extension !== p.extension ||
-      service.service !== p.service ||
-      (service.digest !== null && service.digest !== p.digest)
-    )
-      ambiguous.add(p.machine_id);
-    seen.add(p.placement_id);
-  }
+  const byPlacement = indexServicePlacements(
+    owedHosts.services,
+    placed,
+    accountId,
+    enrollmentIds,
+    ambiguous,
+  );
+  if (!byPlacement) return null;
   // A legacy fence scopes only migrated rows with no recorded machine. Never
   // attach a modern unbound command to the current signed-in machine.
-  const origin = (op: (typeof records)[number]) =>
-    op.instance_machine_id ??
-    (op.legacy && legacy ? legacy.id : machines.length ? undefined : null);
-  const byTag = new Map<string, (typeof records)[number]>();
-  for (const op of records) {
-    for (const tag of op.legacy ? [op.tag, op.operation_id] : [op.tag]) {
-      if (byTag.has(tag) && byTag.get(tag) !== op) return null;
-      byTag.set(tag, op);
-    }
-  }
-  const hostOrigins = new Map<string, string | null>();
-  for (const h of owedHosts.privateHosts) {
-    const sources = new Set<string | null>();
-    let valid = h.granted_by === accountId;
-    for (const tag of h.kill_tags ?? []) {
-      const op = byTag.get(tag);
-      const source = op ? origin(op) : legacy?.id;
-      if (source === undefined) valid = false;
-      else sources.add(source);
-      if (op && (op.state !== "revoked" || (op.method !== "exec" && op.method !== "background")))
-        valid = false;
-    }
-    if (!h.kill_tags?.length && (legacy || !machines.length)) sources.add(legacy?.id ?? null);
-    // Do not split mixed kill lists or let unrelated, unidentifiable tags
-    // swallow a separately provable enrollment.
-    if (!valid || sources.size !== 1) {
-      for (const source of sources) ambiguous.add(source);
-      continue;
-    }
-    hostOrigins.set(h.id, [...sources][0] ?? null);
-  }
+  const origin = (op: (typeof records)[number]) => originOf(op, legacy, machines.length > 0);
+  const resolvedHosts = resolvePrivateHostOrigins(
+    owedHosts.privateHosts,
+    records,
+    legacy,
+    machines.length > 0,
+    accountId,
+    ambiguous,
+  );
+  if (!resolvedHosts) return null;
+  const { byTag, hostOrigins } = resolvedHosts;
   const instance = await db
     .selectFrom("device_instances as d")
     .select([
@@ -213,14 +394,14 @@ export async function retirementSnapshot(
         ...machines.filter((m) => !m.legacy_settlement_fence && m.revoked_at),
         ...machines.filter((m) => !m.legacy_settlement_fence && !m.revoked_at),
       ];
-  for (const original of candidates) {
+  const buildCandidate = async (original: Enrollments[number] | undefined) => {
     if (original && (original.account_id !== accountId || original.id === UNKNOWN_ENROLLMENT))
-      continue;
+      return undefined;
     const machineId = original?.id ?? null;
     const legacyGroup = original?.legacy_settlement_fence;
-    if (ambiguous.has(machineId) || (!legacyGroup && !targets.has(machineId))) continue;
+    if (ambiguous.has(machineId) || (!legacyGroup && !targets.has(machineId))) return undefined;
     const enrollmentDebts = debts.filter((d) => d.machine_id === machineId);
-    if (enrollmentDebts.length && !original?.revoked_at) continue;
+    if (enrollmentDebts.length && !original?.revoked_at) return undefined;
     const hosts = {
       services: owedHosts.services.filter((s) =>
         s.placement_id === null
@@ -241,7 +422,7 @@ export async function retirementSnapshot(
       !hosts.services.length &&
       !hosts.privateHosts.length
     )
-      continue;
+      return undefined;
     const replacement = !!active && active.id !== machineId;
     const provenCurrentLegacy =
       legacyGroup &&
@@ -288,61 +469,18 @@ export async function retirementSnapshot(
       .orderBy("id")
       .forUpdate()
       .execute();
-    // Missing consent cannot manufacture a new epoch. Preserve each durable
-    // epoch and still cross-check live placement and command identities.
-    let epoch: string | undefined;
-    if (original?.consent != null) {
-      try {
-        epoch = parseMachineConsent(original.consent).epoch;
-      } catch {
-        continue;
-      }
-    }
-    const compatible = (value: string | null, tag?: string | null) => {
-      if (!value || value === "unattributed-at-cutover") return false;
-      if (value === "unknown-at-cutover") return !!tag;
-      return !epoch || value === epoch;
-    };
-    if (
-      placements.some((p) => !compatible(p.epoch)) ||
-      enrollmentDebts.some((d) => {
-        if (!compatible(d.epoch, d.tag)) return true;
-        const op = d.tag && byTag.get(d.tag);
-        return !!op && (op.instance_machine_id !== machineId || op.instance_id !== d.instance_id);
-      })
-    )
-      continue;
-    if (
-      bindings.some((b) => {
-        if (
-          !original ||
-          b.machine_id !== machineId ||
-          b.account_id !== accountId ||
-          !compatible(b.epoch, b.tag)
-        )
-          return true;
-        if (b.tag) {
-          const op = byTag.get(b.tag);
-          return !op || op.instance_machine_id !== machineId || op.instance_id !== b.instance_id;
-        }
-        const p = b.placement_id && byPlacement.get(b.placement_id);
-        return (
-          !p ||
-          p.machine_id !== machineId ||
-          p.epoch !== b.epoch ||
-          b.service !== `${p.extension}.${p.service}`
-        );
-      })
-    )
-      continue;
-    const known = new Map<string, string>();
-    const conflicting = [...bindings, ...enrollmentDebts].some(({ tag, epoch: recorded }) => {
-      if (!tag || !recorded || recorded === "unknown-at-cutover") return false;
-      if (known.has(tag)) return known.get(tag) !== recorded;
-      known.set(tag, recorded);
-      return false;
-    });
-    if (conflicting) continue;
+    const validated = validateCandidateEpochs(
+      original,
+      machineId,
+      accountId,
+      placements,
+      enrollmentDebts,
+      bindings,
+      byTag,
+      byPlacement,
+    );
+    if (!validated.ok) return undefined;
+    const { epoch, known } = validated;
     const group = {
       origin: original ? ("enrollment" as const) : ("cloud" as const),
       operations: operationIds.length,
@@ -411,6 +549,10 @@ export async function retirementSnapshot(
       replacement,
       instance,
     };
+  };
+  for (const original of candidates) {
+    const matched = await buildCandidate(original);
+    if (matched) return matched;
   }
   // Outstanding work without a safe target is distinct from a consumed decision.
   return null;

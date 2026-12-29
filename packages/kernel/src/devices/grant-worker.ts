@@ -96,96 +96,120 @@ export class GrantWorker {
     switch (job.kind) {
       case "abandoned":
         return this.abandoned(job);
-      case "rotate": {
-        const status = await this.rotation(job);
-        if (!status) return;
-        if (status !== "retired") {
-          if (!(await this.placements.retire(job))) throw deferred();
-          if ((await this.rotation(job)) !== "retired") return;
-        }
-        if (!(await this.placements.replace(job))) throw deferred();
-        return;
-      }
-      case "stop": {
-        const result = await this.prepare(job);
-        if (!result) return;
-        const { b, handle, provider } = result;
-        if (provider === "device-docker") {
-          if (!this.emergency || !b.docker_allocation_id) throw deferred();
-          return this.emergency.dockerTree(b, async (active, delivered) =>
-            this.receipt(job, b, handle, active, delivered),
-          );
-        }
-        if (provider === "device-e2b") {
-          if (!this.emergency || !b.e2b_allocation_id) throw deferred();
-          return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
-        }
-        const entry = this.providers.forDevice(provider);
-        const impl = entry?.impl;
-        if (!b.service || !b.placement_id || !b.tree_id) throw deferred();
-        const work = { service: b.service, placementId: b.placement_id, treeId: b.tree_id };
-        const target = treeStopTarget(b);
-        // An isolated point has no lease-free binding: its stop goes straight to the kernel's own
-        // direct stop (`emergency.local`), never through the point (which would refuse it).
-        const isolated = entry !== undefined && this.providers.isolatedLocal?.(entry) === true;
-        const stopTree =
-          impl?.declarations.owner && !isolated ? impl.stopTree?.bind(impl) : undefined;
-        const normal = stopTree
-          ? async (signal: AbortSignal) => {
-              parseTreeStop(await stopTree(structuredClone(handle), { ...work }, signal), work);
-            }
-          : undefined;
-        if (provider === LOCAL_DEVICE_PROVIDER && this.emergency && target) {
-          const clock = await readStopClock(this.db.db, target);
-          if (clock) {
-            if (normal && (await this.emergency.control(clock, normal)))
-              return this.receipt(job, b, handle);
-            return this.emergency.local(
-              clock,
-              `tree-${b.id}-${job.revision}`,
-              async () => {
-                const live = await this.prepare(job);
-                if (
-                  !live ||
-                  live.provider !== provider ||
-                  !isDeepStrictEqual(live.handle, handle) ||
-                  !isDeepStrictEqual(treeStopTarget(live.b), target) ||
-                  live.b.service !== work.service ||
-                  live.b.account_id !== b.account_id ||
-                  live.b.instance_id !== b.instance_id ||
-                  !(await readStopClock(this.db.db, target))
-                )
-                  throw deferred();
-                return {
-                  orgId: job.orgId,
-                  deviceId: job.deviceId,
-                  accountId: b.account_id,
-                  machineId: target.machine_id,
-                  epoch: target.epoch,
-                  obligation: { kind: "stopTree", ...work },
-                };
-              },
-              (active) => this.receipt(job, b, handle, active),
-            );
-          }
-        }
-        if (!normal && isolated) {
-          // nothing can deliver it now (no recorded stop target or no open stop evidence): the
-          // binding stays owed, visibly, instead of retrying a refusal forever
-          this.log?.warn("owed tree stop not deliverable: no direct stop target or stop clock", {
-            orgId: job.orgId,
-            deviceId: job.deviceId,
-            bindingId: b.id,
-            treeId: b.tree_id,
-            hasTarget: target !== undefined,
-          });
-          return;
-        }
-        if (!normal) throw deferred();
-        await normal(AbortSignal.timeout(15000));
-        await this.receipt(job, b, handle);
-      }
+      case "rotate":
+        return this.handleRotate(job);
+      case "stop":
+        return this.handleStop(job);
     }
+  }
+
+  private async handleRotate(job: Extract<GrantJob, { kind: "rotate" }>) {
+    const status = await this.rotation(job);
+    if (!status) return;
+    if (status !== "retired") {
+      if (!(await this.placements.retire(job))) throw deferred();
+      if ((await this.rotation(job)) !== "retired") return;
+    }
+    if (!(await this.placements.replace(job))) throw deferred();
+  }
+
+  private async handleStop(job: Extract<GrantJob, { kind: "stop" }>) {
+    const result = await this.prepare(job);
+    if (!result) return;
+    const { b, handle, provider } = result;
+    if (provider === "device-docker") {
+      if (!this.emergency || !b.docker_allocation_id) throw deferred();
+      return this.emergency.dockerTree(b, async (active, delivered) =>
+        this.receipt(job, b, handle, active, delivered),
+      );
+    }
+    if (provider === "device-e2b") {
+      if (!this.emergency || !b.e2b_allocation_id) throw deferred();
+      return this.emergency.e2bTree(b, async (active) => this.receipt(job, b, handle, active));
+    }
+    const entry = this.providers.forDevice(provider);
+    const impl = entry?.impl;
+    if (!b.service || !b.placement_id || !b.tree_id) throw deferred();
+    const work = { service: b.service, placementId: b.placement_id, treeId: b.tree_id };
+    const target = treeStopTarget(b);
+    // An isolated point has no lease-free binding: its stop goes straight to the kernel's own
+    // direct stop (`emergency.local`), never through the point (which would refuse it).
+    const isolated = entry !== undefined && this.providers.isolatedLocal?.(entry) === true;
+    const stopTree = impl?.declarations.owner && !isolated ? impl.stopTree?.bind(impl) : undefined;
+    const normal = stopTree
+      ? async (signal: AbortSignal) => {
+          parseTreeStop(await stopTree(structuredClone(handle), { ...work }, signal), work);
+        }
+      : undefined;
+    if (
+      provider === LOCAL_DEVICE_PROVIDER &&
+      this.emergency &&
+      target &&
+      (await this.tryLocalEmergencyStop(job, b, handle, provider, work, target, normal))
+    ) {
+      return;
+    }
+    if (!normal && isolated) {
+      // nothing can deliver it now (no recorded stop target or no open stop evidence): the
+      // binding stays owed, visibly, instead of retrying a refusal forever
+      this.log?.warn("owed tree stop not deliverable: no direct stop target or stop clock", {
+        orgId: job.orgId,
+        deviceId: job.deviceId,
+        bindingId: b.id,
+        treeId: b.tree_id,
+        hasTarget: target !== undefined,
+      });
+      return;
+    }
+    if (!normal) throw deferred();
+    await normal(AbortSignal.timeout(15000));
+    await this.receipt(job, b, handle);
+  }
+
+  private async tryLocalEmergencyStop(
+    job: Extract<GrantJob, { kind: "stop" }>,
+    b: NonNullable<Awaited<ReturnType<GrantWorker["prepare"]>>>["b"],
+    handle: NonNullable<Awaited<ReturnType<GrantWorker["prepare"]>>>["handle"],
+    provider: string,
+    work: { service: string; placementId: string; treeId: string },
+    target: NonNullable<ReturnType<typeof treeStopTarget>>,
+    normal: ((signal: AbortSignal) => Promise<void>) | undefined,
+  ): Promise<boolean> {
+    if (!this.emergency) return false;
+    const clock = await readStopClock(this.db.db, target);
+    if (!clock) return false;
+    if (normal && (await this.emergency.control(clock, normal))) {
+      await this.receipt(job, b, handle);
+      return true;
+    }
+    await this.emergency.local(
+      clock,
+      `tree-${b.id}-${job.revision}`,
+      async () => {
+        const live = await this.prepare(job);
+        if (
+          !live ||
+          live.provider !== provider ||
+          !isDeepStrictEqual(live.handle, handle) ||
+          !isDeepStrictEqual(treeStopTarget(live.b), target) ||
+          live.b.service !== work.service ||
+          live.b.account_id !== b.account_id ||
+          live.b.instance_id !== b.instance_id ||
+          !(await readStopClock(this.db.db, target))
+        )
+          throw deferred();
+        return {
+          orgId: job.orgId,
+          deviceId: job.deviceId,
+          accountId: b.account_id,
+          machineId: target.machine_id,
+          epoch: target.epoch,
+          obligation: { kind: "stopTree", ...work },
+        };
+      },
+      (active) => this.receipt(job, b, handle, active),
+    );
+    return true;
   }
   @Transactional()
   private async abandoned(job: Extract<GrantJob, { kind: "abandoned" }>) {

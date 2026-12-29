@@ -118,6 +118,38 @@ async function cancelSession(
   }
 }
 
+function configureOwnedClientParams(client: pg.Client, idleMs: number): void {
+  const params = internal(client).connectionParameters;
+  params.options = `${params.options ?? ""} -c statement_timeout=${STARTUP_STATEMENT_TIMEOUT_MS} -c lock_timeout=${STARTUP_LOCK_TIMEOUT_MS} -c idle_in_transaction_session_timeout=${idleMs}`;
+  // pg also sends direct startup GUC fields after options, so pin both DSN spellings.
+  params.statement_timeout = STARTUP_STATEMENT_TIMEOUT_MS;
+  params.lock_timeout = STARTUP_LOCK_TIMEOUT_MS;
+  params.idle_in_transaction_session_timeout = idleMs;
+  // A client read timeout rejects before server completion and would advance our tail
+  // into pg's unguarded queue. Server timeouts and our owned deadline bound this session.
+  params.query_timeout = 0;
+}
+
+async function confirmOwnedRollback(
+  tail: Promise<unknown>,
+  deadline: number,
+  transaction: ControlledTransaction<unknown> | undefined,
+  cleanupControl: AsyncLocalStorage<boolean>,
+  rawQuery: (text: string, values?: readonly unknown[]) => Promise<pg.QueryResult>,
+): Promise<boolean> {
+  try {
+    const settled = await within(tail, deadline);
+    if (!settled) return false;
+    const rollback = transaction
+      ? cleanupControl.run(true, () => transaction.rollback().execute())
+      : rawQuery("rollback");
+    return (await within<unknown>(rollback, deadline)) !== undefined;
+  } catch {
+    /* Disposal below closes a failed rollback session. */
+    return false;
+  }
+}
+
 /** A one-use owned session. Neither this pool nor its client can reach the shared pool. */
 export async function runOwnedStartupActivation<T>(
   // biome-ignore lint/suspicious/noExplicitAny: TransactionHost provides the schema view
@@ -168,15 +200,7 @@ export async function runOwnedStartupActivation<T>(
     constructor(config: pg.ClientConfig = {}) {
       super(config);
       client = this;
-      const params = internal(this).connectionParameters;
-      params.options = `${params.options ?? ""} -c statement_timeout=${STARTUP_STATEMENT_TIMEOUT_MS} -c lock_timeout=${STARTUP_LOCK_TIMEOUT_MS} -c idle_in_transaction_session_timeout=${idleMs}`;
-      // pg also sends direct startup GUC fields after options, so pin both DSN spellings.
-      params.statement_timeout = STARTUP_STATEMENT_TIMEOUT_MS;
-      params.lock_timeout = STARTUP_LOCK_TIMEOUT_MS;
-      params.idle_in_transaction_session_timeout = idleMs;
-      // A client read timeout rejects before server completion and would advance our tail
-      // into pg's unguarded queue. Server timeouts and our owned deadline bound this session.
-      params.query_timeout = 0;
+      configureOwnedClientParams(this, idleMs);
       this.on("error", () => {});
       const dispatch = super.query.bind(this) as (
         text: string,
@@ -252,18 +276,13 @@ export async function runOwnedStartupActivation<T>(
     // Only this fixed owner-private command bypasses the closed dispatch gate. Domain work
     // retains the closed guard, including captured transactions and late ALS descendants.
     if (!commitDispatched && connected && rawQuery) {
-      try {
-        const settled = await within(tail, deadline);
-        if (settled) {
-          const current = transaction;
-          const rollback = current
-            ? cleanupControl.run(true, () => current.rollback().execute())
-            : rawQuery("rollback");
-          rollbackConfirmed = (await within<unknown>(rollback, deadline)) !== undefined;
-        }
-      } catch {
-        /* Disposal below closes a failed rollback session. */
-      }
+      rollbackConfirmed = await confirmOwnedRollback(
+        tail,
+        deadline,
+        transaction,
+        cleanupControl,
+        rawQuery,
+      );
     }
     if (commitDispatched || (connected && !rollbackConfirmed))
       throw new StartupActivationError("uncertain");

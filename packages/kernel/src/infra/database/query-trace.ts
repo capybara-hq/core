@@ -121,12 +121,11 @@ const STATEMENTS: ReadonlySet<string> = new Set([
 ]);
 
 function statementOf(query: unknown): KernelQueryStatement {
-  const text =
-    typeof query === "string"
-      ? query
-      : typeof (query as { text?: unknown } | null)?.text === "string"
-        ? (query as { text: string }).text
-        : "";
+  let text = "";
+  if (typeof query === "string") text = query;
+  else if (typeof (query as { text?: unknown } | null)?.text === "string") {
+    text = (query as { text: string }).text;
+  }
   const word = /^\s*([a-z]+)/i.exec(text)?.[1]?.toLowerCase() ?? "";
   // a CTE is a read unless it writes; the class is a hint, not a parser
   if (word === "with") return "select";

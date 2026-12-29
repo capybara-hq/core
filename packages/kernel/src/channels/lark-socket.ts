@@ -28,6 +28,86 @@ const schema = z.strictObject({
   msg: z.string(),
   data: z.strictObject({ URL: z.string(), ClientConfig: settings }),
 });
+function badDestination(): never {
+  throw new Error("socket_destination_invalid");
+}
+
+function validateOrigin(root: string, target: URL, fixture?: string): void {
+  if (fixture) {
+    if (root !== fixture || target.origin !== fixture.replace(/^http:/, "ws:")) badDestination();
+    return;
+  }
+  if (target.protocol !== profile.protocol || Number(target.port || 443) !== profile.port) {
+    badDestination();
+  }
+  let pattern: string;
+  if (root === profile.feishuOrigin) pattern = profile.feishuHostPattern;
+  else if (root === profile.larkOrigin) pattern = profile.larkHostPattern;
+  else badDestination();
+  if (!new RegExp(pattern).test(target.hostname)) throw new Error("socket_host_unrecognized");
+}
+
+function collectSocketSecrets(
+  target: URL,
+  config: Record<string, unknown>,
+): { exact: Set<string>; privateValues: string[]; receiptSecrets: string[] } {
+  const urlValues = ["ticket", "device_id", "access_key"].flatMap((key) =>
+    target.searchParams.getAll(key),
+  );
+  // Short device IDs can occur inside ordinary messages. Only match them
+  // as whole string values, while configured secrets always match substrings.
+  const exact = new Set<string>();
+  const privateValues: string[] = [];
+  for (const raw of urlValues) {
+    const value = normalizeEcho(raw);
+    if (!value) continue;
+    if ([...value].length >= 16) privateValues.push(value);
+    else {
+      exact.add(value);
+      exact.add(encodeURIComponent(value));
+    }
+  }
+  for (const secret of [config.appSecret, config.verificationToken, config.encryptKey]) {
+    if (typeof secret === "string") privateValues.push(secret);
+  }
+  return { exact, privateValues, receiptSecrets: [...privateValues, ...exact] };
+}
+
+async function handleQueuedEvent(
+  bytes: Buffer,
+  id: string,
+  encryptKey: unknown,
+  secrets: { exact: Set<string>; privateValues: string[]; receiptSecrets: string[] },
+  deliver: (body: Uint8Array) => Promise<void>,
+  refuse?: (event: EventRefusal) => Promise<void>,
+): Promise<number> {
+  const event = eventBody(bytes, encryptKey, secrets.privateValues, secrets.exact);
+  if (typeof event === "string") {
+    const messageId =
+      /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !reflectsSecret(id, secrets.receiptSecrets)
+        ? id
+        : "redacted";
+    // Persistence is required before consuming a refusal. On storage
+    // failure close without acknowledging so a new holder can retry.
+    if (!refuse) return invalid();
+    await refuse({ messageId, reason: event });
+    return 200;
+  }
+  try {
+    await deliver(event);
+    return 200;
+  } catch {
+    return 500;
+  }
+}
+
+function parsePongPolicy(payload: Uint8Array, idle: number): z.infer<typeof settings> | null {
+  if (!payload.length) return null;
+  const parsed = settings.safeParse(JSON.parse(Buffer.from(payload).toString()));
+  if (!parsed.success || parsed.data.PingInterval * 1000 >= idle) return invalid();
+  return parsed.data;
+}
+
 export function discover(root: string, value: unknown, fixture?: string) {
   if (
     value &&
@@ -44,38 +124,27 @@ export function discover(root: string, value: unknown, fixture?: string) {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error("socket_response_invalid");
   const { URL: raw, ClientConfig: policy } = parsed.data.data;
-  const bad = () => {
-    throw new Error("socket_destination_invalid");
-  };
   if (
     !/^wss?:\/\//.test(raw) ||
     /[\s\\#]/.test(raw) ||
     raw.split("/")[2]?.includes("@") ||
     !URL.canParse(raw)
-  )
-    return bad();
+  ) {
+    badDestination();
+  }
   const target = new URL(raw);
   if (
     !target.pathname.startsWith(profile.pathPrefix) ||
     (!fixture && isIP(target.hostname)) ||
     target.hostname.startsWith("[")
-  )
-    return bad();
-  if (fixture) {
-    if (root !== fixture || target.origin !== fixture.replace(/^http:/, "ws:")) return bad();
-  } else {
-    if (target.protocol !== profile.protocol || Number(target.port || 443) !== profile.port)
-      return bad();
-    const pattern =
-      root === profile.feishuOrigin
-        ? profile.feishuHostPattern
-        : root === profile.larkOrigin
-          ? profile.larkHostPattern
-          : bad();
-    if (!new RegExp(pattern).test(target.hostname)) throw new Error("socket_host_unrecognized");
+  ) {
+    badDestination();
   }
+  validateOrigin(root, target, fixture);
   const ids = target.searchParams.getAll("service_id");
-  if (ids.length !== 1 || !/^\d+$/.test(ids[0] ?? "") || Number(ids[0]) > 0x7fffffff) return bad();
+  if (ids.length !== 1 || !/^\d+$/.test(ids[0] ?? "") || Number(ids[0]) > 0x7fffffff) {
+    badDestination();
+  }
   return { target, service: Number(ids[0]), policy };
 }
 
@@ -89,26 +158,7 @@ export async function serve(
   unknownFrame: () => void = () => {},
 ) {
   const fragments = new Fragments();
-  const urlValues = ["ticket", "device_id", "access_key"].flatMap((key) =>
-    session.target.searchParams.getAll(key),
-  );
-
-  // Short device IDs can occur inside ordinary messages. Only match them
-  // as whole string values, while configured secrets always match substrings.
-  const exact = new Set<string>();
-  const privateValues: string[] = [];
-  for (const raw of urlValues) {
-    const value = normalizeEcho(raw);
-    if (!value) continue;
-    if ([...value].length >= 16) privateValues.push(value);
-    else {
-      exact.add(value);
-      exact.add(encodeURIComponent(value));
-    }
-  }
-  for (const secret of [config.appSecret, config.verificationToken, config.encryptKey])
-    if (typeof secret === "string") privateValues.push(secret);
-  const receiptSecrets = [...privateValues, ...exact];
+  const secrets = collectSocketSecrets(session.target, config);
   const idle = ws.guardIdleMs ?? Infinity;
   let unknownCount = 0;
   let timer: NodeJS.Timeout | undefined,
@@ -163,26 +213,17 @@ export async function serve(
     pending = pending
       .then(async () => {
         if (signal.aborted || failed || closed) return;
-        const event = eventBody(bytes, config.encryptKey, privateValues, exact);
-        let code = 200;
-        if (typeof event === "string") {
-          const messageId =
-            /^[a-zA-Z0-9_-]{1,128}$/.test(id) && !reflectsSecret(id, receiptSecrets)
-              ? id
-              : "redacted";
-          // Persistence is required before consuming a refusal. On storage
-          // failure close without acknowledging so a new holder can retry.
-          if (!refuse) return invalid();
-          await refuse({ messageId, reason: event });
-        } else {
-          try {
-            await deliver(event);
-          } catch {
-            code = 500;
-          }
-        }
-        if (!signal.aborted && !failed && !closed)
+        const code = await handleQueuedEvent(
+          bytes,
+          id,
+          config.encryptKey,
+          secrets,
+          deliver,
+          refuse,
+        );
+        if (!signal.aborted && !failed && !closed) {
           ws.send(encode({ ...frame, payload: Buffer.from(JSON.stringify({ code })) }));
+        }
       })
       .catch(() => {
         failed = true;
@@ -193,43 +234,47 @@ export async function serve(
         queuedBytes -= size;
       });
   };
+  const processFrame = (data: string | Buffer | Uint8Array): void => {
+    if (failed || typeof data === "string") invalid();
+    const f = decode(data);
+    const h = headers(f);
+    if (f.service !== session.service || !h.type || (f.method !== 0 && f.method !== 1)) {
+      invalid();
+    }
+    if (f.method === 0 && h.type === "pong") {
+      waiting = false;
+      const updated = parsePongPolicy(f.payload, idle);
+      if (updated !== null) {
+        session.policy = updated;
+        next = Date.now() + session.policy.PingInterval * 1000;
+        schedule();
+      }
+      return;
+    }
+    if (f.method !== 1 || h.type !== "event") {
+      unknownFrame();
+      // One shared allowance for unknown control and data frames per socket.
+      if (++unknownCount > 32) invalid();
+      return;
+    }
+    const bytes = fragments.add(f, Date.now());
+    schedule();
+    if (bytes && h.message_id) enqueue(f, bytes, h.message_id);
+  };
   signal.addEventListener("abort", close, { once: true });
   try {
     if (session.policy.PingInterval * 1000 >= idle) throw new Error("socket_response_invalid");
     schedule();
     for await (const data of ws) {
       if (signal.aborted) return;
-      if (failed || typeof data === "string") return invalid();
-      const f = decode(data);
-      const h = headers(f);
-      if (f.service !== session.service || !h.type || (f.method !== 0 && f.method !== 1))
-        return invalid();
-      if (f.method === 0 && h.type === "pong") {
-        waiting = false;
-        if (f.payload.length) {
-          const parsed = settings.safeParse(JSON.parse(Buffer.from(f.payload).toString()));
-          if (!parsed.success || parsed.data.PingInterval * 1000 >= idle) return invalid();
-          session.policy = parsed.data;
-          next = Date.now() + session.policy.PingInterval * 1000;
-          schedule();
-        }
-        continue;
-      }
-      if (f.method !== 1 || h.type !== "event") {
-        unknownFrame();
-        // One shared allowance for unknown control and data frames per socket.
-        if (++unknownCount > 32) return invalid();
-        continue;
-      }
-      const bytes = fragments.add(f, Date.now());
-      schedule();
-      if (bytes && h.message_id) enqueue(f, bytes, h.message_id);
+      processFrame(data);
     }
     await pending;
     if (!signal.aborted && (failed || Number.isFinite(fragments.deadline))) return invalid();
   } catch (e) {
-    if (e instanceof Error && e.message === "socket_response_invalid")
+    if (e instanceof Error && e.message === "socket_response_invalid") {
       throw new Error("socket_response_invalid");
+    }
     return invalid();
   } finally {
     clearTimeout(timer);

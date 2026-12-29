@@ -80,6 +80,40 @@ function isWebUrl(url: string): boolean {
   }
 }
 
+const isValidFactString = (s: unknown): boolean =>
+  typeof s === "string" && bytes(s) <= TRIGGER_FACT_STRING_MAX_BYTES;
+
+function isValidFactValue(v: unknown): boolean {
+  if (typeof v === "boolean") return true;
+  if (typeof v === "number") return Number.isFinite(v);
+  if (isValidFactString(v)) return true;
+  return Array.isArray(v) && v.length <= TRIGGER_FACT_LIST_MAX_ITEMS && v.every(isValidFactString);
+}
+
+function checkFacts(raw: unknown): void {
+  if (!isPlainObject(raw)) throw invalid("facts must be an object of fact values");
+  const facts = Object.entries(raw);
+  if (facts.length > TRIGGER_MAX_FACTS)
+    throw invalid(`facts holds at most ${TRIGGER_MAX_FACTS} values`);
+  for (const [name, v] of facts) {
+    if (bytes(name) > TRIGGER_KEY_MAX_BYTES)
+      throw invalid(`fact names are at most ${TRIGGER_KEY_MAX_BYTES} bytes`);
+    if (!isValidFactValue(v))
+      throw invalid(
+        `fact "${name}" must be a string of at most ${TRIGGER_FACT_STRING_MAX_BYTES} bytes, a finite number, a boolean or a list of at most ${TRIGGER_FACT_LIST_MAX_ITEMS} such strings`,
+      );
+  }
+}
+
+function checkSubjectUrl(url: unknown): void {
+  if (url === undefined) return;
+  if (typeof url !== "string") throw invalid("subject.url must be a string");
+  if (bytes(url) > TRIGGER_URL_MAX_BYTES)
+    throw invalid(`subject.url is at most ${TRIGGER_URL_MAX_BYTES} bytes`);
+  // model-visible and shown as a link: only a web address
+  if (!isWebUrl(url)) throw invalid("subject.url must be an http or https URL");
+}
+
 function checkShape(e: TriggerEvent): void {
   const capped: [string, string, number][] = [
     ["subject.kind", e.subject.kind, TRIGGER_KEY_MAX_BYTES],
@@ -89,32 +123,8 @@ function checkShape(e: TriggerEvent): void {
   ];
   for (const [field, value, max] of capped)
     if (bytes(value) > max) throw invalid(`${field} is at most ${max} bytes`);
-  if (!isPlainObject(e.facts)) throw invalid("facts must be an object of fact values");
-  const facts = Object.entries(e.facts);
-  if (facts.length > TRIGGER_MAX_FACTS)
-    throw invalid(`facts holds at most ${TRIGGER_MAX_FACTS} values`);
-  const okString = (s: unknown): boolean =>
-    typeof s === "string" && bytes(s) <= TRIGGER_FACT_STRING_MAX_BYTES;
-  for (const [name, v] of facts) {
-    if (bytes(name) > TRIGGER_KEY_MAX_BYTES)
-      throw invalid(`fact names are at most ${TRIGGER_KEY_MAX_BYTES} bytes`);
-    const ok =
-      typeof v === "boolean" ||
-      (typeof v === "number" && Number.isFinite(v)) ||
-      okString(v) ||
-      (Array.isArray(v) && v.length <= TRIGGER_FACT_LIST_MAX_ITEMS && v.every(okString));
-    if (!ok)
-      throw invalid(
-        `fact "${name}" must be a string of at most ${TRIGGER_FACT_STRING_MAX_BYTES} bytes, a finite number, a boolean or a list of at most ${TRIGGER_FACT_LIST_MAX_ITEMS} such strings`,
-      );
-  }
-  if (e.subject.url !== undefined && typeof e.subject.url !== "string")
-    throw invalid("subject.url must be a string");
-  if (e.subject.url !== undefined && bytes(e.subject.url) > TRIGGER_URL_MAX_BYTES)
-    throw invalid(`subject.url is at most ${TRIGGER_URL_MAX_BYTES} bytes`);
-  // model-visible and shown as a link: only a web address
-  if (e.subject.url !== undefined && !isWebUrl(e.subject.url))
-    throw invalid("subject.url must be an http or https URL");
+  checkFacts(e.facts);
+  checkSubjectUrl(e.subject.url);
   if (e.audience !== undefined) {
     if (
       !isPlainObject(e.audience) ||

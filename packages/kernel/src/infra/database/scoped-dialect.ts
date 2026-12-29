@@ -227,11 +227,14 @@ function withScopedConnections(
               if (typeof query !== "string") return pgClient.query(query as pg.Submittable);
               const binding = scopeStore?.getStore();
               const name = plans?.nameFor(query, parameters);
-              const result = binding
-                ? scopedStatement(target, binding.scope, mode, query, parameters, name)
-                : name
-                  ? pgClient.query({ text: query, values: [...parameters], name })
-                  : target.query(query, parameters);
+              let result: Promise<unknown>;
+              if (binding) {
+                result = scopedStatement(target, binding.scope, mode, query, parameters, name);
+              } else if (name) {
+                result = pgClient.query({ text: query, values: [...parameters], name });
+              } else {
+                result = target.query(query, parameters);
+              }
               return result.catch((error: unknown) => {
                 // A failed named execution may leave a stale plan in the session: a deallocated
                 // statement (26000) or a result type changed by a migration under a live session
@@ -613,11 +616,8 @@ export class ScopedPostgresDialect extends PostgresDialect {
   override createDriver(): Driver {
     const inner = super.createDriver();
     if (this.rls === "off" && !this.kernelPool) return inner;
-    return new ScopedDriver(
-      inner,
-      this.rls === "off" ? undefined : this.rls === "enforce" ? "enforce" : "off",
-      this.kernelPool,
-      this.standaloneScope,
-    );
+    let rlsMode: "enforce" | "off" | undefined;
+    if (this.rls !== "off") rlsMode = this.rls === "enforce" ? "enforce" : "off";
+    return new ScopedDriver(inner, rlsMode, this.kernelPool, this.standaloneScope);
   }
 }

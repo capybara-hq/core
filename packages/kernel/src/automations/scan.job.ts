@@ -197,12 +197,10 @@ export class AutomationScanJob {
       });
       fired = run ?? null;
     }
-    const patch: AutomationPatch =
-      step.end === "done"
-        ? { status: "ended", nextRunAt: null }
-        : step.end === "expired"
-          ? EXPIRED
-          : { nextRunAt: step.nextRunAt };
+    let patch: AutomationPatch;
+    if (step.end === "done") patch = { status: "ended", nextRunAt: null };
+    else if (step.end === "expired") patch = EXPIRED;
+    else patch = { nextRunAt: step.nextRunAt };
     if (patch.status === "ended")
       await invalidateDeviceGrant(t, this.outbox, undefined, task.orgId, task.id, null);
     await this.store.updateTask(t, task.id, patch);
