@@ -100,6 +100,9 @@ export function useLongPress(
       // The timer is for touch: a mouse has its right button (the contextmenu event).
       if (e.pointerType !== "touch" && e.pointerType !== "pen") return;
       clear();
+      // A nested menu can claim the press and move the release outside this row.
+      // Do not start a second gesture whose timer the row may never cancel.
+      if (e.defaultPrevented) return;
       start.current = { x: e.clientX, y: e.clientY };
       timer.current = setTimeout(() => {
         timer.current = null;
