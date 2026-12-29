@@ -1,4 +1,5 @@
 {
+  "action-focus.interaction.spec.ts": 11,
   "admin-isolation.spec.ts": 26,
   "admin-overview.spec.ts": 10,
   "admin-permission-inventory.spec.ts": 11,
@@ -18,6 +19,7 @@
   "filter-focus.interaction.spec.ts": 10,
   "head-rhythm.spec.ts": 5,
   "mobile-sizes.interaction.spec.ts": 1,
+  "parent-path.interaction.spec.ts": 3,
   "permission-private-endpoints.spec.ts": 18,
   "plugin-full-access-disclosure.spec.ts": 10,
   "plugin-permission-restore.spec.ts": 7,
@@ -30,6 +32,8 @@
   "schedules-calendar.spec.ts": 15,
   "segments.interaction.spec.ts": 6,
   "service-token-reauthentication.spec.ts": 8,
+  "shared-file.interaction.spec.ts": 5,
+  "short-rail.interaction.spec.ts": 3,
   "sidebar.interaction.spec.ts": 26,
   "silent-tool-disclosure.spec.ts": 18,
   "skeleton-alignment.spec.ts": 19,
