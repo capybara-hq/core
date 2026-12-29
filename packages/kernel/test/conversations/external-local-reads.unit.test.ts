@@ -1,4 +1,5 @@
 import {
+  CONVERSATION_TARGET_EXTENSION_POINT,
   type ConversationTarget,
   CtxReadError,
   type LocalTargetReadCall,
@@ -9,6 +10,8 @@ import {
   callLocalReadProvider,
   prepareLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
+import { createExtensionAuthority } from "../../src/ctx/create-ctx/authority.js";
+import { createProviderGate } from "../../src/ctx/create-ctx/provider-gate.js";
 import {
   issueLocalReadPerson,
   localReadOf,
@@ -582,3 +585,82 @@ it("consumes only the exact ticket and calls the pinned registry wrapper once", 
   expect(wrapper).toHaveBeenCalledOnce();
   expect(raw).not.toHaveBeenCalled();
 });
+
+function throughGate(impl: object, check = async () => true, confirmedAllows = () => true) {
+  const authority = createExtensionAuthority(
+    {
+      leases: { open: () => ({ check, confirmedAllows, refusalOf: () => "unconfirmed" }) },
+    } as unknown as Parameters<typeof createExtensionAuthority>[0],
+    "local",
+    {} as Parameters<typeof createExtensionAuthority>[2],
+    new AbortController().signal,
+  );
+  const shell = createProviderGate(authority)(impl, CONVERSATION_TARGET_EXTENSION_POINT);
+  return { ...provider({}), impl: new Proxy(shell, {}) as ConversationTarget };
+}
+
+it("accepts the generated conversation target getter and refreshes after the permission gate", async () => {
+  const order: string[] = [];
+  const target = throughGate(
+    {
+      localReadInputV1: v1,
+      async readLocalGoal() {
+        order.push("read");
+        return { state: "absent" };
+      },
+    },
+    async () => {
+      order.push("lease");
+      return true;
+    },
+  );
+  const confirm = async () => {
+    order.push("confirm");
+    return true;
+  };
+  expect(Object.getOwnPropertyDescriptor(target.impl, "localReadInputV1")?.get).toBeTypeOf(
+    "function",
+  );
+  await expect(invoke(target, { ...scope(), confirm }, 1000)).resolves.toEqual({ state: "absent" });
+  expect(order).toEqual(["confirm", "lease", "confirm", "read"]);
+});
+
+it("refuses inherited or accessor-backed opt-ins and methods under the real provider gate", () => {
+  const get = vi.fn(() => v1);
+  const readLocalGoal = vi.fn();
+  for (const impl of [
+    Object.assign(Object.create({ localReadInputV1: v1 }), { readLocalGoal }),
+    Object.assign(Object.create({ readLocalGoal }), { localReadInputV1: v1 }),
+    Object.defineProperty({ readLocalGoal }, "localReadInputV1", { get }),
+    Object.defineProperty({ localReadInputV1: v1 }, "readLocalGoal", { get }),
+    { readLocalGoal, localReadInputV1: Object.defineProperty({}, "readLocalGoal", { get }) },
+  ])
+    expect(prepareLocalRead(throughGate(impl), "readLocalGoal")).toBeUndefined();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it.each(["method", "flags", "opt-in", "lease", "confirmation"])(
+  "rejects a changed %s during the provider gate wait",
+  async (change) => {
+    const readLocalGoal = vi.fn();
+    const replacement = vi.fn();
+    const raw = { readLocalGoal, localReadInputV1: { readLocalGoal: true } };
+    let valid = true;
+    const target = throughGate(
+      raw,
+      async () => {
+        if (change === "method") raw.readLocalGoal = replacement;
+        if (change === "flags") raw.localReadInputV1 = { readLocalGoal: true };
+        if (change === "opt-in") raw.localReadInputV1.readLocalGoal = false;
+        valid = false;
+        return true;
+      },
+      () => valid || change !== "lease",
+    );
+    await expect(
+      invoke(target, { ...scope(), confirm: async () => valid || change !== "confirmation" }, 1000),
+    ).rejects.toThrow("Local read failed");
+    expect(readLocalGoal).not.toHaveBeenCalled();
+    expect(replacement).not.toHaveBeenCalled();
+  },
+);

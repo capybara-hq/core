@@ -8,6 +8,7 @@ import {
   parseLocalCommandCatalogObservation,
   parseLocalGoalObservation,
 } from "@capybara-hq/plugin-sdk";
+import { validLocalReadGate } from "../../../ctx/create-ctx/provider-gate.js";
 import {
   issueLocalReadPerson,
   type LocalReadMethod,
@@ -49,15 +50,18 @@ function parseObservation(method: LocalReadMethod, raw: unknown): ReadInput {
 
 function readDescriptor(impl: ConversationTarget, method: LocalReadMethod) {
   if (method !== "readLocalCommands" && method !== "readLocalGoal") return;
-  const flags: unknown = Object.getOwnPropertyDescriptor(impl, "localReadInputV1")?.value;
-  if (
-    typeof flags !== "object" ||
-    flags === null ||
-    Object.getOwnPropertyDescriptor(flags, method)?.value !== true
-  )
-    return;
   const descriptor = Object.getOwnPropertyDescriptor(impl, method);
-  if (typeof descriptor?.value === "function") return descriptor;
+  if (typeof descriptor?.value !== "function") return;
+  const support = Object.getOwnPropertyDescriptor(impl, "localReadInputV1");
+  const gated = validLocalReadGate(descriptor.value, support?.get, method);
+  if (gated !== undefined) return gated ? descriptor : undefined;
+  const flags: unknown = support?.value;
+  if (
+    typeof flags === "object" &&
+    flags !== null &&
+    Object.getOwnPropertyDescriptor(flags, method)?.value === true
+  )
+    return descriptor;
 }
 
 declare const preparedMethod: unique symbol;
