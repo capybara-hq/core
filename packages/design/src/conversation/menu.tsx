@@ -270,6 +270,7 @@ export function ConvMenu({
   const [own, setOwn] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const touchOpen = useRef(false);
+  const pendingTap = useRef(false);
   // A listbox left with Tab / Shift+Tab: where the focus goes once it has closed.
   const tabOut = useRef<1 | -1 | 0>(0);
   const isOpen = open ?? own;
@@ -373,11 +374,25 @@ export function ConvMenu({
       <RM.Trigger
         ref={triggerRef}
         asChild
+        onClick={(event) => {
+          const tap = pendingTap.current;
+          pendingTap.current = false;
+          if (tap && event.detail > 0 && !event.defaultPrevented) setOpen(!isOpen);
+        }}
         {...nativeTrigger}
         onPointerDownCapture={(event) => {
           touchOpen.current = event.pointerType === "touch";
+          pendingTap.current =
+            touchOpen.current && !nativeMenu && event.button === 0 && !event.ctrlKey;
+          // A sheet can cover its trigger. Skip Radix's down handler until the tap
+          // clicks the trigger. Preventing default here also loses the click in WebKit.
+          if (pendingTap.current) event.stopPropagation();
+        }}
+        onPointerCancel={() => {
+          pendingTap.current = false;
         }}
         onKeyDownCapture={() => {
+          pendingTap.current = false;
           touchOpen.current = false;
         }}
       >

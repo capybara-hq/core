@@ -320,6 +320,22 @@ describe("Select: Tab leaves the list like a native select (review fix 1)", () =
 });
 
 describe("Select: its Field label (review fix 3)", () => {
+  it("a label click after a cancelled touch still only focuses the field", () => {
+    zh(<Controlled />);
+    const trigger = screen.getByRole("combobox", { name: "模型" });
+    for (const type of ["pointerdown", "pointercancel"]) {
+      fireEvent(
+        trigger,
+        Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), {
+          pointerType: "touch",
+        }),
+      );
+    }
+    fireEvent.click(screen.getByText("模型"));
+    expect(document.activeElement).toBe(trigger);
+    expect(screen.queryByRole("listbox")).toBeNull();
+  });
+
   it("a click on the label focuses the field without opening it", () => {
     zh(<Controlled />);
     // the label's activation clicks the button with no pointer (detail 0); browsers do not focus it
