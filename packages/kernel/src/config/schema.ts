@@ -1646,11 +1646,11 @@ export const KernelConfigSchema = z.strictObject({
         // An empty direct value means "not set". Direct env values are
         // JSON-parsed, so an all-digit or true / false token arrives as a number or boolean: it is
         // still the token text.
-        .preprocess(
-          (v) =>
-            v === "" ? undefined : typeof v === "number" || typeof v === "boolean" ? String(v) : v,
-          z.string().min(1).optional(),
-        )
+        .preprocess((v) => {
+          if (v === "") return undefined;
+          if (typeof v === "number" || typeof v === "boolean") return String(v);
+          return v;
+        }, z.string().min(1).optional())
         .optional()
         .meta(meta({ secret: true, description: "If set, the setup wizard requires this token" })),
     })
