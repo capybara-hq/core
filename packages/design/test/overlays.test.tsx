@@ -12,6 +12,8 @@ import {
   DangerConfirm,
   DesignProvider,
   Dialog,
+  Icon,
+  IconButton,
   LinkButton,
   Menu,
   Popover,
@@ -20,7 +22,10 @@ import {
   useToast,
 } from "../src/index";
 
+import { matchMediaFor } from "./width";
+
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   vi.useRealTimers();
 });
@@ -847,6 +852,7 @@ it.each([false, true])(
 );
 
 it("returns keyboard focus to the compact shell action after dismissing its dialog", async () => {
+  vi.stubGlobal("matchMedia", matchMediaFor(390).matchMedia);
   const user = userEvent.setup();
   function Actions() {
     const [open, setOpen] = useState(false);
@@ -854,11 +860,11 @@ it("returns keyboard focus to the compact shell action after dismissing its dial
       <>
         <ConvMenu
           label="More"
-          trigger={<Button>More</Button>}
+          trigger={<IconButton label="More" icon={<Icon name="more-horizontal" />} />}
           entries={[{ kind: "item", id: "add", label: "Add", onSelect: () => setOpen(true) }]}
         />
         {open && (
-          <Dialog open onOpenChange={setOpen} title="Add to set">
+          <Dialog open onOpenChange={setOpen} title="Add to set" footer={null}>
             <input aria-label="Set" />
           </Dialog>
         )}
@@ -872,7 +878,10 @@ it("returns keyboard focus to the compact shell action after dismissing its dial
   const add = await screen.findByRole("menuitem", { name: "Add" });
   await vi.waitFor(() => expect(document.activeElement).toBe(add));
   await user.keyboard("{Enter}");
-  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox")));
+  const dialog = await screen.findByRole("dialog");
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "关闭" })),
+  );
   await user.keyboard("{Escape}");
   await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
 });
