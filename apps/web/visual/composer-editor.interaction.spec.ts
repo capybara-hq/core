@@ -336,10 +336,14 @@ test.describe("touch draft resizing", () => {
     const draft = "long draft ".repeat(90);
     await input.fill(draft);
     await caretAt(input, 0, draft.length);
+    await page.setViewportSize({ width: 402, height: 490 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
     const ime = await composing(page, input, browserName, "ni");
     await input.evaluate((el) => {
       el.scrollTop = el.scrollHeight;
     });
+    await page.setViewportSize({ width: 402, height: 756 });
+    await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeGreaterThan(100);
     await page.setViewportSize({ width: 402, height: 415 });
     await expect.poll(() => input.evaluate((el) => el.clientHeight)).toBeLessThan(100);
     const gap = () => input.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
@@ -360,14 +364,28 @@ test.describe("touch draft resizing", () => {
       // The reference column itself has a fixed width.
       el.style.width = "300px";
     });
-    await input.evaluate(async (el) => {
+    const result = await input.evaluate(async (el) => {
       await new Promise(requestAnimationFrame);
       await new Promise(requestAnimationFrame);
       el.scrollTop = 36;
       await new Promise(requestAnimationFrame);
+      // WebKit can reveal its own insertion point at commit. Observe only scripted scrolls.
+      const before = el.scrollTop;
+      const writes: number[] = [];
+      const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      Object.defineProperty(el, "scrollTop", {
+        configurable: true,
+        get: scroll?.get,
+        set(value) {
+          writes.push(value);
+          scroll?.set?.call(el, value);
+        },
+      });
       el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
       await new Promise(requestAnimationFrame);
+      Reflect.deleteProperty(el, "scrollTop");
+      return { before, writes };
     });
-    expect(await input.evaluate((el) => el.scrollTop)).toBe(36);
+    expect(result).toEqual({ before: 36, writes: [] });
   });
 });

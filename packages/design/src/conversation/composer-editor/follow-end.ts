@@ -49,7 +49,7 @@ export function followDraftEnd(root: HTMLElement): () => void {
   const update = () => {
     // Reflow can clamp the scroll offset. At a stable width a decrease means manual scrollback.
     const reflow = root.clientWidth !== width;
-    if (!reflow && root.scrollTop < top) pinned = false;
+    if (!reflow && root.scrollTop < top && !nearEnd()) pinned = false;
     // Keep tracking dimensions during composition so scrollback after rotation still wins.
     if (!composing && pinned && editingEnd(root)) root.scrollTop = root.scrollHeight;
     top = root.scrollTop;
