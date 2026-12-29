@@ -181,7 +181,7 @@
     if (o.mode === "rail") {
       return `<button class="r-sb-org" data-rail="true" aria-label="当前组织：${esc(org.name)}，切换组织"><span class="r-sb-org-initial">${esc(org.initial)}</span></button>`;
     }
-    return `<button class="r-sb-org" aria-label="当前组织：${esc(org.name)}，切换组织"><span class="r-sb-org-initial">${esc(org.initial)}</span><span class="r-sb-org-text"><span class="r-sb-org-name">${esc(org.name)}</span></span>${icon("chevrons-up-down", 14)}</button>`;
+    return `<button class="r-sb-org" data-part="org-switcher" aria-label="当前组织：${esc(org.name)}，切换组织"><span class="r-sb-org-initial">${esc(org.initial)}</span><span class="r-sb-org-text"><span class="r-sb-org-name">${esc(org.name)}</span></span>${icon("chevrons-up-down", 14)}</button>`;
   }
 
   function adminBlock(o) {
@@ -311,13 +311,11 @@
     const middle = admin || setup || rail ? '<div class="r-sb-fill"></div>' : conversations(o);
     const adminEntry =
       !admin && level === "superAdmin" && (!setup || (o.setup || "admin") === "admin")
-        ? rail
-          ? `<a class="r-nav-item r-rail-item r-sb-admin" href="#" aria-label="${esc(F.ADMIN_LABEL)}">${icon("admin")}</a>`
-          : `<a class="r-nav-item r-sb-admin" href="#">${icon("admin")}<span class="r-ellipsis">${esc(F.ADMIN_LABEL)}</span>${icon("arrow-up-right", 14)}</a>`
+        ? `<a class="r-nav-item${rail ? " r-rail-item" : ""} r-sb-admin" href="#" aria-label="${esc(F.ADMIN_LABEL)}">${icon("admin")}</a>`
         : "";
     const foot = rail
-      ? `<div class="r-sb-foot"><span class="r-avatar" data-part="avatar" data-kind="initial" data-shape="circle" data-size="24" aria-hidden="true" title="${esc(C.account)}">${F.FIXTURE_USER.initial}</span></div>`
-      : `<div class="r-sb-foot"><span class="r-avatar" data-part="avatar" data-kind="initial" data-shape="circle" data-size="24" aria-hidden="true">${F.FIXTURE_USER.initial}</span><span class="r-ellipsis">${esc(C.account)}</span>${o.accountStatus || o.accountMenu ? '<span class="r-conv-dot" data-part="account-status-dot" data-tone="fail" aria-hidden="true"></span>' : ""}<span class="r-theme">${icon("sun", 12)}${icon("moon", 12)}</span></div>`;
+      ? `${adminEntry}<div class="r-sb-foot"><span class="r-avatar" data-part="avatar" data-kind="initial" data-shape="circle" data-size="24" aria-hidden="true" title="${esc(C.account)}">${F.FIXTURE_USER.initial}</span></div>`
+      : `<div class="r-sb-foot"><span class="r-sb-account"><span class="r-avatar" data-part="avatar" data-kind="initial" data-shape="circle" data-size="24" aria-hidden="true">${F.FIXTURE_USER.initial}</span><span class="r-ellipsis">${esc(C.account)}</span>${o.accountStatus || o.accountMenu ? '<span class="r-conv-dot" data-part="account-status-dot" data-tone="fail" aria-hidden="true"></span>' : ""}</span>${adminEntry}<span class="r-theme"><span>${icon("sun", 14)}</span><span>${icon("moon", 14)}</span></span></div>`;
     // The account menu drawn open (status head line, items, foot line), above the account row.
     const accountMenu = o.accountMenu
       ? `<div class="r-menu r-account-menu" role="menu" aria-label="${esc(C.account)}"><div class="r-menu-note r-menu-note-head"><span class="r-conv-dot" data-tone="fail" aria-hidden="true"></span>连接已断开</div><div class="r-menu-item" role="menuitem">个人设置</div><div class="r-menu-item" role="menuitem">退出登录</div><div class="r-menu-note">v0.1.0 · UTC+8</div></div>`
@@ -326,7 +324,7 @@
     const onboarding = o.onboarding && !admin && !setup && !rail
       ? `<button class="r-onboarding-entry" type="button" aria-label="${esc(checklist.title)} ${esc(checklist.progress)}"><span class="r-onboarding-label">${icon("list-checks")}<span>${esc(checklist.title)}</span><span class="r-onboarding-count">${esc(checklist.progress)}</span></span><progress max="${checklist.items.length}" value="${checklist.items.filter((item) => item.done).length}" aria-hidden="true"></progress></button>`
       : "";
-    return `<aside class="r-sidebar" data-mode="${o.mode || "full"}"${onboarding ? " data-onboarding" : ""}>${top}${context}${navBlock}${middle}${onboarding}${adminEntry}${foot}${accountMenu}</aside>`;
+    return `<aside class="r-sidebar" data-mode="${o.mode || "full"}"${onboarding ? " data-onboarding" : ""}>${top}${context}${navBlock}${middle}${onboarding}${foot}${accountMenu}</aside>`;
   }
 
   // ── Page header, stat cards, action row ──────────────────────
