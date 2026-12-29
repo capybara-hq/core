@@ -73,6 +73,7 @@ export type { LocalCommandUnavailableReason } from "./local-command-fields.js";
 export * from "./local-command-receipts.js";
 export * from "./local-goal-values.js";
 export * from "./local-observation.js";
+export * from "./local-session-read.js";
 export * from "./marketplace.js";
 export * from "./model.js";
 export * from "./model-params.js";
