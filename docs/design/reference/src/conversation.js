@@ -168,7 +168,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     else if (t.input) {
       input = `<div class="r-kv">${t.input.map(([k, v]) => `<span class="r-kv-k">${esc(k)}</span><span class="r-kv-v">${esc(v)}</span>`).join("")}</div>`;
     }
-    if (input) parts.push(io("IN", input));
+    if (input) parts.push(io("输入", input));
     if (t.output) {
       const foot = [];
       if (t.exitCode !== undefined) foot.push(`<span data-part="tool-exit">退出码 ${t.exitCode}</span>`);
@@ -184,7 +184,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         : "";
       parts.push(
         io(
-          "OUT",
+          "输出",
           `<pre class="r-tout">${esc(t.output)}</pre>${thumbs}${foot.length ? `<div class="r-tfoot">${foot.join("")}</div>` : ""}`,
         ),
       );
@@ -231,6 +231,22 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       })
       .join("");
     return `<dl class="r-facts" data-part="tool-result-facts">${rows}</dl>`;
+  }
+
+  // The disclosure and the background task link are independently operable siblings.
+  function linkedCommand(inBox) {
+    const task = {
+      kind: "command",
+      name: "Bash",
+      description: "启动开发服务器",
+      extra: "后台运行",
+      status: "done",
+    };
+    const arrow = inBox ? `<span class="r-tend">${chev(false)}</span>` : chev(false);
+    const toggle = `<button type="button" class="r-tool-toggle" aria-expanded="false">${toolLabel(task)}${arrow}</button>`;
+    const link = '<button type="button" class="r-linkbtn r-tlink">查看「启动开发服务器」的输出</button>';
+    const line = `<div class="${inBox ? "r-trow" : "r-tline"}">${toggle}${link}</div>`;
+    return col(inBox ? `<div class="r-tbox">${line}</div>` : line);
   }
 
   function toolRow(t, o = {}) {
@@ -1677,6 +1693,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     "user-bubble": (o) => col(userBubble(o)),
     "run-divider": (o) => col(divider(o)),
     "tool-group": (o) => {
+      if (o.state === "linked") return linkedCommand(false);
       const rows = {
         single: null,
         running: T.running,
@@ -1691,6 +1708,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       return col(toolGroup(rows, { open: o.state === "expanded", openRows: o.state === "expanded" ? ["t_exp_conn", "t_exp_cmd"] : [] }));
     },
     "tool-row": (o) => {
+      if (o.state === "linked") return linkedCommand(true);
       const STREAMING = { streaming: T.streaming[0], "streaming-input": T.streaming[1], "streaming-guess": T.streaming[2] };
       if (STREAMING[o.state]) return col(`<div class="r-tbox">${toolRow(STREAMING[o.state])}</div>`);
       const pick = {

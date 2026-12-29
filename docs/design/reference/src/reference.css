@@ -1946,6 +1946,30 @@ div.r-textarea textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.r-tool-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--cb-space-2);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.r-tool-toggle .r-tlabel,
+.r-tool-toggle .r-em,
+.r-tool-toggle .r-faint {
+  color: var(--cb-muted);
+}
+.r-trow > .r-tool-toggle {
+  flex: 1;
+}
+.r-trow > .r-tlink {
+  flex: none;
+  white-space: nowrap;
+}
 .r-tline > .r-tlabel {
   flex: 0 1 auto;
 }
@@ -2391,12 +2415,18 @@ div.r-textarea textarea {
   width: 4ch;
   color: var(--cb-faint);
   font-size: var(--cb-type-micro-size);
-  font-weight: 700;
+  line-height: var(--cb-type-small-line);
+  font-weight: 600;
 }
 .r-tio-b {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
   min-width: 0;
   flex: 1;
 }
+/* Keep tool inputs on the grid when the key/value editor sets its own column layout. */
+.r-tio-b > .r-kv,
 .r-kv {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
