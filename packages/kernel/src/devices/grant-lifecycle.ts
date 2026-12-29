@@ -4,7 +4,7 @@ import { type Selectable, sql } from "kysely";
 import type { DeviceWorkBindingsTable, KernelSchemaDb } from "../db/kernel-schema.js";
 import { closeTreeRequests } from "../device-access/host-decisions.js";
 import { coversLocalAgent } from "../device-access/host-scope.js";
-import { replaceLocalLaunch } from "../device-access/local-launches.js";
+import { type LaunchOptions, replaceLocalLaunch } from "../device-access/local-launches.js";
 import { assertDeviceSettled } from "../dial-in/settlement.js";
 import { audit } from "../identity/audit.js";
 import type { OutboxService } from "../infra/outbox/outbox.service.js";
@@ -317,6 +317,7 @@ export async function reserveTree(
     initiator: "person" | "agent";
     grant?: LiveDelegation | undefined;
     personModeId?: string | undefined;
+    launchOptions?: LaunchOptions | undefined;
   },
 ) {
   const { orgId, deviceId, extension, placementId, agent, mode, root, initiator, grant } = k;

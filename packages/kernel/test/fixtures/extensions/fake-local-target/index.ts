@@ -50,17 +50,27 @@ export default defineExtension({
               deviceId,
               ready: true,
               defaults: {},
-              models: [],
-              efforts: [],
+              models: [{ id: "opus", label }],
+              efforts: ["high"],
               modes: [{ id: mode, label, launch: { agent, mode } }],
             })),
           };
         });
       },
       async start(a) {
-        const { conversationId, messageId, text, mode, targetKey: kind } = a;
+        const { conversationId, messageId, text, mode, model, effort, targetKey: kind } = a;
         try {
-          await request(a, { op: "start", conversationId, messageId, text, mode, kind, cwd: null });
+          await request(a, {
+            op: "start",
+            conversationId,
+            messageId,
+            text,
+            mode,
+            model,
+            effort,
+            kind,
+            cwd: null,
+          });
         } catch (error) {
           // The target can report a display-only failure and return without throwing.
           if ((error as { code?: string }).code !== "host_consent_missing") throw error;

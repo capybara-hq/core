@@ -3981,6 +3981,11 @@ export interface DeviceLocalLaunchesTable extends DeviceEnrollmentColumns {
   host_consent_revision: number;
   service_consent_id: string;
   service_consent_revision: number;
+  launch_options: ColumnType<
+    { model: string | null; effort: string | null } | null,
+    string | null | undefined,
+    string | null
+  >;
   outcome: string | null;
   death_reported: boolean;
   stop_acknowledged: boolean;

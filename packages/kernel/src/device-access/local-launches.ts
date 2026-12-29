@@ -1,14 +1,47 @@
-import type { ServiceAdmission } from "@capybara-hq/plugin-sdk";
-import type { KernelSchemaDb, LocalTitleCandidate } from "../db/kernel-schema.js";
+import { DeviceAccessError, type ServiceAdmission } from "@capybara-hq/plugin-sdk";
+import type { ExternalRef, KernelSchemaDb, LocalTitleCandidate } from "../db/kernel-schema.js";
 import type { Binding, Dependency, TreeKey } from "../devices/grant-lifecycle.js";
 import { type HintPublisher, publishConversationState } from "../invalidation/audiences.js";
 import { LOCAL_SERVICE } from "./host-decisions.js";
+
+export const rejectLocalRequest = () =>
+  new DeviceAccessError(
+    "invalid_request",
+    "The request does not match an authorized local agent action.",
+  );
+
+export type LaunchOptions = { model: string | null; effort: string | null };
+
+/** A start may resolve saved defaults only for choices the person left open.
+ * A send that reserves a new tree supplies no evidence of its launch options. */
+export function launchOptions(
+  req:
+    | { op: "start"; model?: string | undefined; effort?: string | undefined }
+    | { op: "send" | "answer" },
+  choices: ExternalRef["options"],
+): LaunchOptions | undefined {
+  if (req.op !== "start") return;
+  for (const field of ["model", "effort"] as const) {
+    const value = req[field];
+    const chosen = choices?.[field];
+    if (chosen !== undefined && chosen !== value) throw rejectLocalRequest();
+    if (
+      value !== undefined &&
+      (!value.trim() ||
+        Buffer.byteLength(value) > 256 ||
+        value.includes("\0") ||
+        /[\ud800-\udfff]/u.test(value))
+    )
+      throw rejectLocalRequest();
+  }
+  return { model: req.model ?? null, effort: req.effort ?? null };
+}
 
 /** The conversation lock orders reservations. Never infer the latest launch from
  * receipt order, binding retention, or the service's choice of tree. */
 export async function replaceLocalLaunch(
   db: KernelSchemaDb,
-  key: TreeKey & { instanceId: string },
+  key: TreeKey & { instanceId: string; launchOptions?: LaunchOptions | undefined },
   bindingId: string,
   placement: { machine_id: string; epoch: string; digest: string },
   consents: readonly {
@@ -46,6 +79,7 @@ export async function replaceLocalLaunch(
     host_consent_revision: host.revision,
     service_consent_id: service.id,
     service_consent_revision: service.revision,
+    launch_options: key.launchOptions ? JSON.stringify(key.launchOptions) : null,
     outcome: null,
     death_reported: false,
     stop_acknowledged: false,

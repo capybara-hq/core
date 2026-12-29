@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { offeredDecision, refusalState } from "../../src/device-access/host-decisions.js";
 import { coversLocalAgent } from "../../src/device-access/host-scope.js";
 import { localRequest } from "../../src/device-access/local-admissions.js";
+import { launchOptions } from "../../src/device-access/local-launches.js";
 import {
   issuePersonHandle,
   personOf,
@@ -163,4 +164,31 @@ it("keeps a single tree_gone retry across other verified refusals", () => {
   for (const reason of ["uncertain", "accepted", "already_handled", "host_service_restarting"])
     expect(refused(reason)).toBe("uncertain");
   expect(refusalState({ decision: null, scope: {} })).toBe("uncertain");
+});
+
+it("pins the effective start options, distinguishing unknown launches from omitted choices", () => {
+  const start = { op: "start" as const };
+  expect(launchOptions(start, undefined)).toEqual({ model: null, effort: null });
+  expect(launchOptions({ ...start, model: "saved" }, {})).toEqual({ model: "saved", effort: null });
+  const pair = { model: "saved", effort: "high" };
+  for (const choices of [undefined, { model: "saved" }, { effort: "high" }, pair])
+    expect(launchOptions({ ...start, ...pair }, choices)).toEqual(pair);
+  expect(launchOptions({ op: "send" }, pair)).toBeUndefined();
+  expect(launchOptions({ op: "answer" }, pair)).toBeUndefined();
+});
+
+it.each(["model", "effort"] as const)("requires an exact explicit %s on start", (field) => {
+  const choices = { [field]: "chosen" };
+  for (const value of [undefined, "different", "chosen "])
+    expect(() => launchOptions({ op: "start", [field]: value }, choices)).toThrow(
+      expect.objectContaining({ code: "invalid_request" }),
+    );
+});
+
+it.each(["model", "effort"] as const)("bounds effective %s in well-formed UTF-8 bytes", (field) => {
+  const start = (value: string) => launchOptions({ op: "start", [field]: value }, undefined);
+  const limit = "🌍".repeat(64);
+  expect(start(limit)?.[field]).toBe(limit);
+  for (const value of ["", " \t\u3000", "a\0b", "\ud800", "\udfff", `${limit}x`])
+    expect(() => start(value)).toThrow(expect.objectContaining({ code: "invalid_request" }));
 });
