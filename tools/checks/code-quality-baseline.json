@@ -5,13 +5,5 @@
   },
   "packages/kernel/src/db/kernel-schema.ts": {
     "lines": 4222
-  },
-  "packages/kernel/src/models/purposes.ts": {
-    "lines": 802
-  },
-  "packages/kernel/src/runtime/providers.ts": {
-    "lines": 1141,
-    "complexFunctions": 1,
-    "nestedTernaries": 2
   }
 }
