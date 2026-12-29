@@ -186,7 +186,7 @@ describe("diffAppliedMigrations (a real git repository)", () => {
     expect(diffAppliedMigrations(dir, mainHead)).toEqual([]);
   });
 
-  // migration-number-behind-base: the rc2 collision, a branch's 0003.. against main's new 0003
+  // migration-number-behind-base: the rc2 collision, a branch's 0003.. against main's new 0004
   const sql = "CREATE TABLE IF NOT EXISTS x (id int);\n";
   const branchOff = () => {
     const start = commit("base");
@@ -205,18 +205,16 @@ describe("diffAppliedMigrations (a real git repository)", () => {
     branchOff();
     write("packages/kernel/src/migrations/0003_branch_a.sql", sql);
     write("packages/kernel/src/migrations/0004_branch_b.sql", sql);
+    write("packages/kernel/src/migrations/0005_branch_c.sql", sql);
     write("plugins/demo/migrations/0002_more.sql", sql);
     commit("feature numbers its migrations");
-    const mainHead = mainReleases("0003_main.sql");
-    expect(diffNewMigrationNumbers(dir, mainHead).map((f) => [f.file, f.rule])).toEqual([
+    const mainHead = mainReleases("0004_main.sql");
+    const findings = diffNewMigrationNumbers(dir, mainHead);
+    expect(findings.map((f) => [f.file, f.rule])).toEqual([
       ["packages/kernel/src/migrations/0003_branch_a.sql", "migration-number-behind-base"],
+      ["packages/kernel/src/migrations/0004_branch_b.sql", "migration-number-behind-base"],
     ]);
-    const behind = mainReleases("0005_main_again.sql");
-    expect(diffNewMigrationNumbers(dir, behind).map((f) => f.file)).toEqual([
-      "packages/kernel/src/migrations/0003_branch_a.sql",
-      "packages/kernel/src/migrations/0004_branch_b.sql",
-    ]);
-    expect(diffNewMigrationNumbers(dir, behind)[0]?.message).toContain("0005_main_again.sql");
+    expect(findings[0]?.message).toContain("0004_main.sql");
   });
 
   it("passes when the branch's numbers follow the base's highest, also after merging the base", () => {
