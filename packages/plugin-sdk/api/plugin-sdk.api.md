@@ -7611,11 +7611,11 @@ export const THEME_TOKENS: {
         };
         readonly sidebar: {
             readonly dark: "#10100F";
-            readonly light: "#EDECE7";
+            readonly light: "#F3F3F0";
         };
         readonly "sidebar-active": {
             readonly dark: "rgba(255,255,255,0.07)";
-            readonly light: "rgba(26,26,24,0.09)";
+            readonly light: "rgba(26,26,24,0.068)";
         };
         readonly raised: {
             readonly dark: "#252523";

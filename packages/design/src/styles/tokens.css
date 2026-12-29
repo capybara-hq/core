@@ -207,8 +207,8 @@
   --cb-bg: #FDFDFC;
   --cb-panel: #F9F8F5;
   --cb-panel-2: #FBFAF8;
-  --cb-sidebar: #EDECE7;
-  --cb-sidebar-active: rgba(26,26,24,0.09);
+  --cb-sidebar: #F3F3F0;
+  --cb-sidebar-active: rgba(26,26,24,0.068);
   --cb-raised: #FFFFFF;
   --cb-field: #FFFFFF;
   --cb-selected: rgba(26,26,24,0.07);
