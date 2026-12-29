@@ -1042,6 +1042,40 @@ describe("host device services", () => {
     },
   );
 
+  it("keeps the start intent for a malformed flagged object thrown during install", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me);
+    const install = vi.fn().mockRejectedValue({
+      code: "host_consent_missing",
+      startReviewRequested: true,
+    });
+    const sandbox = k.app.get(SandboxService);
+    const dispatch = sandbox.withDeviceServices.bind(sandbox);
+    vi.spyOn(sandbox, "withDeviceServices")
+      .mockImplementationOnce(dispatch) // Let the ifRunning probe finish normally.
+      .mockImplementationOnce((ctx, admit, fn, signal) =>
+        dispatch(
+          ctx,
+          admit,
+          (h, p, sig, receipt) => fn(h, { ...p, ensureService: install }, sig, receipt),
+          signal,
+        ),
+      );
+    const failed = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+    expect((await refusal(failed)).code).toBe("provider_unavailable");
+    expect(install).toHaveBeenCalledOnce();
+    expect(await placements(deviceId)).toEqual([
+      { extension: EXT, service: "echo-host", digest: null, started_at: null, stop_owed_at: null },
+    ]);
+    const start = await db
+      .selectFrom("device_host_service_starts")
+      .select("state")
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    expect(start.state).toBe("waiting");
+  });
+
   it("keeps an open file review stable across page refreshes without extending it", async () => {
     const me = await newMember();
     const { deviceId } = await machineOf(me, { approve: false });

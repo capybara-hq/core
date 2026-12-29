@@ -250,7 +250,7 @@ export async function runOnDevice<T>(
     const flagged = typeof e === "object" && e !== null && "startReviewRequested" in e;
     if (
       isProviderRefusal(e, "host_consent_missing") ||
-      (flagged && "code" in e && e.code === "host_consent_missing")
+      (flagged && e instanceof DeviceAccessError && e.code === "host_consent_missing")
     ) {
       const id = deviceServiceId(caller.extension, service);
       const details = consentDetailsOf(e);
