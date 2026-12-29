@@ -3337,7 +3337,7 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
   });
   it.each([
     ["en", "Waiting for your approval to start the local agent service.", en],
-    ["zh", "正在等待你批准启动本地智能体服务。", zh],
+    ["zh", "启动本地智能体服务需你批准。", zh],
   ] as const)(
     "shows a local start review after the first input in %s and preserves the draft",
     async (locale, message, copy) => {
