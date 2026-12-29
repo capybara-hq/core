@@ -245,6 +245,42 @@ export async function decideAnswer(
   return row.id;
 }
 
+// Both drop and receipt hold the conversation lock. Whichever commits last
+// sees the final cursor and the closed refusal. A claim can be reclaimed
+// before the cursor advances, so only a settled send may fence late admission.
+export async function recordUndispatchedSend(
+  db: KernelSchemaDb,
+  who: Pick<LocalOwner, "orgId" | "conversationId">,
+  target: { deliverySeq: number } | { messageId: string },
+) {
+  const match =
+    "deliverySeq" in target
+      ? sql`(input.payload->>'deliverySeq')::bigint=${target.deliverySeq}`
+      : sql`input.payload->>'messageId'=${target.messageId}`;
+  await sql`
+    INSERT INTO capybara.local_stop_intents (org_id, conversation_id, message_seq, undispatched, click_seq)
+    SELECT c.org_id, c.id, input.seq, true, NULL::bigint
+    FROM capybara.conversations c
+    JOIN capybara.conversation_events input ON input.org_id=c.org_id AND input.conversation_id=c.id
+    WHERE c.org_id=${who.orgId} AND c.id=${who.conversationId} AND c.external->>'extension'='local-agents'
+      AND input.type='external_user_message' AND ${match}
+      AND (input.payload->>'deliverySeq')::bigint BETWEEN 2 AND c.external_delivered_seq
+      AND input.payload->>'messageId' IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM capybara.device_host_decisions msg
+        WHERE msg.org_id=c.org_id AND msg.conversation_id=c.id
+          AND msg.kind='message' AND msg.turn_id=input.payload->>'messageId'
+          -- A closed refusal becomes final only when the cursor advances.
+          -- Unknown, accepted and still-open claims cannot prove non-acceptance.
+          AND (msg.closed_at IS NULL OR (msg.decision->>'outcome' IN (
+            'tree_gone', 'placement_sealed', 'reconciliation_pending', 'unsent'
+          )) IS NOT TRUE)
+      )
+    ON CONFLICT (org_id, conversation_id, message_seq)
+      DO UPDATE SET undispatched=true
+  `.execute(db);
+}
+
 type RefusedMessage = {
   org_id: string;
   device_id: string;

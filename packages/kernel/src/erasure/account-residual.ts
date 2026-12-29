@@ -35,6 +35,7 @@ const direct: readonly [OrgTable, string][] = [
   ["connector_tool_account_policies", "account_id"],
   ["connectors", "created_by"],
   ["conversation_device_directories", "granted_by"],
+  ["conversation_local_read_slots", "account_id"],
   ["conversation_output_reads", "account_id"],
   ["conversation_queue", "account_id"],
   ["conversations", "account_id"],

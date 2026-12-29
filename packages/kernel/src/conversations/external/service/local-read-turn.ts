@@ -36,6 +36,11 @@ async function settledInput(db: KernelDb, who: LocalOwner, treeId: string) {
               AND done.idem_key=resolution.key) IS NULL
       )
       AND NOT EXISTS (
+        SELECT 1 FROM capybara.local_stop_intents s
+        WHERE s.org_id=c.org_id AND s.conversation_id=c.id AND s.click_seq IS NOT NULL
+          AND NOT ${stoppedTurnFinishedAt(who.orgId, who.conversationId, sql`s.click_seq`)}
+      )
+      AND NOT EXISTS (
         SELECT 1 FROM capybara.outbox o WHERE o.org_id=c.org_id
           AND o.queue=${EXTERNAL_CALLS_QUEUE} AND o.job_name=${EXTERNAL_CALL_JOBS.stop}
           AND o.data->>'conversationId'=c.id

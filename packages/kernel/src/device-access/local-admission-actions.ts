@@ -317,6 +317,13 @@ export async function prepareMessageAction(
     .where("org_id", "=", orgId)
     .where("type", "=", "external_user_message")
     .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
+    // The conversation lock serializes this claim with a definitive drop.
+    // A delayed invocation must not revive the send, even after cursor repair.
+    .where(sql<boolean>`NOT EXISTS (
+      SELECT 1 FROM capybara.local_stop_intents dropped
+      WHERE dropped.org_id=${orgId} AND dropped.conversation_id=${conversationId}
+        AND dropped.message_seq=conversation_events.seq AND dropped.undispatched
+    )`)
     .executeTakeFirst();
   const payload = message?.payload as
     | {

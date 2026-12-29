@@ -34,6 +34,7 @@ import {
   currentTurn,
   LOCAL_SERVICE,
   type LocalOwner,
+  recordUndispatchedSend,
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
 import { missing, restarting } from "./host-intents.js";
@@ -513,7 +514,7 @@ export class LocalAdmissions {
     }
     // Mirror delivery holds the conversation while it locks the binding and
     // closes message claims. Serialize before taking those locks in reverse.
-    if (a.action.kind === "launch")
+    if (a.action.kind !== "answer")
       await this.db
         .selectFrom("conversations")
         .select("id")
@@ -579,6 +580,8 @@ export class LocalAdmissions {
         .where("org_id", "=", orgId)
         .where("id", "=", p.id)
         .execute();
+      if (outcome !== "accepted" && outcome !== "already_handled")
+        await recordUndispatchedSend(this.db, a, { messageId: a.action.messageId });
     }
     if (a.action.kind === "launch" || outcome === "tree_gone") {
       await stopTreeBinding(this.db, this.outbox, a, "unconfirmed_delivery");
