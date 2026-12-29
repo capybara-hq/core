@@ -76,6 +76,12 @@ export class PreseedError extends Error {
   }
 }
 
+function compareKeys([a]: [string, unknown], [b]: [string, unknown]): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 /** Computes the preseed of a manifest from its pinned archives (by entry name). */
 export async function computePreseed(o: {
   manifest: MergedBootstrapManifest;
@@ -106,9 +112,7 @@ export async function computePreseed(o: {
     batchContract: BOOTSTRAP_REVIEW_CONTRACT,
     reviewContract: REVIEW_CONTRACT_VERSION,
     catalog: PERMISSION_CATALOG_VERSION,
-    isolatedSince: Object.fromEntries(
-      Object.entries(ISOLATED_SINCE).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-    ),
+    isolatedSince: Object.fromEntries(Object.entries(ISOLATED_SINCE).sort(compareKeys)),
     isolatedSurfaceSince: { ...ISOLATED_SURFACE_SINCE },
     isolatedDeviceTransportsSince: { ...ISOLATED_DEVICE_TRANSPORTS_SINCE },
     reviews,

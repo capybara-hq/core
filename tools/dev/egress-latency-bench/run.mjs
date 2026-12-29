@@ -195,6 +195,80 @@ function option(args, name, fallback) {
   return i >= 0 ? args[i + 1] : fallback;
 }
 
+function requestsFor(name, c) {
+  if (name !== "zero") return Math.max(48, c * 10);
+  return c === 1 ? 2000 : 6000;
+}
+
+function runClientBlock(arm, kernelDist, port, warmPort, provider, c, total, connections) {
+  return JSON.parse(
+    String(
+      execFileSync(process.execPath, [
+        self,
+        "client",
+        arm,
+        kernelDist,
+        port,
+        warmPort,
+        provider,
+        String(c),
+        String(total),
+        connections,
+      ]),
+    ),
+  );
+}
+
+async function runProviderProfile({
+  name,
+  provider,
+  ttftMs,
+  intervalMs,
+  concurrency,
+  blocks,
+  kernelDist,
+  connections,
+  rows,
+}) {
+  const up = spawn(
+    process.execPath,
+    [self, "upstream", provider, String(ttftMs), String(intervalMs)],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const port = String((await once(up.stdout, "data"))[0]).trim();
+  const warm = spawn(process.execPath, [self, "upstream", provider, "0", "0"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  const warmPort = String((await once(warm.stdout, "data"))[0]).trim();
+  try {
+    for (const c of concurrency) {
+      const total = requestsFor(name, c);
+      const block = (arm) =>
+        runClientBlock(arm, kernelDist, port, warmPort, provider, c, total, connections);
+      const pairs = [];
+      for (let b = 0; b < blocks; b++) {
+        // ABBA: alternate which arm runs first
+        const first = block(b % 2 ? "B" : "A");
+        const second = block(b % 2 ? "A" : "B");
+        pairs.push(b % 2 ? pairBlock(second, first) : pairBlock(first, second));
+      }
+      const s = summarize(pairs);
+      rows.push({ profile: name, provider, concurrency: c, ttftMs, intervalMs, ...s });
+      const pct = (x) => `${(x * 100).toFixed(2)}%`;
+      console.log(
+        `${name.padEnd(9)} ${provider.padEnd(8)} c${String(c).padEnd(3)} ` +
+          `throughput loss ${pct(s.loss.median)} [${pct(s.loss.min)}, ${pct(s.loss.max)}]  ` +
+          `stream p50 +${s.p50AddedUs.median.toFixed(0)}µs (${pct(s.streamShare.median)} of the stream)  ` +
+          `p95 +${s.p95AddedUs.median.toFixed(0)}µs  ` +
+          `CPU/request A ${s.cpuA.median.toFixed(1)}µs B ${s.cpuB.median.toFixed(1)}µs`,
+      );
+    }
+  } finally {
+    up.kill();
+    warm.kill();
+  }
+}
+
 async function coordinate(args) {
   const profiles = JSON.parse(
     (await import("node:fs")).readFileSync(join(here, "profiles.json"), "utf8"),
@@ -214,60 +288,17 @@ async function coordinate(args) {
       .map(Number);
     for (const provider of providers) {
       const { ttftMs, intervalMs } = profile[provider];
-      const up = spawn(
-        process.execPath,
-        [self, "upstream", provider, String(ttftMs), String(intervalMs)],
-        {
-          stdio: ["ignore", "pipe", "inherit"],
-        },
-      );
-      const port = String((await once(up.stdout, "data"))[0]).trim();
-      const warm = spawn(process.execPath, [self, "upstream", provider, "0", "0"], {
-        stdio: ["ignore", "pipe", "inherit"],
+      await runProviderProfile({
+        name,
+        provider,
+        ttftMs,
+        intervalMs,
+        concurrency,
+        blocks,
+        kernelDist,
+        connections,
+        rows,
       });
-      const warmPort = String((await once(warm.stdout, "data"))[0]).trim();
-      try {
-        for (const c of concurrency) {
-          const total = name === "zero" ? (c === 1 ? 2000 : 6000) : Math.max(48, c * 10);
-          const block = (arm) =>
-            JSON.parse(
-              String(
-                execFileSync(process.execPath, [
-                  self,
-                  "client",
-                  arm,
-                  kernelDist,
-                  port,
-                  warmPort,
-                  provider,
-                  String(c),
-                  String(total),
-                  connections,
-                ]),
-              ),
-            );
-          const pairs = [];
-          for (let b = 0; b < blocks; b++) {
-            // ABBA: alternate which arm runs first
-            const first = block(b % 2 ? "B" : "A");
-            const second = block(b % 2 ? "A" : "B");
-            pairs.push(b % 2 ? pairBlock(second, first) : pairBlock(first, second));
-          }
-          const s = summarize(pairs);
-          rows.push({ profile: name, provider, concurrency: c, ttftMs, intervalMs, ...s });
-          const pct = (x) => `${(x * 100).toFixed(2)}%`;
-          console.log(
-            `${name.padEnd(9)} ${provider.padEnd(8)} c${String(c).padEnd(3)} ` +
-              `throughput loss ${pct(s.loss.median)} [${pct(s.loss.min)}, ${pct(s.loss.max)}]  ` +
-              `stream p50 +${s.p50AddedUs.median.toFixed(0)}µs (${pct(s.streamShare.median)} of the stream)  ` +
-              `p95 +${s.p95AddedUs.median.toFixed(0)}µs  ` +
-              `CPU/request A ${s.cpuA.median.toFixed(1)}µs B ${s.cpuB.median.toFixed(1)}µs`,
-          );
-        }
-      } finally {
-        up.kill();
-        warm.kill();
-      }
     }
   }
   const out = option(args, "out");

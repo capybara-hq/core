@@ -264,7 +264,10 @@ function parse(s: StreamState, raw: string, row: StreamRecord) {
   } else if (event === "draft" || (event === "delta" && data.delta === "text")) {
     requireWire(typeof data.text === "string");
     // Only durable events replay. Drafts and live deltas have distinct frame types.
-    const source = event === "draft" ? "draft" : s.readyAtAdmission.has(row.turn) ? "live" : "late";
+    let source: Source;
+    if (event === "draft") source = "draft";
+    else if (s.readyAtAdmission.has(row.turn)) source = "live";
+    else source = "late";
     extend(
       s.step(name(data.runId), index(data.step)),
       event === "draft" ? 0 : index(data.offset),

@@ -52,12 +52,10 @@ export async function runAdminGrant(
     }
     return 0;
   } catch (e) {
-    const msg =
-      e instanceof ApiError
-        ? `${e.code}: ${e.message}`
-        : e instanceof Error
-          ? e.message
-          : String(e);
+    let msg: string;
+    if (e instanceof ApiError) msg = `${e.code}: ${e.message}`;
+    else if (e instanceof Error) msg = e.message;
+    else msg = String(e);
     io.stderr.write(`capybara: admin ${verb} failed: ${msg}\n`);
     return 1;
   } finally {

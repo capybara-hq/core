@@ -46,6 +46,55 @@ function frames(provider, sse) {
   return sse.map(({ event, data }) => `${event ? "event: result\n" : ""}data: ${data}\n\n`);
 }
 
+function checkPostBody(provider, model, kind, raw, body, headers) {
+  assert.equal(sha(raw), payload(provider, kind));
+  assert.equal(body.model, model);
+  if (provider === "bailian") {
+    assert.equal(body.parameters.max_tokens, 80);
+    assert.equal(body.parameters.enable_thinking, false);
+    assert.equal(headers["x-dashscope-sse"], "enable");
+  } else {
+    assert.equal(body.stream, true);
+    assert.equal(body.stream_options.include_usage, true);
+    assert.equal(provider === "ark" ? body.max_completion_tokens : body.max_tokens, 80);
+  }
+}
+
+async function writeStreamReply({ req, res, b, i, state, data, bailian }) {
+  if (b.cancel) {
+    b.target = req.socket;
+    req.socket.once("close", () => b.closed.resolve());
+    if (b.mode === "headers") {
+      b.ready.resolve();
+      return;
+    }
+  }
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  const split = bailian ? 1 : 2;
+  const hold = b.cancel || b.hold;
+  for (const frame of hold ? data.slice(0, split) : data) {
+    if (!res.write(frame)) await once(res, "drain");
+  }
+  if (!hold) {
+    res.end();
+    return;
+  }
+  if (b.cancel) {
+    b.ready.resolve();
+    return;
+  }
+  b.held.push({ id: b.ids[i], finish: () => res.end(data.slice(split).join("")) });
+  if (b.held.length === 32) {
+    assert.equal(state.active, 32);
+    assert.equal(new Set(b.held.map((h) => h.id)).size, 32);
+    b.ready.resolve();
+    if (i === 32) {
+      assert(b.released && b.finished === 1);
+      b.extra.resolve();
+    }
+  }
+}
+
 async function upstream({ build, provider, model }) {
   const fixture = await loadFixture(build, provider);
   const bailian = provider === "bailian";
@@ -106,19 +155,8 @@ async function upstream({ build, provider, model }) {
       assert(raw.length <= 8192);
     }
     const body = raw ? JSON.parse(raw) : undefined;
-    if (post) {
-      assert.equal(sha(raw), payload(provider, kind));
-      assert.equal(body.model, model);
-      if (bailian) {
-        assert.equal(body.parameters.max_tokens, 80);
-        assert.equal(body.parameters.enable_thinking, false);
-        assert.equal(req.headers["x-dashscope-sse"], "enable");
-      } else {
-        assert.equal(body.stream, true);
-        assert.equal(body.stream_options.include_usage, true);
-        assert.equal(provider === "ark" ? body.max_completion_tokens : body.max_tokens, 80);
-      }
-    } else assert.equal(raw, "");
+    if (post) checkPostBody(provider, model, kind, raw, body, req.headers);
+    else assert.equal(raw, "");
     const reply = state.route({ body, path: req.url, headers: req.headers });
     assert.equal(reply.status, 200);
     if (!post) {
@@ -129,38 +167,7 @@ async function upstream({ build, provider, model }) {
       res.end(data);
       return;
     }
-    const data = frames(provider, reply.sse);
-    if (b.cancel) {
-      b.target = req.socket;
-      req.socket.once("close", () => b.closed.resolve());
-      if (b.mode === "headers") {
-        b.ready.resolve();
-        return;
-      }
-    }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    const split = bailian ? 1 : 2;
-    const hold = b.cancel || b.hold;
-    for (const frame of hold ? data.slice(0, split) : data)
-      if (!res.write(frame)) await once(res, "drain");
-    if (!hold) {
-      res.end();
-      return;
-    }
-    if (b.cancel) {
-      b.ready.resolve();
-      return;
-    }
-    b.held.push({ id: b.ids[i], finish: () => res.end(data.slice(split).join("")) });
-    if (b.held.length === 32) {
-      assert.equal(state.active, 32);
-      assert.equal(new Set(b.held.map((h) => h.id)).size, 32);
-      b.ready.resolve();
-      if (i === 32) {
-        assert(b.released && b.finished === 1);
-        b.extra.resolve();
-      }
-    }
+    await writeStreamReply({ req, res, b, i, state, data: frames(provider, reply.sse), bailian });
   }
   return {
     origin: `http://${host}`,

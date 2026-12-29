@@ -157,6 +157,37 @@ type VitestReport = {
   }[];
 };
 
+type AssertionResult = VitestReport["testResults"][number]["assertionResults"][number];
+
+function checkAssertionResult(
+  os: "darwin" | "linux",
+  id: string,
+  test: AssertionResult,
+  requireCgroup: boolean,
+  missing: Set<string>,
+  errors: string[],
+): number {
+  const linuxCgroup = os === "linux" && id === cgroupShutdown;
+  if (linuxCgroup && requireCgroup) {
+    const evidence = JSON.stringify({ status: test.status, meta: test.meta });
+    if (!missing.delete(id)) errors.push(`Duplicate result: ${id}`);
+    if (test.status !== "passed" || test.meta?.containment !== "cgroup") {
+      errors.push(`Expected passed with meta.containment=cgroup for ${id}, got ${evidence}`);
+    } else {
+      console.log(`${id} ${evidence}`);
+    }
+    return 0;
+  }
+  if (test.status === "passed") {
+    if (linuxCgroup && !missing.delete(id)) errors.push(`Duplicate result: ${id}`);
+    return 0;
+  }
+  const allowed = !linuxCgroup || test.meta?.containment === "process-group";
+  if (test.status === "skipped" && allowed && missing.delete(id)) return 1;
+  errors.push(`Unexpected ${test.status}: ${id}`);
+  return 0;
+}
+
 export function checkDeviceOsSkips(
   os: string,
   report: VitestReport,
@@ -170,28 +201,14 @@ export function checkDeviceOsSkips(
   for (const file of report.testResults) {
     const path = relative("packages/device/test", file.name);
     for (const test of file.assertionResults) {
-      const id = `${path} > ${test.fullName}`;
-      const linuxCgroup = os === "linux" && id === cgroupShutdown;
-      if (linuxCgroup && requireCgroup) {
-        const evidence = JSON.stringify({ status: test.status, meta: test.meta });
-        if (!missing.delete(id)) errors.push(`Duplicate result: ${id}`);
-        if (test.status !== "passed" || test.meta?.containment !== "cgroup") {
-          errors.push(`Expected passed with meta.containment=cgroup for ${id}, got ${evidence}`);
-        } else {
-          console.log(`${id} ${evidence}`);
-        }
-        continue;
-      }
-      if (test.status === "passed") {
-        if (linuxCgroup && !missing.delete(id)) errors.push(`Duplicate result: ${id}`);
-        continue;
-      }
-      const allowed = !linuxCgroup || test.meta?.containment === "process-group";
-      if (test.status === "skipped" && allowed && missing.delete(id)) {
-        skipped++;
-      } else {
-        errors.push(`Unexpected ${test.status}: ${id}`);
-      }
+      skipped += checkAssertionResult(
+        os,
+        `${path} > ${test.fullName}`,
+        test,
+        requireCgroup,
+        missing,
+        errors,
+      );
     }
   }
   for (const id of missing) errors.push(`Missing expected result: ${id}`);

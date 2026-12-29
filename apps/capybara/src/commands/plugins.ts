@@ -131,17 +131,81 @@ const printable = (s: string): string =>
   // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are replaced
   s.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "?");
 
-/**
- * The review as printed before the confirmation: every component the admin confirms. Every line
- * passes through {@link printable}: names, descriptions, paths and report details come from the
- * package.
- */
-export function describeReview(r: PluginReview): string[] {
-  const out = [
-    `${r.name} ${r.version}${r.packageName !== null ? ` (${r.packageName})` : ""} by ${r.publisher}`,
-    `  ${r.description}`,
-    `  source: ${r.source.kind} ${r.source.ref}`,
-  ];
+const RISK_ORDER = [
+  "fullAccess",
+  "custodian",
+  "sensitive",
+  "standard",
+  "informational",
+  null,
+] as const;
+
+function appendRevisionPermissions(
+  out: string[],
+  revision: NonNullable<NonNullable<PluginReview["extension"]>["revision"]>,
+): void {
+  const { display, blocked } = revision;
+  for (const row of display.rows) {
+    if (row.platformCredential) out.push(`  ! ${row.en}`, `  ! ${row.zh}`);
+  }
+  if (display.rows.length === 0) out.push("  permissions: none");
+  for (const risk of RISK_ORDER) {
+    const rows = display.rows.filter((row) => row.risk === risk);
+    if (rows.length === 0) continue;
+    const label = risk === "fullAccess" ? "full access" : (risk ?? "unknown risk");
+    out.push(`  permissions (${label}):`);
+    for (const row of rows) {
+      out.push(`    ${row.key}${row.en ? ` — ${row.en}` : ""}`);
+    }
+  }
+  for (const [realm, reasons] of Object.entries(display.execution.realms)) {
+    out.push(`  ! Full access in the ${realm} realm: ${reasons.join(", ")}`);
+    if (reasons.includes("host.no-isolation")) {
+      out.push("    The host has no isolation supervisor. Check with: capybara doctor isolation");
+    }
+  }
+  if (blocked !== undefined) out.push(`  ! Permission approval blocked: ${blocked}`);
+}
+
+function appendExtensionReviewLines(
+  out: string[],
+  e: NonNullable<PluginReview["extension"]>,
+): void {
+  out.push(
+    `Extension ${e.name} ${e.version}: ${EXTENSION_ACTION_TEXT[e.action](e.currentVersion)}`,
+  );
+  if (e.revision !== undefined) {
+    appendRevisionPermissions(out, e.revision);
+  } else {
+    for (const g of e.permissions) {
+      out.push(`  permissions (${g.sensitive ? "sensitive" : "standard"}): ${g.items.join(", ")}`);
+    }
+    if (e.permissions.length === 0) out.push("  permissions: none");
+  }
+  for (const k of e.added) out.push(`  + ${k}`);
+  for (const k of e.removed) out.push(`  - ${k}`);
+  for (const w of e.warnings) {
+    out.push(`  ! [${w.kind}] ${w.file}:${w.line}  ${w.statement}`);
+  }
+}
+
+function appendTranslationLines(out: string[], t: NonNullable<PluginReview["translation"]>): void {
+  const n = (g: string) => t.items.filter((i) => i.group === g).length;
+  out.push(
+    `Translated from a Claude Code plugin: imported ${n("imported")}, converted ${n("converted")}, needs input ${n("needsInput")}, ignored ${n("ignored")}, warnings ${n("warnings")}`,
+  );
+  for (const i of t.items) {
+    if (i.group === "imported") continue;
+    const detail = Object.entries(i.detail ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(" ");
+    out.push(
+      `  ${i.group}: ${i.code} ${i.name}${i.path !== undefined ? ` (${i.path})` : ""}${detail !== "" ? ` ${detail}` : ""}`,
+    );
+  }
+}
+
+function appendReviewHeader(out: string[], r: PluginReview): void {
   if (r.pluginVersion !== undefined) {
     out.push(
       `  version: ${r.version} (plugin.json says ${r.pluginVersion}; that version is already imported with other content)`,
@@ -167,55 +231,10 @@ export function describeReview(r: PluginReview): string[] {
   if (r.provenanceWarning === "repository_mismatch") {
     out.push("  ! the marketplace's repository differs from the attested repository");
   }
-  const e = r.extension;
-  if (e) {
-    out.push(
-      `Extension ${e.name} ${e.version}: ${EXTENSION_ACTION_TEXT[e.action](e.currentVersion)}`,
-    );
-    if (e.revision !== undefined) {
-      const { display, blocked } = e.revision;
-      for (const row of display.rows)
-        if (row.platformCredential) out.push(`  ! ${row.en}`, `  ! ${row.zh}`);
-      if (display.rows.length === 0) out.push("  permissions: none");
-      for (const risk of [
-        "fullAccess",
-        "custodian",
-        "sensitive",
-        "standard",
-        "informational",
-        null,
-      ]) {
-        const rows = display.rows.filter((row) => row.risk === risk);
-        if (rows.length === 0) continue;
-        const label = risk === "fullAccess" ? "full access" : (risk ?? "unknown risk");
-        out.push(`  permissions (${label}):`);
-        for (const row of rows) {
-          out.push(`    ${row.key}${row.en ? ` — ${row.en}` : ""}`);
-        }
-      }
-      for (const [realm, reasons] of Object.entries(display.execution.realms)) {
-        out.push(`  ! Full access in the ${realm} realm: ${reasons.join(", ")}`);
-        if (reasons.includes("host.no-isolation")) {
-          out.push(
-            "    The host has no isolation supervisor. Check with: capybara doctor isolation",
-          );
-        }
-      }
-      if (blocked !== undefined) out.push(`  ! Permission approval blocked: ${blocked}`);
-    } else {
-      for (const g of e.permissions) {
-        out.push(
-          `  permissions (${g.sensitive ? "sensitive" : "standard"}): ${g.items.join(", ")}`,
-        );
-      }
-      if (e.permissions.length === 0) out.push("  permissions: none");
-    }
-    for (const k of e.added) out.push(`  + ${k}`);
-    for (const k of e.removed) out.push(`  - ${k}`);
-    for (const w of e.warnings) {
-      out.push(`  ! [${w.kind}] ${w.file}:${w.line}  ${w.statement}`);
-    }
-  }
+}
+
+function appendReviewComponents(out: string[], r: PluginReview): void {
+  if (r.extension) appendExtensionReviewLines(out, r.extension);
   for (const s of r.skills) {
     out.push(`Skill ${s.name}: ${s.description} (${s.files} files)`);
   }
@@ -229,14 +248,34 @@ export function describeReview(r: PluginReview): string[] {
       `Agent template ${r.name}:${a.name}: ${a.description.split("\n")[0]} (model ${a.model}; tools: ${tools})`,
     );
   }
-  for (const d of r.dependencies) {
+  for (const dep of r.dependencies) {
     out.push(
-      `Dependency ${d.name} ${d.range}: ${d.resolved !== null ? `resolves to ${d.resolved}` : "not in the catalog yet (import it before installing this plugin in an organization)"}`,
+      `Dependency ${dep.name} ${dep.range}: ${dep.resolved !== null ? `resolves to ${dep.resolved}` : "not in the catalog yet (import it before installing this plugin in an organization)"}`,
     );
   }
-  if (!e && r.skills.length === 0 && r.connectorTemplates.length === 0 && agents.length === 0) {
+  if (
+    !r.extension &&
+    r.skills.length === 0 &&
+    r.connectorTemplates.length === 0 &&
+    agents.length === 0
+  ) {
     out.push("No components.");
   }
+}
+
+/**
+ * The review as printed before the confirmation: every component the admin confirms. Every line
+ * passes through {@link printable}: names, descriptions, paths and report details come from the
+ * package.
+ */
+export function describeReview(r: PluginReview): string[] {
+  const out = [
+    `${r.name} ${r.version}${r.packageName !== null ? ` (${r.packageName})` : ""} by ${r.publisher}`,
+    `  ${r.description}`,
+    `  source: ${r.source.kind} ${r.source.ref}`,
+  ];
+  appendReviewHeader(out, r);
+  appendReviewComponents(out, r);
   if (r.claudeManifestIgnored) {
     out.push("  ! .claude-plugin/plugin.json ignored: .capybara-plugin/plugin.json was read");
   }
@@ -245,23 +284,36 @@ export function describeReview(r: PluginReview): string[] {
   } else if (r.licenseTruncated) {
     out.push("  license text: too long or not UTF-8, not stored");
   }
-  const t = r.translation;
-  if (t !== undefined) {
-    const n = (g: string) => t.items.filter((i) => i.group === g).length;
-    out.push(
-      `Translated from a Claude Code plugin: imported ${n("imported")}, converted ${n("converted")}, needs input ${n("needsInput")}, ignored ${n("ignored")}, warnings ${n("warnings")}`,
-    );
-    for (const i of t.items) {
-      if (i.group === "imported") continue;
-      const detail = Object.entries(i.detail ?? {})
-        .map(([k, v]) => `${k}=${v}`)
-        .join(" ");
-      out.push(
-        `  ${i.group}: ${i.code} ${i.name}${i.path !== undefined ? ` (${i.path})` : ""}${detail !== "" ? ` ${detail}` : ""}`,
-      );
-    }
-  }
+  if (r.translation !== undefined) appendTranslationLines(out, r.translation);
   return out.map(printable);
+}
+
+async function prepareImportTarget(cli: CatalogCli, t: PluginsImportTarget) {
+  const operator = { operator: true } as const;
+  if (t.kind === "file") {
+    return cli.imports.prepare(
+      null,
+      new Uint8Array(await readFile(t.path)),
+      { kind: "file", ref: "upload" },
+      operator,
+    );
+  }
+  if (t.kind === "git") {
+    return cli.catalog.importFromGit(
+      null,
+      {
+        url: t.url,
+        ...(t.ref !== undefined && { ref: t.ref }),
+        ...(t.path !== undefined && { path: t.path }),
+      },
+      operator,
+    );
+  }
+  return cli.imports.prepareNpm(
+    null,
+    { package: t.package, ...(t.version !== undefined && { version: t.version }) },
+    operator,
+  );
 }
 
 /**
@@ -286,35 +338,7 @@ export async function runPluginsImport(
     return await withCatalog(log, env, async (cli) => {
       const t = parsePluginsImportTarget(opts.target);
       const operator = { operator: true } as const;
-      const prepared =
-        t.kind === "file"
-          ? await cli.imports.prepare(
-              null,
-              new Uint8Array(await readFile(t.path)),
-              {
-                kind: "file",
-                ref: "upload",
-              },
-              operator,
-            )
-          : t.kind === "git"
-            ? await cli.catalog.importFromGit(
-                null,
-                {
-                  url: t.url,
-                  ...(t.ref !== undefined && { ref: t.ref }),
-                  ...(t.path !== undefined && { path: t.path }),
-                },
-                operator,
-              )
-            : await cli.imports.prepareNpm(
-                null,
-                {
-                  package: t.package,
-                  ...(t.version !== undefined && { version: t.version }),
-                },
-                operator,
-              );
+      const prepared = await prepareImportTarget(cli, t);
       io.stdout.write(`${describeReview(prepared.review).join("\n")}\n`);
       const revision = prepared.review.extension?.revision;
       if (

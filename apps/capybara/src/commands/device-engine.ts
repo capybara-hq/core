@@ -15,17 +15,22 @@ export interface DeviceEngineIo {
 
 const present = (on: boolean, yes: string, no: string) => (on ? yes : no);
 
+function describeImpact(sameEngine: boolean | undefined): string {
+  if (sameEngine === undefined) {
+    return "No record exists: this enrolls the measured Engine as the first one.";
+  }
+  if (sameEngine) {
+    return "The measured Engine is the enrolled one: the record keeps its engine identity.";
+  }
+  return "The measured Engine is a different Engine than the enrolled one: the record keeps its engine identity and takes the measured Engine's tag.";
+}
+
 /** The measured facts and the impact, as the operator confirms them: never a tag or an ID. */
 function describe(m: DeviceEngineMeasurement, state: DeviceEnginePairingState): string[] {
   const enrolled = state.enrolled
     ? `enrolled: ${state.mode}, generation ${state.generation}`
     : "not enrolled yet";
-  const impact =
-    m.sameEngine === undefined
-      ? "No record exists: this enrolls the measured Engine as the first one."
-      : m.sameEngine
-        ? "The measured Engine is the enrolled one: the record keeps its engine identity."
-        : "The measured Engine is a different Engine than the enrolled one: the record keeps its engine identity and takes the measured Engine's tag.";
+  const impact = describeImpact(m.sameEngine);
   return [
     "Measured device Engine:",
     `  mode: ${m.mode} (${enrolled})`,
