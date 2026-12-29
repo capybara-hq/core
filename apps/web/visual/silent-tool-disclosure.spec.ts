@@ -41,6 +41,20 @@ for (const [locale, messages] of [
         await page.setViewportSize({ width, height: 950 });
         await openInteractive(page, `/dev/ui/pages/${surface}`);
         for (const [tool, state] of states) {
+          if (surface === "org-security" && width === 390) {
+            const compact = page.locator('[data-part="compact-row"]').filter({
+              has: page.getByText(tool, { exact: true }),
+            });
+            const origin = messages.orgSecurity.extension;
+            await expect(compact.getByText(`${origin} · ${state}`, { exact: true })).toBeVisible();
+            for (const label of [
+              messages.orgSecurity.policy,
+              messages.orgSecurity.unattendedPolicy,
+            ]) {
+              await expect(compact.getByText(label, { exact: true })).toBeVisible();
+            }
+            continue;
+          }
           const row = page
             .getByText(tool, { exact: true })
             .locator("..")
