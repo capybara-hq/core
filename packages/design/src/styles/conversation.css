@@ -1283,6 +1283,7 @@ button.cb-tool-toggle:focus-visible {
   word-break: break-all;
 }
 .cb-tool-fold.cb-link-btn {
+  scroll-margin-block: var(--cb-space-1);
   display: flex;
   justify-content: center;
   gap: var(--cb-space-2);
@@ -1336,6 +1337,7 @@ button.cb-tool-toggle:focus-visible {
   outline-offset: 1px;
 }
 .cb-tool-output {
+  scroll-margin-block: var(--cb-space-1);
   margin: 0;
   padding: var(--cb-pad-default-y) var(--cb-pad-default-x);
   border-radius: var(--cb-radius-sm);

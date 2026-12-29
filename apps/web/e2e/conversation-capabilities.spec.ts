@@ -398,6 +398,47 @@ test("a policy hook: a denied tool row names the extension; a denied run shows t
   }
 });
 
+test("keyboard expansion of long tool output keeps the start readable and collapse reachable", async ({
+  page,
+}) => {
+  await signIn(page);
+  const agentId = await createAgent(page, await currentOrg(page), "Keyboard output");
+  await page.setViewportSize({ width: 320, height: 844 });
+  await newChat(page, agentId);
+  await send(
+    page,
+    `tool:Bash:${JSON.stringify({ command: "seq 1 100", description: "Count to 100" })}`,
+  );
+  await expectToolStatus(page, "Bash", "done");
+  const group = await toolStep(page, "Bash");
+  const command = group.getByRole("button", { name: /Count to 100/ });
+  if ((await command.getAttribute("aria-expanded")) === "false") await command.press("Enter");
+  await animationsDone(group);
+  const output = group.locator('[data-part="tool-output"]');
+  const fold = output.getByRole("button");
+  await fold.press("Enter");
+  await expect(output).toBeFocused();
+  await expect(output).toBeInViewport();
+  await expect(output).toHaveJSProperty("scrollTop", 0);
+  await expect
+    .poll(() =>
+      output.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        return document.elementFromPoint(box.left + box.width / 2, box.top + 8) === el;
+      }),
+    )
+    .toBe(true);
+  await page.keyboard.press("PageDown");
+  await expect.poll(() => output.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press("Tab");
+  await expect(fold).toBeFocused();
+  await expect(fold).toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect(fold).toBeFocused();
+  await expect(fold).toBeInViewport();
+});
+
 test("View all of an archived output; a model switch is logged and used", async ({ page }) => {
   await signIn(page);
   const orgId = await currentOrg(page);

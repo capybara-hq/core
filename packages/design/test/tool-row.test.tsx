@@ -422,6 +422,37 @@ describe("complete tool output", () => {
     expect(out?.textContent).not.toContain("row-4.");
   });
 
+  it.each([0, 1])("keeps the expanded output reachable for click detail %i", (detail) => {
+    const { container } = wrap(
+      <ToolRow
+        row={write({ kind: "read", status: "done", detail: { output: lines(100) } })}
+        open
+      />,
+      "en",
+    );
+    const out = container.querySelector<HTMLElement>('[data-part="tool-output"]');
+    if (!out) throw new Error("Expected tool output");
+    const gap = screen.getByRole("button", { name: "Show 94 hidden lines" });
+    vi.spyOn(out, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 320, 200));
+    const bounds = vi
+      .spyOn(gap, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 1600, 320, 28));
+    gap.scrollIntoView = vi.fn();
+    out.scrollIntoView = vi.fn();
+    out.scrollTop = 494;
+    gap.focus();
+    fireEvent.click(gap, { detail });
+    expect(document.activeElement).toBe(detail === 0 ? out : gap);
+    expect(out.scrollIntoView).toHaveBeenCalledTimes(detail === 0 ? 1 : 0);
+    expect(out.scrollTop).toBe(detail === 0 ? 0 : 494);
+    bounds.mockReturnValue(new DOMRect(0, -406, 320, 28));
+    gap.focus();
+    fireEvent.click(gap, { detail });
+    expect(gap.scrollIntoView).toHaveBeenCalledTimes(detail === 0 ? 1 : 0);
+    expect(document.activeElement).toBe(gap);
+    expect(gap.getAttribute("aria-expanded")).toBe("false");
+  });
+
   it("never claims a hidden count for a growing or archived prefix", () => {
     const view = (status: ToolRowData["status"], partial: boolean, n: number) => (
       <DesignProvider locale="en">

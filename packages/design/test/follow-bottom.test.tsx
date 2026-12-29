@@ -138,6 +138,29 @@ describe("useFollowBottom in a reversed scroller", () => {
     await vi.waitFor(() => expect(el.scrollTop).toBe(0));
   });
 
+  it.each([40, 200])(
+    "preserves a keyboard move %i px above the bottom before the scroll event",
+    async (distance) => {
+      mockReversedLayout();
+      vi.stubGlobal("CSS", { supports: () => true });
+      const r = render(<Thread n={10} />);
+      const el = r.getByTestId("s");
+      const output = document.createElement("pre");
+      output.dataset.part = "tool-output";
+      output.tabIndex = -1;
+      el.append(output);
+      el.scrollTop = -distance;
+      output.focus();
+      // The mutation observer runs before the pending scroll event.
+      await act(async () => {});
+      expect(el.scrollTop).toBe(-distance);
+      scrollTo(el, 0);
+      output.remove();
+      await act(async () => {});
+      expect(el.scrollTop).toBe(0);
+    },
+  );
+
   it("scrolled up, the visible content stays put without scroll anchoring", async () => {
     mockReversedLayout();
     vi.stubGlobal("CSS", { supports: () => false });

@@ -1,5 +1,6 @@
 import {
   type JSX,
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -75,6 +76,37 @@ function pausedCommand(el: HTMLElement, start: number): CommandAnchor | undefine
   return { start, line, top: geometry.top(offsets[line] ?? 0) };
 }
 
+function useFoldFocus(ref: RefObject<HTMLElement | null>, expanded: boolean, toggle: () => void) {
+  const keyboardToggle = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    const button = keyboardToggle.current;
+    keyboardToggle.current = null;
+    const output = ref.current;
+    if (!button || !output || button !== document.activeElement) return;
+    const bounds = button.getBoundingClientRect();
+    const viewport = output.getBoundingClientRect();
+    if (bounds.top >= viewport.top && bounds.bottom <= viewport.bottom) return;
+    if (expanded) {
+      // The disclosure moved below the last line. Start at the first line even
+      // if a wrapped preview was scrolled, with collapse next in the tab order.
+      output.scrollTop = 0;
+      // A bottom-anchored thread can otherwise hide the first lines above its top edge.
+      output.scrollIntoView({ block: "start", inline: "nearest" });
+      output.focus({ preventScroll: true });
+    } else {
+      // A wrapped tail can push the focused disclosure above the collapsed view.
+      button.scrollIntoView({ block: "nearest" });
+    }
+  }, [expanded, ref]);
+  return {
+    tabIndex: expanded ? -1 : undefined,
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      keyboardToggle.current = event.detail === 0 ? event.currentTarget : null;
+      toggle();
+    },
+  };
+}
+
 export type DetailViewportLabels = { expand?: string; collapse?: string };
 
 /**
@@ -133,6 +165,7 @@ export function DetailViewport({
     setOwn(!expanded);
     onChoice?.(!expanded);
   };
+  const fold = useFoldFocus(ref, gap && expanded, toggle);
   const [overflow, setOverflow] = useState(false);
   const id = useId();
   const onScroll = useTailFollow(ref, live, `${String(change)}:${expanded}`);
@@ -190,6 +223,7 @@ export function DetailViewport({
         className={className}
         data-part={part}
         data-viewport=""
+        tabIndex={fold.tabIndex}
         data-expanded={tall ? "" : undefined}
         data-live={live ? "" : undefined}
         onScroll={(event) => {
@@ -210,7 +244,7 @@ export function DetailViewport({
             type="button"
             aria-expanded={expanded}
             aria-controls={id}
-            onClick={toggle}
+            onClick={fold.onClick}
           >
             {expanded ? (labels?.collapse ?? t("tool.detailCollapse")) : preview.label}
           </button>
