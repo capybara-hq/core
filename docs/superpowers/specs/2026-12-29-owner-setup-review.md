@@ -47,3 +47,4 @@ request. Leave the ordinary fallback intact for clients without the hint.
   PostgreSQL under the existing lock. No change to the outbox or SDK.
 - Web consumes the HTTP API and uses design components and localized text.
   Existing design and permission checks continue to apply.
+- A format replaced before 0.1.0 gets no reader, job, CLI or upgrade note.
