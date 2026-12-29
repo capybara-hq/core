@@ -1,18 +1,18 @@
 import {
   type ConversationTarget,
   type LocalTargetReadCall,
-  parseLocalCommandCatalogObservation,
   parseLocalGoalObservation,
 } from "@capybara-hq/plugin-sdk";
 import { type LocalReadMethod, localReadOf } from "../../../device-access/local-read-person.js";
 import type { ChildCallback } from "../child-protocol.js";
-import { type CodecInvocation, codecValue } from "../codecs/index.js";
+import type { CodecInvocation } from "../codecs/index.js";
 import {
   LOCAL_READ_BYTES,
-  localReadFields,
-  parseBytes,
-  targetCodec,
-} from "../codecs/target-wire.js";
+  localReadInput,
+  parseReadCatalog,
+  supportsReadInput,
+} from "../codecs/local-read.js";
+import { parseBytes, targetCodec } from "../codecs/target-wire.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { SendFn } from "./types.js";
 
@@ -26,7 +26,9 @@ function readReply<T>(
     throw new IsolatedRpcError("invalid");
   try {
     const result = parse(parseBytes(bytes));
-    if (result !== undefined) return result;
+    // The child writes the normalized SDK result as compact JSON. A second
+    // encoding rejects duplicate members that JSON.parse would silently merge.
+    if (result !== undefined && bytes.equals(Buffer.from(JSON.stringify(result)))) return result;
   } catch {
     // Never reflect parser diagnostics that could include objective text.
   }
@@ -37,7 +39,7 @@ export function bindLocalReads(
   descriptor: Extract<ChildCallback, { kind: "conversation-target" }>,
   send: SendFn,
   extension: string,
-): Pick<ConversationTarget, "readLocalCommands" | "readLocalGoal"> {
+): Pick<ConversationTarget, "localReadInputV1" | "readLocalCommands" | "readLocalGoal"> {
   async function invoke<T>(
     method: LocalReadMethod,
     args: LocalTargetReadCall,
@@ -49,6 +51,7 @@ export function bindLocalReads(
       if (
         !scope ||
         scope.method !== method ||
+        args.method !== method ||
         scope.extension !== extension ||
         scope.signal !== signal ||
         scope.signal !== args.signal ||
@@ -62,7 +65,15 @@ export function bindLocalReads(
       return scope;
     };
     const { orgId, accountId, deviceId, conversationId } = check();
-    const fields = codecValue(localReadFields, { orgId, accountId, deviceId, conversationId });
+    const fields = localReadInput(method, {
+      orgId,
+      accountId,
+      deviceId,
+      conversationId,
+      method,
+      observation: args.observation,
+    });
+    if (!fields) throw new IsolatedRpcError("invalid");
     const checkLane = (codec: CodecInvocation<unknown, unknown>) => {
       check();
       const lane = codec.laneScope();
@@ -92,12 +103,18 @@ export function bindLocalReads(
       },
     );
   }
+  const commands = supportsReadInput(descriptor, "readLocalCommands");
+  const goal = supportsReadInput(descriptor, "readLocalGoal");
+  if (!commands && !goal) return {};
   return {
-    ...(descriptor.readLocalCommands && {
-      readLocalCommands: (args) =>
-        invoke("readLocalCommands", args, parseLocalCommandCatalogObservation),
+    localReadInputV1: Object.freeze({
+      ...(commands && { readLocalCommands: true as const }),
+      ...(goal && { readLocalGoal: true as const }),
     }),
-    ...(descriptor.readLocalGoal && {
+    ...(commands && {
+      readLocalCommands: (args) => invoke("readLocalCommands", args, parseReadCatalog),
+    }),
+    ...(goal && {
       readLocalGoal: (args) => invoke("readLocalGoal", args, parseLocalGoalObservation),
     }),
   };

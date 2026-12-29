@@ -1,5 +1,6 @@
 import type { StaticExtensionManifest } from "@capybara-hq/plugin-sdk";
 import type { IsolatedCapacity } from "../../../config/capacity-presets.js";
+import type { LocalReadScope } from "../../../device-access/local-read-person.js";
 import type { LinkedSignal } from "../../../linked-signal.js";
 import type { ViewerSnapshot } from "../../../ui/viewer-binding.js";
 import type { CapacityView, LaneBackend, SandboxStartOptions } from "../backend.js";
@@ -112,7 +113,8 @@ export interface Invocation {
   deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;
   /** Only a binary result is allowed. Recheck the live owner binding on receipt. */
-  localRead?: () => void;
+  localRead?: () => LocalReadScope;
+  confirmLocalReadGrant?: () => Promise<boolean>;
   target?: import("../target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig | ModelCredentialConfig;

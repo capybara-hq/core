@@ -104,8 +104,10 @@ async function executeFunctionInvocation<T>(params: {
       ),
     );
   const result = (await pending) as T;
+  if (scope.localRead && (await scope.confirmLocalReadGrant?.()) !== true)
+    throw new IsolatedRpcError("refused");
   if (
-    (scope.target || scope.channel || scope.localRead) &&
+    (scope.target || scope.channel) &&
     (!(await admitted.confirm?.()) || signal.aborted || admitted.signal.aborted)
   )
     throw new IsolatedRpcError("refused");
