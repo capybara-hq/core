@@ -376,3 +376,18 @@ it("refuses a symlinked ancestor and writable roots, including in a normal devic
     expect(read()).toBeDefined();
   }
 });
+
+for (const observation of ["pending", "session", "quiesced"]) {
+  it(`checks the descendant snapshot for a ${observation} launcher`, () => {
+    const { launcher, read } = fixture();
+    launcher({ observation, tracked: [], starts: {} });
+    expect(read()).toBeDefined();
+    launcher({ observation, tracked: [] });
+    expect(read()).toBeUndefined();
+    launcher({ observation, starts: {} });
+    expect(read()).toBeUndefined();
+    launcher({ observation });
+    if (observation === "pending") expect(read()).toBeDefined();
+    else expect(read()).toBeUndefined();
+  });
+}

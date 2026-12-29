@@ -223,7 +223,9 @@ function validPid(pid: unknown): pid is number {
 }
 
 function checkDescendants(h: Record<string, unknown>) {
-  if (h.tracked === undefined && h.starts === undefined) return;
+  // Only the initial pending record can precede track(). A completed scan
+  // persists both fields even when the process had no descendants.
+  if (h.observation === "pending" && h.tracked === undefined && h.starts === undefined) return;
   requireEvidence(Array.isArray(h.tracked) && new Set(h.tracked).size === h.tracked.length);
   requireEvidence(h.starts && typeof h.starts === "object" && !Array.isArray(h.starts));
   const starts = h.starts as Record<string, unknown>;
