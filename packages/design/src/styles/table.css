@@ -176,6 +176,24 @@
   font: inherit;
   cursor: pointer;
 }
+/* The full-height button touches the scrollport. Keep the ring inside vertically
+   and use the cell padding for clearance beside the label and arrow. */
+.cb-table-sort:focus-visible {
+  position: relative;
+  outline: none;
+}
+.cb-table-sort:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0 -4px;
+  border: 2px solid var(--cb-accent);
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .cb-table-sort:focus-visible::after {
+    border-color: Highlight;
+  }
+}
 .cb-table-arrow {
   display: inline-flex;
   visibility: hidden;
