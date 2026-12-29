@@ -241,3 +241,67 @@ test.describe("compact plugin summaries", () => {
     }
   });
 });
+
+test.describe("touch list controls on the web", () => {
+  test.use({ isMobile: true, hasTouch: true });
+
+  for (const width of [320, 390]) {
+    test(`filters and card actions keep their hit areas at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, memberRoute("agents"), "light");
+      const bar = page.locator("main .cb-list-compact-bar");
+      const group = bar.locator(".cb-segmented");
+      const search = bar.locator(".cb-list-compact-search");
+      const more = page.locator("main .cb-object-card-foot .cb-icon-btn").first();
+      await expect(group).toHaveCSS("height", "28px");
+      await expect(more).toHaveCSS("height", "28px");
+      const sides = await more.evaluate((button) => {
+        const r = button.getBoundingClientRect();
+        return [-21, 21].map((dx) =>
+          button.contains(document.elementFromPoint(r.x + r.width / 2 + dx, r.y + r.height / 2)),
+        );
+      });
+      expect(sides).toEqual([true, true]);
+      const field = await search.boundingBox();
+      const filter = await group.boundingBox();
+      if (!field || !filter) throw new Error("Missing list controls");
+      expect(filter.y >= field.y + field.height).toBe(width === 320);
+      const segment = group.locator(".cb-seg").nth(1);
+      await expect(segment).toHaveCSS("height", "44px");
+      await expect(segment).toHaveAttribute("aria-checked", "false");
+      await segment.tap({ position: { x: 5, y: 1 } });
+      await expect(segment).toHaveAttribute("data-state", "selected");
+
+      await open(page, memberRoute("conversations"), "dark");
+      const chips = page.locator("main .cb-scope-chip");
+      const chip = chips.nth(1);
+      await expect(chip).toHaveCSS("height", "28px");
+      // Preserve the facets when filtering the catalog's seeded initial page.
+      const facets = await chips.evaluateAll((buttons) =>
+        buttons.slice(1).map((button) => ({
+          kind: "agent",
+          agent: {
+            id: button.getAttribute("data-value"),
+            name: button.textContent,
+            profile: { avatar: { kind: "preset", id: "capybara" } },
+          },
+        })),
+      );
+      await page.route("**/api/**/conversations?*", (route) =>
+        route.fulfill({ json: { facets, conversations: [], next: null, total: 0 } }),
+      );
+      await expect(chip).toHaveAttribute("aria-checked", "false");
+      const box = await chip.boundingBox();
+      if (!box) throw new Error("Missing scope chip");
+      await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2 + 21);
+      await expect(chip).toHaveAttribute("aria-checked", "true");
+      await chip.press("ArrowLeft");
+      await expect(chips.first()).toHaveAttribute("aria-checked", "true");
+      if (width === 320) await expect(chips.last()).not.toBeInViewport({ ratio: 0.99 });
+      await chips.first().press("ArrowLeft");
+      await expect(chips.last()).toHaveAttribute("aria-checked", "true");
+      await expect(chips.last()).toBeFocused();
+      await expect(chips.last()).toBeInViewport({ ratio: 0.99 });
+    });
+  }
+});

@@ -265,3 +265,69 @@
     }
   }
 }
+
+@media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-shell], [data-native-nav]) .cb-template[data-template="ListPage"] {
+    --cb-list-surface: 28px;
+    --cb-list-slack: calc((var(--cb-touch-hit) - var(--cb-list-surface)) / 2);
+
+    & .cb-object-card-foot .cb-icon-btn {
+      position: relative;
+      min-width: var(--cb-list-surface);
+      width: var(--cb-list-surface);
+      height: var(--cb-list-surface);
+      margin-block: var(--cb-list-slack);
+    }
+    & .cb-object-card-foot .cb-icon-btn::after {
+      content: "";
+      position: absolute;
+      inset: 50% auto auto 50%;
+      transform: translate(-50%, -50%);
+      width: var(--cb-touch-hit);
+      height: var(--cb-touch-hit);
+    }
+
+    /* Leave room for touch correction near the first segment when the search wraps. */
+    & .cb-list-compact-bar:has(> .cb-segmented) {
+      row-gap: var(--cb-space-3);
+    }
+    & .cb-list-compact-search {
+      max-width: none;
+    }
+    & .cb-list-compact-bar > .cb-segmented {
+      height: var(--cb-list-surface);
+      margin-block: var(--cb-list-slack);
+      flex: 0 1 auto;
+      max-width: max-content;
+    }
+    & .cb-list-compact-bar > .cb-segmented > .cb-seg {
+      margin-block: calc(-1px - var(--cb-list-slack));
+      padding-inline: 10px;
+      font-size: var(--cb-type-small-size);
+    }
+    & .cb-list-compact-bar > .cb-segmented > .cb-seg::before,
+    & .cb-list-compact-bar > .cb-segmented > .cb-seg[data-state="selected"]::after {
+      inset: calc(var(--cb-list-slack) + 2px) 2px;
+    }
+    & .cb-scope-chip {
+      position: relative;
+      min-height: var(--cb-list-surface);
+      min-width: var(--cb-touch-hit);
+      margin-block: var(--cb-list-slack);
+      padding-inline: 10px;
+      font-size: var(--cb-type-small-size);
+      gap: 6px;
+    }
+    & .cb-scope-chip::after {
+      content: "";
+      position: absolute;
+      inset-inline: -1px;
+      top: 50%;
+      height: var(--cb-touch-hit);
+      transform: translateY(-50%);
+    }
+    & .cb-scope-chip:has(> .cb-avatar) {
+      padding-inline-start: 6px;
+    }
+  }
+}
