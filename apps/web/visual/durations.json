@@ -1,9 +1,11 @@
 {
+  "action-focus.interaction.spec.ts": 11,
   "admin-isolation.spec.ts": 26,
   "admin-overview.spec.ts": 10,
   "admin-permission-inventory.spec.ts": 11,
   "admin-retained-extensions.spec.ts": 6,
   "app-reauthentication.spec.ts": 6,
+  "band-header-focus.interaction.spec.ts": 7,
   "browser-kill-containment.spec.ts": 19,
   "callout.spec.ts": 6,
   "catalog.spec.ts": 100,
@@ -33,6 +35,7 @@
   "sidebar.interaction.spec.ts": 26,
   "silent-tool-disclosure.spec.ts": 18,
   "skeleton-alignment.spec.ts": 19,
+  "sort-outline.interaction.spec.ts": 7,
   "stream-rows.interaction.spec.ts": 6,
   "touch-toast.interaction.spec.ts": 5
 }
