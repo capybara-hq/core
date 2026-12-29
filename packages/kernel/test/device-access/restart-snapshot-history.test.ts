@@ -8,7 +8,10 @@ import {
   reboot,
   reserve,
   run,
+  withVisibleCursor,
 } from "./restart-snapshot-fixture.js";
+
+withVisibleCursor();
 
 const abandon = (snapshotId: string) =>
   host.db

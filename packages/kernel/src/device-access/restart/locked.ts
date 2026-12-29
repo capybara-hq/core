@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import type { DeviceOwner } from "../../devices/owner-consent.js";
 import type { OwnerLock } from "../../devices/owner-lock.js";
 import type { KernelDb } from "../../infra/database/kernel-db.js";
@@ -101,6 +102,7 @@ export async function provisionRestartCursor(host: RestartProjectionHost, target
 export async function readLockedRestartProjection(
   host: RestartProjectionHost,
   target: DeviceOwner,
+  requireVisibility = false,
 ) {
   const locked = await lockEnrollment(host, target);
   if (!locked) return;
@@ -115,6 +117,13 @@ export async function readLockedRestartProjection(
     .where("account_id", "=", accountId)
     .where("machine_id", "=", machineId)
     .where("service", "=", LOCAL_SERVICE)
+    // A writer whose trigger could not see this cursor has to finish before
+    // the first source read. Refuse even unrelated old writers and retry
+    // outside the transaction. Never wait while holding owner locks.
+    .$if(requireVisibility, (q) =>
+      q.where(sql<boolean>`current_setting('transaction_isolation')='read committed'
+      AND pg_snapshot_xmin(pg_current_snapshot())::text::bigint > writer_horizon`),
+    )
     .forUpdate()
     .executeTakeFirst();
   if (!cursor) return;

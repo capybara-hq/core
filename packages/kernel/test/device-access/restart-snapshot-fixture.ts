@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
-
 import { afterAll, beforeAll, expect } from "vitest";
 import {
   provisionRestartCursor,
@@ -10,6 +9,7 @@ import {
   readRestartSnapshot,
   reserveRestartSnapshot,
 } from "../../src/device-access/restart/snapshot.js";
+import { markRestartVisibility } from "../../src/device-access/restart/visibility.js";
 import type { DeviceOwner } from "../../src/devices/owner-consent.js";
 import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
@@ -43,15 +43,26 @@ beforeAll(async () => {
   await run(async () => {
     const db = host.db.db;
     await seedRestartWork(db, await seedRestartEnrollment(db));
-    await provisionRestartCursor(host, owner);
-    expect(await reserve()).toBeUndefined();
-    await db
-      .updateTable("device_restart_cursors")
-      .set({ authority_generation: generation })
-      .where("org_id", "=", "o")
-      .executeTakeFirstOrThrow();
   });
 });
+export function withVisibleCursor() {
+  beforeAll(async () => {
+    await run(async () => {
+      const db = host.db.db;
+      await provisionRestartCursor(host, owner);
+      expect(await reserve()).toBeUndefined();
+      await db
+        .updateTable("device_restart_cursors")
+        .set({ authority_generation: generation })
+        .where("org_id", "=", "o")
+        .executeTakeFirstOrThrow();
+    });
+    expect(await run(() => markRestartVisibility(host, owner))).toBe(true);
+  });
+}
+export function independent<T>(fn: () => Promise<T>) {
+  return kernel.app.get(TransactionHost).run(fn, { propagation: "requires_new" });
+}
 afterAll(async () => {
   await kernel?.close();
   await Promise.all([pg?.stop(), redis?.stop()]);

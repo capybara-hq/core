@@ -4242,6 +4242,7 @@ interface RestartLease extends RestartSnapshot {
 }
 
 export interface RestartCursor extends RestartEnrollment {
+  writer_horizon: ColumnType<string | null, undefined, string>;
   high_water: Int8;
   authority_generation: Int8;
 }

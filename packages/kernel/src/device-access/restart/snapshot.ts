@@ -123,7 +123,7 @@ export async function readRestartSnapshot(
   snapshotId: string,
   maxBytes: number,
 ) {
-  const p = await readLockedRestartProjection(host, owner);
+  const p = await readLockedRestartProjection(host, owner, true);
   if (!p) return;
   const db = host.db.db;
   const a = await active(db, p);
@@ -178,7 +178,7 @@ export async function reserveRestartSnapshot(
   owner: DeviceOwner,
   maxBytes: number,
 ) {
-  const p = await readLockedRestartProjection(host, owner);
+  const p = await readLockedRestartProjection(host, owner, true);
   if (!p) return;
   const db = host.db.db;
   const prior = await active(db, p);

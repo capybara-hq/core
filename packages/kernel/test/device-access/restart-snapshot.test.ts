@@ -24,7 +24,10 @@ import {
   reboot,
   reserve,
   run,
+  withVisibleCursor,
 } from "./restart-snapshot-fixture.js";
+
+withVisibleCursor();
 
 const attempts = () =>
   host.db
