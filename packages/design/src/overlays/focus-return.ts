@@ -12,7 +12,8 @@ function focusOrigin() {
     const id = menu.getAttribute("aria-labelledby");
     const trigger = id && document.getElementById(id);
     if (!trigger) break;
-    if (trigger.dataset.cbTrigger === "menu") return trigger;
+    if (trigger.dataset.cbTrigger === "menu" || trigger.hasAttribute("data-cb-menu-origin"))
+      return trigger;
     menu = trigger.closest('[data-cap-part="menu"]');
   }
   return active;

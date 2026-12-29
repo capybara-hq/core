@@ -4,6 +4,7 @@ import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConvMenu } from "../src/conversation/menu";
 import {
   Button,
   CommandPalette,
@@ -844,3 +845,34 @@ it.each([false, true])(
     await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
   },
 );
+
+it("returns keyboard focus to the compact shell action after dismissing its dialog", async () => {
+  const user = userEvent.setup();
+  function Actions() {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <ConvMenu
+          label="More"
+          trigger={<Button>More</Button>}
+          entries={[{ kind: "item", id: "add", label: "Add", onSelect: () => setOpen(true) }]}
+        />
+        {open && (
+          <Dialog open onOpenChange={setOpen} title="Add to set">
+            <input aria-label="Set" />
+          </Dialog>
+        )}
+      </>
+    );
+  }
+  zh(<Actions />);
+  const trigger = screen.getByRole("button", { name: "More" });
+  await user.tab();
+  await user.keyboard("{Enter}");
+  const add = await screen.findByRole("menuitem", { name: "Add" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(add));
+  await user.keyboard("{Enter}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox")));
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(trigger));
+});
