@@ -81,14 +81,89 @@ export function matchesTemplate(r: TemplateRow, query: string): boolean {
  */
 export function useTemplateSource(): (plugin: string | null, owner: OwnerSide) => string {
   const t = useTranslations("agents.templates.source");
-  return (plugin, owner) =>
-    plugin !== null
-      ? t("plugin", { plugin })
-      : owner.kind === "platform"
-        ? t("platform")
-        : owner.kind === "self"
-          ? t("org")
-          : t("orgNamed", { org: owner.name });
+  return (plugin, owner) => {
+    if (plugin !== null) return t("plugin", { plugin });
+    if (owner.kind === "platform") return t("platform");
+    if (owner.kind === "self") return t("org");
+    return t("orgNamed", { org: owner.name });
+  };
+}
+
+function buildTemplateCardMenu(args: {
+  owned: boolean;
+  hasDetail: boolean;
+  shareable: boolean;
+  sharePending: boolean;
+  href: string;
+  switchActions: ComponentAction[];
+  enable: ComponentAction | undefined;
+  usable: boolean;
+  labels: { edit: string; view: string; share: string; unshare: string; delete: string };
+  onToggleShare(next: boolean): void;
+  onDelete(): void;
+}): MenuItem[] {
+  const ownerItems: MenuItem[] = args.owned
+    ? [
+        { label: args.labels.edit, href: args.href },
+        ...(args.hasDetail
+          ? [
+              {
+                label: args.shareable ? args.labels.unshare : args.labels.share,
+                disabled: args.sharePending,
+                onSelect: () => args.onToggleShare(!args.shareable),
+              },
+            ]
+          : []),
+      ]
+    : [{ label: args.labels.view, href: args.href }];
+  const switchItems: MenuItem[] = args.switchActions
+    .filter((a) => a !== args.enable || args.usable)
+    .map((a) =>
+      a.href !== undefined
+        ? { label: a.label, href: a.href }
+        : {
+            label: a.label,
+            ...(a.danger === true && { danger: true }),
+            onSelect: a.onSelect ?? (() => {}),
+          },
+    );
+  return [
+    ...ownerItems,
+    ...switchItems.filter((m) => !isDanger(m)),
+    ...(args.owned ? [{ label: args.labels.delete, danger: true, onSelect: args.onDelete }] : []),
+    ...switchItems.filter(isDanger),
+  ];
+}
+
+function buildTemplateCardPrimary(args: {
+  usable: boolean;
+  createLabel: string;
+  onCreate(): void;
+  enable: ComponentAction | undefined;
+  askAction: { label: string; onSelect(): void; loading?: boolean } | undefined;
+}): { primary?: { label: string; onSelect(): void; loading?: boolean } } {
+  if (args.usable) {
+    return { primary: { label: args.createLabel, onSelect: args.onCreate } };
+  }
+  if (args.enable?.onSelect !== undefined) {
+    return {
+      primary: {
+        label: args.enable.label,
+        onSelect: args.enable.onSelect,
+        ...(args.enable.loading === true && { loading: true }),
+      },
+    };
+  }
+  if (args.askAction !== undefined) {
+    return {
+      primary: {
+        label: args.askAction.label,
+        onSelect: args.askAction.onSelect,
+        ...(args.askAction.loading && { loading: true }),
+      },
+    };
+  }
+  return {};
 }
 
 /**
@@ -162,37 +237,32 @@ export function TemplateCard({
       : null;
   const stateLabel = askRow !== null && askRow.action === undefined ? askRow.status : state?.label;
   const shareable = detail.data?.shareable === true;
-  const ownerItems: MenuItem[] = owned
-    ? [
-        { label: t("edit"), href },
-        ...(detail.data !== undefined
-          ? [
-              {
-                label: t(shareable ? "unshare" : "share"),
-                disabled: share.isPending,
-                onSelect: () => toggleShare(!shareable),
-              },
-            ]
-          : []),
-      ]
-    : [{ label: t("view"), href }];
-  const switchItems: MenuItem[] = switchActions
-    .filter((a) => a !== enable || usable)
-    .map((a) =>
-      a.href !== undefined
-        ? { label: a.label, href: a.href }
-        : {
-            label: a.label,
-            ...(a.danger === true && { danger: true }),
-            onSelect: a.onSelect ?? (() => {}),
-          },
-    );
-  const menu: MenuItem[] = [
-    ...ownerItems,
-    ...switchItems.filter((m) => !isDanger(m)),
-    ...(owned ? [{ label: t("delete"), danger: true, onSelect: () => setDeleting(true) }] : []),
-    ...switchItems.filter(isDanger),
-  ];
+  const menu = buildTemplateCardMenu({
+    owned,
+    hasDetail: detail.data !== undefined,
+    shareable,
+    sharePending: share.isPending,
+    href,
+    switchActions,
+    enable,
+    usable,
+    labels: {
+      edit: t("edit"),
+      view: t("view"),
+      share: t("share"),
+      unshare: t("unshare"),
+      delete: t("delete"),
+    },
+    onToggleShare: toggleShare,
+    onDelete: () => setDeleting(true),
+  });
+  const primary = buildTemplateCardPrimary({
+    usable,
+    createLabel: t("create"),
+    onCreate: () => setCreating(true),
+    enable,
+    askAction: askRow?.action,
+  });
   return (
     <>
       <ObjectCard
@@ -204,25 +274,7 @@ export function TemplateCard({
           t("version", { version: f.version }),
           ...(stateLabel !== undefined ? [{ label: stateLabel, tone: "warn" as const }] : []),
         ]}
-        {...(usable
-          ? { primary: { label: t("create"), onSelect: () => setCreating(true) } }
-          : enable?.onSelect !== undefined
-            ? {
-                primary: {
-                  label: enable.label,
-                  onSelect: enable.onSelect,
-                  ...(enable.loading === true && { loading: true }),
-                },
-              }
-            : askRow?.action !== undefined
-              ? {
-                  primary: {
-                    label: askRow.action.label,
-                    onSelect: askRow.action.onSelect,
-                    ...(askRow.action.loading && { loading: true }),
-                  },
-                }
-              : {})}
+        {...primary}
         menu={menu}
       />
       {creating ? (

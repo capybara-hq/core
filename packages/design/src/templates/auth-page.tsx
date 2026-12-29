@@ -98,37 +98,12 @@ export function AuthPage({
                   {title}
                 </Text>
               )}
-              {subtitle ? (
-                <Text tone="muted">{subtitle}</Text>
-              ) : loading?.subtitle ? (
-                <SkeletonText width="70%" />
-              ) : null}
+              {subtitle ? <Text tone="muted">{subtitle}</Text> : null}
+              {!subtitle && loading?.subtitle ? <SkeletonText width="70%" /> : null}
             </div>
-            {loading ? (
-              <Stack gap={16}>
-                <LoadingFields fields={loading.fields} />
-                {loading.note ?? null}
-                <Stack gap={8}>
-                  {loading.hint !== undefined ? (
-                    <Text variant="prose" tone="muted">
-                      {loading.hint}
-                    </Text>
-                  ) : null}
-                  {Array.from({ length: Math.max(0, loading.buttons ?? 1) }, (_, i) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
-                    <SkeletonBox key={i} part="prominent" />
-                  ))}
-                </Stack>
-              </Stack>
-            ) : resultTone ? (
-              children ? (
-                <div className="cb-auth-actions" data-part="auth-actions">
-                  {children}
-                </div>
-              ) : null
-            ) : (
-              children
-            )}
+            <AuthCardBody loading={loading} resultTone={resultTone}>
+              {children}
+            </AuthCardBody>
           </Card>
         </div>
         {footer ? <div className="cb-auth-footer">{footer}</div> : null}
@@ -152,4 +127,51 @@ export function AuthPage({
       {loading ? <SkeletonGroup label={title || t("table.loading")}>{page}</SkeletonGroup> : page}
     </div>
   );
+}
+
+function AuthCardBody({
+  loading,
+  resultTone,
+  children,
+}: {
+  loading?:
+    | {
+        fields: number | FieldShape[];
+        subtitle?: boolean;
+        note?: ReactNode;
+        hint?: string;
+        buttons?: number;
+      }
+    | undefined;
+  resultTone?: AuthResultTone | undefined;
+  children?: ReactNode;
+}) {
+  if (loading) {
+    return (
+      <Stack gap={16}>
+        <LoadingFields fields={loading.fields} />
+        {loading.note ?? null}
+        <Stack gap={8}>
+          {loading.hint !== undefined ? (
+            <Text variant="prose" tone="muted">
+              {loading.hint}
+            </Text>
+          ) : null}
+          {Array.from({ length: Math.max(0, loading.buttons ?? 1) }, (_, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
+            <SkeletonBox key={i} part="prominent" />
+          ))}
+        </Stack>
+      </Stack>
+    );
+  }
+  if (resultTone) {
+    if (!children) return null;
+    return (
+      <div className="cb-auth-actions" data-part="auth-actions">
+        {children}
+      </div>
+    );
+  }
+  return <>{children}</>;
 }

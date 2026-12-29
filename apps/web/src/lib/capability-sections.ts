@@ -49,7 +49,9 @@ export function fieldPoints(schema: JsonSchema | null | undefined): Record<strin
   for (const [key, node] of Object.entries(props)) {
     const hints = isObj(node) ? node["x-ui"] : undefined;
     const c = isObj(hints) ? hints.capability : undefined;
-    const ids = typeof c === "string" ? [c] : Array.isArray(c) ? c : [];
+    let ids: unknown[] = [];
+    if (typeof c === "string") ids = [c];
+    else if (Array.isArray(c)) ids = c;
     out[key] = [
       ...new Set(ids.filter((id): id is string => typeof id === "string" && POINT_ID_RE.test(id))),
     ];
@@ -78,13 +80,12 @@ export function capabilitySections(
   const only = provides.length === 1 ? (provides[0] as string) : undefined;
   for (const k of keys) {
     const ids = points[k] ?? [];
-    const own = !hinted
-      ? only === undefined
-        ? undefined
-        : byPoint.get(only)
-      : ids.length === 1
-        ? byPoint.get(ids[0] as string)
-        : undefined;
+    let own: string[] | undefined;
+    if (!hinted) {
+      own = only === undefined ? undefined : byPoint.get(only);
+    } else if (ids.length === 1) {
+      own = byPoint.get(ids[0] as string);
+    }
     if (own !== undefined) own.push(k);
     else config.push(k);
   }

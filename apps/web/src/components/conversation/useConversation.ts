@@ -708,7 +708,9 @@ export function useConversation(orgId: string, conversationId: string): Conversa
 
   // A single answer can reveal another request without changing the waiting phase.
   // Check both in one pass so a question that changes the phase costs one refresh.
-  const phase = state.waiting ? "waiting" : state.running ? "running" : "idle";
+  let phase = "idle";
+  if (state.waiting) phase = "waiting";
+  else if (state.running) phase = "running";
   const lastPhase = useRef<{
     id: string;
     phase: string;
@@ -746,16 +748,11 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       },
     );
   }, [qc, orgId, conversationId]);
-  const historyState: HistoryState | undefined =
-    events === undefined
-      ? undefined
-      : fromStart(events)
-        ? paged
-          ? "start"
-          : undefined
-        : earlier === "idle"
-          ? "more"
-          : earlier;
+  let historyState: HistoryState | undefined;
+  if (events !== undefined) {
+    if (fromStart(events)) historyState = paged ? "start" : undefined;
+    else historyState = earlier === "idle" ? "more" : earlier;
+  }
   const history = useMemo(
     () => (historyState === undefined ? undefined : { state: historyState, loadEarlier }),
     [historyState, loadEarlier],

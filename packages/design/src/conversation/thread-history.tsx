@@ -63,6 +63,26 @@ export function ThreadHistory({ state, onLoadEarlier }: ThreadHistoryProps): JSX
     );
   }
   const fail = state === "failed";
+  let dividerText: JSX.Element | string;
+  if (state === "start") {
+    dividerText = t("conv.historyStart");
+  } else if (fail) {
+    dividerText = (
+      <>
+        {t("conv.historyFailed")}
+        {" ·"}
+        <button type="button" className="cb-link-btn" data-tone="fail" onClick={onLoadEarlier}>
+          {t("conv.retry")}
+        </button>
+      </>
+    );
+  } else {
+    dividerText = (
+      <button type="button" className="cb-link-btn" onClick={onLoadEarlier}>
+        {t("conv.historyMore")}
+      </button>
+    );
+  }
   return (
     <div ref={edge} data-part="thread-history" data-state={state} className="cb-run-divider-wrap">
       <div
@@ -71,28 +91,7 @@ export function ThreadHistory({ state, onLoadEarlier }: ThreadHistoryProps): JSX
         role={fail ? "alert" : undefined}
       >
         <span className="cb-divider-rule" data-part="divider-rule" />
-        <span className="cb-run-divider-text">
-          {state === "start" ? (
-            t("conv.historyStart")
-          ) : fail ? (
-            <>
-              {t("conv.historyFailed")}
-              {" ·"}
-              <button
-                type="button"
-                className="cb-link-btn"
-                data-tone="fail"
-                onClick={onLoadEarlier}
-              >
-                {t("conv.retry")}
-              </button>
-            </>
-          ) : (
-            <button type="button" className="cb-link-btn" onClick={onLoadEarlier}>
-              {t("conv.historyMore")}
-            </button>
-          )}
-        </span>
+        <span className="cb-run-divider-text">{dividerText}</span>
         <span className="cb-divider-rule" data-part="divider-rule" />
       </div>
     </div>

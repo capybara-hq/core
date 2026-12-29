@@ -1,4 +1,5 @@
-import type { ModelRef, ToolView } from "./conversations";
+import type { ToolView } from "./conversations";
+import { parseTaskList } from "./process-rail";
 import { reportThreadOrder } from "./thread-order";
 import type { DividerData, TimelineEntry, TimelineSubagent, TimelineTool } from "./timeline";
 
@@ -275,280 +276,40 @@ function waits(o: OpenBlock): boolean {
   return o.block.steps.some((s) => s.kind === "subagent" && s.row.row.status === "waiting");
 }
 
-/**
- * Folds each stretch of a run into one `process` entry and orders the cards around it (spec §1–§5;
- * the rules are in this module's header). Pure: the timeline's entry objects are reused.
- */
-export function groupProcess(
-  entries: readonly TimelineEntry[],
-  run?: RunClockState,
-  planning?: boolean,
-): ThreadEntry[] {
-  const finishedTasks = new Set<string>();
-  for (const e of entries) if (e.kind === "background") finishedTasks.add(e.taskId);
+type CloseMode = "ended" | "live" | "notice";
 
-  const out: ThreadEntry[] = [];
-  const s: {
-    /** The block being filled, with what stands after it. */
-    open: OpenBlock | null;
-    /** Blocks since the last run row: the next run row settles those of its run (or of none). */
-    unsettled: ProcessEntry[];
-    /** The latest narration with no answer after it (the run's answer if it finishes so). */
-    unanswered: Entry<"prose"> | null;
-  } = {
-    open: null,
-    unsettled: [],
-    unanswered: null,
-  };
-  /** Run → its pinned cards by (plugin, view) and the block that shows them. */
-  const pinnedOf = new Map<string, { block: ProcessEntry; cards: Map<string, Entry<"card">> }>();
-  const usedKeys = new Set<string>();
+type GroupContext = {
+  finishedTasks: Set<string>;
+  out: ThreadEntry[];
+  open: OpenBlock | null;
+  unsettled: ProcessEntry[];
+  unanswered: Entry<"prose"> | null;
+  pinnedOf: Map<string, { block: ProcessEntry; cards: Map<string, Entry<"card">> }>;
+  usedKeys: Set<string>;
+  ownLists: Map<ProcessEntry, Entry<"card">[]>;
+};
 
-  const noteRun = (b: ProcessEntry, e: TimelineEntry) => {
-    if (b.runId !== null) return;
-    const runId = runIdOf(e);
-    if (runId !== null) b.runId = runId;
-  };
-  /** A key both a draft and its logged step give (made unique when a step opens two blocks). */
-  const blockKey = (first: TimelineEntry) => {
-    const base = `p${stepKeyOf(first) ?? first.key}`;
-    let key = base;
-    for (let n = 2; usedKeys.has(key); n++) key = `${base}:${n}`;
-    usedKeys.add(key);
-    return key;
-  };
-  const ensure = (first: TimelineEntry): OpenBlock => {
-    if (s.open === null) {
-      s.open = {
-        block: {
-          kind: "process",
-          key: blockKey(first),
-          runId: null,
-          state: "running",
-          steps: [],
-          pinned: [],
-          durationMs: null,
-          clock: null,
-          backgroundRunning: 0,
-          taskLists: { cards: [], latest: null },
-        },
-        blocking: [],
-      };
-    }
-    noteRun(s.open.block, first);
-    return s.open;
-  };
-  const addStep = (e: TimelineEntry, step: ProcessStep) => ensure(e).block.steps.push(step);
-  /**
-   * Closes the open block: `ended` when its stretch is over, `live` when the run still goes on past
-   * it (a streaming answer, a pending message, an `event` entry, or the end of the timeline). A notice
-   * ends the stretch while preserving any ongoing wait.
-   */
-  const close = (how: "ended" | "live" | "notice") => {
-    const o = s.open;
-    if (o === null) return;
-    s.open = null;
-    const b = o.block;
-    b.state = how !== "ended" && waits(o) ? "waiting" : how === "live" ? "running" : "finished";
-    b.backgroundRunning = toolsOf(b).filter(
-      (t) =>
-        t.background?.taskId != null &&
-        t.row.status === "done" &&
-        !finishedTasks.has(t.background.taskId),
-    ).length;
-    out.push(b, ...o.blocking);
-    s.unsettled.push(b);
-  };
-  /** A blocking card: after the open block, else at its place. */
-  const outside = (e: Blocking) => {
-    if (s.open === null) out.push(e);
-    else s.open.blocking.push(e);
-  };
-  /**
-   * What the run does not wait for ends the block at its place (spec §4); adjacent handoffs and
-   * reveals share one pending entry. A burst's outputs stay together: the timeline puts them after
-   * their group, before the next step's entries.
-   */
-  const event = (e: Entry<"files" | "card" | "handoff" | "reveal">) => {
-    close("live");
-    if (e.kind !== "handoff" && e.kind !== "reveal") {
-      out.push(e);
-      return;
-    }
-    const last = out.at(-1);
-    if (last?.kind === "pending") last.items.push(e);
-    else out.push({ kind: "pending", key: `pending:${e.key}`, items: [e] });
-  };
-  /** Each block's own task-list cards, in log order (spread over the run's blocks after the pass). */
-  const ownLists = new Map<ProcessEntry, Entry<"card">[]>();
-  const pin = (e: Entry<"card">) => {
-    const b = ensure(e).block;
-    if (parseTaskList(e.text) !== null) {
-      const own = ownLists.get(b) ?? [];
-      own.push(e);
-      ownLists.set(b, own);
-    }
-    const runId = b.runId;
-    if (runId === null) {
-      // no run named yet: the latest per (plugin, view) on this block alone
-      const i = b.pinned.findIndex((c) => c.plugin === e.plugin && c.view === e.view);
-      if (i < 0) b.pinned.push(e);
-      else b.pinned[i] = e;
-      return;
-    }
-    let p = pinnedOf.get(runId);
-    if (p === undefined) {
-      p = { block: b, cards: new Map() };
-      pinnedOf.set(runId, p);
-    }
-    if (p.block !== b) {
-      p.block.pinned = [];
-      p.block = b;
-    }
-    // a Map keeps a key's first-seen position when its value is replaced
-    p.cards.set(`${e.plugin}\u0000${e.view}`, e);
-    b.pinned = [...p.cards.values()];
-  };
+function noteRun(b: ProcessEntry, e: TimelineEntry): void {
+  if (b.runId !== null) return;
+  const runId = runIdOf(e);
+  if (runId !== null) b.runId = runId;
+}
 
-  for (const e of entries) {
-    switch (e.kind) {
-      case "thinking":
-      case "tools":
-      case "network-facts":
-        addStep(e, e);
-        break;
-      case "prose":
-        if (e.narration) {
-          addStep(e, { kind: "narration", key: e.key, text: e.text, streaming: e.streaming });
-          if (e.text.trim() !== "") s.unanswered = e;
-        } else {
-          if (e.text.trim() !== "") s.unanswered = null;
-          if (s.open !== null) noteRun(s.open.block, e);
-          close(e.streaming ? "live" : "ended");
-          out.push(e);
-        }
-        break;
-      case "subagents": {
-        const only = e.rows.length === 1 ? e.rows[0] : undefined;
-        if (only !== undefined && only.row.background === false) {
-          addStep(e, { kind: "subagent", key: e.key, row: only });
-        } else {
-          close("ended");
-          out.push(e);
-        }
-        break;
-      }
-      case "divider":
-        if (s.open !== null && (e.divider === "fallback" || e.divider === "compacted")) {
-          const { kind: _kind, key: _key, ...divider } = e;
-          addStep(e, { kind: "note", key: e.key, note: e.divider, divider });
-        } else {
-          // a compaction's outcome or a person's switch stands between runs: it ends the block
-          if (e.divider !== "fallback" && e.divider !== "compacted") close("ended");
-          out.push(e);
-        }
-        break;
-      case "card":
-        if (e.placement === "process") addStep(e, e);
-        else if (e.placement === "pinned") pin(e);
-        else event(e);
-        break;
-      case "approval":
-      case "question":
-      case "connect":
-      case "device-code":
-      case "subagent-wait":
-        if (s.open !== null && folds(e, s.open.block))
-          addStep(e, { kind: "decided", key: e.key, entry: e });
-        else outside(e);
-        break;
-      case "handoff":
-      case "reveal":
-      case "files":
-        event(e);
-        break;
-      case "background":
-      case "delivery":
-        close("notice");
-        out.push(e);
-        break;
-      case "run": {
-        if (s.open !== null) {
-          s.open.block.runId ??= e.runId;
-          close("ended");
-        }
-        // every block of the run takes its end; the last one also its working time
-        const mine = s.unsettled.filter((b) => b.runId === null || b.runId === e.runId);
-        s.unsettled = [];
-        for (const b of mine) {
-          b.runId ??= e.runId;
-          b.state = e.status === "ok" ? "finished" : e.status;
-        }
-        const last = mine.at(-1);
-        if (last !== undefined) last.durationMs = e.durationMs;
-        // a finished run with no answer after its last narration: that narration is its answer
-        const promoted = s.unanswered;
-        s.unanswered = null;
-        if (
-          e.status === "ok" &&
-          promoted !== null &&
-          (promoted.step === undefined || e.runId === null || promoted.step.runId === e.runId)
-        ) {
-          out.push({ ...promoted, key: `${promoted.key}:answer`, narration: false });
-        }
-        out.push(e);
-        break;
-      }
-      case "user":
-        close(e.pending === true ? "live" : "ended");
-        out.push(e);
-        break;
-      case "task":
-      case "skill-report":
-      case "external-request":
-      case "external-notice":
-        close("ended");
-        out.push(e);
-        break;
-      default: {
-        const never: never = e;
-        out.push(never);
-      }
-    }
-  }
-  close("live");
+function nextBlockKey(usedKeys: Set<string>, first: TimelineEntry): string {
+  const base = `p${stepKeyOf(first) ?? first.key}`;
+  let key = base;
+  for (let n = 2; usedKeys.has(key); n++) key = `${base}:${n}`;
+  usedKeys.add(key);
+  return key;
+}
 
-  // The model plans the next step (spec §1.3, the planning row): the latest block ends in the
-  // capybara while it is the run's live tail. At the start of a stretch, a block of its own
-  // stands at the end before its first step.
-  if (planning === true) {
-    const at = out.findLastIndex((e) => e.kind === "process");
-    const last = at < 0 ? undefined : (out[at] as ProcessEntry);
-    const runId = run?.runId ?? null;
-    const tail =
-      last !== undefined &&
-      last.state === "running" &&
-      (runId === null || last.runId === null || last.runId === runId) &&
-      out.slice(at + 1).every((e) => !ENDS_TAIL.has(e.kind));
-    if (last !== undefined && tail) last.planning = true;
-    else {
-      // the key the next step's block will take (`p<runId>:<step>`), so that block replaces this
-      // one in place when its first step lands
-      let next = 0;
-      for (const e of entries) {
-        const at =
-          e.kind === "thinking" ||
-          e.kind === "prose" ||
-          e.kind === "tools" ||
-          e.kind === "subagents"
-            ? e.step
-            : undefined;
-        if (at !== undefined && at.runId === runId) next = Math.max(next, at.step + 1);
-      }
-      out.push({
+function ensureOpenBlock(ctx: GroupContext, first: TimelineEntry): OpenBlock {
+  if (ctx.open === null) {
+    ctx.open = {
+      block: {
         kind: "process",
-        key: runId === null ? "pnext:planning" : `p${runId}:${next}`,
-        runId,
+        key: nextBlockKey(ctx.usedKeys, first),
+        runId: null,
         state: "running",
         steps: [],
         pinned: [],
@@ -556,24 +317,264 @@ export function groupProcess(
         clock: null,
         backgroundRunning: 0,
         taskLists: { cards: [], latest: null },
-        planning: true,
-      });
+      },
+      blocking: [],
+    };
+  }
+  noteRun(ctx.open.block, first);
+  return ctx.open;
+}
+
+function addBlockStep(ctx: GroupContext, e: TimelineEntry, step: ProcessStep): void {
+  ensureOpenBlock(ctx, e).block.steps.push(step);
+}
+
+function closedBlockState(how: CloseMode, o: OpenBlock): ProcessEntry["state"] {
+  if (how !== "ended" && waits(o)) return "waiting";
+  return how === "live" ? "running" : "finished";
+}
+
+function closeOpenBlock(ctx: GroupContext, how: CloseMode): void {
+  const o = ctx.open;
+  if (o === null) return;
+  ctx.open = null;
+  const b = o.block;
+  b.state = closedBlockState(how, o);
+  b.backgroundRunning = toolsOf(b).filter(
+    (t) =>
+      t.background?.taskId != null &&
+      t.row.status === "done" &&
+      !ctx.finishedTasks.has(t.background.taskId),
+  ).length;
+  ctx.out.push(b, ...o.blocking);
+  ctx.unsettled.push(b);
+}
+
+function pushOutside(ctx: GroupContext, e: Blocking): void {
+  if (ctx.open === null) ctx.out.push(e);
+  else ctx.open.blocking.push(e);
+}
+
+function pushEventEntry(
+  ctx: GroupContext,
+  e: Entry<"files" | "card" | "handoff" | "reveal">,
+): void {
+  closeOpenBlock(ctx, "live");
+  if (e.kind !== "handoff" && e.kind !== "reveal") {
+    ctx.out.push(e);
+    return;
+  }
+  const last = ctx.out.at(-1);
+  if (last?.kind === "pending") last.items.push(e);
+  else ctx.out.push({ kind: "pending", key: `pending:${e.key}`, items: [e] });
+}
+
+function pinCard(ctx: GroupContext, e: Entry<"card">): void {
+  const b = ensureOpenBlock(ctx, e).block;
+  if (parseTaskList(e.text) !== null) {
+    const own = ctx.ownLists.get(b) ?? [];
+    own.push(e);
+    ctx.ownLists.set(b, own);
+  }
+  const runId = b.runId;
+  if (runId === null) {
+    const i = b.pinned.findIndex((c) => c.plugin === e.plugin && c.view === e.view);
+    if (i < 0) b.pinned.push(e);
+    else b.pinned[i] = e;
+    return;
+  }
+  let p = ctx.pinnedOf.get(runId);
+  if (p === undefined) {
+    p = { block: b, cards: new Map() };
+    ctx.pinnedOf.set(runId, p);
+  }
+  if (p.block !== b) {
+    p.block.pinned = [];
+    p.block = b;
+  }
+  // a Map keeps a key's first-seen position when its value is replaced
+  p.cards.set(`${e.plugin}\u0000${e.view}`, e);
+  b.pinned = [...p.cards.values()];
+}
+
+function foldRunEntry(ctx: GroupContext, e: Entry<"run">): void {
+  if (ctx.open !== null) {
+    ctx.open.block.runId ??= e.runId;
+    closeOpenBlock(ctx, "ended");
+  }
+  // every block of the run takes its end; the last one also its working time
+  const mine = ctx.unsettled.filter((b) => b.runId === null || b.runId === e.runId);
+  ctx.unsettled = [];
+  for (const b of mine) {
+    b.runId ??= e.runId;
+    b.state = e.status === "ok" ? "finished" : e.status;
+  }
+  const last = mine.at(-1);
+  if (last !== undefined) last.durationMs = e.durationMs;
+  // a finished run with no answer after its last narration: that narration is its answer
+  const promoted = ctx.unanswered;
+  ctx.unanswered = null;
+  if (
+    e.status === "ok" &&
+    promoted !== null &&
+    (promoted.step === undefined || e.runId === null || promoted.step.runId === e.runId)
+  ) {
+    ctx.out.push({ ...promoted, key: `${promoted.key}:answer`, narration: false });
+  }
+  ctx.out.push(e);
+}
+
+function foldProseEntry(ctx: GroupContext, e: Entry<"prose">): void {
+  if (e.narration) {
+    addBlockStep(ctx, e, { kind: "narration", key: e.key, text: e.text, streaming: e.streaming });
+    if (e.text.trim() !== "") ctx.unanswered = e;
+    return;
+  }
+  if (e.text.trim() !== "") ctx.unanswered = null;
+  if (ctx.open !== null) noteRun(ctx.open.block, e);
+  closeOpenBlock(ctx, e.streaming ? "live" : "ended");
+  ctx.out.push(e);
+}
+
+function foldDividerEntry(ctx: GroupContext, e: Entry<"divider">): void {
+  if (ctx.open !== null && (e.divider === "fallback" || e.divider === "compacted")) {
+    const { kind: _kind, key: _key, ...divider } = e;
+    addBlockStep(ctx, e, { kind: "note", key: e.key, note: e.divider, divider });
+    return;
+  }
+  if (e.divider !== "fallback" && e.divider !== "compacted") closeOpenBlock(ctx, "ended");
+  ctx.out.push(e);
+}
+
+function foldSubagentsEntry(ctx: GroupContext, e: Entry<"subagents">): void {
+  const only = e.rows.length === 1 ? e.rows[0] : undefined;
+  if (only !== undefined && only.row.background === false) {
+    addBlockStep(ctx, e, { kind: "subagent", key: e.key, row: only });
+    return;
+  }
+  closeOpenBlock(ctx, "ended");
+  ctx.out.push(e);
+}
+
+function foldTimelineEntry(ctx: GroupContext, e: TimelineEntry): void {
+  switch (e.kind) {
+    case "thinking":
+    case "tools":
+    case "network-facts":
+      addBlockStep(ctx, e, e);
+      return;
+    case "prose":
+      foldProseEntry(ctx, e);
+      return;
+    case "subagents":
+      foldSubagentsEntry(ctx, e);
+      return;
+    case "divider":
+      foldDividerEntry(ctx, e);
+      return;
+    case "card":
+      if (e.placement === "process") addBlockStep(ctx, e, e);
+      else if (e.placement === "pinned") pinCard(ctx, e);
+      else pushEventEntry(ctx, e);
+      return;
+    case "approval":
+    case "question":
+    case "connect":
+    case "device-code":
+    case "subagent-wait":
+      if (ctx.open !== null && folds(e, ctx.open.block)) {
+        addBlockStep(ctx, e, { kind: "decided", key: e.key, entry: e });
+      } else {
+        pushOutside(ctx, e);
+      }
+      return;
+    case "handoff":
+    case "reveal":
+    case "files":
+      pushEventEntry(ctx, e);
+      return;
+    case "background":
+    case "delivery":
+      closeOpenBlock(ctx, "notice");
+      ctx.out.push(e);
+      return;
+    case "run":
+      foldRunEntry(ctx, e);
+      return;
+    case "user":
+      closeOpenBlock(ctx, e.pending === true ? "live" : "ended");
+      ctx.out.push(e);
+      return;
+    case "task":
+    case "skill-report":
+    case "external-request":
+    case "external-notice":
+      closeOpenBlock(ctx, "ended");
+      ctx.out.push(e);
+      return;
+    default: {
+      const never: never = e;
+      ctx.out.push(never);
     }
   }
+}
 
-  // the going run's clock on its latest block, while that block is live (spec §1.3)
-  if (run !== undefined && run.runId !== null) {
-    const last = out.findLast((e): e is ProcessEntry => e.kind === "process");
-    if (
-      last !== undefined &&
-      (last.runId === run.runId || last.runId === null) &&
-      (last.state === "running" || last.state === "waiting")
-    )
-      last.clock = { workedMs: run.workedMs, resumedAt: run.resumedAt };
+function applyPlanningBlock(
+  out: ThreadEntry[],
+  entries: readonly TimelineEntry[],
+  run: RunClockState | undefined,
+): void {
+  const at = out.findLastIndex((e) => e.kind === "process");
+  const last = at < 0 ? undefined : (out[at] as ProcessEntry);
+  const runId = run?.runId ?? null;
+  const tail =
+    last !== undefined &&
+    last.state === "running" &&
+    (runId === null || last.runId === null || last.runId === runId) &&
+    out.slice(at + 1).every((e) => !ENDS_TAIL.has(e.kind));
+  if (last !== undefined && tail) {
+    last.planning = true;
+    return;
   }
+  let next = 0;
+  for (const e of entries) {
+    const step =
+      e.kind === "thinking" || e.kind === "prose" || e.kind === "tools" || e.kind === "subagents"
+        ? e.step
+        : undefined;
+    if (step !== undefined && step.runId === runId) next = Math.max(next, step.step + 1);
+  }
+  out.push({
+    kind: "process",
+    key: runId === null ? "pnext:planning" : `p${runId}:${next}`,
+    runId,
+    state: "running",
+    steps: [],
+    pinned: [],
+    durationMs: null,
+    clock: null,
+    backgroundRunning: 0,
+    taskLists: { cards: [], latest: null },
+    planning: true,
+  });
+}
 
-  // Each block sees its run's task lists up to its own end; the run's latest decides which
-  // sections are done.
+function attachRunClock(out: ThreadEntry[], run: RunClockState | undefined): void {
+  if (run === undefined || run.runId === null) return;
+  const last = out.findLast((e): e is ProcessEntry => e.kind === "process");
+  if (
+    last !== undefined &&
+    (last.runId === run.runId || last.runId === null) &&
+    (last.state === "running" || last.state === "waiting")
+  ) {
+    last.clock = { workedMs: run.workedMs, resumedAt: run.resumedAt };
+  }
+}
+
+function propagateTaskLists(
+  out: ThreadEntry[],
+  ownLists: Map<ProcessEntry, Entry<"card">[]>,
+): void {
   const runLists = new Map<string, Entry<"card">[]>();
   const blocksOut = out.filter((e): e is ProcessEntry => e.kind === "process");
   for (const b of blocksOut) {
@@ -585,8 +586,9 @@ export function groupProcess(
   for (const b of blocksOut) {
     if (b.runId !== null) b.taskLists.latest = runLists.get(b.runId)?.at(-1) ?? null;
   }
+}
 
-  // A stopped or failed run's pinned cards stand outside, right after their block (spec §4).
+function releaseStoppedPinned(out: ThreadEntry[]): ThreadEntry[] {
   const result: ThreadEntry[] = [];
   for (const e of out) {
     result.push(e);
@@ -599,164 +601,49 @@ export function groupProcess(
       e.pinned = [];
     }
   }
+  return result;
+}
+
+/**
+ * Folds each stretch of a run into one `process` entry and orders the cards around it (spec §1–§5;
+ * the rules are in this module's header). Pure: the timeline's entry objects are reused.
+ */
+export function groupProcess(
+  entries: readonly TimelineEntry[],
+  run?: RunClockState,
+  planning?: boolean,
+): ThreadEntry[] {
+  const finishedTasks = new Set<string>();
+  for (const e of entries) if (e.kind === "background") finishedTasks.add(e.taskId);
+
+  const ctx: GroupContext = {
+    finishedTasks,
+    out: [],
+    open: null,
+    unsettled: [],
+    unanswered: null,
+    pinnedOf: new Map(),
+    usedKeys: new Set(),
+    ownLists: new Map(),
+  };
+
+  for (const e of entries) foldTimelineEntry(ctx, e);
+  closeOpenBlock(ctx, "live");
+
+  if (planning === true) applyPlanningBlock(ctx.out, entries, run);
+  attachRunClock(ctx.out, run);
+  propagateTaskLists(ctx.out, ctx.ownLists);
+
+  const result = releaseStoppedPinned(ctx.out);
   reportThreadOrder(result);
   return result;
 }
 
-// ── The rail: its rows and its sections ─────────────────────────────────────
-
-type Extra = Extract<ProcessStep, { kind: "network-facts" | "card" }>;
-
-/** One rail row: a step, with the process cards and network facts of its calls under it. */
-export type RailItem =
-  | { kind: "thinking"; key: string; e: Extract<ProcessStep, { kind: "thinking" }> }
-  | { kind: "narration"; key: string; text: string }
-  | { kind: "tool"; key: string; tools: TimelineTool[]; extras: Extra[] }
-  | { kind: "subagent"; key: string; row: TimelineSubagent }
-  | { kind: "note"; key: string; step: Extract<ProcessStep, { kind: "note" }> }
-  | { kind: "decided"; key: string; e: Folded }
-  | { kind: "extra"; key: string; extra: Extra };
-
-/**
- * A block's steps as rail rows: one per model step's tool calls (a `tools` entry runs on across
- * steps, so it is split where the step changes; the row's key is its first call's); a process
- * card or a network fact goes under the step of the call that made it; thinking the model does
- * not show is left out. `byCall`: each call's row.
- */
-export function railItems(
-  b: ProcessEntry,
-  reasoningOf: (m: ModelRef) => boolean | undefined,
-): { items: RailItem[]; byCall: Map<string, Extract<RailItem, { kind: "tool" }>> } {
-  const items: RailItem[] = [];
-  const byCall = new Map<string, Extract<RailItem, { kind: "tool" }>>();
-  for (const s of b.steps) {
-    switch (s.kind) {
-      case "thinking":
-        if (s.model === null || reasoningOf(s.model) !== false)
-          items.push({ kind: "thinking", key: s.key, e: s });
-        break;
-      case "narration":
-        items.push({ kind: "narration", key: s.key, text: s.text });
-        break;
-      case "tools": {
-        let item: Extract<RailItem, { kind: "tool" }> | null = null;
-        let at: string | null = null;
-        for (const r of s.rows) {
-          const step = r.step === undefined ? `call:${r.callId}` : `${r.step.runId}:${r.step.step}`;
-          if (item === null || step !== at) {
-            item = { kind: "tool", key: `tool:${r.row.id}`, tools: [], extras: [] };
-            at = step;
-            items.push(item);
-          }
-          item.tools.push(r);
-          byCall.set(r.callId, item);
-        }
-        break;
-      }
-      case "network-facts":
-      case "card": {
-        const at = byCall.get(s.callId);
-        if (at !== undefined) at.extras.push(s);
-        else items.push({ kind: "extra", key: s.key, extra: s });
-        break;
-      }
-      case "subagent":
-        items.push({ kind: "subagent", key: s.key, row: s.row });
-        break;
-      case "note":
-        items.push({ kind: "note", key: s.key, step: s });
-        break;
-      case "decided":
-        items.push({ kind: "decided", key: s.key, e: s.entry });
-        break;
-    }
-  }
-  return { items, byCall };
-}
-
-/** One item of a task list: its words (Markdown emphasis removed) and whether it is checked. */
-export type TaskListItem = { label: string; done: boolean };
-
-const TASK_LINE = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/;
-
-/**
- * The task list in a pinned card's Markdown (`- [x] done`, `- [ ] open`, as the todo plugin writes
- * it), or null when the text holds none. The words lose their emphasis marks and an in-progress
- * suffix, so an item reads the same while it runs and once done.
- */
-export function parseTaskList(text: string | undefined): TaskListItem[] | null {
-  if (text === undefined) return null;
-  const items: TaskListItem[] = [];
-  for (const line of text.split("\n")) {
-    const m = TASK_LINE.exec(line);
-    if (m === null) continue;
-    const label = (m[2] ?? "")
-      .replace(/\*\*|__|~~/g, "")
-      .replace(/\s*\(in progress\)\s*$/i, "")
-      .trim();
-    if (label !== "") items.push({ label, done: m[1] !== " " });
-  }
-  return items.length > 0 ? items : null;
-}
-
-/** A stretch of the rail run under one task list item (#924). */
-export type RailSection = {
-  /** The first item's key, prefixed: stable while the section grows. */
-  key: string;
-  /**
-   * The item that was current (the list's first unchecked one) when the steps ran: its words and
-   * whether the run's latest list has it done; null before the run's first list, or while no item
-   * was open.
-   */
-  task: { index: number; label: string; done: boolean } | null;
-  items: RailItem[];
-  /** The index of the section's first item among the block's rail items. */
-  start: number;
-};
-
-/**
- * The rail's items cut into sections by the task list that was current when each ran: the latest
- * task-list card before the step (a list written by a step applies from the next step on, so the
- * step that marks an item done stays in that item's section). A block with no list is one
- * section with no task.
- */
-export function sectionRail(
-  items: readonly RailItem[],
-  lists: ProcessEntry["taskLists"],
-): RailSection[] {
-  const inBlock = new Set<string>();
-  for (const it of items) if (it.kind === "tool") for (const t of it.tools) inBlock.add(t.callId);
-  // lists written before the block apply from its start; the block's own after their step
-  let current: TaskListItem[] | null = null;
-  const written = new Map<string, TaskListItem[]>();
-  for (const c of lists.cards) {
-    const parsed = parseTaskList(c.text);
-    if (parsed === null) continue;
-    if (inBlock.has(c.callId)) written.set(c.callId, parsed);
-    else current = parsed;
-  }
-  const latest = parseTaskList(lists.latest?.text);
-  const sections: RailSection[] = [];
-  items.forEach((it, i) => {
-    const index = current === null ? -1 : current.findIndex((x) => !x.done);
-    const last = sections.at(-1);
-    if (last === undefined || (last.task?.index ?? -1) !== index) {
-      const now = index < 0 ? undefined : current?.[index];
-      const end = index < 0 ? undefined : latest?.[index];
-      sections.push({
-        key: `section:${it.key}`,
-        task:
-          now === undefined
-            ? null
-            : { index, label: end?.label ?? now.label, done: end?.done ?? false },
-        items: [],
-        start: i,
-      });
-    }
-    sections.at(-1)?.items.push(it);
-    if (it.kind === "tool") {
-      for (const t of it.tools) current = written.get(t.callId) ?? current;
-    }
-  });
-  return sections;
-}
+export {
+  parseTaskList,
+  type RailItem,
+  type RailSection,
+  railItems,
+  sectionRail,
+  type TaskListItem,
+} from "./process-rail";

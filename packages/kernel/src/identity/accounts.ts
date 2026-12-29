@@ -1,14 +1,9 @@
-import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module, Optional } from "@nestjs/common";
-import { type Selectable, sql, type Updateable } from "kysely";
+import { type Selectable, sql } from "kysely";
 import { SetupLock, SetupLockModule } from "../admin/setup-lock.js";
 import type { AccountsTable } from "../db/kernel-schema.js";
-import { oweHostServicesStopOfAccount } from "../device-access/host-service-stop.js";
-import { deviceRevokedTopic } from "../dial-in/keys.js";
-import { revokeEnrollment } from "../dial-in/revoke-enrollment.js";
 import { ApiError } from "../errors.js";
-import { afterCommit } from "../infra/database/after-commit.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { TransactionHost, withOrderedLocks } from "../infra/database/transaction-host.js";
@@ -26,9 +21,27 @@ import { KERNEL_BUS } from "../infra/tokens.js";
 import { deletePushRegistrationsForSessions } from "../push/registration-cleanup.js";
 import { PermissionCeilingWritesModule } from "../sandbox/permission-authority.module.js";
 import { PermissionCeilingWrites } from "../sandbox/permission-ceiling-writes.js";
-import { invalidateServiceNetwork } from "../sandbox/service-network-jobs.js";
 import { assertThemeOnForAccount } from "../themes/theme-state.js";
-import { type AccountAvatar, type AccountView, withAvatarUrl } from "./account-avatar.js";
+import type { AccountView } from "./account-avatar.js";
+import {
+  type Account,
+  type AccountPatch,
+  type AdminCreateOptions,
+  type EnrolledDevice,
+  type LocalAccountInput,
+  type PreparedLocal,
+  type ProfilePatch,
+  prepareLocal,
+  type SuperAdminInput,
+  toAccount,
+} from "./accounts.types.js";
+import {
+  applyAccountUpdate,
+  insertLocalAccount,
+  revokeAccountLockedMachines,
+  updateAccountProfile,
+  writeLocalPassword,
+} from "./accounts-ops.js";
 import { revokePersonalTokens } from "./api-tokens.js";
 import { audit } from "./audit.js";
 import { MAX_PASSWORD_LENGTH, normalizeLogin, validatePassword } from "./login.js";
@@ -36,130 +49,18 @@ import type { Preferences } from "./me.schemas.js";
 import { DUMMY_PASSWORD_HASH, hashPassword, verifyPassword } from "./passwords.js";
 import { SuperAdminLock, SuperAdminLockModule } from "./super-admin.js";
 
-export interface Account {
-  id: string;
-  displayName: string;
-  email: string | null;
-  status: "active" | "disabled";
-  isSuperAdmin: boolean;
-  /**
-   * The account signed in with a generated initial password and must set its own before anything
-   * else (Platform tool spec §14.5 item 2): the auth guard refuses every other route until then.
-   */
-  mustChangePassword: boolean;
-  createdAt: Date;
-}
-
-/** 超级管理员可改的账号字段。 */
-export type AccountPatch = {
-  displayName?: string;
-  status?: "active" | "disabled";
-  isSuperAdmin?: boolean;
-};
-
-/** The longest display name a profile change may set, in code points (account profile §5.1). */
-export const DISPLAY_NAME_MAX_CHARS = 64;
-
-/**
- * The name rule of the two profile PATCH routes: the name is trimmed, and when it differs from
- * the stored (trimmed) one it must have at most {@link DISPLAY_NAME_MAX_CHARS} code points; an
- * unchanged name passes even when an older one is longer. Returns the trimmed name.
- */
-export function checkDisplayNameChange(stored: string, next: string): string {
-  const name = next.trim();
-  if (name !== stored.trim() && [...name].length > DISPLAY_NAME_MAX_CHARS) {
-    throw new ApiError(
-      "account.display_name_too_long",
-      `The name has ${[...name].length} characters; at most ${DISPLAY_NAME_MAX_CHARS} are allowed`,
-    );
-  }
-  return name;
-}
-
-/** What a person may change on their own profile (`PATCH /me/profile`). */
-export type ProfilePatch = { displayName?: string; avatar?: AccountAvatar | null };
-
-/** 构造 `Account` 所需的 accounts 列（供跨表查询 select 使用）。 */
-export const ACCOUNT_COLUMNS = [
-  "accounts.id",
-  "accounts.display_name",
-  "accounts.email",
-  "accounts.status",
-  "accounts.is_super_admin",
-  "accounts.must_change_password",
-  "accounts.created_at",
-] as const;
-
-type AccountRow = Pick<
-  Selectable<AccountsTable>,
-  | "id"
-  | "display_name"
-  | "email"
-  | "status"
-  | "is_super_admin"
-  | "must_change_password"
-  | "created_at"
->;
-
-export function toAccount(r: AccountRow): Account {
-  return {
-    id: r.id,
-    displayName: r.display_name,
-    email: r.email,
-    status: r.status,
-    isSuperAdmin: r.is_super_admin,
-    mustChangePassword: r.must_change_password,
-    createdAt: r.created_at,
-  };
-}
-
-/** 仅当违反 identities 主键约束（登录名已被占用）时为 true；其他唯一约束冲突照常抛出。 */
-function isLoginTaken(e: unknown): boolean {
-  const err = e as { code?: string; constraint?: string };
-  return err.code === "23505" && err.constraint === "identities_pkey";
-}
-
-export interface LocalAccountInput {
-  login: string;
-  password: string;
-  displayName: string;
-  email?: string;
-  superAdmin?: boolean;
-  /** The account must set its own password at first sign-in (a generated initial password). */
-  mustChangePassword?: boolean;
-}
-
-/** Options of {@link AccountsService.createByAdmin}. */
-export interface AdminCreateOptions {
-  /** Merged into the `account.created` audit detail (e.g. the Platform tool's `via: "agent"`). */
-  auditDetail?: Record<string, unknown>;
-  /**
-   * Runs in the creation's transaction right after the insert (the generated password is sealed
-   * there), so the account and what goes with it commit or roll back together.
-   */
-  inTransaction?: (account: Account) => Promise<void>;
-}
-
-interface PreparedLocal {
-  input: LocalAccountInput;
-  login: string;
-  passwordHash: string;
-}
-
-/**
- * 规范化登录名、校验并哈希密码（不碰数据库，可在事务 / 锁之外先做）。
- * 给了 `passwordHash`（调用方已在事务外算好）时不再跑 scrypt。
- */
-async function prepareLocal(
-  input: LocalAccountInput,
-  passwordHash?: string,
-): Promise<PreparedLocal> {
-  const login = normalizeLogin(input.login);
-  validatePassword(input.password);
-  return { input, login, passwordHash: passwordHash ?? (await hashPassword(input.password)) };
-}
-
-type EnrolledDevice = { id: string; org_id: string };
+export {
+  ACCOUNT_COLUMNS,
+  type Account,
+  type AccountPatch,
+  type AdminCreateOptions,
+  checkDisplayNameChange,
+  DISPLAY_NAME_MAX_CHARS,
+  type LocalAccountInput,
+  type ProfilePatch,
+  type SuperAdminInput,
+  toAccount,
+} from "./accounts.types.js";
 
 /**
  * Accounts: local account creation, authentication and administration. Every write is
@@ -230,40 +131,12 @@ export class AccountsService {
     reason: "password_changed" | "signed_out" | "disabled",
     devices: EnrolledDevice[],
   ) {
-    await asPlatform("Revoke an account's machine credentials in all its orgs", async () => {
-      for (const d of devices) {
-        const scope = { orgId: d.org_id, deviceId: d.id };
-        const machineId = await revokeEnrollment(
-          this.db.db,
-          this.outbox,
-          { ...scope, accountId },
-          "logout",
-          () => this.ceilings.publishDeviceUnderPlatform(scope),
-        );
-        if (!machineId) continue;
-        await invalidateServiceNetwork(this.db.db, this.outbox, d.org_id, d.id);
-        await this.db
-          .updateTable("devices")
-          .set({ logged_out_at: sql<Date>`now()` })
-          .where("org_id", "=", d.org_id)
-          .where("id", "=", d.id)
-          .execute();
-        await audit(this.db.db, {
-          orgId: d.org_id,
-          action: "device.machine_revoked",
-          target: d.id,
-          detail: { accountId, machineId, reason },
-        });
-        // The Redis-free admin CLI has no bus. Revocation is durable without this hint.
-        const bus = this.bus;
-        if (bus)
-          afterCommit(() =>
-            bus.publish(deviceRevokedTopic(d.id), { machineId, reason: "revoked" }),
-          );
-      }
-      if (devices.length && reason !== "disabled")
-        await oweHostServicesStopOfAccount(this.db.db, this.outbox, accountId);
-    });
+    return revokeAccountLockedMachines(
+      { db: this.db, ceilings: this.ceilings, outbox: this.outbox, bus: this.bus },
+      accountId,
+      reason,
+      devices,
+    );
   }
 
   /** Checks the password length and hashes it (scrypt, slow): for callers that hash before their transaction opens. */
@@ -349,7 +222,7 @@ export class AccountsService {
 
   /**
    * CLI: creates a super admin without checking whether the deployment is set up; a taken
-   * login → `account.login_taken`.
+   * login -> `account.login_taken`.
    */
   async createSuperAdmin(input: SuperAdminInput): Promise<Account> {
     return this.insertSuperAdmin(input, await this.hashNewPassword(input.password));
@@ -397,8 +270,9 @@ export class AccountsService {
   }
 
   async authenticateLocal(login: string, password: string): Promise<Account | null> {
-    // 超长密码不可能正确（validatePassword 上限 256），不跑 scrypt 也不查库，免得被超长输入拖慢；
-    // 只暴露「密码超长」这一事实，正常长度密码下未知登录名与错密码的耗时仍相当
+    // An oversized password can never match (validatePassword caps at 256): skip scrypt and DB
+    // lookup so huge inputs cannot slow down auth; normal-length unknown logins and wrong
+    // passwords still take comparable time.
     if (password.length > MAX_PASSWORD_LENGTH) return null;
     let external: string;
     try {
@@ -437,7 +311,7 @@ export class AccountsService {
     return toAccount(row);
   }
 
-  /** 按账号 id 校验本地密码（改密码时核对旧密码）；没有本地密码、超长或不符 → false。 */
+  /** Verifies a local password by account id (e.g. old password check); missing, oversized or mismatch -> false. */
   async verifyPassword(accountId: string, password: string): Promise<boolean> {
     if (password.length > MAX_PASSWORD_LENGTH) return false;
     const row = await this.db
@@ -514,7 +388,6 @@ export class AccountsService {
     return this.preferences(accountId);
   }
 
-  /** 按 id 升序分页，`after` 为上一页最后一个 id。 */
   /**
    * One page of every account, newest first (`created_at`, then id), by page number without a
    * snapshot (table pagination spec §2.3: accounts are edited in place). Pages past the count cap
@@ -542,9 +415,7 @@ export class AccountsService {
   /**
    * A person changes their password (R24): one PG transaction writes the new password and revokes
    * the account's sessions except `exceptSessionId` (`sessions.revoked_at`) and all its personal
-   * access tokens; all or nothing. scrypt runs before BEGIN. Returns the revoked session ids; the
-   * caller then writes the Redis revocation markers (the fast path: auth reads PG `revoked_at`,
-   * so a failed marker never keeps a session usable).
+   * access tokens; all or nothing. scrypt runs before BEGIN. Returns the revoked session ids.
    */
   async changePassword(
     accountId: string,
@@ -600,13 +471,8 @@ export class AccountsService {
   }
 
   /**
-   * A person changes their own profile (account profile spec §5.3), in one transaction: the
-   * account row is locked, a changed name passes {@link checkDisplayNameChange}, `bindAvatar`
-   * binds the new upload (or none for `avatar: null`; the caller's `AccountAvatarsService.bind`,
-   * which needs the object store this module does not import), the row is written and
-   * `account.profile_updated` audited (actor = the account; `detail` = the new name and
-   * `avatar: "upload" | "removed"`, never the image). An empty patch writes nothing. The upload
-   * must already be prepared (outside any transaction). Missing account → `account.not_found`.
+   * A person changes their own profile (account profile spec §5.3), in one transaction.
+   * Missing account -> `account.not_found`.
    */
   @Transactional()
   async updateProfile(
@@ -615,54 +481,13 @@ export class AccountsService {
     actorTokenId?: string,
     opts: { bindAvatar?: (uploadId: string | null) => Promise<void> } = {},
   ): Promise<AccountView> {
-    const before = await this.db
-      .selectFrom("accounts")
-      .selectAll()
-      .where("id", "=", accountId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!before) throw new ApiError("account.not_found", "Account not found");
-    if (patch.displayName === undefined && patch.avatar === undefined) {
-      return withAvatarUrl(this.db.db, toAccount(before));
-    }
-    const values: Updateable<AccountsTable> = { updated_at: new Date() };
-    const detail: Record<string, unknown> = {};
-    if (patch.displayName !== undefined) {
-      values.display_name = checkDisplayNameChange(before.display_name, patch.displayName);
-      detail.displayName = values.display_name;
-    }
-    if (patch.avatar !== undefined) {
-      if (!opts.bindAvatar) throw new Error("updateProfile: an avatar change needs bindAvatar");
-      await opts.bindAvatar(patch.avatar?.uploadId ?? null);
-      values.avatar = patch.avatar === null ? null : JSON.stringify(patch.avatar);
-      detail.avatar = patch.avatar === null ? "removed" : "upload";
-    }
-    const row = await this.db
-      .updateTable("accounts")
-      .set(values)
-      .where("id", "=", accountId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    await audit(this.db.db, {
-      actorAccountId: accountId,
-      ...(actorTokenId !== undefined && { actorTokenId }),
-      action: "account.profile_updated",
-      target: accountId,
-      detail,
-    });
-    return withAvatarUrl(this.db.db, toAccount(row));
+    return updateAccountProfile(this.db, accountId, patch, actorTokenId, opts);
   }
 
   /**
    * A super admin changes an account. Disabling (`status: "disabled"`) revokes the
    * account's sessions (`sessions.revoked_at`) and personal tokens in **the same PG transaction**,
-   * all or nothing; returns the revoked session ids, whose Redis markers the caller writes after
-   * the commit (the fast path; a failure is only a warning: auth reads PG).
-   *
-   * The super admin lock and, for a status change, the platform permission authority lock are the
-   * transaction's ordered prelude (`withOrderedLocks`): inside a run's fence (the Platform tool's
-   * `accounts.disable` / `accounts.enable`) they follow the org row and precede the conversation
-   * rows.
+   * all or nothing; returns the revoked session ids.
    */
   async updateAccount(
     id: string,
@@ -740,11 +565,7 @@ export class AccountsService {
 
   /**
    * The CLI's `capybara admin grant|revoke <login>` (no actor account): changes the super
-   * admin flag by local login under the super admin lock; revoking keeps the
-   * {@link updateAccount} "last active super admin" check (`account.last_super_admin`),
-   * decided under the lock, so it cannot race a web revoke into none. Audit `account.updated`
-   * without an actor, `detail.via = "cli"`. Already in the target state → no change and no audit
-   * (`changed: false`). Unknown login → `account.not_found`.
+   * admin flag by local login under the super admin lock.
    */
   async setSuperAdminByLogin(
     login: string,
@@ -788,7 +609,7 @@ export class AccountsService {
     return { account, changed: true };
   }
 
-  /** 全部账号数（含停用的；后台概览）。 */
+  /** Total account count (including disabled; admin overview). */
   async count(): Promise<number> {
     const r = await this.db
       .selectFrom("accounts")
@@ -808,64 +629,16 @@ export class AccountsService {
     return Number(r.n);
   }
 
-  /** Inserts the account, its local identity and password; a taken login → `account.login_taken`. */
+  /** Inserts the account, its local identity and password; a taken login -> `account.login_taken`. */
   @Transactional()
   private async insertLocal(p: PreparedLocal): Promise<Account> {
-    const { input, login, passwordHash } = p;
-    const id = randomUUID();
-    const row = await this.db
-      .insertInto("accounts")
-      .values({
-        id,
-        display_name: input.displayName,
-        email: input.email ?? null,
-        is_super_admin: input.superAdmin ?? false,
-        must_change_password: input.mustChangePassword ?? false,
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    try {
-      await this.db
-        .insertInto("identities")
-        .values({
-          source: "local",
-          external_id: login,
-          account_id: id,
-          email: input.email ?? null,
-          linked_via: "local",
-        })
-        .execute();
-    } catch (e) {
-      if (isLoginTaken(e)) {
-        throw new ApiError("account.login_taken", "Login is already taken");
-      }
-      throw e;
-    }
-    await this.db
-      .insertInto("local_passwords")
-      .values({ account_id: id, password_hash: passwordHash })
-      .execute();
-    return toAccount(row);
+    return insertLocalAccount(this.db, p);
   }
 
-  /** Writes (or replaces) the local password hash; a missing account → `account.not_found`. */
+  /** Writes (or replaces) the local password hash; a missing account -> `account.not_found`. */
   @Transactional()
   private async writePassword(accountId: string, passwordHash: string): Promise<void> {
-    const exists = await this.db
-      .selectFrom("accounts")
-      .select("id")
-      .where("id", "=", accountId)
-      .executeTakeFirst();
-    if (!exists) throw new ApiError("account.not_found", "Account not found");
-    await this.db
-      .insertInto("local_passwords")
-      .values({ account_id: accountId, password_hash: passwordHash })
-      .onConflict((oc) =>
-        oc
-          .column("account_id")
-          .doUpdateSet({ password_hash: passwordHash, updated_at: new Date() }),
-      )
-      .execute();
+    return writeLocalPassword(this.db, accountId, passwordHash);
   }
 
   /**
@@ -879,83 +652,18 @@ export class AccountsService {
     patch: AccountPatch,
     auditAs: { actorAccountId?: string; actorTokenId?: string; detail: Record<string, unknown> },
   ): Promise<{ account: Account; revokedSessionIds: string[] }> {
-    const id = before.id;
-    if (before.erasure_requested && patch.status === "active") {
-      throw new ApiError("conflict", "Account erasure is in progress");
-    }
-    const values: Updateable<AccountsTable> = { updated_at: new Date() };
-    if (patch.displayName !== undefined) {
-      values.display_name = checkDisplayNameChange(before.display_name, patch.displayName);
-    }
-    if (patch.status !== undefined && patch.status !== before.status) {
-      // org-filter: deployment-wide status changes affect the account's permissions in every org.
-      await asPlatform("Apply the account's status to permissions across orgs", async () => {
-        await this.ceilings.lock({}, "platform");
-        await this.ceilings.publishLocked(
-          {},
-          "platform",
-          patch.status === "disabled" ? (_scope, row) => row.account_id === id : false,
-        );
-        await this.db
-          .updateTable("conversations")
-          .set((eb) => ({
-            permission_profile: "approve-for-me",
-            permission_consent: null,
-            permission_revision: eb("permission_revision", "+", 1),
-          }))
-          .where("account_id", "=", id)
-          .where("permission_profile", "=", "full-access")
-          .execute();
-      });
-    }
-    if (patch.status !== undefined) values.status = patch.status;
-    if (patch.isSuperAdmin !== undefined) values.is_super_admin = patch.isSuperAdmin;
-    const row = await this.db
-      .updateTable("accounts")
-      .set(values)
-      .where("id", "=", id)
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    const wasActiveAdmin = before.is_super_admin && before.status === "active";
-    const isActiveAdmin = row.is_super_admin && row.status === "active";
-    if (wasActiveAdmin && !isActiveAdmin && (await this.countSuperAdmins()) === 0) {
-      throw new ApiError("account.last_super_admin", "Cannot remove the last active super admin");
-    }
-    await audit(this.db.db, {
-      ...(auditAs.actorAccountId !== undefined && { actorAccountId: auditAs.actorAccountId }),
-      ...(auditAs.actorTokenId !== undefined && { actorTokenId: auditAs.actorTokenId }),
-      action: "account.updated",
-      target: id,
-      detail: auditAs.detail,
-    });
-    let revokedSessionIds: string[] = [];
-    if (patch.status === "disabled") {
-      // Auth reads the account status on every request, so disabling is effective at once; the
-      // credentials are revoked too, so re-enabling does not bring old ones back
-      const sessions = await this.db
-        .updateTable("sessions")
-        .set({ revoked_at: sql<Date>`now()` })
-        .where("account_id", "=", id)
-        .where("revoked_at", "is", null)
-        .returning("id")
-        .execute();
-      await revokePersonalTokens(this.db, id);
-      revokedSessionIds = sessions.map((r) => r.id);
-      // a registration follows its session (push plan decision 3): a disabled account loses all
-      await deletePushRegistrationsForSessions(this.db.db, revokedSessionIds);
-      // its host services stop on every machine of theirs (local agents spec, call 5)
-      await oweHostServicesStopOfAccount(this.db.db, this.outbox, id);
-    }
-    return { account: toAccount(row), revokedSessionIds };
+    return applyAccountUpdate(
+      {
+        db: this.db,
+        ceilings: this.ceilings,
+        outbox: this.outbox,
+        countSuperAdmins: () => this.countSuperAdmins(),
+      },
+      before,
+      patch,
+      auditAs,
+    );
   }
-}
-
-/** Input of the CLI super admin creation. */
-export interface SuperAdminInput {
-  login: string;
-  password: string;
-  displayName: string;
-  email?: string | undefined;
 }
 
 /**

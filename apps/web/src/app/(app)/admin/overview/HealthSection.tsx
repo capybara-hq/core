@@ -185,6 +185,12 @@ function ConfigFallbacks({ keys, t }: { keys: string[]; t: T }) {
   );
 }
 
+function privateEndpointSuffix(g: AdminPrivateEndpointGap, t: T): string {
+  if (g.kind === "undeclared") return "";
+  if (g.ctxNet === null) return ` ${t("privateEndpoints.maybe", { plugin: g.plugin })}`;
+  return ` ${t(g.ctxNet ? "privateEndpoints.now" : "privateEndpoints.upcoming", { plugin: g.plugin })}`;
+}
+
 /** Platform URLs (bootstrap pins and any enabled plugin) that need a net.privateEndpoints alias. */
 function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: T }) {
   return (
@@ -199,15 +205,7 @@ function PrivateEndpointGaps({ gaps, t }: { gaps: AdminPrivateEndpointGap[]; t: 
                 alias: g.alias,
               })}
               {/* an undeclared alias is about the plugin's manifest, not its transport */}
-              {g.kind !== "undeclared" &&
-                ` ${t(
-                  g.ctxNet === null
-                    ? "privateEndpoints.maybe"
-                    : g.ctxNet
-                      ? "privateEndpoints.now"
-                      : "privateEndpoints.upcoming",
-                  { plugin: g.plugin },
-                )}`}
+              {privateEndpointSuffix(g, t)}
             </Text>
             {g.env !== "" && <CodeBlock language="sh" text={g.env} copyable />}
           </Fragment>

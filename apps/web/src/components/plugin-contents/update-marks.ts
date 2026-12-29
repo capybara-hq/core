@@ -24,7 +24,8 @@ function extensionMark(preview: PlatformUpdatePreview): RowMark | undefined {
   if (ext === null || ext.to === null) return undefined;
   if (ext.from === null) return "added";
   const order = compareSemver(ext.to, ext.from);
-  return order === null || order === 0 ? undefined : order > 0 ? "upgrade" : "downgrade";
+  if (order === null || order === 0) return undefined;
+  return order > 0 ? "upgrade" : "downgrade";
 }
 
 /**

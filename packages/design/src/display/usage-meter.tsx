@@ -21,7 +21,12 @@ export function UsageMeter({
   if (!Number.isFinite(pct)) return null;
   const value = Math.max(0, Math.min(100, pct > 0 && pct < 1 ? pct : Math.round(pct)));
   const { warning = 20, danger = 5 } = typeof remaining === "object" ? remaining : {};
-  const tone = !remaining ? undefined : pct <= danger ? "fail" : pct <= warning ? "warn" : "ok";
+  let tone: "fail" | "warn" | "ok" | undefined;
+  if (remaining) {
+    if (pct <= danger) tone = "fail";
+    else if (pct <= warning) tone = "warn";
+    else tone = "ok";
+  }
   if (ringDetails != null)
     return <QuotaRing value={value} label={label} tone={tone} details={ringDetails} />;
   return (

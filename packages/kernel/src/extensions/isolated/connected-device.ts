@@ -139,12 +139,10 @@ export async function connectDevice(
             !["hello", "frame", "close"].includes(String(payload.kind))
           )
             return refuse();
-          const method =
-            payload.kind === "hello"
-              ? "dialIn.onHello"
-              : payload.kind === "frame"
-                ? "dialIn.onFrame"
-                : "dialIn.onClose";
+          let method: "dialIn.onHello" | "dialIn.onFrame" | "dialIn.onClose";
+          if (payload.kind === "hello") method = "dialIn.onHello";
+          else if (payload.kind === "frame") method = "dialIn.onFrame";
+          else method = "dialIn.onClose";
           if (!snapshot.methods.includes(method)) return refuse();
           return invoke(
             method,

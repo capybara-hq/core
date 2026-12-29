@@ -513,34 +513,40 @@ export function TemplateStep({
       </Stack>
       <Stack gap={8}>
         <Text>{t("credential")}</Text>
-        {auth.type === "none" ? (
-          <Text variant="prose" tone="muted">
-            {t("noneHint")}
-          </Text>
-        ) : oauth ? (
-          templateNeed({ auth }) === "client" ? (
-            <OAuthClientFields
-              values={draft.client}
-              onChange={(client) => onChange({ ...draft, client })}
-              secretRequired={auth.type === "oauth_client"}
-            />
-          ) : (
-            <Text variant="prose" tone="muted">
-              {t("dcrHint")}
-            </Text>
-          )
-        ) : (
-          <>
-            <Text variant="small" tone="muted">
-              {template.ownership === "personal" ? t("personalHint") : t("credentialHint")}
-            </Text>
-            <CredentialFields
-              auth={auth as unknown as ConnectorAuth}
-              values={draft.credential}
-              onChange={(credential) => onChange({ ...draft, credential })}
-            />
-          </>
-        )}
+        {(() => {
+          if (auth.type === "none") {
+            return (
+              <Text variant="prose" tone="muted">
+                {t("noneHint")}
+              </Text>
+            );
+          }
+          if (oauth) {
+            return templateNeed({ auth }) === "client" ? (
+              <OAuthClientFields
+                values={draft.client}
+                onChange={(client) => onChange({ ...draft, client })}
+                secretRequired={auth.type === "oauth_client"}
+              />
+            ) : (
+              <Text variant="prose" tone="muted">
+                {t("dcrHint")}
+              </Text>
+            );
+          }
+          return (
+            <>
+              <Text variant="small" tone="muted">
+                {template.ownership === "personal" ? t("personalHint") : t("credentialHint")}
+              </Text>
+              <CredentialFields
+                auth={auth as unknown as ConnectorAuth}
+                values={draft.credential}
+                onChange={(credential) => onChange({ ...draft, credential })}
+              />
+            </>
+          );
+        })()}
       </Stack>
     </Stack>
   );

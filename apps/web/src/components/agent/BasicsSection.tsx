@@ -173,6 +173,78 @@ function BasicsReadOnly() {
   );
 }
 
+/**
+ * What the picker shows: a preset (a theme one as its tile while the org's theme offers it, a
+ * stored one too), the new upload's preview, or the saved image.
+ */
+function resolvePickerValue({
+  avatar,
+  extra,
+  preview,
+  agent,
+  orgId,
+}: {
+  avatar: ProfilePart["avatar"];
+  extra: ReturnType<typeof useAvatarChoices>["extra"];
+  preview: { uploadId: string; src: string } | null;
+  agent: Agent;
+  orgId: string;
+}): AvatarChoice {
+  if (avatar === null) return null;
+  if (avatar.kind === "preset") return choiceOfPresetId(avatar.id, extra);
+  if (avatar.kind === "theme") return themeTileOf(avatar.url, extra) ?? avatarValue(agent, orgId);
+  if (avatar.kind === "upload" && preview?.uploadId === avatar.uploadId) {
+    return { kind: "image", src: preview.src };
+  }
+  return avatarValue(agent, orgId);
+}
+
+function MembersCheckboxGroup({
+  orgId,
+  memberIds,
+  disabled,
+  onChange,
+}: {
+  orgId: string;
+  memberIds: string[];
+  disabled: boolean;
+  onChange(next: string[]): void;
+}) {
+  const t = useTranslations("agents");
+  const membersQ = membersQuery(orgId);
+  const members = useQuery({ ...membersQ, retryOnMount: retryOnMountOf(membersQ.queryKey) });
+  const orgMembers = (members.data?.members ?? []).filter((m) => !m.anonymous);
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: fieldset has default browser border and padding; apps/web writes no styles, so use role=group
+    <div role="group" aria-label={t("page.membersLabel")}>
+      <Stack gap={4}>
+        <Text variant="small" tone="muted">
+          {t("page.membersLabel")}
+        </Text>
+        {members.data === undefined ? (
+          <Text variant="small" tone="faint">
+            {members.error === null ? t("page.membersLoading") : t("page.membersFailed")}
+          </Text>
+        ) : (
+          orgMembers.map((m) => (
+            <Checkbox
+              key={m.accountId}
+              label={<PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />}
+              checked={memberIds.includes(m.accountId)}
+              disabled={disabled}
+              onChange={(on) =>
+                onChange(
+                  on ? [...memberIds, m.accountId] : memberIds.filter((x) => x !== m.accountId),
+                )
+              }
+            />
+          ))
+        )}
+      </Stack>
+    </div>
+  );
+}
+
 function BasicsEdit() {
   const t = useTranslations("agents");
   const qc = useQueryClient();
@@ -205,8 +277,6 @@ function BasicsEdit() {
   const choices = useAvatarChoices(orgId);
   const limitsQ = attachmentLimitsQuery(orgId);
   const limits = useQuery({ ...limitsQ, retryOnMount: retryOnMountOf(limitsQ.queryKey) });
-  const membersQ = membersQuery(orgId);
-  const members = useQuery({ ...membersQ, retryOnMount: retryOnMountOf(membersQ.queryKey) });
   const updateProfile = useUpdateProfile(orgId, agent.id);
   // the upload only registers a file: the profile save that names it changes the agent
   const upload = useAppMutation({
@@ -267,20 +337,13 @@ function BasicsEdit() {
 
   const d = profile.draft;
   const b = basic.draft;
-  /**
-   * What the picker shows: a preset (a theme one as its tile while the org's theme offers it, a
-   * stored one too), the new upload's preview, or the saved image.
-   */
-  const pickerValue: AvatarChoice =
-    d.avatar === null
-      ? null
-      : d.avatar.kind === "preset"
-        ? choiceOfPresetId(d.avatar.id, choices.extra)
-        : d.avatar.kind === "theme"
-          ? (themeTileOf(d.avatar.url, choices.extra) ?? avatarValue(agent, orgId))
-          : d.avatar.kind === "upload" && preview?.uploadId === d.avatar.uploadId
-            ? { kind: "image", src: preview.src }
-            : avatarValue(agent, orgId);
+  const pickerValue = resolvePickerValue({
+    avatar: d.avatar,
+    extra: choices.extra,
+    preview,
+    agent,
+    orgId,
+  });
 
   // the agent's stored built-in stays offered and checked even where the theme hides it (a built-in
   // id is always accepted, so saving it again is valid); the other hidden ones stay unoffered
@@ -369,7 +432,6 @@ function BasicsEdit() {
     discard();
   }
 
-  const orgMembers = (members.data?.members ?? []).filter((m) => !m.anonymous);
   const errors = (nameError ? 1 : 0) + (profileError ? 1 : 0) + (agentError ? 1 : 0);
   // the template's rule: the action row only with changes (or while saving, or after a failure)
   const showRow = dirty || pending || errors > 0;
@@ -456,35 +518,12 @@ function BasicsEdit() {
             />
           </Field>
           {b.visibility === "members" && (
-            // biome-ignore lint/a11y/useSemanticElements: fieldset 带浏览器默认边框与内边距，apps/web 不能写样式；用 role=group 分组
-            <div role="group" aria-label={t("page.membersLabel")}>
-              <Stack gap={4}>
-                <Text variant="small" tone="muted">
-                  {t("page.membersLabel")}
-                </Text>
-                {members.data === undefined ? (
-                  <Text variant="small" tone="faint">
-                    {members.error === null ? t("page.membersLoading") : t("page.membersFailed")}
-                  </Text>
-                ) : (
-                  orgMembers.map((m) => (
-                    <Checkbox
-                      key={m.accountId}
-                      label={<PersonName name={m.displayName} avatarUrl={m.avatarUrl} size={16} />}
-                      checked={b.memberIds.includes(m.accountId)}
-                      disabled={pending}
-                      onChange={(on) =>
-                        editBasic({
-                          memberIds: on
-                            ? [...b.memberIds, m.accountId]
-                            : b.memberIds.filter((x) => x !== m.accountId),
-                        })
-                      }
-                    />
-                  ))
-                )}
-              </Stack>
-            </div>
+            <MembersCheckboxGroup
+              orgId={orgId}
+              memberIds={b.memberIds}
+              disabled={pending}
+              onChange={(next) => editBasic({ memberIds: next })}
+            />
           )}
         </FormSection>
       </Stack>

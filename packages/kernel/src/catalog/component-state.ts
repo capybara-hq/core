@@ -221,12 +221,10 @@ export async function loadComponents(
       };
     });
   }
-  const table =
-    kind === "skill"
-      ? "platform_skills"
-      : kind === "theme"
-        ? "platform_themes"
-        : "platform_agent_templates";
+  let table: "platform_skills" | "platform_themes" | "platform_agent_templates" =
+    "platform_agent_templates";
+  if (kind === "skill") table = "platform_skills";
+  else if (kind === "theme") table = "platform_themes";
   let q = db
     .selectFrom(`${table as "platform_skills"} as p`)
     .select([

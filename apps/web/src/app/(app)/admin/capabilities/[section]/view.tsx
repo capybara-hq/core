@@ -87,36 +87,35 @@ export function PlatformProviderContents({
   );
   const summaryOf = new Map(channelNames.map((name, i) => [name, summaries[i]]));
   const failed = [...summaryOf.values()].filter((read) => read?.isError === true);
-  const meta =
-    section === "devices"
-      ? (
-          provider: { enabled: boolean },
-          ctx: { version: ProviderMetaPart[]; problem: ProviderMetaPart[] },
-        ): ProviderMetaPart[] => [
-          ...ctx.version,
-          t(provider.enabled ? "devices.selectable" : "devices.notSelectable"),
-          ...ctx.problem,
-        ]
-      : section === "channels"
-        ? (
-            provider: { extension: string },
-            ctx: { version: ProviderMetaPart[]; problem: ProviderMetaPart[] },
-          ): ProviderMetaPart[] => {
-            const read = summaryOf.get(provider.extension);
-            const summary: ProviderMetaPart[] =
-              read?.data !== undefined
-                ? [
-                    channel("connectionsValue", {
-                      connections: read.data.connections,
-                      orgs: read.data.orgs,
-                    }),
-                  ]
-                : read?.isError === true
-                  ? [{ text: channel("loadFailed"), tone: "fail" }]
-                  : [];
-            return [...ctx.version, ...summary, ...ctx.problem];
-          }
-        : undefined;
+  let meta:
+    | ((
+        provider: { enabled: boolean; extension: string },
+        ctx: { version: ProviderMetaPart[]; problem: ProviderMetaPart[] },
+      ) => ProviderMetaPart[])
+    | undefined;
+  if (section === "devices") {
+    meta = (provider, ctx) => [
+      ...ctx.version,
+      t(provider.enabled ? "devices.selectable" : "devices.notSelectable"),
+      ...ctx.problem,
+    ];
+  } else if (section === "channels") {
+    meta = (provider, ctx) => {
+      const read = summaryOf.get(provider.extension);
+      let summary: ProviderMetaPart[] = [];
+      if (read?.data !== undefined) {
+        summary = [
+          channel("connectionsValue", {
+            connections: read.data.connections,
+            orgs: read.data.orgs,
+          }),
+        ];
+      } else if (read?.isError === true) {
+        summary = [{ text: channel("loadFailed"), tone: "fail" }];
+      }
+      return [...ctx.version, ...summary, ...ctx.problem];
+    };
+  }
   return (
     <>
       {failed.length > 0 && (
@@ -264,6 +263,13 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
       locale,
     );
   const unavailable = saved !== null && !candidates.includes(saved);
+  let effectiveHint: string;
+  if (effective === null) effectiveHint = t("web.noEffective");
+  else if (effective === saved) {
+    effectiveHint = t("web.effectivePlatform", { name: labelOf(effective) });
+  } else {
+    effectiveHint = t("web.effectiveOnly", { name: labelOf(effective) });
+  }
   return (
     <>
       {unavailable && (
@@ -281,11 +287,7 @@ function WebProviders({ point, orgId }: { point: PlatformWebPoint; orgId: string
       )}
       <FormSection id="default-provider" title={t("web.defaultTitle")}>
         <Text variant="prose" tone="muted">
-          {effective === null
-            ? t("web.noEffective")
-            : t(effective === saved ? "web.effectivePlatform" : "web.effectiveOnly", {
-                name: labelOf(effective),
-              })}
+          {effectiveHint}
         </Text>
         <Field label={t("web.defaultTitle")}>
           <Select

@@ -37,19 +37,10 @@ const hasHidden = (texts: (string | undefined)[]): boolean =>
 /** A row's change mark: the update's change word as a badge (a loss in warn). */
 export function MarkBadge({ mark }: { mark: RowMark }) {
   const t = useTranslations("catalog.update.change");
-  return (
-    <Badge
-      tone={
-        mark === "removed" || mark === "downgrade"
-          ? "warn"
-          : mark === "added"
-            ? "accent"
-            : "default"
-      }
-    >
-      {t(mark)}
-    </Badge>
-  );
+  let tone: "warn" | "accent" | "default" = "default";
+  if (mark === "removed" || mark === "downgrade") tone = "warn";
+  else if (mark === "added") tone = "accent";
+  return <Badge tone={tone}>{t(mark)}</Badge>;
 }
 
 /**
@@ -153,12 +144,10 @@ export function ExtensionBlock({
         ]
       : []),
   ];
-  const note =
-    !extension.needsConfig || stage === "detail"
-      ? null
-      : stage === "enable"
-        ? t("configAfterEnable")
-        : t("configAfterInstall");
+  let note: string | null = null;
+  if (extension.needsConfig && stage !== "detail") {
+    note = stage === "enable" ? t("configAfterEnable") : t("configAfterInstall");
+  }
   const p = extension.permissions;
   // A subsection, not a card (spec §6.32): the contents sit on pages and in Dialogs, and the
   // permission rows already group with hairlines.
@@ -306,6 +295,54 @@ export function TemplateRows({ rows }: { rows: TemplateRow[] }) {
                 .map(([k]) => k);
         const line = [host, editable.length > 0 ? t("orgCanChange") : ""].filter((x) => x !== "");
         const details = c.endpoint !== undefined || c.auth !== undefined || c.description !== "";
+        let meta: ReactNode;
+        if (c.scope !== undefined) {
+          meta = rowMeta(c);
+        } else if (details) {
+          meta = (
+            <DisclosureLinks
+              items={[
+                {
+                  key: "endpoint",
+                  summary: line.length > 0 ? line.join(" · ") : t("endpointDetails"),
+                  children: (
+                    <Stack gap={4}>
+                      {c.description !== "" && (
+                        <Text variant="small" tone="muted">
+                          {c.description}
+                        </Text>
+                      )}
+                      {c.endpoint !== undefined && (
+                        <KeyValue
+                          keyWidth="14ch"
+                          rows={endpointLeaves(c.endpoint).map(([k, v]) => ({
+                            k,
+                            v: showValue(v),
+                          }))}
+                        />
+                      )}
+                      {reaches.length > 0 && (
+                        <Text variant="small" tone="muted">
+                          {t("reaches", { paths: reaches.join(", ") })}
+                        </Text>
+                      )}
+                      {editable.length > 0 && (
+                        <Text variant="small" tone="muted">
+                          {t("editable", { paths: editable.join(", ") })}
+                        </Text>
+                      )}
+                      {c.auth !== undefined && (
+                        <Text variant="small">
+                          {t("auth", { type: String(c.auth.type ?? "none") })}
+                        </Text>
+                      )}
+                    </Stack>
+                  ),
+                },
+              ]}
+            />
+          );
+        }
         return (
           <ItemListItem
             key={c.key}
@@ -323,53 +360,7 @@ export function TemplateRows({ rows }: { rows: TemplateRow[] }) {
               </>
             }
             {...rowEnd(c.mark, c.trailing)}
-            meta={
-              c.scope !== undefined ? (
-                rowMeta(c)
-              ) : details ? (
-                <DisclosureLinks
-                  items={[
-                    {
-                      key: "endpoint",
-                      summary: line.length > 0 ? line.join(" · ") : t("endpointDetails"),
-                      children: (
-                        <Stack gap={4}>
-                          {c.description !== "" && (
-                            <Text variant="small" tone="muted">
-                              {c.description}
-                            </Text>
-                          )}
-                          {c.endpoint !== undefined && (
-                            <KeyValue
-                              keyWidth="14ch"
-                              rows={endpointLeaves(c.endpoint).map(([k, v]) => ({
-                                k,
-                                v: showValue(v),
-                              }))}
-                            />
-                          )}
-                          {reaches.length > 0 && (
-                            <Text variant="small" tone="muted">
-                              {t("reaches", { paths: reaches.join(", ") })}
-                            </Text>
-                          )}
-                          {editable.length > 0 && (
-                            <Text variant="small" tone="muted">
-                              {t("editable", { paths: editable.join(", ") })}
-                            </Text>
-                          )}
-                          {c.auth !== undefined && (
-                            <Text variant="small">
-                              {t("auth", { type: String(c.auth.type ?? "none") })}
-                            </Text>
-                          )}
-                        </Stack>
-                      ),
-                    },
-                  ]}
-                />
-              ) : undefined
-            }
+            meta={meta}
           />
         );
       })}
@@ -391,12 +382,9 @@ export function AgentRows({ rows }: { rows: AgentRow[] }) {
           ...(Array.isArray(a.tools) ? a.tools : []),
           ...(a.disallowedTools ?? []).map((x) => tc("agentToolsRemoved", { tools: x })),
         ];
-        const tools =
-          a.tools === "inherit" ? (
-            tc("agentToolsInherit")
-          ) : toolChips.length > 0 ? (
-            <Chips items={toolChips} />
-          ) : null;
+        let tools: ReactNode = null;
+        if (a.tools === "inherit") tools = tc("agentToolsInherit");
+        else if (toolChips.length > 0) tools = <Chips items={toolChips} />;
         return (
           <ItemListItem
             key={a.key}
@@ -490,25 +478,35 @@ export function DependencyLines({ rows, stage }: { rows: ContentsDependency[]; s
     d.href !== undefined ? <TextLink href={d.href}>{d.name}</TextLink> : d.name;
   return (
     <Stack gap={4}>
-      {rows.map((d) => (
-        <Stack key={d.name} direction="row" gap={8} align="center" wrap>
-          {stage === "enable" || stage === "detail" ? (
+      {rows.map((d) => {
+        let content: ReactNode;
+        if (stage === "enable" || stage === "detail") {
+          content = (
             <>
               <Text>{name(d)}</Text>
               <Text variant="small" tone="muted">
                 {d.range}
               </Text>
             </>
-          ) : d.resolved !== null ? (
+          );
+        } else if (d.resolved !== null) {
+          content = (
             <Text>
               {tc("dependencyResolved", { name: d.name, version: versionLabel(d.resolved) })}
             </Text>
-          ) : (
+          );
+        } else {
+          content = (
             <Text tone="warn">{tc("dependencyUnresolved", { name: d.name, range: d.range })}</Text>
-          )}
-          {d.trailing}
-        </Stack>
-      ))}
+          );
+        }
+        return (
+          <Stack key={d.name} direction="row" gap={8} align="center" wrap>
+            {content}
+            {d.trailing}
+          </Stack>
+        );
+      })}
     </Stack>
   );
 }

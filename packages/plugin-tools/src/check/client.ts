@@ -85,6 +85,17 @@ interface Rule {
   body: string;
 }
 
+function findBlockEnd(css: string, openBrace: number, to: number): number {
+  let depth = 1;
+  let j = openBrace + 1;
+  while (j < to && depth > 0) {
+    if (css[j] === "{") depth++;
+    else if (css[j] === "}") depth--;
+    j++;
+  }
+  return j;
+}
+
 /** Style rules (not at-rule preludes, not keyframe steps) of blanked CSS, nested blocks flattened. */
 function styleRules(css: string): Rule[] {
   const rules: Rule[] = [];
@@ -96,34 +107,32 @@ function styleRules(css: string): Rule[] {
       if (c === ";") {
         start = i + 1;
         i++;
-      } else if (c === "{") {
-        let depth = 1;
-        let j = i + 1;
-        while (j < to && depth > 0) {
-          if (css[j] === "{") depth++;
-          else if (css[j] === "}") depth--;
-          j++;
+        continue;
+      }
+      if (c !== "{") {
+        i++;
+        continue;
+      }
+      const end = findBlockEnd(css, i, to);
+      const prelude = css.slice(start, i);
+      const trimmed = prelude.trim();
+      const inner = css.slice(i + 1, end - 1);
+      if (trimmed.startsWith("@")) {
+        const isKeyframes = /^@(-\w+-)?keyframes\b/i.test(trimmed);
+        if (!/^@(font-face|page|property|counter-style)\b/i.test(trimmed)) {
+          walk(i + 1, end - 1, isKeyframes);
         }
-        const prelude = css.slice(start, i);
-        const trimmed = prelude.trim();
-        const inner = css.slice(i + 1, j - 1);
-        if (trimmed.startsWith("@")) {
-          const isKeyframes = /^@(-\w+-)?keyframes\b/i.test(trimmed);
-          if (!/^@(font-face|page|property|counter-style)\b/i.test(trimmed)) {
-            walk(i + 1, j - 1, isKeyframes);
-          }
-        } else if (!keyframes && trimmed !== "") {
-          rules.push({
-            selector: trimmed,
-            at: start + (prelude.length - prelude.trimStart().length),
-            body: inner,
-          });
-          // nested rules (CSS nesting) are style rules too
-          if (inner.includes("{")) walk(i + 1, j - 1, false);
-        }
-        start = j;
-        i = j;
-      } else i++;
+      } else if (!keyframes && trimmed !== "") {
+        rules.push({
+          selector: trimmed,
+          at: start + (prelude.length - prelude.trimStart().length),
+          body: inner,
+        });
+        // nested rules (CSS nesting) are style rules too
+        if (inner.includes("{")) walk(i + 1, end - 1, false);
+      }
+      start = end;
+      i = end;
     }
   };
   walk(0, css.length, false);
@@ -186,6 +195,69 @@ function partValues(selector: string): string[] {
   return out;
 }
 
+type ReportUnknownPart = (file: string, line: number, value: string) => void;
+
+function checkRootCustomProperties(
+  file: string,
+  line: number,
+  rule: Rule,
+  plugin: string,
+  out: Finding[],
+): void {
+  if (!rule.selector.split(",").some((s) => /^(:root|html)$/.test(s.trim()))) return;
+  for (const m of rule.body.matchAll(/(?:^|[;{\s])(--[\w-]+)\s*:/g)) {
+    const prop = m[1] as string;
+    if (!prop.startsWith(`--cx-${plugin}-`)) {
+      out.push({
+        file,
+        line,
+        rule: "client-css-selector",
+        message: `custom property ${prop} on :root is not named --cx-${plugin}-*`,
+        severity: "warning",
+      });
+    }
+  }
+}
+
+function checkStyleFile(
+  file: string,
+  plugin: string,
+  unknownPart: ReportUnknownPart,
+  out: Finding[],
+): void {
+  const original = readFileSync(file, "utf8");
+  const css = blank(original);
+  for (const rule of styleRules(css)) {
+    const line = lineAt(css, rule.at);
+    // the selector text keeps its strings (the part names are in them)
+    for (const sel of selectorList(original.slice(rule.at, rule.at + rule.selector.length))) {
+      const problem = selectorProblem(sel, plugin);
+      if (problem !== undefined) {
+        out.push({
+          file,
+          line,
+          rule: "client-css-selector",
+          message: `selector "${sel}" ${problem}; style [data-cap-part], [data-cap-state] and cx-${plugin}-* classes`,
+          severity: "warning",
+        });
+      }
+      for (const v of partValues(sel)) unknownPart(file, line, v);
+    }
+    checkRootCustomProperties(file, line, rule, plugin, out);
+  }
+}
+
+function checkEntryParts(entry: string, unknownPart: ReportUnknownPart): void {
+  const src = readFileSync(entry, "utf8");
+  for (const m of src.matchAll(
+    /data-cap-part\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/g,
+  )) {
+    for (const v of (m[1] ?? m[2] ?? m[3] ?? "").split(/\s+/).filter((x) => x !== "")) {
+      unknownPart(entry, lineAt(src, m.index ?? 0), v);
+    }
+  }
+}
+
 /**
  * The warnings of a plugin's client sources (client extensions spec §4.1; advice, not enforced):
  * `client-css-selector` for a selector in `client/styles/*.css` not built from `[data-cap-part]` /
@@ -201,7 +273,7 @@ export function clientFindings(
 ): Finding[] {
   const out: Finding[] = [];
   const known = new Set(parts);
-  const unknownPart = (file: string, line: number, value: string) => {
+  const unknownPart: ReportUnknownPart = (file, line, value) => {
     if (known.size === 0 || known.has(value)) return;
     out.push({
       file,
@@ -212,51 +284,11 @@ export function clientFindings(
     });
   };
   for (const name of styleNames) {
-    const file = join(dir, "client/styles", name);
-    const original = readFileSync(file, "utf8");
-    const css = blank(original);
-    for (const rule of styleRules(css)) {
-      const line = lineAt(css, rule.at);
-      // the selector text keeps its strings (the part names are in them)
-      for (const sel of selectorList(original.slice(rule.at, rule.at + rule.selector.length))) {
-        const problem = selectorProblem(sel, plugin);
-        if (problem !== undefined) {
-          out.push({
-            file,
-            line,
-            rule: "client-css-selector",
-            message: `selector "${sel}" ${problem}; style [data-cap-part], [data-cap-state] and cx-${plugin}-* classes`,
-            severity: "warning",
-          });
-        }
-        for (const v of partValues(sel)) unknownPart(file, line, v);
-      }
-      if (rule.selector.split(",").some((s) => /^(:root|html)$/.test(s.trim()))) {
-        for (const m of rule.body.matchAll(/(?:^|[;{\s])(--[\w-]+)\s*:/g)) {
-          const prop = m[1] as string;
-          if (!prop.startsWith(`--cx-${plugin}-`)) {
-            out.push({
-              file,
-              line,
-              rule: "client-css-selector",
-              message: `custom property ${prop} on :root is not named --cx-${plugin}-*`,
-              severity: "warning",
-            });
-          }
-        }
-      }
-    }
+    checkStyleFile(join(dir, "client/styles", name), plugin, unknownPart, out);
   }
   const entry = clientEntrySource(dir);
   if (entry !== undefined && known.size > 0) {
-    const src = readFileSync(entry, "utf8");
-    for (const m of src.matchAll(
-      /data-cap-part\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*["'`]([^"'`]*)["'`]\s*\})/g,
-    )) {
-      for (const v of (m[1] ?? m[2] ?? m[3] ?? "").split(/\s+/).filter((x) => x !== "")) {
-        unknownPart(entry, lineAt(src, m.index ?? 0), v);
-      }
-    }
+    checkEntryParts(entry, unknownPart);
   }
   return out;
 }

@@ -374,16 +374,13 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
       const upper = linux ? overlayUpperProblem(stateDir) : undefined;
       const startWorker =
         o.startWorker ?? (await import("./exec/operation-worker.js")).startMacOperationWorker;
+      const unavailableReason = check.ok ? upper : check.reason;
       return createMacOperationBackend(options, {
         ...o.backendDependencies,
         platform,
         startWorker,
         restrictedSupported: check.ok && upper === undefined,
-        ...(!check.ok
-          ? { unavailableReason: check.reason }
-          : upper !== undefined
-            ? { unavailableReason: upper }
-            : {}),
+        ...(unavailableReason !== undefined ? { unavailableReason } : {}),
       });
     }
     // macOS: sandbox support only once a real worker on the verified, sealed runtime proved it

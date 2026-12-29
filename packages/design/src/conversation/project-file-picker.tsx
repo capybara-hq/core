@@ -291,7 +291,8 @@ function PickerBody(p: ProjectFilePickerProps & { listRef: RefObject<HTMLDivElem
                     <span className="cb-pfp-trail" aria-hidden="true">
                       <Icon name="chevron-right" size={12} />
                     </span>
-                  ) : e.size !== undefined ? (
+                  ) : null}
+                  {e.kind !== "dir" && e.size !== undefined ? (
                     <span className="cb-pfp-size" data-part="project-file-size">
                       {formatBytes(e.size)}
                     </span>
@@ -317,7 +318,8 @@ function PickerBody(p: ProjectFilePickerProps & { listRef: RefObject<HTMLDivElem
                 <Spinner label={t("projectFiles.loading")} />
                 <span>{t("projectFiles.loading")}</span>
               </div>
-            ) : p.truncated && !p.error ? (
+            ) : null}
+            {!p.loading && p.truncated && !p.error ? (
               <div className="cb-pfp-truncated" data-part="project-file-truncated">
                 {t("projectFiles.truncated")}
               </div>
@@ -333,12 +335,10 @@ function PickerBody(p: ProjectFilePickerProps & { listRef: RefObject<HTMLDivElem
 function PickerFooter(p: ProjectFilePickerProps) {
   const t = useDesignT();
   const n = p.selected.length;
-  const count =
-    n === 0
-      ? t("projectFiles.countNone")
-      : n >= p.max
-        ? fill(t("projectFiles.countMax"), { n, max: p.max })
-        : fill(t("projectFiles.count"), { n });
+  let count: string;
+  if (n === 0) count = t("projectFiles.countNone");
+  else if (n >= p.max) count = fill(t("projectFiles.countMax"), { n, max: p.max });
+  else count = fill(t("projectFiles.count"), { n });
   return (
     <div className="cb-pfp-foot" data-part="project-file-foot">
       <span

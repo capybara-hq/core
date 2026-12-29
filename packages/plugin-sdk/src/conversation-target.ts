@@ -4,6 +4,7 @@ export {
   type ConversationTargetCall,
   type ConversationTargetInfo,
   type ConversationTargetResult,
+  type LocalTargetReadCall,
   type PendingAnswer,
   parseConversationTargetResult,
   parsePendingAnswer,

@@ -276,6 +276,12 @@ export function ComponentFacts({ c }: { c: PlatformComponent }) {
   const t = useTranslations("adminComponents");
   const scopeText = useComponentScopeText();
   const ownerText = useOwnerText();
+  let stateText = t("detail.stateOn");
+  if (c.disabled) {
+    stateText = t("state.disabled");
+  } else if (c.pluginStopped) {
+    stateText = t("state.pluginStopped");
+  }
   return (
     <KeyValue
       wrap
@@ -286,14 +292,7 @@ export function ComponentFacts({ c }: { c: PlatformComponent }) {
         { k: t("detail.fields.scope"), v: scopeText(c) },
         { k: t("detail.fields.orgs"), v: String(c.onIn.length) },
         { k: t("detail.fields.version"), v: versionLabel(c.version) },
-        {
-          k: t("detail.fields.state"),
-          v: c.disabled
-            ? t("state.disabled")
-            : c.pluginStopped
-              ? t("state.pluginStopped")
-              : t("detail.stateOn"),
-        },
+        { k: t("detail.fields.state"), v: stateText },
       ]}
     />
   );
@@ -350,6 +349,60 @@ export function ComponentOrgs({ c }: { c: PlatformComponent }) {
   );
 }
 
+type ComponentDialogKind = "scope" | "disable" | "upload" | null;
+
+function renderComponentActionDialog(
+  open: ComponentDialogKind,
+  c: PlatformComponent,
+  orgId: string | null,
+  onClose: () => void,
+  stay: boolean,
+): ReactNode {
+  if (open === "scope") {
+    return <ComponentScopeDialog component={c} orgId={orgId} onClose={onClose} stay={stay} />;
+  }
+  if (open === "disable") {
+    return <ComponentDisableDialog component={c} orgId={orgId} onClose={onClose} />;
+  }
+  if (open === "upload") {
+    return <ComponentUploadDialog component={c} orgId={orgId} onClose={onClose} />;
+  }
+  return null;
+}
+
+function buildComponentMenu(args: {
+  canShow: boolean;
+  canScope: boolean;
+  canDisable: boolean;
+  disabled: boolean;
+  showLabel: string;
+  scopeLabel: string;
+  enableLabel: string;
+  disableLabel: string;
+  showPending: boolean;
+  enablePending: boolean;
+  onShow(): void;
+  onScope(): void;
+  onEnable(): void;
+  onDisable(): void;
+}): MenuItem[] {
+  const menu: MenuItem[] = [];
+  if (args.canShow) {
+    menu.push({ label: args.showLabel, disabled: args.showPending, onSelect: args.onShow });
+  }
+  if (args.canScope) {
+    menu.push({ label: args.scopeLabel, onSelect: args.onScope });
+  }
+  if (args.canDisable) {
+    menu.push(
+      args.disabled
+        ? { label: args.enableLabel, disabled: args.enablePending, onSelect: args.onEnable }
+        : { label: args.disableLabel, danger: true, onSelect: args.onDisable },
+    );
+  }
+  return menu;
+}
+
 /**
  * The detail head's actions and the dialog they open: 设置范围, 停用 / 启用 and 上传新版本 (a skill
  * or agent template) of a platform component. An org-owned one (phase 3): 设置范围 and 向其他组织显示
@@ -368,7 +421,7 @@ export function useComponentActions(
   const toast = useToast();
   const router = useRouter();
   const errorMessage = useErrorMessage();
-  const [open, setOpen] = useState<"scope" | "disable" | "upload" | null>(null);
+  const [open, setOpen] = useState<ComponentDialogKind>(null);
   const enable = useAppMutation({
     fn: () => setComponentDisabled(c.kind, c.id, { disabled: false }),
     invalidates: () => componentChangeKeys(orgId),
@@ -378,6 +431,23 @@ export function useComponentActions(
     invalidates: () => componentChangeKeys(orgId),
   });
   const close = () => setOpen(null);
+  const onEnable = () => {
+    if (enable.isPending) return;
+    void enable.mutateAsync(undefined).then(
+      () => toast.success(t("enabledToast", { name: c.name })),
+      (e: unknown) => toast.error(errorMessage(e)),
+    );
+  };
+  const onShow = () => {
+    if (show.isPending) return;
+    void show.mutateAsync(undefined).then(
+      (r) => {
+        toast.success(ts("shownToast", { name: c.name }));
+        if (opts.inList !== true) moveTo(router, c, r);
+      },
+      (e: unknown) => toast.error(errorMessage(e)),
+    );
+  };
   const scopeAction: HeaderAction = {
     label: t("actions.scope"),
     variant: "default",
@@ -388,13 +458,7 @@ export function useComponentActions(
         label: t("actions.enable"),
         variant: "default",
         loading: enable.isPending,
-        onSelect: () => {
-          if (enable.isPending) return;
-          void enable.mutateAsync(undefined).then(
-            () => toast.success(t("enabledToast", { name: c.name })),
-            (e: unknown) => toast.error(errorMessage(e)),
-          );
-        },
+        onSelect: onEnable,
       }
     : { label: t("actions.disable"), variant: "default", onSelect: () => setOpen("disable") };
   const uploadAction: HeaderAction = {
@@ -407,16 +471,7 @@ export function useComponentActions(
     label: ts("show"),
     variant: "default",
     loading: show.isPending,
-    onSelect: () => {
-      if (show.isPending) return;
-      void show.mutateAsync(undefined).then(
-        (r) => {
-          toast.success(ts("shownToast", { name: c.name }));
-          if (opts.inList !== true) moveTo(router, c, r);
-        },
-        (e: unknown) => toast.error(errorMessage(e)),
-      );
-    },
+    onSelect: onShow,
   };
   const platform = platformOwned(c);
   const shared = !platform && shareBlockOf(c) === null;
@@ -425,54 +480,37 @@ export function useComponentActions(
   // The platform default theme stays `all` and on (409 theme.platform_default): neither is offered,
   // the detail says why (roles everywhere: no refused actions)
   const pinned = c.builtin || opts.platformDefault === true;
-  const scope = !pinned && (platform || shared || !isOrgRow(c));
-  const disable = !pinned && !isOrgRow(c);
+  const canShow = shared && c.scope === "named" && !c.shownToOthers;
+  const canScope = !pinned && (platform || shared || !isOrgRow(c));
+  const canDisable = !pinned && !isOrgRow(c);
+  const canUpload = platform && (c.kind === "skill" || c.kind === "agent_template");
   const actions: HeaderAction[] = [
-    ...(shared && c.scope === "named" && !c.shownToOthers ? [showAction] : []),
-    ...(scope ? [scopeAction] : []),
-    ...(disable ? [disableAction] : []),
+    ...(canShow ? [showAction] : []),
+    ...(canScope ? [scopeAction] : []),
+    ...(canDisable ? [disableAction] : []),
     // a new version on its own: skills and agent templates (a theme comes with its plugin)
-    ...(platform && (c.kind === "skill" || c.kind === "agent_template") ? [uploadAction] : []),
+    ...(canUpload ? [uploadAction] : []),
   ];
   // The same actions as a card's ⋯ menu (ruling P4-17): 上传新版本 stays on the detail, and 停用
   // is the menu's destructive item, last. A running call disables its item (and the call guards
   // itself), so it never fires twice.
-  const menu: MenuItem[] = [
-    ...(shared && c.scope === "named" && !c.shownToOthers
-      ? [
-          {
-            label: ts("show"),
-            disabled: show.isPending,
-            onSelect: showAction.onSelect ?? (() => {}),
-          },
-        ]
-      : []),
-    ...(scope ? [{ label: t("actions.scope"), onSelect: () => setOpen("scope") }] : []),
-    ...(disable
-      ? [
-          c.disabled
-            ? {
-                label: t("actions.enable"),
-                disabled: enable.isPending,
-                onSelect: disableAction.onSelect ?? (() => {}),
-              }
-            : { label: t("actions.disable"), danger: true, onSelect: () => setOpen("disable") },
-        ]
-      : []),
-  ];
-  const dialog =
-    open === "scope" ? (
-      <ComponentScopeDialog
-        component={c}
-        orgId={orgId}
-        onClose={close}
-        stay={opts.inList === true}
-      />
-    ) : open === "disable" ? (
-      <ComponentDisableDialog component={c} orgId={orgId} onClose={close} />
-    ) : open === "upload" ? (
-      <ComponentUploadDialog component={c} orgId={orgId} onClose={close} />
-    ) : null;
+  const menu = buildComponentMenu({
+    canShow,
+    canScope,
+    canDisable,
+    disabled: c.disabled,
+    showLabel: ts("show"),
+    scopeLabel: t("actions.scope"),
+    enableLabel: t("actions.enable"),
+    disableLabel: t("actions.disable"),
+    showPending: show.isPending,
+    enablePending: enable.isPending,
+    onShow,
+    onScope: () => setOpen("scope"),
+    onEnable,
+    onDisable: () => setOpen("disable"),
+  });
+  const dialog = renderComponentActionDialog(open, c, orgId, close, opts.inList === true);
   return { actions: lockWhileRunning(actions), menu, dialog };
 }
 
@@ -499,7 +537,7 @@ export function useOwnerTabs(rows: PlatformComponent[] | null): {
       { id: "org", label: t("org"), ...count(org), onSelect: () => setActive("org") },
     ],
     active,
-    rows: active === "platform" ? platform : active === "org" ? org : rows,
+    rows: { all: rows, platform, org }[active],
   };
 }
 

@@ -192,32 +192,14 @@ export class OrgSettingsOperations implements OnModuleInit {
           if (theme !== undefined) {
             // the theme by its name when it is on in this org; any other id is shown as given
             const name = theme?.id == null ? null : await this.themes.nameIn(ctx.orgId, theme.id);
-            if (theme === null) {
-              zhParts.push("theme → 清除（跟随平台，允许个人选择）");
-              enParts.push("theme → cleared (follow the platform, personal picks allowed)");
-            } else {
-              const zh = theme.id === null ? "跟随平台" : (name?.zh ?? theme.id);
-              const en = theme.id === null ? "follow the platform" : (name?.en ?? theme.id);
-              zhParts.push(
-                `theme → ${zh}（个人选择：${theme.personal === "locked" ? "锁定" : "允许"}）`,
-              );
-              enParts.push(
-                `theme → ${en} (personal picks ${theme.personal === "locked" ? "locked" : "allowed"})`,
-              );
-            }
+            const formatted = formatThemeUpdate(theme, name);
+            zhParts.push(formatted.zh);
+            enParts.push(formatted.en);
           }
-          const warn = i.platformTool === "off" || i.platformTool === "read-only";
+          const warning = formatPlatformToolWarning(i.platformTool);
           return {
-            zh: `修改组织设置：${zhParts.join("，")}${
-              warn ? `（之后智能体不能再用平台工具${i.platformTool === "off" ? "" : "写入"}）` : ""
-            }`,
-            en: `Update the org settings: ${enParts.join(", ")}${
-              warn
-                ? `; from the next call the Platform tool is ${
-                    i.platformTool === "off" ? "off" : "read-only"
-                  } in this org`
-                : ""
-            }`,
+            zh: `修改组织设置：${zhParts.join("，")}${warning.zh}`,
+            en: `Update the org settings: ${enParts.join(", ")}${warning.en}`,
           };
         },
         run: (input, ctx) =>
@@ -245,4 +227,30 @@ export class OrgSettingsOperations implements OnModuleInit {
       }),
     ]);
   }
+}
+
+function formatThemeUpdate(
+  theme: { id: string | null; personal?: "allowed" | "locked" } | null,
+  name: { zh: string; en: string } | null,
+): { zh: string; en: string } {
+  if (theme === null) {
+    return {
+      zh: "theme → 清除（跟随平台，允许个人选择）",
+      en: "theme → cleared (follow the platform, personal picks allowed)",
+    };
+  }
+  const zh = theme.id === null ? "跟随平台" : (name?.zh ?? theme.id);
+  const en = theme.id === null ? "follow the platform" : (name?.en ?? theme.id);
+  return {
+    zh: `theme → ${zh}（个人选择：${theme.personal === "locked" ? "锁定" : "允许"}）`,
+    en: `theme → ${en} (personal picks ${theme.personal === "locked" ? "locked" : "allowed"})`,
+  };
+}
+
+function formatPlatformToolWarning(platformTool: string | undefined): { zh: string; en: string } {
+  if (platformTool !== "off" && platformTool !== "read-only") return { zh: "", en: "" };
+  return {
+    zh: `（之后智能体不能再用平台工具${platformTool === "off" ? "" : "写入"}）`,
+    en: `; from the next call the Platform tool is ${platformTool === "off" ? "off" : "read-only"} in this org`,
+  };
 }

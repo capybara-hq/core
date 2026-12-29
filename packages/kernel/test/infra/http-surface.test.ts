@@ -1,14 +1,20 @@
 import "reflect-metadata";
 import { connect, createServer, type Socket } from "node:net";
-import { startTestPostgres, startTestRedis } from "@capybara-hq/testing";
+import { createFreshDatabase, startTestPostgres, startTestRedis } from "@capybara-hq/testing";
 import { Body, Controller, Get, Module, Param, Post, Req } from "@nestjs/common";
 import { APP_FILTER, NestFactory } from "@nestjs/core";
 import { FastifyAdapter, type NestFastifyApplication } from "@nestjs/platform-fastify";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { type KernelConfig, KernelConfigSchema } from "../../src/config/schema.js";
+import { createDb } from "../../src/db/pool.js";
 import { ExtensionHost } from "../../src/extensions/host.js";
 import { ErrorFilter } from "../../src/http/error.filter.js";
+import {
+  databaseCheck,
+  HEALTH_CHECKS,
+  type ReadinessCheck,
+} from "../../src/infra/health/health.options.js";
 import { dtoRef, setupSwagger } from "../../src/infra/swagger/swagger.js";
 import { KERNEL_LOGGER } from "../../src/infra/tokens.js";
 import { createZodDto } from "../../src/infra/validation/create-zod-dto.js";
@@ -138,16 +144,30 @@ describe.each(ROLES)("terminus health on roles %j", (...roles) => {
 
   it("database down: readyz 503 naming pg, healthz stays 200", async () => {
     const { pgc, rd, k, get } = await boot();
+    let probePool: ReturnType<typeof createDb> | undefined;
     try {
-      await pgc.stop();
+      const healthy = await get("/readyz");
+      expect(healthy.statusCode).toBe(200);
+      expect(healthy.json()).toEqual({ ok: true, pg: "ok", redis: "ok", storage: "ok" });
+
+      // Dropping the kernel database also fences the profile lease and closes HTTP.
+      // Give only the readiness query a database that PostgreSQL will reject.
+      const probe = await createFreshDatabase(pgc.url);
+      await probe.drop();
+      probePool = createDb(probe.url, 1);
+      const checks = k.app.get<Record<string, ReadinessCheck>>(HEALTH_CHECKS);
+      checks.pg = databaseCheck(probePool);
       const r = await get("/readyz");
       expect(r.statusCode).toBe(503);
       expect(r.json()).toEqual({ ok: false, pg: "error", redis: "ok", storage: "ok" });
       expect(r.body).not.toContain("postgres://");
       expect((await get("/healthz")).statusCode).toBe(200);
     } finally {
-      await k.close().catch(() => {});
-      await rd.stop();
+      try {
+        await k.close();
+      } finally {
+        await Promise.all([probePool?.destroy(), pgc.stop(), rd.stop()]);
+      }
     }
   });
 

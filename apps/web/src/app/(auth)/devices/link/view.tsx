@@ -29,6 +29,7 @@ import {
   confirmDevice,
   type DeviceChoice,
   type DeviceConfirmInput,
+  type DeviceProviderChoice,
   defaultDeviceOrg,
   denyDevice,
   normalizeUserCode,
@@ -153,6 +154,83 @@ type Outcome =
   | { kind: "unverified"; reviewed?: { orgId: string; deviceId: string; machineId: string } }
   | { kind: "denied" };
 
+function OutcomePanel({
+  outcome,
+  currentOrgId,
+  preferences,
+  home,
+}: {
+  outcome: Outcome;
+  currentOrgId: string | null | undefined;
+  preferences: ReturnType<typeof usePreferences>;
+  home: () => void;
+}) {
+  const t = useTranslations("deviceLink");
+  const panel = (
+    {
+      confirmed: { title: t("doneTitle"), subtitle: t("doneHint"), result: { tone: "success" } },
+      replacement: { title: t("approvedTitle"), subtitle: t("approvedHint") },
+      denied: { title: t("deniedTitle"), subtitle: t("deniedHint"), result: { tone: "neutral" } },
+      unverified: {
+        title: t("reconcileTitle"),
+        subtitle:
+          "reviewed" in outcome && outcome.reviewed
+            ? t("reconcileReplacementHint")
+            : t("reconcileHint"),
+        result: { tone: "danger" },
+      },
+    } as const
+  )[outcome.kind];
+
+  let identityBlock = null;
+  if (outcome.kind === "confirmed") {
+    identityBlock = (
+      <Expandable summary={t("recoverySummary")}>
+        <Stack gap={12}>
+          {outcome.created && <Text variant="prose">{t("lostDelivery")}</Text>}
+          <DeviceIdentity
+            orgId={outcome.orgId}
+            deviceId={outcome.deviceId}
+            machineId={outcome.machineId}
+          />
+        </Stack>
+      </Expandable>
+    );
+  } else if ("machineId" in outcome) {
+    identityBlock = (
+      <DeviceIdentity
+        orgId={outcome.orgId}
+        deviceId={outcome.deviceId}
+        machineId={outcome.machineId}
+        machineRole="predecessor"
+      />
+    );
+  } else if (outcome.kind === "unverified" && outcome.reviewed) {
+    identityBlock = <DeviceIdentity {...outcome.reviewed} machineRole="predecessor" />;
+  }
+
+  return (
+    <AuthPage {...panel} preferences={preferences}>
+      <Stack gap={12}>
+        {identityBlock}
+        {outcome.kind === "confirmed" && currentOrgId === outcome.orgId ? (
+          <Button
+            variant="primary"
+            density="prominent"
+            onClick={() => navigateBrowser(`/devices/${encodeURIComponent(outcome.deviceId)}`)}
+          >
+            {t("openDevice")}
+          </Button>
+        ) : (
+          <Button variant="primary" density="prominent" onClick={home}>
+            {t("goHome")}
+          </Button>
+        )}
+      </Stack>
+    </AuthPage>
+  );
+}
+
 function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }) {
   const t = useTranslations("deviceLink");
   const tc = useTranslations("common");
@@ -218,62 +296,13 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
     );
   }
   if (outcome !== undefined) {
-    const panel = (
-      {
-        confirmed: { title: t("doneTitle"), subtitle: t("doneHint"), result: { tone: "success" } },
-        replacement: { title: t("approvedTitle"), subtitle: t("approvedHint") },
-        denied: { title: t("deniedTitle"), subtitle: t("deniedHint"), result: { tone: "neutral" } },
-        unverified: {
-          title: t("reconcileTitle"),
-          subtitle:
-            "reviewed" in outcome && outcome.reviewed
-              ? t("reconcileReplacementHint")
-              : t("reconcileHint"),
-          result: { tone: "danger" },
-        },
-      } as const
-    )[outcome.kind];
     return (
-      <AuthPage {...panel} preferences={preferences}>
-        <Stack gap={12}>
-          {outcome.kind === "confirmed" ? (
-            // A normal success reads as a confirmation; the recovery material stays one click away.
-            <Expandable summary={t("recoverySummary")}>
-              <Stack gap={12}>
-                {outcome.created && <Text variant="prose">{t("lostDelivery")}</Text>}
-                <DeviceIdentity
-                  orgId={outcome.orgId}
-                  deviceId={outcome.deviceId}
-                  machineId={outcome.machineId}
-                />
-              </Stack>
-            </Expandable>
-          ) : "machineId" in outcome ? (
-            <DeviceIdentity
-              orgId={outcome.orgId}
-              deviceId={outcome.deviceId}
-              machineId={outcome.machineId}
-              machineRole="predecessor"
-            />
-          ) : (
-            outcome.kind === "unverified" &&
-            outcome.reviewed && <DeviceIdentity {...outcome.reviewed} machineRole="predecessor" />
-          )}
-          {outcome.kind === "confirmed" && me.data?.currentOrgId === outcome.orgId ? (
-            <Button
-              variant="primary"
-              density="prominent"
-              onClick={() => navigateBrowser(`/devices/${encodeURIComponent(outcome.deviceId)}`)}
-            >
-              {t("openDevice")}
-            </Button>
-          ) : (
-            <Button variant="primary" density="prominent" onClick={home}>
-              {t("goHome")}
-            </Button>
-          )}
-        </Stack>
-      </AuthPage>
+      <OutcomePanel
+        outcome={outcome}
+        currentOrgId={me.data?.currentOrgId}
+        preferences={preferences}
+        home={home}
+      />
     );
   }
   if (pending.data === undefined || me.data === undefined || me.data === null) {
@@ -301,6 +330,124 @@ function ConfirmDevice({ code, org }: { code: string; org?: string | undefined }
   );
 }
 
+function resolveConfirmResponse(
+  r: Awaited<ReturnType<typeof confirmDevice>>,
+  orgId: string,
+  target: string,
+  selected: DeviceChoice | undefined,
+  unverified: Outcome,
+): Outcome {
+  if (selected?.selection) {
+    if (
+      r &&
+      "pending" in r &&
+      r.pending === true &&
+      r.deviceId === selected.id &&
+      r.predecessorId === selected.machineId
+    ) {
+      return { kind: "replacement", orgId, deviceId: r.deviceId, machineId: r.predecessorId };
+    }
+    return unverified;
+  }
+  if (
+    r &&
+    "machineId" in r &&
+    r.machineId &&
+    r.deviceId &&
+    (target === NEW || r.deviceId === target)
+  ) {
+    return {
+      kind: "confirmed",
+      orgId,
+      deviceId: r.deviceId,
+      machineId: r.machineId,
+      created: target === NEW,
+    };
+  }
+  return unverified;
+}
+
+type ProviderListData = { providers: DeviceProviderChoice[]; requiredProtocol?: string };
+type ProviderEntry = ProviderListData["providers"][number];
+
+function ProviderDeviceFields({
+  providersRead,
+  providers,
+  provider,
+  devices,
+  canCreate,
+  target,
+  busy,
+  onSelectProvider,
+  onSelectTarget,
+}: {
+  providersRead: { error: unknown; data: ProviderListData | undefined };
+  providers: ProviderEntry[];
+  provider: ProviderEntry | undefined;
+  devices: DeviceChoice[];
+  canCreate: boolean;
+  target: string | undefined;
+  busy: boolean;
+  onSelectProvider: (plugin: string) => void;
+  onSelectTarget: (next: typeof NEW | (DeviceChoice & { provider: string }) | null) => void;
+}) {
+  const t = useTranslations("deviceLink");
+  const locale = useLocale();
+  const errorMessage = useErrorMessage();
+  if (providersRead.error !== null && providersRead.data === undefined) {
+    return <FormError message={errorMessage(providersRead.error)} />;
+  }
+  if (providersRead.data !== undefined && provider === undefined) {
+    return (
+      <Text variant="prose" tone="muted">
+        {providersRead.data.requiredProtocol
+          ? t("updateProgram", { protocol: providersRead.data.requiredProtocol })
+          : t("noProvider")}
+      </Text>
+    );
+  }
+  if (provider === undefined) return null;
+  return (
+    <>
+      {providers.length > 1 && (
+        <Field label={t("provider")}>
+          <Select
+            value={provider.plugin}
+            disabled={busy}
+            onChange={(e) => onSelectProvider(e.target.value)}
+            options={providers.map((p) => ({
+              value: p.plugin,
+              label: displayNameOf({ name: p.plugin, displayName: p.displayName }, locale),
+            }))}
+          />
+        </Field>
+      )}
+      <Field label={t("device")}>
+        <Select
+          value={target ?? ""}
+          placeholder={t("device")}
+          disabled={busy}
+          onChange={(e) => {
+            if (e.target.value === NEW) {
+              onSelectTarget(NEW);
+              return;
+            }
+            const d = devices.find((item) => item.id === e.target.value);
+            onSelectTarget(d ? { ...d, provider: provider.plugin } : null);
+          }}
+          options={[
+            ...(canCreate ? [{ value: NEW, label: t("newDevice") }] : []),
+            ...devices.map((d) => ({
+              value: d.id,
+              label: d.attach ? t("attachOption", { name: d.name }) : d.name,
+            })),
+          ]}
+        />
+      </Field>
+    </>
+  );
+}
+
 function ConfirmForm({
   code,
   machine,
@@ -318,8 +465,6 @@ function ConfirmForm({
 }) {
   const t = useTranslations("deviceLink");
   const te = useTranslations("devices");
-  const locale = useLocale();
-  const errorMessage = useErrorMessage();
   const memberships = me.memberships;
   const [orgId, setOrgId] = useState(() =>
     // the `org` of the link, when the person is in it; else their default
@@ -404,31 +549,7 @@ function ConfirmForm({
     };
     try {
       const r = await confirm.mutateAsync(input);
-      if (selected?.selection) {
-        if (
-          r &&
-          "pending" in r &&
-          r.pending === true &&
-          r.deviceId === selected.id &&
-          r.predecessorId === selected.machineId
-        ) {
-          onDone({ kind: "replacement", orgId, deviceId: r.deviceId, machineId: r.predecessorId });
-        } else onDone(unverified);
-      } else if (
-        r &&
-        "machineId" in r &&
-        r.machineId &&
-        r.deviceId &&
-        (target === NEW || r.deviceId === target)
-      ) {
-        onDone({
-          kind: "confirmed",
-          orgId,
-          deviceId: r.deviceId,
-          machineId: r.machineId,
-          created: target === NEW,
-        });
-      } else onDone(unverified);
+      onDone(resolveConfirmResponse(r, orgId, target, selected, unverified));
     } catch (e) {
       if (!(e instanceof ApiClientError) || e.status === 0 || (e.status >= 500 && !startOver(e)))
         onDone(unverified);
@@ -479,63 +600,20 @@ function ConfirmForm({
               options={memberships.map((m) => ({ value: m.orgId, label: m.name }))}
             />
           </Field>
-          {providersRead.error !== null && providersRead.data === undefined ? (
-            <FormError message={errorMessage(providersRead.error)} />
-          ) : providersRead.data !== undefined && provider === undefined ? (
-            <Text variant="prose" tone="muted">
-              {providersRead.data.requiredProtocol
-                ? t("updateProgram", { protocol: providersRead.data.requiredProtocol })
-                : t("noProvider")}
-            </Text>
-          ) : (
-            provider !== undefined && (
-              <>
-                {providers.length > 1 && (
-                  <Field label={t("provider")}>
-                    <Select
-                      value={provider.plugin}
-                      disabled={busy}
-                      onChange={(e) => {
-                        setChosenProvider(e.target.value);
-                        setTarget(NEW);
-                      }}
-                      options={providers.map((p) => ({
-                        value: p.plugin,
-                        label: displayNameOf(
-                          { name: p.plugin, displayName: p.displayName },
-                          locale,
-                        ),
-                      }))}
-                    />
-                  </Field>
-                )}
-                <Field label={t("device")}>
-                  <Select
-                    value={target ?? ""}
-                    placeholder={t("device")}
-                    disabled={busy}
-                    onChange={(e) => {
-                      const d = devices.find((d) => d.id === e.target.value);
-                      setTarget(
-                        e.target.value === NEW
-                          ? NEW
-                          : d
-                            ? { ...d, provider: provider.plugin }
-                            : null,
-                      );
-                    }}
-                    options={[
-                      ...(canCreate ? [{ value: NEW, label: t("newDevice") }] : []),
-                      ...devices.map((d) => ({
-                        value: d.id,
-                        label: d.attach ? t("attachOption", { name: d.name }) : d.name,
-                      })),
-                    ]}
-                  />
-                </Field>
-              </>
-            )
-          )}
+          <ProviderDeviceFields
+            providersRead={providersRead}
+            providers={providers}
+            provider={provider}
+            devices={devices}
+            canCreate={canCreate}
+            target={target}
+            busy={busy}
+            onSelectProvider={(plugin) => {
+              setChosenProvider(plugin);
+              setTarget(NEW);
+            }}
+            onSelectTarget={setTarget}
+          />
           {stale && (
             <Text variant="prose" tone="warn">
               {t("reviewAgain")}

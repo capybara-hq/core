@@ -63,6 +63,41 @@ export function AutomationTemplatesSheet({
     if (!o) setPicked(null);
     onOpenChange(o);
   };
+  function renderTemplates() {
+    if (list.isPending) {
+      return <Skeleton rows={3} />;
+    }
+    if (list.isError) {
+      return (
+        <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void list.refetch() }}>
+          {errorMessage(list.error)}
+        </Callout>
+      );
+    }
+    if (list.data.length === 0) {
+      return <EmptyState size="panel" text={t("hint")} />;
+    }
+    return list.data.map((x) => (
+      <Stack key={`${x.plugin}:${x.name}`} gap={4}>
+        <Text variant="h3">{localizedText(x.title, locale)}</Text>
+        <Text variant="small" tone="muted">
+          {localizedText(x.description, locale)}
+        </Text>
+        <div>
+          {x.activeAutomationId === null ? (
+            <Button variant="default" onClick={() => setPicked(x)}>
+              {t("activate")}
+            </Button>
+          ) : (
+            <Text variant="small" tone="muted">
+              {t("activeTag")}
+            </Text>
+          )}
+        </div>
+      </Stack>
+    ));
+  }
+
   return (
     <Sheet
       open={open}
@@ -77,38 +112,7 @@ export function AutomationTemplatesSheet({
           <Text variant="prose" tone="muted">
             {t("hint")}
           </Text>
-          {list.isPending ? (
-            <Skeleton rows={3} />
-          ) : list.isError ? (
-            <Callout
-              tone="fail"
-              action={{ label: tc("retry"), onSelect: () => void list.refetch() }}
-            >
-              {errorMessage(list.error)}
-            </Callout>
-          ) : list.data.length === 0 ? (
-            <EmptyState size="panel" text={t("hint")} />
-          ) : (
-            list.data.map((x) => (
-              <Stack key={`${x.plugin}:${x.name}`} gap={4}>
-                <Text variant="h3">{localizedText(x.title, locale)}</Text>
-                <Text variant="small" tone="muted">
-                  {localizedText(x.description, locale)}
-                </Text>
-                <div>
-                  {x.activeAutomationId === null ? (
-                    <Button variant="default" onClick={() => setPicked(x)}>
-                      {t("activate")}
-                    </Button>
-                  ) : (
-                    <Text variant="small" tone="muted">
-                      {t("activeTag")}
-                    </Text>
-                  )}
-                </div>
-              </Stack>
-            ))
-          )}
+          {renderTemplates()}
         </Stack>
       )}
     </Sheet>
@@ -165,6 +169,41 @@ function Activation({
       }
     }
   };
+  function renderPreview() {
+    if (preview.isPending) {
+      return <Skeleton rows={4} />;
+    }
+    if (preview.isError) {
+      return <Callout tone="fail">{errorMessage(preview.error)}</Callout>;
+    }
+    return (
+      <KeyValue
+        rows={[
+          { k: t("trigger"), v: trigger },
+          ...(template.coalesceSeconds !== null
+            ? [{ k: "", v: t("coalesce", { n: template.coalesceSeconds }) }]
+            : []),
+          { k: t("prompt"), v: preview.data.prompt },
+          {
+            k: t("grants"),
+            v:
+              preview.data.grants.length === 0 ? (
+                t("noGrants")
+              ) : (
+                <Stack gap={4}>
+                  {preview.data.grants.map((g) => (
+                    <Text key={g.toolKey} variant="small">
+                      {g.toolKey}
+                    </Text>
+                  ))}
+                </Stack>
+              ),
+          },
+        ]}
+      />
+    );
+  }
+
   return (
     <Stack gap={16}>
       <RadioGroup
@@ -185,36 +224,7 @@ function Activation({
           />
         </Field>
       )}
-      {preview.isPending ? (
-        <Skeleton rows={4} />
-      ) : preview.isError ? (
-        <Callout tone="fail">{errorMessage(preview.error)}</Callout>
-      ) : (
-        <KeyValue
-          rows={[
-            { k: t("trigger"), v: trigger },
-            ...(template.coalesceSeconds !== null
-              ? [{ k: "", v: t("coalesce", { n: template.coalesceSeconds }) }]
-              : []),
-            { k: t("prompt"), v: preview.data.prompt },
-            {
-              k: t("grants"),
-              v:
-                preview.data.grants.length === 0 ? (
-                  t("noGrants")
-                ) : (
-                  <Stack gap={4}>
-                    {preview.data.grants.map((g) => (
-                      <Text key={g.toolKey} variant="small">
-                        {g.toolKey}
-                      </Text>
-                    ))}
-                  </Stack>
-                ),
-            },
-          ]}
-        />
-      )}
+      {renderPreview()}
       <div>
         <Button
           variant="primary"
@@ -265,8 +275,10 @@ export function TemplateUpdateSheet({
     }
   };
   const d = diff.data;
-  const shown = (v: unknown) =>
-    v === null || v === undefined ? t("orgDefault") : typeof v === "string" ? v : JSON.stringify(v);
+  const shown = (v: unknown) => {
+    if (v === null || v === undefined) return t("orgDefault");
+    return typeof v === "string" ? v : JSON.stringify(v);
+  };
   const pair = (label: string, v: [unknown, unknown] | undefined) =>
     v === undefined
       ? []
@@ -300,50 +312,50 @@ export function TemplateUpdateSheet({
             ),
           },
         ];
+  function renderDiff() {
+    if (diff.isPending) {
+      return <Skeleton rows={4} />;
+    }
+    if (diff.isError || d === undefined) {
+      return <Callout tone="fail">{errorMessage(diff.error)}</Callout>;
+    }
+    const rows = [
+      ...pair(t("prompt"), d.prompt),
+      ...pair(t("trigger"), d.trigger && [when(d.trigger[0]), when(d.trigger[1])]),
+      ...pair(t("mode"), d.mode),
+      ...pair(t("coalesce"), d.coalesceSeconds),
+      ...pair(t("unattendedAsk"), d.unattendedAsk),
+      ...tools(t("grantsAdded"), d.grantsAdded),
+      ...tools(t("grantsRemoved"), d.grantsRemoved),
+    ];
+    return (
+      <Stack gap={16}>
+        {rows.length === 0 ? (
+          <Text variant="prose" tone="muted">
+            {t("nothing")}
+          </Text>
+        ) : (
+          <KeyValue rows={rows} />
+        )}
+        <Stack gap={8}>
+          <div>
+            <Button variant="primary" disabled={decide.isPending} onClick={() => void run("apply")}>
+              {t("apply")}
+            </Button>
+          </div>
+          <div>
+            <Button disabled={decide.isPending} onClick={() => void run("dismiss")}>
+              {t("dismiss")}
+            </Button>
+          </div>
+        </Stack>
+      </Stack>
+    );
+  }
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange} title={t("title")} width={480}>
-      {diff.isPending ? (
-        <Skeleton rows={4} />
-      ) : diff.isError || d === undefined ? (
-        <Callout tone="fail">{errorMessage(diff.error)}</Callout>
-      ) : (
-        <Stack gap={16}>
-          {(() => {
-            const rows = [
-              ...pair(t("prompt"), d.prompt),
-              ...pair(t("trigger"), d.trigger && [when(d.trigger[0]), when(d.trigger[1])]),
-              ...pair(t("mode"), d.mode),
-              ...pair(t("coalesce"), d.coalesceSeconds),
-              ...pair(t("unattendedAsk"), d.unattendedAsk),
-              ...tools(t("grantsAdded"), d.grantsAdded),
-              ...tools(t("grantsRemoved"), d.grantsRemoved),
-            ];
-            return rows.length === 0 ? (
-              <Text variant="prose" tone="muted">
-                {t("nothing")}
-              </Text>
-            ) : (
-              <KeyValue rows={rows} />
-            );
-          })()}
-          <Stack gap={8}>
-            <div>
-              <Button
-                variant="primary"
-                disabled={decide.isPending}
-                onClick={() => void run("apply")}
-              >
-                {t("apply")}
-              </Button>
-            </div>
-            <div>
-              <Button disabled={decide.isPending} onClick={() => void run("dismiss")}>
-                {t("dismiss")}
-              </Button>
-            </div>
-          </Stack>
-        </Stack>
-      )}
+      {renderDiff()}
     </Sheet>
   );
 }

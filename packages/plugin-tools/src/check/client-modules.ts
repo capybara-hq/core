@@ -32,6 +32,24 @@ function resolveRelative(from: string, spec: string): string | undefined {
   return undefined;
 }
 
+function resolveImportTargets(
+  dir: string,
+  file: string,
+  spec: string,
+  importMap: Record<string, unknown>,
+): Array<string | undefined> {
+  if (spec.startsWith("#")) {
+    // a `#…` target path is relative to the package directory
+    return resolveHashImport(spec, importMap)
+      .filter((t) => t.startsWith("./") || t.startsWith("../"))
+      .map((t) => resolveRelative(join(dir, "package.json"), t));
+  }
+  if (spec.startsWith("./") || spec.startsWith("../")) {
+    return [resolveRelative(file, spec)];
+  }
+  return [];
+}
+
 /**
  * The plugin's own source files an entry reaches through relative module references (static and
  * re-exports, literal dynamic `import()`, `require`) and `#…` subpath imports (every path target of
@@ -58,14 +76,7 @@ function reachable(
     const parsed = parseFile(file);
     if (isParseError(parsed)) continue;
     for (const { spec } of collectImports(parsed.program)) {
-      // a `#…` target path is relative to the package directory
-      const paths = spec.startsWith("#")
-        ? resolveHashImport(spec, importMap)
-            .filter((t) => t.startsWith("./") || t.startsWith("../"))
-            .map((t) => resolveRelative(join(dir, "package.json"), t))
-        : spec.startsWith("./") || spec.startsWith("../")
-          ? [resolveRelative(file, spec)]
-          : [];
+      const paths = resolveImportTargets(dir, file, spec, importMap);
       for (const target of paths) {
         if (target !== undefined && inside(target) && !seen.has(target)) queue.push(target);
       }

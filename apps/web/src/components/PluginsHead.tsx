@@ -102,16 +102,19 @@ export function useScopeLabel(): (
   const locale = useLocale();
   const oq = adminOrgsQuery();
   const orgs = useQuery({ ...oq, retryOnMount: retryOnMountOf(oq.queryKey) }).data?.orgs;
-  return (i) =>
-    i.scope === "all" && (i.offCount ?? 0) > 0
-      ? t("admin.meta.allOff", { n: i.offCount ?? 0 })
-      : i.scope === "named" && i.scopeOrgs.length > 0
-        ? t("admin.meta.named", {
-            orgs: i.scopeOrgs
-              .map((id) => orgs?.find((o) => o.id === id)?.name ?? id)
-              .join(locale === "zh" ? "、" : ", "),
-          })
-        : t(`scope.${i.scope}`);
+  return (i) => {
+    if (i.scope === "all" && (i.offCount ?? 0) > 0) {
+      return t("admin.meta.allOff", { n: i.offCount ?? 0 });
+    }
+    if (i.scope === "named" && i.scopeOrgs.length > 0) {
+      return t("admin.meta.named", {
+        orgs: i.scopeOrgs
+          .map((id) => orgs?.find((o) => o.id === id)?.name ?? id)
+          .join(locale === "zh" ? "、" : ", "),
+      });
+    }
+    return t(`scope.${i.scope}`);
+  };
 }
 
 /** A plugin's components as text: 1 个扩展 · 2 个技能 · … (kinds it has none of are left out). */

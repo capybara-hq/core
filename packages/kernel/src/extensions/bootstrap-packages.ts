@@ -240,11 +240,9 @@ export async function resolveBootstrapPackages(
         );
       }
       const reason =
-        err instanceof NpmFetchError || err instanceof PackageTooLargeError
+        err instanceof NpmFetchError || err instanceof PackageTooLargeError || err instanceof Error
           ? err.message
-          : err instanceof Error
-            ? err.message
-            : String(err);
+          : String(err);
       throw new ApiError(
         "bootstrap.download_failed",
         `Bootstrap plugin ${e.name} ${e.version}: cannot download ${e.npm}@${e.version} from ${registry} (${reason}${attempts > 1 ? `; ${attempts} attempts` : ""}); ${offlineHint}, or set packages.npmRegistry to a reachable mirror`,

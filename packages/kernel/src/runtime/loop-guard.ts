@@ -87,6 +87,50 @@ async function completedStep(
   return fingerprintStep(assistant.payload, results, await resultIdentities(deps.db, ctx, results));
 }
 
+async function confirmHumanRoot(
+  questions: Pick<QuestionsService, "loopDecision">,
+  ctx: LoopContext,
+  step: number,
+  detected: boolean,
+  consumedUpToSeq: number,
+): Promise<LoopFingerprint[] | WaitingFor | "stop" | undefined> {
+  if (!ctx.humanRoot) return undefined;
+  const decision = await loopConfirmation(questions, ctx, step, detected, consumedUpToSeq);
+  if (decision === "continue") return [];
+  if (decision === "expired")
+    throw new RunError(
+      "run.loop_detected",
+      "The run was repeating without progress and no one responded within 30 minutes.",
+    );
+  return decision ?? undefined;
+}
+
+async function runSideModelCheck(
+  questions: Pick<QuestionsService, "loopDecision">,
+  classify: (ctx: LoopContext, step: number, summary: string) => Promise<boolean>,
+  ctx: LoopContext,
+  step: number,
+  consumedUpToSeq: number,
+  window: LoopFingerprint[],
+  current: LoopFingerprint,
+  noProgressSteps: number,
+): Promise<LoopFingerprint[] | WaitingFor | "stop"> {
+  const summary = checkSummary(window, noProgressSteps);
+  if (summary === null) return window;
+  const stuck = await classify(ctx, step, summary);
+  current.checked = true;
+  if (!stuck || ctx.signal.aborted || ctx.shutdown.aborted) return window;
+  if (ctx.humanRoot) {
+    const decision = await loopConfirmation(questions, ctx, step, true, consumedUpToSeq);
+    if (decision === "continue") return [];
+    if (decision && decision !== "expired") return decision;
+  }
+  throw new RunError(
+    "run.loop_detected",
+    "The run stopped because it was repeating without progress.",
+  );
+}
+
 export function liveLoopGuard(
   kdb: Pick<KernelDb, "db">,
   eventLog: ModelStepDeps["eventLog"],
@@ -102,32 +146,19 @@ export function liveLoopGuard(
     const window = current ? [...fingerprints.slice(-63), current] : [];
     const detected = current !== null && detectLoop(window, policy) !== null;
     // An existing decision wins even if detection has since been switched off.
-    if (ctx.humanRoot) {
-      const decision = await loopConfirmation(questions, ctx, step, detected, consumedUpToSeq);
-      if (decision === "continue") return [];
-      if (decision === "expired")
-        throw new RunError(
-          "run.loop_detected",
-          "The run was repeating without progress and no one responded within 30 minutes.",
-        );
-      if (decision) return decision;
-    }
+    const confirmed = await confirmHumanRoot(questions, ctx, step, detected, consumedUpToSeq);
+    if (confirmed !== undefined) return confirmed;
     if (!detected && current && policy.sideModelEnabled) {
-      const summary = checkSummary(window, policy.noProgressSteps);
-      if (summary !== null) {
-        const stuck = await classify(ctx, step, summary);
-        current.checked = true;
-        if (!stuck || ctx.signal.aborted || ctx.shutdown.aborted) return window;
-        if (ctx.humanRoot) {
-          const decision = await loopConfirmation(questions, ctx, step, true, consumedUpToSeq);
-          if (decision === "continue") return [];
-          if (decision && decision !== "expired") return decision;
-        }
-        throw new RunError(
-          "run.loop_detected",
-          "The run stopped because it was repeating without progress.",
-        );
-      }
+      return runSideModelCheck(
+        questions,
+        classify,
+        ctx,
+        step,
+        consumedUpToSeq,
+        window,
+        current,
+        policy.noProgressSteps,
+      );
     }
     if (detected)
       throw new RunError(

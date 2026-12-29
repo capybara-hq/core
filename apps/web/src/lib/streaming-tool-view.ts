@@ -155,6 +155,97 @@ export function inputValue(v: unknown): string {
   return s.length > INPUT_VALUE_MAX_CHARS ? `${headOf(s, INPUT_VALUE_MAX_CHARS)}…` : s;
 }
 
+function fileWriteStreamingView(
+  tool: DraftTool,
+  parsed: PartialJson,
+  rec: Record<string, unknown>,
+  view: Extract<InputView, { kind: "file_write" }>,
+  bytes: number,
+): StreamingView {
+  const content = str(rec, view.content);
+  const out: StreamingView = {
+    progress: { bytes, ...(content !== undefined ? { lines: lineCount(content) } : {}) },
+  };
+  if (content === undefined) return out;
+  // the base is the kernel's (only for the builtin Write, only when the log vouches for it);
+  // a rejected guess is never drawn (Write content-first spec §4.5)
+  const base = usableBase(tool.base);
+  if (base === undefined) {
+    out.detail = { diff: liveDiffTail(writingLines(content)), live: { preview: true } };
+    return out;
+  }
+  const live = liveWriteDiff(base.text, content, {
+    callId: tool.id,
+    baseSha256: base.sha256,
+  });
+  out.detail = { diff: live.diff, live: { pending: live.pending } };
+  if (base.guess !== undefined && base.verdict === undefined) {
+    // a guess: no +a −b before the path confirms it, and the guessed path as the key
+    // argument until the real path is a closed string
+    const path = str(rec, view.path);
+    if (path === undefined || parsed.open === view.path) {
+      out.keyArg = base.guess.path;
+      out.keyArgGuess = true;
+    }
+  } else {
+    out.added = live.added;
+    out.removed = live.removed;
+  }
+  return out;
+}
+
+function fileEditStreamingView(
+  rec: Record<string, unknown>,
+  view: Extract<InputView, { kind: "file_edit" }>,
+  bytes: number,
+): StreamingView {
+  const oldText = str(rec, view.old);
+  const newText = str(rec, view.new) ?? "";
+  // lines count the new text only: while old_string streams, the size alone is shown ("0
+  // lines" would be wrong beside a diff that already has removed lines)
+  const out: StreamingView = {
+    progress: {
+      bytes,
+      ...(str(rec, view.new) !== undefined ? { lines: lineCount(newText) } : {}),
+    },
+  };
+  if (oldText === undefined) return out;
+  out.detail = {
+    diff: liveDiffTail(liveEditDiff(oldText, newText)),
+    live: { gutter: "pending" },
+  };
+  return out;
+}
+
+function commandStreamingView(
+  parsed: PartialJson,
+  rec: Record<string, unknown>,
+  view: Extract<InputView, { kind: "command" }>,
+  bytes: number,
+): StreamingView {
+  const command = str(rec, view.command);
+  const description = str(rec, view.description);
+  const tail = command === undefined ? undefined : boundedText(command);
+  const hasDescription =
+    description !== undefined &&
+    description !== "" &&
+    view.description !== undefined &&
+    parsed.open !== view.description;
+  return {
+    progress: { bytes },
+    // the row previews the first line only: a heredoc of 512 KB is never handed on whole
+    ...(command !== undefined && command !== ""
+      ? { keyArg: headOf(command, COMMAND_KEY_ARG_MAX_CHARS) }
+      : {}),
+    // never a half description: it replaces the command only once its string closed
+    ...(hasDescription ? { description } : {}),
+    // the command's tail as it grows, bounded as a streaming text is
+    ...(tail
+      ? { detail: { command: tail.text, ...(tail.start ? { commandStart: tail.start } : {}) } }
+      : {}),
+  };
+}
+
 /**
  * The view-dependent parts of a streaming call (spec §6.4). `parsed` is its input as far as it
  * arrived; `view` the tool's declared input view (null, or not known yet: the generic form).
@@ -168,79 +259,12 @@ export function streamingView(
   // the size of the input so far (a truncated call's: of the head the draft kept)
   const bytes = utf8Bytes(tool.input);
   switch (view?.kind) {
-    case "file_write": {
-      const content = str(rec, view.content);
-      const out: StreamingView = {
-        progress: { bytes, ...(content !== undefined ? { lines: lineCount(content) } : {}) },
-      };
-      if (content === undefined) return out;
-      // the base is the kernel's (only for the builtin Write, only when the log vouches for it);
-      // a rejected guess is never drawn (Write content-first spec §4.5)
-      const base = usableBase(tool.base);
-      if (base !== undefined) {
-        const live = liveWriteDiff(base.text, content, {
-          callId: tool.id,
-          baseSha256: base.sha256,
-        });
-        out.detail = { diff: live.diff, live: { pending: live.pending } };
-        if (base.guess !== undefined && base.verdict === undefined) {
-          // a guess: no +a −b before the path confirms it, and the guessed path as the key
-          // argument until the real path is a closed string
-          const path = str(rec, view.path);
-          if (path === undefined || parsed.open === view.path) {
-            out.keyArg = base.guess.path;
-            out.keyArgGuess = true;
-          }
-        } else {
-          out.added = live.added;
-          out.removed = live.removed;
-        }
-      } else {
-        out.detail = { diff: liveDiffTail(writingLines(content)), live: { preview: true } };
-      }
-      return out;
-    }
-    case "file_edit": {
-      const oldText = str(rec, view.old);
-      const newText = str(rec, view.new) ?? "";
-      // lines count the new text only: while old_string streams, the size alone is shown ("0
-      // lines" would be wrong beside a diff that already has removed lines)
-      const out: StreamingView = {
-        progress: {
-          bytes,
-          ...(str(rec, view.new) !== undefined ? { lines: lineCount(newText) } : {}),
-        },
-      };
-      if (oldText === undefined) return out;
-      out.detail = {
-        diff: liveDiffTail(liveEditDiff(oldText, newText)),
-        live: { gutter: "pending" },
-      };
-      return out;
-    }
-    case "command": {
-      const command = str(rec, view.command);
-      const description = str(rec, view.description);
-      const tail = command === undefined ? undefined : boundedText(command);
-      return {
-        progress: { bytes },
-        // the row previews the first line only: a heredoc of 512 KB is never handed on whole
-        ...(command !== undefined && command !== ""
-          ? { keyArg: headOf(command, COMMAND_KEY_ARG_MAX_CHARS) }
-          : {}),
-        // never a half description: it replaces the command only once its string closed
-        ...(description !== undefined &&
-        description !== "" &&
-        view.description !== undefined &&
-        parsed.open !== view.description
-          ? { description }
-          : {}),
-        // the command's tail as it grows, bounded as a streaming text is
-        ...(tail
-          ? { detail: { command: tail.text, ...(tail.start ? { commandStart: tail.start } : {}) } }
-          : {}),
-      };
-    }
+    case "file_write":
+      return fileWriteStreamingView(tool, parsed, rec, view, bytes);
+    case "file_edit":
+      return fileEditStreamingView(rec, view, bytes);
+    case "command":
+      return commandStreamingView(parsed, rec, view, bytes);
     case "text": {
       const text = str(rec, view.field);
       return {

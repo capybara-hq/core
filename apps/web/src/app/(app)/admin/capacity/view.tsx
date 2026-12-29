@@ -20,7 +20,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useLocale, useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { NoAccess } from "../../../../components/NoAccess";
 import { usePagePath, usePathWord } from "../../../../components/shell/path";
 import { useSearchParams } from "../../../../i18n/navigation";
@@ -103,6 +103,25 @@ function Capacity() {
   );
   const refresh = () =>
     void qc.invalidateQueries({ queryKey: keys.deployment().extensionUsageWindow(orgId, to) });
+  let content: ReactNode = null;
+  if (!orgs.data && orgs.error) {
+    content = (
+      <EmptyState
+        text={t("orgError")}
+        action={{ label: t("retry"), variant: "default", onSelect: () => void orgs.refetch() }}
+      />
+    );
+  } else if (!orgId) {
+    content = <EmptyState text={t("choose")} />;
+  } else if (to) {
+    content = (
+      <UsageTable
+        key={JSON.stringify([orgId, to])}
+        initial={initial}
+        org={selected?.label ?? orgId}
+      />
+    );
+  }
   return (
     <ListPage
       header={{
@@ -151,20 +170,7 @@ function Capacity() {
             </Text>
           </Stack>
         </Stack>
-        {!orgs.data && orgs.error ? (
-          <EmptyState
-            text={t("orgError")}
-            action={{ label: t("retry"), variant: "default", onSelect: () => void orgs.refetch() }}
-          />
-        ) : !orgId ? (
-          <EmptyState text={t("choose")} />
-        ) : to ? (
-          <UsageTable
-            key={JSON.stringify([orgId, to])}
-            initial={initial}
-            org={selected?.label ?? orgId}
-          />
-        ) : null}
+        {content}
       </Stack>
     </ListPage>
   );

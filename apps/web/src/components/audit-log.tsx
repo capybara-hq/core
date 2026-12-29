@@ -176,6 +176,145 @@ export interface AuditFilterBar {
  * on the platform page (`orgs` given: Platform only is the platform's own log), then Clear filters while any
  * filter or the search is set. The Target search is the page head's.
  */
+type AuditT = ReturnType<typeof useTranslations<"admin.audit">>;
+type AuditFilterT = ReturnType<typeof useTranslations<"admin.audit.filters">>;
+
+/** An option for a value the lists do not hold (a shared link), so select and filter agree. */
+function keepSelectOption(entries: SelectEntry[], value: string): SelectEntry[] {
+  const known = entries.some((e) =>
+    "group" in e ? e.options.some((o) => o.value === value) : e.value === value,
+  );
+  return known || value === "" ? entries : [...entries, { value, label: value }];
+}
+
+function selectEntryLabel(entries: SelectEntry[], value: string): string {
+  for (const e of entries) {
+    if ("group" in e) {
+      const o = e.options.find((x) => x.value === value);
+      if (o) return o.label;
+    } else if (e.value === value) {
+      return e.label;
+    }
+  }
+  return value;
+}
+
+function formatRangeLabel(r: string, tf: AuditFilterT): string {
+  if (r === "") return tf("ranges.all");
+  if (r === "custom") return tf("ranges.custom");
+  return tf(`ranges.last${r}`);
+}
+
+function buildActorOptions(
+  actors: AuditActors | undefined,
+  currentActor: string,
+  t: AuditT,
+  tf: AuditFilterT,
+): SelectEntry[] {
+  const accounts = actors?.accounts ?? [];
+  const tokens = actors?.tokens ?? [];
+  const base: SelectEntry[] = [
+    { value: "", label: tf("allActors") },
+    { value: "system", label: t("system") },
+  ];
+  if (accounts.length > 0) {
+    base.push({
+      group: tf("accounts"),
+      options: accounts.map((a) => ({
+        value: a.id,
+        label: a.name ?? a.email ?? t("deletedAccount"),
+        person: { avatarUrl: a.avatarUrl },
+      })),
+    });
+  }
+  if (tokens.length > 0) {
+    base.push({
+      group: tf("tokens"),
+      options: tokens.map((k) => ({ value: `token:${k.id}`, label: k.name })),
+    });
+  }
+  const kept = keepSelectOption(base, currentActor);
+  // the kernel lists at most 200 accounts and 200 tokens: the cut is said, never picked
+  if (actors?.truncated === true) {
+    return [...kept, { value: ACTORS_CUT, label: tf("actorsTruncated"), disabled: true }];
+  }
+  return kept;
+}
+
+function buildActionOptions(
+  log: "org" | "platform",
+  currentAction: string,
+  locale: string,
+  t: AuditT,
+  tf: AuditFilterT,
+): SelectEntry[] {
+  const collator = new Intl.Collator(locale === "zh" ? "zh-CN" : "en");
+  const areas = auditActionAreas(log)
+    .map((a) => ({ ...a, title: tf(`areas.${a.area}`) }))
+    .sort((a, b) => collator.compare(a.title, b.title));
+  return keepSelectOption(
+    [
+      { value: "", label: tf("allActions") },
+      ...areas.map((a) => ({
+        group: a.title,
+        options: [
+          { value: a.prefix, label: tf("areaAll", { area: a.title }) },
+          ...a.actions.map((x) => ({ value: x.action, label: t(`actions.${x.key}`) })),
+        ],
+      })),
+    ],
+    currentAction,
+  );
+}
+
+function buildFilterSummary({
+  filters,
+  custom,
+  fromDay,
+  toDay,
+  actorOptions,
+  actionOptions,
+  orgOptions,
+  t,
+  tf,
+}: {
+  filters: AuditFilters & { orgId?: string };
+  custom: boolean;
+  fromDay: string;
+  toDay: string;
+  actorOptions: SelectEntry[];
+  actionOptions: SelectEntry[];
+  orgOptions: SelectEntry[] | null;
+  t: AuditT;
+  tf: AuditFilterT;
+}): string {
+  const item = (name: string, value: string) => tf("item", { name, value });
+  const parts: string[] = [];
+  if (filters.range !== "") {
+    parts.push(
+      item(
+        tf("time"),
+        custom
+          ? tf("customRange", { from: fromDay || "…", to: toDay || "…" })
+          : formatRangeLabel(filters.range, tf),
+      ),
+    );
+  }
+  if (filters.actor !== "") {
+    parts.push(item(tf("actor"), selectEntryLabel(actorOptions, filters.actor)));
+  }
+  if (filters.action !== "") {
+    parts.push(item(tf("action"), selectEntryLabel(actionOptions, filters.action)));
+  }
+  if (orgOptions !== null && (filters.orgId ?? "") !== "") {
+    parts.push(item(tf("org"), selectEntryLabel(orgOptions, filters.orgId ?? "")));
+  }
+  if (filters.q !== "") {
+    parts.push(item(t("columns.target"), filters.q));
+  }
+  return parts.join(" · ");
+}
+
 export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
   filters,
   setFilters,
@@ -225,87 +364,16 @@ export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
     setFilters(blank);
   };
 
-  /** An option for a value the lists do not hold (a shared link), so select and filter agree. */
-  const keep = (entries: SelectEntry[], value: string): SelectEntry[] => {
-    const known = entries.some((e) =>
-      "group" in e ? e.options.some((o) => o.value === value) : e.value === value,
-    );
-    return known || value === "" ? entries : [...entries, { value, label: value }];
-  };
-  const labelOf = (entries: SelectEntry[], value: string): string => {
-    for (const e of entries) {
-      if ("group" in e) {
-        const o = e.options.find((x) => x.value === value);
-        if (o) return o.label;
-      } else if (e.value === value) return e.label;
-    }
-    return value;
-  };
-
-  const rangeLabel = (r: string): string =>
-    r === "" ? tf("ranges.all") : r === "custom" ? tf("ranges.custom") : tf(`ranges.last${r}`);
-  const timeOptions = AUDIT_RANGES.map((r) => ({ value: r, label: rangeLabel(r) }));
-
-  const accounts = actors?.accounts ?? [];
-  const tokens = actors?.tokens ?? [];
-  const actorOptions = keep(
-    [
-      { value: "", label: tf("allActors") },
-      { value: "system", label: t("system") },
-      ...(accounts.length > 0
-        ? [
-            {
-              group: tf("accounts"),
-              options: accounts.map((a) => ({
-                value: a.id,
-                label: a.name ?? a.email ?? t("deletedAccount"),
-                person: { avatarUrl: a.avatarUrl },
-              })),
-            },
-          ]
-        : []),
-      ...(tokens.length > 0
-        ? [
-            {
-              group: tf("tokens"),
-              options: tokens.map((k) => ({ value: `token:${k.id}`, label: k.name })),
-            },
-          ]
-        : []),
-    ],
-    filters.actor,
-  ).concat(
-    // the kernel lists at most 200 accounts and 200 tokens: the cut is said, never picked
-    actors?.truncated === true
-      ? [{ value: ACTORS_CUT, label: tf("actorsTruncated"), disabled: true }]
-      : [],
-  );
-
-  const collator = new Intl.Collator(locale === "zh" ? "zh-CN" : "en");
+  const timeOptions = AUDIT_RANGES.map((r) => ({ value: r, label: formatRangeLabel(r, tf) }));
+  const actorOptions = buildActorOptions(actors, filters.actor, t, tf);
   // the actions the log shown can hold: an org's (the org page, or the platform page with an org
   // picked) or the platform's own
   const log = orgs === undefined || (filters.orgId ?? "") !== "" ? "org" : "platform";
-  const areas = auditActionAreas(log)
-    .map((a) => ({ ...a, title: tf(`areas.${a.area}`) }))
-    .sort((a, b) => collator.compare(a.title, b.title));
-  const actionOptions = keep(
-    [
-      { value: "", label: tf("allActions") },
-      ...areas.map((a) => ({
-        group: a.title,
-        options: [
-          { value: a.prefix, label: tf("areaAll", { area: a.title }) },
-          ...a.actions.map((x) => ({ value: x.action, label: t(`actions.${x.key}`) })),
-        ],
-      })),
-    ],
-    filters.action,
-  );
-
+  const actionOptions = buildActionOptions(log, filters.action, locale, t, tf);
   const orgOptions =
     orgs === undefined
       ? null
-      : keep(
+      : keepSelectOption(
           [
             { value: "", label: tf("platformOnly") },
             ...orgs.map((o) => ({ value: o.id, label: o.name })),
@@ -385,25 +453,17 @@ export function useAuditFilterBar<F extends AuditFilters & { orgId?: string }>({
     </>
   );
 
-  const item = (name: string, value: string) => tf("item", { name, value });
-  const summary = [
-    ...(filters.range !== ""
-      ? [
-          item(
-            tf("time"),
-            custom
-              ? tf("customRange", { from: fromDay || "…", to: toDay || "…" })
-              : rangeLabel(filters.range),
-          ),
-        ]
-      : []),
-    ...(filters.actor !== "" ? [item(tf("actor"), labelOf(actorOptions, filters.actor))] : []),
-    ...(filters.action !== "" ? [item(tf("action"), labelOf(actionOptions, filters.action))] : []),
-    ...(orgOptions !== null && (filters.orgId ?? "") !== ""
-      ? [item(tf("org"), labelOf(orgOptions, filters.orgId ?? ""))]
-      : []),
-    ...(filters.q !== "" ? [item(t("columns.target"), filters.q)] : []),
-  ].join(" · ");
+  const summary = buildFilterSummary({
+    filters,
+    custom,
+    fromDay,
+    toDay,
+    actorOptions,
+    actionOptions,
+    orgOptions,
+    t,
+    tf,
+  });
 
   return {
     controls,
@@ -420,12 +480,32 @@ export function useAuditCount(): (
 ) => string | undefined {
   const locale = useLocale();
   const n = new Intl.NumberFormat(locale === "zh" ? "zh-CN" : "en");
-  return (answer) =>
-    answer === undefined
-      ? undefined
-      : answer.totalCapped
-        ? `${n.format(answer.total)}+`
-        : n.format(answer.total);
+  return (answer) => {
+    if (answer === undefined) return undefined;
+    return answer.totalCapped ? `${n.format(answer.total)}+` : n.format(answer.total);
+  };
+}
+
+function AuditDetailCell({ column, event }: { column: Column<AuditEvent>; event: AuditEvent }) {
+  const t = useTranslations("admin.audit");
+  if (column.key === "actor") return <ActorDetail event={event} />;
+  if (column.key === "target" && event.target !== null) {
+    return (
+      <>
+        {event.targetLabel && (
+          <Text variant="prose" pre>
+            {event.targetLabel}
+          </Text>
+        )}
+        <Text pre>{event.target}</Text>
+        {event.targetDeleted && <Text tone="muted">{t("targetDeleted")}</Text>}
+      </>
+    );
+  }
+  if (column.key === "action" && auditActionKey(event.action) === null) {
+    return <Text pre>{event.action}</Text>;
+  }
+  return <>{column.cell(event)}</>;
 }
 
 /**
@@ -491,23 +571,7 @@ export function AuditTable<F extends AuditFilters>({
                 <Text variant="small" tone="muted">
                   {column.header}
                 </Text>
-                {column.key === "actor" ? (
-                  <ActorDetail event={selected} />
-                ) : column.key === "target" && selected.target !== null ? (
-                  <>
-                    {selected.targetLabel && (
-                      <Text variant="prose" pre>
-                        {selected.targetLabel}
-                      </Text>
-                    )}
-                    <Text pre>{selected.target}</Text>
-                    {selected.targetDeleted && <Text tone="muted">{t("targetDeleted")}</Text>}
-                  </>
-                ) : column.key === "action" && auditActionKey(selected.action) === null ? (
-                  <Text pre>{selected.action}</Text>
-                ) : (
-                  column.cell(selected)
-                )}
+                <AuditDetailCell column={column} event={selected} />
               </Stack>
             ))}
           </Stack>

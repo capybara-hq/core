@@ -241,6 +241,81 @@ interface OrgNaming {
  * the plugin (warned with the last failure there), then the pinned components, the components
  * kept for agents and the removed themes still on in some org.
  */
+type UpdateT = ReturnType<typeof useTranslations<"catalog.update">>;
+
+function collectConnectorOrgNotes(
+  o: PlatformUpdatePreview["connectorOrgs"][number],
+  lang: ReturnType<typeof labelLocale>,
+  sep: string,
+  t: UpdateT,
+): ImpactPreviewNote[] {
+  const notes: ImpactPreviewNote[] = [];
+  const reset = o.connectors.filter((c) => c.credentialsReset);
+  const updated = o.connectors.filter((c) => !c.credentialsReset);
+  if (updated.length > 0) {
+    notes.push({
+      text: t("connectorsNote", { names: updated.map((c) => c.name).join(sep) }),
+    });
+  }
+  if (reset.length > 0) {
+    notes.push({
+      text: t("credentialsResetNote", { names: reset.map((c) => c.name).join(sep) }),
+      tone: "warn",
+    });
+  }
+  if (o.created.length > 0) {
+    const pending = o.created.filter((c) => c.setup === "needs_config").length;
+    notes.push({
+      text: t("createdNote", {
+        names: o.created.map((c) => c.displayName[lang]).join(sep),
+        pending,
+      }),
+      ...(pending > 0 ? { tone: "warn" as const } : {}),
+    });
+  }
+  if (o.deferred.length > 0) {
+    notes.push({
+      text: t("deferredNote", { names: o.deferred.map((c) => c.displayName[lang]).join(sep) }),
+      tone: "warn",
+    });
+  }
+  if (o.turnedOff !== undefined && o.turnedOff.length > 0) {
+    notes.push({
+      text: t("turnedOffNote", { ids: o.turnedOff.map((x) => x.templateId).join(sep) }),
+      tone: "warn",
+    });
+  }
+  return notes;
+}
+
+function buildOrgNotesMap(
+  preview: PlatformUpdatePreview,
+  lang: ReturnType<typeof labelLocale>,
+  sep: string,
+  t: UpdateT,
+): Map<string, ImpactPreviewNote[]> {
+  const orgNotes = new Map<string, ImpactPreviewNote[]>();
+  const notesOf = (orgId: string) => {
+    const notes = orgNotes.get(orgId) ?? [];
+    orgNotes.set(orgId, notes);
+    return notes;
+  };
+  for (const o of preview.connectorOrgs) {
+    notesOf(o.orgId).push(...collectConnectorOrgNotes(o, lang, sep, t));
+  }
+  for (const o of preview.scopeInstalls) {
+    notesOf(o.orgId).push(
+      o.failing === true
+        ? {
+            text: t("scopeInstallFailingNote", { failure: o.lastFailure ?? "" }),
+            tone: "warn",
+          }
+        : { text: t("scopeInstallNote") },
+    );
+  }
+  return orgNotes;
+}
+
 function useImpactGroups({
   preview,
   orgName,
@@ -273,59 +348,12 @@ function useImpactGroups({
   );
   const kept = preview.components.filter((c) => c.kept !== undefined && c.kept.length > 0);
   const ext = preview.extension;
-  const extOrgs =
-    ext === null ? "" : ext.orgs.length === 0 ? t("extensionNoOrgs") : names(ext.orgs);
+  let extOrgs = "";
+  if (ext !== null) {
+    extOrgs = ext.orgs.length === 0 ? t("extensionNoOrgs") : names(ext.orgs);
+  }
   // per org: the connectors updated, cleared, created and turned off, and a scope sync's install
-  const orgNotes = new Map<string, ImpactPreviewNote[]>();
-  const notesOf = (orgId: string) => {
-    const notes = orgNotes.get(orgId) ?? [];
-    orgNotes.set(orgId, notes);
-    return notes;
-  };
-  for (const o of preview.connectorOrgs) {
-    const notes = notesOf(o.orgId);
-    const reset = o.connectors.filter((c) => c.credentialsReset);
-    const updated = o.connectors.filter((c) => !c.credentialsReset);
-    if (updated.length > 0)
-      notes.push({
-        text: t("connectorsNote", { names: updated.map((c) => c.name).join(sep) }),
-      });
-    if (reset.length > 0)
-      notes.push({
-        text: t("credentialsResetNote", { names: reset.map((c) => c.name).join(sep) }),
-        tone: "warn",
-      });
-    if (o.created.length > 0) {
-      const pending = o.created.filter((c) => c.setup === "needs_config").length;
-      notes.push({
-        text: t("createdNote", {
-          names: o.created.map((c) => c.displayName[lang]).join(sep),
-          pending,
-        }),
-        ...(pending > 0 ? { tone: "warn" as const } : {}),
-      });
-    }
-    if (o.deferred.length > 0)
-      notes.push({
-        text: t("deferredNote", { names: o.deferred.map((c) => c.displayName[lang]).join(sep) }),
-        tone: "warn",
-      });
-    if (o.turnedOff !== undefined && o.turnedOff.length > 0)
-      notes.push({
-        text: t("turnedOffNote", { ids: o.turnedOff.map((x) => x.templateId).join(sep) }),
-        tone: "warn",
-      });
-  }
-  for (const o of preview.scopeInstalls) {
-    notesOf(o.orgId).push(
-      o.failing === true
-        ? {
-            text: t("scopeInstallFailingNote", { failure: o.lastFailure ?? "" }),
-            tone: "warn",
-          }
-        : { text: t("scopeInstallNote") },
-    );
-  }
+  const orgNotes = buildOrgNotesMap(preview, lang, sep, t);
   const scopeNames = new Map(preview.scopeInstalls.map((o) => [o.orgId, o.orgName]));
   const orgItems = [...orgNotes].map(([orgId, notes]) => ({
     id: orgId,
@@ -457,7 +485,9 @@ export function PlatformUpdatePreviewBody(props: OrgNaming) {
   ];
   const changed = preview.components.filter((c) => c.change !== "same");
   const marked = preview.components.some((c) => c.updatedOnOwn || c.ownScope);
-  const componentHint = changed.length === 0 ? t("none") : marked ? t("marksHint") : undefined;
+  let componentHint: string | undefined;
+  if (changed.length === 0) componentHint = t("none");
+  else if (marked) componentHint = t("marksHint");
   const components: ImpactPreviewGroup = {
     id: "components",
     title: t("components"),

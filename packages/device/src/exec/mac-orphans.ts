@@ -355,6 +355,40 @@ function parseUtcStart(text: string): number | undefined {
   return ms;
 }
 
+function parseSessionPrefix(
+  line: string,
+  sessions: boolean,
+): { field: string | undefined; sid: number | undefined; body: string } {
+  if (!sessions) return { field: undefined, sid: undefined, body: line };
+  const field = line.split(" ", 1)[0];
+  let sid: number | undefined;
+  if (field !== "-" && field !== undefined) {
+    sid = Number(field);
+    if (!Number.isSafeInteger(sid) || !sid) throw Error("Missing session");
+  }
+  return { field, sid, body: line.slice(line.indexOf(" ") + 1) };
+}
+
+function parseProcessRow(line: string, sessions: boolean): ProcessRow | undefined {
+  const { field, sid, body } = parseSessionPrefix(line, sessions);
+  const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(body);
+  if (!match) throw Error("Invalid process row");
+  const [, pid, ppid, pgid, stat, lstart] = match as unknown as string[];
+  const exiting = stat?.startsWith("Z") || stat?.includes("E");
+  if (exiting && !sessions) return undefined;
+  if (field === "-" && !exiting) throw Error("Missing session");
+  const startMs = parseUtcStart(lstart as string);
+  if (startMs === undefined) throw Error("Invalid process start");
+  return {
+    ...(sid !== undefined && { sid }),
+    pid: Number(pid),
+    ppid: Number(ppid),
+    pgid: Number(pgid),
+    startMs,
+    ...(exiting && { exiting: true as const }),
+  };
+}
+
 /**
  * Parses `ps -axo pid=,ppid=,pgid=,stat=,lstart=` (C locale, UTC); zombies and exiting processes
  * dropped. UTC has no repeated hour, so no start time is ambiguous. With `sessions`, each line
@@ -365,31 +399,12 @@ export function parseProcessTable(text: string, sessions = false): ProcessRow[] 
   const rows: ProcessRow[] = [];
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    const field = sessions ? line.split(" ", 1)[0] : undefined;
-    const sid = field === "-" ? undefined : field === undefined ? undefined : Number(field);
-    if (sessions && field !== "-" && (!Number.isSafeInteger(sid) || !sid))
-      throw Error("Missing session");
-    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.+?)\s*$/.exec(
-      sessions ? line.slice(line.indexOf(" ") + 1) : line,
-    );
-    if (!match) throw Error("Invalid process row");
-    const [, pid, ppid, pgid, stat, lstart] = match as unknown as string[];
-    const exiting = stat?.startsWith("Z") || stat?.includes("E");
-    if (exiting && !sessions) continue;
-    if (field === "-" && !exiting) throw Error("Missing session");
-    const startMs = parseUtcStart(lstart as string);
-    if (startMs === undefined) throw Error("Invalid process start");
-    rows.push({
-      ...(sid !== undefined && { sid }),
-      pid: Number(pid),
-      ppid: Number(ppid),
-      pgid: Number(pgid),
-      startMs,
-      ...(exiting && { exiting: true as const }),
-    });
+    const row = parseProcessRow(line, sessions);
+    if (row !== undefined) rows.push(row);
   }
-  if (sessions && (!rows.length || new Set(rows.map((r) => r.pid)).size !== rows.length))
+  if (sessions && (!rows.length || new Set(rows.map((r) => r.pid)).size !== rows.length)) {
     throw Error("Incomplete process table");
+  }
   return rows;
 }
 

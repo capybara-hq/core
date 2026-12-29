@@ -226,18 +226,20 @@ export function TrendChart({
             max > 0 ? Math.round(bottom - (Math.max(0, v) / max) * (bottom - TOP)) : bottom;
           const li = latestIndex(vals, current);
           const maxI = vals.indexOf(max);
-          const summary =
-            li === null
-              ? fill(t("trendChart.noData"), { label: p.label })
-              : max <= 0
-                ? fill(t("trendChart.allZero"), { label: p.label })
-                : fill(t("trendChart.summary"), {
-                    label: p.label,
-                    max: p.format(max),
-                    maxX: x[maxI]?.label ?? "",
-                    last: p.format(vals[li] as number),
-                    lastX: x[li]?.label ?? "",
-                  });
+          let summary: string;
+          if (li === null) {
+            summary = fill(t("trendChart.noData"), { label: p.label });
+          } else if (max <= 0) {
+            summary = fill(t("trendChart.allZero"), { label: p.label });
+          } else {
+            summary = fill(t("trendChart.summary"), {
+              label: p.label,
+              max: p.format(max),
+              maxX: x[maxI]?.label ?? "",
+              last: p.format(vals[li] as number),
+              lastX: x[li]?.label ?? "",
+            });
+          }
           const segs: { from: number; to: number }[] = [];
           for (let i = 0; i + 1 < vals.length; i++) {
             if (vals[i] != null && vals[i + 1] != null) segs.push({ from: i, to: i + 1 });

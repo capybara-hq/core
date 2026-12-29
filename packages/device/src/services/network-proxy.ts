@@ -76,6 +76,59 @@ let socketCount = 0;
 let lookups = 0;
 const metadataNames = new Set(privateHostSpec([]).unreportable);
 
+function isValidHostName(host: string): boolean {
+  if (isIP(host)) return true;
+  if (host.length > 253) return false;
+  return host.split(".").every((label) => /^[a-z0-9_-]{1,63}$/.test(label));
+}
+
+function parseDestinationUrl(raw: string, tunnel: boolean) {
+  if (tunnel && !/^(?:\[[0-9a-f:]+\]|[a-z0-9_.-]+):[1-9][0-9]{0,4}$/i.test(raw)) throw Error();
+  const url = new URL(tunnel ? `http://${raw}` : raw);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const port = Number(url.port || 80);
+  if (
+    url.protocol !== "http:" ||
+    url.username ||
+    url.password ||
+    metadataNames.has(host.replace(/\.$/, "")) ||
+    !isValidHostName(host)
+  ) {
+    throw Error();
+  }
+  return { url, host, port, authority: key(host, port) };
+}
+
+function resolveLoopbackDestination(
+  host: string,
+  port: number,
+  url: URL,
+  raw: string,
+  tunnel: boolean,
+  granted: (port: number) => boolean,
+) {
+  // URL canonicalization accepts short, decimal and hexadecimal aliases.
+  const original = tunnel ? raw : /^http:\/\/([^/?#]+)/i.exec(raw)?.[1];
+  if (
+    !original ||
+    !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/.test(original) ||
+    !granted(port)
+  ) {
+    throw Error();
+  }
+  return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true as const };
+}
+
+function isDestinationIpAllowed(
+  ip: string,
+  authority: string,
+  publicAllowed: boolean,
+  allowed: ReadonlySet<string>,
+): boolean {
+  if (classifyAddress(ip) === "public") return publicAllowed;
+  return privateIP(ip) && !validatePrivateHost(authority).length && allowed.has(authority);
+}
+
 function resolveOnce(guard: Guard, host: string, port: number) {
   return new Promise<string>((resolve, reject) => {
     if (lookups >= MAX_LOOKUPS) return reject(Error("Browser DNS capacity reached"));
@@ -256,30 +309,9 @@ export async function createNetworkProxy(
   async function destination(req: IncomingMessage, tunnel: boolean) {
     if (closed || !live()) throw Error();
     const raw = req.url ?? "";
-    if (tunnel && !/^(?:\[[0-9a-f:]+\]|[a-z0-9_.-]+):[1-9][0-9]{0,4}$/i.test(raw)) throw Error();
-    const url = new URL(tunnel ? `http://${raw}` : raw);
-    const host = url.hostname.replace(/^\[|\]$/g, "");
-    const port = Number(url.port || 80);
-    const authority = key(host, port);
-    if (
-      url.protocol !== "http:" ||
-      url.username ||
-      url.password ||
-      metadataNames.has(host.replace(/\.$/, "")) ||
-      (!isIP(host) &&
-        (host.length > 253 || !host.split(".").every((label) => /^[a-z0-9_-]{1,63}$/.test(label))))
-    )
-      throw Error();
+    const { url, host, port, authority } = parseDestinationUrl(raw, tunnel);
     if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
-      // URL canonicalization accepts short, decimal and hexadecimal aliases.
-      const original = tunnel ? raw : /^http:\/\/([^/?#]+)/i.exec(raw)?.[1];
-      if (
-        !original ||
-        !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::[1-9][0-9]{0,4})?$/.test(original) ||
-        !granted(port)
-      )
-        throw Error();
-      return { ip: host === "::1" ? "::1" : "127.0.0.1", port, url, local: true as const };
+      return resolveLoopbackDestination(host, port, url, raw, tunnel, granted);
     }
     const publicAllowed = network === "open" || network.allowlist.some((h) => coversHost(h, host));
     if (!publicAllowed && !allowed.has(authority)) throw Error();
@@ -288,15 +320,11 @@ export async function createNetworkProxy(
       !isIP(ip) ||
       ip.includes("%") ||
       isDeviceAddress(net, ip, interfaces()) ||
-      (isIP(host) && guard.literalDenial(ip, port) !== undefined)
-    )
+      (isIP(host) && guard.literalDenial(ip, port) !== undefined) ||
+      !isDestinationIpAllowed(ip, authority, publicAllowed, allowed)
+    ) {
       throw Error();
-    if (
-      !(classifyAddress(ip) === "public"
-        ? publicAllowed
-        : privateIP(ip) && !validatePrivateHost(authority).length && allowed.has(authority))
-    )
-      throw Error();
+    }
     return { ip, port, url, authority, local: false as const };
   }
   const server = createServer({ headersTimeout: 10000 }, async (req, res) => {

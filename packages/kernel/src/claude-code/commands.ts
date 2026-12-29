@@ -113,6 +113,53 @@ export interface TranslatedCommands {
   items: TranslationItem[];
 }
 
+function readCommandSource(
+  files: ReadonlyMap<string, Uint8Array>,
+  c: { name: string; path?: string; content?: string },
+): { text: string } | { problem: string } {
+  if (c.content !== undefined) return { text: c.content };
+  if (c.path === undefined) {
+    return { problem: "the command has neither a source file nor content" };
+  }
+  const data = files.get(c.path);
+  if (data === undefined) return { problem: "file not found" };
+  const text = decodeUtf8(data);
+  if (text === undefined) return { problem: "not valid UTF-8 text" };
+  return { text };
+}
+
+function validateCommandInput(
+  files: ReadonlyMap<string, Uint8Array>,
+  c: { name: string; path?: string; content?: string },
+  skillNames: ReadonlySet<string>,
+  taken: ReadonlySet<string>,
+  skillCount: number,
+  room: number,
+): { fm: Record<string, unknown>; body: string; description: string } | { problem: string } {
+  if (!isSkillName(c.name)) {
+    return {
+      problem:
+        "the command name must be 1-64 lowercase letters, digits and single hyphens (commands are never renamed)",
+    };
+  }
+  if (skillNames.has(c.name)) {
+    return { problem: "a skill of this plugin has this name; the skill wins, as in Claude Code" };
+  }
+  if (taken.has(c.name)) return { problem: "another command of this plugin has this name" };
+  const src = readCommandSource(files, c);
+  if ("problem" in src) return src;
+  const parts = readCommand(src.text);
+  if ("problem" in parts) return parts;
+  const { fm, body } = parts;
+  const description =
+    typeof fm.description === "string" && fm.description.trim() !== ""
+      ? cut(fm.description.replace(/\s+/g, " "), SKILL_LIMITS.descriptionMaxChars)
+      : firstLine(body);
+  if (description === "") return { problem: "no description" };
+  if (skillCount >= room) return { problem: "too many skills" };
+  return { fm, body, description };
+}
+
 /**
  * Translates the commands (see the file header). `skillNames` are the plugin's imported skills (a
  * skill wins over a command of the same name, as in Claude Code); `room` is how many more skills
@@ -145,55 +192,12 @@ export function translateClaudeCommands(
       items.push(
         item("command_invalid", "command", showName(c.name), { ...at, detail: { problem } }),
       );
-    if (!isSkillName(c.name)) {
-      invalid(
-        "the command name must be 1-64 lowercase letters, digits and single hyphens (commands are never renamed)",
-      );
+    const checked = validateCommandInput(files, c, skillNames, taken, skills.length, opts.room);
+    if ("problem" in checked) {
+      invalid(checked.problem);
       continue;
     }
-    if (skillNames.has(c.name)) {
-      invalid("a skill of this plugin has this name; the skill wins, as in Claude Code");
-      continue;
-    }
-    if (taken.has(c.name)) {
-      invalid("another command of this plugin has this name");
-      continue;
-    }
-    let text: string | undefined;
-    if (c.content !== undefined) text = c.content;
-    else if (c.path !== undefined) {
-      const data = files.get(c.path);
-      if (data === undefined) {
-        invalid("file not found");
-        continue;
-      }
-      text = decodeUtf8(data);
-      if (text === undefined) {
-        invalid("not valid UTF-8 text");
-        continue;
-      }
-    } else {
-      invalid("the command has neither a source file nor content");
-      continue;
-    }
-    const parts = readCommand(text);
-    if ("problem" in parts) {
-      invalid(parts.problem);
-      continue;
-    }
-    const { fm, body } = parts;
-    const description =
-      typeof fm.description === "string" && fm.description.trim() !== ""
-        ? cut(fm.description.replace(/\s+/g, " "), SKILL_LIMITS.descriptionMaxChars)
-        : firstLine(body);
-    if (description === "") {
-      invalid("no description");
-      continue;
-    }
-    if (skills.length >= opts.room) {
-      invalid("too many skills");
-      continue;
-    }
+    const { fm, body, description } = checked;
     // Invocation keys the strict checks refuse are left out, with a warning (M3)
     const clean = cleanInvocationKeys(fm);
     const front: Record<string, unknown> = { name: c.name, description };

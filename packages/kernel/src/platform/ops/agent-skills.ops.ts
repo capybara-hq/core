@@ -486,7 +486,7 @@ export class AgentSkillsOperations implements OnModuleInit {
             skill: {
               id: o.skillId,
               name: o.name,
-              state: o.kind === "proposed" ? "pending" : o.manualOnly ? "manual" : "active",
+              state: registeredSkillState(o),
               version: o.version,
               ...(o.kind === "proposed" && { requestId: o.requestId }),
             },
@@ -594,7 +594,7 @@ export class AgentSkillsOperations implements OnModuleInit {
             skill: {
               id: o.skillId,
               name: o.name,
-              state: o.kind === "proposed" ? "pending" : o.manualOnly ? "manual" : "active",
+              state: registeredSkillState(o),
               version: o.version,
               ...(files !== null && { files }),
               ...(o.kind === "proposed" && { requestId: o.requestId }),
@@ -763,4 +763,12 @@ export class AgentSkillsOperations implements OnModuleInit {
       }),
     ]);
   }
+}
+
+function registeredSkillState(o: {
+  kind: string;
+  manualOnly?: boolean;
+}): "pending" | "manual" | "active" {
+  if (o.kind === "proposed") return "pending";
+  return o.manualOnly ? "manual" : "active";
 }

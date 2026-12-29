@@ -271,76 +271,78 @@ async function extraPinTier(
  * the built-in pin is trusted when `recorded` holds it as a pin of the latest completed bootstrap
  * run (its bytes checked against that integrity), else it throws {@link BootstrapPinMovedError}.
  */
-export async function installedExtensionTier(
+async function personalStorageTier(
   extension: DesiredExtension,
+  identity: NonNullable<DesiredExtension["personalStorage"]>,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+): Promise<ExtensionTier> {
+  if (
+    extension.source !== "bootstrap" ||
+    extension.name !== "object-store-s3" ||
+    extension.version !== identity.version ||
+    extension.sha256 !== identity.sha256 ||
+    extension.section.entry !== identity.entry ||
+    extension.sha512 !== sha512HexOfIntegrity(identity.integrity)
+  )
+    return "refused";
+  if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== identity.integrity)
+    return "refused";
+  return "isolated";
+}
+
+async function bootstrapExtensionTier(
+  extension: DesiredExtension,
+  broker: boolean,
   builtin: () => Promise<LoadedBootstrapManifest>,
   blobs: Pick<ExtensionBlobs, "get">,
   verifyBytes: boolean,
-  pinOnly?: PinOnlyAdmission,
-  /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
   extraPins?: ReviewedGrants,
-  /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
   recorded?: RecordedBootstrapPins,
 ): Promise<ExtensionTier> {
-  if (extension.personalStorage) {
-    const identity = extension.personalStorage;
-    if (
-      extension.source !== "bootstrap" ||
-      extension.name !== "object-store-s3" ||
-      extension.version !== identity.version ||
-      extension.sha256 !== identity.sha256 ||
-      extension.section.entry !== identity.entry ||
-      extension.sha512 !== sha512HexOfIntegrity(identity.integrity)
-    )
-      return "refused";
-    if (verifyBytes && integrityOf(await blobs.get(extension.sha256)) !== identity.integrity)
-      return "refused";
-    return "isolated";
-  }
-  const broker = deviceBrokerName(extension.name);
+  const manifest = await builtin();
+  const extra = new Set(manifest.extra?.plugins);
+  const pin = manifest.plugins.find(
+    (entry) => entry.name === extension.name && !extra.has(entry.name),
+  );
+  // Only Docker may use the bootstrap trust root. Verify the package name on both pins.
   if (
     broker &&
-    (extension.section.manifest.name !== extension.name ||
-      extension.section.manifest.version !== extension.version ||
-      !isolatedDeviceProvider(extension.section))
+    (extension.name !== "device-docker" ||
+      pin?.source !== "npm" ||
+      pin.npm !== "@capybara-hq/plugin-device-docker")
   )
     return "refused";
-  if (extension.source === "bootstrap") {
-    const manifest = await builtin();
-    const extra = new Set(manifest.extra?.plugins);
-    const pin = manifest.plugins.find(
-      (entry) => entry.name === extension.name && !extra.has(entry.name),
-    );
-    // Only Docker may use the bootstrap trust root. Verify the package name on both pins.
-    if (
-      broker &&
-      (extension.name !== "device-docker" ||
-        pin?.source !== "npm" ||
-        pin.npm !== "@capybara-hq/plugin-device-docker")
-    )
-      return "refused";
-    if (pin) {
-      if (pin.source === "git") return "refused";
-      let integrity = pin.integrity;
-      if (pin.version !== extension.version) {
-        const pinned = await recorded?.pin(extension.name, extension.version);
-        if (pinned === undefined) {
-          throw new BootstrapPinMovedError(extension.name, extension.version, pin.version);
-        }
-        if (broker && pinned.npmName !== "@capybara-hq/plugin-device-docker") return "refused";
-        integrity = pinned.integrity;
+  if (pin) {
+    if (pin.source === "git") return "refused";
+    let integrity = pin.integrity;
+    if (pin.version !== extension.version) {
+      const pinned = await recorded?.pin(extension.name, extension.version);
+      if (pinned === undefined) {
+        throw new BootstrapPinMovedError(extension.name, extension.version, pin.version);
       }
-      if (broker && (!extension.sha512 || extension.sha512 !== sha512HexOfIntegrity(integrity)))
-        return "refused";
-      if (!verifyBytes) return "trusted";
-      return integrityOf(await blobs.get(extension.sha256)) === integrity ? "trusted" : "refused";
+      if (broker && pinned.npmName !== "@capybara-hq/plugin-device-docker") return "refused";
+      integrity = pinned.integrity;
     }
-    const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
-    if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {
-      return extraPinTier(extension, extraPin, extraPins, blobs, verifyBytes);
-    }
-    return "isolated";
+    if (broker && (!extension.sha512 || extension.sha512 !== sha512HexOfIntegrity(integrity)))
+      return "refused";
+    if (!verifyBytes) return "trusted";
+    return integrityOf(await blobs.get(extension.sha256)) === integrity ? "trusted" : "refused";
   }
+  const extraPin = manifest.plugins.find((entry) => entry.name === extension.name);
+  if (extraPins && extraPin?.source === "npm" && extraPin.version === extension.version) {
+    return extraPinTier(extension, extraPin, extraPins, blobs, verifyBytes);
+  }
+  return "isolated";
+}
+
+async function catalogExtensionTier(
+  extension: DesiredExtension,
+  broker: boolean,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+  pinOnly?: PinOnlyAdmission,
+): Promise<ExtensionTier> {
   const evidence = extension.catalogEvidence;
   const marketplace = extension.marketplaceId ?? evidence?.marketplaceId;
   if (
@@ -377,6 +379,42 @@ export async function installedExtensionTier(
   return integrityOf(await blobs.get(extension.sha256)) === evidence.integrity
     ? "trusted"
     : "refused";
+}
+
+export async function installedExtensionTier(
+  extension: DesiredExtension,
+  builtin: () => Promise<LoadedBootstrapManifest>,
+  blobs: Pick<ExtensionBlobs, "get">,
+  verifyBytes: boolean,
+  pinOnly?: PinOnlyAdmission,
+  /** The grant lookup an extra-manifest npm pin is placed by (#1371); absent: it stays isolated. */
+  extraPins?: ReviewedGrants,
+  /** The latest completed bootstrap run's pins; absent: only the built-in pin is trusted. */
+  recorded?: RecordedBootstrapPins,
+): Promise<ExtensionTier> {
+  if (extension.personalStorage) {
+    return personalStorageTier(extension, extension.personalStorage, blobs, verifyBytes);
+  }
+  const broker = deviceBrokerName(extension.name);
+  if (
+    broker &&
+    (extension.section.manifest.name !== extension.name ||
+      extension.section.manifest.version !== extension.version ||
+      !isolatedDeviceProvider(extension.section))
+  )
+    return "refused";
+  if (extension.source === "bootstrap") {
+    return bootstrapExtensionTier(
+      extension,
+      broker,
+      builtin,
+      blobs,
+      verifyBytes,
+      extraPins,
+      recorded,
+    );
+  }
+  return catalogExtensionTier(extension, broker, blobs, verifyBytes, pinOnly);
 }
 
 /**
@@ -492,6 +530,59 @@ function requireTransportReview(
   if (grant?.realms.server?.includes(legacy)) missing.server = [...(missing.server ?? []), legacy];
 }
 
+function resolvePlacementMode(
+  input: {
+    personalStorage?: import("../personal-storage.js").PersonalStorageIdentity | undefined;
+    plugin: string;
+    version: string;
+    section: DesiredExtension["section"];
+    keys: readonly string[];
+    grant: GrantSurface | undefined;
+  },
+  decision: ExecutionDecision,
+  uncovered: Partial<Record<ExecutionRealm, string[]>>,
+  unavailableReason: string | undefined,
+): PlacementMode {
+  const { section, grant } = input;
+  const { manifest } = section;
+  const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
+  // Ordinary third-party providers retain their full-access requirement.
+  // Mixed transports cannot use a reserved broker identity.
+  const brokerRequired =
+    device &&
+    (deviceBrokerName(manifest.name) ||
+      deviceBrokerName(input.plugin) ||
+      (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
+      e2bDeploymentShape(section));
+  if (
+    input.personalStorage &&
+    (decision.server.mode !== "isolated" ||
+      !decision.confirmable ||
+      Object.keys(decision.fullAccess).length > 0 ||
+      (grant &&
+        (grant.state !== "approved" ||
+          Object.keys(grant.realms).length > 0 ||
+          input.keys.some((key) => !effectiveKeys(grant).includes(key)))))
+  )
+    return "unavailable";
+  if (grant && input.personalStorage?.treeDigest !== grant.personalStorage) return "pending_review";
+  if (unavailableReason) return "unavailable";
+  if (
+    brokerRequired &&
+    (input.plugin !== manifest.name ||
+      input.version !== manifest.version ||
+      !isolatedDeviceProvider(section) ||
+      (manifest.name === "device-e2b" && decision.server.mode === "full-access"))
+  )
+    return "unavailable";
+  if (decision.kind === "declarative") return "declarative";
+  if (decision.server.mode === "unavailable") return "unavailable";
+  if (Object.keys(uncovered).length > 0) return "pending_review";
+  if (decision.server.mode === "full-access") return "in_process";
+  if (decision.server.mode === "isolated") return "isolated";
+  return "client_only";
+}
+
 /**
  * Place an installed revision from its canonical permission keys and newest grant generation.
  */
@@ -529,52 +620,14 @@ export function decidePlacement(input: {
     host === "available" &&
     serverForcing.includes(HOST_NO_ISOLATION_KEY) &&
     !retiredServer.includes(HOST_NO_ISOLATION_KEY);
-  let placement: PlacementMode;
-  const { manifest } = section;
-  const device = extensionPointRefs(manifest.provides ?? []).includes("device-provider@2");
   // A stored manifest can predate SDK validation. Never reinterpret a removed
   // authority as a keyless cloud provider or let a full-access grant revive it.
-  const net = manifest.permissions?.net;
+  const net = section.manifest.permissions?.net;
   const unavailableReason =
     net && "deviceEngine" in net
       ? "This revision declares the removed permissions.net.deviceEngine permission. Repack without it and install the updated revision."
       : undefined;
-  // Ordinary third-party providers retain their full-access requirement.
-  // Mixed transports cannot use a reserved broker identity.
-  const brokerRequired =
-    device &&
-    (deviceBrokerName(manifest.name) ||
-      deviceBrokerName(input.plugin) ||
-      (manifest.name === "device-local" && !manifest.permissions?.dialIn) ||
-      e2bDeploymentShape(section));
-  if (
-    input.personalStorage &&
-    (decision.server.mode !== "isolated" ||
-      !decision.confirmable ||
-      Object.keys(decision.fullAccess).length > 0 ||
-      (grant &&
-        (grant.state !== "approved" ||
-          Object.keys(grant.realms).length > 0 ||
-          input.keys.some((key) => !effectiveKeys(grant).includes(key)))))
-  )
-    placement = "unavailable";
-  else if (grant && input.personalStorage?.treeDigest !== grant.personalStorage)
-    placement = "pending_review";
-  else if (unavailableReason) placement = "unavailable";
-  else if (
-    brokerRequired &&
-    (input.plugin !== manifest.name ||
-      input.version !== manifest.version ||
-      !isolatedDeviceProvider(section) ||
-      (manifest.name === "device-e2b" && decision.server.mode === "full-access"))
-  )
-    placement = "unavailable";
-  else if (decision.kind === "declarative") placement = "declarative";
-  else if (decision.server.mode === "unavailable") placement = "unavailable";
-  else if (Object.keys(uncovered).length > 0) placement = "pending_review";
-  else if (decision.server.mode === "full-access") placement = "in_process";
-  else if (decision.server.mode === "isolated") placement = "isolated";
-  else placement = "client_only";
+  const placement = resolvePlacementMode(input, decision, uncovered, unavailableReason);
   return {
     plugin: input.plugin,
     version: input.version,

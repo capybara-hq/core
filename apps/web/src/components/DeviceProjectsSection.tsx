@@ -97,6 +97,62 @@ export function DeviceProjectsSection({ orgId, device }: { orgId: string; device
   const [removing, setRemoving] = useState<string | null>(null);
   if (read.isError && refused(read.error)) return null;
   const list = read.data;
+  function renderList() {
+    if (read.isError && list === undefined) {
+      return <LoadFailed onRetry={() => void read.refetch()} />;
+    }
+    if (list === undefined) return null;
+    if (!list.supported) {
+      return <UnsupportedNote />;
+    }
+    return (
+      <Stack gap={12}>
+        <ItemList
+          label={t("title")}
+          rows={list.projects.map((p) => ({
+            id: p.name,
+            title: p.name,
+            meta: p.needsConfirmation
+              ? t("reviewPath", { device: device.name ?? device.id, id: device.id, path: p.path })
+              : p.path,
+            actions: (
+              <Stack direction="row" wrap>
+                {p.needsConfirmation && (
+                  <Button
+                    density="dense"
+                    disabled={review.isPending}
+                    onClick={() => review.mutate(p)}
+                  >
+                    {t("reconfirm")}
+                  </Button>
+                )}
+                <Button
+                  density="dense"
+                  aria-label={t("removeLabel", { name: p.name })}
+                  onClick={() => setRemoving(p.name)}
+                >
+                  {t("remove")}
+                </Button>
+              </Stack>
+            ),
+          }))}
+          empty={t("empty")}
+        />
+        {list.base === null ? (
+          <Text variant="prose" tone="warn">
+            {t("baseUnknown")}
+          </Text>
+        ) : (
+          <div>
+            <Button density="dense" onClick={() => setAdding(true)}>
+              {t("add")}
+            </Button>
+          </div>
+        )}
+      </Stack>
+    );
+  }
+
   return (
     <FormSection
       id="projects"
@@ -106,56 +162,7 @@ export function DeviceProjectsSection({ orgId, device }: { orgId: string; device
         ? { loading: { items: [{ lines: 2, buttons: 1 }] } }
         : {})}
     >
-      {read.isError && list === undefined ? (
-        <LoadFailed onRetry={() => void read.refetch()} />
-      ) : list === undefined ? null : !list.supported ? (
-        <UnsupportedNote />
-      ) : (
-        <Stack gap={12}>
-          <ItemList
-            label={t("title")}
-            rows={list.projects.map((p) => ({
-              id: p.name,
-              title: p.name,
-              meta: p.needsConfirmation
-                ? t("reviewPath", { device: device.name ?? device.id, id: device.id, path: p.path })
-                : p.path,
-              actions: (
-                <Stack direction="row" wrap>
-                  {p.needsConfirmation && (
-                    <Button
-                      density="dense"
-                      disabled={review.isPending}
-                      onClick={() => review.mutate(p)}
-                    >
-                      {t("reconfirm")}
-                    </Button>
-                  )}
-                  <Button
-                    density="dense"
-                    aria-label={t("removeLabel", { name: p.name })}
-                    onClick={() => setRemoving(p.name)}
-                  >
-                    {t("remove")}
-                  </Button>
-                </Stack>
-              ),
-            }))}
-            empty={t("empty")}
-          />
-          {list.base === null ? (
-            <Text variant="prose" tone="warn">
-              {t("baseUnknown")}
-            </Text>
-          ) : (
-            <div>
-              <Button density="dense" onClick={() => setAdding(true)}>
-                {t("add")}
-              </Button>
-            </div>
-          )}
-        </Stack>
-      )}
+      {renderList()}
       {adding && list?.base != null && (
         <AddProjectDialog
           orgId={orgId}
@@ -285,19 +292,21 @@ function AddProjectDialog({
         setFailure({ field: "form", message: errorMessage(e) });
         return;
       }
-      const field = code.startsWith("device.project_name_")
-        ? "name"
-        : code.startsWith("device.project")
-          ? "path"
-          : "form";
+      let field: "name" | "path" | "form" = "form";
+      if (code.startsWith("device.project_name_")) {
+        field = "name";
+      } else if (code.startsWith("device.project")) {
+        field = "path";
+      }
       setFailure({ field, message: errorMessage(e) });
     }
   };
-  const pathError = absolute
-    ? { error: t("pathAbsolute", { prefix }) }
-    : failure?.field === "path"
-      ? { error: failure.message }
-      : {};
+  let pathError: { error?: string } = {};
+  if (absolute) {
+    pathError = { error: t("pathAbsolute", { prefix }) };
+  } else if (failure?.field === "path") {
+    pathError = { error: failure.message };
+  }
   const nameError = failure?.field === "name" ? { error: failure.message } : {};
   const found = candidates.data?.candidates ?? [];
   return (
@@ -363,41 +372,49 @@ function AddProjectDialog({
           title={t("candidates")}
           description={t("candidatesHelp", { file: FILE })}
         >
-          {candidates.isPending ? (
-            <Text variant="prose" tone="muted">
-              {t("candidatesLoading")}
-            </Text>
-          ) : candidates.isError ? (
-            <Text variant="prose" tone="muted">
-              {t("candidatesFailed")}
-            </Text>
-          ) : (
-            <ItemList
-              label={t("candidates")}
-              rows={found.map((c) => {
-                const shown = `${prefix}${c.relativePath}`;
-                return {
-                  id: c.path,
-                  title: shown,
-                  meta: c.suggestedName,
-                  actions: (
-                    <Button
-                      density="dense"
-                      aria-label={t("pickLabel", { path: shown })}
-                      onClick={() => {
-                        setPath(c.relativePath);
-                        setName(c.suggestedName);
-                        setFailure(undefined);
-                      }}
-                    >
-                      {t("pick")}
-                    </Button>
-                  ),
-                };
-              })}
-              empty={t("candidatesEmpty", { file: FILE })}
-            />
-          )}
+          {(() => {
+            if (candidates.isPending) {
+              return (
+                <Text variant="prose" tone="muted">
+                  {t("candidatesLoading")}
+                </Text>
+              );
+            }
+            if (candidates.isError) {
+              return (
+                <Text variant="prose" tone="muted">
+                  {t("candidatesFailed")}
+                </Text>
+              );
+            }
+            return (
+              <ItemList
+                label={t("candidates")}
+                rows={found.map((c) => {
+                  const shown = `${prefix}${c.relativePath}`;
+                  return {
+                    id: c.path,
+                    title: shown,
+                    meta: c.suggestedName,
+                    actions: (
+                      <Button
+                        density="dense"
+                        aria-label={t("pickLabel", { path: shown })}
+                        onClick={() => {
+                          setPath(c.relativePath);
+                          setName(c.suggestedName);
+                          setFailure(undefined);
+                        }}
+                      >
+                        {t("pick")}
+                      </Button>
+                    ),
+                  };
+                })}
+                empty={t("candidatesEmpty", { file: FILE })}
+              />
+            );
+          })()}
         </Subsection>
       </Stack>
     </Dialog>

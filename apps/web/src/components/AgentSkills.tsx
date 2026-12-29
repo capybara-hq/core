@@ -257,15 +257,19 @@ export function SkillGroups({
                 {t("builtinHint")}
               </Text>
             )}
-            {allOff ? (
-              <Text variant="small" tone="muted">
-                {t("skillsOffAll")}
-              </Text>
-            ) : offCount > 0 ? (
-              <Text variant="small" tone="muted">
-                {t("skillsOffSome", { n: offCount })}
-              </Text>
-            ) : null}
+            {(() => {
+              let offNote: string | null = null;
+              if (allOff) {
+                offNote = t("skillsOffAll");
+              } else if (offCount > 0) {
+                offNote = t("skillsOffSome", { n: offCount });
+              }
+              return offNote === null ? null : (
+                <Text variant="small" tone="muted">
+                  {offNote}
+                </Text>
+              );
+            })()}
           </Stack>
         );
       })}
@@ -544,13 +548,15 @@ function UploadSkillDialog({
     setProgress(0);
     try {
       const r = await send.mutateAsync(file);
-      toast.success(
-        r.kind === "proposed"
-          ? t("proposed", { name: r.name })
-          : r.created
-            ? t("created", { name: r.name })
-            : t("versionCreated", { name: r.name, version: r.version }),
-      );
+      let message: string;
+      if (r.kind === "proposed") {
+        message = t("proposed", { name: r.name });
+      } else if (r.created) {
+        message = t("created", { name: r.name });
+      } else {
+        message = t("versionCreated", { name: r.name, version: r.version });
+      }
+      toast.success(message);
       onClose();
     } catch (e) {
       setError({ message: errorMessage(e), extra: issueLines(e) });

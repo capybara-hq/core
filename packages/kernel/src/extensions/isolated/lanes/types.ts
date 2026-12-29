@@ -111,6 +111,8 @@ export interface Invocation {
    */
   deadline?: number | undefined;
   codec?: CodecInvocation<unknown, unknown>;
+  /** Only a binary result is allowed. Recheck the live owner binding on receipt. */
+  localRead?: () => void;
   target?: import("../target-exchange.js").TargetExchange;
   /** Trusted method policy for the live call. */
   credentialConfig?: CredentialConfig | ModelCredentialConfig;

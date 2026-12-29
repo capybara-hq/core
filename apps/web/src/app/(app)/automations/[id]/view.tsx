@@ -166,6 +166,67 @@ function Schedule({
   );
 }
 
+function buildHeaderActions({
+  readOnly,
+  task,
+  busy,
+  runActions,
+  toggle,
+}: {
+  readOnly: boolean;
+  task: Automation;
+  busy: boolean;
+  runActions: {
+    label: string;
+    variant: "default";
+    disabled: boolean;
+    loading: boolean;
+    onSelect(): void;
+  }[];
+  toggle: { label: string; onSelect(): void; loading: boolean };
+}) {
+  if (readOnly) return [];
+  const items = task.trigger.kind === "event" ? [] : [...runActions];
+  if (task.status !== "ended") {
+    items.push({ ...toggle, variant: "default" as const, disabled: busy });
+  }
+  return items;
+}
+
+function AutomationCallouts({
+  readOnly,
+  templateUpdate,
+  creator,
+  onReviewTemplate,
+}: {
+  readOnly: boolean;
+  templateUpdate: Automation["templateUpdate"];
+  creator: PersonRef | null | undefined;
+  onReviewTemplate(): void;
+}) {
+  const t = useTranslations("automations");
+  return (
+    <>
+      {!readOnly && templateUpdate === "available" ? (
+        <Callout
+          tone="info"
+          action={{ label: t("templateUpdate.review"), onSelect: onReviewTemplate }}
+        >
+          {t("templateUpdate.banner")}
+        </Callout>
+      ) : null}
+      {readOnly && creator !== undefined ? (
+        <Callout tone="info">
+          {withNode(
+            (mark) => t("form.readOnlyOwner", { name: mark }),
+            <Person person={creator} size={16} />,
+          )}
+        </Callout>
+      ) : null}
+    </>
+  );
+}
+
 function AutomationForm({
   orgId,
   task,
@@ -289,6 +350,22 @@ function AutomationForm({
         void act(actions.run.mutateAsync({ id: task.id, trial: true }), t("actions.trialStarted")),
     },
   ];
+  const headerActions = buildHeaderActions({ readOnly, task, busy, runActions, toggle });
+  const actionRow = readOnly
+    ? {
+        // What an org admin may do with another member's task
+        primary: { ...toggle, disabled: busy || task.status === "ended" },
+      }
+    : {
+        unsaved,
+        cancel: { label: tc("cancel"), onSelect: () => setDraft(saved) },
+        primary: {
+          label: t("form.save"),
+          onSelect: () => void submit(),
+          loading: save.isPending,
+          disabled: save.isPending || unsaved === 0 || !valid,
+        },
+      };
   return (
     <>
       <FormPage
@@ -298,49 +375,16 @@ function AutomationForm({
           status: <AutomationStateMark task={task} />,
           // An org admin on another member's task: pause or resume only (no run, no edit); an
           // event automation runs only on its events (no run now, no trial run)
-          actions: readOnly
-            ? []
-            : [
-                ...(task.trigger.kind === "event" ? [] : runActions),
-                ...(task.status === "ended"
-                  ? []
-                  : [{ ...toggle, variant: "default" as const, disabled: busy }]),
-              ],
+          actions: headerActions,
         }}
-        actionRow={
-          readOnly
-            ? {
-                // What an org admin may do with another member's task
-                primary: { ...toggle, disabled: busy || task.status === "ended" },
-              }
-            : {
-                unsaved,
-                cancel: { label: tc("cancel"), onSelect: () => setDraft(saved) },
-                primary: {
-                  label: t("form.save"),
-                  onSelect: () => void submit(),
-                  loading: save.isPending,
-                  disabled: save.isPending || unsaved === 0 || !valid,
-                },
-              }
-        }
+        actionRow={actionRow}
       >
-        {!readOnly && task.templateUpdate === "available" ? (
-          <Callout
-            tone="info"
-            action={{ label: t("templateUpdate.review"), onSelect: () => setReviewing(true) }}
-          >
-            {t("templateUpdate.banner")}
-          </Callout>
-        ) : null}
-        {readOnly && creator !== undefined ? (
-          <Callout tone="info">
-            {withNode(
-              (mark) => t("form.readOnlyOwner", { name: mark }),
-              <Person person={creator} size={16} />,
-            )}
-          </Callout>
-        ) : null}
+        <AutomationCallouts
+          readOnly={readOnly}
+          templateUpdate={task.templateUpdate}
+          creator={creator}
+          onReviewTemplate={() => setReviewing(true)}
+        />
         <AutomationFormSections
           orgId={orgId}
           draft={draft}
@@ -412,6 +456,21 @@ function AutomationForm({
   );
 }
 
+function runStatusMark(status: TaskRun["status"]) {
+  switch (status) {
+    case "completed":
+      return "success" as const;
+    case "failed":
+      return "failed" as const;
+    case "running":
+      return "running" as const;
+    case "pending":
+      return "queued" as const;
+    default:
+      return "cancelled" as const;
+  }
+}
+
 /** The latest runs (a flush section holding the table): time, kind, status and what happened. */
 function RunHistory({ runs }: { runs: TaskRun[] | null }) {
   const t = useTranslations("automations.runs");
@@ -457,22 +516,7 @@ function RunHistory({ runs }: { runs: TaskRun[] | null }) {
       compact: "trailing",
       header: t("columns.status"),
       fit: true,
-      cell: (r) => (
-        <StatusMark
-          status={
-            r.status === "completed"
-              ? "success"
-              : r.status === "failed"
-                ? "failed"
-                : r.status === "running"
-                  ? "running"
-                  : r.status === "pending"
-                    ? "queued"
-                    : "cancelled"
-          }
-          label={t(`status.${r.status}`)}
-        />
-      ),
+      cell: (r) => <StatusMark status={runStatusMark(r.status)} label={t(`status.${r.status}`)} />,
     },
     {
       // Plain text only (skip reason, refused tools, the error's first line): it is the compact

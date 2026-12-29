@@ -95,7 +95,58 @@ const errnoOf = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
 const isMissing = (e: unknown) => errnoOf(e) === "ENOENT" || errnoOf(e) === "ENOTDIR";
 
 /** Code-unit order, as the former helper sorted names. */
-const byUnits = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+function byUnits(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function lstatIfPresent(path: string): Stats | undefined {
+  try {
+    return lstatSync(path);
+  } catch (e) {
+    if (isMissing(e)) return undefined;
+    throw e;
+  }
+}
+
+function ensureMissingDirs(anchor: string, missing: string[], changed: () => Error): void {
+  let current = anchor;
+  for (const part of missing) {
+    try {
+      mkdirSync(part, 0o755);
+    } catch (e) {
+      if (errnoOf(e) !== "EEXIST") throw e;
+    }
+    current = join(current, part);
+    process.chdir(part);
+    if (currentDirectory() !== current) throw changed();
+  }
+}
+
+function writeAndSyncTemp(fd: number, data: Uint8Array, mode: number, preserveMode: boolean): void {
+  try {
+    if (preserveMode) fchmodSync(fd, mode);
+    let written = 0;
+    while (written < data.byteLength) {
+      const n = writeSync(fd, data, written, data.byteLength - written);
+      if (n === 0) throw new Error("Write made no progress");
+      written += n;
+    }
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function shouldDescendScanDir(
+  entry: { name: string; isDir: boolean; isLink: boolean },
+  depth: number,
+): boolean {
+  if (!entry.isDir || entry.isLink || entry.name.startsWith(".")) return false;
+  if (DEVICE_SCAN_SKIPPED_DIRS.includes(entry.name)) return false;
+  return !(depth === 0 && DEVICE_SCAN_SKIPPED_BASE_DIRS.includes(entry.name));
+}
 
 const within = (root: string, path: string) =>
   root === "/" ? path !== "/" : path.startsWith(`${root}/`);
@@ -334,27 +385,13 @@ export class MachineFiles {
       this.vet(join(anchor, ...missing.slice(0, i + 1)), "create", "directory");
     const changed = () => denied("write", target, "a parent directory changed during the write");
     this.pin(anchor, changed, () => {
-      let current = anchor;
-      for (const part of missing) {
-        try {
-          mkdirSync(part, 0o755);
-        } catch (e) {
-          if (errnoOf(e) !== "EEXIST") throw e;
-        }
-        current = join(current, part);
-        process.chdir(part);
-        if (currentDirectory() !== current) throw changed();
-      }
-      let existing: Stats | undefined;
-      try {
-        existing = lstatSync(name);
-      } catch (e) {
-        if (!isMissing(e)) throw e;
-      }
-      if (existing && !existing.isFile())
+      ensureMissingDirs(anchor, missing, changed);
+      const existing = lstatIfPresent(name);
+      if (existing && !existing.isFile()) {
         throw existing.isSymbolicLink()
           ? denied("write", target, "the path is a symbolic link")
           : new Error("Writes require a regular file");
+      }
       this.vet(target, existing ? "write" : "create", "file");
       const mode = existing ? existing.mode & 0o777 : 0o666;
       const tempName = `${MACHINE_WRITE_TEMP_PREFIX}${randomBytes(8).toString("hex")}`;
@@ -364,30 +401,16 @@ export class MachineFiles {
         mode,
       );
       try {
-        try {
-          if (existing) fchmodSync(fd, mode);
-          let written = 0;
-          while (written < data.byteLength) {
-            const n = writeSync(fd, data, written, data.byteLength - written);
-            if (n === 0) throw new Error("Write made no progress");
-            written += n;
-          }
-          fsyncSync(fd);
-        } finally {
-          closeSync(fd);
-        }
+        writeAndSyncTemp(fd, data, mode, existing !== undefined);
         this.options.beforeRename?.({ path: target, parent, tempName });
         signal?.throwIfAborted();
-        if (currentDirectory() !== parent)
+        if (currentDirectory() !== parent) {
           throw denied("write", target, "the parent directory changed before the rename");
-        let now: Stats | undefined;
-        try {
-          now = lstatSync(name);
-        } catch (e) {
-          if (!isMissing(e)) throw e;
         }
-        if (now && !now.isFile())
+        const now = lstatIfPresent(name);
+        if (now && !now.isFile()) {
           throw denied("write", target, "the path changed before the rename");
+        }
         renameSync(tempName, name);
       } catch (e) {
         try {
@@ -465,6 +488,33 @@ export class MachineFiles {
     return { entries, truncated: all.length > limit };
   }
 
+  private visitScanDirectory(
+    path: string,
+    depth: number,
+    found: Set<string>,
+    next: string[],
+  ): "ok" | "missing-base" {
+    let entries: { name: string; isDir: boolean; isLink: boolean }[];
+    try {
+      entries = this.entries(this.readTarget(path));
+    } catch (e) {
+      if (depth === 0) {
+        if (errnoOf(e) === "ENOENT") return "missing-base";
+        throw e;
+      }
+      return "ok";
+    }
+    if (entries.some((e) => e.name === ".git" || (e.name === "AGENTS.md" && !e.isDir))) {
+      found.add(path);
+    }
+    if (depth < MAX_DEVICE_SCAN_DEPTH) {
+      for (const entry of entries) {
+        if (shouldDescendScanDir(entry, depth)) next.push(join(path, entry.name));
+      }
+    }
+    return "ok";
+  }
+
   /**
    * Project candidates below `base`: breadth-first, each level in code-unit order of path, at most
    * {@link MAX_DEVICE_SCAN_DIRS} directories read and {@link MAX_DEVICE_SCAN_DEPTH} levels below
@@ -486,28 +536,7 @@ export class MachineFiles {
         opts.signal?.throwIfAborted();
         if (visits >= MAX_DEVICE_SCAN_DIRS) break;
         visits++;
-        let entries: { name: string; isDir: boolean; isLink: boolean }[];
-        try {
-          entries = this.entries(this.readTarget(path));
-        } catch (e) {
-          if (depth === 0) {
-            if (errnoOf(e) === "ENOENT") return [];
-            throw e;
-          }
-          continue;
-        }
-        if (entries.some((e) => e.name === ".git" || (e.name === "AGENTS.md" && !e.isDir)))
-          found.add(path);
-        if (depth < MAX_DEVICE_SCAN_DEPTH)
-          for (const { name, isDir, isLink } of entries)
-            if (
-              isDir &&
-              !isLink &&
-              !name.startsWith(".") &&
-              !DEVICE_SCAN_SKIPPED_DIRS.includes(name) &&
-              !(depth === 0 && DEVICE_SCAN_SKIPPED_BASE_DIRS.includes(name))
-            )
-              next.push(join(path, name));
+        if (this.visitScanDirectory(path, depth, found, next) === "missing-base") return [];
       }
       level = next;
       depth++;

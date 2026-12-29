@@ -231,8 +231,10 @@ export const deviceName = (e: Pick<Device, "name">, personal: string): string =>
  */
 export const deviceCeilingMark = (
   e: Pick<Device, "sandbox" | "available">,
-): "outside" | "sandbox" | null =>
-  !e.available || !e.sandbox ? null : e.sandbox.outsideSandbox ? "outside" : "sandbox";
+): "outside" | "sandbox" | null => {
+  if (!e.available || !e.sandbox) return null;
+  return e.sandbox.outsideSandbox ? "outside" : "sandbox";
+};
 
 /**
  * Whether a new conversation can be bound to it now: its provider is there, its files are not

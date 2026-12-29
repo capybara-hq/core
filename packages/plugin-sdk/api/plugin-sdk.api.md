@@ -1340,6 +1340,8 @@ export interface ConversationTarget {
         conversationId: string;
         deviceId: string | null;
     }): Promise<void>;
+    readLocalCommands?(a: LocalTargetReadCall): Promise<LocalCommandCatalogObservation>;
+    readLocalGoal?(a: LocalTargetReadCall): Promise<LocalGoalObservation>;
     send(a: ConversationTargetCall & {
         conversationId: string;
         deviceId: string | null;
@@ -4272,7 +4274,103 @@ export function localAgentSpecs(): readonly LocalAgentSpec[];
 export type LocalAgentTier = "read-only" | "ask" | "edits" | "auto" | "full";
 
 // @public
+export type LocalCodexControl = "goal.read" | "goal.set" | "goal.pause" | "goal.resume" | "goal.clear";
+
+// @public
+export type LocalCommandCatalogObservation = {
+    state: "unknown";
+} | {
+    state: "unavailable";
+    reason: LocalCommandUnavailableReason;
+} | {
+    state: "reported";
+    source: "acp" | "claude";
+    commands: readonly LocalCommandEntry[];
+} | {
+    state: "reported";
+    source: "codex";
+    controls: readonly LocalCodexControl[];
+};
+
+// @public
+export interface LocalCommandEntry {
+    acceptsInput?: boolean;
+    description?: string;
+    hint?: string;
+    name: string;
+}
+
+// @public
+export type LocalCommandReceipt = {
+    kind: LocalGoalAction["kind"];
+    state: "queued";
+} | {
+    kind: LocalGoalAction["kind"];
+    state: "dispatching";
+} | LocalCommandResult;
+
+// @public
+export type LocalCommandResult = {
+    kind: LocalGoalAction["kind"];
+    state: "refused" | "expired";
+} | {
+    kind: Exclude<LocalGoalAction["kind"], "goal.stop">;
+    state: "confirmed" | "unknown";
+} | {
+    kind: "goal.stop";
+    state: "confirmed";
+    goal: "paused" | "no-goal";
+    turn: "interrupted" | "ended";
+} | {
+    kind: "goal.stop";
+    state: "unknown";
+    goal: LocalGoalStatus | "no-goal" | "absent" | "changed" | "unknown";
+    turn: "interrupted" | "ended" | "unchanged" | "successor" | "unknown";
+};
+
+// @public
+export type LocalCommandUnavailableReason = "unsupported" | "disconnected" | "stale" | "pending-decision" | "denied";
+
+// @public
 export type Locale = "zh" | "en";
+
+// @public
+export type LocalGoalAction = (LocalGoalInput & {
+    kind: "goal.set";
+}) | {
+    kind: "goal.pause";
+} | {
+    kind: "goal.resume";
+} | {
+    kind: "goal.clear";
+    confirm: true;
+} | {
+    kind: "goal.stop";
+};
+
+// @public
+export interface LocalGoalInput {
+    objective: string;
+    tokenBudget?: number;
+}
+
+// @public
+export type LocalGoalObservation = {
+    state: "unknown";
+} | {
+    state: "unavailable";
+    reason: LocalCommandUnavailableReason;
+} | {
+    state: "absent";
+} | (LocalGoalInput & {
+    state: "present";
+    status: LocalGoalStatus;
+    timeUsedSeconds: number;
+    tokensUsed: number;
+});
+
+// @public
+export type LocalGoalStatus = "active" | "paused" | "complete" | "blocked" | "usageLimited" | "budgetLimited";
 
 // @public
 export interface LocalizedName {
@@ -4320,6 +4418,12 @@ export type LocalObservationMachineFrame = {
 
 // @public
 export function localObservationMaxRows(maxBytes: number): number;
+
+// @public
+export interface LocalTargetReadCall extends ConversationTargetCall {
+    conversationId: string;
+    deviceId: string;
+}
 
 // @public
 export interface LocalTitleHookScope {
@@ -5235,6 +5339,21 @@ export function parseGitSource(git: unknown): GitSource | {
 
 // @public
 export function parseHostServiceStop(value: unknown, expected?: HostServiceStop): HostServiceStop;
+
+// @public
+export function parseLocalCommandCatalogObservation(value: unknown): LocalCommandCatalogObservation | undefined;
+
+// @public
+export function parseLocalCommandReceipt(value: unknown): LocalCommandReceipt | undefined;
+
+// @public
+export function parseLocalCommandResult(value: unknown): LocalCommandResult | undefined;
+
+// @public
+export function parseLocalGoalAction(value: unknown): LocalGoalAction | undefined;
+
+// @public
+export function parseLocalGoalObservation(value: unknown): LocalGoalObservation | undefined;
 
 // @public
 export function parseLowerCeiling(value: unknown): LowerCeiling;

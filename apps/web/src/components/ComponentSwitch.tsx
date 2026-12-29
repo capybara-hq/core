@@ -46,12 +46,14 @@ export interface ComponentAction extends Omit<PluginAction, "id"> {
 export function useComponentState(): (c: OrgComponent) => PluginStateLabel {
   const t = useTranslations("orgComponents.state");
   const onStateLabel = useOnStateLabel();
-  return (c) =>
-    c.on
-      ? onStateLabel(onStateOf({ locked: c.locked, platformDefault: c.platformDefault === true }))
-      : c.pluginOn
-        ? { label: t("off"), tone: "muted" }
-        : { label: t("pluginOff"), tone: "muted" };
+  return (c) => {
+    if (c.on) {
+      return onStateLabel(
+        onStateOf({ locked: c.locked, platformDefault: c.platformDefault === true }),
+      );
+    }
+    return { label: t(c.pluginOn ? "off" : "pluginOff"), tone: "muted" };
+  };
 }
 
 /**

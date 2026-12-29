@@ -63,44 +63,124 @@ function isRelativeDocTarget(raw: string): boolean {
   return true;
 }
 
+type FenceState = { char: string; len: number } | null;
+
+function stepFence(line: string, fence: FenceState): { fence: FenceState; consumed: boolean } {
+  const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!fenceMatch?.[1]) return { fence, consumed: false };
+  const marker = fenceMatch[1];
+  const char = marker[0] ?? "`";
+  const rest = (fenceMatch[2] ?? "").trim();
+  if (!fence) return { fence: { char, len: marker.length }, consumed: true };
+  if (char === fence.char && marker.length >= fence.len && rest === "") {
+    return { fence: null, consumed: true };
+  }
+  return { fence, consumed: false };
+}
+
+function checkLineRelativeLinks(
+  file: string,
+  baseDir: string,
+  lineNum: number,
+  line: string,
+  findings: Finding[],
+): void {
+  const prose = line.replace(INLINE_CODE_RE, "");
+  for (const match of prose.matchAll(MD_LINK_RE)) {
+    const raw = match[1];
+    if (!raw || !isRelativeDocTarget(raw)) continue;
+    const target = raw.split("#")[0]?.split("?")[0] ?? "";
+    if (!target || existsSync(resolve(baseDir, target))) continue;
+    findings.push({
+      rule: "skill-docs-broken-ref",
+      file,
+      line: lineNum,
+      message: `Broken relative skill link "${raw}": target "${target}" does not exist`,
+    });
+  }
+}
+
 function checkRelativeLinks(file: string, lines: string[]): Finding[] {
   const findings: Finding[] = [];
   const baseDir = dirname(file);
-  let fence: { char: string; len: number } | null = null;
+  let fence: FenceState = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? "";
-    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch?.[1]) {
-      const marker = fenceMatch[1];
-      const char = marker[0] ?? "`";
-      const rest = (fenceMatch[2] ?? "").trim();
-      if (!fence) {
-        fence = { char, len: marker.length };
-        continue;
-      }
-      if (char === fence.char && marker.length >= fence.len && rest === "") {
-        fence = null;
-        continue;
-      }
-    }
-    if (fence) continue;
-    const prose = line.replace(INLINE_CODE_RE, "");
-    for (const match of prose.matchAll(MD_LINK_RE)) {
-      const raw = match[1];
-      if (!raw || !isRelativeDocTarget(raw)) continue;
-      const target = raw.split("#")[0]?.split("?")[0] ?? "";
-      if (!target) continue;
-      if (!existsSync(resolve(baseDir, target))) {
-        findings.push({
-          rule: "skill-docs-broken-ref",
-          file,
-          line: i + 1,
-          message: `Broken relative skill link "${raw}": target "${target}" does not exist`,
-        });
-      }
-    }
+    const next = stepFence(line, fence);
+    fence = next.fence;
+    if (next.consumed || fence) continue;
+    checkLineRelativeLinks(file, baseDir, i + 1, line, findings);
   }
   return findings;
+}
+
+function checkAgentsMdBudget(root: string, findings: Finding[]): void {
+  const agentsFile = join(root, "AGENTS.md");
+  if (!existsSync(agentsFile)) {
+    findings.push({
+      rule: "agent-docs-budget-missing",
+      file: agentsFile,
+      line: 1,
+      message: "AGENTS.md is missing",
+    });
+    return;
+  }
+  const text = readFileSync(agentsFile, "utf8");
+  const lines = text === "" ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
+  if (lines > AGENTS_MD_MAX_LINES) {
+    findings.push({
+      rule: "agent-docs-budget",
+      file: agentsFile,
+      line: AGENTS_MD_MAX_LINES + 1,
+      message: `AGENTS.md has ${lines} lines, over the budget of ${AGENTS_MD_MAX_LINES}: move the detail into the skill of its area and leave one line with a pointer (never raise the budget)`,
+    });
+  }
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > AGENTS_MD_MAX_BYTES) {
+    findings.push({
+      rule: "agent-docs-budget-bytes",
+      file: agentsFile,
+      line: 1,
+      message: `AGENTS.md is ${bytes} bytes, over the budget of ${AGENTS_MD_MAX_BYTES} bytes: keep rules concise and move detail into area skills`,
+    });
+  }
+}
+
+function checkSkillBudget(skillsDir: string, name: string, findings: Finding[]): void {
+  const skillDir = join(skillsDir, name);
+  const file = join(skillDir, "SKILL.md");
+  if (!existsSync(file)) return;
+  const text = readFileSync(file, "utf8");
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > SKILL_MD_MAX_BYTES) {
+    findings.push({
+      rule: "skill-docs-budget",
+      file,
+      line: 1,
+      message: `SKILL.md is ${bytes} bytes, over the progressive-disclosure budget of ${SKILL_MD_MAX_BYTES} bytes: move detailed topic sections into references/<topic>.md and link them from SKILL.md`,
+    });
+  }
+  const lines = text.split(/\r?\n/);
+  const fm = parseFrontmatterInfo(lines);
+  if (!fm.synced && fm.description) {
+    const length = [...fm.description.value].length;
+    if (length > LOCAL_SKILL_DESCRIPTION_MAX) {
+      findings.push({
+        rule: "skill-docs-description-budget",
+        file,
+        line: fm.description.line,
+        message: `Skill description is ${length} characters, over the local budget of ${LOCAL_SKILL_DESCRIPTION_MAX}: keep trigger keywords concise because every turn injects all skill descriptions`,
+      });
+    }
+  }
+  findings.push(...checkRelativeLinks(file, lines));
+  const refsDir = join(skillDir, "references");
+  if (!existsSync(refsDir)) return;
+  for (const entry of readdirSync(refsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    const refFile = join(refsDir, entry.name);
+    findings.push(...checkRelativeLinks(refFile, readFileSync(refFile, "utf8").split(/\r?\n/)));
+  }
 }
 
 /**
@@ -110,35 +190,7 @@ function checkRelativeLinks(file: string, lines: string[]): Finding[] {
  */
 export function checkAgentDocsBudget(root: string): Finding[] {
   const findings: Finding[] = [];
-  const agentsFile = join(root, "AGENTS.md");
-  if (!existsSync(agentsFile)) {
-    findings.push({
-      rule: "agent-docs-budget-missing",
-      file: agentsFile,
-      line: 1,
-      message: "AGENTS.md is missing",
-    });
-  } else {
-    const text = readFileSync(agentsFile, "utf8");
-    const lines = text === "" ? 0 : text.replace(/\r?\n$/, "").split(/\r?\n/).length;
-    if (lines > AGENTS_MD_MAX_LINES) {
-      findings.push({
-        rule: "agent-docs-budget",
-        file: agentsFile,
-        line: AGENTS_MD_MAX_LINES + 1,
-        message: `AGENTS.md has ${lines} lines, over the budget of ${AGENTS_MD_MAX_LINES}: move the detail into the skill of its area and leave one line with a pointer (never raise the budget)`,
-      });
-    }
-    const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > AGENTS_MD_MAX_BYTES) {
-      findings.push({
-        rule: "agent-docs-budget-bytes",
-        file: agentsFile,
-        line: 1,
-        message: `AGENTS.md is ${bytes} bytes, over the budget of ${AGENTS_MD_MAX_BYTES} bytes: keep rules concise and move detail into area skills`,
-      });
-    }
-  }
+  checkAgentsMdBudget(root, findings);
 
   const skillsDir = join(root, ".agents/skills");
   if (!existsSync(skillsDir)) return findings;
@@ -147,41 +199,7 @@ export function checkAgentDocsBudget(root: string): Finding[] {
     .map((e) => e.name)
     .sort();
   for (const name of names) {
-    const skillDir = join(skillsDir, name);
-    const file = join(skillDir, "SKILL.md");
-    if (!existsSync(file)) continue;
-    const text = readFileSync(file, "utf8");
-    const bytes = Buffer.byteLength(text, "utf8");
-    if (bytes > SKILL_MD_MAX_BYTES) {
-      findings.push({
-        rule: "skill-docs-budget",
-        file,
-        line: 1,
-        message: `SKILL.md is ${bytes} bytes, over the progressive-disclosure budget of ${SKILL_MD_MAX_BYTES} bytes: move detailed topic sections into references/<topic>.md and link them from SKILL.md`,
-      });
-    }
-    const lines = text.split(/\r?\n/);
-    const fm = parseFrontmatterInfo(lines);
-    if (!fm.synced && fm.description) {
-      const length = [...fm.description.value].length;
-      if (length > LOCAL_SKILL_DESCRIPTION_MAX) {
-        findings.push({
-          rule: "skill-docs-description-budget",
-          file,
-          line: fm.description.line,
-          message: `Skill description is ${length} characters, over the local budget of ${LOCAL_SKILL_DESCRIPTION_MAX}: keep trigger keywords concise because every turn injects all skill descriptions`,
-        });
-      }
-    }
-    findings.push(...checkRelativeLinks(file, lines));
-    const refsDir = join(skillDir, "references");
-    if (existsSync(refsDir)) {
-      for (const entry of readdirSync(refsDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
-        const refFile = join(refsDir, entry.name);
-        findings.push(...checkRelativeLinks(refFile, readFileSync(refFile, "utf8").split(/\r?\n/)));
-      }
-    }
+    checkSkillBudget(skillsDir, name, findings);
   }
   return findings;
 }

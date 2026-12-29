@@ -229,44 +229,53 @@ export class StreamReader {
     while (at < data.length) {
       if (this.stopped || !this.currentTerm()) return;
       if (this.terminal) invalid();
-      if (!this.partial) {
-        if (
-          data.length - at < 4 ||
-          ++this.events > Math.min(this.consumer.maxEvents, this.grantedEvents + EVENTS)
-        )
-          invalid();
-        const length = data.readUInt32BE(at);
-        if (
-          !length ||
-          length > this.consumer.maxRecordBytes ||
-          this.bytes + 4 + length > this.consumer.maxBytes
-        )
-          invalid();
-        this.partial = Buffer.allocUnsafe(length);
-        this.offset = 0;
-        at += 4;
-        this.bytes += 4;
+      let partial = this.partial;
+      if (!partial) {
+        const started = this.beginRecord(data, at);
+        partial = started.partial;
+        at = started.at;
       }
-      const n = data.copy(this.partial, this.offset, at);
+      const n = data.copy(partial, this.offset, at);
       at += n;
       this.bytes += n;
       this.offset += n;
-      if (this.offset === this.partial.length) {
-        const raw: unknown = JSON.parse(utf8.decode(this.partial));
-        validateDecoded(raw);
-        this.partial = undefined;
-        let decoded: ReturnType<StreamConsumer["decode"]>;
-        try {
-          decoded = this.consumer.decode(raw);
-        } catch {
-          this.fail();
-          return;
-        }
-        if (decoded.terminal) this.terminal = decoded;
-        else this.queue.push({ value: decoded.value, end: this.bytes });
-      }
+      if (this.offset === partial.length && !this.finishRecord(partial)) return;
     }
     this.drain();
+  }
+  private beginRecord(data: Buffer, at: number): { partial: Buffer; at: number } {
+    if (
+      data.length - at < 4 ||
+      ++this.events > Math.min(this.consumer.maxEvents, this.grantedEvents + EVENTS)
+    )
+      invalid();
+    const length = data.readUInt32BE(at);
+    if (
+      !length ||
+      length > this.consumer.maxRecordBytes ||
+      this.bytes + 4 + length > this.consumer.maxBytes
+    )
+      invalid();
+    const partial = Buffer.allocUnsafe(length);
+    this.partial = partial;
+    this.offset = 0;
+    this.bytes += 4;
+    return { partial, at: at + 4 };
+  }
+  private finishRecord(partial: Buffer): boolean {
+    const raw: unknown = JSON.parse(utf8.decode(partial));
+    validateDecoded(raw);
+    this.partial = undefined;
+    let decoded: ReturnType<StreamConsumer["decode"]>;
+    try {
+      decoded = this.consumer.decode(raw);
+    } catch {
+      this.fail();
+      return false;
+    }
+    if (decoded.terminal) this.terminal = decoded;
+    else this.queue.push({ value: decoded.value, end: this.bytes });
+    return true;
   }
   private renew(bytes: number) {
     if (this.replied || this.stopped || !this.currentTerm()) return;

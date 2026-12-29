@@ -389,6 +389,171 @@ export type AttachmentStripItem = {
   onRetry?(): void;
 };
 
+function attachmentState(a: AttachmentStripItem): "rejected" | "uploading" | "ready" {
+  if (a.error) return "rejected";
+  if (a.progress !== undefined) return "uploading";
+  return "ready";
+}
+
+function ConversationAttachmentChip({
+  item: a,
+  removeLabel,
+}: {
+  item: AttachmentStripItem;
+  removeLabel: (name: string) => string;
+}): JSX.Element {
+  const t = useDesignT();
+  const title = a.name || t("attachment.conversationUntitled");
+  return (
+    <span
+      className="cb-strip-chip"
+      data-part="attachment"
+      data-kind="conversation"
+      data-state={a.error ? "rejected" : "ready"}
+    >
+      <span className="cb-attachment-icon" data-part="attachment-icon">
+        <Icon name="chats" size={14} label={t("attachment.conversation")} />
+      </span>
+      <span className="cb-strip-name" data-part="attachment-name" title={title}>
+        {title}
+      </span>
+      {a.error ? (
+        <span className="cb-fail-word" role="alert">
+          {a.error}
+        </span>
+      ) : null}
+      {a.onRemove ? (
+        <IconButton
+          density="dense"
+          icon={<Icon name="x" size={12} />}
+          label={removeLabel(title)}
+          onClick={a.onRemove}
+        />
+      ) : null}
+    </span>
+  );
+}
+
+function ImageAttachmentThumb({
+  item: a,
+  state,
+  pct,
+  removeLabel,
+}: {
+  item: AttachmentStripItem;
+  state: "rejected" | "uploading" | "ready";
+  pct: number;
+  removeLabel: (name: string) => string;
+}): JSX.Element {
+  const t = useDesignT();
+  return (
+    <span className="cb-strip-thumb-wrap" data-state={state}>
+      <span className="cb-strip-thumb" data-part="thumb" role="img" aria-label={a.name}>
+        {a.src !== undefined && isSafeImageSrc(a.src) ? (
+          <img src={a.src} alt="" referrerPolicy="no-referrer" />
+        ) : null}
+        {state === "uploading" ? (
+          <span
+            className="cb-strip-progress cb-strip-progress-thumb"
+            data-part="progress"
+            role="progressbar"
+            aria-label={fillCopy(t("attachment.uploading"), { name: a.name })}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={pct}
+          >
+            <span className="cb-strip-progress-fill" style={{ width: `${pct}%` }} />
+          </span>
+        ) : null}
+      </span>
+      {a.onRemove ? (
+        <button
+          type="button"
+          className="cb-strip-thumb-remove"
+          data-part="thumb-remove"
+          aria-label={removeLabel(a.name)}
+          title={removeLabel(a.name)}
+          onClick={a.onRemove}
+        >
+          <Icon name="x" size={12} />
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+function FileAttachmentChip({
+  item: a,
+  state,
+  pct,
+  removeLabel,
+}: {
+  item: AttachmentStripItem;
+  state: "rejected" | "uploading" | "ready";
+  pct: number;
+  removeLabel: (name: string) => string;
+}): JSX.Element {
+  const t = useDesignT();
+  const badge = <TypeBadge label={typeBadge(a.name, a.contentType ?? "")} />;
+  const name = (
+    <span className="cb-strip-name" title={a.name}>
+      {a.name}
+    </span>
+  );
+  if (state === "uploading") {
+    return (
+      <span className="cb-strip-chip" data-part="attachment" data-state={state}>
+        <span className="cb-strip-row">
+          {badge}
+          {name}
+          <span className="cb-muted">{`${pct}%`}</span>
+        </span>
+        <span
+          className="cb-strip-progress"
+          data-part="progress"
+          role="progressbar"
+          aria-label={fillCopy(t("attachment.uploading"), { name: a.name })}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={pct}
+        >
+          <span className="cb-strip-progress-fill" style={{ width: `${pct}%` }} />
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="cb-strip-chip" data-part="attachment" data-state={state}>
+      {badge}
+      {name}
+      {a.error ? (
+        <span className="cb-fail-word" role="alert">
+          {a.error}
+        </span>
+      ) : null}
+      {!a.error && a.size !== undefined ? (
+        <span className="cb-muted">{formatBytes(a.size)}</span>
+      ) : null}
+      {a.error && a.onRetry ? (
+        <IconButton
+          density="dense"
+          icon={<Icon name="refresh" size={12} />}
+          label={fillCopy(t("attachment.retry"), { name: a.name })}
+          onClick={a.onRetry}
+        />
+      ) : null}
+      {a.onRemove ? (
+        <IconButton
+          density="dense"
+          icon={<Icon name="x" size={12} />}
+          label={removeLabel(a.name)}
+          onClick={a.onRemove}
+        />
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * The composer's attachments (§6.16.21): image thumbnails with a round remove button, file chips
  * (badge, name, size, remove), a progress bar while uploading, a `fail` border when rejected, and
@@ -401,131 +566,29 @@ export function AttachmentStrip({ items }: { items: AttachmentStripItem[] }): JS
     <div className="cb-attachment-strip" data-part="attachment-strip">
       {items.map((a) => {
         if (a.kind === "conversation") {
-          const title = a.name || t("attachment.conversationUntitled");
-          return (
-            <span
-              key={a.id}
-              className="cb-strip-chip"
-              data-part="attachment"
-              data-kind="conversation"
-              data-state={a.error ? "rejected" : "ready"}
-            >
-              <span className="cb-attachment-icon" data-part="attachment-icon">
-                <Icon name="chats" size={14} label={t("attachment.conversation")} />
-              </span>
-              <span className="cb-strip-name" data-part="attachment-name" title={title}>
-                {title}
-              </span>
-              {a.error ? (
-                <span className="cb-fail-word" role="alert">
-                  {a.error}
-                </span>
-              ) : null}
-              {a.onRemove ? (
-                <IconButton
-                  density="dense"
-                  icon={<Icon name="x" size={12} />}
-                  label={removeLabel(title)}
-                  onClick={a.onRemove}
-                />
-              ) : null}
-            </span>
-          );
+          return <ConversationAttachmentChip key={a.id} item={a} removeLabel={removeLabel} />;
         }
-        const state = a.error ? "rejected" : a.progress !== undefined ? "uploading" : "ready";
+        const state = attachmentState(a);
         const pct = Math.max(0, Math.min(100, Math.round((a.progress ?? 0) * 100)));
         if (a.kind === "image" && !a.error) {
           return (
-            <span key={a.id} className="cb-strip-thumb-wrap" data-state={state}>
-              <span className="cb-strip-thumb" data-part="thumb" role="img" aria-label={a.name}>
-                {a.src !== undefined && isSafeImageSrc(a.src) ? (
-                  <img src={a.src} alt="" referrerPolicy="no-referrer" />
-                ) : null}
-                {state === "uploading" ? (
-                  <span
-                    className="cb-strip-progress cb-strip-progress-thumb"
-                    data-part="progress"
-                    role="progressbar"
-                    aria-label={fillCopy(t("attachment.uploading"), { name: a.name })}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={pct}
-                  >
-                    <span className="cb-strip-progress-fill" style={{ width: `${pct}%` }} />
-                  </span>
-                ) : null}
-              </span>
-              {a.onRemove ? (
-                <button
-                  type="button"
-                  className="cb-strip-thumb-remove"
-                  data-part="thumb-remove"
-                  aria-label={removeLabel(a.name)}
-                  title={removeLabel(a.name)}
-                  onClick={a.onRemove}
-                >
-                  <Icon name="x" size={12} />
-                </button>
-              ) : null}
-            </span>
-          );
-        }
-        const badge = <TypeBadge label={typeBadge(a.name, a.contentType ?? "")} />;
-        const name = (
-          <span className="cb-strip-name" title={a.name}>
-            {a.name}
-          </span>
-        );
-        if (state === "uploading") {
-          return (
-            <span key={a.id} className="cb-strip-chip" data-part="attachment" data-state={state}>
-              <span className="cb-strip-row">
-                {badge}
-                {name}
-                <span className="cb-muted">{`${pct}%`}</span>
-              </span>
-              <span
-                className="cb-strip-progress"
-                data-part="progress"
-                role="progressbar"
-                aria-label={fillCopy(t("attachment.uploading"), { name: a.name })}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={pct}
-              >
-                <span className="cb-strip-progress-fill" style={{ width: `${pct}%` }} />
-              </span>
-            </span>
+            <ImageAttachmentThumb
+              key={a.id}
+              item={a}
+              state={state}
+              pct={pct}
+              removeLabel={removeLabel}
+            />
           );
         }
         return (
-          <span key={a.id} className="cb-strip-chip" data-part="attachment" data-state={state}>
-            {badge}
-            {name}
-            {a.error ? (
-              <span className="cb-fail-word" role="alert">
-                {a.error}
-              </span>
-            ) : a.size !== undefined ? (
-              <span className="cb-muted">{formatBytes(a.size)}</span>
-            ) : null}
-            {a.error && a.onRetry ? (
-              <IconButton
-                density="dense"
-                icon={<Icon name="refresh" size={12} />}
-                label={fillCopy(t("attachment.retry"), { name: a.name })}
-                onClick={a.onRetry}
-              />
-            ) : null}
-            {a.onRemove ? (
-              <IconButton
-                density="dense"
-                icon={<Icon name="x" size={12} />}
-                label={removeLabel(a.name)}
-                onClick={a.onRemove}
-              />
-            ) : null}
-          </span>
+          <FileAttachmentChip
+            key={a.id}
+            item={a}
+            state={state}
+            pct={pct}
+            removeLabel={removeLabel}
+          />
         );
       })}
     </div>

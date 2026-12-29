@@ -126,15 +126,11 @@ export function PluginStatusText({ status, name }: { status: PluginStatus; name:
     );
   }
   if (status.href !== undefined) {
+    let iconProps: { icon?: "circle-x" | "circle-alert" } = {};
+    if (status.tone === "fail") iconProps = { icon: "circle-x" };
+    else if (status.tone === "warn") iconProps = { icon: "circle-alert" };
     return (
-      <Text
-        tone={status.tone}
-        {...(status.tone === "fail"
-          ? { icon: "circle-x" as const }
-          : status.tone === "warn"
-            ? { icon: "circle-alert" as const }
-            : {})}
-      >
+      <Text tone={status.tone} {...iconProps}>
         <TextLink href={status.href}>{status.label}</TextLink>
       </Text>
     );

@@ -78,6 +78,15 @@ export function useEventSourceName(
   };
 }
 
+function automationStateStatus(
+  state: ReturnType<typeof automationState>,
+): ComponentProps<typeof StatusMark>["status"] {
+  if (state === "active") return "success";
+  if (state === "ended" || state === "paused.expired") return "cancelled";
+  if (state === "paused.creator" || state === "paused.admin") return "waiting";
+  return "failed";
+}
+
 /** The status mark of a task: its state, or why it is paused. */
 export function AutomationStateMark({
   task,
@@ -86,15 +95,7 @@ export function AutomationStateMark({
 }) {
   const t = useTranslations("automations.state");
   const state = automationState(task);
-  const status: ComponentProps<typeof StatusMark>["status"] =
-    state === "active"
-      ? "success"
-      : state === "ended" || state === "paused.expired"
-        ? "cancelled"
-        : state === "paused.creator" || state === "paused.admin"
-          ? "waiting"
-          : "failed";
-  return <StatusMark status={status} label={t(state)} />;
+  return <StatusMark status={automationStateStatus(state)} label={t(state)} />;
 }
 
 /**
@@ -261,14 +262,13 @@ export function automationColumns(
           r.status === "failed" && s.consecutiveFailures > 1
             ? t("failedInARow", { n: s.consecutiveFailures })
             : label;
-        return (
-          <StatusMark
-            status={
-              r.status === "completed" ? "success" : r.status === "failed" ? "failed" : "cancelled"
-            }
-            label={failed}
-          />
-        );
+        let markStatus: ComponentProps<typeof StatusMark>["status"] = "cancelled";
+        if (r.status === "completed") {
+          markStatus = "success";
+        } else if (r.status === "failed") {
+          markStatus = "failed";
+        }
+        return <StatusMark status={markStatus} label={failed} />;
       },
     },
   ];

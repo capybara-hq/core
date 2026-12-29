@@ -214,6 +214,136 @@ const ROUTE_KEYS = new Set([
   "surfaces",
 ]);
 
+function checkRouteHeaders(headers: unknown, label: string, problems: string[]): void {
+  if (headers === undefined) return;
+  if (!Array.isArray(headers) || headers.length > HTTP_HEADERS_MAX) {
+    problems.push(`${label} headers must be a list of at most ${HTTP_HEADERS_MAX} names`);
+    return;
+  }
+  for (const header of headers) {
+    if (typeof header !== "string" || !/^[a-z0-9-]{1,64}$/.test(header)) {
+      problems.push(`${label} header "${String(header)}" must be a lower-case header name`);
+    } else if (isPrivilegedRequestHeader(header)) {
+      problems.push(`${label} may not receive the privileged header "${header}"`);
+    }
+  }
+}
+
+function checkRouteLimits(
+  limits: HttpPermission["limits"],
+  label: string,
+  problems: string[],
+): void {
+  if (limits === undefined) return;
+  const {
+    requestBytes,
+    responseBytes,
+    perMinute,
+    concurrent,
+    streamSeconds,
+    messageBytes,
+    messagesPerSecond,
+    ...rest
+  } = limits as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) problems.push(`${label} limits has unknown fields`);
+  for (const [name, value, max] of [
+    ["requestBytes", requestBytes, HTTP_REQUEST_BYTES_MAX],
+    ["responseBytes", responseBytes, HTTP_RESPONSE_BYTES_MAX],
+    ["perMinute", perMinute, 100_000],
+    ["concurrent", concurrent, 1_000],
+    ["streamSeconds", streamSeconds, 86_400],
+    ["messageBytes", messageBytes, HTTP_REQUEST_BYTES_MAX],
+    ["messagesPerSecond", messagesPerSecond, 1_000],
+  ] as const) {
+    if (
+      value !== undefined &&
+      (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max)
+    ) {
+      problems.push(`${label} limits.${name} must be a whole number from 1 to ${max}`);
+    }
+  }
+}
+
+function checkRouteSurfaces(route: HttpPermission, label: string, problems: string[]): void {
+  // which embed surfaces may call it (plan task 3.2c); `embedSurfaceProblems` checks the ids
+  // against the manifest's contributions
+  if (route.access === "embed") {
+    const surfaces = route.surfaces as unknown;
+    if (
+      !Array.isArray(surfaces) ||
+      surfaces.length === 0 ||
+      surfaces.length > HTTP_SURFACES_MAX ||
+      surfaces.some((s) => typeof s !== "string" || s === "" || s.length > 100) ||
+      new Set(surfaces).size !== surfaces.length
+    ) {
+      problems.push(
+        `${label} is an embed route and must list the embed contributions that call it in surfaces (1 to ${HTTP_SURFACES_MAX} distinct ids)`,
+      );
+    }
+  } else if (route.surfaces !== undefined) {
+    problems.push(`${label} declares surfaces, which only an embed route may`);
+  }
+}
+
+function checkRouteSchema(route: HttpPermission, label: string, problems: string[]): void {
+  if (route.schema === undefined) return;
+  const schema = route.schema as Record<string, unknown>;
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    problems.push(`${label} schema must be an object`);
+    return;
+  }
+  for (const [part, value] of Object.entries(schema)) {
+    if (!["params", "query", "body"].includes(part)) {
+      problems.push(`${label} schema has an unknown part "${part}"`);
+    } else if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      problems.push(`${label} schema.${part} must be a JSON Schema object`);
+    }
+  }
+  if (schema.body !== undefined && route.method === "GET") {
+    problems.push(`${label} is a GET and takes no body schema`);
+  }
+  if (schema.body !== undefined && route.body === "raw") {
+    problems.push(`${label} has a raw body and takes no body schema`);
+  }
+}
+
+function checkSingleRoute(
+  route: HttpPermission,
+  shapes: Map<string, string>,
+  problems: string[],
+): void {
+  const key = routeKey(route);
+  const label = `permissions.http route "${key}"`;
+  for (const field of Object.keys(route)) {
+    if (!ROUTE_KEYS.has(field)) problems.push(`${label} has an unknown field "${field}"`);
+  }
+  problems.push(...pathProblems(route.path).map((p) => `${label} ${p}`));
+  // the same shape with other parameter names would match the same requests
+  const shape = `${route.method} ${route.path
+    .split("/")
+    .map((segment) => (segment.startsWith(":") || segment === "*" ? ":" : segment))
+    .join("/")}`;
+  const other = shapes.get(shape);
+  if (other !== undefined) problems.push(`${label} is ambiguous with "${other}"`);
+  else shapes.set(shape, key);
+  checkRouteHeaders(route.headers, label, problems);
+  checkRouteLimits(route.limits, label, problems);
+  if (route.body !== undefined && !(HTTP_BODY_MODES as readonly string[]).includes(route.body)) {
+    problems.push(`${label} body must be json or raw`);
+  }
+  if (
+    route.response !== undefined &&
+    !(HTTP_RESPONSE_MODES as readonly string[]).includes(route.response)
+  ) {
+    problems.push(`${label} response must be unary, stream or websocket`);
+  }
+  if (route.response === "websocket" && route.method !== "GET") {
+    problems.push(`${label} is a websocket route and must be a GET`);
+  }
+  checkRouteSurfaces(route, label, problems);
+  checkRouteSchema(route, label, problems);
+}
+
 /**
  * The problems of declared routes beyond their basic shape: unknown fields, path patterns
  * (escapes, mixed or misplaced parameters and wildcards), ambiguous patterns, headers, limits,
@@ -223,114 +353,7 @@ const ROUTE_KEYS = new Set([
 export function httpRouteProblems(routes: readonly HttpPermission[]): string[] {
   const problems: string[] = [];
   const shapes = new Map<string, string>();
-  for (const route of routes) {
-    const key = routeKey(route);
-    const label = `permissions.http route "${key}"`;
-    for (const field of Object.keys(route)) {
-      if (!ROUTE_KEYS.has(field)) problems.push(`${label} has an unknown field "${field}"`);
-    }
-    problems.push(...pathProblems(route.path).map((p) => `${label} ${p}`));
-    // the same shape with other parameter names would match the same requests
-    const shape = `${route.method} ${route.path
-      .split("/")
-      .map((segment) => (segment.startsWith(":") || segment === "*" ? ":" : segment))
-      .join("/")}`;
-    const other = shapes.get(shape);
-    if (other !== undefined) problems.push(`${label} is ambiguous with "${other}"`);
-    else shapes.set(shape, key);
-    if (route.headers !== undefined) {
-      if (!Array.isArray(route.headers) || route.headers.length > HTTP_HEADERS_MAX) {
-        problems.push(`${label} headers must be a list of at most ${HTTP_HEADERS_MAX} names`);
-      } else {
-        for (const header of route.headers) {
-          if (typeof header !== "string" || !/^[a-z0-9-]{1,64}$/.test(header)) {
-            problems.push(`${label} header "${String(header)}" must be a lower-case header name`);
-          } else if (isPrivilegedRequestHeader(header)) {
-            problems.push(`${label} may not receive the privileged header "${header}"`);
-          }
-        }
-      }
-    }
-    if (route.limits !== undefined) {
-      const {
-        requestBytes,
-        responseBytes,
-        perMinute,
-        concurrent,
-        streamSeconds,
-        messageBytes,
-        messagesPerSecond,
-        ...rest
-      } = route.limits as Record<string, unknown>;
-      if (Object.keys(rest).length > 0) problems.push(`${label} limits has unknown fields`);
-      for (const [name, value, max] of [
-        ["requestBytes", requestBytes, HTTP_REQUEST_BYTES_MAX],
-        ["responseBytes", responseBytes, HTTP_RESPONSE_BYTES_MAX],
-        ["perMinute", perMinute, 100_000],
-        ["concurrent", concurrent, 1_000],
-        ["streamSeconds", streamSeconds, 86_400],
-        ["messageBytes", messageBytes, HTTP_REQUEST_BYTES_MAX],
-        ["messagesPerSecond", messagesPerSecond, 1_000],
-      ] as const) {
-        if (
-          value !== undefined &&
-          (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > max)
-        ) {
-          problems.push(`${label} limits.${name} must be a whole number from 1 to ${max}`);
-        }
-      }
-    }
-    if (route.body !== undefined && !(HTTP_BODY_MODES as readonly string[]).includes(route.body)) {
-      problems.push(`${label} body must be json or raw`);
-    }
-    if (
-      route.response !== undefined &&
-      !(HTTP_RESPONSE_MODES as readonly string[]).includes(route.response)
-    ) {
-      problems.push(`${label} response must be unary, stream or websocket`);
-    }
-    if (route.response === "websocket" && route.method !== "GET") {
-      problems.push(`${label} is a websocket route and must be a GET`);
-    }
-    // which embed surfaces may call it (plan task 3.2c); `embedSurfaceProblems` checks the ids
-    // against the manifest's contributions
-    if (route.access === "embed") {
-      const surfaces = route.surfaces as unknown;
-      if (
-        !Array.isArray(surfaces) ||
-        surfaces.length === 0 ||
-        surfaces.length > HTTP_SURFACES_MAX ||
-        surfaces.some((s) => typeof s !== "string" || s === "" || s.length > 100) ||
-        new Set(surfaces).size !== surfaces.length
-      ) {
-        problems.push(
-          `${label} is an embed route and must list the embed contributions that call it in surfaces (1 to ${HTTP_SURFACES_MAX} distinct ids)`,
-        );
-      }
-    } else if (route.surfaces !== undefined) {
-      problems.push(`${label} declares surfaces, which only an embed route may`);
-    }
-    if (route.schema !== undefined) {
-      const schema = route.schema as Record<string, unknown>;
-      if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
-        problems.push(`${label} schema must be an object`);
-      } else {
-        for (const [part, value] of Object.entries(schema)) {
-          if (!["params", "query", "body"].includes(part)) {
-            problems.push(`${label} schema has an unknown part "${part}"`);
-          } else if (typeof value !== "object" || value === null || Array.isArray(value)) {
-            problems.push(`${label} schema.${part} must be a JSON Schema object`);
-          }
-        }
-        if (schema.body !== undefined && route.method === "GET") {
-          problems.push(`${label} is a GET and takes no body schema`);
-        }
-        if (schema.body !== undefined && route.body === "raw") {
-          problems.push(`${label} has a raw body and takes no body schema`);
-        }
-      }
-    }
-  }
+  for (const route of routes) checkSingleRoute(route, shapes, problems);
   return problems;
 }
 

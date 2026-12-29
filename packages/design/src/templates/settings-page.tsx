@@ -139,44 +139,9 @@ export function SettingsPage({
               </p>
             ) : null}
             {hasFilters || search ? (
-              <div className="cb-list-filters" data-part="list-filters">
-                {search ? (
-                  <div className="cb-list-search" data-part="list-search">
-                    <HeadSearch search={search} />
-                  </div>
-                ) : null}
-                {hasFilters ? (
-                  <>
-                    <ClassForms compact={null} wide={filters} />
-                    <CompactFilters
-                      filters={filters}
-                      {...(filterCount !== undefined ? { count: filterCount } : {})}
-                    />
-                  </>
-                ) : null}
-              </div>
+              <SettingsFilterBar search={search} filters={filters} filterCount={filterCount} />
             ) : null}
-            {loading?.sections ? (
-              loading.sections.map((s, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
-                <LoadingFormSection key={i} {...s} />
-              ))
-            ) : loading?.cards !== undefined ? (
-              <Stack gap={16}>
-                <LoadingShapedCards
-                  cards={
-                    Array.isArray(loading.cards)
-                      ? loading.cards
-                      : Array.from(
-                          { length: loading.cards.count ?? LOADING_CARDS },
-                          () => (loading.cards as { shape?: ItemShape }).shape ?? {},
-                        )
-                  }
-                />
-              </Stack>
-            ) : (
-              children
-            )}
+            <SettingsBody loading={loading}>{children}</SettingsBody>
           </div>
         </div>
       </Body>
@@ -190,4 +155,77 @@ export function SettingsPage({
       </SkeletonGroup>
     </TemplateFrame>
   );
+}
+
+function SettingsFilterBar({
+  search,
+  filters,
+  filterCount,
+}: {
+  search: PageHeaderProps["search"];
+  filters: ReactNode;
+  filterCount: number | undefined;
+}) {
+  const hasFilters = filters != null && filters !== false;
+  return (
+    <div className="cb-list-filters" data-part="list-filters">
+      {search ? (
+        <div className="cb-list-search" data-part="list-search">
+          <HeadSearch search={search} />
+        </div>
+      ) : null}
+      {hasFilters ? (
+        <>
+          <ClassForms compact={null} wide={filters} />
+          <CompactFilters
+            filters={filters}
+            {...(filterCount !== undefined ? { count: filterCount } : {})}
+          />
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+type SettingsLoading = {
+  sections?: {
+    fields?: number | FieldShape[];
+    items?: ItemShape[];
+    title?: string;
+    description?: string;
+  }[];
+  cards?: ItemShape[] | { shape?: ItemShape; count?: number };
+};
+
+function SettingsBody({
+  loading,
+  children,
+}: {
+  loading: SettingsLoading | undefined;
+  children: ReactNode;
+}) {
+  if (loading?.sections) {
+    return (
+      <>
+        {loading.sections.map((s, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
+          <LoadingFormSection key={i} {...s} />
+        ))}
+      </>
+    );
+  }
+  if (loading?.cards !== undefined) {
+    const cards = Array.isArray(loading.cards)
+      ? loading.cards
+      : Array.from(
+          { length: loading.cards.count ?? LOADING_CARDS },
+          () => (loading.cards as { shape?: ItemShape }).shape ?? {},
+        );
+    return (
+      <Stack gap={16}>
+        <LoadingShapedCards cards={cards} />
+      </Stack>
+    );
+  }
+  return <>{children}</>;
 }

@@ -181,6 +181,31 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
     }
     if (home && eligible(home)) return home;
     const homes = new Set(this.homes.values());
+    const preferred = this.bestEligibleSlot(
+      eligible,
+      principal,
+      dominant,
+      home,
+      homes,
+      capacity,
+      now,
+    );
+    // Only a ready lane becomes a home; a burst spilling past its home's share keeps that home.
+    if (dominant && preferred && ready && !home) {
+      this.homes.set(principal, preferred);
+    }
+    return preferred;
+  }
+
+  private bestEligibleSlot(
+    eligible: (slot: Slot) => boolean,
+    principal: string,
+    dominant: boolean,
+    home: Slot | undefined,
+    homes: ReadonlySet<Slot>,
+    capacity: ReturnType<typeof laneSlots>,
+    now: number,
+  ): Slot | undefined {
     let preferred: Slot | undefined;
     let affinity = 0;
     let lowest = Infinity;
@@ -201,10 +226,6 @@ export class LaneGroup<Slot extends LaneReservationState, Admission extends { qu
         affinity = matching;
         lowest = score;
       }
-    }
-    // Only a ready lane becomes a home; a burst spilling past its home's share keeps that home.
-    if (dominant && preferred && ready && !home) {
-      this.homes.set(principal, preferred);
     }
     return preferred;
   }

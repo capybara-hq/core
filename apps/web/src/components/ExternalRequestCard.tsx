@@ -19,6 +19,83 @@ import { useAppMutation } from "../lib/query/mutation";
 import type { ExternalRequestItem } from "../lib/timeline";
 import { useErrorMessage } from "../lib/use-error-message";
 
+type ExternalTranslator = ReturnType<typeof useTranslations<"chat.external">>;
+type OptionDecision = NonNullable<ExternalRequestItem["options"][number]["answer"]>["decision"];
+
+function closedQuestionState(
+  closed: ExternalRequestItem["closed"],
+  t: ExternalTranslator,
+): QuestionState {
+  switch (closed) {
+    case "expired":
+      return { kind: "expired" };
+    case "restarted":
+      return { kind: "cancelled", label: t("serviceRestarted") };
+    case "stopped":
+      return { kind: "cancelled", label: t("sessionStopped") };
+    case "turn_ended":
+      return { kind: "cancelled", label: t("turnEnded") };
+    case "superseded":
+      return { kind: "cancelled", label: t("requestSuperseded") };
+    default:
+      return { kind: "cancelled" };
+  }
+}
+
+function resolveQuestionState(args: {
+  item: ExternalRequestItem;
+  lateAnswer: boolean;
+  lateClose: boolean;
+  pending: boolean;
+  labelOf(id: string): string;
+  t: ExternalTranslator;
+}): QuestionState {
+  if (args.item.answered !== null) {
+    return {
+      kind: "answered",
+      pairs: [[args.item.title, args.labelOf(args.item.answered.optionId)]],
+    };
+  }
+  if (args.item.closed !== null || args.lateClose) {
+    return closedQuestionState(args.item.closed, args.t);
+  }
+  if (args.lateAnswer) {
+    return { kind: "answered", pairs: [[args.item.title, args.t("answered")]] };
+  }
+  return { kind: "pending", busy: args.pending };
+}
+
+function approvalDecisionOf(
+  state: QuestionState,
+  decision: OptionDecision | undefined,
+): "expired" | "approved" | "denied" | "cancelled" {
+  if (state.kind === "expired") return "expired";
+  if (decision === "allow" || decision === "allow-session") return "approved";
+  if (decision === "deny") return "denied";
+  return "cancelled";
+}
+
+function approvalActionKind(
+  decision: OptionDecision | undefined,
+): "once" | "session" | "reject" | "other" {
+  if (decision === "allow") return "once";
+  if (decision === "allow-session") return "session";
+  if (decision === "deny" || decision === "cancel") return "reject";
+  return "other";
+}
+
+function approvalResultLabel(
+  item: ExternalRequestItem,
+  lateAnswer: boolean,
+  state: QuestionState,
+  labelOf: (id: string) => string,
+  t: ExternalTranslator,
+): string | undefined {
+  if (item.answered) return labelOf(item.answered.optionId);
+  if (lateAnswer && state.kind === "answered") return t("answered");
+  return undefined;
+}
+
 /**
  * A local agent's request to the person (an `external_request` event of an external conversation):
  * explicit permissions use the shared approval card. Other choices use the question card. Pressing one answers at
@@ -57,35 +134,7 @@ export function ExternalRequestCard({
     const o = item.options.find((x) => x.id === id);
     return o === undefined ? id : o.label[locale] || o.label.en || id;
   };
-
-  let state: QuestionState;
-  if (item.answered !== null) {
-    state = { kind: "answered", pairs: [[item.title, labelOf(item.answered.optionId)]] };
-  } else if (item.closed !== null || lateClose) {
-    switch (item.closed) {
-      case "expired":
-        state = { kind: "expired" };
-        break;
-      case "restarted":
-        state = { kind: "cancelled", label: t("serviceRestarted") };
-        break;
-      case "stopped":
-        state = { kind: "cancelled", label: t("sessionStopped") };
-        break;
-      case "turn_ended":
-        state = { kind: "cancelled", label: t("turnEnded") };
-        break;
-      case "superseded":
-        state = { kind: "cancelled", label: t("requestSuperseded") };
-        break;
-      default:
-        state = { kind: "cancelled" };
-    }
-  } else if (lateAnswer) {
-    state = { kind: "answered", pairs: [[item.title, t("answered")]] };
-  } else {
-    state = { kind: "pending", busy: pending };
-  }
+  const state = resolveQuestionState({ item, lateAnswer, lateClose, pending, labelOf, t });
 
   async function answer(optionId: string) {
     setPending(true);
@@ -111,11 +160,7 @@ export function ExternalRequestCard({
   // The decision selects the presentation only. The target owns every opaque answer ID.
   if (item.options.some((o) => o.answer && o.answer.decision !== "choice")) {
     const decision = item.options.find((o) => o.id === item.answered?.optionId)?.answer?.decision;
-    const result = item.answered
-      ? labelOf(item.answered.optionId)
-      : lateAnswer && state.kind === "answered"
-        ? t("answered")
-        : undefined;
+    const result = approvalResultLabel(item, lateAnswer, state, labelOf, t);
     const approval: ApprovalState =
       state.kind === "pending"
         ? state
@@ -123,14 +168,7 @@ export function ExternalRequestCard({
             kind: "decided",
             who: "",
             when: "",
-            decision:
-              state.kind === "expired"
-                ? "expired"
-                : decision === "allow" || decision === "allow-session"
-                  ? "approved"
-                  : decision === "deny"
-                    ? "denied"
-                    : "cancelled",
+            decision: approvalDecisionOf(state, decision),
             ...(state.kind === "cancelled" && state.label ? { reason: state.label } : {}),
           };
     return (
@@ -147,14 +185,7 @@ export function ExternalRequestCard({
         actions={item.options.map((o) => ({
           id: o.id,
           label: labelOf(o.id),
-          kind:
-            o.answer?.decision === "allow"
-              ? "once"
-              : o.answer?.decision === "allow-session"
-                ? "session"
-                : o.answer?.decision === "deny" || o.answer?.decision === "cancel"
-                  ? "reject"
-                  : "other",
+          kind: approvalActionKind(o.answer?.decision),
           onSelect: () => void answer(o.id),
         }))}
       />

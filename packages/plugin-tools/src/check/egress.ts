@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
-import { builtinModules, SourceMap } from "node:module";
+import { builtinModules } from "node:module";
 import { extname, join, relative, resolve } from "node:path";
 import { validatePermissions } from "@capybara-hq/plugin-sdk";
-import { build, type Loader, transform } from "esbuild";
-import { parseSync } from "oxc-parser";
+import { build, type Loader, type Metafile } from "esbuild";
 import { serverBuildOptions } from "../pack/pack.js";
+import { identifier, rawUses } from "./egress-raw-uses.js";
 import {
   type OwnModule,
   PURE_NODE_MEMBERS,
@@ -20,10 +20,8 @@ import {
   type Finding,
   isParseError,
   type Node,
-  type ParsedFile,
   parseFile,
   stringValue,
-  walk,
 } from "./source.js";
 
 /** Builtins that reach the network or load code in a dependency (bundled dependency evidence). */
@@ -93,38 +91,6 @@ const PACKAGE_TRANSPORTS = new Set([
   "ws",
 ]);
 
-/** Network globals: any use but `typeof` is raw egress. */
-const RAW_GLOBALS = ["fetch", "WebSocket", "EventSource", "XMLHttpRequest"];
-/** The global object under its names. */
-const GLOBAL_OBJECTS = ["globalThis", "global", "self", "window"];
-/** Members of the global object that reach code loading or the process (own code only). */
-const LOADER_GLOBALS = [
-  "process",
-  "require",
-  "eval",
-  "Function",
-  "Reflect",
-  "module",
-  "Bun",
-  "Deno",
-  ...GLOBAL_OBJECTS,
-];
-/** `process` members that load native code or modules (dependency evidence). */
-const PROCESS_LOADERS = new Set([
-  "binding",
-  "_linkedBinding",
-  "dlopen",
-  "getBuiltinModule",
-  "mainModule",
-  "execve",
-]);
-/** Free names replaced by markers: esbuild substitutes only unbound references. */
-const FREE_NAMES = [...RAW_GLOBALS, ...GLOBAL_OBJECTS, "process", "require", "eval", "Function"];
-const MARKERS = new Map(FREE_NAMES.map((name) => [`__capybara_free_${name}__`, name]));
-const DEFINES = Object.fromEntries([...MARKERS].map(([marker, name]) => [name, marker]));
-const HAS_GLOBAL_NAME = new RegExp(
-  `\\b(?:${[...FREE_NAMES, "constructor"].join("|")})\\b|\\bimport\\s*(?:\\(|\\/)`,
-);
 const LOADERS: Readonly<Record<string, Loader>> = {
   ".ts": "ts",
   ".mts": "ts",
@@ -173,166 +139,6 @@ function finding(file: string, line: number, what: string): Finding {
     rule: "extension-raw-egress",
     message: `\`${what}\` can bypass ctx.net. Route it through ctx.net, or declare permissions.fullAccess.rawEgress with a purpose.`,
   };
-}
-
-function identifier(node: unknown): string | undefined {
-  const n = node as Node | undefined | null;
-  return n?.type === "Identifier" ? String(n.name) : undefined;
-}
-
-/** One raw use found in a file: its source line and what it is. */
-interface RawUse {
-  line: number;
-  what: string;
-}
-
-class FirstFound extends Error {}
-
-/**
- * Raw primitives in one file. `strict` (the plugin's own code) also refuses whatever could reach
- * them without naming them: the global object or `process` used as a value or through a
- * non-literal member, members that load code (`process.binding`, `globalThis.eval`, …), eval,
- * `Function` and `.constructor(…)`. Dependencies (`strict` false) are only searched for evidence of
- * raw transports. `first` stops at the first use.
- */
-async function rawUses(
-  parsed: ParsedFile,
-  loader: Loader,
-  strict: boolean,
-  first = false,
-): Promise<RawUse[]> {
-  if (!HAS_GLOBAL_NAME.test(parsed.source)) return [];
-  const result = await transform(parsed.source, {
-    loader,
-    sourcefile: parsed.file,
-    sourcemap: "external",
-    define: DEFINES,
-    treeShaking: false,
-    logLevel: "silent",
-  });
-  const sourceMap = new SourceMap(JSON.parse(result.map));
-  const { program, errors } = parseSync("egress.js", result.code);
-  if (errors[0]) throw new Error(`Cannot parse transformed ${parsed.file}: ${errors[0].message}`);
-  const starts = [0];
-  for (let i = 0; i < result.code.length; i++) if (result.code[i] === "\n") starts.push(i + 1);
-  const uses: RawUse[] = [];
-  const add = (node: Node, what: string) => {
-    let lo = 0;
-    let hi = starts.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if ((starts[mid] as number) <= node.start) lo = mid;
-      else hi = mid - 1;
-    }
-    const entry = sourceMap.findEntry(lo, node.start - (starts[lo] as number));
-    uses.push({ line: "originalLine" in entry ? entry.originalLine + 1 : 1, what });
-    if (first) throw new FirstFound();
-  };
-  const aliases = new Set<string>();
-  const freeName = (node: unknown) => MARKERS.get(identifier(node) ?? "");
-  const staticMember = (node: Node) =>
-    node.computed ? stringValue(node.property) : identifier(node.property);
-  try {
-    walk(program, (node, parent, key) => {
-      if (node.type === "ImportExpression" && stringValue(node.source) === undefined) {
-        add(node, "non-literal import()");
-      }
-      if (
-        strict &&
-        (node.type === "CallExpression" || node.type === "NewExpression") &&
-        (node.callee as Node).type === "MemberExpression" &&
-        staticMember(node.callee as Node) === "constructor"
-      ) {
-        add(node, "code built through .constructor(…)");
-      }
-      if (
-        !strict &&
-        node.type === "MemberExpression" &&
-        aliases.has(identifier(node.object) ?? "")
-      ) {
-        const name = staticMember(node);
-        if (name && RAW_GLOBALS.includes(name)) add(node, `alias of globalThis accessing ${name}`);
-      }
-      const name = freeName(node);
-      if (!name || !parent) return;
-      const typeOf = parent.type === "UnaryExpression" && parent.operator === "typeof";
-      const member = parent.type === "MemberExpression" && key === "object";
-      const called = parent.type === "CallExpression" && key === "callee";
-      if (RAW_GLOBALS.includes(name)) {
-        if (!typeOf) add(node, name);
-        return;
-      }
-      if (name === "require") {
-        if (called && stringValue((parent.arguments as Node[])[0]) === undefined) {
-          add(node, "non-literal require()");
-        } else if (strict && !called && !typeOf) {
-          add(node, "require used other than with a literal module");
-        }
-        return;
-      }
-      if (name === "eval" || name === "Function") {
-        if (strict && !typeOf && !(member && staticMember(parent) === "prototype")) {
-          add(node, name === "eval" ? "eval" : "Function");
-        }
-        return;
-      }
-      if (name === "process") {
-        if (typeOf) return;
-        if (member) {
-          const prop = staticMember(parent);
-          if (prop === undefined) {
-            if (strict) add(node, "non-literal process member");
-          } else if (
-            strict ? !PURE_NODE_MEMBERS["node:process"]?.has(prop) : PROCESS_LOADERS.has(prop)
-          ) {
-            add(node, `process.${prop}`);
-          }
-        } else if (strict) {
-          add(node, "process used as a value");
-        }
-        return;
-      }
-      // The global object
-      if (typeOf) return;
-      if (member) {
-        const prop = staticMember(parent);
-        if (prop === undefined) {
-          add(node, `non-literal ${name} member`);
-        } else if (RAW_GLOBALS.includes(prop)) {
-          add(node, `${name === "global" ? "global" : "globalThis"}.${prop}`);
-        } else if (strict && LOADER_GLOBALS.includes(prop)) {
-          add(node, `${name}.${prop}`);
-        }
-        return;
-      }
-      const binding =
-        parent.type === "VariableDeclarator" && key === "init"
-          ? (parent.id as Node)
-          : parent.type === "AssignmentExpression" && key === "right" && parent.operator === "="
-            ? (parent.left as Node)
-            : undefined;
-      if (binding?.type === "ObjectPattern") {
-        for (const prop of binding.properties as Node[]) {
-          const k = propName(prop);
-          if (k && RAW_GLOBALS.includes(k)) add(prop, `globalThis destructuring of ${k}`);
-          else if (strict && (k === undefined || LOADER_GLOBALS.includes(k))) {
-            add(prop, `globalThis destructuring of ${k ?? "a computed or rest member"}`);
-          }
-        }
-        return;
-      }
-      const alias = identifier(binding);
-      if (alias) {
-        if (strict) add(node, "alias of globalThis");
-        else aliases.add(alias);
-        return;
-      }
-      if (strict) add(node, `${name} used as a value`);
-    });
-  } catch (error) {
-    if (!(error instanceof FirstFound)) throw error;
-  }
-  return uses;
 }
 
 function inlineFields(node: Node | undefined): Map<string, Node> | undefined {
@@ -404,13 +210,7 @@ function rawEgressDeclaration(program: Node): RawEgressDeclaration {
     : "absent";
 }
 
-/**
- * The packed entry's default `defineExtension(…)` argument, without executing extension code:
- * `export default defineExtension(…)`, or a top-level `const x = defineExtension(…)` exported as
- * `export default x` or `export { x as default }`.
- */
-function defaultManifest(program: Node): { node: Node } | { unreadable: string } {
-  const statements = program.body as Node[];
+function findDefaultExportNode(statements: Node[]): Node | undefined {
   let exported: Node | undefined;
   for (const node of statements) {
     if (node.type === "ExportDefaultDeclaration") exported = node.declaration as Node;
@@ -421,6 +221,41 @@ function defaultManifest(program: Node): { node: Node } | { unreadable: string }
       }
     }
   }
+  return exported;
+}
+
+function isSdkDefineExtensionCallee(statements: Node[], callee: string | undefined): boolean {
+  if (callee === undefined) return false;
+  for (const node of statements) {
+    if (
+      node.type !== "ImportDeclaration" ||
+      stringValue(node.source) !== "@capybara-hq/plugin-sdk"
+    ) {
+      continue;
+    }
+    if (node.importKind === "type") continue;
+    for (const spec of node.specifiers as Node[]) {
+      if (
+        spec.type === "ImportSpecifier" &&
+        spec.importKind !== "type" &&
+        identifier(spec.imported) === "defineExtension" &&
+        identifier(spec.local) === callee
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * The packed entry's default `defineExtension(…)` argument, without executing extension code:
+ * `export default defineExtension(…)`, or a top-level `const x = defineExtension(…)` exported as
+ * `export default x` or `export { x as default }`.
+ */
+function defaultManifest(program: Node): { node: Node } | { unreadable: string } {
+  const statements = program.body as Node[];
+  const exported = findDefaultExportNode(statements);
   if (!exported) return { unreadable: "src/index.ts has no default export" };
   let call = unwrap(exported);
   const name = identifier(call);
@@ -432,22 +267,9 @@ function defaultManifest(program: Node): { node: Node } | { unreadable: string }
   if (call.type !== "CallExpression") {
     return { unreadable: "the default export is not a defineExtension(…) call" };
   }
-  const callee = identifier(call.callee);
-  for (const node of statements) {
-    if (node.type !== "ImportDeclaration" || stringValue(node.source) !== "@capybara-hq/plugin-sdk")
-      continue;
-    for (const spec of node.specifiers as Node[]) {
-      if (
-        spec.type === "ImportSpecifier" &&
-        spec.importKind !== "type" &&
-        node.importKind !== "type" &&
-        identifier(spec.imported) === "defineExtension" &&
-        identifier(spec.local) === callee
-      ) {
-        const manifest = (call.arguments as Node[])[0];
-        return manifest ? { node: manifest } : { unreadable: "defineExtension(…) has no argument" };
-      }
-    }
+  if (isSdkDefineExtensionCallee(statements, identifier(call.callee))) {
+    const manifest = (call.arguments as Node[])[0];
+    return manifest ? { node: manifest } : { unreadable: "defineExtension(…) has no argument" };
   }
   return {
     unreadable:
@@ -474,51 +296,62 @@ interface DependencyEgress {
 /** A metafile input that is not a file (`dataurl:`, a plugin's virtual module). */
 const isNamespaced = (input: string) => /^[a-z-]{2,}:/i.test(input);
 
-/**
- * Read the packer's actual server inputs. The plugin's own code (every input outside
- * `node_modules`) is scanned strictly for raw primitives. A bundled dependency is judged where the
- * plugin imports it: a vendor SDK with a supported route by how the plugin calls it
- * ({@link SdkRouting}), any other dependency whose bundled code reaches a raw transport as one
- * finding at the import, naming where. Code the lint cannot analyse is a finding too.
- */
-async function scanServerBundle(dir: string): Promise<Finding[]> {
-  const { metafile } = await build({ ...serverBuildOptions(dir), write: false });
-  if (!metafile) throw new Error("esbuild returned no server input graph");
-  const findings: Finding[] = [];
-  const entry = join(dir, "src/index.ts");
-  let declaration: RawEgressDeclaration = {
-    unreadable: "src/index.ts is not in the server bundle",
-  };
-  const inputs = metafile.inputs;
+type BundleInputs = Metafile["inputs"];
+type BundleImport = BundleInputs[string]["imports"][number];
 
-  /** The raw egress in one dependency input itself (its imports and globals). */
-  const ownEgressOf = async (input: string): Promise<DependencyEgress | undefined> => {
-    const file = isNamespaced(input) ? input : resolve(dir, input);
-    if (isNamespaced(input)) return { file, line: 1, what: "code the lint cannot analyse" };
-    const ext = extname(input);
-    const loader = LOADERS[ext];
-    if (!loader) {
-      return DATA_EXTENSIONS.has(ext)
-        ? undefined
-        : { file, line: 1, what: "code the lint cannot analyse" };
+async function ownDependencyEgress(
+  dir: string,
+  inputs: BundleInputs,
+  input: string,
+): Promise<DependencyEgress | undefined> {
+  const file = isNamespaced(input) ? input : resolve(dir, input);
+  if (isNamespaced(input)) return { file, line: 1, what: "code the lint cannot analyse" };
+  const ext = extname(input);
+  const loader = LOADERS[ext];
+  if (!loader) {
+    return DATA_EXTENSIONS.has(ext)
+      ? undefined
+      : { file, line: 1, what: "code the lint cannot analyse" };
+  }
+  const parsed = parseFile(file);
+  if (isParseError(parsed)) return { file, line: parsed.line, what: "unparsable code" };
+  const imports = collectImports(parsed.program);
+  for (const dep of inputs[input]?.imports ?? []) {
+    const spec = dep.original ?? dep.path;
+    const what = forbiddenModule(spec) ?? forbiddenModule(resolvedPackage(dep.path));
+    if (what) {
+      const source = imports.find((ref) => ref.spec === spec);
+      return { file, line: source ? parsed.lineOf(source.start) : 1, what };
     }
-    const parsed = parseFile(file);
-    if (isParseError(parsed)) return { file, line: parsed.line, what: "unparsable code" };
-    const imports = collectImports(parsed.program);
-    for (const dep of inputs[input]?.imports ?? []) {
-      const spec = dep.original ?? dep.path;
-      const what = forbiddenModule(spec) ?? forbiddenModule(resolvedPackage(dep.path));
-      if (what) {
-        const source = imports.find((ref) => ref.spec === spec);
-        return { file, line: source ? parsed.lineOf(source.start) : 1, what };
-      }
-    }
-    const [use] = await rawUses(parsed, loader, false, true);
-    return use && { file, line: use.line, what: use.what };
-  };
+  }
+  const [use] = await rawUses(parsed, loader, false, true);
+  return use && { file, line: use.line, what: use.what };
+}
+
+function createClosureEgress(
+  dir: string,
+  inputs: BundleInputs,
+): (start: string) => Promise<DependencyEgress | undefined> {
   const inputEgress = new Map<string, Promise<DependencyEgress | undefined>>();
   const closureMemo = new Map<string, Promise<DependencyEgress | undefined>>();
-  /** The first raw egress reachable from a dependency input through bundled dependency code. */
+
+  const cachedOwnEgress = (input: string) => {
+    let own = inputEgress.get(input);
+    if (!own) {
+      own = ownDependencyEgress(dir, inputs, input);
+      inputEgress.set(input, own);
+    }
+    return own;
+  };
+
+  const enqueueDeps = (input: string, stack: string[]) => {
+    for (const dep of inputs[input]?.imports ?? []) {
+      if (!dep.external && inputs[dep.path] && (isDependency(dep.path) || isNamespaced(dep.path))) {
+        stack.push(dep.path);
+      }
+    }
+  };
+
   const closureEgress = (start: string): Promise<DependencyEgress | undefined> => {
     let memo = closureMemo.get(start);
     if (memo) return memo;
@@ -538,31 +371,125 @@ async function scanServerBundle(dir: string): Promise<Finding[]> {
             continue;
           }
         }
-        let own = inputEgress.get(input);
-        if (!own) {
-          own = ownEgressOf(input);
-          inputEgress.set(input, own);
-        }
-        const found = await own;
+        const found = await cachedOwnEgress(input);
         if (found) return found;
-        for (const dep of inputs[input]?.imports ?? []) {
-          if (
-            !dep.external &&
-            inputs[dep.path] &&
-            (isDependency(dep.path) || isNamespaced(dep.path))
-          ) {
-            stack.push(dep.path);
-          }
-        }
+        enqueueDeps(input, stack);
       }
       return undefined;
     })();
     closureMemo.set(start, memo);
     return memo;
   };
+  return closureEgress;
+}
 
+interface OwnModuleScanContext {
+  dir: string;
+  inputs: BundleInputs;
+  closureEgress: (start: string) => Promise<DependencyEgress | undefined>;
+  findings: Finding[];
+  sdkImports: SdkImport[];
+}
+
+async function scanExternalOrDependencyImport(
+  spec: string,
+  target: string | undefined,
+  module: OwnModule,
+  lineOfSpec: (spec: string) => number,
+  ctx: OwnModuleScanContext,
+): Promise<void> {
+  const { parsed } = module;
+  // A vendor SDK only by its installed package: an npm alias or another package under the
+  // name is an ordinary dependency.
+  const specPkg = packageOf(spec);
+  const installed = target === undefined ? specPkg : packageOf(resolvedPackage(target));
+  const sdk = specPkg !== undefined && installed === specPkg ? routableSdk(installed) : undefined;
+  if (sdk && installed) {
+    ctx.sdkImports.push({
+      module,
+      spec,
+      pkg: installed,
+      sdk,
+      bundlesEgress: target === undefined || (await ctx.closureEgress(target)) !== undefined,
+    });
+    return;
+  }
+  const what =
+    forbiddenModule(spec) ?? (target ? forbiddenModule(resolvedPackage(target)) : undefined);
+  if (what) {
+    ctx.findings.push(finding(parsed.file, lineOfSpec(spec), what));
+    return;
+  }
+  const reached = target === undefined ? undefined : await ctx.closureEgress(target);
+  if (reached) {
+    ctx.findings.push({
+      file: parsed.file,
+      line: lineOfSpec(spec),
+      rule: "extension-raw-egress",
+      message: `\`${installed ?? spec}\` bundles its own network code (\`${reached.what}\` in ${displayPath(ctx.dir, reached.file)}:${reached.line}), which bypasses ctx.net, and the lint knows no ctx.net route for it. Call the service through ctx.net.fetch instead, or declare permissions.fullAccess.rawEgress with a purpose.`,
+    });
+  }
+}
+
+async function scanOwnModuleImport(
+  dep: BundleImport,
+  module: OwnModule,
+  targets: Map<string, string>,
+  lineOfSpec: (spec: string) => number,
+  ctx: OwnModuleScanContext,
+): Promise<void> {
+  const { parsed } = module;
+  const spec = dep.original ?? dep.path;
+  if (!dep.external) targets.set(spec, dep.path);
+  const target = !dep.external && ctx.inputs[dep.path] ? dep.path : undefined;
+  if (target !== undefined && isNamespaced(target)) {
+    ctx.findings.push(
+      finding(parsed.file, lineOfSpec(spec), `${spec.slice(0, 40)} (code the lint cannot analyse)`),
+    );
+    return;
+  }
+  if (target !== undefined && !isDependency(target)) {
+    const ext = extname(target);
+    if (!LOADERS[ext] && !DATA_EXTENSIONS.has(ext)) {
+      ctx.findings.push(
+        finding(parsed.file, lineOfSpec(spec), `${spec} (code the lint cannot analyse)`),
+      );
+    }
+    return; // own code: scanned itself
+  }
+  const builtin = target === undefined ? builtinOf(spec) : undefined;
+  if (builtin !== undefined) {
+    if (SAFE_BUILTINS.has(builtin)) return;
+    const pure = PURE_NODE_MEMBERS[`node:${builtin}`];
+    if (!pure || !usesOnlyMembers(parsed.program, spec, pure)) {
+      ctx.findings.push(finding(parsed.file, lineOfSpec(spec), `node:${builtin}`));
+    }
+    return;
+  }
+  await scanExternalOrDependencyImport(spec, target, module, lineOfSpec, ctx);
+}
+
+/**
+ * Read the packer's actual server inputs. The plugin's own code (every input outside
+ * `node_modules`) is scanned strictly for raw primitives. A bundled dependency is judged where the
+ * plugin imports it: a vendor SDK with a supported route by how the plugin calls it
+ * ({@link SdkRouting}), any other dependency whose bundled code reaches a raw transport as one
+ * finding at the import, naming where. Code the lint cannot analyse is a finding too.
+ */
+async function scanServerBundle(dir: string): Promise<Finding[]> {
+  const { metafile } = await build({ ...serverBuildOptions(dir), write: false });
+  if (!metafile) throw new Error("esbuild returned no server input graph");
+  const findings: Finding[] = [];
+  const entry = join(dir, "src/index.ts");
+  let declaration: RawEgressDeclaration = {
+    unreadable: "src/index.ts is not in the server bundle",
+  };
+  const inputs = metafile.inputs;
+  const closureEgress = createClosureEgress(dir, inputs);
   const modules = new Map<string, OwnModule>();
   const sdkImports: SdkImport[] = [];
+  const scanCtx: OwnModuleScanContext = { dir, inputs, closureEgress, findings, sdkImports };
+
   for (const [input, meta] of Object.entries(inputs)) {
     if (isDependency(input) || isNamespaced(input)) continue;
     const file = resolve(dir, input);
@@ -591,68 +518,7 @@ async function scanServerBundle(dir: string): Promise<Finding[]> {
       return source ? parsed.lineOf(source.start) : 1;
     };
     for (const dep of meta.imports) {
-      const spec = dep.original ?? dep.path;
-      if (!dep.external) targets.set(spec, dep.path);
-      const target = !dep.external && inputs[dep.path] ? dep.path : undefined;
-      if (target !== undefined && isNamespaced(target)) {
-        findings.push(
-          finding(
-            parsed.file,
-            lineOfSpec(spec),
-            `${spec.slice(0, 40)} (code the lint cannot analyse)`,
-          ),
-        );
-        continue;
-      }
-      if (target !== undefined && !isDependency(target)) {
-        const ext = extname(target);
-        if (!LOADERS[ext] && !DATA_EXTENSIONS.has(ext)) {
-          findings.push(
-            finding(parsed.file, lineOfSpec(spec), `${spec} (code the lint cannot analyse)`),
-          );
-        }
-        continue; // own code: scanned itself
-      }
-      const builtin = target === undefined ? builtinOf(spec) : undefined;
-      if (builtin !== undefined) {
-        if (SAFE_BUILTINS.has(builtin)) continue;
-        const pure = PURE_NODE_MEMBERS[`node:${builtin}`];
-        if (!pure || !usesOnlyMembers(parsed.program, spec, pure)) {
-          findings.push(finding(parsed.file, lineOfSpec(spec), `node:${builtin}`));
-        }
-        continue;
-      }
-      // A vendor SDK only by its installed package: an npm alias or another package under the
-      // name is an ordinary dependency.
-      const specPkg = packageOf(spec);
-      const installed = target === undefined ? specPkg : packageOf(resolvedPackage(target));
-      const sdk =
-        specPkg !== undefined && installed === specPkg ? routableSdk(installed) : undefined;
-      if (sdk && installed) {
-        sdkImports.push({
-          module,
-          spec,
-          pkg: installed,
-          sdk,
-          bundlesEgress: target === undefined || (await closureEgress(target)) !== undefined,
-        });
-        continue;
-      }
-      const what =
-        forbiddenModule(spec) ?? (target ? forbiddenModule(resolvedPackage(target)) : undefined);
-      if (what) {
-        findings.push(finding(parsed.file, lineOfSpec(spec), what));
-        continue;
-      }
-      const reached = target === undefined ? undefined : await closureEgress(target);
-      if (reached) {
-        findings.push({
-          file: parsed.file,
-          line: lineOfSpec(spec),
-          rule: "extension-raw-egress",
-          message: `\`${installed ?? spec}\` bundles its own network code (\`${reached.what}\` in ${displayPath(dir, reached.file)}:${reached.line}), which bypasses ctx.net, and the lint knows no ctx.net route for it. Call the service through ctx.net.fetch instead, or declare permissions.fullAccess.rawEgress with a purpose.`,
-        });
-      }
+      await scanOwnModuleImport(dep, module, targets, lineOfSpec, scanCtx);
     }
     for (const use of await rawUses(parsed, loader, true)) {
       findings.push(finding(parsed.file, use.line, use.what));

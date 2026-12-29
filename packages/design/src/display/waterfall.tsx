@@ -39,14 +39,12 @@ export function formatSpanDuration(ms: number | null): string {
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
 }
 
-const statusOf = (s: Span): Status =>
-  s.status === "ok"
-    ? "success"
-    : s.status === "error"
-      ? "failed"
-      : s.kind === "wait"
-        ? "waiting"
-        : "running";
+function statusOf(s: Span): Status {
+  if (s.status === "ok") return "success";
+  if (s.status === "error") return "failed";
+  if (s.kind === "wait") return "waiting";
+  return "running";
+}
 
 /** 百分比（保留两位小数，去掉多余的 0）。 */
 const pct = (v: number) => `${Number((v * 100).toFixed(2))}%`;
@@ -76,16 +74,11 @@ export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: Sp
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const last = spans.length - 1;
     const at = selectedIndex;
-    const to =
-      e.key === "ArrowDown"
-        ? Math.min(last, at + 1)
-        : e.key === "ArrowUp"
-          ? Math.max(0, at === -1 ? 0 : at - 1)
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? last
-              : null;
+    let to: number | null = null;
+    if (e.key === "ArrowDown") to = Math.min(last, at + 1);
+    else if (e.key === "ArrowUp") to = Math.max(0, at === -1 ? 0 : at - 1);
+    else if (e.key === "Home") to = 0;
+    else if (e.key === "End") to = last;
     if (to === null) return;
     e.preventDefault();
     const target = spans[to];

@@ -133,12 +133,12 @@ export function AppIconSection() {
             uploaded.some((i) => i.purpose === "app"),
           );
           const title = t(`${purpose}.title`);
-          const source =
-            icon !== undefined
-              ? t("custom")
-              : fromTheme !== null && theme !== null
-                ? t("fromTheme", { name: themeName(theme, locale) })
-                : t("default");
+          let source = t("default");
+          if (icon !== undefined) {
+            source = t("custom");
+          } else if (fromTheme !== null && theme !== null) {
+            source = t("fromTheme", { name: themeName(theme, locale) });
+          }
           return (
             <ItemListItem
               key={purpose}

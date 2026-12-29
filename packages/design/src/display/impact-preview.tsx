@@ -99,11 +99,12 @@ export function ImpactPreview({ groups, empty }: ImpactPreviewProps) {
                     />
                   ))}
                 </ItemList>
-              ) : g.content ? null : (
+              ) : null}
+              {items.length === 0 && !g.content ? (
                 <p className="cb-impact-preview-empty" data-part="impact-preview-empty">
                   {g.empty}
                 </p>
-              )}
+              ) : null}
             </Subsection>
           );
         })}

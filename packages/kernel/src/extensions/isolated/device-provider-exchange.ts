@@ -117,6 +117,46 @@ class Cursor {
   ) {}
 }
 
+function validatePart(
+  p: Plan["parts"][number],
+  plan: Plan,
+  remainingLimit: number,
+  previous: string,
+): { descriptorBytes: number; nextPrevious: string; textBytes: number } {
+  if (!Number.isSafeInteger(p.size) || p.size < 0 || p.size > remainingLimit) refuse();
+  if (
+    plan.direction === "pull" &&
+    (!("data" in p) || !(p.data instanceof Uint8Array) || p.data.byteLength !== p.size)
+  )
+    refuse();
+  const descriptor = {
+    field: p.field,
+    size: p.size,
+    ...(p.path !== undefined && { path: p.path }),
+  };
+  const descriptorBytes = 1 + Buffer.byteLength(deviceJson(descriptor, CODEC_CONTROL_BYTES));
+  let nextPrevious = previous;
+  if (p.field === "file") {
+    if (
+      !p.path ||
+      p.path <= previous ||
+      p.path.includes("\\") ||
+      p.path.includes("\0") ||
+      p.path.split("/").some((v) => !v || v === "." || v === "..") ||
+      !plan.digest
+    )
+      refuse();
+    nextPrevious = p.path;
+  } else if (p.path !== undefined || plan.digest !== undefined) refuse();
+  if ((p.field === "body" || p.field === "message") && p.size > DEVICE_SERVICE_MAX_MESSAGE)
+    refuse();
+  if (p.field === "metadata" && (p.size > CODEC_CONTROL_BYTES || !plan.validatePage)) refuse();
+  if (plan.direction === "push" && "data" in p) refuse();
+  const textBytes =
+    p.field === "stdout" || p.field === "stderr" || p.field === "metadata" ? p.size : 0;
+  return { descriptorBytes, nextPrevious, textBytes };
+}
+
 function validate(plan: Plan) {
   const { parts, limit, digest, direction } = plan;
   if (!Number.isSafeInteger(limit) || limit < 0 || !parts.length) refuse();
@@ -126,36 +166,11 @@ function validate(plan: Plan) {
   let previous = "";
   let descriptors = 1;
   for (const p of parts) {
-    if (!Number.isSafeInteger(p.size) || p.size < 0 || p.size > limit - total) refuse();
-    if (
-      direction === "pull" &&
-      (!("data" in p) || !(p.data instanceof Uint8Array) || p.data.byteLength !== p.size)
-    )
-      refuse();
-    const descriptor = {
-      field: p.field,
-      size: p.size,
-      ...(p.path !== undefined && { path: p.path }),
-    };
-    descriptors += 1 + Buffer.byteLength(deviceJson(descriptor, CODEC_CONTROL_BYTES));
+    const checked = validatePart(p, plan, limit - total, previous);
+    descriptors += checked.descriptorBytes;
     if (descriptors > CODEC_CONTROL_BYTES) refuse();
-    if (p.field === "file") {
-      if (
-        !p.path ||
-        p.path <= previous ||
-        p.path.includes("\\") ||
-        p.path.includes("\0") ||
-        p.path.split("/").some((v) => !v || v === "." || v === "..") ||
-        !digest
-      )
-        refuse();
-      previous = p.path;
-    } else if (p.path !== undefined || digest !== undefined) refuse();
-    if ((p.field === "body" || p.field === "message") && p.size > DEVICE_SERVICE_MAX_MESSAGE)
-      refuse();
-    if (p.field === "metadata" && (p.size > CODEC_CONTROL_BYTES || !plan.validatePage)) refuse();
-    if (direction === "push" && "data" in p) refuse();
-    if (p.field === "stdout" || p.field === "stderr" || p.field === "metadata") text += p.size;
+    previous = checked.nextPrevious;
+    text += checked.textBytes;
     total += p.size;
     largest = Math.max(largest, p.size);
   }
@@ -354,11 +369,7 @@ export class DeviceProviderExchange {
       this.release(c);
     }
   }
-  async receive(requester: CodecScope, frame: RpcRequest) {
-    this.live();
-    if (!this.codec.accepts(requester) || frame.method !== "device.segment") refuse();
-    const binary = frame.payload instanceof RpcByteChunk ? frame.payload : undefined;
-    const meta = binary ? binary.metadata : frame.payload;
+  private resolveReceiveCursor(requester: CodecScope, meta: unknown) {
     const { handle } = codecValue(credit.pick({ handle: true }).strip(), meta);
     const c = this.codec.resolveHandle(handle, requester);
     if (!c) {
@@ -372,34 +383,60 @@ export class DeviceProviderExchange {
     const expected = c.ticket;
     if (!this.codec.releaseHandle(handle, requester)) refuse();
     c.ticket = undefined;
+    return { c, expected };
+  }
+
+  private validateSegmentFrame(
+    c: Cursor,
+    expected: DeviceCredit,
+    frame: RpcRequest,
+    meta: unknown,
+    binary: RpcByteChunk | undefined,
+  ) {
+    this.control(frame);
+    const header = codecValue(z.union([credit, segment]), meta);
+    if (
+      header.direction !== expected.direction ||
+      header.field !== expected.field ||
+      header.source !== c.source ||
+      header.size !== expected.size ||
+      header.sequence !== c.sequence ||
+      header.offset !== c.offset
+    )
+      refuse();
+    const p = c.parts[c.source];
+    if (!p) refuse();
+    const pulling = c.direction === "pull";
+    const remaining = p.size - c.offset;
+    const count = pulling
+      ? Math.min(remaining, CODEC_CREDIT_BYTES)
+      : (binary?.bytes.byteLength ?? 0);
+    if (
+      pulling
+        ? binary || "final" in header
+        : !("final" in header) ||
+          header.final !== (count === remaining) ||
+          count > remaining ||
+          (!count && remaining)
+    )
+      refuse();
+    return { p, pulling, remaining, count };
+  }
+
+  async receive(requester: CodecScope, frame: RpcRequest) {
+    this.live();
+    if (!this.codec.accepts(requester) || frame.method !== "device.segment") refuse();
+    const binary = frame.payload instanceof RpcByteChunk ? frame.payload : undefined;
+    const meta = binary ? binary.metadata : frame.payload;
+    const { c, expected } = this.resolveReceiveCursor(requester, meta);
     try {
-      this.control(frame);
-      const header = codecValue(z.union([credit, segment]), meta);
-      if (
-        header.direction !== expected.direction ||
-        header.field !== expected.field ||
-        header.source !== c.source ||
-        header.size !== expected.size ||
-        header.sequence !== c.sequence ||
-        header.offset !== c.offset
-      )
-        refuse();
-      const p = c.parts[c.source];
-      if (!p) refuse();
-      const pulling = c.direction === "pull";
-      const remaining = p.size - c.offset;
-      const count = pulling
-        ? Math.min(remaining, CODEC_CREDIT_BYTES)
-        : (binary?.bytes.byteLength ?? 0);
-      if (
-        pulling
-          ? binary || "final" in header
-          : !("final" in header) ||
-            header.final !== (count === remaining) ||
-            count > remaining ||
-            (!count && remaining)
-      )
-        refuse();
+      const { p, pulling, remaining, count } = this.validateSegmentFrame(
+        c,
+        expected,
+        frame,
+        meta,
+        binary,
+      );
       const bytes = binary ? Uint8Array.from(binary.bytes) : undefined;
       await this.authorize(c);
       this.live(c);

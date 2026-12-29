@@ -65,11 +65,12 @@ function buildTree(files: FileTreeFile[], pinned: readonly string[] = []): Node[
     return i < 0 ? pinned.length : i;
   };
   const sort = (n: Node) => {
-    n.children.sort(
-      (a, b) =>
-        pin(a) - pin(b) ||
-        (a.folder !== b.folder ? (a.folder ? -1 : 1) : collator.compare(a.name, b.name)),
-    );
+    n.children.sort((a, b) => {
+      const pinDiff = pin(a) - pin(b);
+      if (pinDiff !== 0) return pinDiff;
+      if (a.folder !== b.folder) return a.folder ? -1 : 1;
+      return collator.compare(a.name, b.name);
+    });
     n.children.forEach(sort);
   };
   sort(root);

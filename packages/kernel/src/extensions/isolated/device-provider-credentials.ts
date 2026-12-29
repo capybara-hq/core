@@ -59,13 +59,85 @@ const value = z.string().min(1);
 const e2b = z.strictObject({ apiKey: value });
 const docker = z.strictObject({ registryAuth: value });
 
+type CloudCredentialEngine =
+  | CloudEngine
+  | Pick<Extract<CloudEngine, { kind: "device-docker" }>, "kind" | "route" | "profile">;
+
+function assertAllocationState(
+  row: {
+    org_id: string;
+    allocation_id: string;
+    device_id: string;
+    provider: string;
+    resource_role: string;
+    engine_id: string;
+    deployment_id: string;
+    state: string;
+    engine_resource_id: string | null;
+    instance_generation: string;
+    cleanup_credential_ref: string | null;
+    profile_digest: string | null;
+    fence: number | string;
+  },
+  bound: BoundDeviceCall,
+  engine: CloudCredentialEngine,
+  orgId: string,
+  creation: boolean,
+  workspace: boolean,
+): void {
+  const route = engine.kind === "device-e2b" ? engine.host.route : engine.route;
+  let boundMatches: boolean;
+  if (creation) {
+    boundMatches = row.state === "reserved" && row.engine_resource_id === null;
+  } else {
+    const resourceMatches =
+      engine.kind === "device-docker" && bound.method === "destroyByName"
+        ? bound.instanceId === dockerNames(bound.deviceId, row.instance_generation).container
+        : row.engine_resource_id === bound.instanceId;
+    boundMatches = row.state === "bound" && resourceMatches;
+  }
+  requireMatch(
+    row.org_id === orgId &&
+      row.allocation_id === bound.generation &&
+      row.device_id === bound.deviceId &&
+      row.provider === engine.kind &&
+      row.resource_role === (workspace ? "workspace" : "instance") &&
+      row.engine_id === route.engineId &&
+      row.deployment_id === route.deploymentId &&
+      boundMatches,
+  );
+  if (engine.kind === "device-e2b") {
+    const version = row.cleanup_credential_ref;
+    requireMatch(
+      version &&
+        engine.host.route.cleanupCredentialRef === version &&
+        engine.host.profile.digest === row.profile_digest &&
+        engine.generation === row.instance_generation,
+    );
+    return;
+  }
+  const identity = engine.profile.identity;
+  requireMatch(
+    identity.generation === row.instance_generation &&
+      identity.orgId === orgId &&
+      identity.provider === row.provider &&
+      identity.engineId === row.engine_id &&
+      identity.deploymentId === row.deployment_id &&
+      (workspace ? engine.profile.fileSystem.allocationId : identity.allocationId) ===
+        row.allocation_id &&
+      (creation ||
+        (workspace ? `cap-device-${bound.deviceId}` : identity.resourceId) ===
+          row.engine_resource_id) &&
+      identity.deviceId === row.device_id &&
+      identity.fence === String(row.fence),
+  );
+}
+
 /** Resolve a version only after the admitted route matches both the immutable
  * allocation and the independently retained destination. No caller-selected key. */
 export async function resolveCloudCredentials(
   bound: BoundDeviceCall,
-  engine:
-    | CloudEngine
-    | Pick<Extract<CloudEngine, { kind: "device-docker" }>, "kind" | "route" | "profile">,
+  engine: CloudCredentialEngine,
   store: DeviceCredentialStore,
 ) {
   const scope = currentScope();
@@ -86,48 +158,9 @@ export async function resolveCloudCredentials(
     (bound.method === "createFileSystem" ||
       bound.method === "destroyFileSystem" ||
       bound.method === "destroyFileSystemByName");
-  const route = engine.kind === "device-e2b" ? engine.host.route : engine.route;
-  requireMatch(
-    row &&
-      row.org_id === orgId &&
-      row.allocation_id === bound.generation &&
-      row.device_id === bound.deviceId &&
-      row.provider === engine.kind &&
-      row.resource_role === (workspace ? "workspace" : "instance") &&
-      row.engine_id === route.engineId &&
-      row.deployment_id === route.deploymentId &&
-      (creation
-        ? row.state === "reserved" && row.engine_resource_id === null
-        : row.state === "bound" &&
-          (engine.kind === "device-docker" && bound.method === "destroyByName"
-            ? bound.instanceId === dockerNames(bound.deviceId, row.instance_generation).container
-            : row.engine_resource_id === bound.instanceId)),
-  );
+  requireMatch(row);
+  assertAllocationState(row, bound, engine, orgId, creation, workspace);
   const version = row.cleanup_credential_ref;
-  if (engine.kind === "device-e2b") {
-    requireMatch(
-      version &&
-        engine.host.route.cleanupCredentialRef === version &&
-        engine.host.profile.digest === row.profile_digest &&
-        engine.generation === row.instance_generation,
-    );
-  } else {
-    const identity = engine.profile.identity;
-    requireMatch(
-      identity.generation === row.instance_generation &&
-        identity.orgId === orgId &&
-        identity.provider === row.provider &&
-        identity.engineId === row.engine_id &&
-        identity.deploymentId === row.deployment_id &&
-        (workspace ? engine.profile.fileSystem.allocationId : identity.allocationId) ===
-          row.allocation_id &&
-        (creation ||
-          (workspace ? `cap-device-${bound.deviceId}` : identity.resourceId) ===
-            row.engine_resource_id) &&
-        identity.deviceId === row.device_id &&
-        identity.fence === String(row.fence),
-    );
-  }
   const retained = await store.describe(orgId, row.allocation_id);
   await bound.check();
   const source = {

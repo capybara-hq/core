@@ -191,6 +191,46 @@ export function HiddenCharactersWarning({ texts }: { texts: (string | null | und
  * localized lines (the platform update's refusals: same version, an extension declared in the
  * startup config, removed or missing, a dependent's range, a template changing connector). None for other errors; `{ path, message }` details come from `issueLines`.
  */
+function upgradeTargetInvalidLines(
+  d: NonNullable<ReturnType<typeof errorDetailOf>>["detail"],
+  td: ReturnType<typeof useTranslations<"catalog.errorDetail">>,
+): string[] {
+  const ver = d.version == null ? "" : versionLabel(d.version);
+  switch (d.reason) {
+    case "same_version":
+      return [td("sameVersion", { version: ver })];
+    case "config_extension":
+      // the extension is declared in the startup config (its loaded version, if any)
+      return [
+        d.deploymentVersion === undefined
+          ? td("configExtensionUnloaded")
+          : td("configExtension", { version: versionLabel(d.deploymentVersion) }),
+      ];
+    case "extension_removed":
+      return [td("extensionRemoved", { version: ver })];
+    case "extension_package":
+      return [td("extensionPackage", { version: ver })];
+    case "dependent_range":
+      return [
+        td("dependentRange", {
+          dependent: d.dependent ?? "",
+          range: d.range ?? "",
+          version: ver,
+        }),
+      ];
+    case "template_connector":
+      return [
+        td("templateConnector", {
+          template: d.template ?? "",
+          plugin: d.plugin ?? "",
+          connector: d.connector ?? "",
+        }),
+      ];
+    default:
+      return [];
+  }
+}
+
 export function useCatalogErrorLines(): (e: unknown) => string[] {
   const t = useTranslations("catalog.components");
   const td = useTranslations("catalog.errorDetail");
@@ -200,43 +240,7 @@ export function useCatalogErrorLines(): (e: unknown) => string[] {
     if (x === null) return [];
     const d = x.detail;
     if (x.code === "plugin.upgrade_target_invalid") {
-      switch (d.reason) {
-        case "same_version":
-          return [td("sameVersion", { version: d.version == null ? "" : versionLabel(d.version) })];
-        case "config_extension":
-          // the extension is declared in the startup config (its loaded version, if any)
-          return [
-            d.deploymentVersion === undefined
-              ? td("configExtensionUnloaded")
-              : td("configExtension", { version: versionLabel(d.deploymentVersion) }),
-          ];
-        case "extension_removed":
-          return [
-            td("extensionRemoved", { version: d.version == null ? "" : versionLabel(d.version) }),
-          ];
-        case "extension_package":
-          return [
-            td("extensionPackage", { version: d.version == null ? "" : versionLabel(d.version) }),
-          ];
-        case "dependent_range":
-          return [
-            td("dependentRange", {
-              dependent: d.dependent ?? "",
-              range: d.range ?? "",
-              version: d.version == null ? "" : versionLabel(d.version),
-            }),
-          ];
-        case "template_connector":
-          return [
-            td("templateConnector", {
-              template: d.template ?? "",
-              plugin: d.plugin ?? "",
-              connector: d.connector ?? "",
-            }),
-          ];
-        default:
-          return [];
-      }
+      return upgradeTargetInvalidLines(d, td);
     }
     if (x.code === "marketplace.path_unsupported") {
       return d.entry === undefined ? [] : [td("pathEntry", { entry: d.entry, path: d.path ?? "" })];
@@ -261,12 +265,13 @@ export function useCatalogErrorLines(): (e: unknown) => string[] {
   };
   return (e) => {
     const d = dependencyOfError(e);
-    const dependency =
-      d === null
-        ? []
-        : "dependency" in d
+    let dependency: string[] = [];
+    if (d !== null) {
+      dependency =
+        "dependency" in d
           ? [t("errorDependency", { dependency: d.dependency })]
           : [t("errorCycle", { cycle: d.cycle })];
+    }
     const skills = skillConflictsOfError(e).map((c) =>
       c.source.kind === "org"
         ? t("skillConflictOrg", { skill: c.skill })
@@ -302,11 +307,14 @@ export function useOrigin(): (d: SourceDetail) => string {
   return (d) => {
     if ("commit" in d) {
       const at = t("git", { location: gitLocation(d), commit: shortCommit(d.commit) });
-      const how = !d.followsBranch
-        ? t("pinned")
-        : d.ref !== undefined
-          ? t("followsBranch", { ref: d.ref })
-          : t("followsDefault");
+      let how: string;
+      if (!d.followsBranch) {
+        how = t("pinned");
+      } else if (d.ref !== undefined) {
+        how = t("followsBranch", { ref: d.ref });
+      } else {
+        how = t("followsDefault");
+      }
       return `${at} · ${how}`;
     }
     if ("url" in d) return d.url;

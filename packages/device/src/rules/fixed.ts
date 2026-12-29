@@ -177,7 +177,9 @@ function gitConfigValue(raw: string): string {
     const c = raw[i] as string;
     if (c === "\\" && i + 1 < raw.length) {
       const n = raw[++i] as string;
-      out += n === "n" ? "\n" : n === "t" ? "\t" : n;
+      if (n === "n") out += "\n";
+      else if (n === "t") out += "\t";
+      else out += n;
     } else if (c === '"') quoted = !quoted;
     else if (!quoted && (c === "#" || c === ";")) break;
     else out += c;
@@ -197,6 +199,32 @@ function gitGlobalConfigsFromEnv(env: NodeJS.ProcessEnv): string[] {
   const xdg = env.XDG_CONFIG_HOME;
   if (xdg && isAbsolute(xdg)) out.push(join(xdg, "git", "config"));
   return out;
+}
+
+function resolveGitIncludeTarget(value: string, file: string, home: string): string {
+  if (value.startsWith("~/")) return join(home, value.slice(2));
+  if (isAbsolute(value)) return normalize(value);
+  return resolve(dirname(file), value);
+}
+
+function extractGitIncludesFromText(text: string, file: string, home: string): string[] {
+  const targets: string[] = [];
+  let section = "";
+  for (const line of text.split(/\r?\n/)) {
+    const header = /^\s*\[\s*([A-Za-z0-9.-]+)(\s+"[^"]*")?\s*\]\s*(.*)$/.exec(line);
+    let rest = line;
+    if (header) {
+      section = (header[1] as string).toLowerCase();
+      rest = header[3] as string;
+    }
+    if (section !== "include" && section !== "includeif") continue;
+    const kv = /^\s*path\s*=\s*(.*)$/i.exec(rest);
+    if (!kv) continue;
+    const value = gitConfigValue(kv[1] as string);
+    if (value === "") continue;
+    targets.push(resolveGitIncludeTarget(value, file, home));
+  }
+  return targets;
 }
 
 /**
@@ -219,24 +247,7 @@ export function gitIncludeTargets(home: string, env: NodeJS.ProcessEnv = process
     seen.add(file);
     const text = readSmallFile(file, GIT_CONFIG_MAX_BYTES);
     if (text === null) continue;
-    let section = "";
-    for (const line of text.split(/\r?\n/)) {
-      const header = /^\s*\[\s*([A-Za-z0-9.-]+)(\s+"[^"]*")?\s*\]\s*(.*)$/.exec(line);
-      let rest = line;
-      if (header) {
-        section = (header[1] as string).toLowerCase();
-        rest = header[3] as string;
-      }
-      if (section !== "include" && section !== "includeif") continue;
-      const kv = /^\s*path\s*=\s*(.*)$/i.exec(rest);
-      if (!kv) continue;
-      const value = gitConfigValue(kv[1] as string);
-      if (value === "") continue;
-      const target = value.startsWith("~/")
-        ? join(home, value.slice(2))
-        : isAbsolute(value)
-          ? normalize(value)
-          : resolve(dirname(file), value);
+    for (const target of extractGitIncludesFromText(text, file, home)) {
       out.push(target);
       queue.push(target);
     }

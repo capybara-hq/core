@@ -122,11 +122,14 @@ export function createRouteSocket(
   ws.on("message", (data, binary) => {
     alive = true;
     if (closing) return;
-    const bytes = Array.isArray(data)
-      ? Buffer.concat(data)
-      : Buffer.isBuffer(data)
-        ? data
-        : Buffer.from(data);
+    let bytes: Buffer;
+    if (Array.isArray(data)) {
+      bytes = Buffer.concat(data);
+    } else if (Buffer.isBuffer(data)) {
+      bytes = data;
+    } else {
+      bytes = Buffer.from(data);
+    }
     if (bytes.byteLength > limits.messageBytes) {
       end(ROUTE_SOCKET_CLOSE.tooBig, "message too big");
       return;

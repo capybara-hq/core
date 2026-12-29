@@ -40,9 +40,69 @@ const reasonIcon = { "no-results": "search", forbidden: "lock", error: "circle-a
  * `compact`, the same words without the art, for the DataTable's empty area. Used by every list
  * page, the inbox, every ItemList, the DataTable and the sidebar.
  */
+function renderEmptyArt(
+  size: "page" | "panel" | "compact",
+  reason: EmptyStateProps["reason"],
+  artUrl: string | null,
+) {
+  if (size === "compact") return null;
+  if (reason) {
+    return (
+      <span
+        className="cb-empty-state-art"
+        data-part="empty-illustration"
+        data-art="reason"
+        aria-hidden="true"
+      >
+        <Icon name={reasonIcon[reason]} size={20} />
+      </span>
+    );
+  }
+  if (artUrl) {
+    return (
+      <span
+        className="cb-empty-state-art"
+        data-part="empty-illustration"
+        data-art="brand"
+        aria-hidden="true"
+      >
+        <span
+          className="cb-empty-state-brand-art"
+          data-part="empty-brand-art"
+          style={brandArtStyle(artUrl) as CSSProperties}
+        />
+      </span>
+    );
+  }
+  return (
+    <span className="cb-empty-state-art" data-part="empty-illustration" aria-hidden="true">
+      <LogoLine scale={size === "panel" ? 4 : 6} />
+    </span>
+  );
+}
+
+function renderEmptyAction(
+  action: EmptyStateProps["action"],
+  Link: ReturnType<typeof useDesignLink>,
+  dense: boolean,
+) {
+  if (action === undefined) return null;
+  if (isValidElement(action)) {
+    return <span className="cb-empty-state-action">{action}</span>;
+  }
+  const btnAction = action as HeaderButtonAction;
+  const content = (
+    <span className="cb-empty-state-action">{renderAction(btnAction, Link, dense)}</span>
+  );
+  if (btnAction.desktopOnly === true) {
+    // An admin's configuration action: absent in the native touch shell (§6.72)
+    return <DesktopOnly>{content}</DesktopOnly>;
+  }
+  return content;
+}
+
 export function EmptyState({ text, hint, action, reason, size = "page" }: EmptyStateProps) {
   const Link = useDesignLink();
-  const compact = size === "compact";
   const dense = size !== "page";
   // A theme's illustration, else its mark, replaces the line-art capybara (theme brand coverage
   // §3): a mask filled with `faint` in a fixed box, so any file reads as quiet line art.
@@ -50,33 +110,7 @@ export function EmptyState({ text, hint, action, reason, size = "page" }: EmptyS
   const artUrl = brand?.illustrationUrl || brand?.markUrl || null;
   return (
     <div className="cb-empty-state" data-part="empty-state" data-size={size}>
-      {compact ? null : reason ? (
-        <span
-          className="cb-empty-state-art"
-          data-part="empty-illustration"
-          data-art="reason"
-          aria-hidden="true"
-        >
-          <Icon name={reasonIcon[reason]} size={20} />
-        </span>
-      ) : artUrl ? (
-        <span
-          className="cb-empty-state-art"
-          data-part="empty-illustration"
-          data-art="brand"
-          aria-hidden="true"
-        >
-          <span
-            className="cb-empty-state-brand-art"
-            data-part="empty-brand-art"
-            style={brandArtStyle(artUrl) as CSSProperties}
-          />
-        </span>
-      ) : (
-        <span className="cb-empty-state-art" data-part="empty-illustration" aria-hidden="true">
-          <LogoLine scale={size === "panel" ? 4 : 6} />
-        </span>
-      )}
+      {renderEmptyArt(size, reason, artUrl)}
       <span className="cb-empty-state-words">
         <p className="cb-empty-state-text" data-part="empty-state-text">
           {text}
@@ -87,20 +121,7 @@ export function EmptyState({ text, hint, action, reason, size = "page" }: EmptyS
           </p>
         ) : null}
       </span>
-      {action === undefined ? null : isValidElement(action) ? (
-        <span className="cb-empty-state-action">{action}</span>
-      ) : (action as HeaderButtonAction).desktopOnly === true ? (
-        // An admin's configuration action: absent in the native touch shell (§6.72)
-        <DesktopOnly>
-          <span className="cb-empty-state-action">
-            {renderAction(action as HeaderButtonAction, Link, dense)}
-          </span>
-        </DesktopOnly>
-      ) : (
-        <span className="cb-empty-state-action">
-          {renderAction(action as HeaderButtonAction, Link, dense)}
-        </span>
-      )}
+      {renderEmptyAction(action, Link, dense)}
     </div>
   );
 }

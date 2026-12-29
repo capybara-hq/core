@@ -22,7 +22,9 @@ export function Tooltip({
   sideOffset?: number;
   children: ReactElement;
 }) {
-  const state = onOpenChange ? { open: open ?? false, onOpenChange } : open ? { open: true } : {};
+  let state: { open?: boolean; onOpenChange?: (open: boolean) => void } = {};
+  if (onOpenChange) state = { open: open ?? false, onOpenChange };
+  else if (open) state = { open: true };
   return (
     <RT.Provider delayDuration={400}>
       <RT.Root {...state}>

@@ -6,6 +6,8 @@ import {
   type DeviceAccessCtx,
   EXTERNAL_EVENT_LIMITS,
   parseConversationTargetResult,
+  parseLocalCommandCatalogObservation,
+  parseLocalGoalObservation,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
 import type { InvokeBroker } from "../child-streams.js";
@@ -31,6 +33,8 @@ export const targetCodec = {
     ),
     // a unary call: a delivery's handler is awaited within the job's limit
     service: { maxTimeoutMs: SERVICE_EVENT_CODEC_MS },
+    readLocalCommands: { maxTimeoutMs: 30_000 },
+    readLocalGoal: { maxTimeoutMs: 30_000 },
   },
 } as const satisfies ExtensionCodec;
 
@@ -39,6 +43,9 @@ export const transferLimit = EXTERNAL_EVENT_LIMITS.callBytes + 4096;
 const id = z.string().min(1).max(256);
 const owner = z.object({ orgId: id, accountId: id });
 const at = owner.extend({ conversationId: id, deviceId: id.nullable() });
+// The SDK caps a catalog at 32 KiB. Even a fully JSON-escaped goal fits in that limit.
+export const LOCAL_READ_BYTES = 32 * 1024;
+export const localReadFields = z.strictObject({ ...owner.shape, conversationId: id, deviceId: id });
 const text = z.string().refine((s) => Buffer.byteLength(s) <= EXTERNAL_EVENT_LIMITS.textBytes);
 const schemas = {
   targets: owner,
@@ -125,6 +132,46 @@ export class ChildTarget {
       return null;
     } finally {
       this.calls.delete(signal);
+    }
+  }
+
+  /** Never add this facade to calls. No broker reference or mirror exists for a read. */
+  async localRead(
+    provider: ConversationTarget,
+    method: "readLocalCommands" | "readLocalGoal",
+    args: unknown[],
+    signal: AbortSignal,
+    config: unknown,
+  ) {
+    // Only our own validation error may survive. Reader exceptions and abort reasons
+    // can contain private objectives, including in an otherwise ordinary Error.message.
+    const invalid = new IsolatedRpcError("invalid");
+    try {
+      signal.throwIfAborted();
+      const fields = localReadFields.safeParse(args[0]);
+      if (args.length !== 1 || !fields.success || typeof provider[method] !== "function")
+        throw invalid;
+      const result = await provider[method]({
+        ...fields.data,
+        signal,
+        config,
+        person: Object.freeze({ kind: "device-person" }),
+      });
+      signal.throwIfAborted();
+      const observation =
+        method === "readLocalCommands"
+          ? parseLocalCommandCatalogObservation(result)
+          : parseLocalGoalObservation(result);
+      if (!observation) throw invalid;
+      const bytes = Buffer.from(JSON.stringify(observation));
+      if (bytes.length > LOCAL_READ_BYTES) throw invalid;
+      await this.broker("codec", "write", [], signal, bytes);
+      signal.throwIfAborted();
+      return bytes.length;
+    } catch (error) {
+      if (signal.aborted) throw new IsolatedRpcError("cancelled");
+      if (error === invalid) throw invalid;
+      throw new IsolatedRpcError("failed");
     }
   }
 

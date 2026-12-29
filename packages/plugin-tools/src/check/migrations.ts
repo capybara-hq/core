@@ -30,58 +30,75 @@ const TX_RE =
   /^(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|SAVEPOINT|END|ABORT|RELEASE|PREPARE\s+TRANSACTION)\b/i;
 const CONCURRENTLY_RE = /^(CREATE|DROP)\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\b/i;
 
+type AddSqlFinding = (line: number, rule: string, message: string) => void;
+
+function checkAlterTableDrops(t: string, line: number, add: AddSqlFinding): boolean {
+  let dropsColumn = false;
+  for (const m of t.matchAll(
+    /\bDROP\s+(COLUMN\s+)?(IF\s+EXISTS\s+)?(NOT\s+NULL\b|DEFAULT\b|EXPRESSION\b|IDENTITY\b|CONSTRAINT\b|\S+)/gi,
+  )) {
+    const kw = (m[3] ?? "").toUpperCase();
+    if (!m[1] && /^(NOT\s+NULL|DEFAULT|EXPRESSION|IDENTITY)$/.test(kw)) continue;
+    if (!m[1] && kw === "CONSTRAINT") {
+      if (!/^\s*(IF\s+EXISTS\b)/i.test(t.slice((m.index ?? 0) + m[0].length))) {
+        add(line, "idempotent", "DROP CONSTRAINT needs IF EXISTS");
+      }
+      continue;
+    }
+    dropsColumn = true;
+    if (!m[2]) add(line, "idempotent", "DROP COLUMN needs IF EXISTS");
+  }
+  return dropsColumn;
+}
+
+function checkDropStatements(t: string, line: number, add: AddSqlFinding): boolean {
+  if (/^DROP\b/i.test(t)) {
+    if (!/\bIF EXISTS\b/i.test(t)) add(line, "idempotent", "DROP needs IF EXISTS");
+    return false;
+  }
+  if (/^ALTER\s+TABLE\b/i.test(t)) return checkAlterTableDrops(t, line, add);
+  return false;
+}
+
+function checkSqlStatement(
+  st: ReturnType<typeof splitSqlStatements>[number],
+  lines: string[],
+  add: AddSqlFinding,
+): void {
+  const t = st.text;
+
+  if (TX_RE.test(t) || CONCURRENTLY_RE.test(t)) add(st.line, "transaction-control", MSG_TX);
+
+  const create = CREATE_RE.exec(t);
+  if (create && !create[2]) {
+    add(st.line, "idempotent", `CREATE ${create[1]?.toUpperCase()} needs IF NOT EXISTS`);
+  }
+  const prev = st.line >= 2 ? (lines[st.line - 2] ?? "") : "";
+  const allow = ALLOW_RE.exec(prev);
+  const isDo = /^DO\b/i.test(t);
+  if (isDo && !allow) add(st.line, "do-block", MSG_DO);
+
+  const dropsColumn = checkDropStatements(t, st.line, add);
+  const isDestructive =
+    dropsColumn ||
+    isDestructiveSql(t) ||
+    (isDo && (allow !== null || st.bodies.some(isDestructiveBody)));
+  if (isDestructive) {
+    if (!allow) add(st.line, "destructive", MSG_DESTRUCTIVE);
+    else if (!allow[1]) add(st.line, "destructive", MSG_REASON);
+  }
+}
+
 /**
  * Checks the SQL text of one migration file (not its name); `file` is only used in the findings.
  */
 export function checkSql(file: string, source: string): Finding[] {
   const findings: Finding[] = [];
   const lines = source.split("\n");
-  const add = (line: number, rule: string, message: string) =>
-    findings.push({ file, line, rule, message });
+  const add: AddSqlFinding = (line, rule, message) => findings.push({ file, line, rule, message });
 
   for (const st of splitSqlStatements(source)) {
-    const t = st.text;
-
-    const tx = TX_RE.exec(t);
-    if (tx || CONCURRENTLY_RE.test(t)) add(st.line, "transaction-control", MSG_TX);
-
-    const create = CREATE_RE.exec(t);
-    if (create && !create[2]) {
-      add(st.line, "idempotent", `CREATE ${create[1]?.toUpperCase()} needs IF NOT EXISTS`);
-    }
-    const prev = st.line >= 2 ? (lines[st.line - 2] ?? "") : "";
-    const allow = ALLOW_RE.exec(prev);
-    const isDo = /^DO\b/i.test(t);
-    if (isDo && !allow) add(st.line, "do-block", MSG_DO);
-
-    let dropsColumn = false;
-    if (/^DROP\b/i.test(t) && !/\bIF EXISTS\b/i.test(t)) {
-      add(st.line, "idempotent", "DROP needs IF EXISTS");
-    } else if (/^ALTER\s+TABLE\b/i.test(t)) {
-      for (const m of t.matchAll(
-        /\bDROP\s+(COLUMN\s+)?(IF\s+EXISTS\s+)?(NOT\s+NULL\b|DEFAULT\b|EXPRESSION\b|IDENTITY\b|CONSTRAINT\b|\S+)/gi,
-      )) {
-        const kw = (m[3] ?? "").toUpperCase();
-        if (!m[1] && /^(NOT\s+NULL|DEFAULT|EXPRESSION|IDENTITY)$/.test(kw)) continue;
-        if (!m[1] && kw === "CONSTRAINT") {
-          if (!/^\s*(IF\s+EXISTS\b)/i.test(t.slice((m.index ?? 0) + m[0].length))) {
-            add(st.line, "idempotent", "DROP CONSTRAINT needs IF EXISTS");
-          }
-          continue;
-        }
-        dropsColumn = true;
-        if (!m[2]) add(st.line, "idempotent", "DROP COLUMN needs IF EXISTS");
-      }
-    }
-
-    if (
-      dropsColumn ||
-      isDestructiveSql(t) ||
-      (isDo && (allow !== null || st.bodies.some(isDestructiveBody)))
-    ) {
-      if (!allow) add(st.line, "destructive", MSG_DESTRUCTIVE);
-      else if (!allow[1]) add(st.line, "destructive", MSG_REASON);
-    }
+    checkSqlStatement(st, lines, add);
   }
   return findings;
 }

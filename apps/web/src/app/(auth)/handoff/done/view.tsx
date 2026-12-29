@@ -125,14 +125,15 @@ export default function HandoffDoneView({ search }: { search: string }) {
     );
   }
   if (done.result.kind === "ok") {
-    const title =
-      done.kind === "connector"
-        ? connectorName === undefined
+    let title: string;
+    if (done.kind === "connector") {
+      title =
+        connectorName === undefined
           ? t("connectedGeneric")
-          : t("connected", { name: connectorName })
-        : sourceName === undefined
-          ? t("linkedGeneric")
-          : t("linked", { name: sourceName });
+          : t("connected", { name: connectorName });
+    } else {
+      title = sourceName === undefined ? t("linkedGeneric") : t("linked", { name: sourceName });
+    }
     return (
       <AuthPage title={title} preferences={preferences}>
         {back}
@@ -140,14 +141,14 @@ export default function HandoffDoneView({ search }: { search: string }) {
     );
   }
   const { code } = done.result;
-  const message =
-    done.kind === "connector"
-      ? tConnect.has(`error.${code}`)
-        ? tConnect(`error.${code}`)
-        : tConnect("unknown")
-      : tIdentities.has(`linkError.${code}`)
-        ? tIdentities(`linkError.${code}`)
-        : tIdentities("linkError.unknown");
+  let message: string;
+  if (done.kind === "connector") {
+    message = tConnect.has(`error.${code}`) ? tConnect(`error.${code}`) : tConnect("unknown");
+  } else {
+    message = tIdentities.has(`linkError.${code}`)
+      ? tIdentities(`linkError.${code}`)
+      : tIdentities("linkError.unknown");
+  }
   return (
     <AuthPage title={t("failed")} preferences={preferences}>
       <Stack gap={16}>

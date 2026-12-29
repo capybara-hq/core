@@ -226,7 +226,10 @@ export function item(
   };
 }
 
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+function cmp(a: string, b: string): number {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
 
 /**
  * Sorts items by group order, component order, name, then path and code (code unit order, so the

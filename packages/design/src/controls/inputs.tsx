@@ -66,6 +66,12 @@ function releaseField(el: HTMLElement) {
   window.removeEventListener(KEYBOARD_INSET_SETTLED_EVENT, scrollFocusedIntoView);
 }
 
+function inputState(disabled?: boolean, invalid?: unknown): "disabled" | "error" | undefined {
+  if (disabled) return "disabled";
+  if (invalid) return "error";
+  return undefined;
+}
+
 export function Input({
   prefix,
   suffix,
@@ -86,9 +92,7 @@ export function Input({
       data-part="input"
       data-cap-part="input"
       data-density={step}
-      data-state={
-        rest.disabled ? "disabled" : invalid || rest["aria-invalid"] ? "error" : undefined
-      }
+      data-state={inputState(rest.disabled, invalid || rest["aria-invalid"])}
     >
       {prefix ? <span className="cb-input-affix">{prefix}</span> : null}
       <input
@@ -117,7 +121,7 @@ export function Textarea({
       className="cb-textarea"
       data-part="textarea"
       data-cap-part="input"
-      data-state={rest.disabled ? "disabled" : rest["aria-invalid"] ? "error" : undefined}
+      data-state={inputState(rest.disabled, rest["aria-invalid"])}
     >
       <textarea {...rest} {...scroll} data-code={code ? "true" : undefined} />
     </div>

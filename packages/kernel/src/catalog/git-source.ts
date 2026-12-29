@@ -302,12 +302,7 @@ export async function resolveGitCommit(loc: GitLocation, o: GitOptions): Promise
   } catch (e) {
     throw mapError(e, op, o, what);
   }
-  const names =
-    ref === "HEAD"
-      ? ["HEAD"]
-      : ref.startsWith("refs/")
-        ? [ref]
-        : [`refs/heads/${ref}`, `refs/tags/${ref}`];
+  const names = refCandidateNames(ref);
   for (const name of names) {
     const r = refs.find((x) => x.ref === name);
     if (r !== undefined) {
@@ -316,6 +311,12 @@ export async function resolveGitCommit(loc: GitLocation, o: GitOptions): Promise
     }
   }
   throw failed(`${op.url}: ref "${ref}" not found`);
+}
+
+function refCandidateNames(ref: string): string[] {
+  if (ref === "HEAD") return ["HEAD"];
+  if (ref.startsWith("refs/")) return [ref];
+  return [`refs/heads/${ref}`, `refs/tags/${ref}`];
 }
 
 /** The delta's result size (the second varint of the delta header). */
@@ -337,6 +338,56 @@ function deltaTargetSize(delta: Buffer): number {
   return varint();
 }
 
+function readPackObjectHeader(
+  b: Buffer,
+  startPos: number,
+  end: number,
+): { type: number; size: number; pos: number } {
+  const truncated = () => failed("corrupt git pack: truncated");
+  let pos = startPos;
+  if (pos >= end) throw truncated();
+  let c = b[pos++] as number;
+  const type = (c >> 4) & 7;
+  let size = c & 15;
+  let shift = 4;
+  while (c & 0x80) {
+    if (pos >= end || shift > 49) throw truncated();
+    c = b[pos++] as number;
+    size += (c & 0x7f) * 2 ** shift;
+    shift += 7;
+  }
+  if (type === 6) {
+    do {
+      if (pos >= end) throw truncated();
+      c = b[pos++] as number;
+    } while (c & 0x80);
+  } else if (type === 7) {
+    pos += 20;
+  } else if (type < 1 || type > 4) {
+    throw failed(`corrupt git pack: object type ${type}`);
+  }
+  return { type, size, pos };
+}
+
+function inflatePackObject(
+  b: Buffer,
+  pos: number,
+  end: number,
+  size: number,
+): { buffer: Buffer; bytesWritten: number } {
+  let out: { buffer: Buffer; engine: { bytesWritten: number } };
+  try {
+    out = inflateSync(b.subarray(pos, end), {
+      info: true,
+      maxOutputLength: Math.max(size, 1),
+    } as never) as unknown as typeof out;
+  } catch (e) {
+    throw failed(`corrupt git pack: ${errMsg(e)}`, e);
+  }
+  if (out.buffer.length !== size) throw failed("corrupt git pack: object size mismatch");
+  return { buffer: out.buffer, bytesWritten: out.engine.bytesWritten };
+}
+
 /**
  * Walks a pack (v2/v3) with bounded inflation before anything else expands it: object count and the
  * declared content sizes (objects, and delta results) must fit; an object that inflates beyond its
@@ -352,41 +403,14 @@ export function scanPack(pack: Uint8Array, maxUnpacked: number): void {
   const end = b.length - 20;
   let pos = 12;
   let total = 0;
-  const truncated = () => failed("corrupt git pack: truncated");
   for (let i = 0; i < count; i++) {
-    if (pos >= end) throw truncated();
-    let c = b[pos++] as number;
-    const type = (c >> 4) & 7;
-    let size = c & 15;
-    let shift = 4;
-    while (c & 0x80) {
-      if (pos >= end || shift > 49) throw truncated();
-      c = b[pos++] as number;
-      size += (c & 0x7f) * 2 ** shift;
-      shift += 7;
-    }
-    if (type === 6) {
-      do {
-        if (pos >= end) throw truncated();
-        c = b[pos++] as number;
-      } while (c & 0x80);
-    } else if (type === 7) pos += 20;
-    else if (type < 1 || type > 4) throw failed(`corrupt git pack: object type ${type}`);
-    if (size > maxUnpacked - total) {
+    const header = readPackObjectHeader(b, pos, end);
+    if (header.size > maxUnpacked - total) {
       throw tooLarge(`the git content is larger than ${maxUnpacked} bytes unpacked`);
     }
-    let out: { buffer: Buffer; engine: { bytesWritten: number } };
-    try {
-      out = inflateSync(b.subarray(pos, end), {
-        info: true,
-        maxOutputLength: Math.max(size, 1),
-      } as never) as unknown as typeof out;
-    } catch (e) {
-      throw failed(`corrupt git pack: ${errMsg(e)}`, e);
-    }
-    if (out.buffer.length !== size) throw failed("corrupt git pack: object size mismatch");
-    pos += out.engine.bytesWritten;
-    total += type >= 6 ? deltaTargetSize(out.buffer) : size;
+    const inflated = inflatePackObject(b, header.pos, end, header.size);
+    pos = header.pos + inflated.bytesWritten;
+    total += header.type >= 6 ? deltaTargetSize(inflated.buffer) : header.size;
     if (total > maxUnpacked) {
       throw tooLarge(`the git content is larger than ${maxUnpacked} bytes unpacked`);
     }
@@ -512,6 +536,186 @@ export function gitTreeOidOf(files: ReadonlyMap<string, Uint8Array>): string {
   return tree(root).toString("hex");
 }
 
+type GitStore = { fs: ReturnType<typeof scanningFs>; gitdir: string; cache: object };
+
+async function fetchCommitTree(
+  store: GitStore,
+  op: Op,
+  commit: string,
+  what: string,
+): Promise<string> {
+  const { fs, gitdir, cache } = store;
+  await git.init({ fs, gitdir, bare: true });
+  // fetch needs a remote with a refspec; the commit is fetched by sha and matches no refspec
+  await git.addRemote({ fs, gitdir, remote: "origin", url: op.url });
+  let res: Awaited<ReturnType<typeof git.fetch>>;
+  try {
+    res = await git.fetch({
+      fs,
+      http: op.http,
+      gitdir,
+      cache,
+      url: op.url,
+      ref: commit,
+      singleBranch: true,
+      depth: 1,
+      tags: false,
+    });
+  } catch (e) {
+    // A commit that is not a ref tip needs the server to allow reachable-sha wants (GitHub does;
+    // GitLab / Gitea depend on their configuration); the server then sends nothing for it
+    if (refusedWant(e)) throw refusedCommit(what, commit, e);
+    throw e;
+  }
+  if (res.fetchHead !== commit) throw refusedCommit(what, commit);
+  op.signal.throwIfAborted();
+  try {
+    const { commit: c } = await git.readCommit({ fs, gitdir, oid: commit, cache });
+    return c.tree;
+  } catch (e) {
+    // the server answered the fetch without the commit
+    if (refusedWant(e)) throw refusedCommit(what, commit, e);
+    throw e;
+  }
+}
+
+async function descendTreeSegments(
+  store: GitStore,
+  rootTree: string,
+  segs: string[],
+  what: string,
+): Promise<string> {
+  let tree = rootTree;
+  const shown: string[] = [];
+  for (const seg of segs) {
+    shown.push(seg);
+    const { tree: entries } = await git.readTree({ ...store, oid: tree });
+    const e = entries.find((x) => x.path === seg);
+    if (e === undefined) throw failed(`${what}: ${shown.join("/")} not found`);
+    if (e.mode === "120000") throw unsupported(`${shown.join("/")} is a symlink`, shown.join("/"));
+    if (e.type === "commit")
+      throw unsupported(`${shown.join("/")} is a submodule`, shown.join("/"));
+    if (e.type !== "tree") throw failed(`${what}: ${shown.join("/")} is not a directory`);
+    tree = e.oid;
+  }
+  return tree;
+}
+
+function assertValidTreeEntryName(name: string, prefix: string): void {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused
+  if (name === "" || name === "." || name === ".." || /[/\\\u0000-\u001f\u007f]/.test(name)) {
+    throw unsupported(
+      `invalid entry name ${JSON.stringify(name)} in ${prefix || "."}`,
+      prefix || ".",
+    );
+  }
+}
+
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
+async function readTreeFiles(
+  store: GitStore,
+  treeOid: string,
+  signal: AbortSignal,
+  maxUnpacked: number,
+  include: ReadGitTreeOptions["include"],
+): Promise<Map<string, Uint8Array>> {
+  const files = new Map<string, Uint8Array>();
+  let bytes = 0;
+  // Every entry visited counts, trees included: a tree-only DAG (one subtree referenced many
+  // times at every level) is a handful of objects but exponentially many visits.
+  let visits = 0;
+  // Parsed trees by oid: a subtree referenced many times (a DAG, or identical directories) is
+  // read and parsed once; re-parsing it on every reference made a 20 000-entry walk cost
+  // hundreds of tree reads (seconds under load). The visit count above still bounds the walk.
+  const parsed = new Map<string, Awaited<ReturnType<typeof git.readTree>>["tree"]>();
+
+  const readBlobEntry = async (oid: string, p: string): Promise<void> => {
+    if (files.size >= GIT_LIMITS.maxFiles) throw tooLarge(`more than ${GIT_LIMITS.maxFiles} files`);
+    const { blob } = await git.readBlob({ ...store, oid });
+    bytes += blob.byteLength;
+    if (bytes > maxUnpacked) throw tooLarge(`the files are larger than ${maxUnpacked} bytes`);
+    files.set(p, blob);
+    signal.throwIfAborted();
+  };
+
+  const walk = async (oid: string, prefix: string): Promise<void> => {
+    signal.throwIfAborted();
+    let entries = parsed.get(oid);
+    if (entries === undefined) {
+      ({ tree: entries } = await git.readTree({ ...store, oid }));
+      parsed.set(oid, entries);
+    }
+    for (const e of entries) {
+      if (++visits > GIT_LIMITS.maxObjects) {
+        throw tooLarge(`the tree has more than ${GIT_LIMITS.maxObjects} entries`);
+      }
+      assertValidTreeEntryName(e.path, prefix);
+      const p = prefix === "" ? e.path : `${prefix}/${e.path}`;
+      if (include !== undefined && !include(p, e.type === "tree" ? "tree" : "blob")) continue;
+      if (e.type === "commit") throw unsupported(`${p} is a submodule`, p);
+      if (e.mode === "120000") throw unsupported(`${p} is a symlink`, p);
+      if (e.type === "tree") {
+        await walk(e.oid, p);
+        continue;
+      }
+      if (e.type !== "blob") throw unsupported(`${p} is a ${e.type}`, p);
+      await readBlobEntry(e.oid, p);
+    }
+  };
+  await walk(treeOid, "");
+  return new Map([...files.entries()].sort(([a], [b]) => compareStrings(a, b)));
+}
+
+async function resolveExtraTrees(
+  store: GitStore,
+  rootTree: string,
+  dirs: string[],
+): Promise<Map<string, string>> {
+  const trees = new Map<string, string>();
+  for (const dir of dirs) {
+    const want = pathSegments(dir === "." ? undefined : dir);
+    if (want === undefined) continue;
+    let oid: string | undefined = rootTree;
+    for (const seg of want) {
+      const { tree: entries } = await git.readTree({ ...store, oid });
+      const e = entries.find((x) => x.path === seg);
+      oid = e?.type === "tree" && e.mode !== "120000" ? e.oid : undefined;
+      if (oid === undefined) break;
+    }
+    if (oid !== undefined) trees.set(dir, oid);
+  }
+  return trees;
+}
+
+async function resolveExtraBlobs(
+  store: GitStore,
+  rootTree: string,
+  paths: string[],
+  maxBytes: number,
+): Promise<Map<string, Uint8Array>> {
+  const blobs = new Map<string, Uint8Array>();
+  for (const path of paths.slice(0, GIT_LIMITS.maxFiles)) {
+    const want = pathSegments(path);
+    if (want === undefined || want.length === 0 || blobs.has(path)) continue;
+    let oid: string | undefined = rootTree;
+    for (const [i, seg] of want.entries()) {
+      const { tree: entries } = await git.readTree({ ...store, oid });
+      const e = entries.find((x) => x.path === seg);
+      const expectedType = i === want.length - 1 ? "blob" : "tree";
+      oid = e !== undefined && e.mode !== "120000" && e.type === expectedType ? e.oid : undefined;
+      if (oid === undefined) break;
+    }
+    if (oid === undefined) continue;
+    const { blob } = await git.readBlob({ ...store, oid });
+    if (blob.byteLength <= maxBytes) blobs.set(path, blob);
+  }
+  return blobs;
+}
+
 /**
  * {@link readGitTree}, plus the git tree oids of directories at the same commit: `trees` gets the
  * files read and returns directory paths relative to the repository root (`.` is the root); each
@@ -539,138 +743,17 @@ export async function readGitTreeAndOids(
   const op = startOp(loc, o);
   const what = `cannot read ${op.url} at ${commit.slice(0, 12)}`;
   const maxUnpacked = GIT_LIMITS.unpackedFactor * o.maxBytes;
-  const fs = scanningFs(maxUnpacked);
-  const cache = {};
   const gitdir = await fsp.mkdtemp(join(o.tempRoot ?? tmpdir(), "capybara-git-"));
+  const store: GitStore = { fs: scanningFs(maxUnpacked), gitdir, cache: {} };
   try {
-    await git.init({ fs, gitdir, bare: true });
-    // fetch needs a remote with a refspec; the commit is fetched by sha and matches no refspec
-    await git.addRemote({ fs, gitdir, remote: "origin", url: op.url });
-    let res: Awaited<ReturnType<typeof git.fetch>>;
-    try {
-      res = await git.fetch({
-        fs,
-        http: op.http,
-        gitdir,
-        cache,
-        url: op.url,
-        ref: commit,
-        singleBranch: true,
-        depth: 1,
-        tags: false,
-      });
-    } catch (e) {
-      // A commit that is not a ref tip needs the server to allow reachable-sha wants (GitHub does;
-      // GitLab / Gitea depend on their configuration); the server then sends nothing for it
-      if (refusedWant(e)) throw refusedCommit(what, commit, e);
-      throw e;
-    }
-    if (res.fetchHead !== commit) throw refusedCommit(what, commit);
-    op.signal.throwIfAborted();
-    let c: Awaited<ReturnType<typeof git.readCommit>>["commit"];
-    try {
-      ({ commit: c } = await git.readCommit({ fs, gitdir, oid: commit, cache }));
-    } catch (e) {
-      // the server answered the fetch without the commit
-      if (refusedWant(e)) throw refusedCommit(what, commit, e);
-      throw e;
-    }
-    let tree = c.tree;
-    const shown: string[] = [];
-    for (const seg of segs) {
-      shown.push(seg);
-      const { tree: entries } = await git.readTree({ fs, gitdir, oid: tree, cache });
-      const e = entries.find((x) => x.path === seg);
-      if (e === undefined) throw failed(`${what}: ${shown.join("/")} not found`);
-      if (e.mode === "120000")
-        throw unsupported(`${shown.join("/")} is a symlink`, shown.join("/"));
-      if (e.type === "commit")
-        throw unsupported(`${shown.join("/")} is a submodule`, shown.join("/"));
-      if (e.type !== "tree") throw failed(`${what}: ${shown.join("/")} is not a directory`);
-      tree = e.oid;
-    }
-    const files = new Map<string, Uint8Array>();
-    let bytes = 0;
-    // Every entry visited counts, trees included: a tree-only DAG (one subtree referenced many
-    // times at every level) is a handful of objects but exponentially many visits.
-    let visits = 0;
-    // Parsed trees by oid: a subtree referenced many times (a DAG, or identical directories) is
-    // read and parsed once; re-parsing it on every reference made a 20 000-entry walk cost
-    // hundreds of tree reads (seconds under load). The visit count above still bounds the walk.
-    const parsed = new Map<string, Awaited<ReturnType<typeof git.readTree>>["tree"]>();
-    const walk = async (oid: string, prefix: string): Promise<void> => {
-      op.signal.throwIfAborted();
-      let entries = parsed.get(oid);
-      if (entries === undefined) {
-        ({ tree: entries } = await git.readTree({ fs, gitdir, oid, cache }));
-        parsed.set(oid, entries);
-      }
-      for (const e of entries) {
-        if (++visits > GIT_LIMITS.maxObjects) {
-          throw tooLarge(`the tree has more than ${GIT_LIMITS.maxObjects} entries`);
-        }
-        const name = e.path;
-        // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused
-        if (name === "" || name === "." || name === ".." || /[/\\\u0000-\u001f\u007f]/.test(name)) {
-          throw unsupported(
-            `invalid entry name ${JSON.stringify(name)} in ${prefix || "."}`,
-            prefix || ".",
-          );
-        }
-        const p = prefix === "" ? name : `${prefix}/${name}`;
-        if (o.include !== undefined && !o.include(p, e.type === "tree" ? "tree" : "blob")) continue;
-        if (e.type === "commit") throw unsupported(`${p} is a submodule`, p);
-        if (e.mode === "120000") throw unsupported(`${p} is a symlink`, p);
-        if (e.type === "tree") {
-          await walk(e.oid, p);
-          continue;
-        }
-        if (e.type !== "blob") throw unsupported(`${p} is a ${e.type}`, p);
-        if (files.size >= GIT_LIMITS.maxFiles) {
-          throw tooLarge(`more than ${GIT_LIMITS.maxFiles} files`);
-        }
-        const { blob } = await git.readBlob({ fs, gitdir, oid: e.oid, cache });
-        bytes += blob.byteLength;
-        if (bytes > maxUnpacked) throw tooLarge(`the files are larger than ${maxUnpacked} bytes`);
-        files.set(p, blob);
-        op.signal.throwIfAborted();
-      }
-    };
-    await walk(tree, "");
-    const sorted = new Map([...files.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-    const trees = new Map<string, string>();
-    for (const dir of o.trees?.(sorted) ?? []) {
-      const want = pathSegments(dir === "." ? undefined : dir);
-      if (want === undefined) continue;
-      let oid: string | undefined = c.tree;
-      for (const seg of want) {
-        const { tree: entries } = await git.readTree({ fs, gitdir, oid, cache });
-        const e = entries.find((x) => x.path === seg);
-        oid = e?.type === "tree" && e.mode !== "120000" ? e.oid : undefined;
-        if (oid === undefined) break;
-      }
-      if (oid !== undefined) trees.set(dir, oid);
-    }
-    const blobs = new Map<string, Uint8Array>();
-    const wanted = o.blobs;
-    for (const path of wanted?.paths(sorted).slice(0, GIT_LIMITS.maxFiles) ?? []) {
-      const want = pathSegments(path);
-      if (want === undefined || want.length === 0 || blobs.has(path)) continue;
-      let oid: string | undefined = c.tree;
-      for (const [i, seg] of want.entries()) {
-        const { tree: entries } = await git.readTree({ fs, gitdir, oid, cache });
-        const e = entries.find((x) => x.path === seg);
-        const last = i === want.length - 1;
-        oid =
-          e !== undefined && e.mode !== "120000" && e.type === (last ? "blob" : "tree")
-            ? e.oid
-            : undefined;
-        if (oid === undefined) break;
-      }
-      if (oid === undefined) continue;
-      const { blob } = await git.readBlob({ fs, gitdir, oid, cache });
-      if (wanted !== undefined && blob.byteLength <= wanted.maxBytes) blobs.set(path, blob);
-    }
+    const rootTree = await fetchCommitTree(store, op, commit, what);
+    const tree = await descendTreeSegments(store, rootTree, segs, what);
+    const sorted = await readTreeFiles(store, tree, op.signal, maxUnpacked, o.include);
+    const trees = await resolveExtraTrees(store, rootTree, o.trees?.(sorted) ?? []);
+    const blobs =
+      o.blobs === undefined
+        ? new Map<string, Uint8Array>()
+        : await resolveExtraBlobs(store, rootTree, o.blobs.paths(sorted), o.blobs.maxBytes);
     return { files: sorted, trees, blobs };
   } catch (e) {
     throw mapError(e, op, o, what);

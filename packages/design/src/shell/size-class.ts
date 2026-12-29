@@ -27,7 +27,9 @@ export const SHORT_WINDOW_QUERY = "(max-height: 479px)";
 
 /** The class of a window `width` CSS px wide. */
 export function sizeClassOf(width: number): SizeClass {
-  return width < 600 ? "compact" : width <= 840 ? "medium" : "expanded";
+  if (width < 600) return "compact";
+  if (width <= 840) return "medium";
+  return "expanded";
 }
 
 const CLASSES = Object.keys(SIZE_CLASS_QUERIES) as SizeClass[];

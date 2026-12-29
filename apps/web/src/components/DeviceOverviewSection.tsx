@@ -78,14 +78,15 @@ export function DeviceOverviewSection({ orgId, device: e }: { orgId: string; dev
           </Stack>
         </FormSection>
       )}
-      {owner ? (
+      {owner && (
         <>
           <DeviceApprovalsSection orgId={orgId} device={e} />
           <KeepAwakeSection orgId={orgId} device={e} />
         </>
-      ) : e.available && declarations?.owner === false && e.sandbox ? (
+      )}
+      {!owner && e.available && declarations?.owner === false && e.sandbox && (
         <NetworkEvidence sandbox={e.sandbox} />
-      ) : null}
+      )}
       {e.sandbox && <RecentChanges recent={e.sandbox.recent} />}
       {!e.filesLost && (
         <FormSection id="files" title={t("files.title")}>
@@ -133,18 +134,17 @@ function Capabilities({
   const labels = useTranslations("devices");
   const t = useTranslations("devices.overview.rules");
   const dir = `~/.capybara/workspace/${deviceId}`;
-  const isolation =
-    containment === "cgroup"
-      ? t("cgroup")
-      : containment === "process-group"
-        ? t("processGroup")
-        : null;
-  const value = (r: string) =>
-    r === "writeFree"
-      ? t("writeFreeValue", { dir })
-      : r === "services"
-        ? t("servicesValue")
-        : t(`${r}Value` as "readValue");
+  let isolation: string | null = null;
+  if (containment === "cgroup") {
+    isolation = t("cgroup");
+  } else if (containment === "process-group") {
+    isolation = t("processGroup");
+  }
+  const value = (r: string) => {
+    if (r === "writeFree") return t("writeFreeValue", { dir });
+    if (r === "services") return t("servicesValue");
+    return t(`${r}Value` as "readValue");
+  };
   return (
     <Subsection title={t("title")} {...(declarations.owner && { description: t("consent") })}>
       <Stack gap={8}>
@@ -234,8 +234,10 @@ function KeepAwakeSection({ orgId, device: e }: { orgId: string; device: Device 
 /** The server decides whether a change is pending, including equivalent wildcard lists. */
 function NetworkEvidence({ sandbox }: { sandbox: NonNullable<Device["sandbox"]> }) {
   const t = useTranslations("devices.network");
-  const show = (mode: "open" | "allowlist", hosts: string[]) =>
-    mode === "open" ? t("open") : hosts.length ? hosts.join(", ") : t("blocked");
+  const show = (mode: "open" | "allowlist", hosts: string[]) => {
+    if (mode === "open") return t("open");
+    return hosts.length ? hosts.join(", ") : t("blocked");
+  };
   const applied = sandbox.appliedNetwork;
   return (
     <FormSection id="network" title={t("title")} description={t("description")}>
@@ -274,12 +276,13 @@ function RecentChanges({ recent }: { recent: DeviceSettingChange[] }) {
   const changes = recent.filter((c) => c.kind === "network");
   if (changes.length === 0) return null;
   const mode = (m: DeviceNetworkMode) => tn(m);
-  const setting = (n: DeviceNetworkSetting) =>
-    n.mode === null
-      ? tn("follow")
-      : n.mode === "allowlist" && n.hosts.length > 0
-        ? t("withHosts", { value: mode(n.mode), hosts: n.hosts.join(", ") })
-        : mode(n.mode);
+  const setting = (n: DeviceNetworkSetting) => {
+    if (n.mode === null) return tn("follow");
+    if (n.mode === "allowlist" && n.hosts.length > 0) {
+      return t("withHosts", { value: mode(n.mode), hosts: n.hosts.join(", ") });
+    }
+    return mode(n.mode);
+  };
   return (
     <FormSection id="recent" title={t("title")} flush>
       <ItemList label={t("title")} inset="flush">

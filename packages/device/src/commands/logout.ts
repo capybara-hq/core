@@ -141,6 +141,104 @@ export async function logout(
 const open = (r: OperationRecord | undefined): LogoutRecord | undefined =>
   r?.logout !== undefined && r.logout.phase !== "done" ? r.logout : undefined;
 
+function cancelLogoutAttempt(
+  owner: LogoutOwner,
+  attempt: LogoutRecord | undefined,
+  deviceId: string,
+  out: (line: string) => void,
+  err: (line: string) => void,
+): number {
+  if (attempt === undefined) {
+    out(`No logout of ${deviceId} is open.`);
+    return 0;
+  }
+  if (attempt.phase !== "pending" && attempt.phase !== "stopped") {
+    err(
+      `The credential of ${deviceId} was already given up; the logout cannot be cancelled. Run logout again to finish it.`,
+    );
+    return 1;
+  }
+  owner.update((r) => {
+    const { logout: _closed, ...rest } = r ?? { revision: 0 };
+    return rest as OperationRecord;
+  });
+  out(`Cancelled the logout of ${deviceId}; the connection can start again.`);
+  return 0;
+}
+
+function openLogoutAttempt(
+  owner: LogoutOwner,
+  stateDir: string,
+  deviceId: string,
+  out: (line: string) => void,
+  err: (line: string) => void,
+  crash: (label: string) => void,
+): { attempt: LogoutRecord } | { code: number } {
+  // 1. pin the one credential: an unreadable or symlinked one is kept, never removed
+  const selected = selectPinned(stateDir);
+  if ("refused" in selected) {
+    if (selected.refused === "absent") {
+      out("Not logged in.");
+      return { code: 0 };
+    }
+    err(`${selected.reason}. The credential of ${deviceId} was kept.`);
+    return { code: 1 };
+  }
+  // 2. open the attempt before any stop: from now on start dispatches nothing
+  const opened: LogoutRecord = { id: randomUUID(), pin: selected.pin, phase: "pending" };
+  owner.update((r) => ({ ...(r ?? { revision: 0 }), logout: opened }));
+  crash("after pending");
+  return { attempt: opened };
+}
+
+type SetLogoutPhase = (phase: LogoutRecord["phase"], extra?: Partial<LogoutRecord>) => LogoutRecord;
+
+async function giveUpPinnedCredential(
+  attempt: LogoutRecord,
+  conn: { stateDir: string; deviceId: string },
+  deps: LogoutDeps,
+  pinned: () => Credential | undefined,
+  setPhase: SetLogoutPhase,
+  crash: (label: string) => void,
+): Promise<{ attempt: LogoutRecord } | { code: number }> {
+  const { stateDir, deviceId } = conn;
+  const { out } = deps;
+  const err = deps.err ?? out;
+  let current = attempt;
+  // 5. give up, with the pinned credential only; a resumed attempt resends it (idempotent)
+  if (current.phase === "stopped") {
+    current = setPhase("giveUpSent");
+    crash("after giveUpSent");
+  }
+  const cred = pinned();
+  if (cred === undefined) {
+    err(
+      `${credentialPath(stateDir)} is not the credential this logout pinned; it was kept. Restore it, then run logout again.`,
+    );
+    return { code: 1 };
+  }
+  const sent = await giveUpAtDeployment(
+    deps.fetch ?? fetch,
+    cred.url.replace(/\/+$/, ""),
+    cred.credential,
+  );
+  crash("after fetch");
+  if (sent.result === "failed") {
+    err(
+      `The deployment could not confirm this logout (${sent.message}). The credential of ${deviceId} was kept. Run logout again.`,
+    );
+    return { code: 1 };
+  }
+  if (sent.result === "offline") {
+    out(
+      `The deployment could not be reached (${sent.message}). The credential is removed from this computer, but it stays valid at ${cred.url} until the device is removed there: open Devices on ${cred.url}, choose this device and delete it.`,
+    );
+  }
+  current = setPhase("givenUp", { outcome: sent.result });
+  crash("after givenUp");
+  return { attempt: current };
+}
+
 async function logoutOwned(
   conn: { stateDir: string; deviceId: string },
   deps: LogoutDeps,
@@ -158,46 +256,14 @@ async function logoutOwned(
     return 1;
   }
   let attempt = open(record);
-  if (deps.cancel) {
-    if (attempt === undefined) {
-      out(`No logout of ${deviceId} is open.`);
-      return 0;
-    }
-    if (attempt.phase !== "pending" && attempt.phase !== "stopped") {
-      err(
-        `The credential of ${deviceId} was already given up; the logout cannot be cancelled. Run logout again to finish it.`,
-      );
-      return 1;
-    }
-    owner.update((r) => {
-      const { logout: _closed, ...rest } = r ?? { revision: 0 };
-      return rest as OperationRecord;
-    });
-    out(`Cancelled the logout of ${deviceId}; the connection can start again.`);
-    return 0;
-  }
+  if (deps.cancel) return cancelLogoutAttempt(owner, attempt, deviceId, out, err);
   if (attempt === undefined) {
-    // 1. pin the one credential: an unreadable or symlinked one is kept, never removed
-    const selected = selectPinned(stateDir);
-    if ("refused" in selected) {
-      if (selected.refused === "absent") {
-        out("Not logged in.");
-        return 0;
-      }
-      err(`${selected.reason}. The credential of ${deviceId} was kept.`);
-      return 1;
-    }
-    // 2. open the attempt before any stop: from now on start dispatches nothing
-    const opened: LogoutRecord = { id: randomUUID(), pin: selected.pin, phase: "pending" };
-    owner.update((r) => ({ ...(r ?? { revision: 0 }), logout: opened }));
-    attempt = opened;
-    crash("after pending");
+    const opened = openLogoutAttempt(owner, stateDir, deviceId, out, err, crash);
+    if ("code" in opened) return opened.code;
+    attempt = opened.attempt;
   }
   const { pin } = attempt;
-  const setPhase = (
-    phase: LogoutRecord["phase"],
-    extra: Partial<LogoutRecord> = {},
-  ): LogoutRecord => {
+  const setPhase: SetLogoutPhase = (phase, extra = {}) => {
     const next = owner.update((r) => {
       const base = r ?? { revision: 0 };
       if (base.logout?.id !== attempt?.id) throw new Error("The logout attempt changed meanwhile");
@@ -256,36 +322,9 @@ async function logoutOwned(
     crash("after givenUp");
   }
   if (attempt.phase === "stopped" || attempt.phase === "giveUpSent") {
-    // 5. give up, with the pinned credential only; a resumed attempt resends it (idempotent)
-    if (attempt.phase === "stopped") {
-      attempt = setPhase("giveUpSent");
-      crash("after giveUpSent");
-    }
-    const cred = pinned();
-    if (cred === undefined) {
-      err(
-        `${credentialPath(stateDir)} is not the credential this logout pinned; it was kept. Restore it, then run logout again.`,
-      );
-      return 1;
-    }
-    const sent = await giveUpAtDeployment(
-      deps.fetch ?? fetch,
-      cred.url.replace(/\/+$/, ""),
-      cred.credential,
-    );
-    crash("after fetch");
-    if (sent.result === "failed") {
-      err(
-        `The deployment could not confirm this logout (${sent.message}). The credential of ${deviceId} was kept. Run logout again.`,
-      );
-      return 1;
-    }
-    if (sent.result === "offline")
-      out(
-        `The deployment could not be reached (${sent.message}). The credential is removed from this computer, but it stays valid at ${cred.url} until the device is removed there: open Devices on ${cred.url}, choose this device and delete it.`,
-      );
-    attempt = setPhase("givenUp", { outcome: sent.result });
-    crash("after givenUp");
+    const givenUp = await giveUpPinnedCredential(attempt, conn, deps, pinned, setPhase, crash);
+    if ("code" in givenUp) return givenUp.code;
+    attempt = givenUp.attempt;
   }
   if (attempt.phase === "givenUp") {
     // 6. gate 2, then remove exactly the pinned file

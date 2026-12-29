@@ -174,6 +174,37 @@ export default function InviteView({ token }: { token: string }) {
   }
   const invite = previewData;
   const signedIn = meData !== null;
+  let actionContent = (
+    <Stack gap={8}>
+      <Text variant="prose" tone="muted">
+        {t("signInHint")}
+      </Text>
+      <Button variant="primary" density="prominent" onClick={() => router.push(loginPathFor(here))}>
+        {t("signIn")}
+      </Button>
+      <Button variant="ghost" density="prominent" onClick={() => setSignup(true)}>
+        {t("signupToggle")}
+      </Button>
+    </Stack>
+  );
+  if (signedIn) {
+    actionContent = (
+      <Button variant="primary" density="prominent" loading={pending} onClick={() => void accept()}>
+        {t("accept")}
+      </Button>
+    );
+  } else if (signup) {
+    actionContent = (
+      <SignupForm
+        pending={pending}
+        onSubmit={(input) => void accept(input)}
+        onBack={() => {
+          setSignup(false);
+          setActionError(undefined);
+        }}
+      />
+    );
+  }
   return (
     <AuthPage
       title={t("title")}
@@ -192,41 +223,7 @@ export default function InviteView({ token }: { token: string }) {
           ]}
         />
         {actionError !== undefined && <FormError message={actionError} />}
-        {signedIn ? (
-          <Button
-            variant="primary"
-            density="prominent"
-            loading={pending}
-            onClick={() => void accept()}
-          >
-            {t("accept")}
-          </Button>
-        ) : signup ? (
-          <SignupForm
-            pending={pending}
-            onSubmit={(input) => void accept(input)}
-            onBack={() => {
-              setSignup(false);
-              setActionError(undefined);
-            }}
-          />
-        ) : (
-          <Stack gap={8}>
-            <Text variant="prose" tone="muted">
-              {t("signInHint")}
-            </Text>
-            <Button
-              variant="primary"
-              density="prominent"
-              onClick={() => router.push(loginPathFor(here))}
-            >
-              {t("signIn")}
-            </Button>
-            <Button variant="ghost" density="prominent" onClick={() => setSignup(true)}>
-              {t("signupToggle")}
-            </Button>
-          </Stack>
-        )}
+        {actionContent}
       </Stack>
     </AuthPage>
   );

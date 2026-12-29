@@ -90,6 +90,15 @@ const refNameIn =
   (c: Component): string =>
     c.kind === "plugin" ? (installs.find((i) => i.id === c.ref)?.name ?? c.ref) : c.ref;
 
+function componentOriginKey(c: {
+  dropped?: boolean;
+  created: boolean;
+}): "dropped" | "created" | "existing" {
+  if (c.dropped) return "dropped";
+  if (c.created) return "created";
+  return "existing";
+}
+
 function InstallCard({
   orgId,
   install,
@@ -179,7 +188,7 @@ function InstallCard({
                   code={t(`componentKind.${c.kind}`)}
                   meta={
                     <Text variant="small" tone="muted">
-                      {c.dropped ? t("dropped") : c.created ? t("created") : t("existing")}
+                      {t(componentOriginKey(c))}
                     </Text>
                   }
                 />

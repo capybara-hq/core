@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import { navigateBrowser } from "../src/lib/browser";
 import { orgIconUrl } from "../src/lib/catalog";
@@ -18,6 +18,7 @@ import {
   userMsg,
 } from "./support/conversation";
 import { resetNavigation } from "./support/navigation";
+import { preloadRoute } from "./support/query";
 
 // The thread draws process blocks for stretches of a run (process blocks spec §1.3, §4, §7):
 // the page renders from the query cache (`renderChatRoute`), the log is the stubbed events.
@@ -116,6 +117,8 @@ const theBlock = () => {
   return b;
 };
 const railSteps = (b: HTMLElement) => b.querySelectorAll('[data-part="rail-step"]');
+
+beforeAll(() => preloadRoute("/chat/c1"));
 
 beforeEach(() => {
   vi.mocked(navigateBrowser).mockReset();
@@ -1390,12 +1393,15 @@ it("keeps manual Bash and Read expansions when a 121-step rail remounts", async 
   const fold = within(block).getByRole("button", { name: "117 earlier steps" });
   await user.click(fold);
   expect(block.querySelector('[data-part="rail-list"]')?.getAttribute("data-virtual")).toBe("true");
-  const first = within(block).getByRole("button", { name: /Bash.*command-0$/ });
+  // Resolve names within each rendered row so every query avoids scanning the entire virtual window.
+  const bashRow = within(railSteps(block)[0] as HTMLElement);
+  const readRow = within(railSteps(block)[1] as HTMLElement);
+  const first = bashRow.getByRole("button", { name: /Bash.*command-0$/ });
   expect(first.getAttribute("aria-expanded")).toBe("false");
   await user.click(first);
-  await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
-  await user.click(within(block).getByRole("button", { name: /Read.*notes/ }));
-  await user.click(within(block).getByRole("button", { name: "Show 3 hidden lines" }));
+  await user.click(bashRow.getByRole("button", { name: "Show 3 hidden lines" }));
+  await user.click(readRow.getByRole("button", { name: /Read.*notes/ }));
+  await user.click(readRow.getByRole("button", { name: "Show 3 hidden lines" }));
   act(() => fold.focus());
   const list = block.querySelector('[data-part="rail-list"]') as HTMLElement;
   const rect = vi
@@ -1405,7 +1411,13 @@ it("keeps manual Bash and Read expansions when a 121-step rail remounts", async 
   await vi.waitFor(() => expect(first.isConnected).toBe(false));
   expect(block.textContent).not.toContain("restored-middle");
   expect(block.textContent).not.toContain("restored-read");
-  const last = within(block).getByRole("button", { name: /Bash.*command-120$/ });
+  const lastCommand = () => {
+    const rows = railSteps(block);
+    return within(rows[rows.length - 1] as HTMLElement).getByRole("button", {
+      name: /Bash.*command-120$/,
+    });
+  };
+  const last = lastCommand();
   expect(last.getAttribute("aria-expanded")).toBe("true");
   await user.click(last);
   act(() => fold.focus());
@@ -1415,11 +1427,7 @@ it("keeps manual Bash and Read expansions when a 121-step rail remounts", async 
   expect(block.textContent).toContain("restored-read");
   await user.click(fold);
   expect(railSteps(block)).toHaveLength(4);
-  expect(
-    within(block)
-      .getByRole("button", { name: /Bash.*command-120$/ })
-      .getAttribute("aria-expanded"),
-  ).toBe("false");
+  expect(lastCommand().getAttribute("aria-expanded")).toBe("false");
   await user.click(fold);
   expect(block.textContent).toContain("restored-middle");
   await user.click(head);

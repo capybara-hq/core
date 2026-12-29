@@ -202,6 +202,245 @@ export class NetworkScopes {
       return undefined;
     }
   }
+  private assertTiming(timing: NetworkTiming, expiresAt: number): number {
+    const { receivedAt, wallAt, transportBoundMs } = timing;
+    const budget = expiresAt - wallAt;
+    if (
+      !Number.isFinite(receivedAt) ||
+      receivedAt < 0 ||
+      receivedAt > performance.now() ||
+      !Number.isSafeInteger(wallAt) ||
+      wallAt <= 0 ||
+      transportBoundMs !== 5000 ||
+      budget > SERVICE_NETWORK_MAX_LEASE_MS
+    ) {
+      invalid();
+    }
+    return budget;
+  }
+
+  private computeScopeDeadlines(
+    scopes: ServiceNetworkSnapshot["scopes"],
+    timing: NetworkTiming,
+    history: Record<string, [number, number]>,
+  ) {
+    const currentIds = new Set(scopes.map((s) => s.scopeId));
+    for (const id of Object.keys(history)) if (!currentIds.has(id)) history[id] = [0, 0];
+    const deadlines = new Map<string, Idle>();
+    const continuing = new Set<string>();
+    let refused = false;
+    for (const { conversationId, scopeId, idleExpiresAt } of scopes) {
+      const prior = history[scopeId];
+      const current = this.scopes.get(conversationId);
+      const old = current?.id === scopeId ? current.idle : undefined;
+      const d = deadline(idleExpiresAt, timing, prior, old);
+      if (old) continuing.add(scopeId);
+      if ((prior && prior[1] <= Date.now()) || remaining(d) <= 0) {
+        // Apply withdrawals even when another binding prevents publication.
+        history[scopeId] = [0, 0];
+        refused = true;
+        continue;
+      }
+      deadlines.set(scopeId, d);
+      // Do not persist an extension before exact daemon confirmation.
+      history[scopeId] = prior && prior[1] < d.wall ? prior : [d.issued, d.wall];
+    }
+    return { deadlines, continuing, refused };
+  }
+
+  private reconcileExistingScopes(
+    scopes: ServiceNetworkSnapshot["scopes"],
+    next: Map<string, ServiceNetworkSnapshot["scopes"][number]>,
+    deadlines: Map<string, Idle>,
+    timing: NetworkTiming,
+  ): void {
+    for (const [conversationId, current] of this.scopes) {
+      const replacement = next.get(conversationId);
+      if (replacement?.scopeId === current.id) {
+        if (current.hosts !== JSON.stringify([...replacement.hosts].sort())) invalid();
+        const d = deadlines.get(current.id);
+        if (!d) {
+          current.listener.close();
+          this.scopes.delete(conversationId);
+          continue;
+        }
+        current.idle = {
+          issued: current.idle.issued,
+          wall: Math.min(d.wall, current.idle.wall),
+          until: Math.min(d.until, current.idle.until),
+        };
+        current.listener.updatePorts(replacement.loopbackPorts ?? [], timing, false);
+        continue;
+      }
+      if (scopes.some((s) => s.scopeId === current.id)) invalid();
+      current.listener.close();
+      this.scopes.delete(conversationId);
+    }
+  }
+
+  private async openScopeListener(
+    conversationId: string,
+    scopeId: string,
+    hosts: string[],
+    idle: Idle,
+    continuing: ReadonlySet<string>,
+    open: (
+      hosts: string[],
+      live: () => boolean,
+      identity: (authority: string) => AccessIdentity,
+    ) => Promise<NetworkProxy>,
+  ): Promise<Scope> {
+    // A timer or an earlier await may have retired this very binding.
+    if (continuing.has(scopeId)) this.refuseBeforePublication();
+    // Only an observed idle rejection can excuse an open failure. A
+    // failed runtime or guard must still fence the entire generation.
+    let idleRejected = false;
+    let current: Scope | undefined;
+    const live = () => {
+      if (current) return this.active(conversationId, scopeId);
+      if (!this.live()) return false;
+      if (remaining(idle) <= 0) idleRejected = true;
+      return !idleRejected;
+    };
+    const refuseOpening = (): never => {
+      if (!this.live()) invalid();
+      // No listener was registered for this ID, so explicitly retire it.
+      this.pruneIdle([scopeId]);
+      this.refuseBeforePublication();
+    };
+    let listener: NetworkProxy;
+    try {
+      listener = await open(hosts, live, (authority) => {
+        const scope = this.scopes.get(conversationId);
+        if (!scope?.publication || !this.active(conversationId, scopeId)) invalid();
+        const hostIndex = scope.publication.hosts.indexOf(authority);
+        if (hostIndex < 0) invalid();
+        return { ...scope.publication.ack, scopeId, hostIndex };
+      });
+    } catch (error) {
+      if (idleRejected) refuseOpening();
+      throw error;
+    }
+    if (!live()) {
+      listener.close();
+      refuseOpening();
+    }
+    current = {
+      listener,
+      idle,
+      id: scopeId,
+      hosts: JSON.stringify([...hosts].sort()),
+    };
+    this.scopes.set(conversationId, current);
+    return current;
+  }
+
+  private async probeScopesReady(
+    dialLoopback: (port: number) => import("node:net").Socket,
+  ): Promise<void> {
+    const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(5000)]);
+    const probing = [...this.scopes.entries()];
+    // An expired listener can reject its own challenge. Settle all probes
+    // before reusing the survivors and require each live listener to pass.
+    const results = await Promise.allSettled(
+      probing.map(([, s]) => s.listener.ready(dialLoopback, signal)),
+    );
+    this.pruneIdle();
+    if (!this.live()) invalid();
+    for (const [i, [conversation, scope]] of probing.entries()) {
+      if (results[i]?.status !== "fulfilled" && this.scopes.get(conversation) === scope) invalid();
+    }
+  }
+
+  private commitPublishedScopes(
+    lease: Lease,
+    ack: ServiceNetworkAck,
+    deadlines: Map<string, Idle>,
+    history: Record<string, [number, number]>,
+    fence: Fence,
+    next: Map<string, ServiceNetworkSnapshot["scopes"][number]>,
+    timing: NetworkTiming,
+    expectedCount: number,
+  ): void {
+    this.pruneIdle();
+    if (!this.live() || !this.valid(lease) || this.scopes.size !== expectedCount) invalid();
+    let extended = false;
+    for (const [id, d] of deadlines) {
+      if (history[id]?.[0] !== d.issued || history[id]?.[1] !== d.wall) {
+        history[id] = [d.issued, d.wall];
+        extended = true;
+      }
+    }
+    if (extended) writePrivate(this.file, JSON.stringify(fence));
+    this.pruneIdle();
+    if (!this.live() || this.scopes.size !== expectedCount) invalid();
+    this.lease = lease;
+    for (const [conversation, scope] of this.scopes) {
+      const idle = deadlines.get(scope.id);
+      if (!idle || remaining(idle) <= 0) invalid();
+      scope.idle = idle;
+      scope.listener.updatePorts(next.get(conversation)?.loopbackPorts ?? [], timing, true);
+      scope.publication = { ack, hosts: next.get(conversation)?.hosts ?? [] };
+    }
+    this.pending = false;
+    this.watch();
+    if (!this.live() || this.scopes.size !== expectedCount) invalid();
+  }
+
+  private checkFloorReplay(
+    floor: Fence | undefined,
+    revision: number,
+    digest: string,
+    scopesLength: number,
+  ): ServiceNetworkAck | undefined {
+    // Stale or conflicting input cannot alter a confirmed lease or its original expiry.
+    if (!floor || revision > floor.revision) return undefined;
+    if (
+      revision !== floor.revision ||
+      floor.digest !== digest ||
+      revision !== this.confirmedRevision ||
+      scopesLength !== this.scopes.size ||
+      this.lease?.ack.revision !== revision ||
+      !(this.scopes.size ? this.live() : this.valid(this.lease))
+    ) {
+      invalid();
+    }
+    return this.lease.ack;
+  }
+
+  private async buildNetworkFrame(
+    scopes: ServiceNetworkSnapshot["scopes"],
+    ack: ServiceNetworkAck,
+    expiresAt: number,
+    history: Record<string, [number, number]>,
+    timing: NetworkTiming,
+    continuing: ReadonlySet<string>,
+    open: (
+      hosts: string[],
+      live: () => boolean,
+      identity: (authority: string) => AccessIdentity,
+    ) => Promise<NetworkProxy>,
+  ): Promise<ServiceNetworkEnvelope> {
+    const frame: ServiceNetworkEnvelope = { ...ack, kind: "network", expiresAt, scopes: [] };
+    for (const { conversationId, scopeId, hosts, idleExpiresAt } of scopes) {
+      // A new daemon may be confirming an extension of an existing ID.
+      // Its persisted earlier cutoff still applies throughout this handshake.
+      const prior = history[scopeId];
+      if (!prior) invalid();
+      const idle = deadline(prior[0], timing, prior);
+      const current =
+        this.scopes.get(conversationId) ??
+        (await this.openScopeListener(conversationId, scopeId, hosts, idle, continuing, open));
+      frame.scopes.push({
+        conversationId,
+        scopeId,
+        idleExpiresAt,
+        proxy: current.listener.proxy,
+      });
+    }
+    return frame;
+  }
+
   async sync(
     value: ServiceNetworkSnapshot,
     timing: NetworkTiming,
@@ -224,73 +463,32 @@ export class NetworkScopes {
       this.pending ||
       this.service !== service ||
       epoch !== this.epoch()
-    )
+    ) {
       invalid();
+    }
     this.pruneIdle();
     if (this.controller.signal.aborted) invalid();
     const digest = createHash("sha256").update(JSON.stringify(state)).digest("hex");
     const floor = this.floor(epoch);
-    // Stale or conflicting input cannot alter a confirmed lease or its original expiry.
-    if (floor && revision <= floor.revision) {
-      if (
-        revision !== floor.revision ||
-        floor.digest !== digest ||
-        revision !== this.confirmedRevision ||
-        scopes.length !== this.scopes.size ||
-        this.lease?.ack.revision !== revision ||
-        !(this.scopes.size ? this.live() : this.valid(this.lease))
-      )
-        invalid();
-      return this.lease.ack;
-    }
-    const { receivedAt, wallAt, transportBoundMs } = timing;
-    const budget = expiresAt - wallAt;
-    if (
-      !Number.isFinite(receivedAt) ||
-      receivedAt < 0 ||
-      receivedAt > performance.now() ||
-      !Number.isSafeInteger(wallAt) ||
-      wallAt <= 0 ||
-      transportBoundMs !== 5000 ||
-      budget > SERVICE_NETWORK_MAX_LEASE_MS
-    )
-      invalid();
+    const replayAck = this.checkFloorReplay(floor, revision, digest, scopes.length);
+    if (replayAck) return replayAck;
+    const budget = this.assertTiming(timing, expiresAt);
     const ack = { epoch, service, revision };
     const history = floor?.history ?? {};
-    const currentIds = new Set(scopes.map((s) => s.scopeId));
-    for (const id of Object.keys(history)) if (!currentIds.has(id)) history[id] = [0, 0];
-    const deadlines = new Map<string, Idle>();
-    const continuing = new Set<string>();
-    let refused = false;
-    for (const { conversationId, scopeId, idleExpiresAt } of scopes) {
-      const prior = history[scopeId];
-      const current = this.scopes.get(conversationId);
-      const old = current?.id === scopeId ? current.idle : undefined;
-      const d = deadline(idleExpiresAt, timing, prior, old);
-      if (old) continuing.add(scopeId);
-      if ((prior && prior[1] <= Date.now()) || remaining(d) <= 0) {
-        // Apply withdrawals even when another binding prevents publication.
-        history[scopeId] = [0, 0];
-        refused = true;
-        continue;
-      }
-      deadlines.set(scopeId, d);
-      // Do not persist an extension before exact daemon confirmation.
-      history[scopeId] = prior && prior[1] < d.wall ? prior : [d.issued, d.wall];
-    }
+    const { deadlines, continuing, refused } = this.computeScopeDeadlines(scopes, timing, history);
     if (Object.keys(history).length > MAX_IDS) {
       this.reset();
       invalid();
     }
-    const fence = { ...ack, digest, history };
+    const fence: Fence = { ...ack, digest, history };
     this.pending = true;
     try {
       writePrivate(this.file, JSON.stringify(fence));
-      const lease = {
+      const lease: Lease = {
         ack,
         expiresAt,
-        until: receivedAt + budget - transportBoundMs,
-        clockOffset: wallAt - receivedAt,
+        until: timing.receivedAt + budget - timing.transportBoundMs,
+        clockOffset: timing.wallAt - timing.receivedAt,
       };
       if (!this.valid(lease) || (this.scopes.size && !this.live())) invalid();
       // Keep the earlier deadline in force until the daemon confirms renewal.
@@ -305,105 +503,21 @@ export class NetworkScopes {
         : lease;
       this.watch();
       const next = new Map(scopes.map((s) => [s.conversationId, s]));
-      for (const [conversationId, current] of this.scopes) {
-        const replacement = next.get(conversationId);
-        if (replacement?.scopeId === current.id) {
-          if (current.hosts !== JSON.stringify([...replacement.hosts].sort())) invalid();
-          const d = deadlines.get(current.id);
-          if (!d) {
-            current.listener.close();
-            this.scopes.delete(conversationId);
-            continue;
-          }
-          current.idle = {
-            issued: current.idle.issued,
-            wall: Math.min(d.wall, current.idle.wall),
-            until: Math.min(d.until, current.idle.until),
-          };
-          current.listener.updatePorts(replacement.loopbackPorts ?? [], timing, false);
-          continue;
-        }
-        if (scopes.some((s) => s.scopeId === current.id)) invalid();
-        current.listener.close();
-        this.scopes.delete(conversationId);
-      }
+      this.reconcileExistingScopes(scopes, next, deadlines, timing);
       if (refused) this.refuseBeforePublication();
-      const frame: ServiceNetworkEnvelope = { ...ack, kind: "network", expiresAt, scopes: [] };
-      for (const { conversationId, scopeId, hosts, idleExpiresAt } of scopes) {
-        // A new daemon may be confirming an extension of an existing ID.
-        // Its persisted earlier cutoff still applies throughout this handshake.
-        const prior = history[scopeId];
-        if (!prior) invalid();
-        const idle = deadline(prior[0], timing, prior);
-        let current = this.scopes.get(conversationId);
-        if (!current) {
-          // A timer or an earlier await may have retired this very binding.
-          if (continuing.has(scopeId)) this.refuseBeforePublication();
-          // Only an observed idle rejection can excuse an open failure. A
-          // failed runtime or guard must still fence the entire generation.
-          let idleRejected = false;
-          const live = () => {
-            if (current) return this.active(conversationId, scopeId);
-            if (!this.live()) return false;
-            if (remaining(idle) <= 0) idleRejected = true;
-            return !idleRejected;
-          };
-          const refuseOpening = (): never => {
-            if (!this.live()) invalid();
-            // No listener was registered for this ID, so explicitly retire it.
-            this.pruneIdle([scopeId]);
-            this.refuseBeforePublication();
-          };
-          let listener: NetworkProxy;
-          try {
-            listener = await open(hosts, live, (authority) => {
-              const scope = this.scopes.get(conversationId);
-              if (!scope?.publication || !this.active(conversationId, scopeId)) invalid();
-              const hostIndex = scope.publication.hosts.indexOf(authority);
-              if (hostIndex < 0) invalid();
-              return { ...scope.publication.ack, scopeId, hostIndex };
-            });
-          } catch (error) {
-            if (idleRejected) refuseOpening();
-            throw error;
-          }
-          if (!live()) {
-            listener.close();
-            refuseOpening();
-          }
-          current = {
-            listener,
-            idle,
-            id: scopeId,
-            hosts: JSON.stringify([...hosts].sort()),
-          };
-          this.scopes.set(conversationId, current);
-        }
-        frame.scopes.push({
-          conversationId,
-          scopeId,
-          idleExpiresAt,
-          proxy: current.listener.proxy,
-        });
-      }
+      const frame = await this.buildNetworkFrame(
+        scopes,
+        ack,
+        expiresAt,
+        history,
+        timing,
+        continuing,
+        open,
+      );
       this.watch();
       if (!this.live()) invalid();
       if (this.scopes.size !== scopes.length) this.refuseBeforePublication();
-      if (dialLoopback && scopes.length) {
-        const signal = AbortSignal.any([this.controller.signal, AbortSignal.timeout(5000)]);
-        const probing = [...this.scopes.entries()];
-        // An expired listener can reject its own challenge. Settle all probes
-        // before reusing the survivors and require each live listener to pass.
-        const results = await Promise.allSettled(
-          probing.map(([, s]) => s.listener.ready(dialLoopback, signal)),
-        );
-        this.pruneIdle();
-        if (!this.live()) invalid();
-        for (const [i, [conversation, scope]] of probing.entries()) {
-          if (results[i]?.status !== "fulfilled" && this.scopes.get(conversation) === scope)
-            invalid();
-        }
-      }
+      if (dialLoopback && scopes.length) await this.probeScopesReady(dialLoopback);
       const beforeSend = () => {
         this.pruneIdle();
         if (!this.live()) invalid();
@@ -414,29 +528,16 @@ export class NetworkScopes {
         await publish(frame, this.controller.signal, beforeSend),
         ack,
       );
-      this.pruneIdle();
-      if (!this.live() || !this.valid(lease) || this.scopes.size !== scopes.length) invalid();
-      let extended = false;
-      for (const [id, d] of deadlines) {
-        if (history[id]?.[0] !== d.issued || history[id]?.[1] !== d.wall) {
-          history[id] = [d.issued, d.wall];
-          extended = true;
-        }
-      }
-      if (extended) writePrivate(this.file, JSON.stringify(fence));
-      this.pruneIdle();
-      if (!this.live() || this.scopes.size !== scopes.length) invalid();
-      this.lease = lease;
-      for (const [conversation, scope] of this.scopes) {
-        const idle = deadlines.get(scope.id);
-        if (!idle || remaining(idle) <= 0) invalid();
-        scope.idle = idle;
-        scope.listener.updatePorts(next.get(conversation)?.loopbackPorts ?? [], timing, true);
-        scope.publication = { ack, hosts: next.get(conversation)?.hosts ?? [] };
-      }
-      this.pending = false;
-      this.watch();
-      if (!this.live() || this.scopes.size !== scopes.length) invalid();
+      this.commitPublishedScopes(
+        lease,
+        ack,
+        deadlines,
+        history,
+        fence,
+        next,
+        timing,
+        scopes.length,
+      );
       this.confirmedRevision = revision;
       return receipt;
     } catch (error) {

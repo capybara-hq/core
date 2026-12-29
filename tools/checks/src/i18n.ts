@@ -274,6 +274,12 @@ export function checkDesignI18n(file: string): Finding[] {
  * checked (a template's interpolations are not text); test files are skipped. A `zh:` value that is
  * not a literal (a variable, a call) is not text here and is skipped.
  */
+function propertyKeyName(key: Node): unknown {
+  if (key.type === "Identifier") return key.name;
+  if (key.type === "Literal") return key.value;
+  return "";
+}
+
 export function checkSourceZh(dirs: string[]): Finding[] {
   const findings: Finding[] = [];
   for (const dir of dirs) {
@@ -286,9 +292,7 @@ export function checkSourceZh(dirs: string[]): Finding[] {
       }
       walk(parsed.program, (n: Node) => {
         if (n.type !== "Property" || n.computed === true) return;
-        const key = n.key as Node;
-        const name = key.type === "Identifier" ? key.name : key.type === "Literal" ? key.value : "";
-        if (name !== "zh") return;
+        if (propertyKeyName(n.key as Node) !== "zh") return;
         const value = n.value as Node;
         let text: string | undefined;
         if (value.type === "Literal" && typeof value.value === "string") text = value.value;
@@ -453,6 +457,117 @@ function auditAreaKeys(program: Node): Map<string, number> {
   return keys;
 }
 
+interface TranslatorCallSite {
+  name: string;
+  method: string | null;
+  key: string;
+  at: number;
+}
+
+function parseTranslatorCallSite(n: Node): TranslatorCallSite | undefined {
+  const callee = n.callee as Node;
+  let name: string | undefined;
+  let method: string | null = null;
+  if (callee.type === "Identifier") {
+    name = callee.name as string;
+  } else if (
+    callee.type === "MemberExpression" &&
+    callee.computed !== true &&
+    (callee.object as Node).type === "Identifier" &&
+    (callee.property as Node).type === "Identifier"
+  ) {
+    name = (callee.object as Node).name as string;
+    method = (callee.property as Node).name as string;
+  }
+  const key = stringValue((n.arguments as Node[])[0]);
+  if (name === undefined || key === undefined) return undefined;
+  return { name, method, key, at: n.start };
+}
+
+function collectTranslatorsAndCalls(program: Node): {
+  translators: Translator[];
+  calls: TranslatorCallSite[];
+} {
+  const translators: Translator[] = [];
+  const calls: TranslatorCallSite[] = [];
+  const scopes: [number, number][] = [[program.start, program.end]];
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node !== "object" || node === null || typeof (node as Node).type !== "string") {
+      return;
+    }
+    const n = node as Node;
+    const isFunction = FUNCTION_TYPES.has(n.type);
+    if (isFunction) scopes.push([n.start, n.end]);
+    if (n.type === "VariableDeclarator" && (n.id as Node).type === "Identifier") {
+      const call = translatorCall(n.init as Node | null);
+      const namespace = call && namespaceOf(call);
+      if (namespace !== undefined) {
+        translators.push({
+          name: (n.id as Node).name as string,
+          namespace,
+          scope: scopes[scopes.length - 1] as [number, number],
+        });
+      }
+    }
+    if (n.type === "CallExpression") {
+      const site = parseTranslatorCallSite(n);
+      if (site) calls.push(site);
+    }
+    for (const [k, v] of Object.entries(n)) {
+      if (k === "type" || k === "start" || k === "end") continue;
+      if (typeof v === "object" && v !== null) visit(v);
+    }
+    if (isFunction) scopes.pop();
+  };
+  visit(program);
+  return { translators, calls };
+}
+
+function checkWebFileI18nKeys(
+  file: string,
+  srcDir: string,
+  leaves: Set<string>,
+  groups: Set<string>,
+  findings: Finding[],
+): void {
+  const parsed = parseFile(file);
+  if (isParseError(parsed)) {
+    findings.push(parsed);
+    return;
+  }
+  if (file === join(srcDir, "lib/audit-actions.ts")) {
+    for (const [key, at] of auditAreaKeys(parsed.program)) {
+      if (leaves.has(key)) continue;
+      findings.push({
+        file,
+        line: parsed.lineOf(at),
+        rule: "i18n-unknown-key",
+        message: `${key} is not in ${BASE}: add the audit area label to zh.json and en.json`,
+      });
+    }
+  }
+  const { translators, calls } = collectTranslatorsAndCalls(parsed.program);
+  for (const c of calls) {
+    if (c.method !== null && !["rich", "markup", "raw"].includes(c.method)) continue;
+    const binding = translators
+      .filter((t) => t.name === c.name && t.scope[0] <= c.at && c.at <= t.scope[1])
+      .sort((a, b) => a.scope[1] - a.scope[0] - (b.scope[1] - b.scope[0]))[0];
+    if (binding === undefined) continue;
+    const full = binding.namespace === "" ? c.key : `${binding.namespace}.${c.key}`;
+    if (leaves.has(full) || (c.method === "raw" && groups.has(full))) continue;
+    findings.push({
+      file,
+      line: parsed.lineOf(c.at),
+      rule: "i18n-unknown-key",
+      message: `${full} is not in ${BASE}${groups.has(full) ? " (it is a group, not a message)" : ""}: add it to zh.json and en.json, or fix the key`,
+    });
+  }
+}
+
 /**
  * `i18n-unknown-key`: every static key a web translator is called with exists in the messages.
  * A translator is a variable bound to `useTranslations(ns)` / `await getTranslations(ns)` (a
@@ -476,86 +591,7 @@ export function checkWebI18nKeys(srcDir: string, messagesDir: string): Finding[]
   const findings: Finding[] = [];
   for (const f of listSourceFiles(srcDir)) {
     if (f.isTest) continue;
-    const parsed = parseFile(f.file);
-    if (isParseError(parsed)) {
-      findings.push(parsed);
-      continue;
-    }
-    if (f.file === join(srcDir, "lib/audit-actions.ts")) {
-      for (const [key, at] of auditAreaKeys(parsed.program)) {
-        if (leaves.has(key)) continue;
-        findings.push({
-          file: f.file,
-          line: parsed.lineOf(at),
-          rule: "i18n-unknown-key",
-          message: `${key} is not in ${BASE}: add the audit area label to zh.json and en.json`,
-        });
-      }
-    }
-    const translators: Translator[] = [];
-    const calls: { name: string; method: string | null; key: string; at: number }[] = [];
-    const scopes: [number, number][] = [[parsed.program.start, parsed.program.end]];
-    const visit = (node: unknown): void => {
-      if (Array.isArray(node)) {
-        for (const item of node) visit(item);
-        return;
-      }
-      if (typeof node !== "object" || node === null || typeof (node as Node).type !== "string") {
-        return;
-      }
-      const n = node as Node;
-      const isFunction = FUNCTION_TYPES.has(n.type);
-      if (isFunction) scopes.push([n.start, n.end]);
-      if (n.type === "VariableDeclarator" && (n.id as Node).type === "Identifier") {
-        const call = translatorCall(n.init as Node | null);
-        const namespace = call && namespaceOf(call);
-        if (namespace !== undefined) {
-          translators.push({
-            name: (n.id as Node).name as string,
-            namespace,
-            scope: scopes[scopes.length - 1] as [number, number],
-          });
-        }
-      }
-      if (n.type === "CallExpression") {
-        const callee = n.callee as Node;
-        let name: string | undefined;
-        let method: string | null = null;
-        if (callee.type === "Identifier") name = callee.name as string;
-        else if (
-          callee.type === "MemberExpression" &&
-          callee.computed !== true &&
-          (callee.object as Node).type === "Identifier" &&
-          (callee.property as Node).type === "Identifier"
-        ) {
-          name = (callee.object as Node).name as string;
-          method = (callee.property as Node).name as string;
-        }
-        const key = stringValue((n.arguments as Node[])[0]);
-        if (name !== undefined && key !== undefined) calls.push({ name, method, key, at: n.start });
-      }
-      for (const [k, v] of Object.entries(n)) {
-        if (k === "type" || k === "start" || k === "end") continue;
-        if (typeof v === "object" && v !== null) visit(v);
-      }
-      if (isFunction) scopes.pop();
-    };
-    visit(parsed.program);
-    for (const c of calls) {
-      if (c.method !== null && !["rich", "markup", "raw"].includes(c.method)) continue;
-      const binding = translators
-        .filter((t) => t.name === c.name && t.scope[0] <= c.at && c.at <= t.scope[1])
-        .sort((a, b) => a.scope[1] - a.scope[0] - (b.scope[1] - b.scope[0]))[0];
-      if (binding === undefined) continue;
-      const full = binding.namespace === "" ? c.key : `${binding.namespace}.${c.key}`;
-      if (leaves.has(full) || (c.method === "raw" && groups.has(full))) continue;
-      findings.push({
-        file: f.file,
-        line: parsed.lineOf(c.at),
-        rule: "i18n-unknown-key",
-        message: `${full} is not in ${BASE}${groups.has(full) ? " (it is a group, not a message)" : ""}: add it to zh.json and en.json, or fix the key`,
-      });
-    }
+    checkWebFileI18nKeys(f.file, srcDir, leaves, groups, findings);
   }
   return findings;
 }

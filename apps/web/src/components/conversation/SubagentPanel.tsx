@@ -64,14 +64,12 @@ export function SubagentPanel(p: SubagentPanelProps) {
   const t = useTranslations("subagents.view");
   // The child's row (the record shares it): only a child of this conversation opens.
   const row = useQuery({ ...conversationQuery(p.orgId, p.subagentId), retry: false });
-  const check: "pending" | "ok" | "failed" =
-    row.data !== undefined
-      ? row.data.parentConversationId === p.parentId
-        ? "ok"
-        : "failed"
-      : row.error !== null
-        ? "failed"
-        : "pending";
+  let check: "pending" | "ok" | "failed" = "pending";
+  if (row.data !== undefined) {
+    check = row.data.parentConversationId === p.parentId ? "ok" : "failed";
+  } else if (row.error !== null) {
+    check = "failed";
+  }
   if (check === "ok") return <ChildRecord {...p} />;
   return (
     <RightPanel
@@ -83,6 +81,41 @@ export function SubagentPanel(p: SubagentPanelProps) {
       state={check === "failed" ? "failed" : "loading"}
       failure={{ name: t("title"), reason: t("loadFailed") }}
     />
+  );
+}
+
+function contextPercentOf(
+  events: readonly ConversationEvent[],
+  contextWindowOf: (m: ModelRef) => number | undefined,
+): number | null {
+  const usage = latestUsage(events);
+  if (!usage) return null;
+  const window_ = contextWindowOf({ provider: usage.provider, model: usage.model });
+  if (!window_ || window_ <= 0) return null;
+  return Math.round((usedTokens(usage) / window_) * 100);
+}
+
+function renderChildMeta(params: {
+  ms: number | undefined;
+  waitingFor: Parameters<typeof subagentWaitingLabel>[0] | null;
+  locale: "zh" | "en";
+  duration: string;
+  contextText: string | null;
+  running: boolean;
+}) {
+  const { ms, waitingFor, locale, duration, contextText, running } = params;
+  if (ms === undefined) return contextText ?? undefined;
+  if (waitingFor !== null) {
+    // waiting for a person: the waiting word instead of the spinner, the time stopped
+    const suffix = contextText === null ? "" : ` · ${contextText}`;
+    return `${subagentWaitingLabel(waitingFor, locale)} · ${duration}${suffix}`;
+  }
+  return (
+    <>
+      {running ? <Spinner /> : null}
+      {duration}
+      {contextText === null ? null : ` · ${contextText}`}
+    </>
   );
 }
 
@@ -133,35 +166,25 @@ function ChildRecord({
   const duration =
     ms === undefined ? "" : formatDuration(ms, locale, { live: stats.endedAt === null });
   const waitingFor = child.waiting ? stats.waitingFor : null;
-  const usage = latestUsage(child.events);
-  const window_ = usage
-    ? contextWindowOf({ provider: usage.provider, model: usage.model })
-    : undefined;
-  const pct =
-    usage && window_ && window_ > 0 ? Math.round((usedTokens(usage) / window_) * 100) : null;
+  const pct = contextPercentOf(child.events, contextWindowOf);
   // the context used joins the head's meta (no footer: layered shell spec §6)
   const contextText = pct === null ? null : tc("contextPct", { n: pct });
   const title = description || started?.agentType || t("title");
   // an org agent (not a template): its name links to the agent's page
   const orgAgentId = started?.template.source === "agent" ? started.template.id : undefined;
+  const meta = renderChildMeta({
+    ms,
+    waitingFor,
+    locale,
+    duration,
+    contextText,
+    running: child.running,
+  });
   return (
     <RightPanel
       title={title}
       onBack={onBack}
-      meta={
-        ms === undefined ? (
-          (contextText ?? undefined)
-        ) : waitingFor !== null ? (
-          // waiting for a person: the waiting word instead of the spinner, the time stopped
-          `${subagentWaitingLabel(waitingFor, locale)} · ${duration}${contextText === null ? "" : ` · ${contextText}`}`
-        ) : (
-          <>
-            {child.running ? <Spinner /> : null}
-            {duration}
-            {contextText === null ? null : ` · ${contextText}`}
-          </>
-        )
-      }
+      meta={meta}
       actions={
         active ? (
           <Button aria-label={t("stop")} onClick={child.stop} disabled={child.stopping}>

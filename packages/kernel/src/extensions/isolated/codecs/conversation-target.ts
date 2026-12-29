@@ -1,6 +1,5 @@
 import type {
   CodecHandleId,
-  ConversationTarget,
   ConversationTargetCall,
   DevicePersonHandle,
 } from "@capybara-hq/plugin-sdk";
@@ -8,9 +7,10 @@ import { type MirrorScope, withMirrorScope } from "../../../conversations/extern
 import { personOf } from "../../../device-access/person-handles.js";
 import { IsolatedRpcError } from "../rpc-frame.js";
 import type { CodecInvocation, CodecScope } from "./index.js";
+import type { TargetMethod } from "./target-wire.js";
 
 type Invocation = CodecInvocation<unknown, unknown>;
-type Delivery = Exclude<keyof ConversationTarget, "targets">;
+type Delivery = Exclude<TargetMethod, "targets">;
 export type TargetDispatch =
   | { method: "targets"; args: ConversationTargetCall }
   | {
@@ -31,7 +31,7 @@ function refuse(): never {
 
 class PersonReference {
   constructor(
-    readonly method: keyof ConversationTarget,
+    readonly method: TargetMethod,
     readonly person: DevicePersonHandle,
     readonly authority: Authority,
   ) {}
@@ -107,7 +107,7 @@ export function resolveTargetPerson(
   codec: Invocation,
   requester: CodecScope,
   extension: string,
-  method: keyof ConversationTarget,
+  method: TargetMethod,
   id: string,
   deviceId: string,
 ): DevicePersonHandle {

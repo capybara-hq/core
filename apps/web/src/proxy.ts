@@ -109,6 +109,112 @@ function withCookies(res: NextResponse, setCookies: readonly string[]): NextResp
  * `/api/*`, `/plugin-ui/*`, `/_next/*`, `/dev/ui/*`, `/icon.svg`, `/manifest.webmanifest`,
  * `/icon-512.png` and `/icon-maskable-512.png` never come here (`config`).
  */
+type ProxySessionResult =
+  | { earlyResponse: NextResponse }
+  | {
+      earlyResponse: null;
+      signedIn: boolean;
+      sessionToken: string | undefined;
+      unavailable: boolean;
+    };
+
+async function resolveProxySession(
+  req: NextRequest,
+  headers: Headers,
+  pairs: [string, string][],
+  setCookies: string[],
+): Promise<ProxySessionResult> {
+  const hasRetry = pairs.some(([n]) => n === RETRY_COOKIE);
+  const accessToken = cookieValue(pairs, ACCESS_COOKIE);
+  const signedIn = accessToken !== undefined;
+  const refreshToken = cookieValue(pairs, REFRESH_COOKIE);
+  // Renew without cap_at, and also when cap_at outlived its token or is about to expire.
+  const renew =
+    refreshToken !== undefined &&
+    (accessToken === undefined || accessTokenExpiresSoon(accessToken, Date.now()));
+
+  if (!renew) {
+    if (signedIn && hasRetry) setCookies.push(RETRY_CLEAR);
+    return { earlyResponse: null, signedIn, sessionToken: accessToken, unavailable: false };
+  }
+
+  const renewal = await renewSession(refreshToken, {
+    peer: trustedPeer(req.headers),
+    userAgent: req.headers.get("user-agent") ?? undefined,
+  });
+  switch (renewal.kind) {
+    case "renewed": {
+      const rt = setCookieValue(renewal.setCookies, REFRESH_COOKIE) ?? refreshToken;
+      headers.set(
+        "cookie",
+        withSession(pairs, [
+          [ACCESS_COOKIE, renewal.accessToken],
+          [REFRESH_COOKIE, rt],
+        ]),
+      );
+      setCookies.push(...renewal.setCookies);
+      if (hasRetry) setCookies.push(RETRY_CLEAR);
+      return {
+        earlyResponse: null,
+        signedIn: true,
+        sessionToken: renewal.accessToken,
+        unavailable: false,
+      };
+    }
+    case "race":
+      // Another web replica rotated the token; the browser holds its cookies by now. Retry once.
+      // With the marker: give up, keeping an expiring cap_at if there is one.
+      if (!hasRetry) {
+        return { earlyResponse: withCookies(NextResponse.redirect(req.nextUrl, 307), [RETRY_SET]) };
+      }
+      return { earlyResponse: null, signedIn, sessionToken: accessToken, unavailable: false };
+    case "invalid": {
+      const rest = withSession(pairs, []);
+      if (rest === "") headers.delete("cookie");
+      else headers.set("cookie", rest);
+      // the kernel's clears carry its Secure attribute and the legacy-path cap_rt; ours are a fallback
+      setCookies.push(...(renewal.setCookies.length > 0 ? renewal.setCookies : SESSION_CLEARS));
+      return { earlyResponse: null, signedIn: false, sessionToken: undefined, unavailable: false };
+    }
+    case "unavailable":
+      // An expiring cap_at still carries the request; without one the page renders "unavailable".
+      if (!signedIn) {
+        headers.set(SESSION_STATE_HEADER, "unavailable");
+        return {
+          earlyResponse: null,
+          signedIn: false,
+          sessionToken: accessToken,
+          unavailable: true,
+        };
+      }
+      return { earlyResponse: null, signedIn, sessionToken: accessToken, unavailable: false };
+  }
+}
+
+function maybeMarkNewSignIn(
+  req: NextRequest,
+  pathname: string,
+  sessionToken: string | undefined,
+  pairs: [string, string][],
+  headers: Headers,
+  setCookies: string[],
+): void {
+  if (
+    sessionToken === undefined ||
+    req.method !== "GET" ||
+    isPublicPath(pathname) ||
+    !isDocumentRequest(req.headers) ||
+    clientScopeOf(pathname) !== "org"
+  ) {
+    return;
+  }
+  const marker = signInMarker(sessionToken);
+  if (marker !== null && cookieValue(pairs, SIGN_IN_SEEN_COOKIE) !== marker) {
+    headers.set(SIGN_IN_HEADER, "new");
+    setCookies.push(signInSeenCookie(marker, req.nextUrl.protocol === "https:"));
+  }
+}
+
 export default async function proxy(req: NextRequest): Promise<NextResponse> {
   const { pathname, search } = req.nextUrl;
   if (isNativeFormPost(req)) return asNext(req, await handleFormPost(req, pathname, search));
@@ -147,68 +253,11 @@ export default async function proxy(req: NextRequest): Promise<NextResponse> {
   if (safeCookie !== null) setCookies.push(safeCookie);
 
   const pairs = parseCookies(req.headers.get("cookie"));
-  const hasRetry = pairs.some(([n]) => n === RETRY_COOKIE);
-  const accessToken = cookieValue(pairs, ACCESS_COOKIE);
-  let signedIn = accessToken !== undefined;
-  // The access token the forwarded request carries (the renewed one after a renewal).
-  let sessionToken = accessToken;
-  let unavailable = false;
-  const refreshToken = cookieValue(pairs, REFRESH_COOKIE);
-  // Renew without cap_at, and also when cap_at outlived its token or is about to expire.
-  const renew =
-    refreshToken !== undefined &&
-    (accessToken === undefined || accessTokenExpiresSoon(accessToken, Date.now()));
-
-  if (!renew) {
-    if (signedIn && hasRetry) setCookies.push(RETRY_CLEAR);
-  } else {
-    const renewal = await renewSession(refreshToken, {
-      peer: trustedPeer(req.headers),
-      userAgent: req.headers.get("user-agent") ?? undefined,
-    });
-    switch (renewal.kind) {
-      case "renewed": {
-        const rt = setCookieValue(renewal.setCookies, REFRESH_COOKIE) ?? refreshToken;
-        headers.set(
-          "cookie",
-          withSession(pairs, [
-            [ACCESS_COOKIE, renewal.accessToken],
-            [REFRESH_COOKIE, rt],
-          ]),
-        );
-        setCookies.push(...renewal.setCookies);
-        if (hasRetry) setCookies.push(RETRY_CLEAR);
-        signedIn = true;
-        sessionToken = renewal.accessToken;
-        break;
-      }
-      case "race":
-        // Another web replica rotated the token; the browser holds its cookies by now. Retry once.
-        // With the marker: give up, keeping an expiring cap_at if there is one.
-        if (!hasRetry) return withCookies(NextResponse.redirect(req.nextUrl, 307), [RETRY_SET]);
-        break;
-      case "invalid": {
-        const rest = withSession(pairs, []);
-        if (rest === "") headers.delete("cookie");
-        else headers.set("cookie", rest);
-        // the kernel's clears carry its Secure attribute and the legacy-path cap_rt; ours are a fallback
-        setCookies.push(...(renewal.setCookies.length > 0 ? renewal.setCookies : SESSION_CLEARS));
-        signedIn = false;
-        sessionToken = undefined;
-        break;
-      }
-      case "unavailable":
-        // An expiring cap_at still carries the request; without one the page renders "unavailable".
-        if (!signedIn) {
-          headers.set(SESSION_STATE_HEADER, "unavailable");
-          unavailable = true;
-        }
-        break;
-    }
-  }
+  const session = await resolveProxySession(req, headers, pairs, setCookies);
+  if (session.earlyResponse !== null) return session.earlyResponse;
 
   // The sign-in gate: an optimistic cookie check; server components still verify the session.
-  if (!signedIn && !unavailable && !isPublicPath(pathname)) {
+  if (!session.signedIn && !session.unavailable && !isPublicPath(pathname)) {
     const to =
       (await serverNeedsSetup()) === true ? "/setup" : loginPathFor(`${pathname}${search}`);
     return withCookies(NextResponse.redirect(new URL(to, req.nextUrl), 307), setCookies);
@@ -216,19 +265,7 @@ export default async function proxy(req: NextRequest): Promise<NextResponse> {
 
   // The first workspace document of this sign-in: only documents of the workspace (the admin
   // console loads no org client code), so the sign-in stays new until the workspace renders.
-  if (
-    sessionToken !== undefined &&
-    req.method === "GET" &&
-    !isPublicPath(pathname) &&
-    isDocumentRequest(req.headers) &&
-    clientScopeOf(pathname) === "org"
-  ) {
-    const marker = signInMarker(sessionToken);
-    if (marker !== null && cookieValue(pairs, SIGN_IN_SEEN_COOKIE) !== marker) {
-      headers.set(SIGN_IN_HEADER, "new");
-      setCookies.push(signInSeenCookie(marker, req.nextUrl.protocol === "https:"));
-    }
-  }
+  maybeMarkNewSignIn(req, pathname, session.sessionToken, pairs, headers, setCookies);
 
   const res = NextResponse.next({ request: { headers } });
   res.headers.set(CSP_HEADER, policy);

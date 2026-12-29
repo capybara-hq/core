@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { Inject, Injectable, Optional } from "@nestjs/common";
-import { type ExpressionBuilder, sql } from "kysely";
+import { sql } from "kysely";
 import { ConversationAccess } from "../conversations/access.js";
-import { ConversationFiles, FILE_VERSIONS_MAX } from "../conversations/files.js";
-import type { FileShareRevokeReason, KernelDatabase } from "../db/kernel-schema.js";
+import { ConversationFiles } from "../conversations/files.js";
+import type { FileShareRevokeReason } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
-import { type BlobRef, BlobsService } from "../files/blobs.service.js";
+import { BlobsService } from "../files/blobs.service.js";
 import { ReferencedFiles } from "../files/referenced-files.js";
-import { avatarColumns, personAvatarUrl } from "../identity/account-avatar.js";
 import { audit } from "../identity/audit.js";
 import { KernelConfigService } from "../infra/config/kernel-config.service.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
@@ -21,7 +20,6 @@ import { OrgLock } from "../orgs/org-lock.js";
 import { can } from "../orgs/roles.js";
 import { parseOrgSettings, readStoredOrgSettings } from "../orgs/settings.service.js";
 import { UUID_RE } from "../ui/registry.js";
-import { creatorStillHasAccess, shareSourceOk } from "./liveness.js";
 import {
   type ExternalSharingState,
   effectiveExternalSharing,
@@ -29,6 +27,44 @@ import {
   readShareMaxExpiry,
 } from "./settings.js";
 import { newShareCode } from "./share-code.js";
+import {
+  buildShareViewsQuery,
+  findNextShareVersion,
+  lockShareFile,
+  toShareView,
+  type ViewRow,
+} from "./shares-queries.js";
+import {
+  CODE_ATTEMPTS,
+  conversationNotFound,
+  expiryTooLong,
+  externalNotAllowed,
+  fileNotFound,
+  fileUnavailable,
+  guestCannotShare,
+  isCodeConflict,
+  notExpired,
+  notFound,
+  REFRESH_LOCK_TTL_MS,
+  REFRESH_LOCK_WAIT_MS,
+  SHARE_RECENT_DAYS,
+  SHARES_LIST_MAX,
+  type ShareActor,
+  type ShareAnchor,
+  type SharePolicy,
+  type ShareSource,
+  type ShareState,
+  type ShareView,
+} from "./shares-types.js";
+
+export {
+  SHARE_RECENT_DAYS,
+  SHARES_LIST_MAX,
+  type ShareActor,
+  type SharePolicy,
+  type ShareState,
+  type ShareView,
+};
 
 /**
  * Shares of files (file sharing spec §1, §2; file library spec §6): a share is a frozen snapshot of
@@ -39,125 +75,6 @@ import { newShareCode } from "./share-code.js";
  * null); either names the library file it came from (`source_file_id`). Nothing is held in process
  * memory; every read is live.
  */
-
-/**
- * `live`: opens now. `suspended`: not revoked or expired, but it does not open now: an external
- * share while external sharing is off for the org, or its creator lost access to the file.
- */
-export type ShareState = "live" | "expired" | "revoked" | "suspended";
-
-export interface ShareView {
-  id: string;
-  code: string;
-  /**
-   * The absolute link people open, `<http.publicUrl>/s/<code>`; null when `http.publicUrl` is not
-   * set (the web builds it from its own origin then).
-   */
-  url: string | null;
-  audience: "internal" | "external";
-  conversationId: string | null;
-  fileId: string;
-  sourcePath: string | null;
-  name: string;
-  contentType: string;
-  size: number;
-  generation: number;
-  createdBy: { id: string; displayName: string; avatarUrl: string | null };
-  createdAt: string;
-  expiresAt: string | null;
-  lastOpenedAt: string | null;
-  state: ShareState;
-  revokedAt: string | null;
-  revokeReason: string | null;
-  /**
-   * The creator has a newer ready version of the snapshot's file (same source conversation and
-   * `sourcePath`; refresh offered). In the per-file lists only a version whose bytes are still
-   * stored counts; in the org and personal lists the file rows alone decide (no storage reads).
-   */
-  newerVersion: boolean;
-}
-
-/** What the share dialog may offer: the effective external switch and the expiry maximum. */
-export interface SharePolicy {
-  external: ExternalSharingState;
-  maxExpiryDays: number;
-}
-
-/** Who acts: a personal token's id for the audit, and the Platform tool's audit detail. */
-export interface ShareActor {
-  tokenId?: string | undefined;
-  auditDetail?: Record<string, unknown> | undefined;
-}
-
-/** Revoked or expired shares stay in the lists this long (the "recent" section). */
-export const SHARE_RECENT_DAYS = 7;
-/** The most shares one list returns (newest first). */
-export const SHARES_LIST_MAX = 500;
-/** Attempts at a unique code before giving up (a collision is ~2^-59 per pair). */
-const CODE_ATTEMPTS = 3;
-/** The refresh lock's lifetime without renewal. */
-const REFRESH_LOCK_TTL_MS = 30_000;
-/** How long a refresh waits for another refresh of the same share. */
-const REFRESH_LOCK_WAIT_MS = 10_000;
-
-const notFound = () => new ApiError("share.not_found", "Share not found");
-const fileUnavailable = (message = "The file is no longer available, so it cannot be shared") =>
-  new ApiError("share.file_unavailable", message);
-const conversationNotFound = () => new ApiError("conversation.not_found", "Conversation not found");
-const fileNotFound = () => new ApiError("file.not_found", "File not found");
-const guestCannotShare = () =>
-  new ApiError(
-    "member.anonymous_guest",
-    "The anonymous guest of an organization cannot share files: sign in with your own account to share a file",
-  );
-
-const externalNotAllowed = (state: ExternalSharingState): ApiError =>
-  new ApiError(
-    "share.external_not_allowed",
-    state === "platform_denied"
-      ? "External sharing is not allowed on this platform; a super admin must allow it first, then an org admin must turn it on in the organization settings."
-      : "External sharing is off in this organization; an org admin can turn it on in the organization settings.",
-  );
-
-const expiryTooLong = (max: number): ApiError =>
-  new ApiError(
-    "share.expiry_too_long",
-    `An external share must expire within ${max} day${max === 1 ? "" : "s"}; pick a shorter expiry.`,
-  );
-
-/** Whether `e` is the unique violation of `file_shares.code`. */
-const isCodeConflict = (e: unknown): boolean =>
-  typeof e === "object" &&
-  e !== null &&
-  (e as { code?: unknown }).code === "23505" &&
-  (e as { constraint?: unknown }).constraint === "file_shares_code_key";
-
-/** Not expired now (never-expiring included). */
-const notExpired = (eb: ExpressionBuilder<KernelDatabase, "file_shares">) =>
-  eb.or([eb("expires_at", "is", null), eb("expires_at", ">", sql<Date>`now()`)]);
-
-const iso = (d: Date | null): string | null => (d === null ? null : d.toISOString());
-
-/** The file a share snapshots: its row and its blob (read after the viewer's checks). */
-interface ShareSource {
-  id: string;
-  name: string;
-  contentType: string;
-  /** The version group of a delivered file; null for an upload. */
-  sourcePath: string | null;
-  blob: BlobRef;
-}
-
-/** What {@link SharesService.nextVersion} needs of a share. */
-interface ShareAnchor {
-  id: string;
-  file_id: string;
-  source_file_id: string | null;
-  source_path: string | null;
-  conversation_id: string | null;
-  created_by: string;
-}
-
 @Injectable()
 export class SharesService {
   constructor(
@@ -284,7 +201,7 @@ export class SharesService {
    * again. Either kind locks the file row `FOR SHARE` while it is the creator's and `ready` (a
    * concurrent delete waits and then revokes this share too) and the blob through
    * `BlobsService.lockReady` (a blob a deletion claimed is never pointed at again); a file deleted
-   * or bytes claimed meanwhile → `share.file_unavailable`. Internal: called by {@link create} and
+   * or bytes claimed meanwhile -> `share.file_unavailable`. Internal: called by {@link create} and
    * {@link createForFile} only.
    */
   @Transactional()
@@ -418,9 +335,9 @@ export class SharesService {
   }
 
   /**
-   * The row move of a refresh: generation `from` → `from + 1` pointing at `next`'s file and blob
+   * The row move of a refresh: generation `from` -> `from + 1` pointing at `next`'s file and blob
    * (the file locked while it is the creator's and `ready`, the blob through `lockReady`; either
-   * gone meanwhile → `share.file_unavailable`), `share.refreshed` audited. If the share was revoked
+   * gone meanwhile -> `share.file_unavailable`), `share.refreshed` audited. If the share was revoked
    * or expired (or moved) meanwhile, nothing moves; returns whether it moved. Internal: called by
    * {@link refresh} only.
    */
@@ -476,8 +393,9 @@ export class SharesService {
 
   /**
    * Revokes a share (its creator, or an org admin with `org.update`; anyone else: `share.not_found`).
-   * Nothing is owed: the blob sweep frees the blob once nothing needs it. Idempotent: an already revoked share is left as it is, with
-   * no second audit. An admin's role is re-read under the org row lock (taken before the share row).
+   * Nothing is owed: the blob sweep frees the blob once nothing needs it. Idempotent: an already
+   * revoked share is left as it is, with no second audit. An admin's role is re-read under the org
+   * row lock (taken before the share row).
    */
   @Transactional()
   async revoke(
@@ -587,7 +505,7 @@ export class SharesService {
    * The live and recent shares the viewer made of one of their library files (file library spec
    * §6): of any version of it (the same source conversation and source path) or, for an upload, of
    * the file itself, from a conversation or from the library; newest first, with the share policy.
-   * Not the viewer's ready file → `file.not_found`.
+   * Not the viewer's ready file -> `file.not_found`.
    */
   async forLibraryFile(
     orgId: string,
@@ -671,119 +589,12 @@ export class SharesService {
     return this.toView(row, external);
   }
 
-  /** The list query: shares of the org, live and recent (unless `all`), newest first. */
   private views(orgId: string, opts: { all?: boolean } = {}) {
-    let q = this.db
-      .selectFrom("file_shares")
-      .innerJoin("accounts as creator", "creator.id", "file_shares.created_by")
-      .select((eb) => [
-        "file_shares.id",
-        "file_shares.code",
-        "file_shares.audience",
-        "file_shares.conversation_id",
-        "file_shares.file_id",
-        "file_shares.source_file_id",
-        "file_shares.source_path",
-        "file_shares.name",
-        "file_shares.content_type",
-        "file_shares.size",
-        "file_shares.generation",
-        "file_shares.created_by",
-        "creator.display_name",
-        ...avatarColumns(eb, "creator", "creator"),
-        "file_shares.created_at",
-        "file_shares.expires_at",
-        "file_shares.last_opened_at",
-        "file_shares.revoked_at",
-        "file_shares.revoke_reason",
-        sql<boolean>`file_shares.expires_at IS NOT NULL AND file_shares.expires_at <= now()`.as(
-          "expired",
-        ),
-        creatorStillHasAccess(eb as unknown as ExpressionBuilder<KernelDatabase, "file_shares">).as(
-          "creator_ok",
-        ),
-        shareSourceOk(eb as unknown as ExpressionBuilder<KernelDatabase, "file_shares">).as(
-          "source_ok",
-        ),
-        // a newer ready version (its blob ready too, as refresh requires) of the snapshot's file,
-        // the creator's (refresh offered): the group
-        // and order {@link nextVersion} uses, including its fallback when the current file row is
-        // gone (the share's conversation, versions made after the share last moved)
-        sql<boolean>`file_shares.source_path IS NOT NULL AND EXISTS (
-          SELECT 1 FROM capybara.files later
-          JOIN capybara.blobs b ON b.org_id = later.org_id AND b.id = later.blob_id
-            AND b.status = 'ready'
-          LEFT JOIN capybara.files cur
-            ON cur.org_id = file_shares.org_id
-           AND cur.id = coalesce(file_shares.source_file_id, file_shares.file_id)
-          WHERE later.org_id = file_shares.org_id
-            AND later.account_id = file_shares.created_by
-            AND later.status = 'ready'
-            AND later.origin <> 'upload'
-            AND later.source_path = file_shares.source_path
-            AND later.source_conversation_id = CASE WHEN cur.id IS NOT NULL
-              THEN cur.source_conversation_id ELSE file_shares.conversation_id END
-            AND CASE WHEN cur.id IS NOT NULL
-              THEN (later.created_at, later.id) > (cur.created_at, cur.id)
-              ELSE later.created_at > file_shares.updated_at END
-        )`.as("newer_delivery"),
-      ])
-      .where("file_shares.org_id", "=", orgId)
-      .orderBy("file_shares.created_at", "desc")
-      .orderBy("file_shares.id", "desc");
-    if (!opts.all) {
-      const since = sql<Date>`now() - make_interval(days => ${SHARE_RECENT_DAYS})`;
-      q = q.where((eb) =>
-        eb.or([
-          eb.and([
-            eb("file_shares.revoked_at", "is", null),
-            eb.or([
-              eb("file_shares.expires_at", "is", null),
-              eb("file_shares.expires_at", ">", since),
-            ]),
-          ]),
-          eb("file_shares.revoked_at", ">", since),
-        ]),
-      );
-    }
-    return q;
+    return buildShareViewsQuery(this.db, orgId, opts);
   }
 
   private toView(r: ViewRow, external: ExternalSharingState): ShareView {
-    const state: ShareState =
-      r.revoked_at !== null
-        ? "revoked"
-        : r.expired
-          ? "expired"
-          : !r.creator_ok || !r.source_ok || (r.audience === "external" && external !== "allowed")
-            ? "suspended"
-            : "live";
-    const publicUrl = this.config.get().http.publicUrl;
-    return {
-      id: r.id,
-      code: r.code,
-      url: publicUrl ? `${publicUrl.replace(/\/+$/, "")}/s/${r.code}` : null,
-      audience: r.audience,
-      conversationId: r.conversation_id,
-      fileId: r.file_id,
-      sourcePath: r.source_path,
-      name: r.name,
-      contentType: r.content_type,
-      size: Number(r.size),
-      generation: r.generation,
-      createdBy: {
-        id: r.created_by,
-        displayName: r.display_name,
-        avatarUrl: personAvatarUrl(r, "creator", r.created_by),
-      },
-      createdAt: r.created_at.toISOString(),
-      expiresAt: iso(r.expires_at),
-      lastOpenedAt: iso(r.last_opened_at),
-      state,
-      revokedAt: iso(r.revoked_at),
-      revokeReason: r.revoke_reason,
-      newerVersion: Boolean(r.newer_delivery) && state !== "revoked",
-    };
+    return toShareView(r, external, this.config.get().http.publicUrl);
   }
 
   /**
@@ -821,104 +632,17 @@ export class SharesService {
     return f;
   }
 
-  /**
-   * In the caller's transaction: locks the file row `FOR SHARE` while it is the account's, `ready`
-   * and still on `blobId` (the blob the caller then locks; a hashing merge that moved the file
-   * meanwhile refuses), so a delete waits for the caller, then revokes what it wrote; false
-   * otherwise.
-   */
-  private async lockFile(
+  private lockFile(
     orgId: string,
     accountId: string,
     fileId: string,
     blobId: string,
   ): Promise<boolean> {
-    const row = await this.db
-      .selectFrom("files")
-      .select("id")
-      .where("id", "=", fileId)
-      .where("org_id", "=", orgId)
-      .where("account_id", "=", accountId)
-      .where("status", "=", "ready")
-      .where("blob_id", "=", blobId)
-      .forShare()
-      .executeTakeFirst();
-    return row !== undefined;
+    return lockShareFile(this.db, orgId, accountId, fileId, blobId);
   }
 
-  /**
-   * The creator's newest ready version of a share's file made after the current one (the same
-   * source conversation and source path; file library spec §6) whose bytes are still stored, or
-   * null. The current file is the share's `source_file_id` (else `file_id`); when it no longer
-   * exists, the group is the share's conversation and versions made after the share last moved.
-   * At most {@link FILE_VERSIONS_MAX} candidates are looked at. Reads storage: no transaction open.
-   */
-  private async nextVersion(orgId: string, s: ShareAnchor): Promise<ShareSource | null> {
-    if (s.source_path === null) return null;
-    const cur = await this.db
-      .selectFrom("files")
-      .select(["id", "source_conversation_id"])
-      .where("org_id", "=", orgId)
-      .where("id", "=", s.source_file_id ?? s.file_id)
-      .executeTakeFirst();
-    const group = cur ? cur.source_conversation_id : s.conversation_id;
-    if (group === null) return null;
-    const rows = await this.db
-      .selectFrom("files as f")
-      .innerJoin("blobs as b", (j) => j.onRef("b.id", "=", "f.blob_id").on("b.org_id", "=", orgId))
-      .select([
-        "f.id",
-        "f.name",
-        "f.content_type",
-        "b.id as blob_id",
-        "b.object_key",
-        "b.size",
-        "b.etag",
-      ])
-      .where("f.org_id", "=", orgId)
-      .where("f.account_id", "=", s.created_by)
-      .where("f.status", "=", "ready")
-      .where("f.origin", "<>", "upload")
-      .where("f.source_conversation_id", "=", group)
-      .where("f.source_path", "=", s.source_path)
-      .where("b.status", "=", "ready")
-      // compared in SQL: a JS Date would drop the microseconds of the stored time
-      .where((eb) =>
-        cur
-          ? eb(
-              sql`(f.created_at, f.id)`,
-              ">",
-              sql`(SELECT c.created_at, c.id FROM capybara.files c
-                WHERE c.org_id = ${orgId} AND c.id = ${cur.id})`,
-            )
-          : eb(
-              "f.created_at",
-              ">",
-              sql<Date>`(SELECT sh.updated_at FROM capybara.file_shares sh
-                WHERE sh.org_id = ${orgId} AND sh.id = ${s.id})`,
-            ),
-      )
-      .orderBy("f.created_at", "desc")
-      .orderBy("f.id", "desc")
-      .limit(FILE_VERSIONS_MAX)
-      .execute();
-    for (const r of rows) {
-      const blob: BlobRef = {
-        id: r.blob_id,
-        objectKey: r.object_key,
-        size: Number(r.size),
-        etag: r.etag,
-      };
-      if ((await this.blobs.head(orgId, blob)) === null) continue;
-      return {
-        id: r.id,
-        name: r.name,
-        contentType: r.content_type,
-        sourcePath: s.source_path,
-        blob,
-      };
-    }
-    return null;
+  private nextVersion(orgId: string, s: ShareAnchor): Promise<ShareSource | null> {
+    return findNextShareVersion(this.db, this.blobs, orgId, s);
   }
 
   /** The anonymous guest (channel guests, no sign-in) cannot share (file library spec §2). */
@@ -926,6 +650,3 @@ export class SharesService {
     if (await isAnonymousGuest(this.db.db, accountId)) throw guestCannotShare();
   }
 }
-
-/** One row of {@link SharesService}'s list query. */
-type ViewRow = Awaited<ReturnType<ReturnType<SharesService["views"]>["executeTakeFirstOrThrow"]>>;

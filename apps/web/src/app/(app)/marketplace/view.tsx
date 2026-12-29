@@ -96,6 +96,9 @@ function DiscoverPackages({
     );
   }
   const read = chosen === "" ? market : filtered;
+  let status: "ready" | "loading" | "error" = "ready";
+  if (read.isPending) status = "loading";
+  else if (read.isError && read.data === undefined) status = "error";
   return (
     <ExternalEntries
       orgId={orgId}
@@ -104,9 +107,7 @@ function DiscoverPackages({
       entries={groupMarketplaceEntries(read.data?.items ?? [])}
       sources={sources}
       source={chosen}
-      status={
-        read.isPending ? "loading" : read.isError && read.data === undefined ? "error" : "ready"
-      }
+      status={status}
       loadError={read.error}
       onSource={setSource}
     />
@@ -202,13 +203,12 @@ function ExternalEntries({
         tone: "muted" as const,
       };
     }
-    return e.adopted !== null
-      ? { label: t("market.adopted"), tone: "ok" as const }
-      : entryDeprecated(e)
-        ? { label: deprecatedLabel(e), tone: "warn" as const }
-        : !e.compatible || !e.importable
-          ? { label: t("market.unavailable"), tone: "muted" as const }
-          : undefined;
+    if (e.adopted !== null) return { label: t("market.adopted"), tone: "ok" as const };
+    if (entryDeprecated(e)) return { label: deprecatedLabel(e), tone: "warn" as const };
+    if (!e.compatible || !e.importable) {
+      return { label: t("market.unavailable"), tone: "muted" as const };
+    }
+    return undefined;
   };
   const requestable = (e: MarketplaceEntry) =>
     !asked.has(keyOf(e)) &&

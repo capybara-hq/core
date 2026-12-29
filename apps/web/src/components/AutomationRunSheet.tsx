@@ -74,13 +74,126 @@ const sameRef = (a: RunPanelRef, b: RunPanelRef) =>
 const findItem = (items: CalendarItem[], ref: RunPanelRef) =>
   items.find((it) => sameRef(itemRef(it), ref));
 
+function resolvePanelTaskId(panel: RunPanelRef, answer: CalendarAnswer): string | undefined {
+  if (panel.kind === "day" || panel.kind === "at") return panel.taskId;
+  return answer.items.find((it) => it.kind === "run" && it.id === panel.id)?.taskId;
+}
+
+function DayItemsList({
+  panel,
+  timeZone,
+  dayItems,
+  isError,
+  loaded,
+  onRetry,
+  onOpen,
+}: {
+  panel: RunPanelRef;
+  timeZone: string;
+  dayItems: CalendarItem[];
+  isError: boolean;
+  loaded: boolean;
+  onRetry(): void;
+  onOpen(next: RunPanelRef | null): void;
+}) {
+  const t = useTranslations("automations.calendar.panel");
+  const dayLabel = useCalendarDayLabel();
+  if (isError) {
+    return <DayLoadFailed onRetry={onRetry} />;
+  }
+  if (!loaded) {
+    return <Skeleton rows={3} />;
+  }
+  return (
+    <ItemList
+      label={t("dayLabel", { day: dayLabel(panel.kind === "day" ? panel.day : "") })}
+      empty={t("dayEmpty")}
+      rows={dayItems.map((it) => {
+        const state = itemState(it);
+        return {
+          id: it.kind === "run" ? it.id : it.scheduledFor,
+          title: timeIn(Date.parse(it.scheduledFor), timeZone),
+          actions: (
+            <Stack direction="row" gap={8} align="center">
+              <StateWord state={state} />
+              <Button
+                density="dense"
+                onClick={() => panel.kind === "day" && onOpen({ ...panel, open: itemRef(it) })}
+              >
+                {t("view")}
+              </Button>
+            </Stack>
+          ),
+        };
+      })}
+    />
+  );
+}
+
+function DayLoadFailed({ onRetry }: { onRetry(): void }) {
+  const t = useTranslations("automations.calendar.panel");
+  return (
+    <Stack direction="row" gap={8} align="center">
+      <Text tone="fail" icon="circle-x">
+        {t("loadFailed")}
+      </Text>
+      <Button density="dense" onClick={onRetry}>
+        {t("retry")}
+      </Button>
+    </Stack>
+  );
+}
+
+function renderRunSheetBody(args: {
+  open: RunPanelRef | null;
+  item: CalendarItem | undefined;
+  task: CalendarTask;
+  accountId: string;
+  timeZone: string;
+  panel: RunPanelRef;
+  dayRead: { isError: boolean; data: CalendarAnswer | undefined; refetch(): Promise<unknown> };
+  onOpen(next: RunPanelRef | null): void;
+}): ReactNode {
+  if (args.open !== null && args.item !== undefined) {
+    return (
+      <ItemDetail
+        item={args.item}
+        task={args.task}
+        own={args.task.accountId === args.accountId}
+        timeZone={args.timeZone}
+      />
+    );
+  }
+  if (args.open !== null) {
+    // An item of a collapsed day while the day is read.
+    return args.dayRead.isError ? (
+      <DayLoadFailed onRetry={() => void args.dayRead.refetch()} />
+    ) : (
+      <Skeleton rows={3} />
+    );
+  }
+  const dayItems = (args.dayRead.data?.items ?? []).filter((it) => it.taskId === args.task.id);
+  return (
+    <DayItemsList
+      panel={args.panel}
+      timeZone={args.timeZone}
+      dayItems={dayItems}
+      isError={args.dayRead.isError}
+      loaded={args.dayRead.data !== undefined}
+      onRetry={() => void args.dayRead.refetch()}
+      onOpen={args.onOpen}
+    />
+  );
+}
+
 /**
  * The run panel of the calendar (calendar spec §4.5): a 480 Sheet with no scrim, read-only, opened
  * from a block, a chip or a Popover item and named in the address hash. A run: its status line,
- * 本次运行 (status, why it was skipped, the error and the refused tools for my own task, 试运行 /
- * 手动, 打开会话 for the task's creator only) and 任务; an occurrence: 计划运行 and why it may still
- * be skipped; a collapsed day: that task's items of the day (read with `taskId`), each opening in
- * the same Sheet with a way back. The footer opens the task page, the one place a task is changed.
+ * run details (status, why it was skipped, the error and the refused tools for my own task, trial /
+ * manual, open conversation for the task's creator only) and task; an occurrence: planned run and
+ * why it may still be skipped; a collapsed day: that task's items of the day (read with `taskId`),
+ * each opening in the same Sheet with a way back. The footer opens the task page, the one place a
+ * task is changed.
  */
 export function AutomationRunSheet({
   orgId,
@@ -124,12 +237,7 @@ export function AutomationRunSheet({
   if (panel === null || answer === null) return null;
   const close = () => onOpen(null);
   const open = panel.kind === "day" ? (panel.open ?? null) : panel;
-  const taskId =
-    panel.kind === "day"
-      ? panel.taskId
-      : panel.kind === "at"
-        ? panel.taskId
-        : answer.items.find((it) => it.kind === "run" && it.id === panel.id)?.taskId;
+  const taskId = resolvePanelTaskId(panel, answer);
   const tasks = [...answer.tasks, ...(dayRead.data?.tasks ?? [])];
   const task = tasks.find((s) => s.id === taskId);
   // The item: in the range's answer, or (opened from a collapsed day) in the day's.
@@ -142,56 +250,16 @@ export function AutomationRunSheet({
     return null;
   }
 
-  // The day's read failed: say so, with a retry.
-  const failedLine = (
-    <Stack direction="row" gap={8} align="center">
-      <Text tone="fail" icon="circle-x">
-        {t("loadFailed")}
-      </Text>
-      <Button density="dense" onClick={() => void dayRead.refetch()}>
-        {t("retry")}
-      </Button>
-    </Stack>
-  );
-  let body: ReactNode;
-  if (open !== null && item !== undefined) {
-    body = (
-      <ItemDetail item={item} task={task} own={task.accountId === accountId} timeZone={timeZone} />
-    );
-  } else if (open !== null) {
-    // An item of a collapsed day while the day is read.
-    body = dayRead.isError ? failedLine : <Skeleton rows={3} />;
-  } else {
-    const dayItems = (dayRead.data?.items ?? []).filter((it) => it.taskId === task.id);
-    body = dayRead.isError ? (
-      failedLine
-    ) : dayRead.data === undefined ? (
-      <Skeleton rows={3} />
-    ) : (
-      <ItemList
-        label={t("dayLabel", { day: dayLabel(panel.kind === "day" ? panel.day : "") })}
-        empty={t("dayEmpty")}
-        rows={dayItems.map((it) => {
-          const state = itemState(it);
-          return {
-            id: it.kind === "run" ? it.id : it.scheduledFor,
-            title: timeIn(Date.parse(it.scheduledFor), timeZone),
-            actions: (
-              <Stack direction="row" gap={8} align="center">
-                <StateWord state={state} />
-                <Button
-                  density="dense"
-                  onClick={() => panel.kind === "day" && onOpen({ ...panel, open: itemRef(it) })}
-                >
-                  {t("view")}
-                </Button>
-              </Stack>
-            ),
-          };
-        })}
-      />
-    );
-  }
+  const body = renderRunSheetBody({
+    open,
+    item,
+    task,
+    accountId,
+    timeZone,
+    panel,
+    dayRead,
+    onOpen,
+  });
 
   return (
     <Sheet
@@ -227,6 +295,56 @@ export function AutomationRunSheet({
   );
 }
 
+function runKindKey(
+  item: Extract<CalendarItem, { kind: "run" }>,
+): "trial" | "manual" | "scheduled" {
+  if (item.trial) return "trial";
+  if (item.manual) return "manual";
+  return "scheduled";
+}
+
+function RunDetailBody({
+  item,
+  task,
+  own,
+  state,
+}: {
+  item: Extract<CalendarItem, { kind: "run" }>;
+  task: CalendarTask;
+  own: boolean;
+  state: ReturnType<typeof itemState>;
+}) {
+  const t = useTranslations("automations.calendar.panel");
+  const tr = useTranslations("automations.runs");
+  const rows: { k: ReactNode; v: ReactNode }[] = [
+    { k: t("status"), v: <StateWord state={state} /> },
+    { k: t("kind"), v: t(runKindKey(item)) },
+    ...(item.skipReason !== null ? [{ k: t("reason"), v: tr(`skip.${item.skipReason}`) }] : []),
+  ];
+  return (
+    <Stack gap={12}>
+      <KeyValue rows={rows} />
+      {own && item.error !== null ? (
+        <ErrorDetail summary={t("failed")} detail={item.error} />
+      ) : null}
+      {own && (item.missingGrants ?? 0) > 0 ? (
+        <Stack direction="row">
+          <LinkButton density="dense" href={`/automations/${encodeURIComponent(task.id)}`}>
+            {t("missing", { n: item.missingGrants ?? 0 })}
+          </LinkButton>
+        </Stack>
+      ) : null}
+      {own && item.conversationId !== null ? (
+        <Stack direction="row">
+          <LinkButton density="dense" href={`/chat/${encodeURIComponent(item.conversationId)}`}>
+            {t("openConversation")}
+          </LinkButton>
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
 /** A run's or an occurrence's status line and 本次运行. */
 function ItemDetail({
   item,
@@ -240,7 +358,6 @@ function ItemDetail({
   timeZone: string;
 }) {
   const t = useTranslations("automations.calendar.panel");
-  const tr = useTranslations("automations.runs");
   const state = itemState(item);
   const at = item.kind === "run" ? (item.firedAt ?? item.scheduledFor) : item.at;
   const when = formatDateTime(at, "full", timeZone);
@@ -251,17 +368,6 @@ function ItemDetail({
     taskZone !== null && taskZone !== timeZone
       ? t("taskZone", { zone: taskZone, time: formatDateTime(at, "compact", taskZone) })
       : null;
-  const rows: { k: ReactNode; v: ReactNode }[] = [];
-  if (item.kind === "run") {
-    rows.push({ k: t("status"), v: <StateWord state={state} /> });
-    rows.push({
-      k: t("kind"),
-      v: item.trial ? t("trial") : item.manual ? t("manual") : t("scheduled"),
-    });
-    if (item.skipReason !== null) {
-      rows.push({ k: t("reason"), v: tr(`skip.${item.skipReason}`) });
-    }
-  }
   return (
     <>
       <Stack direction="row" gap={12} align="center">
@@ -278,29 +384,7 @@ function ItemDetail({
             </Text>
           </Stack>
         ) : (
-          <Stack gap={12}>
-            <KeyValue rows={rows} />
-            {own && item.error !== null ? (
-              <ErrorDetail summary={t("failed")} detail={item.error} />
-            ) : null}
-            {own && (item.missingGrants ?? 0) > 0 ? (
-              <Stack direction="row">
-                <LinkButton density="dense" href={`/automations/${encodeURIComponent(task.id)}`}>
-                  {t("missing", { n: item.missingGrants ?? 0 })}
-                </LinkButton>
-              </Stack>
-            ) : null}
-            {own && item.conversationId !== null ? (
-              <Stack direction="row">
-                <LinkButton
-                  density="dense"
-                  href={`/chat/${encodeURIComponent(item.conversationId)}`}
-                >
-                  {t("openConversation")}
-                </LinkButton>
-              </Stack>
-            ) : null}
-          </Stack>
+          <RunDetailBody item={item} task={task} own={own} state={state} />
         )}
       </Subsection>
     </>

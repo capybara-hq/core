@@ -422,142 +422,144 @@ export class ExtensionAdmin {
     const { clients, reports } = await this.clientsOf(subjects, rows);
     const logins = await readExtensionDbLoginStates(this.db, names);
     const { admitted, approvedKeys, revisionKeys } = await this.admitted(subjects);
-    return subjects.map((s) => {
-      const of = items.get(s.name);
-      const login = logins.get(s.name);
-      const clientFields = {
-        client: clients.get(s.name) ?? null,
-        clientReports: reports.get(s.name) ?? [],
-        dbLogin: login
-          ? {
-              desired: login.desired,
-              state: login.state,
-              errorCode: login.error_code,
-              generation: login.generation,
-              provisionedAt: login.provisioned_at?.toISOString() ?? null,
-            }
-          : null,
-      };
-      const builtin = of?.some((i) => i.builtin) === true || s.install?.required === true;
-      const scopeInfo = {
-        scope: of?.[0]
-          ? builtin || of.some((i) => i.scope === "all")
-            ? ("all" as const)
-            : of[0].scope
-          : null,
-        builtin,
-        ...sourceFields(of ?? []),
-      };
-      const replicas = rows.filter((r) => r.plugin === s.name);
-      // against what the grants approved (the revision's own, else the install's approved one)
-      const approvedSet = new Set(approvedKeys.get(s.name) ?? []);
-      const keys = permissionKeys(s.set);
-      const added = keys.filter((k) => !approvedSet.has(k));
-      const removed = [...approvedSet].filter(
-        (k) => !keys.includes(k) && !k.startsWith("execution.full-access:"),
-      );
-      const target = s.install?.sha256 ?? null;
-      const configValid =
-        s.configValid ??
-        !replicas.some(
-          (r) => r.state === "pending" && r.reason === "config" && r.sha256 === target,
-        );
-      const install = s.install;
-      const displayName = displayNames.get(s.name) ?? null;
-      const icon = icons.get(s.name) ?? null;
-      if (s.broken !== undefined) {
-        return {
-          name: s.name,
-          displayName,
-          icon,
-          version: s.version,
-          source: s.source,
-          sha256: target,
-          status: "failed" as const,
-          desired: install && {
-            version: install.version,
-            sha256: install.sha256,
-            state: install.desiredState,
-          },
-          replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
-          serving: replicaServing(replicas),
-          permissions: [],
-          added: [],
-          addedItems: [],
-          removed: [],
-          reviewHash: reviewHash(s.set),
-          sensitive: false,
-          warnings: [],
-          provides: s.provides,
-          configurable: false,
-          configValid,
-          removable: install?.required !== true,
-          required: install?.required === true,
-          ...scopeInfo,
-          installSource: install?.source ?? null,
-          uiDropped: this.host.uiDropped(s.name),
-          ...clientFields,
-          error: s.broken,
-        };
-      }
-      const permissions = permissionGroups(s.set, new Set(revisionKeys.get(s.name)));
-      const status = deriveExtensionStatus({
-        source: s.source,
-        desired: install && { sha256: install.sha256, state: install.desiredState },
-        pendingApproval: admitted.get(s.name) !== true,
-        configValid,
-        migratedSha: install?.migratedSha ?? null,
-        replicas: replicas.map((r) => ({ state: r.state, reason: r.reason, sha256: r.sha256 })),
-      });
-      const conflict = status === "conflict" ? conflicts.get(s.name) : undefined;
-      const enableBlocked = blocked.get(s.name);
+    return subjects.map((s) =>
+      this.buildSubjectView(s, {
+        displayNames,
+        icons,
+        rows,
+        items,
+        conflicts,
+        otherDisplay,
+        blocked,
+        clients,
+        reports,
+        logins,
+        admitted,
+        approvedKeys,
+        revisionKeys,
+      }),
+    );
+  }
+
+  private buildSubjectView(
+    s: Subject,
+    ctx: {
+      displayNames: Awaited<ReturnType<ExtensionDisplayNames["many"]>>;
+      icons: Map<string, AdminExtensionView["icon"]>;
+      rows: ReplicaRowWithPlugin[];
+      items: Awaited<ReturnType<typeof pluginItemsOf>>;
+      conflicts: Map<string, ReturnType<typeof parseProviderConflict> & object>;
+      otherDisplay: Awaited<ReturnType<ExtensionDisplayNames["many"]>> | null;
+      blocked: Map<string, SingleProviderBlock>;
+      clients: Map<string, NonNullable<AdminExtensionView["client"]>>;
+      reports: Map<string, AdminExtensionView["clientReports"]>;
+      logins: Awaited<ReturnType<typeof readExtensionDbLoginStates>>;
+      admitted: Map<string, boolean>;
+      approvedKeys: Map<string, string[]>;
+      revisionKeys: Map<string, string[]>;
+    },
+  ): AdminExtensionView {
+    const of = ctx.items.get(s.name);
+    const login = ctx.logins.get(s.name);
+    const clientFields = {
+      client: ctx.clients.get(s.name) ?? null,
+      clientReports: ctx.reports.get(s.name) ?? [],
+      dbLogin: login
+        ? {
+            desired: login.desired,
+            state: login.state,
+            errorCode: login.error_code,
+            generation: login.generation,
+            provisionedAt: login.provisioned_at?.toISOString() ?? null,
+          }
+        : null,
+    };
+    const scopeInfo = resolveScopeInfo(of, s.install);
+    const replicas = ctx.rows.filter((r) => r.plugin === s.name);
+    const approvedSet = new Set(ctx.approvedKeys.get(s.name) ?? []);
+    const keys = permissionKeys(s.set);
+    const added = keys.filter((k) => !approvedSet.has(k));
+    const removed = [...approvedSet].filter(
+      (k) => !keys.includes(k) && !k.startsWith("execution.full-access:"),
+    );
+    const target = s.install?.sha256 ?? null;
+    const configValid =
+      s.configValid ??
+      !replicas.some((r) => r.state === "pending" && r.reason === "config" && r.sha256 === target);
+    const install = s.install;
+    const displayName = ctx.displayNames.get(s.name) ?? null;
+    const icon = ctx.icons.get(s.name) ?? null;
+    const desired = install && {
+      version: install.version,
+      sha256: install.sha256,
+      state: install.desiredState,
+    };
+    const replicaViews = replicas.map((r) => replicaView(r, this.config.get().masterKey));
+    const serving = replicaServing(replicas);
+    const base = {
+      name: s.name,
+      displayName,
+      icon,
+      version: s.version,
+      source: s.source,
+      sha256: target,
+      desired,
+      replicas: replicaViews,
+      serving,
+      provides: s.provides,
+      configValid,
+      required: install?.required === true,
+      ...scopeInfo,
+      installSource: install?.source ?? null,
+      uiDropped: this.host.uiDropped(s.name),
+      ...clientFields,
+    };
+    if (s.broken !== undefined) {
       return {
-        name: s.name,
-        displayName,
-        icon,
-        version: s.version,
-        source: s.source,
-        sha256: target,
-        status,
-        ...(conflict && {
-          conflict: {
-            extensionPoint: conflict.extensionPoint,
-            providers: conflict.providers
-              .filter((p) => p !== s.name)
-              .map((p) => ({ name: p, displayName: otherDisplay?.get(p) ?? null })),
-            ...(conflict.unprovided && { unprovided: true as const }),
-          },
-        }),
-        ...(enableBlocked && { enableBlocked }),
-        desired: install && {
-          version: install.version,
-          sha256: install.sha256,
-          state: install.desiredState,
-        },
-        replicas: replicas.map((r) => replicaView(r, this.config.get().masterKey)),
-        serving: replicaServing(replicas),
-        permissions,
-        ...(target !== null &&
-          permissions.some(({ category }) => category === "silentTools") && {
-            toolDefaults: this.host.toolDefaultPolicies(s.name, target),
-          }),
-        added,
-        addedItems: permissionKeyItems(added),
-        removed,
-        reviewHash: reviewHash(s.set, s.warnings),
-        sensitive: permissions.some((g) => g.sensitive),
-        warnings: s.warnings,
-        provides: s.provides,
-        configurable: s.configurable,
-        configValid,
-        removable: s.source === "install" && install?.required !== true,
-        required: install?.required === true,
-        ...scopeInfo,
-        installSource: install?.source ?? null,
-        uiDropped: this.host.uiDropped(s.name),
-        ...clientFields,
+        ...base,
+        status: "failed" as const,
+        permissions: [],
+        added: [],
+        addedItems: [],
+        removed: [],
+        reviewHash: reviewHash(s.set),
+        sensitive: false,
+        warnings: [],
+        configurable: false,
+        removable: install?.required !== true,
+        error: s.broken,
       };
+    }
+    const permissions = permissionGroups(s.set, new Set(ctx.revisionKeys.get(s.name)));
+    const status = deriveExtensionStatus({
+      source: s.source,
+      desired: install && { sha256: install.sha256, state: install.desiredState },
+      pendingApproval: ctx.admitted.get(s.name) !== true,
+      configValid,
+      migratedSha: install?.migratedSha ?? null,
+      replicas: replicas.map((r) => ({ state: r.state, reason: r.reason, sha256: r.sha256 })),
     });
+    const conflict = status === "conflict" ? ctx.conflicts.get(s.name) : undefined;
+    const enableBlocked = ctx.blocked.get(s.name);
+    return {
+      ...base,
+      status,
+      ...(conflict && { conflict: buildConflictView(conflict, s.name, ctx.otherDisplay) }),
+      ...(enableBlocked && { enableBlocked }),
+      permissions,
+      ...(target !== null &&
+        permissions.some(({ category }) => category === "silentTools") && {
+          toolDefaults: this.host.toolDefaultPolicies(s.name, target),
+        }),
+      added,
+      addedItems: permissionKeyItems(added),
+      removed,
+      reviewHash: reviewHash(s.set, s.warnings),
+      sensitive: permissions.some((g) => g.sensitive),
+      warnings: s.warnings,
+      configurable: s.configurable,
+      removable: s.source === "install" && install?.required !== true,
+    };
   }
 
   /**
@@ -595,41 +597,7 @@ export class ExtensionAdmin {
             )
             .execute();
     const byName = new Map(rows.map((r) => [r.name, r]));
-    const decisionInputs: Parameters<ExtensionRevisionApprovals["decideRevisions"]>[0][number][] =
-      [];
-    const own: { plugin: string; version: string; sha512: string }[] = [];
-    const approved: { plugin: string; version: string; sha512: string }[] = [];
-    for (const s of subjects) {
-      if (s.broken !== undefined) continue;
-      if (s.install === null) {
-        if (!s.facts) continue;
-        decisionInputs.push({ facts: s.facts });
-        const { revision } = s.facts;
-        if (revision.sha512 !== null) own.push({ ...revision, sha512: revision.sha512 });
-        continue;
-      }
-      const row = byName.get(s.name);
-      if (!row || !s.section) continue;
-      decisionInputs.push({
-        facts: {
-          revision: { plugin: s.name, version: s.install.version, sha512: row.sha512 },
-          set: s.set,
-          section: s.section,
-          required: s.install.required,
-        },
-        catalogItemId: row.catalog_item_id,
-      });
-      if (row.sha512 !== null) {
-        own.push({ plugin: s.name, version: s.install.version, sha512: row.sha512 });
-      }
-      if (row.approved_version !== null && row.approved_sha512 !== null) {
-        approved.push({
-          plugin: s.name,
-          version: row.approved_version,
-          sha512: row.approved_sha512,
-        });
-      }
-    }
+    const { decisionInputs, own, approved } = collectAdmissionInputs(subjects, byName);
     const [decisions, ownKeys, approvedOnes] = await Promise.all([
       this.revisionApprovals.decideRevisions(decisionInputs),
       servingKeysOf(this.db, own),
@@ -743,6 +711,83 @@ type ReplicaRow = {
   serving_version: string | null;
   heartbeat_at: Date;
 };
+
+type InstallApprovalRow = {
+  name: string;
+  catalog_item_id: string | null;
+  approved_version: string | null;
+  approved_sha512: string | null;
+  sha512: string | null;
+};
+
+function collectAdmissionInputs(subjects: Subject[], byName: Map<string, InstallApprovalRow>) {
+  const decisionInputs: Parameters<ExtensionRevisionApprovals["decideRevisions"]>[0][number][] = [];
+  const own: { plugin: string; version: string; sha512: string }[] = [];
+  const approved: { plugin: string; version: string; sha512: string }[] = [];
+  for (const s of subjects) {
+    if (s.broken !== undefined) continue;
+    if (s.install === null) {
+      if (!s.facts) continue;
+      decisionInputs.push({ facts: s.facts });
+      const { revision } = s.facts;
+      if (revision.sha512 !== null) own.push({ ...revision, sha512: revision.sha512 });
+      continue;
+    }
+    const row = byName.get(s.name);
+    if (!row || !s.section) continue;
+    decisionInputs.push({
+      facts: {
+        revision: { plugin: s.name, version: s.install.version, sha512: row.sha512 },
+        set: s.set,
+        section: s.section,
+        required: s.install.required,
+      },
+      catalogItemId: row.catalog_item_id,
+    });
+    if (row.sha512 !== null)
+      own.push({ plugin: s.name, version: s.install.version, sha512: row.sha512 });
+    if (row.approved_version !== null && row.approved_sha512 !== null) {
+      approved.push({ plugin: s.name, version: row.approved_version, sha512: row.approved_sha512 });
+    }
+  }
+  return { decisionInputs, own, approved };
+}
+
+type ReplicaRowWithPlugin = ReplicaRow & {
+  plugin: string;
+  sha256: string | null;
+  serving_sha512: string | null;
+};
+
+function resolveScopeInfo(
+  of: ReturnType<Awaited<ReturnType<typeof pluginItemsOf>>["get"]>,
+  install: Subject["install"],
+) {
+  const builtin = of?.some((i) => i.builtin) === true || install?.required === true;
+  let scope: "all" | NonNullable<typeof of>[number]["scope"] | null = null;
+  if (of?.[0]) {
+    scope = builtin || of.some((i) => i.scope === "all") ? ("all" as const) : of[0].scope;
+  }
+  return {
+    scope,
+    builtin,
+    ...sourceFields(of ?? []),
+  };
+}
+
+function buildConflictView(
+  conflict: NonNullable<ReturnType<typeof parseProviderConflict>>,
+  pluginName: string,
+  otherDisplay: Awaited<ReturnType<ExtensionDisplayNames["many"]>> | null,
+) {
+  return {
+    extensionPoint: conflict.extensionPoint,
+    providers: conflict.providers
+      .filter((p) => p !== pluginName)
+      .map((p) => ({ name: p, displayName: otherDisplay?.get(p) ?? null })),
+    ...(conflict.unprovided && { unprovided: true as const }),
+  };
+}
 
 const replicaView = (r: ReplicaRow, masterKey: string): AdminExtensionView["replicas"][number] => ({
   replicaId: replicaReportId(r.replica_id, masterKey),

@@ -80,6 +80,12 @@ const COUNTS = [
 ] as const;
 /** The event automation numbers: their own section, with the kernel's upper bounds. */
 const EVENT_COUNTS = ["maxEventDepth", "coalesceSeconds", "maxEventRunsPerSubjectPerHour"] as const;
+const EVENT_COUNT_HELP = {
+  maxEventDepth: "maxEventDepthHelp",
+  coalesceSeconds: "coalesceHelp",
+  maxEventRunsPerSubjectPerHour: "maxEventRunsHelp",
+} as const;
+
 const COUNT_MAX: Partial<Record<CountKey, number>> = {
   maxEventDepth: 1000,
   coalesceSeconds: 86_400,
@@ -274,13 +280,7 @@ function AutomationSettings({ orgId, initial }: { orgId: string; initial: PagedU
             <Field
               key={k}
               label={t(k)}
-              help={t(
-                k === "maxEventDepth"
-                  ? "maxEventDepthHelp"
-                  : k === "coalesceSeconds"
-                    ? "coalesceHelp"
-                    : "maxEventRunsHelp",
-              )}
+              help={t(EVENT_COUNT_HELP[k])}
               {...(invalid.has(k) ? { error: t("invalid") } : {})}
             >
               <Input
@@ -366,6 +366,9 @@ function AllTasks({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilte
       toast.error(errorMessage(e));
     }
   };
+  let tableState: "ready" | "loading" | "error" = "error";
+  if (tasks.state === "ready") tableState = "ready";
+  else if (tasks.state === "loading") tableState = "loading";
   return (
     <FormSection id="automations-tasks" title={t("tasks")} description={t("tasksHint")} flush>
       <DataTable<AutomationListItem>
@@ -375,7 +378,7 @@ function AllTasks({ orgId, initial }: { orgId: string; initial: PagedUrl<NoFilte
         {...(tasks.state === "ready" ? { paging: tasks.paging } : {})}
         rowKey={(s) => s.id}
         rowLabel={(s) => s.name}
-        state={tasks.state === "ready" ? "ready" : tasks.state === "loading" ? "loading" : "error"}
+        state={tableState}
         {...(tasks.state === "error" || tasks.state === "notFound"
           ? { error: { code: tasks.code || "unknown", onRetry: tasks.retry } }
           : {})}

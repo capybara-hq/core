@@ -153,15 +153,19 @@ function LoginSwitchOf({ source }: { source: LoginSource }) {
           write.save({ enabled: on }, on ? t("turnedOn", { name }) : t("turnedOff", { name }))
         }
       />
-      {source.needsConfig ? (
-        <Text variant="small" tone="muted">
-          {t("needsConfig")}
-        </Text>
-      ) : !source.available ? (
-        <Text variant="small" tone="muted">
-          {t("unavailable")}
-        </Text>
-      ) : null}
+      {(() => {
+        let note: string | null = null;
+        if (source.needsConfig) {
+          note = t("needsConfig");
+        } else if (!source.available) {
+          note = t("unavailable");
+        }
+        return note === null ? null : (
+          <Text variant="small" tone="muted">
+            {note}
+          </Text>
+        );
+      })()}
     </Stack>
   );
 }
@@ -180,14 +184,14 @@ function LoginSettingsOf({ source }: { source: LoginSource }) {
   const text = draft ?? source.trustedTenants.join("\n");
   const tenants = tenantsOf(text);
   const invalid = firstInvalidTenant(source.tenant, tenants);
-  const fieldError =
-    invalid === null
-      ? draft === undefined
-        ? null
-        : write.serverError
-      : invalid.reason === "pattern"
-        ? t("tenants.invalidPattern", { tenant: invalid.tenant, label: tenantLabel })
-        : t("tenants.neverTrusted", { tenant: invalid.tenant });
+  let fieldError: string | null;
+  if (invalid === null) {
+    fieldError = draft === undefined ? null : write.serverError;
+  } else if (invalid.reason === "pattern") {
+    fieldError = t("tenants.invalidPattern", { tenant: invalid.tenant, label: tenantLabel });
+  } else {
+    fieldError = t("tenants.neverTrusted", { tenant: invalid.tenant });
+  }
   const dirty = draft !== undefined && tenants.join("\n") !== source.trustedTenants.join("\n");
   const help = source.tenant?.help?.[lang];
   return (

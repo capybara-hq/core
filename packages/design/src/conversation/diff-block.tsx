@@ -141,8 +141,9 @@ export function DiffBlock({
       <span className="cb-diff-text">{text}</span>
     </div>
   );
-  const foot =
-    gutter === "pending" ? t("tool.diffNumbersPending") : preview ? t("tool.diffPreview") : null;
+  let foot: string | null = null;
+  if (gutter === "pending") foot = t("tool.diffNumbersPending");
+  else if (preview) foot = t("tool.diffPreview");
   return (
     <div className="cb-diff-live">
       <DetailViewport

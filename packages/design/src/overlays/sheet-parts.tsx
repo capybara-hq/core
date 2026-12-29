@@ -28,16 +28,11 @@ export function SheetGroup({
   children: ReactNode;
 }) {
   const id = useId();
+  let ariaProps: { role?: "group"; "aria-labelledby"?: string; "aria-label"?: string } = {};
+  if (heading) ariaProps = { role: "group", "aria-labelledby": id };
+  else if (label) ariaProps = { role: "group", "aria-label": label };
   const group = (
-    <div
-      className="cb-sheet-group"
-      data-part={part ?? "sheet-group"}
-      {...(heading
-        ? { role: "group", "aria-labelledby": id }
-        : label
-          ? { role: "group", "aria-label": label }
-          : {})}
-    >
+    <div className="cb-sheet-group" data-part={part ?? "sheet-group"} {...ariaProps}>
       {children}
     </div>
   );

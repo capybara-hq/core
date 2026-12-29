@@ -83,14 +83,16 @@ function CaseTrajectory({
   const hashSpan = useHashItem("span");
   const selected = hashSpan.id;
   const own = `run:${detail.case.sourceRunId}`;
-  const selectedId =
-    selected !== null && sources.has(selected)
-      ? selected
-      : sources.has(own)
-        ? own
-        : runs.length === 0
-          ? null
-          : `run:${runs.at(-1)?.runId}`;
+  let selectedId: string | null;
+  if (selected !== null && sources.has(selected)) {
+    selectedId = selected;
+  } else if (sources.has(own)) {
+    selectedId = own;
+  } else if (runs.length === 0) {
+    selectedId = null;
+  } else {
+    selectedId = `run:${runs.at(-1)?.runId}`;
+  }
   const source = selectedId === null ? undefined : sources.get(selectedId);
   return (
     <TracePage

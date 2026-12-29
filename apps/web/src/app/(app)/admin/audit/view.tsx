@@ -13,7 +13,7 @@ import {
 } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import {
   AuditTable,
   useAuditColumns,
@@ -125,6 +125,44 @@ function Candidates({ onClose }: { onClose: () => void }) {
   const common = useTranslations("common");
   const query = useQuery({ ...orphanCandidatesQuery(page), gcTime: 0 });
   const data = query.isFetchedAfterMount && query.isSuccess ? query.data : undefined;
+  let body: ReactNode;
+  if (query.isError) {
+    body = <Button onClick={() => void query.refetch()}>{common("retry")}</Button>;
+  } else if (!data) {
+    body = <Text>{common("loading")}</Text>;
+  } else {
+    body = (
+      <ItemList label={t("title")} empty={t("empty")}>
+        {data.items.map((item) => (
+          <ItemListItem
+            key={item.orphanId}
+            title={item.provider}
+            meta={<DateTime value={item.abandonedAt} />}
+          >
+            <KeyValue
+              keyWidth="14ch"
+              rows={[
+                { k: t("reason"), v: t(`reasons.${item.reason}`) },
+                item.allocationId !== null
+                  ? {
+                      k: t("marker"),
+                      v: item.marker ?? t("noMarker"),
+                      mono: item.marker !== null,
+                    }
+                  : { k: t("resource"), v: item.resourceId ?? "", mono: true },
+                { k: t("deployment"), v: item.deploymentId, mono: true },
+                { k: t("engine"), v: item.engineId, mono: true },
+                ...(item.generation !== null
+                  ? [{ k: t("generation"), v: item.generation, mono: true }]
+                  : []),
+                ...(item.role !== null ? [{ k: t("role"), v: item.role }] : []),
+              ]}
+            />
+          </ItemListItem>
+        ))}
+      </ItemList>
+    );
+  }
   return (
     <Sheet
       open
@@ -142,41 +180,7 @@ function Candidates({ onClose }: { onClose: () => void }) {
     >
       <Stack gap={12}>
         <Text variant="prose">{t("hint")}</Text>
-        {query.isError ? (
-          <Button onClick={() => void query.refetch()}>{common("retry")}</Button>
-        ) : !data ? (
-          <Text>{common("loading")}</Text>
-        ) : (
-          <ItemList label={t("title")} empty={t("empty")}>
-            {data.items.map((item) => (
-              <ItemListItem
-                key={item.orphanId}
-                title={item.provider}
-                meta={<DateTime value={item.abandonedAt} />}
-              >
-                <KeyValue
-                  keyWidth="14ch"
-                  rows={[
-                    { k: t("reason"), v: t(`reasons.${item.reason}`) },
-                    item.allocationId !== null
-                      ? {
-                          k: t("marker"),
-                          v: item.marker ?? t("noMarker"),
-                          mono: item.marker !== null,
-                        }
-                      : { k: t("resource"), v: item.resourceId ?? "", mono: true },
-                    { k: t("deployment"), v: item.deploymentId, mono: true },
-                    { k: t("engine"), v: item.engineId, mono: true },
-                    ...(item.generation !== null
-                      ? [{ k: t("generation"), v: item.generation, mono: true }]
-                      : []),
-                    ...(item.role !== null ? [{ k: t("role"), v: item.role }] : []),
-                  ]}
-                />
-              </ItemListItem>
-            ))}
-          </ItemList>
-        )}
+        {body}
       </Stack>
     </Sheet>
   );

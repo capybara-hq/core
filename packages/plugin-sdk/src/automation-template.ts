@@ -147,16 +147,17 @@ export function parseAutomationTemplate(
   return errors.length ? { errors } : { template: t };
 }
 
-const canonical = (v: unknown): unknown =>
-  Array.isArray(v)
-    ? v.map(canonical)
-    : v !== null && typeof v === "object"
-      ? Object.fromEntries(
-          Object.keys(v as object)
-            .sort()
-            .map((k) => [k, canonical((v as Record<string, unknown>)[k])]),
-        )
-      : v;
+function canonical(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonical);
+  if (v !== null && typeof v === "object") {
+    return Object.fromEntries(
+      Object.keys(v as object)
+        .sort()
+        .map((k) => [k, canonical((v as Record<string, unknown>)[k])]),
+    );
+  }
+  return v;
+}
 
 /** `sha256-<hex>` of the template's canonical JSON: what upgrades compare. */
 export function automationTemplateHash(t: AutomationTemplate): string {
@@ -175,6 +176,37 @@ export interface AutomationTemplateContext {
   connectorTemplateIds: ReadonlySet<string>;
   /** Tool keys of the plugin's extension; absent = not known here (not checked). */
   ownToolKeys?: ReadonlySet<string>;
+}
+
+function checkTemplateGrants(
+  grants: readonly AutomationTemplateGrant[],
+  at: string,
+  ctx: AutomationTemplateContext,
+  errors: string[],
+): void {
+  for (const g of grants) {
+    if (g.connector !== undefined) {
+      if (!ctx.connectorTemplateIds.has(g.connector)) {
+        errors.push(`${at}: connector ${g.connector} is not a connector template of this plugin`);
+      }
+    } else if (ctx.ownToolKeys && !ctx.ownToolKeys.has(g.toolKey)) {
+      errors.push(`${at}: tool ${g.toolKey} is not a tool of this plugin`);
+    }
+  }
+}
+
+function checkTemplateEvents(
+  trigger: AutomationTemplateTrigger,
+  at: string,
+  ctx: AutomationTemplateContext,
+  errors: string[],
+): void {
+  if (trigger.kind !== "event") return;
+  for (const type of trigger.types) {
+    if (!ctx.emitTypes.has(type)) {
+      errors.push(`${at}: event type ${type} is not declared in permissions.triggers.emit`);
+    }
+  }
 }
 
 /**
@@ -197,22 +229,8 @@ export function crossCheckAutomationTemplates(
     seen.add(t.name);
     if (!ctx.agentNames.has(t.agent))
       errors.push(`${at}: agent ${t.agent} is not an agent template of this plugin`);
-    if (t.trigger.kind === "event") {
-      for (const type of t.trigger.types) {
-        if (!ctx.emitTypes.has(type)) {
-          errors.push(`${at}: event type ${type} is not declared in permissions.triggers.emit`);
-        }
-      }
-    }
-    for (const g of t.grants) {
-      if (g.connector !== undefined) {
-        if (!ctx.connectorTemplateIds.has(g.connector)) {
-          errors.push(`${at}: connector ${g.connector} is not a connector template of this plugin`);
-        }
-      } else if (ctx.ownToolKeys && !ctx.ownToolKeys.has(g.toolKey)) {
-        errors.push(`${at}: tool ${g.toolKey} is not a tool of this plugin`);
-      }
-    }
+    checkTemplateEvents(t.trigger, at, ctx, errors);
+    checkTemplateGrants(t.grants, at, ctx, errors);
   }
   return errors;
 }

@@ -90,7 +90,10 @@ export function isSkillName(s: unknown): s is string {
  */
 export function skillDigest(files: { path: string; size: number; sha256: string }[]): string {
   const lines = [...files]
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .sort((a, b) => {
+      if (a.path < b.path) return -1;
+      return a.path > b.path ? 1 : 0;
+    })
     .map((f) => `${f.path} ${f.size} ${f.sha256}\n`)
     .join("");
   return createHash("sha256").update(lines).digest("hex").slice(0, 12);

@@ -143,6 +143,34 @@ function nullableType(type: unknown, subset: Subset): string | undefined {
     : undefined;
 }
 
+function compilePropertyNamesRecord(
+  raw: Record<string, unknown>,
+  depth: number,
+  subset: Subset,
+): z.ZodType | undefined {
+  // only the string keys of a string map (what zod emits for `z.record(z.string(), …)`)
+  const names = object(raw.propertyNames);
+  if (Object.keys(names).length !== 1 || names.type !== "string") return unsupported();
+  if (subset.endpoint) return undefined;
+  // A record must remain a single secret leaf, never an object with individually
+  // projected keys. Only admit the string record emitted for model endpoint keys.
+  if (
+    subset.tool ||
+    depth === 0 ||
+    raw.properties !== undefined ||
+    raw.required !== undefined ||
+    (raw["x-secret"] !== true && raw.secret !== true)
+  )
+    return unsupported();
+  const value = object(raw.additionalProperties);
+  if (
+    value.type !== "string" ||
+    Object.keys(value).some((key) => !["type", "minLength", "maxLength"].includes(key))
+  )
+    return unsupported();
+  return z.record(z.string(), compile(value, depth + 1, subset));
+}
+
 function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
   const entries = Object.entries(raw.properties === undefined ? {} : object(raw.properties));
   if (entries.length > 100) return unsupported();
@@ -162,28 +190,8 @@ function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
     shape[name] = required.data.includes(name) ? schema : schema.optional();
   }
   if (raw.propertyNames !== undefined) {
-    // only the string keys of a string map (what zod emits for `z.record(z.string(), …)`)
-    const names = object(raw.propertyNames);
-    if (Object.keys(names).length !== 1 || names.type !== "string") return unsupported();
-    if (!subset.endpoint) {
-      // A record must remain a single secret leaf, never an object with individually
-      // projected keys. Only admit the string record emitted for model endpoint keys.
-      if (
-        subset.tool ||
-        depth === 0 ||
-        raw.properties !== undefined ||
-        raw.required !== undefined ||
-        (raw["x-secret"] !== true && raw.secret !== true)
-      )
-        return unsupported();
-      const value = object(raw.additionalProperties);
-      if (
-        value.type !== "string" ||
-        Object.keys(value).some((key) => !["type", "minLength", "maxLength"].includes(key))
-      )
-        return unsupported();
-      return z.record(z.string(), compile(value, depth + 1, subset));
-    }
+    const recordSchema = compilePropertyNamesRecord(raw, depth, subset);
+    if (recordSchema) return recordSchema;
   }
   if (raw.additionalProperties === false) return z.strictObject(shape);
   if (raw.additionalProperties === undefined || raw.additionalProperties === true)
@@ -195,18 +203,55 @@ function fields(raw: Record<string, unknown>, depth: number, subset: Subset) {
   return unsupported();
 }
 
+function extraKeywords(type: string, subset: Subset): readonly string[] | undefined {
+  if (subset.tool) return TOOL_KEYWORDS[type];
+  if (subset.endpoint) return undefined;
+  return DEPLOYMENT_KEYWORDS[type];
+}
+
+function compileString(raw: Record<string, unknown>, subset: Subset): z.ZodType {
+  if (raw.format !== undefined && raw.format !== "uri") return unsupported();
+  const [min, max] = limits(raw, "minLength", "maxLength", true);
+  let string = z.string();
+  if (raw.format === "uri") string = string.url();
+  if (min !== undefined) string = string.min(min);
+  if (max !== undefined) string = string.max(max);
+  const options = z.array(z.string()).min(1).max(100).safeParse(raw.enum);
+  if (raw.enum !== undefined && !options.success) return unsupported();
+  // Tool patterns stay data only and are stripped before pipeline validation.
+  if (
+    raw.pattern !== undefined &&
+    (typeof raw.pattern !== "string" || raw.pattern.length > MAX_PATTERN)
+  )
+    return unsupported();
+  if (raw.pattern !== undefined && !subset.tool) {
+    const profile = DEPLOYMENT_PATTERNS.find((p) => p.expression.source === raw.pattern);
+    if (!profile) return unsupported();
+    string = string.refine(
+      (value) => value.length <= profile.limit && profile.expression.test(value),
+    );
+  }
+  return options.success ? string.pipe(z.enum(options.data)) : string;
+}
+
+function compileNumber(raw: Record<string, unknown>, type: "number" | "integer"): z.ZodType {
+  const [min, max] = limits(raw, "minimum", "maximum", false);
+  const [above, below] = limits(raw, "exclusiveMinimum", "exclusiveMaximum", false);
+  let number = type === "integer" ? z.number().int() : z.number();
+  if (min !== undefined) number = number.min(min);
+  if (max !== undefined) number = number.max(max);
+  if (above !== undefined) number = number.gt(above);
+  if (below !== undefined) number = number.lt(below);
+  return number;
+}
+
 function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
   if (depth > 12) return unsupported();
   const raw = object(input);
   const nullable = nullableType(raw.type, subset);
   const type = nullable ?? raw.type;
   if (typeof type !== "string" || !Object.hasOwn(KEYWORDS, type)) return unsupported();
-  const extra = subset.tool
-    ? TOOL_KEYWORDS[type]
-    : subset.endpoint
-      ? undefined
-      : DEPLOYMENT_KEYWORDS[type];
-  const accepted = [...(KEYWORDS[type] ?? []), ...(extra ?? [])];
+  const accepted = [...(KEYWORDS[type] ?? []), ...(extraKeywords(type, subset) ?? [])];
   if (
     Object.keys(raw).some(
       (key) =>
@@ -230,43 +275,13 @@ function compile(input: unknown, depth: number, subset: Subset): z.ZodType {
       schema = array;
       break;
     }
-    case "string": {
-      if (raw.format !== undefined && raw.format !== "uri") return unsupported();
-      const [min, max] = limits(raw, "minLength", "maxLength", true);
-      let string = z.string();
-      if (raw.format === "uri") string = string.url();
-      if (min !== undefined) string = string.min(min);
-      if (max !== undefined) string = string.max(max);
-      const options = z.array(z.string()).min(1).max(100).safeParse(raw.enum);
-      if (raw.enum !== undefined && !options.success) return unsupported();
-      // Tool patterns stay data only and are stripped before pipeline validation.
-      if (
-        raw.pattern !== undefined &&
-        (typeof raw.pattern !== "string" || raw.pattern.length > MAX_PATTERN)
-      )
-        return unsupported();
-      if (raw.pattern !== undefined && !subset.tool) {
-        const profile = DEPLOYMENT_PATTERNS.find((p) => p.expression.source === raw.pattern);
-        if (!profile) return unsupported();
-        string = string.refine(
-          (value) => value.length <= profile.limit && profile.expression.test(value),
-        );
-      }
-      schema = options.success ? string.pipe(z.enum(options.data)) : string;
+    case "string":
+      schema = compileString(raw, subset);
       break;
-    }
     case "number":
-    case "integer": {
-      const [min, max] = limits(raw, "minimum", "maximum", false);
-      const [above, below] = limits(raw, "exclusiveMinimum", "exclusiveMaximum", false);
-      let number = type === "integer" ? z.number().int() : z.number();
-      if (min !== undefined) number = number.min(min);
-      if (max !== undefined) number = number.max(max);
-      if (above !== undefined) number = number.gt(above);
-      if (below !== undefined) number = number.lt(below);
-      schema = number;
+    case "integer":
+      schema = compileNumber(raw, type);
       break;
-    }
     case "boolean":
       schema = z.boolean();
       break;
@@ -541,6 +556,59 @@ export function assertIsolatedSection(
   assertIsolatedBootSection(section, grant, deviceTransports);
 }
 
+function validateIsolatedCredentialPlacements(
+  section: PluginExtensionSection,
+  schema: z.ZodType,
+): void {
+  const placements = section.manifest.permissions?.credentialPlacements;
+  if (!placements?.length) return;
+  const levels = fieldLevels(schema);
+  const fieldsMap = new Map(configFields(schema).map((f) => [f.path, f.meta?.secret === true]));
+  const declared = new Map(section.manifest.config.deployment.map((f) => [f.path, f.secret]));
+  for (const placement of placements) {
+    const error = credentialPlacementConfigError(placement, (path) => {
+      const secret = fieldsMap.get(path);
+      const level = pathLevel(levels, path);
+      if (level === undefined || secret === undefined || declared.get(path) !== secret) return;
+      return { secret, platformOnly: level === "platform" };
+    });
+    if (error) throw new Error(error);
+    if (placement.destination.kind === "vendor-region" && !declaresVendorRow(placement))
+      throw new Error("A vendor-region credential placement must name a reviewed vendor request");
+  }
+}
+
+function hasDisallowedIsolatedCapability(
+  section: PluginExtensionSection,
+  inPage: boolean,
+  deviceProvider: boolean,
+  isolatedPoint: (point: string) => boolean,
+): boolean {
+  const { manifest, client } = section;
+  const permissions = manifest.permissions;
+  const provides = extensionPointRefs(manifest.provides);
+  return Boolean(
+    (!inPage && (client !== undefined || permissions?.client)) ||
+      !provides.every(isolatedPoint) ||
+      !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
+      !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
+      manifest.ui?.some(
+        (entry) =>
+          entry.kind !== "view" &&
+          !(inPage && entry.kind === "component") &&
+          !(entry.kind === "embed" && Object.hasOwn(ISOLATED_SURFACE_SINCE, "ui.embed")),
+      ) ||
+      staticPermissionDeclarations(manifest).permissions.http?.some(
+        (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
+      ) ||
+      (permissions?.dialIn && !deviceProvider) ||
+      // raw egress opens its own connections: only the server full-access realm carries it
+      permissions?.fullAccess?.rawEgress ||
+      // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
+      unbrokeredSecretFields(section).length > 0,
+  );
+}
+
 /** Config archives are checked before reading grants. Activation must call assertIsolatedSection
  * with the current revision's device realm before starting any child. */
 export function assertIsolatedBootSection(
@@ -548,7 +616,7 @@ export function assertIsolatedBootSection(
   grant: IsolatedSectionGrant = {},
   deviceTransports: readonly DeviceTransport[] = ISOLATED_DEVICE_TRANSPORTS,
 ): void {
-  const { manifest, client } = section;
+  const { manifest } = section;
   const mismatched = secretMarkMismatches(section);
   if (mismatched.length > 0) {
     throw new Error(
@@ -584,49 +652,19 @@ export function assertIsolatedBootSection(
       "Isolated identity sources require a reviewed policy and only network permissions and setup checks",
     );
   }
-  const inPage = grant.browserFullAccess === true;
   if (
-    (!inPage && (client !== undefined || permissions?.client)) ||
-    !provides.every(isolatedPoint) ||
-    !extensionPointRefs(manifest.requires ?? []).every(isolatedPoint) ||
-    !extensionPointRefs(manifest.optional ?? []).every(isolatedPoint) ||
-    manifest.ui?.some(
-      (entry) =>
-        entry.kind !== "view" &&
-        !(inPage && entry.kind === "component") &&
-        !(entry.kind === "embed" && Object.hasOwn(ISOLATED_SURFACE_SINCE, "ui.embed")),
-    ) ||
-    staticPermissionDeclarations(manifest).permissions.http?.some(
-      (route) => !Object.hasOwn(ISOLATED_SURFACE_SINCE, `permissions.http.${route.access}`),
-    ) ||
-    (permissions?.dialIn && !deviceProvider) ||
-    // raw egress opens its own connections: only the server full-access realm carries it
-    permissions?.fullAccess?.rawEgress ||
-    // a secret no reviewed broker uses would have to reach the child (3.3a prerequisite (b))
-    unbrokeredSecretFields(section).length > 0
+    hasDisallowedIsolatedCapability(
+      section,
+      grant.browserFullAccess === true,
+      deviceProvider,
+      isolatedPoint,
+    )
   ) {
     throw new Error("This extension declares a capability that requires trusted execution");
   }
   if (section.configSchemas?.deployment !== undefined) {
     const schema = isolatedDeploymentSchema(section.configSchemas.deployment);
-    if (permissions?.credentialPlacements?.length) {
-      const levels = fieldLevels(schema);
-      const fields = new Map(configFields(schema).map((f) => [f.path, f.meta?.secret === true]));
-      const declared = new Map(manifest.config.deployment.map((f) => [f.path, f.secret]));
-      for (const placement of permissions.credentialPlacements) {
-        const error = credentialPlacementConfigError(placement, (path) => {
-          const secret = fields.get(path);
-          const level = pathLevel(levels, path);
-          if (level === undefined || secret === undefined || declared.get(path) !== secret) return;
-          return { secret, platformOnly: level === "platform" };
-        });
-        if (error) throw new Error(error);
-        if (placement.destination.kind === "vendor-region" && !declaresVendorRow(placement))
-          throw new Error(
-            "A vendor-region credential placement must name a reviewed vendor request",
-          );
-      }
-    }
+    validateIsolatedCredentialPlacements(section, schema);
   } else if (manifest.config.deployment.length || permissions?.credentialPlacements?.length) {
     throw new Error("Isolated extensions must include a declarative deployment config schema");
   }

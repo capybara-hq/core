@@ -204,16 +204,16 @@ type MarkStatus = Parameters<typeof StatusMark>[0]["status"];
 export const evalRunMark = (s: EvalRunStatus): MarkStatus => (s === "completed" ? "success" : s);
 
 /** 结果状态在 `StatusMark` 上的编码。 */
+const EVAL_RESULT_MARKS: Record<EvalResultStatus, MarkStatus> = {
+  done: "success",
+  error: "failed",
+  skipped: "cancelled",
+  pending: "queued",
+  running: "running",
+};
+
 export const evalResultMark = (s: EvalResultStatus): MarkStatus =>
-  s === "done"
-    ? "success"
-    : s === "error"
-      ? "failed"
-      : s === "skipped"
-        ? "cancelled"
-        : s === "pending"
-          ? "queued"
-          : "running";
+  EVAL_RESULT_MARKS[s] ?? "running";
 
 type Block = { type: string; text?: string; name?: string; input?: unknown };
 type Side = { toolCalls: { name: string; input: unknown }[]; text: string };

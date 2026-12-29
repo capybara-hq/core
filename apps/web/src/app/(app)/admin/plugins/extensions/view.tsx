@@ -104,6 +104,10 @@ function ExtensionRecords() {
   );
   const attention = rows.filter((row) => row.rank < 2).length;
   const retry = extensions.kind === "error" ? extensions.retry : undefined;
+  let tableState: "ready" | "loading" | "error";
+  if (extensions.kind === "ready") tableState = "ready";
+  else if (extensions.kind === "loading") tableState = "loading";
+  else tableState = "error";
   const columns: Column<InventoryRow>[] = [
     {
       key: "name",
@@ -218,13 +222,7 @@ function ExtensionRecords() {
         rowKey={(row) => row.name}
         label={entry("extensions")}
         paging={paged.paging}
-        state={
-          extensions.kind === "ready"
-            ? "ready"
-            : extensions.kind === "loading"
-              ? "loading"
-              : "error"
-        }
+        state={tableState}
         {...(retry === undefined ? {} : { error: { code: "unknown", onRetry: retry } })}
         empty={{ title: rows.length === 0 ? t("empty") : t("noResults") }}
       />

@@ -247,6 +247,145 @@ function marketplaceNpm(entries: MarketplaceEntry[], pkg: string, version: strin
  * `<out>/plugins/integrity.json` (SRI), so a release that fails half-way still leaves the checksums of
  * what it did publish.
  */
+type PublishStep = ReturnType<typeof planPublish>[number];
+type PluginIntegrityEntry = { name: string; version: string; file: string; integrity: string };
+
+async function packAndVerifyPlugins(
+  steps: PublishStep[],
+  root: string,
+  pluginsOut: string,
+  packTgz: (dir: string, outDir: string) => Promise<string>,
+  listed: MarketplaceEntry[] | undefined,
+  marketplace: string | undefined,
+): Promise<Map<string, string>> {
+  // Every plugin is packed and checked against the marketplace before anything is published, so a
+  // mismatch stops the run with nothing new on the registry (dry runs check the same way).
+  const pluginFiles = new Map<string, string>();
+  for (const step of steps.filter((s) => s.kind === "plugin-tgz")) {
+    const file = await packTgz(join(root, step.dir), pluginsOut);
+    if (listed !== undefined) {
+      const actual = integrityOf(new Uint8Array(await readFile(file)));
+      const entry = marketplaceNpm(listed, step.name, step.version);
+      if (entry === undefined) {
+        throw new ReleaseIntegrityError(
+          `${step.name}@${step.version} (${step.dir}) has no npm entry in ${marketplace}; its pack is ${actual} (capybara-plugin marketplace --write); nothing was published`,
+        );
+      }
+      if (entry.integrity !== actual) {
+        throw new ReleaseIntegrityError(
+          `${step.name}@${step.version} (${step.dir}) packs ${actual} but ${marketplace} lists ${entry.integrity}; nothing was published`,
+        );
+      }
+    }
+    pluginFiles.set(step.dir, file);
+  }
+  return pluginFiles;
+}
+
+async function packLibraryStep(
+  step: PublishStep,
+  root: string,
+  packagesOut: string,
+  exec: Exec,
+  readManifest: (tgz: string) => Record<string, unknown>,
+): Promise<string> {
+  const dir = join(root, step.dir);
+  if (!existsSync(join(dir, "dist"))) {
+    throw new Error(`${step.dir}/dist is missing: run \`pnpm build\` before releasing`);
+  }
+  // pnpm pack rewrites `workspace:` ranges and applies publishConfig; npm publish adds provenance.
+  await exec("pnpm", ["pack", "--pack-destination", packagesOut], dir);
+  const file = join(packagesOut, tgzName(step.name, step.version));
+  if (!existsSync(file)) throw new Error(`pnpm pack did not produce ${file}`);
+  const issues = packedManifestIssues(readManifest(file));
+  if (issues.length > 0) throw new Error(`${basename(file)}: ${issues.join("; ")}`);
+  return file;
+}
+
+async function recordPluginChecksums(
+  step: PublishStep,
+  file: string,
+  pluginsOut: string,
+  sums: string[],
+  integrity: PluginIntegrityEntry[],
+): Promise<void> {
+  const bytes = await readFile(file);
+  sums.push(`${createHash("sha512").update(bytes).digest("hex")}  ${basename(file)}`);
+  integrity.push({
+    name: step.name,
+    version: step.version,
+    file: basename(file),
+    integrity: integrityOf(bytes),
+  });
+  await writeFile(join(pluginsOut, "SHA512SUMS"), sums.map((l) => `${l}\n`).join(""));
+  await writeFile(join(pluginsOut, "integrity.json"), `${JSON.stringify(integrity, null, 2)}\n`);
+}
+
+function shouldRefuseRelease(
+  opts: RunPublishOptions,
+  pkgs: readonly WorkspacePackage[],
+  published: Map<string, readonly string[]>,
+): boolean {
+  if (opts.refuseFirstRelease === true && isFirstRelease(pkgs, published)) {
+    console.log(
+      "nothing is on the registry yet: the first release is published only by running the " +
+        "release workflow manually (workflow_dispatch)",
+    );
+    return true;
+  }
+  const promoting = opts.refusePromotion === true ? promotions(pkgs, published) : [];
+  if (promoting.length > 0) {
+    console.log(
+      `refusing to promote release candidates on push (${promoting.join(", ")}): the stable ` +
+        "release after an rc is published only by running the release workflow manually " +
+        "(workflow_dispatch)",
+    );
+    return true;
+  }
+  return false;
+}
+
+interface PublishStepContext {
+  root: string;
+  opts: RunPublishOptions;
+  exec: Exec;
+  readManifest: (tgz: string) => Record<string, unknown>;
+  packagesOut: string;
+  pluginsOut: string;
+  pluginFiles: Map<string, string>;
+  published: Map<string, readonly string[]>;
+  done: string[];
+  failures: string[];
+  sums: string[];
+  integrity: PluginIntegrityEntry[];
+}
+
+async function publishSingleStep(step: PublishStep, ctx: PublishStepContext): Promise<void> {
+  const file =
+    step.kind === "plugin-tgz"
+      ? (ctx.pluginFiles.get(step.dir) as string)
+      : await packLibraryStep(step, ctx.root, ctx.packagesOut, ctx.exec, ctx.readManifest);
+  const args = ["publish", file, "--access", "public", "--tag", step.tag];
+  if (ctx.opts.provenance) args.push("--provenance");
+  if (ctx.opts.dryRun) args.push("--dry-run");
+  const release = `${step.name}@${step.version}`;
+  try {
+    await ctx.exec("npm", args, ctx.root);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    const firstPublish =
+      ctx.opts.provenance && !ctx.opts.dryRun && ctx.published.get(step.name)?.length === 0;
+    const hint = firstPublish ? "first publish must be bootstrapped manually (see docs). " : "";
+    ctx.failures.push(`${release}: ${hint}${reason}`);
+    return;
+  }
+  ctx.done.push(release);
+  ctx.opts.onPublished?.(ctx.done.length);
+  if (step.kind === "plugin-tgz") {
+    await recordPluginChecksums(step, file, ctx.pluginsOut, ctx.sums, ctx.integrity);
+  }
+}
+
 export async function runPublish(
   opts: RunPublishOptions,
 ): Promise<{ published: string[]; skipped: string[] }> {
@@ -269,20 +408,7 @@ export async function runPublish(
   const published = new Map<string, readonly string[]>();
   for (const p of pkgs) if (!p.private) published.set(p.name, await lookup(p.name));
 
-  if (opts.refuseFirstRelease === true && isFirstRelease(pkgs, published)) {
-    console.log(
-      "nothing is on the registry yet: the first release is published only by running the " +
-        "release workflow manually (workflow_dispatch)",
-    );
-    return { published: [], skipped: [] };
-  }
-  const promoting = opts.refusePromotion === true ? promotions(pkgs, published) : [];
-  if (promoting.length > 0) {
-    console.log(
-      `refusing to promote release candidates on push (${promoting.join(", ")}): the stable ` +
-        "release after an rc is published only by running the release workflow manually " +
-        "(workflow_dispatch)",
-    );
+  if (shouldRefuseRelease(opts, pkgs, published)) {
     return { published: [], skipped: [] };
   }
 
@@ -293,8 +419,9 @@ export async function runPublish(
     .map((p) => `${p.name}@${p.version}`)
     .sort();
   for (const s of skipped) console.log(`skip    ${s} (already on the registry)`);
-  for (const s of steps)
+  for (const s of steps) {
     console.log(`publish ${s.name}@${s.version} (${s.kind}, ${s.dir}, tag ${s.tag})`);
+  }
   if (steps.length === 0) {
     console.log("nothing to publish");
     return { published: [], skipped };
@@ -305,85 +432,37 @@ export async function runPublish(
   const packagesOut = join(out, "packages");
   await mkdir(pluginsOut, { recursive: true });
   await mkdir(packagesOut, { recursive: true });
-  const done: string[] = [];
-  const failures: string[] = [];
-  const sums: string[] = [];
-  const integrity: { name: string; version: string; file: string; integrity: string }[] = [];
-  // Every plugin is packed and checked against the marketplace before anything is published, so a
-  // mismatch stops the run with nothing new on the registry (dry runs check the same way).
-  const pluginFiles = new Map<string, string>();
-  for (const step of steps.filter((s) => s.kind === "plugin-tgz")) {
-    const file = await packTgz(join(root, step.dir), pluginsOut);
-    if (listed !== undefined) {
-      const actual = integrityOf(new Uint8Array(await readFile(file)));
-      const entry = marketplaceNpm(listed, step.name, step.version);
-      if (entry === undefined) {
-        throw new ReleaseIntegrityError(
-          `${step.name}@${step.version} (${step.dir}) has no npm entry in ${opts.marketplace}; its pack is ${actual} (capybara-plugin marketplace --write); nothing was published`,
-        );
-      }
-      if (entry.integrity !== actual) {
-        throw new ReleaseIntegrityError(
-          `${step.name}@${step.version} (${step.dir}) packs ${actual} but ${opts.marketplace} lists ${entry.integrity}; nothing was published`,
-        );
-      }
-    }
-    pluginFiles.set(step.dir, file);
-  }
+  const pluginFiles = await packAndVerifyPlugins(
+    steps,
+    root,
+    pluginsOut,
+    packTgz,
+    listed,
+    opts.marketplace,
+  );
+  const ctx: PublishStepContext = {
+    root,
+    opts,
+    exec,
+    readManifest,
+    packagesOut,
+    pluginsOut,
+    pluginFiles,
+    published,
+    done: [],
+    failures: [],
+    sums: [],
+    integrity: [],
+  };
   for (const step of steps) {
-    const dir = join(root, step.dir);
-    let file: string;
-    if (step.kind === "plugin-tgz") {
-      file = pluginFiles.get(step.dir) as string;
-    } else {
-      if (!existsSync(join(dir, "dist"))) {
-        throw new Error(`${step.dir}/dist is missing: run \`pnpm build\` before releasing`);
-      }
-      // pnpm pack rewrites `workspace:` ranges and applies publishConfig; npm publish adds provenance.
-      await exec("pnpm", ["pack", "--pack-destination", packagesOut], dir);
-      file = join(packagesOut, tgzName(step.name, step.version));
-      if (!existsSync(file)) throw new Error(`pnpm pack did not produce ${file}`);
-      const issues = packedManifestIssues(readManifest(file));
-      if (issues.length > 0) throw new Error(`${basename(file)}: ${issues.join("; ")}`);
-    }
-    const args = ["publish", file, "--access", "public", "--tag", step.tag];
-    if (opts.provenance) args.push("--provenance");
-    if (opts.dryRun) args.push("--dry-run");
-    const release = `${step.name}@${step.version}`;
-    try {
-      await exec("npm", args, root);
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      const firstPublish =
-        opts.provenance && !opts.dryRun && published.get(step.name)?.length === 0;
-      const hint = firstPublish ? "first publish must be bootstrapped manually (see docs). " : "";
-      failures.push(`${release}: ${hint}${reason}`);
-      continue;
-    }
-    done.push(release);
-    opts.onPublished?.(done.length);
-    if (step.kind === "plugin-tgz") {
-      const bytes = await readFile(file);
-      sums.push(`${createHash("sha512").update(bytes).digest("hex")}  ${basename(file)}`);
-      integrity.push({
-        name: step.name,
-        version: step.version,
-        file: basename(file),
-        integrity: integrityOf(bytes),
-      });
-      await writeFile(join(pluginsOut, "SHA512SUMS"), sums.map((l) => `${l}\n`).join(""));
-      await writeFile(
-        join(pluginsOut, "integrity.json"),
-        `${JSON.stringify(integrity, null, 2)}\n`,
-      );
-    }
+    await publishSingleStep(step, ctx);
   }
-  if (failures.length > 0) {
+  if (ctx.failures.length > 0) {
     const verb = opts.dryRun ? "would publish" : "published";
     throw new Error(
-      `${verb} ${done.length}, failed ${failures.length}, skipped ${skipped.length} (already published)\n` +
-        failures.map((failure) => `- ${failure}`).join("\n"),
+      `${verb} ${ctx.done.length}, failed ${ctx.failures.length}, skipped ${skipped.length} (already published)\n` +
+        ctx.failures.map((failure) => `- ${failure}`).join("\n"),
     );
   }
-  return { published: done, skipped };
+  return { published: ctx.done, skipped };
 }

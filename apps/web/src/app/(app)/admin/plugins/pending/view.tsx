@@ -211,37 +211,36 @@ function Pending({
         listLabel={t("listLabel")}
         {...(total === 0 ? { empty: { text: t("empty") } } : {})}
       >
-        {revisions.map((revision) => (
-          <ObjectRow
-            key={`revision/${revision.plugin}`}
-            mark={{ text: revision.plugin }}
-            name={revision.plugin}
-            href={inventoryActionHref(revision)}
-            description={pendingText(revision)}
-            meta={[versionLabel(reviewCandidate(revision)?.version ?? revision.revision.version)]}
-            state={{
-              tone: "warn",
-              label: reviewCandidate(revision)
-                ? ti("status.missing_grant")
-                : hasUnsupportedHost(revision)
-                  ? ti("unsupportedHost")
-                  : ti(`status.${revision.status}`),
-            }}
-            action={{
-              label: needsRepublish(revision) ? ti("need.view") : ti("need.confirm"),
-              href: inventoryActionHref(revision),
-            }}
-          />
-        ))}
+        {revisions.map((revision) => {
+          let stateLabel: string;
+          if (reviewCandidate(revision)) stateLabel = ti("status.missing_grant");
+          else if (hasUnsupportedHost(revision)) stateLabel = ti("unsupportedHost");
+          else stateLabel = ti(`status.${revision.status}`);
+          return (
+            <ObjectRow
+              key={`revision/${revision.plugin}`}
+              mark={{ text: revision.plugin }}
+              name={revision.plugin}
+              href={inventoryActionHref(revision)}
+              description={pendingText(revision)}
+              meta={[versionLabel(reviewCandidate(revision)?.version ?? revision.revision.version)]}
+              state={{ tone: "warn", label: stateLabel }}
+              action={{
+                label: needsRepublish(revision) ? ti("need.view") : ti("need.confirm"),
+                href: inventoryActionHref(revision),
+              }}
+            />
+          );
+        })}
         {items.map((i) => {
           const name = displayNameOf(i, locale);
           const installed = extensions.find((extension) => extension.name === i.name);
-          const reviewHref =
-            installed?.source === "config"
-              ? `/admin/plugins/extensions/${encodeURIComponent(i.name)}`
-              : installed !== undefined && installed.desired?.state !== "disabled"
-                ? extensionPermissionConfirmHref(i.name)
-                : undefined;
+          let reviewHref: string | undefined;
+          if (installed?.source === "config") {
+            reviewHref = `/admin/plugins/extensions/${encodeURIComponent(i.name)}`;
+          } else if (installed !== undefined && installed.desired?.state !== "disabled") {
+            reviewHref = extensionPermissionConfirmHref(i.name);
+          }
 
           return (
             <ObjectRow

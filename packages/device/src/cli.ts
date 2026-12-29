@@ -175,6 +175,214 @@ export const OLD_LOGIN_SERVICE_MESSAGE =
   "from the old version (or delete its file by hand), then run capybara-device service install " +
   "-c <deviceId>.";
 
+interface CliContext {
+  io: CliEnv;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  platform: NodeJS.Platform;
+  home: string;
+  machineDir: string;
+}
+
+type ParsedCommand = ReturnType<typeof parseCommandLine>;
+
+function resolveConnected(
+  selector: string | undefined,
+  ctx: CliContext,
+): ConnectionInfo | undefined {
+  try {
+    return resolveConnection(selector, ctx.machineDir);
+  } catch (e) {
+    ctx.err((e as Error).message);
+    return undefined;
+  }
+}
+
+function runLogin(
+  cmd: Extract<ParsedCommand, { command: "login" }>,
+  ctx: CliContext,
+): Promise<number> {
+  const { io, machineDir, home, platform, out, err } = ctx;
+  const env = io.env ?? process.env;
+  return login(cmd, {
+    machineDir,
+    home,
+    platform,
+    out,
+    err,
+    ...(io.fetch && { fetch: io.fetch }),
+    ...(io.sleep && { sleep: io.sleep }),
+    ...(io.openBrowser && { openBrowser: io.openBrowser }),
+    ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
+    ...(io.filesystemProblem && { filesystemProblem: io.filesystemProblem }),
+    ...(io.sysctl && { sysctl: io.sysctl }),
+    ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
+    ...(io.readLine && { readLine: io.readLine }),
+    lang: consentLanguage({ env, platform }),
+    env,
+  });
+}
+
+function runLogout(
+  cmd: Extract<ParsedCommand, { command: "logout" }>,
+  ctx: CliContext,
+): Promise<number> | number {
+  const { io, machineDir, home, platform, out, err } = ctx;
+  let conn: { stateDir: string; deviceId: string };
+  try {
+    conn = logoutTarget(cmd.connection, machineDir);
+  } catch (e) {
+    err((e as Error).message);
+    return 1;
+  }
+  return logout(conn, {
+    out,
+    err,
+    home,
+    platform,
+    ...(cmd.cancel && { cancel: true }),
+    createStaged: io.createStaged ?? defaultCreateStaged(conn.stateDir, home, out),
+    ...(io.connectStaged && { connectStaged: io.connectStaged }),
+    ...(io.fetch && { fetch: io.fetch }),
+    ...(io.env && { env: io.env }),
+    ...(io.runSystem && { run: io.runSystem }),
+    ...(io.sleep && { sleep: io.sleep }),
+    ...(io.kill && { kill: io.kill }),
+    ...(io.ps && { ps: io.ps }),
+  });
+}
+
+function runStart(
+  cmd: Extract<ParsedCommand, { command: "start" }>,
+  ctx: CliContext,
+): Promise<number> | number {
+  const { io, machineDir, home, platform, out, err } = ctx;
+  // Every per-connection service passes --connection: a plain start by a service manager is
+  // the old login service. Exit 0 keeps it stopped (launchd SuccessfulExit false, systemd
+  // Restart=on-failure); it would otherwise serve or loop on "already running".
+  if (cmd.connection === undefined && startedByOldLoginService(io.env ?? process.env)) {
+    stamped(err)(OLD_LOGIN_SERVICE_MESSAGE);
+    return 0;
+  }
+  let conn: ConnectionInfo;
+  try {
+    conn = resolveConnection(cmd.connection, machineDir);
+  } catch (e) {
+    let nothing: boolean;
+    try {
+      nothing = isNothingToStart(e, cmd.connection, machineDir);
+    } catch (scan) {
+      err((scan as Error).message);
+      return 1;
+    }
+    if (!nothing) {
+      err((e as Error).message);
+      return 1;
+    }
+    // A logged-out connection's service stays stopped: exit 0 is not restarted by the
+    // service manager (launchd SuccessfulExit false, systemd Restart=on-failure).
+    stamped(err)(
+      cmd.connection === undefined
+        ? "Not logged in. Run capybara-device login --url <url> first."
+        : `No connection ${cmd.connection} on this machine; nothing to start.`,
+    );
+    return 0;
+  }
+  const dir = conn.stateDir;
+  // The service log has no other clock: every line `start` writes carries a timestamp.
+  return start({
+    service: { home, platform },
+    stateDir: dir,
+    out: stamped(out),
+    err: stamped(err),
+    createStaged: io.createStaged ?? defaultCreateStaged(dir, home, stamped(out)),
+    ...(io.connectStaged && { connectStaged: io.connectStaged }),
+    ...(io.env && { env: io.env }),
+    ...(io.kill && { kill: io.kill }),
+    ...(io.ps && { ps: io.ps }),
+    ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
+  });
+}
+
+function runDrain(
+  cmd: Extract<ParsedCommand, { command: "drain" }>,
+  ctx: CliContext,
+): Promise<number> | number {
+  const dir = resolveConnected(cmd.connection, ctx)?.stateDir;
+  if (dir === undefined) return 1;
+  const { io, out, err } = ctx;
+  if (cmd.wait !== true) {
+    return drain(dir, out, err, {
+      ...(io.kill && { kill: io.kill }),
+      ...(io.ps && { ps: io.ps }),
+    });
+  }
+  return drainAndWait(dir, out, err, {
+    ...(io.kill && { kill: io.kill }),
+    ...(io.ps && { ps: io.ps }),
+    ...(io.sleep && { sleep: io.sleep }),
+    ...(cmd.timeoutSeconds !== undefined && { timeoutMs: cmd.timeoutSeconds * 1000 }),
+  });
+}
+
+async function runService(
+  cmd: Extract<ParsedCommand, { command: "service" }>,
+  ctx: CliContext,
+): Promise<number> {
+  const { io, machineDir, home, platform, out, err } = ctx;
+  let conn: ReturnType<typeof serviceTarget>;
+  try {
+    conn = serviceTarget(cmd.connection, cmd.action, machineDir, home, platform);
+  } catch (e) {
+    err((e as Error).message);
+    return 1;
+  }
+  const action = cmd.action;
+  const serve = () =>
+    serviceCommand(
+      action,
+      {
+        stateDir: conn.stateDir,
+        deviceId: conn.deviceId,
+        ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
+        home,
+        platform,
+        env: io.env ?? process.env,
+        out,
+        err,
+        ...(io.runSystem && { run: io.runSystem }),
+        ...(io.sleep && { sleep: io.sleep }),
+        ...(io.kill && { kill: io.kill }),
+        ...(io.ps && { ps: io.ps }),
+      },
+      { json: cmd.json === true },
+    );
+  // a service change is a change of the connection: it waits for no logout and races none
+  if (action === "status") return serve();
+  try {
+    // removing or stopping the service is a change of the connection: held throughout.
+    // Starting it is checked under the lock but run without it: the program the manager
+    // starts takes that lock itself to register
+    if (action === "uninstall" || action === "stop") {
+      return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
+    }
+    const refused = await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, async (owner) =>
+      operationOpen(owner.record()),
+    );
+    if (refused) {
+      err(
+        `A logout or re-login of ${conn.deviceId} is open; the service was not changed. Finish it: capybara-device logout -c ${conn.deviceId}`,
+      );
+      return 1;
+    }
+    return await serve();
+  } catch (e) {
+    if (!(e instanceof ConnectionBusy)) throw e;
+    err(e.message);
+    return 1;
+  }
+}
+
 /** Runs one command line and returns the exit code. */
 export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
   const out = io.out ?? ((l: string) => console.log(l));
@@ -184,7 +392,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
     err("capybara-device runs on macOS and Linux. On Windows run it inside WSL2.");
     return 1;
   }
-  let cmd: ReturnType<typeof parseCommandLine>;
+  let cmd: ParsedCommand;
   try {
     cmd = parseCommandLine(argv);
   } catch (e) {
@@ -193,119 +401,26 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
     return 2;
   }
   const home = io.home ?? homedir();
-  const machineDir = stateDir(home);
-  /** The one connection the command runs against; prints why and gives none when it is not one. */
-  const connected = (): ConnectionInfo | undefined => {
-    if (cmd.command === "help" || cmd.command === "login") return undefined;
-    try {
-      return resolveConnection(cmd.connection, machineDir);
-    } catch (e) {
-      err((e as Error).message);
-      return undefined;
-    }
-  };
+  const ctx: CliContext = { io, out, err, platform, home, machineDir: stateDir(home) };
   switch (cmd.command) {
     case "help":
       out(USAGE);
       return 0;
     case "login":
-      return login(cmd, {
-        machineDir,
-        home,
-        platform,
-        out,
-        err,
-        ...(io.fetch && { fetch: io.fetch }),
-        ...(io.sleep && { sleep: io.sleep }),
-        ...(io.openBrowser && { openBrowser: io.openBrowser }),
-        ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
-        ...(io.filesystemProblem && { filesystemProblem: io.filesystemProblem }),
-        ...(io.sysctl && { sysctl: io.sysctl }),
-        ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
-        ...(io.readLine && { readLine: io.readLine }),
-        lang: consentLanguage({ env: io.env ?? process.env, platform }),
-        env: io.env ?? process.env,
-      });
-    case "logout": {
-      let conn: { stateDir: string; deviceId: string };
-      try {
-        conn = logoutTarget(cmd.connection, machineDir);
-      } catch (e) {
-        err((e as Error).message);
-        return 1;
-      }
-      return logout(conn, {
-        out,
-        err,
-        home,
-        platform,
-        ...(cmd.cancel && { cancel: true }),
-        createStaged: io.createStaged ?? defaultCreateStaged(conn.stateDir, home, out),
-        ...(io.connectStaged && { connectStaged: io.connectStaged }),
-        ...(io.fetch && { fetch: io.fetch }),
-        ...(io.env && { env: io.env }),
-        ...(io.runSystem && { run: io.runSystem }),
-        ...(io.sleep && { sleep: io.sleep }),
-        ...(io.kill && { kill: io.kill }),
-        ...(io.ps && { ps: io.ps }),
-      });
-    }
+      return runLogin(cmd, ctx);
+    case "logout":
+      return runLogout(cmd, ctx);
     case "status":
-      return status(machineDir, cmd.connection, cmd.json, out, err, {
+      return status(ctx.machineDir, cmd.connection, cmd.json, out, err, {
         home,
         platform,
         ...(io.kill && { kill: io.kill }),
         ...(io.ps && { ps: io.ps }),
       });
-    case "start": {
-      // Every per-connection service passes --connection: a plain start by a service manager is
-      // the old login service. Exit 0 keeps it stopped (launchd SuccessfulExit false, systemd
-      // Restart=on-failure); it would otherwise serve or loop on "already running".
-      if (cmd.connection === undefined && startedByOldLoginService(io.env ?? process.env)) {
-        stamped(err)(OLD_LOGIN_SERVICE_MESSAGE);
-        return 0;
-      }
-      let conn: ConnectionInfo;
-      try {
-        conn = resolveConnection(cmd.connection, machineDir);
-      } catch (e) {
-        let nothing: boolean;
-        try {
-          nothing = isNothingToStart(e, cmd.connection, machineDir);
-        } catch (scan) {
-          err((scan as Error).message);
-          return 1;
-        }
-        if (!nothing) {
-          err((e as Error).message);
-          return 1;
-        }
-        // A logged-out connection's service stays stopped: exit 0 is not restarted by the
-        // service manager (launchd SuccessfulExit false, systemd Restart=on-failure).
-        stamped(err)(
-          cmd.connection === undefined
-            ? "Not logged in. Run capybara-device login --url <url> first."
-            : `No connection ${cmd.connection} on this machine; nothing to start.`,
-        );
-        return 0;
-      }
-      const dir = conn.stateDir;
-      // The service log has no other clock: every line `start` writes carries a timestamp.
-      return start({
-        service: { home, platform },
-        stateDir: dir,
-        out: stamped(out),
-        err: stamped(err),
-        createStaged: io.createStaged ?? defaultCreateStaged(dir, home, stamped(out)),
-        ...(io.connectStaged && { connectStaged: io.connectStaged }),
-        ...(io.env && { env: io.env }),
-        ...(io.kill && { kill: io.kill }),
-        ...(io.ps && { ps: io.ps }),
-        ...(io.sandboxAvailable && { sandboxAvailable: io.sandboxAvailable }),
-      });
-    }
+    case "start":
+      return runStart(cmd, ctx);
     case "stop": {
-      const dir = connected()?.stateDir;
+      const dir = resolveConnected(cmd.connection, ctx)?.stateDir;
       if (dir === undefined) return 1;
       return stop(dir, out, err, {
         service: { home, platform },
@@ -314,31 +429,17 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...(io.runSystem && { run: io.runSystem }),
       });
     }
-    case "drain": {
-      const dir = connected()?.stateDir;
-      if (dir === undefined) return 1;
-      if (cmd.wait !== true) {
-        return drain(dir, out, err, {
-          ...(io.kill && { kill: io.kill }),
-          ...(io.ps && { ps: io.ps }),
-        });
-      }
-      return drainAndWait(dir, out, err, {
-        ...(io.kill && { kill: io.kill }),
-        ...(io.ps && { ps: io.ps }),
-        ...(io.sleep && { sleep: io.sleep }),
-        ...(cmd.timeoutSeconds !== undefined && { timeoutMs: cmd.timeoutSeconds * 1000 }),
-      });
-    }
+    case "drain":
+      return runDrain(cmd, ctx);
     case "services": {
       // consent is per device registration: the connection's own file
-      const dir = connected()?.stateDir;
+      const dir = resolveConnected(cmd.connection, ctx)?.stateDir;
       if (dir === undefined) return 1;
       return servicesCommand(cmd, { stateDir: dir, out, err });
     }
     case "outside-sandbox": {
       // consent is per device registration: the connection's own file
-      const dir = connected()?.stateDir;
+      const dir = resolveConnected(cmd.connection, ctx)?.stateDir;
       if (dir === undefined) return 1;
       return outsideSandboxCommand(cmd, {
         stateDir: dir,
@@ -348,58 +449,7 @@ export async function runCli(argv: string[], io: CliEnv = {}): Promise<number> {
         ...((io.stdinIsTTY ?? process.stdin.isTTY === true) && { ask: io.ask ?? askOnTerminal }),
       });
     }
-    case "service": {
-      let conn: ReturnType<typeof serviceTarget>;
-      try {
-        conn = serviceTarget(cmd.connection, cmd.action, machineDir, home, platform);
-      } catch (e) {
-        err((e as Error).message);
-        return 1;
-      }
-      const action = cmd.action;
-      const serve = () =>
-        serviceCommand(
-          action,
-          {
-            stateDir: conn.stateDir,
-            deviceId: conn.deviceId,
-            ...(conn.canRemoveOrphan && { canRemoveOrphan: conn.canRemoveOrphan }),
-            home,
-            platform,
-            env: io.env ?? process.env,
-            out,
-            err,
-            ...(io.runSystem && { run: io.runSystem }),
-            ...(io.sleep && { sleep: io.sleep }),
-            ...(io.kill && { kill: io.kill }),
-            ...(io.ps && { ps: io.ps }),
-          },
-          { json: cmd.json === true },
-        );
-      // a service change is a change of the connection: it waits for no logout and races none
-      if (action === "status") return serve();
-      try {
-        // removing or stopping the service is a change of the connection: held throughout.
-        // Starting it is checked under the lock but run without it: the program the manager
-        // starts takes that lock itself to register
-        if (action === "uninstall" || action === "stop")
-          return await withLogoutOwner({ machineDir, deviceId: conn.deviceId }, serve);
-        const refused = await withLogoutOwner(
-          { machineDir, deviceId: conn.deviceId },
-          async (owner) => operationOpen(owner.record()),
-        );
-        if (refused) {
-          err(
-            `A logout or re-login of ${conn.deviceId} is open; the service was not changed. Finish it: capybara-device logout -c ${conn.deviceId}`,
-          );
-          return 1;
-        }
-        return await serve();
-      } catch (e) {
-        if (!(e instanceof ConnectionBusy)) throw e;
-        err(e.message);
-        return 1;
-      }
-    }
+    case "service":
+      return runService(cmd, ctx);
   }
 }

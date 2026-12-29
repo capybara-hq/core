@@ -273,12 +273,12 @@ export function parseSkillAddress(get: (name: string) => string | null | undefin
   const file = get("file") || null;
   const version = parseSkillVersion(get("version"));
   const raw = get("tab");
-  const tab: SkillTab =
-    raw !== null && raw !== undefined && raw !== ""
-      ? parseSkillTab(raw)
-      : file !== null || version !== null
-        ? "files"
-        : "content";
+  let tab: SkillTab;
+  if (raw !== null && raw !== undefined && raw !== "") {
+    tab = parseSkillTab(raw);
+  } else {
+    tab = file !== null || version !== null ? "files" : "content";
+  }
   return { tab, file, version } satisfies SkillPageAddress;
 }
 
@@ -420,16 +420,17 @@ export const listInvocableSkills = (
   conversationId?: string,
   /** Without a conversation: the new conversation's picked device project (its skills, as last read). */
   project?: { deviceId: string; name: string; binding: string },
-) =>
-  apiFetch<{ skills: InvocableSkill[] }>(
-    `${org(orgId)}/agents/${enc(agentId)}/invocable-skills${
-      conversationId !== undefined
-        ? `?conversationId=${enc(conversationId)}`
-        : project !== undefined
-          ? `?deviceId=${enc(project.deviceId)}&project=${enc(project.name)}&projectBinding=${enc(project.binding)}`
-          : ""
-    }`,
+) => {
+  let query = "";
+  if (conversationId !== undefined) {
+    query = `?conversationId=${enc(conversationId)}`;
+  } else if (project !== undefined) {
+    query = `?deviceId=${enc(project.deviceId)}&project=${enc(project.name)}&projectBinding=${enc(project.binding)}`;
+  }
+  return apiFetch<{ skills: InvocableSkill[] }>(
+    `${org(orgId)}/agents/${enc(agentId)}/invocable-skills${query}`,
   );
+};
 
 /** A leading `/<name>` or `/<plugin>:<name>`, then whitespace or the end (kernel `invoke.ts`). */
 const SLASH_COMMAND_RE = /^\/([a-z0-9-]+(?::[a-z0-9-]+)?)(?:\s|$)/;

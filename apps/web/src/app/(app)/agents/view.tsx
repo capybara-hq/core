@@ -3,7 +3,7 @@
 import { type EmptyStateProps, ListPage, type PageHeaderProps } from "@capybara-hq/design";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { AgentCard, type AgentScope, inScope, matchesAgent } from "../../../components/AgentList";
 import { matchesTemplate, TemplateCard } from "../../../components/AgentTemplateCards";
 import { useComponentState, useComponentSwitch } from "../../../components/ComponentSwitch";
@@ -131,8 +131,10 @@ function Agents({ orgId, me, initialTab }: { orgId: string; me: Me; initialTab: 
  * A head tab's count: the number once its list is known, a dash (`0` while the page loads) for the
  * open tab still on its way, nothing otherwise (a list that failed shows no count, never 0).
  */
-const countOf = (n: number | undefined, loading: boolean): { count?: number } =>
-  n !== undefined ? { count: n } : loading ? { count: 0 } : {};
+function countOf(n: number | undefined, loading: boolean): { count?: number } {
+  if (n !== undefined) return { count: n };
+  return loading ? { count: 0 } : {};
+}
 
 /** A tab whose list could not be read: the head and its tabs stay, the list says so with 重试. */
 function useTabError(): (retry: () => void) => EmptyStateProps {
@@ -203,19 +205,15 @@ function AgentsTabList({
       ? undefined
       : { id: m.accountId, name: m.displayName, avatarUrl: m.avatarUrl };
   };
+  let empty: EmptyStateProps | undefined;
+  if (rows.length === 0) {
+    empty =
+      all.length === 0
+        ? { text: t("empty"), ...(newAgent !== undefined ? { action: newAgent } : {}) }
+        : { text: t("noMatch") };
+  }
   return (
-    <ListPage
-      header={header}
-      {...common}
-      {...(rows.length === 0
-        ? {
-            empty:
-              all.length === 0
-                ? { text: t("empty"), ...(newAgent !== undefined ? { action: newAgent } : {}) }
-                : { text: t("noMatch") },
-          }
-        : {})}
-    >
+    <ListPage header={header} {...common} {...(empty ? { empty } : {})}>
       {rows.map((a) => (
         <AgentCard key={a.id} agent={a} me={me} owner={ownerOf(a.ownerAccountId)} />
       ))}
@@ -254,25 +252,26 @@ function TemplatesTab({
   const { actionsOf, dialog, error } = useComponentSwitch({ orgId, admin });
   if (list.kind === "notFound") return <NotFound />;
   const header = { ...head, path: [...scope, pw("agents")] };
+  let callout:
+    | { tone: "fail"; children: ReactNode }
+    | { tone: "warn"; children: string; action: { label: string; onSelect(): void } }
+    | undefined;
+  if (error !== undefined) {
+    callout = {
+      tone: "fail",
+      children: <FormError message={error.message} extra={error.extra} />,
+    };
+  } else if (offered.data === undefined && offered.error !== null) {
+    callout = {
+      tone: "warn",
+      children: tc("listUnavailable"),
+      action: { label: tc("retry"), onSelect: () => void offered.refetch() },
+    };
+  }
   const common = {
     variant: "cards" as const,
     listLabel: t("listLabel"),
-    ...(error !== undefined
-      ? {
-          callout: {
-            tone: "fail" as const,
-            children: <FormError message={error.message} extra={error.extra} />,
-          },
-        }
-      : offered.data === undefined && offered.error !== null
-        ? {
-            callout: {
-              tone: "warn" as const,
-              children: tc("listUnavailable"),
-              action: { label: tc("retry"), onSelect: () => void offered.refetch() },
-            },
-          }
-        : {}),
+    ...(callout ? { callout } : {}),
   };
   if (list.kind === "loading") {
     return <ListPage header={header} {...common} loading={{ rows: 6 }} />;
@@ -282,15 +281,13 @@ function TemplatesTab({
   }
   const all = usableRows(list.data.templates, offered.data?.components);
   const rows = all.filter((r) => matchesTemplate(r, query));
+  let empty: EmptyStateProps | undefined;
+  if (rows.length === 0) {
+    empty = { text: all.length === 0 ? t("empty") : t("noMatch") };
+  }
   return (
     <>
-      <ListPage
-        header={header}
-        {...common}
-        {...(rows.length === 0
-          ? { empty: { text: all.length === 0 ? t("empty") : t("noMatch") } }
-          : {})}
-      >
+      <ListPage header={header} {...common} {...(empty ? { empty } : {})}>
         {rows.map((r) => {
           const c = r.kind === "platform" ? r.component : undefined;
           const id = r.kind === "own" ? r.item.id : (r.item?.id ?? c?.id ?? "");

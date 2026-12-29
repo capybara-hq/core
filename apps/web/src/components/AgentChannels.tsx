@@ -51,6 +51,12 @@ export function AgentChannels({
     ...(admin && { desktopOnly: true }),
   };
   const empty = !loading && channels?.length === 0;
+  const showConnect = canConnect && (loading || (channels !== null && !empty));
+  const connectButton = (
+    <Button onClick={connect.onSelect} disabled={loading}>
+      {t("connect")}
+    </Button>
+  );
   return (
     <section id="channels" aria-label={t("title")}>
       <Stack gap={12}>
@@ -61,19 +67,7 @@ export function AgentChannels({
               {t("hint")}
             </Text>
           </Stack>
-          {canConnect && (loading || (channels !== null && !empty)) ? (
-            admin ? (
-              <DesktopOnly>
-                <Button onClick={connect.onSelect} disabled={loading}>
-                  {t("connect")}
-                </Button>
-              </DesktopOnly>
-            ) : (
-              <Button onClick={connect.onSelect} disabled={loading}>
-                {t("connect")}
-              </Button>
-            )
-          ) : null}
+          {showConnect && (admin ? <DesktopOnly>{connectButton}</DesktopOnly> : connectButton)}
         </Stack>
         {!loading && channels === null ? (
           <Text tone="muted">{t("loadFailed")}</Text>

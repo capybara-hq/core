@@ -56,7 +56,8 @@ const profileKeys = (qc: QueryClient) => [
 function sourceLabel(source: string, sources: AuthSource[] | undefined, locale: string): string {
   const plugin = splitSource(source).plugin;
   const known = sources?.find((s) => s.plugin === plugin);
-  return known === undefined ? plugin : locale === "zh" ? known.label.zh : known.label.en;
+  if (known === undefined) return plugin;
+  return locale === "zh" ? known.label.zh : known.label.en;
 }
 
 /**
@@ -103,8 +104,9 @@ function ProfileForm({ account }: { account: Account }) {
   const trimmed = name.trim();
   const tooLong = lengthOf(trimmed) > NAME_MAX;
   const dirty = trimmed !== account.displayName;
-  const nameError =
-    trimmed === "" ? t("nameRequired") : tooLong ? t("nameTooLong", { max: NAME_MAX }) : undefined;
+  let nameError: string | undefined;
+  if (trimmed === "") nameError = t("nameRequired");
+  else if (tooLong) nameError = t("nameTooLong", { max: NAME_MAX });
   const busy = save.isPending || uploading;
 
   async function saveName() {
@@ -150,6 +152,11 @@ function ProfileForm({ account }: { account: Account }) {
 
   const source = account.avatarSource;
   const hasAvatar = account.avatarUrl !== null;
+  let avatarHint: string;
+  if (storageOff) avatarHint = t("uploadOff");
+  else if (source?.kind === "identity") {
+    avatarHint = t("fromSourceHint", { source: sourceLabel(source.source, sources, locale) });
+  } else avatarHint = t("avatarHint");
   return (
     <SettingsPage
       header={{
@@ -205,11 +212,7 @@ function ProfileForm({ account }: { account: Account }) {
                   ) : null}
                 </Stack>
                 <Text variant="prose" tone="muted">
-                  {storageOff
-                    ? t("uploadOff")
-                    : source?.kind === "identity"
-                      ? t("fromSourceHint", { source: sourceLabel(source.source, sources, locale) })
-                      : t("avatarHint")}
+                  {avatarHint}
                 </Text>
               </Stack>
             </Stack>

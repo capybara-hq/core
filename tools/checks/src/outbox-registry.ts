@@ -137,6 +137,88 @@ function scanKernel(root: string): { constants: Map<string, string>; adds: OwedA
   return { constants, adds };
 }
 
+function entryKeyName(entry: Node, constants: Map<string, string>): string | undefined {
+  const key = entry.key as Node;
+  if (entry.computed) {
+    return key.type === "Identifier" ? constants.get(key.name as string) : str(key);
+  }
+  return key.type === "Identifier" ? (key.name as string) : str(key);
+}
+
+function checkOutboxEntry(
+  entry: Node,
+  root: string,
+  constants: Map<string, string>,
+  queuesOf: Map<string, string[]>,
+  report: (at: Node, message: string) => void,
+): void {
+  if (entry.type !== "Property") {
+    report(entry, "an OUTBOX_JOBS entry must be a plain `name: { … }` property");
+    return;
+  }
+  const name = entryKeyName(entry, constants);
+  if (name === undefined) {
+    report(entry, "cannot read this OUTBOX_JOBS key: use a string or an exported string constant");
+    return;
+  }
+  const spec = entry.value as Node;
+  const field = (f: string): Node | undefined =>
+    spec.type === "ObjectExpression"
+      ? ((spec.properties as Node[]).find((p) => (p.key as Node | undefined)?.name === f)?.value as
+          | Node
+          | undefined)
+      : undefined;
+
+  const queueField = field("queue");
+  const queues =
+    queueField?.type === "ArrayExpression"
+      ? (queueField.elements as Node[]).map((e) => str(e))
+      : [str(queueField)];
+  if (queues.every((q) => q !== undefined)) queuesOf.set(name, queues as string[]);
+
+  const idempotent = str(field("idempotent"));
+  if (idempotent === undefined || idempotent.trim() === "") {
+    report(
+      entry,
+      `job "${name}": idempotent must be a non-empty sentence saying why a duplicate delivery is harmless`,
+    );
+  }
+  const processedIn = str(field("processedIn"));
+  if (processedIn === undefined) {
+    report(entry, `job "${name}": processedIn must be a string literal path`);
+    return;
+  }
+  const path = join(root, processedIn);
+  if (!existsSync(path)) {
+    report(entry, `job "${name}": processedIn ${processedIn} does not exist`);
+    return;
+  }
+  const text = readFileSync(path, "utf8");
+  const direct = DIRECT_PROCESSORS[name];
+  const directWorker = direct?.[0] === processedIn && direct[1].test(text);
+  if (!PROCESSOR.test(text) && !directWorker) {
+    report(
+      entry,
+      `job "${name}": ${processedIn} has no @Processor( class (nor a configuredProcessor( provider)`,
+    );
+    return;
+  }
+  const p = parseFile(path);
+  let mentioned = false;
+  if (!isParseError(p)) {
+    visit(p.program, (n) => {
+      if (str(n) === name) mentioned = true;
+      if (n.type === "Identifier" && constants.get(n.name as string) === name) mentioned = true;
+    });
+  }
+  if (!mentioned) {
+    report(
+      entry,
+      `job "${name}": ${processedIn} does not mention the job name "${name}" (a string literal, or an exported constant whose value is it)`,
+    );
+  }
+}
+
 export function checkOutboxRegistry(root: string): Finding[] {
   const file = join(root, REGISTRY_FILE);
   if (!existsSync(file)) return [];
@@ -163,80 +245,7 @@ export function checkOutboxRegistry(root: string): Finding[] {
   }
 
   for (const entry of jobs.properties as Node[]) {
-    if (entry.type !== "Property") {
-      report(entry, "an OUTBOX_JOBS entry must be a plain `name: { … }` property");
-      continue;
-    }
-    const key = entry.key as Node;
-    const name = entry.computed
-      ? key.type === "Identifier"
-        ? constants.get(key.name as string)
-        : str(key)
-      : key.type === "Identifier"
-        ? (key.name as string)
-        : str(key);
-    if (name === undefined) {
-      report(
-        entry,
-        "cannot read this OUTBOX_JOBS key: use a string or an exported string constant",
-      );
-      continue;
-    }
-    const spec = entry.value as Node;
-    const field = (f: string): Node | undefined =>
-      spec.type === "ObjectExpression"
-        ? ((spec.properties as Node[]).find((p) => (p.key as Node | undefined)?.name === f)
-            ?.value as Node | undefined)
-        : undefined;
-
-    const queueField = field("queue");
-    const queues =
-      queueField?.type === "ArrayExpression"
-        ? (queueField.elements as Node[]).map((e) => str(e))
-        : [str(queueField)];
-    if (queues.every((q) => q !== undefined)) queuesOf.set(name, queues as string[]);
-
-    const idempotent = str(field("idempotent"));
-    if (idempotent === undefined || idempotent.trim() === "") {
-      report(
-        entry,
-        `job "${name}": idempotent must be a non-empty sentence saying why a duplicate delivery is harmless`,
-      );
-    }
-    const processedIn = str(field("processedIn"));
-    if (processedIn === undefined) {
-      report(entry, `job "${name}": processedIn must be a string literal path`);
-      continue;
-    }
-    const path = join(root, processedIn);
-    if (!existsSync(path)) {
-      report(entry, `job "${name}": processedIn ${processedIn} does not exist`);
-      continue;
-    }
-    const text = readFileSync(path, "utf8");
-    const direct = DIRECT_PROCESSORS[name];
-    const directWorker = direct?.[0] === processedIn && direct[1].test(text);
-    if (!PROCESSOR.test(text) && !directWorker) {
-      report(
-        entry,
-        `job "${name}": ${processedIn} has no @Processor( class (nor a configuredProcessor( provider)`,
-      );
-      continue;
-    }
-    const p = parseFile(path);
-    let mentioned = false;
-    if (!isParseError(p)) {
-      visit(p.program, (n) => {
-        if (str(n) === name) mentioned = true;
-        if (n.type === "Identifier" && constants.get(n.name as string) === name) mentioned = true;
-      });
-    }
-    if (!mentioned) {
-      report(
-        entry,
-        `job "${name}": ${processedIn} does not mention the job name "${name}" (a string literal, or an exported constant whose value is it)`,
-      );
-    }
+    checkOutboxEntry(entry, root, constants, queuesOf, report);
   }
 
   const resolve = (n: Node | undefined): string | undefined =>

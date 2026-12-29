@@ -91,6 +91,9 @@ export function useInstructionFilesEditor(
   const invalidCount = problems.filter((_, i) => nameProblem(i) !== null).length;
   const unsaved = draft.dirty && !sameJson(filesOf(draft.draft), filesOf(saved)) ? 1 : 0;
   const problem = index < 0 ? null : nameProblem(index);
+  let nameError: string | undefined;
+  if (problem === "duplicate") nameError = t("nameDuplicate");
+  else if (problem === "invalid") nameError = t("nameInvalid");
 
   const editor = (
     // The form card is the one box: the open file's name is an h3 over its fields, the columns
@@ -177,11 +180,7 @@ export function useInstructionFilesEditor(
             label={t("nameLabel")}
             required
             help={t("nameHelp")}
-            {...(problem === "duplicate"
-              ? { error: t("nameDuplicate") }
-              : problem === "invalid"
-                ? { error: t("nameInvalid") }
-                : {})}
+            {...(nameError !== undefined ? { error: nameError } : {})}
           >
             <Input
               name="file-name"

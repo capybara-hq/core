@@ -202,41 +202,50 @@ export function childDeviceAccess(
     return out;
   };
 
+  const decodeReplyBytes = async (
+    reply: unknown,
+    extract: (raw: unknown) => unknown,
+  ): Promise<Uint8Array> => {
+    if (reply instanceof RpcByteChunk) {
+      const { ok } = (reply.metadata ?? {}) as { ok?: unknown };
+      if (ok !== true || Object.keys(reply.metadata as object).length !== 1)
+        throw new IsolatedRpcError("invalid");
+      return Uint8Array.from(reply.bytes);
+    }
+    const value = extract(reply);
+    return value === undefined ? new Uint8Array(0) : readAnswer(value);
+  };
+
+  const handleRouteRequest: DeviceAccessCtx["request"] = async (call, req) => {
+    const body = req?.body;
+    if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");
+    if (body.byteLength > DEVICE_TRANSFER_CHUNK)
+      throw invalid(`A panel request body exceeds ${DEVICE_TRANSFER_CHUNK} bytes`);
+    const reply = await broker<unknown>(
+      "deviceAccess",
+      "route.request",
+      [
+        {
+          scope: {
+            orgId: (call as { orgId?: unknown } | null)?.orgId,
+            accountId: (call as { accountId?: unknown } | null)?.accountId,
+            conversationId: (call as { conversationId?: unknown } | null)?.conversationId,
+          },
+          service: req.service,
+          timeoutMs: req.timeoutMs,
+        },
+      ],
+      undefined,
+      body.byteLength === 0 ? undefined : body,
+    );
+    return decodeReplyBytes(reply, (raw) => deviceRouteReplyValue("request", raw));
+  };
+
   methods.request = (async (call, req) => {
     // A route's panel request (5.1e PR 3b'): the extension passes the viewer's scope; only its
     // org, account and conversation cross, the host runs it ifRunning with the route's viewer,
     // the body at most one chunk.
-    if (inRoute()) {
-      const body = req?.body;
-      if (!(body instanceof Uint8Array)) throw invalid("The request body must be a Uint8Array");
-      if (body.byteLength > DEVICE_TRANSFER_CHUNK)
-        throw invalid(`A panel request body exceeds ${DEVICE_TRANSFER_CHUNK} bytes`);
-      const reply = await broker<unknown>(
-        "deviceAccess",
-        "route.request",
-        [
-          {
-            scope: {
-              orgId: (call as { orgId?: unknown } | null)?.orgId,
-              accountId: (call as { accountId?: unknown } | null)?.accountId,
-              conversationId: (call as { conversationId?: unknown } | null)?.conversationId,
-            },
-            service: req.service,
-            timeoutMs: req.timeoutMs,
-          },
-        ],
-        undefined,
-        body.byteLength === 0 ? undefined : body,
-      );
-      if (reply instanceof RpcByteChunk) {
-        const { ok } = (reply.metadata ?? {}) as { ok?: unknown };
-        if (ok !== true || Object.keys(reply.metadata as object).length !== 1)
-          throw new IsolatedRpcError("invalid");
-        return Uint8Array.from(reply.bytes);
-      }
-      const value = deviceRouteReplyValue("request", reply);
-      return value === undefined ? new Uint8Array(0) : readAnswer(value);
-    }
+    if (inRoute()) return handleRouteRequest(call, req);
     // a viewer scope outside its route refuses as the kernel does in process (#2275 D2)
     if (!isToolCallShape(call))
       throw new DeviceAccessError("not_owner", DEVICE_ACCESS_NOT_OWNER_TEXT);
@@ -261,14 +270,7 @@ export function childDeviceAccess(
       large || body.byteLength === 0 ? undefined : body,
     );
     // one chunk or less arrives beside the reply
-    if (reply instanceof RpcByteChunk) {
-      const { ok } = (reply.metadata ?? {}) as { ok?: unknown };
-      if (ok !== true || Object.keys(reply.metadata as object).length !== 1)
-        throw new IsolatedRpcError("invalid");
-      return Uint8Array.from(reply.bytes);
-    }
-    const value = deviceAccessReplyValue(reply);
-    return value === undefined ? new Uint8Array(0) : readAnswer(value);
+    return decodeReplyBytes(reply, deviceAccessReplyValue);
   }) satisfies DeviceAccessCtx["request"];
 
   const ensure = async (

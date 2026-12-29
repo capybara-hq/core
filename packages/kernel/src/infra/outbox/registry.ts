@@ -1,18 +1,18 @@
+import {
+  EXP_2S_5_CLEAN_OPTS,
+  EXP_5S_5_CLEAN_OPTS,
+  EXP_5S_5_OPTS,
+  EXP_5S_5_WEEK_FAIL_OPTS,
+  EXP_5S_10_CLEAN_OPTS,
+  EXP_5S_10_OPTS,
+  EXP_30S_5_CLEAN_OPTS,
+  EXTERNAL_CALL_OPTS,
+  ONCE_CLEAN_OPTS,
+  REMOVE_BOTH_OPTS,
+} from "./job-options.js";
 import type { OutboxJobSpec } from "./job-spec.js";
 
 export type { OutboxJobSpec } from "./job-spec.js";
-
-/**
- * The external conversation calls' retry policy: 10 attempts from 2 s, doubling (about 17 min in
- * all) before the call is dropped with a failed turn; removed once done, so the same id owed again
- * (a chained send) is not deduped away.
- */
-const EXTERNAL_CALL_OPTS = {
-  attempts: 10,
-  backoff: { type: "exponential", delay: 2_000 },
-  removeOnComplete: true,
-  removeOnFail: true,
-} as const satisfies OutboxJobSpec["opts"];
 
 /**
  * Every job name added through the outbox. The task that introduces a job name adds its entry; a
@@ -24,7 +24,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/run-processors.ts",
     idempotent:
       "The worker claims the sealed first exchange once under the conversation lock before dispatch.",
-    opts: { removeOnComplete: true, removeOnFail: true },
+    opts: REMOVE_BOTH_OPTS,
   },
   "extension-queue-effect": {
     queue: "cap-kernel-maintenance",
@@ -45,33 +45,28 @@ export const OUTBOX_JOBS = {
     idempotent:
       "A wakeup only scans due work. The generation and database lease fence duplicate claims.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+    opts: ONCE_CLEAN_OPTS,
   },
   "device-create-reconcile": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "Claims pending creates after the time gate. Frozen cleanup rechecks the pin and phase on receipt.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 30_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_30S_5_CLEAN_OPTS,
   },
   "data-erasure": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "Each generation claims the durable request under a row lock. Stale and completed deliveries do nothing.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+    opts: ONCE_CLEAN_OPTS,
   },
   "retention-batch": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "Locks the work row and checks the queued generation before committing one batch and its continuation",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_5_OPTS,
   },
   // `automations/job-ids.ts` TRIGGER_DISPATCH_JOB: owed by the transaction that stores a trigger
   // event (`TriggerEventsService.emit`, collaboration spec §4.2), under `trigger-dispatch-<eventId>`
@@ -80,7 +75,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Dispatches one stored event by id; the dispatcher reads the event's state and delivers each automation at most once (deliveries keyed by automation and event)",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   // `automations/job-ids.ts` AUTOMATION_COALESCE_JOB: owed by the dispatch that opens a window of
   // events for one (automation, subject) pair (`TriggerDispatcher`, collaboration spec §4.7), under
@@ -91,12 +86,7 @@ export const OUTBOX_JOBS = {
       "Flushes the pair's deliveries still waiting for a run under the automation row lock; a repeat finds none and records nothing",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // removed once done, so a later window's add is never swallowed by a kept job
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `files/blob-objects.ts` BLOB_DELETE_JOB: owed with a blob turned `deleting` (an upload dropped
   // before use whose own blob nothing else points at; the blob sweep; a hashing merge's
@@ -107,12 +97,7 @@ export const OUTBOX_JOBS = {
       "Deletes the object and row only of a blob still in deleting status that no file or share points at; deleting a missing object is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // removed on failure too: the blob sweep owes a stale deletion again under the same id
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `files/hash-job.ts` FILE_LIBRARY_HASH_JOB: the hashing dispatcher, owed by the hourly kickoff
   // under its own name as id
@@ -122,12 +107,7 @@ export const OUTBOX_JOBS = {
       "Owes each org's first hashing batch under a deterministic id; a second run owes the same ids, deduplicated",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // removed either way, so the next kickoff can owe it again
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `files/hash-job.ts` FILE_LIBRARY_HASH_ORG_JOB: one org's hashing batch, owed by the dispatcher
   // and by the previous batch, under `fileLibraryHashOrgJobId`
@@ -136,12 +116,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Holds the org's hashing lock and re-checks each blob under its row lock and the hash's lock; a blob already hashed or merged is skipped",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `files/blob-objects.ts` FILE_RELEASE_JOB: owed, deferred, by every discard and draft cleanup
   // of an upload, under `fileReleaseJobId`
@@ -150,7 +125,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Re-reads the deleted file under its row lock and releases its blob only while nothing else points at it, or deletes its own staging key; a second run finds nothing to do",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   // `files/blob-objects.ts` FILE_STAGING_DELETE_JOB: owed by a finalize that reused another blob, a
   // discard and the draft cleanup, under `fileStagingDeleteJobId`
@@ -159,7 +134,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Deletes the file's own staging key only when the file is no longer uploading and no blob names that key; deleting a missing object is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   // `themes/platform-icon-objects.ts` PLATFORM_ICON_DELETE_JOB: owed by an icon upload (its own
   // object's delayed orphan check), a replace and a clear (the object the row stopped naming)
@@ -170,12 +145,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // removed on failure too: the ids are content addressed, so a kept failed job would swallow a
     // later owing of the same deletion
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `git/run-end.ts` GIT_FETCH_AUDIT_JOB: owed by a run's terminal transaction when the run counted
   // git fetches (`RunFinish`), under `gitFetchAuditJobId`
@@ -184,7 +154,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Writes the run's git.fetch rows only when it has none yet, then drops its counters; a repeat finds rows or no counters",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_5_OPTS,
   },
   // `client/browser-kill.ts` CLIENT_KILL_JOB: owed by a revocation that takes browser full access
   // from a revision (`ExtensionRevocations`, plan task 1.5b), under `clientKillJobId`
@@ -200,42 +170,42 @@ export const OUTBOX_JOBS = {
     idempotent:
       "The exact revision and generation identify one report, committed together with its audit.",
     processedIn: "packages/kernel/src/client/kill-exposure.processor.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   "client-kill-notify-v1": {
     queue: "cap-client-kill-exposure",
     idempotent:
       "Repeats the browser notification safely. Delivery targets are deleted after publication.",
     processedIn: "packages/kernel/src/client/kill-exposure.processor.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   "permission-approval-recheck": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "Reads the current revision and resumes only waiting runs without another pending wait; queued runs are unchanged.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_5_OPTS,
   },
   "e2b-template-build": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "The stored attempt fences duplicate deliveries. Create reuses the durable build ID as its idempotency key.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_5_OPTS,
   },
   "sandbox-operation-reconcile": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "records unknown outcomes and leaves execution to the current run/tool claim; never dispatches a native operation",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 5, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_5_OPTS,
   },
   "sandbox-operation-revoke": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "persists an operation tombstone and acknowledges only a successful idempotent provider revoke",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   // `sandbox/operation-intents.ts` HOLDER_REVOKE: owed before a crashed sandbox holder's record is
   // forgotten, under `sandbox-holder-revoke-<deviceId>-<token>`
@@ -244,7 +214,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "revokes only the holder's intents still admitted, dispatching or started-or-unknown; a revoked one is left as it is",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 10, backoff: { type: "exponential", delay: 5000 }, removeOnComplete: true },
+    opts: EXP_5S_10_OPTS,
   },
   // `runtime/run-jobs.ts` RUN_JOB: one name on both run queues (a sub-agent's runs go to the
   // sub-agent queue), under the job ids `runJobId` builds and, for a waiting run's resume
@@ -256,7 +226,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/run-processors.ts",
     // one attempt (the run's own paths handle failures); removed once done, so the next run of the
     // same trigger can take the id again (the post-run ensureRun, R34)
-    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+    opts: ONCE_CLEAN_OPTS,
   },
   // `runtime/run-jobs.ts` ENSURE_RUN_JOB: the ensure-run backstop owed with every message, queue
   // change, background task finish, sub-agent delivery and run end (spec §6), under the job ids
@@ -268,7 +238,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // removed once done (the queue defaults keep finished jobs), so a later write under the same
     // seq (a queue change writes no event of its own) owes a job that is not deduped away
-    opts: { removeOnComplete: true, removeOnFail: true },
+    opts: REMOVE_BOTH_OPTS,
   },
   // `runtime/waits.ts` WAIT_TIMEOUT_JOB: owed with the suspend that sets a run `waiting`, under
   // `waitTimeoutJobId`, with `runAt` = the wait's deadline (spec §6 "Resumes and timeouts")
@@ -278,12 +248,7 @@ export const OUTBOX_JOBS = {
       "a timeout acts only on a still-pending wait (a row lock and status check) and a resume starts only a waiting run with nothing else pending",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // retried while PG is briefly unavailable; removed once done
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `tools/tool-watch-queue.ts` TOOL_WATCH_JOB: the first poll of a watched question, owed with
   // its ask under `toolWatchJobId`; later polls re-delay the same job (browser long waits §5.3)
@@ -309,12 +274,7 @@ export const OUTBOX_JOBS = {
     idempotent: "stopping a stopped run is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // retried while PG is briefly unavailable; removed once done
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `orgs/offboarding.ts` RUN_STOP_JOB: owed by the offboard transaction for each of the departed
   // member's active runs in the org, under `runStopJobId` (spec §8.1)
@@ -322,12 +282,7 @@ export const OUTBOX_JOBS = {
     queue: "cap-kernel-maintenance",
     idempotent: "only active runs are settled and only running background tasks are stopped",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: { age: 7 * 86_400, count: 1_000 },
-    },
+    opts: EXP_5S_5_WEEK_FAIL_OPTS,
   },
   "run-stop": {
     queue: "cap-kernel-maintenance",
@@ -335,23 +290,13 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // retried while PG or Redis is briefly unavailable; removed once done; a job that failed every
     // attempt is kept a week (no sweep stops the run after it: the failure must stay visible)
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: { age: 7 * 86_400, count: 1_000 },
-    },
+    opts: EXP_5S_5_WEEK_FAIL_OPTS,
   },
   "sandbox-reset-files": {
     queue: "cap-kernel-maintenance",
     idempotent: "under the exclusive device lease a completed reset advances fs_resets",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 30_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_30S_5_CLEAN_OPTS,
   },
   // `sandbox/jobs.ts` SANDBOX_DESTROY_FOR_JOB: owed by the transaction that soft-deletes a device
   // (its deletion, offboarding), under `deviceDestroyJobId` (spec §8.1)
@@ -373,12 +318,7 @@ export const OUTBOX_JOBS = {
     queue: "cap-kernel-maintenance",
     idempotent: "the delivery's idempotency key is the child run id",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `runtime/idle-compaction-jobs.ts` IDLE_COMPACTION_JOB: owed by the terminal transaction of a
   // chat run that passed the arm decision (`RunFinish.finishIn`), under `idleCompactionJobId`, with
@@ -453,7 +393,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "one organization lock and a pending generation check fence each effect; the recovery tick re-owes that generation",
     processedIn: "packages/kernel/src/catalog/scope-sync-workers.ts",
-    opts: { removeOnComplete: true, removeOnFail: true },
+    opts: REMOVE_BOTH_OPTS,
   },
   // `automations/job-ids.ts` AUTOMATION_FIRE_JOB: owed by the transaction that writes a pending task run
   // (the scan's tick, a person's "run now"), under `automationFireJobId` (spec §8.1)
@@ -480,12 +420,7 @@ export const OUTBOX_JOBS = {
       "a check acts only on a task run still pending (claimed for the claimed check, unclaimed for the unfired one), under the task and run row locks, so a run claimed, started, ended or skipped since is left as it is",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // retried while PG is briefly unavailable; removed once done
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_5_CLEAN_OPTS,
   },
   // `background/wake-rules.ts` BG_WAKE_JOB: owed by the `ensureRun` transaction that finds a
   // conversation's wake inside its wake window, under `bgWakeJobId`, with `runAt` = the window's
@@ -497,7 +432,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     // the options the direct enqueue had (the queue's default retries): removed once done, so a
     // later window's wake is never deduped away (a job that fired early owes its next retry id)
-    opts: { removeOnComplete: true, removeOnFail: true },
+    opts: REMOVE_BOTH_OPTS,
   },
   // `evals/jobs.ts` EVAL_CASE_JOB: owed by an eval run's start transaction (the run row and its
   // pending results), one per case, under `evalJobId`
@@ -543,12 +478,7 @@ export const OUTBOX_JOBS = {
     // 10 attempts, 5 s doubling (9 waits, about 43 minutes) for retryable outcomes: a migration holding the
     // schema lock, surviving sessions, a lost provisioner connection; each generation has its own
     // id, so finished and failed jobs are removed
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `catalog/template-connector-jobs.ts` TEMPLATE_CONNECTORS_JOB: owed by an install's commit
   // (`PluginInstaller.markInstalled`) and an org switching an extension on
@@ -606,7 +536,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "the attempt claims the notice row (a lease) and the service's handling is idempotent; a delivered notice deleted its row, so a repeat finds none",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+    opts: ONCE_CLEAN_OPTS,
   },
   // `sandbox/loopback-grants.ts` LOOPBACK_REFRESH_JOB: owed by a loopback grant, a revoke, the
   // expiry pass, a root's deletion and every revoking ceiling publication, per (device, service),
@@ -641,46 +571,26 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
     idempotent:
       "Recheck the exact revision, placement or binding under lock. Only an exact receipt clears debt.",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 2000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_2S_5_CLEAN_OPTS,
   },
   "device-lower-ceiling": {
     queue: "cap-kernel-maintenance",
     idempotent:
       "Consume only the matching enrollment and revision at the head of the reduction queue after an exact receipt.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 2000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_2S_5_CLEAN_OPTS,
   },
   "service-access-minute": {
     queue: "cap-kernel-maintenance",
     idempotent: "Only one transaction closes a minute and writes its immutable access counts.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   "service-network-prune": {
     queue: "cap-kernel-maintenance",
     idempotent: "Deletes only expired evidence and already published minutes under a device lock.",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   "sandbox-network-apply": {
     queue: "cap-kernel-maintenance",
@@ -716,12 +626,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "kills the row's recorded exec tags and then sets kill_acked_at; an acknowledged row does nothing, and killing a tag that no longer runs is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `background/machine-revoked-job.ts` BACKGROUND_MACHINE_REVOKED_JOB: owed by the transaction
   // that revokes a device's machine (`revokeEnrollment`: a logout, a sign-out, a deletion, a
@@ -732,12 +637,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "finishes only tasks still running on the revoked machine, each by one conditional update from running, so a second delivery finds none",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `device-access/host-service-stop.ts` HOST_SERVICES_STOP_JOB: owed by the transaction that
   // switches an extension off in an org (`OrgExtensionConfigs`) or on the deployment
@@ -747,12 +647,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Stops the extension's host services on the devices that started one; stopping a service that is not running is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 5_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_5S_10_CLEAN_OPTS,
   },
   // `device-access/host-service-stop.ts` DEVICE_PROVIDER_OFF_JOB: owed by the transaction that
   // switches a device provider off in an org or on the deployment (or ends its grant's
@@ -762,12 +657,7 @@ export const OUTBOX_JOBS = {
     idempotent:
       "Publishes the switch-off notice; each gateway re-checks the provider before it closes a machine, and closing an already closed machine is a no-op",
     processedIn: "packages/kernel/src/runtime/maintenance.ts",
-    opts: {
-      attempts: 5,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXP_2S_5_CLEAN_OPTS,
   },
   // `device-access/service-events.ts` SERVICE_EVENTS_JOB: owed by the transaction that stores a
   // device service event (`ServiceEvents.record`, local agents spec Part 1), under
@@ -779,12 +669,7 @@ export const OUTBOX_JOBS = {
     processedIn: "packages/kernel/src/device-access/service-events.ts",
     // 10 attempts from 2 s, doubling (about 17 min in all); removed once done, so the same event
     // reported again owes a job that is not deduped away
-    opts: {
-      attempts: 10,
-      backoff: { type: "exponential", delay: 2_000 },
-      removeOnComplete: true,
-      removeOnFail: true,
-    },
+    opts: EXTERNAL_CALL_OPTS,
   },
   // `conversations/external/external-calls.ts` EXTERNAL_CALL_JOBS: owed by the transaction that
   // writes a person's message to an external conversation (start, send), their answer to its
@@ -862,7 +747,9 @@ export const OUTBOX_JOBS = {
 
 export type OutboxJobName = keyof typeof OUTBOX_JOBS;
 
+const OUTBOX_JOB_MAP: ReadonlyMap<string, OutboxJobSpec> = new Map(Object.entries(OUTBOX_JOBS));
+
 /** The registry's BullMQ options of a job name (none for a name it does not list). */
 export function outboxJobOptions(name: string): OutboxJobSpec["opts"] {
-  return (OUTBOX_JOBS as Record<string, OutboxJobSpec>)[name]?.opts;
+  return OUTBOX_JOB_MAP.get(name)?.opts;
 }

@@ -65,19 +65,16 @@ export function FormPage({
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [dirty]);
+  let resolvedActionRow = actionRow;
+  if (loading) resolvedActionRow = loadingActionRow(actionRow);
+  else if (create && !dirty) resolvedActionRow = withoutUnsaved(actionRow);
   const page = (
     <>
       <TemplateHead header={loading ? loadingHeader(header) : header} />
       <Body layout="centered" loose width="content">
         {children}
       </Body>
-      <ActionRow
-        {...(loading
-          ? loadingActionRow(actionRow)
-          : create && !dirty
-            ? withoutUnsaved(actionRow)
-            : actionRow)}
-      />
+      <ActionRow {...resolvedActionRow} />
     </>
   );
   return (
@@ -94,6 +91,35 @@ export function FormPage({
 /** The action row without its unsaved count (a create form with nothing typed yet). */
 function withoutUnsaved({ unsaved: _, ...rest }: ActionRowProps): ActionRowProps {
   return rest;
+}
+
+function FormSectionBody({
+  items,
+  providers,
+  loading,
+  flush,
+  children,
+}: {
+  items?: ItemShape[] | undefined;
+  providers?: number | undefined;
+  loading?:
+    | { fields: number | FieldShape[] }
+    | { items: ItemShape[] }
+    | { providers: number }
+    | undefined;
+  flush?: boolean | undefined;
+  children?: ReactNode;
+}) {
+  if (items !== undefined) return <LoadingItemRows items={items} />;
+  if (providers !== undefined) return <LoadingProviderList rows={providers} />;
+  if (loading && "fields" in loading) {
+    return flush ? (
+      <LoadingSwitchRows count={loadingCount(loading.fields)} />
+    ) : (
+      <LoadingFields fields={loading.fields} />
+    );
+  }
+  return <>{children}</>;
 }
 
 /**
@@ -181,19 +207,9 @@ export function FormSection({
         data-flush={flush || items !== undefined || providers !== undefined ? "true" : undefined}
       >
         <BoxScope kind="form-card">
-          {items !== undefined ? (
-            <LoadingItemRows items={items} />
-          ) : providers !== undefined ? (
-            <LoadingProviderList rows={providers} />
-          ) : loading && "fields" in loading ? (
-            flush ? (
-              <LoadingSwitchRows count={loadingCount(loading.fields)} />
-            ) : (
-              <LoadingFields fields={loading.fields} />
-            )
-          ) : (
-            children
-          )}
+          <FormSectionBody items={items} providers={providers} loading={loading} flush={flush}>
+            {children}
+          </FormSectionBody>
         </BoxScope>
       </div>
     </section>

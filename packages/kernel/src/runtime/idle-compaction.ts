@@ -139,19 +139,7 @@ export class IdleCompactionJob {
     };
 
     // cache mode: the armed call, its lifetime (for the log) and its model (check 7)
-    // org-filter: idle compaction job runs inside the conversation's org scope (data.orgId)
-    const call =
-      cache &&
-      (await t
-        .selectFrom("conversation_events")
-        .select("payload")
-        .where("conversation_id", "=", conversationId)
-        .where("seq", "=", String(cache.cacheCallSeq))
-        .where("type", "=", "model_call")
-        .executeTakeFirst());
-    const armed = call?.payload as
-      | { provider: string; model: string; request?: { cacheTtl?: number } }
-      | undefined;
+    const armed = cache ? await this.readArmedCall(conversationId, cache.cacheCallSeq) : undefined;
     const lifetime = (ttl: number | undefined) => {
       if (cache === undefined || ttl === undefined || extra.ttl !== undefined) return;
       extra.ttl = ttl;
@@ -180,31 +168,7 @@ export class IdleCompactionJob {
     if (outcome !== undefined) return outcome;
 
     // check 3 (S14): an active run (queued, running, waiting), an unconsumed message, a queue head
-    // org-filter: readLive verified conversationId belongs to orgId above
-    const [active, unconsumed, head] = await Promise.all([
-      t
-        .selectFrom("runs")
-        .select("id")
-        .where("conversation_id", "=", conversationId)
-        .where("status", "in", ACTIVE_RUN_STATUSES)
-        .limit(1)
-        .executeTakeFirst(),
-      t
-        .selectFrom("conversation_events")
-        .select("seq")
-        .where("conversation_id", "=", conversationId)
-        .where("type", "=", "user_message")
-        .where("seq", ">", conv.consumed_seq)
-        .limit(1)
-        .executeTakeFirst(),
-      t
-        .selectFrom("conversation_queue")
-        .select("id")
-        .where("conversation_id", "=", conversationId)
-        .limit(1)
-        .executeTakeFirst(),
-    ]);
-    known.busy = active !== undefined || unconsumed !== undefined || head !== undefined;
+    known.busy = await this.isBusy(conversationId, conv.consumed_seq);
     outcome = failing();
     if (outcome !== undefined) return outcome;
 
@@ -242,47 +206,16 @@ export class IdleCompactionJob {
     // model selection, what the idle run will use) resolves and is enabled; in cache mode it is the
     // armed call's model, in compaction-model mode the compaction model summarizes for it (C6: a
     // model switch since arming does not end the job, the probe sizes against the new model)
-    const version = await t
-      .selectFrom("agent_versions")
-      .select("definition")
-      .where("agent_id", "=", conv.agent_id)
-      .where("version", "=", agent.current_version)
-      .executeTakeFirst();
-    const definition =
-      version &&
-      effectiveDefinition(
-        normalizeStoredDefinition(version.definition),
-        await readSelection(t, conversationId),
-      );
-    let ready = false;
-    if (definition && (cache === undefined || (armed && sameModel(definition.model, armed)))) {
-      let model: { provider: BoundProvider; info: ResolvedModelInfo } | undefined;
-      try {
-        model = await this.models.resolve(orgId, definition.model);
-      } catch (err) {
-        // unknown, disabled, or a provider list that failed: no model to compact with now
-        this.log.warn("idle compaction model not available", {
-          context: "IdleCompaction",
-          conversationId,
-          model: definition.model,
-          err,
-        });
-      }
-      if (model && cache) {
-        lifetime(model.info.cache?.defaultTtl);
-        ready = true;
-      } else if (model) {
-        // the same choice the idle run makes; a cleared, disabled, unavailable or too small
-        // compaction model ends the job (never V, never cache mode); a failed purpose read throws
-        const { summarizer } = await chooseSummarizer(
-          { compactionModel: this.compactionModel, registry: this.models, log: this.log },
-          orgId,
-          { ref: definition.model, provider: model.provider, info: model.info },
-          settings,
-        );
-        ready = summarizer.source === "compaction_model";
-      }
-    }
+    const { definition, ready } = await this.checkModelReady(
+      orgId,
+      conversationId,
+      conv.agent_id,
+      agent.current_version,
+      settings,
+      cache !== undefined,
+      armed,
+      lifetime,
+    );
     known.modelReady = ready;
     outcome = failing();
     if (outcome !== undefined || !definition) return outcome ?? "no_model";
@@ -320,6 +253,107 @@ export class IdleCompactionJob {
     }
     extra.idleRunId = idleRunId;
     return "started";
+  }
+
+  private async readArmedCall(
+    conversationId: string,
+    cacheCallSeq: number,
+  ): Promise<{ provider: string; model: string; request?: { cacheTtl?: number } } | undefined> {
+    // org-filter: idle compaction job runs inside the conversation's org scope (data.orgId)
+    const call = await this.kdb.db
+      .selectFrom("conversation_events")
+      .select("payload")
+      .where("conversation_id", "=", conversationId)
+      .where("seq", "=", String(cacheCallSeq))
+      .where("type", "=", "model_call")
+      .executeTakeFirst();
+    return call?.payload as
+      | { provider: string; model: string; request?: { cacheTtl?: number } }
+      | undefined;
+  }
+
+  private async isBusy(conversationId: string, consumedSeq: string): Promise<boolean> {
+    const t = this.kdb.db;
+    // org-filter: readLive verified conversationId belongs to orgId above
+    const [active, unconsumed, head] = await Promise.all([
+      t
+        .selectFrom("runs")
+        .select("id")
+        .where("conversation_id", "=", conversationId)
+        .where("status", "in", ACTIVE_RUN_STATUSES)
+        .limit(1)
+        .executeTakeFirst(),
+      t
+        .selectFrom("conversation_events")
+        .select("seq")
+        .where("conversation_id", "=", conversationId)
+        .where("type", "=", "user_message")
+        .where("seq", ">", consumedSeq)
+        .limit(1)
+        .executeTakeFirst(),
+      t
+        .selectFrom("conversation_queue")
+        .select("id")
+        .where("conversation_id", "=", conversationId)
+        .limit(1)
+        .executeTakeFirst(),
+    ]);
+    return active !== undefined || unconsumed !== undefined || head !== undefined;
+  }
+
+  private async checkModelReady(
+    orgId: string,
+    conversationId: string,
+    agentId: string | null,
+    currentVersion: number,
+    settings: IdleFireFacts["settings"],
+    isCacheMode: boolean,
+    armed: { provider: string; model: string } | undefined,
+    recordLifetime: (ttl: number | undefined) => void,
+  ) {
+    const t = this.kdb.db;
+    const version = await t
+      .selectFrom("agent_versions")
+      .select("definition")
+      .where("agent_id", "=", agentId)
+      .where("version", "=", currentVersion)
+      .executeTakeFirst();
+    const definition =
+      version &&
+      effectiveDefinition(
+        normalizeStoredDefinition(version.definition),
+        await readSelection(t, conversationId),
+      );
+    if (!definition) return { definition, ready: false };
+    if (isCacheMode && (!armed || !sameModel(definition.model, armed))) {
+      return { definition, ready: false };
+    }
+    let model: { provider: BoundProvider; info: ResolvedModelInfo } | undefined;
+    try {
+      model = await this.models.resolve(orgId, definition.model);
+    } catch (err) {
+      // unknown, disabled, or a provider list that failed: no model to compact with now
+      this.log.warn("idle compaction model not available", {
+        context: "IdleCompaction",
+        conversationId,
+        model: definition.model,
+        err,
+      });
+      return { definition, ready: false };
+    }
+    if (isCacheMode) {
+      recordLifetime(model.info.cache?.defaultTtl);
+      return { definition, ready: true };
+    }
+    // the same choice the idle run makes; a cleared, disabled, unavailable or too small
+    // compaction model ends the job (never V, never cache mode); a failed purpose read throws
+    const { summarizer } = await chooseSummarizer(
+      { compactionModel: this.compactionModel, registry: this.models, log: this.log },
+      orgId,
+      { ref: definition.model, provider: model.provider, info: model.info },
+      settings,
+    );
+    return { definition, ready: summarizer.source === "compaction_model" };
   }
 
   /**

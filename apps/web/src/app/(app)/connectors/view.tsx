@@ -171,24 +171,24 @@ function Connectors({ orgId, me }: { orgId: string; me: Me }) {
             : {}),
         }
       : undefined;
-  const callout =
-    error !== undefined
-      ? {
-          callout: {
-            tone: "fail" as const,
-            children: <FormError message={error.message} extra={error.extra} />,
-          },
-        }
-      : member && offered.data === undefined && offered.error !== null
-        ? // the offered templates could not be read: their cards are missing until a retry
-          {
-            callout: {
-              tone: "warn" as const,
-              children: tc("listUnavailable"),
-              action: { label: tc("retry"), onSelect: () => void offered.refetch() },
-            },
-          }
-        : {};
+  let callout: Partial<Pick<Parameters<typeof ListPage>[0], "callout">> = {};
+  if (error !== undefined) {
+    callout = {
+      callout: {
+        tone: "fail" as const,
+        children: <FormError message={error.message} extra={error.extra} />,
+      },
+    };
+  } else if (member && offered.data === undefined && offered.error !== null) {
+    // the offered templates could not be read: their cards are missing until a retry
+    callout = {
+      callout: {
+        tone: "warn" as const,
+        children: tc("listUnavailable"),
+        action: { label: tc("retry"), onSelect: () => void offered.refetch() },
+      },
+    };
+  }
   if (list.kind === "loading")
     return <ListPage header={header} variant="cards" sectionNav={sectionNav} loading />;
 

@@ -33,6 +33,7 @@ import { orgComponentsQuery } from "../../../lib/query/components";
 import { usePageQuery } from "../../../lib/query/page-query";
 import { skillsQuery } from "../../../lib/query/skills";
 import { useWorkspace } from "../../../lib/query/workspace";
+import type { listSkills } from "../../../lib/skills";
 import NotFound from "../not-found";
 import { type SkillUpload, useSkillUpload } from "./use-skill-upload";
 
@@ -55,6 +56,95 @@ export default function SkillsView() {
 
 /** The plugin filter's value for the org's own skills (no plugin name contains a space). */
 const NO_PLUGIN = " own";
+
+type SkillItem = Awaited<ReturnType<typeof listSkills>>["skills"][number];
+type SkillRow = ReturnType<typeof usableRows<SkillItem>>[number];
+
+function skillRowPlugin(r: SkillRow): string | null {
+  if (r.kind === "own") return r.item.plugin ?? null;
+  return r.item?.plugin ?? r.component?.plugin ?? null;
+}
+
+function emptySkillsKey(
+  plugin: string,
+  own: boolean,
+): "empty" | "filters.noOrgSkills" | "filters.noMatch" {
+  if (plugin === "") return "empty";
+  return own ? "filters.noOrgSkills" : "filters.noMatch";
+}
+
+function skillOriginLabel(
+  tc: ReturnType<typeof useTranslations<"orgComponents">>,
+  plugin: string | null | undefined,
+  owner: OwnerSide,
+): string {
+  if (plugin) return tc("from.plugin", { plugin });
+  if (owner.kind === "platform") return tc("from.platform");
+  if (owner.kind === "self") return tc("from.org");
+  return tc("from.orgNamed", { org: owner.name });
+}
+
+function SkillRowCard({
+  row: r,
+  orgId,
+  timeZone,
+  ownerLabel,
+  stateOf,
+  onStateLabel,
+  actionsOf,
+}: {
+  row: SkillRow;
+  orgId: string;
+  timeZone: string | undefined;
+  ownerLabel: ReturnType<typeof useOwnerLabel>;
+  stateOf: ReturnType<typeof useComponentState>;
+  onStateLabel: ReturnType<typeof useOnStateLabel>;
+  actionsOf: ReturnType<typeof useComponentSwitch>["actionsOf"];
+}) {
+  const t = useTranslations("skills");
+  const tc = useTranslations("orgComponents");
+  if (r.kind === "own") {
+    const s = r.item;
+    return (
+      <ObjectCard
+        avatar={{ image: null }}
+        title={s.name}
+        href={`/skills/${encodeURIComponent(s.id)}`}
+        mono
+        chips={[{ label: tc("origin.org") }]}
+        description={s.description}
+        meta={[
+          skillOriginLabel(tc, s.plugin, { kind: "self" }),
+          t("version", { version: s.currentVersion }),
+          formatDateTime(s.updatedAt, "full", timeZone),
+        ]}
+        state={onStateLabel("on")}
+      />
+    );
+  }
+  const c = r.component;
+  const s = r.item;
+  const owner = c?.owner ?? s?.owner;
+  const id = s?.id ?? c?.id ?? "";
+  const name = s?.name ?? c?.name ?? "";
+  const on = c?.on ?? s !== undefined;
+  return (
+    <ObjectCard
+      avatar={{ image: null }}
+      title={name}
+      mono
+      {...(on && s !== undefined ? { href: `/skills/${encodeURIComponent(id)}` } : {})}
+      chips={[{ label: ownerLabel(owner) }]}
+      description={s?.description ?? c?.description ?? ""}
+      meta={[
+        skillOriginLabel(tc, s?.plugin ?? c?.plugin, ownerSide(owner, orgId)),
+        t("version", { version: s?.currentVersion ?? c?.version ?? "" }),
+      ]}
+      state={c !== undefined ? stateOf(c) : onStateLabel("on")}
+      {...(c !== undefined ? cardActions(actionsOf(c)) : {})}
+    />
+  );
+}
 
 function Skills({ orgId }: { orgId: string }) {
   const timeZone = useTimeZone();
@@ -85,16 +175,14 @@ function Skills({ orgId }: { orgId: string }) {
   if (list.kind === "notFound") return <NotFound />;
   if (list.kind === "error") return <ErrorFrame reset={list.retry} />;
   const all = list.kind === "ready" ? usableRows(list.data.skills, offered.data?.components) : [];
-  const pluginOf = (r: (typeof all)[number]): string | null =>
-    (r.kind === "own" ? r.item.plugin : (r.item?.plugin ?? r.component?.plugin)) ?? null;
   const own = plugin === NO_PLUGIN;
-  const plugins = new Set(all.flatMap((r) => pluginOf(r) ?? []));
+  const plugins = new Set(all.flatMap((r) => skillRowPlugin(r) ?? []));
   // Keep a selected plugin available if a refresh removes its last skill.
   if (plugin !== "" && !own) plugins.add(plugin);
   const labels = new Map(
     catalog.data?.items.map((item) => [item.name, extensionLabel(item, locale)]),
   );
-  const rows = plugin === "" ? all : all.filter((r) => pluginOf(r) === (own ? null : plugin));
+  const rows = plugin === "" ? all : all.filter((r) => skillRowPlugin(r) === (own ? null : plugin));
   const scopeFilter =
     plugins.size === 0 && !own
       ? undefined
@@ -126,19 +214,33 @@ function Skills({ orgId }: { orgId: string }) {
   const empty =
     rows.length === 0
       ? {
-          text: t(plugin === "" ? "empty" : own ? "filters.noOrgSkills" : "filters.noMatch"),
+          text: t(emptySkillsKey(plugin, own)),
           ...(admin && (plugin === "" || own) ? { action: upload } : {}),
         }
       : undefined;
-  // Where it came from: its plugin, else whose upload it is (the same owner as the chip)
-  const fromOf = (plugin: string | null | undefined, owner: OwnerSide) =>
-    plugin
-      ? tc("from.plugin", { plugin })
-      : owner.kind === "platform"
-        ? tc("from.platform")
-        : owner.kind === "self"
-          ? tc("from.org")
-          : tc("from.orgNamed", { org: owner.name });
+  let calloutProps: Partial<Pick<Parameters<typeof ListPage>[0], "callout">> = {};
+  if (error !== undefined) {
+    calloutProps = {
+      callout: {
+        tone: "fail" as const,
+        children: <FormError message={error.message} extra={error.extra} />,
+      },
+    };
+  } else if (offered.data === undefined && offered.error !== null) {
+    calloutProps = {
+      callout: {
+        tone: "warn" as const,
+        children: tc("listUnavailable"),
+        action: { label: tc("retry"), onSelect: () => void offered.refetch() },
+      },
+    };
+  }
+  let listState: Partial<Pick<Parameters<typeof ListPage>[0], "loading" | "empty">> = {};
+  if (list.kind === "loading") {
+    listState = { loading: true };
+  } else if (empty !== undefined) {
+    listState = { empty };
+  }
   return (
     <>
       <ListPage
@@ -153,69 +255,21 @@ function Skills({ orgId }: { orgId: string }) {
         sectionNav={{ nav: personalize, active: "skills" }}
         listLabel={t("listLabel")}
         {...(scopeFilter !== undefined ? { scope: scopeFilter } : {})}
-        {...(error !== undefined
-          ? {
-              callout: {
-                tone: "fail" as const,
-                children: <FormError message={error.message} extra={error.extra} />,
-              },
-            }
-          : offered.data === undefined && offered.error !== null
-            ? // the offered components could not be read: the platform ones that are off and
-              // their switches are missing until a retry
-              {
-                callout: {
-                  tone: "warn" as const,
-                  children: tc("listUnavailable"),
-                  action: { label: tc("retry"), onSelect: () => void offered.refetch() },
-                },
-              }
-            : {})}
-        {...(list.kind === "loading" ? { loading: true } : empty ? { empty } : {})}
+        {...calloutProps}
+        {...listState}
       >
         {rows.map((r) => {
-          if (r.kind === "own") {
-            const s = r.item;
-            return (
-              <ObjectCard
-                key={s.id}
-                avatar={{ image: null }}
-                title={s.name}
-                href={`/skills/${encodeURIComponent(s.id)}`}
-                mono
-                chips={[{ label: tc("origin.org") }]}
-                description={s.description}
-                meta={[
-                  fromOf(s.plugin, { kind: "self" }),
-                  t("version", { version: s.currentVersion }),
-                  formatDateTime(s.updatedAt, "full", timeZone),
-                ]}
-                state={onStateLabel("on")}
-              />
-            );
-          }
-          const c = r.component;
-          const s = r.item;
-          // The owner from owner_org_id: 本组织 for the org's own upload, else the owner org or 平台
-          const owner = c?.owner ?? s?.owner;
-          const id = s?.id ?? c?.id ?? "";
-          const name = s?.name ?? c?.name ?? "";
-          const on = c?.on ?? s !== undefined;
+          const key = r.kind === "own" ? r.item.id : (r.item?.id ?? r.component?.id ?? "");
           return (
-            <ObjectCard
-              key={id}
-              avatar={{ image: null }}
-              title={name}
-              mono
-              {...(on && s !== undefined ? { href: `/skills/${encodeURIComponent(id)}` } : {})}
-              chips={[{ label: ownerLabel(owner) }]}
-              description={s?.description ?? c?.description ?? ""}
-              meta={[
-                fromOf(s?.plugin ?? c?.plugin, ownerSide(owner, orgId)),
-                t("version", { version: s?.currentVersion ?? c?.version ?? "" }),
-              ]}
-              state={c !== undefined ? stateOf(c) : onStateLabel("on")}
-              {...(c !== undefined ? cardActions(actionsOf(c)) : {})}
+            <SkillRowCard
+              key={key}
+              row={r}
+              orgId={orgId}
+              timeZone={timeZone}
+              ownerLabel={ownerLabel}
+              stateOf={stateOf}
+              onStateLabel={onStateLabel}
+              actionsOf={actionsOf}
             />
           );
         })}
@@ -245,12 +299,12 @@ function Skills({ orgId }: { orgId: string }) {
 function UploadCard({ up }: { up: SkillUpload }) {
   const t = useTranslations("skills.upload");
   const { busy, error, cancelled, failed } = up;
-  const status =
-    busy !== undefined
-      ? t("uploading", { name: busy.name, percent: Math.round(busy.progress * 100) })
-      : cancelled
-        ? t("cancelled")
-        : null;
+  let status: string | null = null;
+  if (busy !== undefined) {
+    status = t("uploading", { name: busy.name, percent: Math.round(busy.progress * 100) });
+  } else if (cancelled) {
+    status = t("cancelled");
+  }
   return (
     <Stack gap={12}>
       <Stack gap={8}>

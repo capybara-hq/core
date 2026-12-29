@@ -143,6 +143,51 @@ function PlatformChannelPanel(parts: CapabilityParts) {
   const summary = read.data;
   const failing = summary?.failing ?? [];
   const noFields = parts.group.fields.length === 0;
+  let summaryBody: ReactNode;
+  if (summary === undefined) {
+    summaryBody = read.isError ? (
+      <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+        {t("loadFailed")}
+      </Callout>
+    ) : (
+      <Skeleton rows={2} />
+    );
+  } else {
+    summaryBody = (
+      <KeyValue
+        keyWidth="10ch"
+        rows={[
+          {
+            k: t("connections"),
+            v:
+              summary.connections === 0
+                ? t("none")
+                : t("connectionsValue", { connections: summary.connections, orgs: summary.orgs }),
+          },
+          ...(failing.length > 0
+            ? [
+                {
+                  k: t("failing"),
+                  v: (
+                    <Stack gap={4}>
+                      {failing.map((f) => (
+                        <Text key={f.connectionId}>
+                          {t("failingRow", {
+                            org: f.orgName,
+                            name: f.name,
+                            error: f.lastError ?? "—",
+                          })}
+                        </Text>
+                      ))}
+                    </Stack>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+    );
+  }
   return (
     <CapabilityFrame
       parts={parts}
@@ -152,48 +197,7 @@ function PlatformChannelPanel(parts: CapabilityParts) {
         ) : undefined
       }
     >
-      {summary === undefined ? (
-        read.isError ? (
-          <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
-            {t("loadFailed")}
-          </Callout>
-        ) : (
-          <Skeleton rows={2} />
-        )
-      ) : (
-        <KeyValue
-          keyWidth="10ch"
-          rows={[
-            {
-              k: t("connections"),
-              v:
-                summary.connections === 0
-                  ? t("none")
-                  : t("connectionsValue", { connections: summary.connections, orgs: summary.orgs }),
-            },
-            ...(failing.length > 0
-              ? [
-                  {
-                    k: t("failing"),
-                    v: (
-                      <Stack gap={4}>
-                        {failing.map((f) => (
-                          <Text key={f.connectionId}>
-                            {t("failingRow", {
-                              org: f.orgName,
-                              name: f.name,
-                              error: f.lastError ?? "—",
-                            })}
-                          </Text>
-                        ))}
-                      </Stack>
-                    ),
-                  },
-                ]
-              : []),
-          ]}
-        />
-      )}
+      {summaryBody}
       <CapabilityFields config={parts.config} />
       {parts.config.copies}
       <CapabilityGuides guides={parts.guides} extension={parts.extension.name} />
@@ -232,52 +236,54 @@ function OrgChannelPanel(parts: OrgCapabilityParts) {
   const running = mine.filter((c) => c.status !== "disabled" && !channelFailing(c));
   const agentName = (id: string) =>
     agents.data?.agents.find((a) => a.id === id)?.definition.name ?? id;
-  const stateOf = (c: (typeof mine)[number]) =>
-    c.status === "disabled"
-      ? tc("status.disabled")
-      : channelFailing(c)
-        ? tc("status.error")
-        : tc("status.active");
-  return (
-    <OrgFrame
-      parts={parts}
-      marks={
-        failing.length > 0 ? (
-          <StatusMark status="failed" label={t("failingMark", { n: failing.length })} />
-        ) : running.length > 0 ? (
-          <StatusMark status="success" label={t("running", { n: running.length })} />
-        ) : undefined
-      }
-    >
-      {channels.data === undefined ? (
-        <Skeleton rows={2} />
-      ) : mine.length === 0 ? (
-        <Text variant="prose" tone="muted">
-          {t("empty", { name: parts.label })}
-        </Text>
-      ) : (
-        <KeyValue
-          keyWidth="10ch"
-          rows={mine.map((c) => ({
-            k: c.name,
-            v: (
-              <Stack gap={4}>
-                <Text>
-                  {t("boundTo", {
-                    agent: c.agentId === null ? "—" : agentName(c.agentId),
-                    state: stateOf(c),
-                  })}
+  const stateOf = (c: (typeof mine)[number]) => {
+    if (c.status === "disabled") return tc("status.disabled");
+    if (channelFailing(c)) return tc("status.error");
+    return tc("status.active");
+  };
+  let marks: ReactNode;
+  if (failing.length > 0) {
+    marks = <StatusMark status="failed" label={t("failingMark", { n: failing.length })} />;
+  } else if (running.length > 0) {
+    marks = <StatusMark status="success" label={t("running", { n: running.length })} />;
+  }
+  let body: ReactNode;
+  if (channels.data === undefined) {
+    body = <Skeleton rows={2} />;
+  } else if (mine.length === 0) {
+    body = (
+      <Text variant="prose" tone="muted">
+        {t("empty", { name: parts.label })}
+      </Text>
+    );
+  } else {
+    body = (
+      <KeyValue
+        keyWidth="10ch"
+        rows={mine.map((c) => ({
+          k: c.name,
+          v: (
+            <Stack gap={4}>
+              <Text>
+                {t("boundTo", {
+                  agent: c.agentId === null ? "—" : agentName(c.agentId),
+                  state: stateOf(c),
+                })}
+              </Text>
+              {channelFailing(c) && (
+                <Text variant="small" tone="fail">
+                  {c.lastError}
                 </Text>
-                {channelFailing(c) && (
-                  <Text variant="small" tone="fail">
-                    {c.lastError}
-                  </Text>
-                )}
-              </Stack>
-            ),
-          }))}
-        />
-      )}
+              )}
+            </Stack>
+          ),
+        }))}
+      />
+    );
+  }
+  return (
+    <OrgFrame parts={parts} marks={marks}>
+      {body}
       {parts.fields}
       <Stack direction="row" gap={8} wrap>
         <LinkButton href={newChannelForPlatformHref(parts.ext.plugin)}>
@@ -340,17 +346,16 @@ function OrgLoginPanel(parts: OrgCapabilityParts) {
   const q = authSourcesQuery();
   const sources = useQuery({ ...q, retryOnMount: retryOnMountOf(q.queryKey) });
   const shown = sources.data?.some((s) => s.plugin === parts.ext.plugin) === true;
+  let marks: ReactNode;
+  if (sources.data !== undefined) {
+    marks = shown ? (
+      <StatusMark status="success" label={tm("shown")} />
+    ) : (
+      <StatusMark status="queued" label={tm("hidden")} />
+    );
+  }
   return (
-    <OrgFrame
-      parts={parts}
-      marks={
-        sources.data === undefined ? undefined : shown ? (
-          <StatusMark status="success" label={tm("shown")} />
-        ) : (
-          <StatusMark status="queued" label={tm("hidden")} />
-        )
-      }
-    >
+    <OrgFrame parts={parts} marks={marks}>
       <Text variant="prose" tone="muted">
         {t(shown ? "line" : "lineHidden", { name: parts.label })}
       </Text>
@@ -403,65 +408,66 @@ function PlatformDirectoryPanel(parts: CapabilityParts) {
     (r) => r.lastOutcome !== null && ATTENTION_OUTCOMES.includes(r.lastOutcome),
   );
   const hasFields = parts.config.form !== null;
+  let marks: ReactNode;
+  if (failed > 0) {
+    marks = <StatusMark status="failed" label={t("failedMark", { n: failed })} />;
+  } else if (partial > 0) {
+    marks = <StatusMark status="waiting" label={t("partialMark", { n: partial })} />;
+  }
+  let overview: ReactNode;
+  if (read.data === undefined) {
+    overview = read.isError ? (
+      <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+        {t("loadFailed")}
+      </Callout>
+    ) : (
+      <Skeleton rows={2} />
+    );
+  } else {
+    overview = (
+      <Stack gap={8}>
+        <Text variant="small" tone="muted">
+          {t("summary", { orgs: rows.length, ok, failed, people, next })}
+          {read.data.truncated ? ` ${t("truncated", { n: rows.length })}` : ""}
+        </Text>
+        <Text variant="small" tone="muted">
+          {t("orgsHint", { name: parts.label })}
+        </Text>
+        <ItemList
+          label={t("attention")}
+          empty={t("attentionEmpty")}
+          rows={attention.map((r) => ({
+            id: r.orgId,
+            title: r.orgName,
+            ...(parts.orgsHref !== null && { href: parts.orgsHref }),
+            meta: [
+              words.config(r, short),
+              t("peopleValue", { n: r.people }),
+              r.lastFinishedAt === null ? null : short(r.lastFinishedAt),
+              words.reason(r.lastErrorCode),
+            ]
+              .filter((x): x is string => x !== null)
+              .join(" · "),
+            status: {
+              label: words.outcome(r),
+              ...(r.lastOutcome === "failed" && { tone: "fail" as const }),
+              ...(r.lastOutcome !== "failed" && { tone: "warn" as const }),
+            },
+          }))}
+        />
+        {parts.orgsHref !== null && (
+          <Text>
+            <TextLink href={parts.orgsHref}>{t("orgsLink")}</TextLink>
+          </Text>
+        )}
+      </Stack>
+    );
+  }
   return (
-    <CapabilityFrame
-      parts={parts}
-      marks={
-        failed > 0 ? (
-          <StatusMark status="failed" label={t("failedMark", { n: failed })} />
-        ) : partial > 0 ? (
-          <StatusMark status="waiting" label={t("partialMark", { n: partial })} />
-        ) : undefined
-      }
-    >
+    <CapabilityFrame parts={parts} marks={marks}>
       {/* The sync overview is the section's first status line, never a title of its own: the
           section's title is the capability's (spec §1) */}
-      {read.data === undefined ? (
-        read.isError ? (
-          <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
-            {t("loadFailed")}
-          </Callout>
-        ) : (
-          <Skeleton rows={2} />
-        )
-      ) : (
-        <Stack gap={8}>
-          <Text variant="small" tone="muted">
-            {t("summary", { orgs: rows.length, ok, failed, people, next })}
-            {read.data.truncated ? ` ${t("truncated", { n: rows.length })}` : ""}
-          </Text>
-          <Text variant="small" tone="muted">
-            {t("orgsHint", { name: parts.label })}
-          </Text>
-          <ItemList
-            label={t("attention")}
-            empty={t("attentionEmpty")}
-            rows={attention.map((r) => ({
-              id: r.orgId,
-              title: r.orgName,
-              ...(parts.orgsHref !== null && { href: parts.orgsHref }),
-              meta: [
-                words.config(r, short),
-                t("peopleValue", { n: r.people }),
-                r.lastFinishedAt === null ? null : short(r.lastFinishedAt),
-                words.reason(r.lastErrorCode),
-              ]
-                .filter((x): x is string => x !== null)
-                .join(" · "),
-              status: {
-                label: words.outcome(r),
-                ...(r.lastOutcome === "failed" && { tone: "fail" as const }),
-                ...(r.lastOutcome !== "failed" && { tone: "warn" as const }),
-              },
-            }))}
-          />
-          {parts.orgsHref !== null && (
-            <Text>
-              <TextLink href={parts.orgsHref}>{t("orgsLink")}</TextLink>
-            </Text>
-          )}
-        </Stack>
-      )}
+      {overview}
       {hasFields && (
         <Subsection title={t("defaults")} description={t("defaultsHint")}>
           <CapabilityFields config={parts.config} />
@@ -559,30 +565,37 @@ export function useOrgDirectoryStatus({
         {t("sync")}
       </Button>
     ) : null;
-  const status = !active ? null : read.data === undefined && read.isError ? (
-    <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
-      {errorMessage(read.error)}
-    </Callout>
-  ) : read.data === undefined && read.isPending ? (
-    <Skeleton rows={3} />
-  ) : (
-    <Stack gap={12}>
-      {availability !== undefined && availability !== "ready" && (
-        <Callout tone="warn">{td(availability)}</Callout>
-      )}
-      <DirectoryState
-        state={state}
-        sync={sync}
-        onSync={
-          sync === null
-            ? undefined
-            : () => {
-                if (!busy && !state?.running) void queue();
-              }
-        }
-      />
-    </Stack>
-  );
+  let status: ReactNode = null;
+  if (active) {
+    if (read.data === undefined && read.isError) {
+      status = (
+        <Callout tone="fail" action={{ label: tc("retry"), onSelect: () => void read.refetch() }}>
+          {errorMessage(read.error)}
+        </Callout>
+      );
+    } else if (read.data === undefined && read.isPending) {
+      status = <Skeleton rows={3} />;
+    } else {
+      status = (
+        <Stack gap={12}>
+          {availability !== undefined && availability !== "ready" && (
+            <Callout tone="warn">{td(availability)}</Callout>
+          )}
+          <DirectoryState
+            state={state}
+            sync={sync}
+            onSync={
+              sync === null
+                ? undefined
+                : () => {
+                    if (!busy && !state?.running) void queue();
+                  }
+            }
+          />
+        </Stack>
+      );
+    }
+  }
   return { state, status };
 }
 
@@ -639,6 +652,20 @@ function DirectoryState({
     counts === null
       ? at
       : t("runValue", { time: at, added: counts.added, removed: counts.removed });
+  let problemText = "";
+  if (state.lastOutcome === "removal_blocked") {
+    problemText = t("removalBlocked", { time: at });
+  } else if (problem) {
+    problemText = t(state.lastOutcome === "failed" ? "failed" : "partial", {
+      time: at,
+      reason: words.reason(state.lastErrorCode),
+    });
+  }
+  const runRows: { k: string; v: string }[] = [];
+  if (state.lastOutcome === "synced") runRows.push({ k: t("lastRun"), v: runValue });
+  else if (state.lastSuccessAt !== null) {
+    runRows.push({ k: t("lastSuccess"), v: short(state.lastSuccessAt) });
+  }
   return (
     <Stack gap={16}>
       {problem && (
@@ -651,14 +678,7 @@ function DirectoryState({
               })}
         >
           <Stack gap={4}>
-            <Text>
-              {state.lastOutcome === "removal_blocked"
-                ? t("removalBlocked", { time: at })
-                : t(state.lastOutcome === "failed" ? "failed" : "partial", {
-                    time: at,
-                    reason: words.reason(state.lastErrorCode),
-                  })}
-            </Text>
+            <Text>{problemText}</Text>
             {state.lastOutcome === "failed" && (
               <Text variant="small" tone="muted">
                 {t("hintFailed")}
@@ -670,11 +690,7 @@ function DirectoryState({
       <KeyValue
         keyWidth="10ch"
         rows={[
-          ...(state.lastOutcome === "synced"
-            ? [{ k: t("lastRun"), v: runValue }]
-            : state.lastSuccessAt !== null
-              ? [{ k: t("lastSuccess"), v: short(state.lastSuccessAt) }]
-              : []),
+          ...runRows,
           { k: t("people"), v: t("peopleValue", { n: state.people }) },
           ...(sync === null ? [] : [{ k: t("next"), v: t("nextValue", { time: next }) }]),
         ]}

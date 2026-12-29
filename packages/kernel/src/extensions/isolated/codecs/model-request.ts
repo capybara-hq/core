@@ -33,6 +33,46 @@ function invalid(): never {
   throw modelError("invalid_request");
 }
 
+function checkedBlockMediaBytes(
+  block: Exclude<ModelRequest["messages"][number], { role: "system" }>["content"][number],
+  role: string,
+  info: ModelInfo,
+): number {
+  if (block.type === "file") invalid();
+  if (block.type !== "image" && block.type !== "document") return 0;
+  const supported = block.type === "image" ? info.capabilities.vision : info.capabilities.documents;
+  if (
+    role !== "user" ||
+    !supported ||
+    validateMediaBlock(block).length ||
+    block.source.kind !== "base64"
+  )
+    invalid();
+  const maxBytes = block.type === "image" ? MEDIA_LIMITS.imageBytes : MEDIA_LIMITS.documentBytes;
+  if (!validBase64(block.source.data, maxBytes)) invalid();
+  return Buffer.byteLength(block.source.data, "base64");
+}
+
+function validateChatMedia(request: ModelRequest, info: ModelInfo, mediaBytes: number): number {
+  if (
+    request.model !== info.id ||
+    (info.kind !== undefined && info.kind !== "chat") ||
+    !Number.isSafeInteger(mediaBytes) ||
+    mediaBytes < 0 ||
+    mediaBytes > REQUEST_MEDIA_BYTES_MAX
+  )
+    invalid();
+  let total = 0;
+  for (const message of request.messages) {
+    if (message.role === "system") continue;
+    for (const block of message.content) {
+      total += checkedBlockMediaBytes(block, message.role, info);
+      if (total > mediaBytes) invalid();
+    }
+  }
+  return total;
+}
+
 /** Check the kernel's already resolved request without rebuilding or reordering history. */
 export function chatRequest(
   request: ModelRequest,
@@ -45,38 +85,7 @@ export function chatRequest(
     dispatch.signal,
     info.streamIdleTimeoutMs ?? idleMs,
     (signal, stream) => {
-      if (
-        request.model !== info.id ||
-        (info.kind !== undefined && info.kind !== "chat") ||
-        !Number.isSafeInteger(mediaBytes) ||
-        mediaBytes < 0 ||
-        mediaBytes > REQUEST_MEDIA_BYTES_MAX
-      )
-        invalid();
-      let total = 0;
-      for (const message of request.messages) {
-        if (message.role === "system") continue;
-        for (const block of message.content) {
-          if (block.type === "file") invalid();
-          if (block.type !== "image" && block.type !== "document") continue;
-          if (
-            message.role !== "user" ||
-            !(block.type === "image" ? info.capabilities.vision : info.capabilities.documents) ||
-            validateMediaBlock(block).length ||
-            block.source.kind !== "base64"
-          )
-            invalid();
-          total += Buffer.byteLength(block.source.data, "base64");
-          if (
-            total > mediaBytes ||
-            !validBase64(
-              block.source.data,
-              block.type === "image" ? MEDIA_LIMITS.imageBytes : MEDIA_LIMITS.documentBytes,
-            )
-          )
-            invalid();
-        }
-      }
+      const total = validateChatMedia(request, info, mediaBytes);
       return dispatch.inputs.dispatch(
         request,
         signal,

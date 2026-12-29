@@ -334,28 +334,39 @@ function decodeOnce(raw: string): string | undefined {
   }
   return value.includes("%") ? undefined : value;
 }
-function queryMatches(url: URL, schema: QuerySchema | undefined, model: string | undefined) {
-  if (!schema) return url.search === "" && !url.href.includes("?");
-  if (!url.search.startsWith("?")) return false;
+function parseQueryParams(url: URL, schema: QuerySchema): Map<string, string> | null {
+  if (!url.search.startsWith("?")) return null;
   const seen = new Map<string, string>();
   for (const part of url.search.slice(1).split("&")) {
     const eq = part.indexOf("=");
-    if (eq < 1) return false;
+    if (eq < 1) return null;
     const key = decodeOnce(part.slice(0, eq));
     const value = decodeOnce(part.slice(eq + 1));
-    if (!key || !value || seen.has(key) || !Object.hasOwn(schema, key)) return false;
+    if (!key || !value || seen.has(key) || !Object.hasOwn(schema, key)) return null;
     seen.set(key, value);
   }
+  return seen;
+}
+
+function queryRuleMatches(
+  value: string,
+  rule: QuerySchema[string],
+  model: string | undefined,
+): boolean {
+  if (rule.kind === "enum") return rule.values.includes(value);
+  if (rule.kind === "model") return model !== undefined && value === model;
+  if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
+  const n = Number(value);
+  return n >= rule.min && n <= rule.max;
+}
+
+function queryMatches(url: URL, schema: QuerySchema | undefined, model: string | undefined) {
+  if (!schema) return url.search === "" && !url.href.includes("?");
+  const seen = parseQueryParams(url, schema);
+  if (seen === null) return false;
   for (const [key, rule] of Object.entries(schema)) {
     const value = seen.get(key);
-    if (value === undefined) return false;
-    if (rule.kind === "enum" && !rule.values.includes(value)) return false;
-    if (rule.kind === "model" && (model === undefined || value !== model)) return false;
-    if (rule.kind === "int") {
-      if (!/^[1-9][0-9]{0,9}$/.test(value)) return false;
-      const n = Number(value);
-      if (n < rule.min || n > rule.max) return false;
-    }
+    if (value === undefined || !queryRuleMatches(value, rule, model)) return false;
   }
   return true;
 }
@@ -423,14 +434,15 @@ export function declaredModelRoute(d: CredentialPlacementDeclaration) {
 export function reviewModelPath(d: CredentialPlacementDeclaration): string {
   if (d.destination.kind !== "vendor-region") {
     const route = declaredModelRoute(d);
-    return route
-      ? route
-          .paths(d.operation, d.method, d.pathPrefix)
-          .map((path) => path.replace(MODEL_SEGMENT, "/{id}"))
-          .join(" | ")
-      : d.platformCredential
-        ? d.pathPrefix
-        : `${d.pathPrefix.replace(/\/$/, "")}/** (any subpath or query)`;
+    if (route) {
+      return route
+        .paths(d.operation, d.method, d.pathPrefix)
+        .map((path) => path.replace(MODEL_SEGMENT, "/{id}"))
+        .join(" | ");
+    }
+    return d.platformCredential
+      ? d.pathPrefix
+      : `${d.pathPrefix.replace(/\/$/, "")}/** (any subpath or query)`;
   }
   const rows = vendorRegionRoutes[d.destination.profile].rows.filter(
     (r) =>
@@ -441,29 +453,26 @@ export function reviewModelPath(d: CredentialPlacementDeclaration): string {
   return rows.map(reviewVendorRow).join(" | ") || d.pathPrefix;
 }
 
+function dashScopeHeaderLabel(name: string): string {
+  if (name === "x-dashscope-sse") return "X-DashScope-SSE";
+  if (name === "x-dashscope-async") return "X-DashScope-Async";
+  return name;
+}
+
+function formatQueryRule(rule: QuerySchema[string]): string {
+  if (rule.kind === "model") return "{id}";
+  if (rule.kind === "int") return `${rule.min}..${rule.max}`;
+  if (rule.values.length === 1) return rule.values[0] as string;
+  return `{${rule.values.join("|")}}`;
+}
+
 function reviewVendorRow(row: VendorRow): string {
-  const headers = Object.entries(row.headers ?? {}).map(([name, value]) => {
-    const label =
-      name === "x-dashscope-sse"
-        ? "X-DashScope-SSE"
-        : name === "x-dashscope-async"
-          ? "X-DashScope-Async"
-          : name;
-    return `${label}: ${value}`;
-  });
+  const headers = Object.entries(row.headers ?? {}).map(
+    ([name, value]) => `${dashScopeHeaderLabel(name)}: ${value}`,
+  );
   const suffix = headers.length ? ` [${headers.join(", ")}]` : "";
   const path = row.path.replace(TASK_SEGMENT, "/{id}");
   if (!row.query) return path + suffix;
-  const query = Object.entries(row.query).map(([key, rule]) => {
-    const value =
-      rule.kind === "model"
-        ? "{id}"
-        : rule.kind === "int"
-          ? `${rule.min}..${rule.max}`
-          : rule.values.length === 1
-            ? rule.values[0]
-            : `{${rule.values.join("|")}}`;
-    return `${key}=${value}`;
-  });
+  const query = Object.entries(row.query).map(([key, rule]) => `${key}=${formatQueryRule(rule)}`);
   return `${path}?${query.join("&")}${suffix}`;
 }

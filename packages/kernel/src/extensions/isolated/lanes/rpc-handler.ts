@@ -111,6 +111,7 @@ export function buildDbLeaseForScope(
   if (
     !pgLane ||
     scope.providerProbe ||
+    scope.localRead ||
     orgId === undefined ||
     (scope.orgId !== undefined && scope.orgId !== orgId) ||
     !scope.signal
@@ -142,6 +143,7 @@ export function createPreissueDbLease(params: {
       declaresTables !== true ||
       scope.mode !== "org" ||
       scope.orgId !== orgId ||
+      scope.localRead ||
       scope.model ||
       reservedSlot(scope.deviceWork) ||
       end.aborted ||
@@ -169,6 +171,7 @@ export function createPgAcquireSink(params: {
       declaresTables !== true ||
       mode !== "org" ||
       scope.mode !== "org" ||
+      scope.localRead ||
       scope.model ||
       reservedSlot(scope.deviceWork)
     ) {
@@ -465,6 +468,8 @@ export function createLaneCallbackHandler(params: CallbackHandlerParams): RpcHan
     if (!isValidCallbackEnvelope(frame, scope, end, binary, method)) {
       throw new IsolatedRpcError("refused");
     }
+    if (scope.localRead && (method !== "broker.codec.write" || !binary))
+      throw new IsolatedRpcError("refused");
     const control = reservedSlot(scope.deviceWork);
     // A control cannot request generic broker services, leases or credentials.
     if (Boolean(control) !== (method === "broker.device.control")) {

@@ -102,150 +102,190 @@ function recoveredHostApproval(events: readonly ConversationEvent[]) {
   }
 }
 
+type ExternalNoticeEntry = Extract<TimelineEntry, { kind: "external-notice" }>;
+type ExternalTurnEvent = Extract<ConversationEvent, { type: "external_turn" }>;
+type ExternalActivityEvent = Extract<ConversationEvent, { type: "external_activity" }>;
+
+function applyExternalActivity(
+  e: ExternalActivityEvent,
+  activities: Map<string, TimelineTool>,
+  out: TimelineEntry[],
+): void {
+  const p = e.payload;
+  const at = Date.parse(e.createdAt);
+  let tool = activities.get(p.activityId);
+  if (tool === undefined) {
+    tool = {
+      row: { id: p.activityId, kind: "tool", name: p.title, status: "running" },
+      callId: p.activityId,
+      toolKey: "external_activity",
+      input: null,
+      outputId: null,
+    };
+    activities.set(p.activityId, tool);
+    out.push({ kind: "tools", key: `ext-act:${p.activityId}`, rows: [tool] });
+  }
+  const row = tool.row;
+  const startedAt = row.startedAt ?? at;
+  row.name = p.title;
+  row.status = p.status;
+  row.startedAt = startedAt;
+  if (p.status === "running") delete row.durationMs;
+  else row.durationMs = Math.max(0, at - startedAt);
+  delete row.detail;
+  delete row.error;
+  if (p.detail !== undefined && p.detail !== "") {
+    row.detail = p.status === "failed" ? { errorText: p.detail } : { output: p.detail };
+    if (p.status === "failed") row.error = firstLine(p.detail);
+  }
+}
+
+function externalTurnOutcome(payload: ExternalTurnEvent["payload"], localAgent?: string) {
+  if (payload.state === "ended") return { status: "ok" as const };
+  if (payload.code === "stopped") {
+    return { status: "stopped" as const, byAccountId: null, unhandled: true as const };
+  }
+  if (
+    payload.code === undefined &&
+    payload.error === "The agent process stopped. Please resend the message."
+  ) {
+    return { status: "stopped" as const, byAccountId: null };
+  }
+  return {
+    status: "failed" as const,
+    code: "conversation.target_failed",
+    ...(payload.code && { failureCode: payload.code }),
+    ...(localAgent && { localAgent }),
+    message: payload.code ? (payload.diagnostic ?? "") : (payload.error ?? ""),
+    hook: null,
+    retry: null,
+    retried: false,
+  };
+}
+
+function applyExternalEvent(
+  e: ConversationEvent,
+  state: {
+    out: TimelineEntry[];
+    notices: Map<string, ExternalNoticeEntry>;
+    activities: Map<string, TimelineTool>;
+    requests: Map<string, ExternalRequestItem>;
+    redundant: ConversationEvent | undefined;
+    localAgent?: string | undefined;
+  },
+): void {
+  const { out, notices, activities, requests, redundant, localAgent } = state;
+  switch (e.type) {
+    case "external_user_message":
+      out.push({
+        kind: "user",
+        key: `ext-user:${e.payload.messageId}`,
+        seq: e.seq,
+        text: e.payload.text,
+        files: [],
+        attachments: [],
+      });
+      return;
+    case "external_message":
+      out.push({
+        kind: "prose",
+        // the key a streaming draft of the same message has: the bubble keeps its place
+        key: `ext-msg:${e.payload.messageId}`,
+        text: e.payload.text,
+        streaming: false,
+        narration: false,
+        ...(e.payload.text.trim() !== "" ? { responseSeq: e.seq } : {}),
+        at: Date.parse(e.createdAt),
+      });
+      return;
+    case "external_notice": {
+      const { noticeId, code } = e.payload;
+      const existing = notices.get(noticeId);
+      if (existing) existing.code = code;
+      else {
+        const entry: ExternalNoticeEntry = {
+          kind: "external-notice",
+          key: `ext-notice:${noticeId}`,
+          code,
+        };
+        notices.set(noticeId, entry);
+        out.push(entry);
+      }
+      return;
+    }
+    case "external_activity":
+      applyExternalActivity(e, activities, out);
+      return;
+    case "external_request": {
+      const item: ExternalRequestItem = {
+        requestId: e.payload.requestId,
+        title: e.payload.title,
+        ...(e.payload.detail !== undefined ? { detail: e.payload.detail } : {}),
+        options: e.payload.options,
+        answered: null,
+        closed: null,
+      };
+      requests.set(item.requestId, item);
+      out.push({ kind: "external-request", key: `ext-req:${item.requestId}`, item });
+      return;
+    }
+    case "external_request_answered": {
+      const item = requests.get(e.payload.requestId);
+      if (item !== undefined && item.answered === null && item.closed === null) {
+        item.answered = { optionId: e.payload.optionId, byAccountId: e.payload.byAccountId };
+      }
+      return;
+    }
+    case "external_request_closed": {
+      const item = requests.get(e.payload.requestId);
+      if (item !== undefined && item.answered === null && item.closed === null) {
+        item.closed = e.payload.reason;
+      }
+      return;
+    }
+    case "external_turn":
+      // the turn is over: an activity still running never ended
+      for (const t of activities.values()) {
+        if (t.row.status === "running") t.row.status = "cancelled";
+      }
+      if (e.seq === redundant?.seq) return;
+      out.push({
+        kind: "run",
+        key: `ext-turn:${e.seq}`,
+        origin: "target",
+        runId: null,
+        at: e.createdAt,
+        model: null,
+        tokens: null,
+        durationMs: null,
+        ...externalTurnOutcome(e.payload, localAgent),
+      });
+      return;
+    default:
+      return;
+  }
+}
+
 /** The timeline of an external conversation's log (no drafts, see {@link withExternalDrafts}). */
 export function buildExternalTimeline(
   events: readonly ConversationEvent[],
   localAgent?: string,
 ): TimelineEntry[] {
-  const out: TimelineEntry[] = [];
-  const notices = new Map<string, Extract<TimelineEntry, { kind: "external-notice" }>>();
-  const activities = new Map<string, TimelineTool>();
-  const requests = new Map<string, ExternalRequestItem>();
   // Replay and live delivery may overlap. Apply snapshots in log order, including turn boundaries.
   const ordered = events.toSorted((a, b) => a.seq - b.seq);
   const redundant = localAgent
     ? (recoveredHostApproval(ordered) ?? redundantStartFailure(ordered))
     : undefined;
-  for (const e of ordered) {
-    switch (e.type) {
-      case "external_user_message":
-        out.push({
-          kind: "user",
-          key: `ext-user:${e.payload.messageId}`,
-          seq: e.seq,
-          text: e.payload.text,
-          files: [],
-          attachments: [],
-        });
-        break;
-      case "external_message":
-        out.push({
-          kind: "prose",
-          // the key a streaming draft of the same message has: the bubble keeps its place
-          key: `ext-msg:${e.payload.messageId}`,
-          text: e.payload.text,
-          streaming: false,
-          narration: false,
-          ...(e.payload.text.trim() !== "" ? { responseSeq: e.seq } : {}),
-          at: Date.parse(e.createdAt),
-        });
-        break;
-      case "external_notice": {
-        const { noticeId, code } = e.payload;
-        const existing = notices.get(noticeId);
-        if (existing) existing.code = code;
-        else {
-          const entry = { kind: "external-notice" as const, key: `ext-notice:${noticeId}`, code };
-          notices.set(noticeId, entry);
-          out.push(entry);
-        }
-        break;
-      }
-      case "external_activity": {
-        const p = e.payload;
-        const at = Date.parse(e.createdAt);
-        let tool = activities.get(p.activityId);
-        if (tool === undefined) {
-          tool = {
-            row: { id: p.activityId, kind: "tool", name: p.title, status: "running" },
-            callId: p.activityId,
-            toolKey: "external_activity",
-            input: null,
-            outputId: null,
-          };
-          activities.set(p.activityId, tool);
-          out.push({ kind: "tools", key: `ext-act:${p.activityId}`, rows: [tool] });
-        }
-        const row = tool.row;
-        const startedAt = row.startedAt ?? at;
-        row.name = p.title;
-        row.status = p.status;
-        row.startedAt = startedAt;
-        if (p.status === "running") delete row.durationMs;
-        else row.durationMs = Math.max(0, at - startedAt);
-        delete row.detail;
-        delete row.error;
-        if (p.detail !== undefined && p.detail !== "") {
-          row.detail = p.status === "failed" ? { errorText: p.detail } : { output: p.detail };
-          if (p.status === "failed") row.error = firstLine(p.detail);
-        }
-        break;
-      }
-      case "external_request": {
-        const item: ExternalRequestItem = {
-          requestId: e.payload.requestId,
-          title: e.payload.title,
-          ...(e.payload.detail !== undefined ? { detail: e.payload.detail } : {}),
-          options: e.payload.options,
-          answered: null,
-          closed: null,
-        };
-        requests.set(item.requestId, item);
-        out.push({ kind: "external-request", key: `ext-req:${item.requestId}`, item });
-        break;
-      }
-      case "external_request_answered": {
-        const item = requests.get(e.payload.requestId);
-        if (item !== undefined && item.answered === null && item.closed === null)
-          item.answered = { optionId: e.payload.optionId, byAccountId: e.payload.byAccountId };
-        break;
-      }
-      case "external_request_closed": {
-        const item = requests.get(e.payload.requestId);
-        if (item !== undefined && item.answered === null && item.closed === null)
-          item.closed = e.payload.reason;
-        break;
-      }
-      case "external_turn":
-        // the turn is over: an activity still running never ended
-        for (const t of activities.values())
-          if (t.row.status === "running") t.row.status = "cancelled";
-        if (e.seq === redundant?.seq) break;
-        out.push({
-          kind: "run",
-          key: `ext-turn:${e.seq}`,
-          origin: "target",
-          runId: null,
-          at: e.createdAt,
-          model: null,
-          tokens: null,
-          durationMs: null,
-          ...(e.payload.state === "ended"
-            ? { status: "ok" as const }
-            : e.payload.code === "stopped"
-              ? { status: "stopped" as const, byAccountId: null, unhandled: true as const }
-              : e.payload.code === undefined &&
-                  e.payload.error === "The agent process stopped. Please resend the message."
-                ? { status: "stopped" as const, byAccountId: null }
-                : {
-                    status: "failed" as const,
-                    code: "conversation.target_failed",
-                    ...(e.payload.code && { failureCode: e.payload.code }),
-                    ...(localAgent && { localAgent }),
-                    message: e.payload.code
-                      ? (e.payload.diagnostic ?? "")
-                      : (e.payload.error ?? ""),
-                    hook: null,
-                    retry: null,
-                    retried: false,
-                  }),
-        });
-        break;
-      default:
-        break;
-    }
-  }
-  return out;
+  const state = {
+    out: [] as TimelineEntry[],
+    notices: new Map<string, ExternalNoticeEntry>(),
+    activities: new Map<string, TimelineTool>(),
+    requests: new Map<string, ExternalRequestItem>(),
+    redundant,
+    localAgent,
+  };
+  for (const e of ordered) applyExternalEvent(e, state);
+  return state.out;
 }
 
 /**

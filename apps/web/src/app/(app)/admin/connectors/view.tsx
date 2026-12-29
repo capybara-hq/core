@@ -65,12 +65,11 @@ const connectorColumns = (t: T): Column<AdminConnectorRow>[] => [
     key: "from",
     header: t("columns.from"),
     tone: "muted",
-    cell: (c) =>
-      c.platformTemplateId !== null
-        ? (c.templateName ?? t("fromPlatform"))
-        : c.catalogItemId !== null
-          ? t("fromCatalog")
-          : "—",
+    cell: (c) => {
+      if (c.platformTemplateId !== null) return c.templateName ?? t("fromPlatform");
+      if (c.catalogItemId !== null) return t("fromCatalog");
+      return "—";
+    },
   },
   {
     key: "status",

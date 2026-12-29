@@ -185,6 +185,16 @@ export function SkillsRead() {
   );
 }
 
+function formatToolList(
+  tools: readonly string[] | undefined,
+  allLabel: string,
+  noneLabel: string,
+): string {
+  if (tools === undefined) return allLabel;
+  if (tools.length === 0) return noneLabel;
+  return tools.join(", ");
+}
+
 /** One connector entry read-only: what it is, its endpoint (a needs entry) and its tools. */
 function ConnectorRow({ entry }: { entry: TemplateConnector }) {
   const t = useTranslations("agents.templatePage");
@@ -208,12 +218,7 @@ function ConnectorRow({ entry }: { entry: TemplateConnector }) {
           ...("needs" in entry ? [{ k: t("connectors.endpoint"), v: entry.needs.endpoint }] : []),
           {
             k: t("connectors.tools"),
-            v:
-              tools === undefined
-                ? t("connectors.allTools")
-                : tools.length === 0
-                  ? t("connectors.noTools")
-                  : tools.join(", "),
+            v: formatToolList(tools, t("connectors.allTools"), t("connectors.noTools")),
           },
           ...(policies.length > 0
             ? [
@@ -257,12 +262,7 @@ export function ConnectorsRead() {
 /** An inline sub-agent's tools in words: all, none, or the keys. */
 export function useInlineTools(): (x: TemplateInlineSubagent) => string {
   const t = useTranslations("agents.templatePage.subagents");
-  return (x) =>
-    x.tools === undefined
-      ? t("allTools")
-      : x.tools.length === 0
-        ? t("noTools")
-        : x.tools.join(", ");
+  return (x) => formatToolList(x.tools, t("allTools"), t("noTools"));
 }
 
 export function SubagentsRead() {

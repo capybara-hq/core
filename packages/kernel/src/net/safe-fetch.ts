@@ -228,7 +228,8 @@ export type TestResolvedRoute = { ips: string[]; port?: number };
 
 /** The port a URL connects to: its explicit port, else the scheme's default. */
 export function urlPort(url: URL): number {
-  return url.port !== "" ? Number(url.port) : url.protocol === "http:" ? 80 : 443;
+  if (url.port !== "") return Number(url.port);
+  return url.protocol === "http:" ? 80 : 443;
 }
 
 const refuseTestResolution = (host: string): never => {
@@ -514,14 +515,16 @@ function checkEgressNow(
   if (target.protocol !== "https:" && !insecureOk) {
     // an extension request to a host the org allows only as a host entry (https only): name the
     // origin entry that would allow plain http
-    const hint =
+    let hint = "";
+    if (
       policy.extension !== undefined &&
       target.protocol === "http:" &&
       hostEntryExempts(host, policy)
-        ? ` ${host} is allowed for the organization over https only; to allow plain http, ask a super admin to allow the origin ${target.origin}.`
-        : policy.extension?.insecureHint !== undefined && target.protocol === "http:"
-          ? ` If it is an internal endpoint: ${policy.extension.insecureHint}.`
-          : "";
+    ) {
+      hint = ` ${host} is allowed for the organization over https only; to allow plain http, ask a super admin to allow the origin ${target.origin}.`;
+    } else if (policy.extension?.insecureHint !== undefined && target.protocol === "http:") {
+      hint = ` If it is an internal endpoint: ${policy.extension.insecureHint}.`;
+    }
     throw new NetDeniedError("net.insecure_url", host, `The URL must use https (${host}).${hint}`);
   }
   const testRoute = testResolvedRoute(opts.testResolution, host, urlPort(target));
@@ -577,95 +580,73 @@ async function resolveUnlessAborted(
   }
 }
 
-async function safeFetchOnce(
-  url: string,
-  init: RequestInit & { signal: AbortSignal },
-  policy: NetPolicy,
+function selectFetchAgent(
+  route: CheckedFetchRoute,
+  mapped: boolean,
+  opts: SafeFetchOptions,
+): Dispatcher {
+  if (opts.acquireDispatcher !== undefined) return opts.acquireDispatcher(route);
+  if (route.proxyUrl !== undefined) return (opts.proxyDispatcherFor ?? proxyAgent)(route.proxyUrl);
+  if (mapped && (opts.testResolution?.ca !== undefined || route.port !== undefined)) {
+    return pinnedAgent(route.ips, {
+      ...(opts.testResolution?.ca !== undefined && { ca: opts.testResolution.ca }),
+      ...(route.port !== undefined && { port: route.port }),
+    });
+  }
+  return (opts.dispatcherFor ?? pinnedAgent)(route.ips);
+}
+
+function wrapFetchDispatcher(
+  agent: Dispatcher,
+  trace: ReturnType<typeof netFetchTrace>,
+  opts: SafeFetchOptions,
+): Dispatcher {
+  let dispatcher: Dispatcher = trace ? tracedDispatcher(agent, trace) : agent;
+  const { onRequestBytes, onResponseBytes, onResponseSettled } = opts;
+  if (onRequestBytes || onResponseBytes || onResponseSettled) {
+    // Observe encoded payloads, excluding HTTP headers and transport framing.
+    // The per-request wrapper preserves the pooled dispatcher's existing hooks.
+    dispatcher = new InterceptedDispatcher(
+      dispatcher,
+      (dispatch) => (options, handler) =>
+        dispatch(options, {
+          ...handler,
+          onBodySent(chunk) {
+            onRequestBytes?.(chunk.byteLength);
+            handler.onBodySent?.call(this, chunk);
+          },
+          onResponseData(controller, chunk) {
+            onResponseBytes?.(chunk.byteLength);
+            return handler.onResponseData?.call(this, controller, chunk);
+          },
+          onResponseEnd(controller, trailers) {
+            onResponseSettled?.();
+            return handler.onResponseEnd?.call(this, controller, trailers);
+          },
+          onResponseError(controller, error) {
+            onResponseSettled?.();
+            return handler.onResponseError?.call(this, controller, error);
+          },
+        }),
+    );
+  }
+  const { bodyTimeoutMs } = opts;
+  if (bodyTimeoutMs !== undefined) {
+    // Per request: the pooled agent keeps its default for every other request it serves.
+    dispatcher = new InterceptedDispatcher(
+      dispatcher,
+      (dispatch) => (options, handler) =>
+        dispatch({ ...options, bodyTimeout: bodyTimeoutMs }, handler),
+    );
+  }
+  return dispatcher;
+}
+
+async function checkFetchResponse(
+  res: Awaited<ReturnType<typeof undiciFetch>>,
+  host: string,
   opts: SafeFetchOptions,
 ): Promise<Response> {
-  // Diagnostics only (#1519): the egress check and the request's stages of a traced brokered fetch.
-  const trace = netFetchTrace();
-  if (trace) trace.checkStartedAt ??= netTraceClock();
-  const egress = checkEgressNow(url, policy, opts, init.signal);
-  const { target, host, route, mapped } = egress instanceof Promise ? await egress : egress;
-  // the marks are the first attempt's (a retry reruns this function); counts sum every attempt
-  if (trace) trace.checkedAt ??= netTraceClock();
-  const { ips } = route;
-  const proxied = route.proxyUrl !== undefined;
-  const testPort = route.port;
-  const owned = opts.acquireDispatcher === undefined;
-  init.signal.throwIfAborted();
-  const agent =
-    opts.acquireDispatcher?.(route) ??
-    (proxied && route.proxyUrl !== undefined
-      ? (opts.proxyDispatcherFor ?? proxyAgent)(route.proxyUrl)
-      : mapped && (opts.testResolution?.ca !== undefined || testPort !== undefined)
-        ? pinnedAgent(ips, {
-            ...(opts.testResolution?.ca !== undefined && { ca: opts.testResolution.ca }),
-            ...(testPort !== undefined && { port: testPort }),
-          })
-        : (opts.dispatcherFor ?? pinnedAgent)(ips));
-  let res: Awaited<ReturnType<typeof undiciFetch>>;
-  try {
-    // Node and npm undici have different FormData brands. Preserve ordered entries
-    // and native File objects without reading the file contents into another buffer.
-    let dispatcher: Dispatcher = trace ? tracedDispatcher(agent, trace) : agent;
-    let form: UndiciFormData | undefined;
-    if (init.body instanceof FormData) {
-      form = new UndiciFormData();
-      for (const [key, value] of init.body) form.append(key, value);
-    }
-    const { onRequestBytes, onResponseBytes, onResponseSettled } = opts;
-    if (onRequestBytes || onResponseBytes || onResponseSettled) {
-      // Observe encoded payloads, excluding HTTP headers and transport framing.
-      // The per-request wrapper preserves the pooled dispatcher's existing hooks.
-      dispatcher = new InterceptedDispatcher(
-        dispatcher,
-        (dispatch) => (options, handler) =>
-          dispatch(options, {
-            ...handler,
-            onBodySent(chunk) {
-              onRequestBytes?.(chunk.byteLength);
-              handler.onBodySent?.call(this, chunk);
-            },
-            onResponseData(controller, chunk) {
-              onResponseBytes?.(chunk.byteLength);
-              return handler.onResponseData?.call(this, controller, chunk);
-            },
-            onResponseEnd(controller, trailers) {
-              onResponseSettled?.();
-              return handler.onResponseEnd?.call(this, controller, trailers);
-            },
-            onResponseError(controller, error) {
-              onResponseSettled?.();
-              return handler.onResponseError?.call(this, controller, error);
-            },
-          }),
-      );
-    }
-    const { bodyTimeoutMs } = opts;
-    if (bodyTimeoutMs !== undefined) {
-      // Per request: the pooled agent keeps its default for every other request it serves.
-      dispatcher = new InterceptedDispatcher(
-        dispatcher,
-        (dispatch) => (options, handler) =>
-          dispatch({ ...options, bodyTimeout: bodyTimeoutMs }, handler),
-      );
-    }
-    res = await undiciFetch(target, {
-      ...(init as object),
-      redirect: "manual",
-      ...(form && { body: form }),
-      dispatcher,
-    } as Parameters<typeof undiciFetch>[1]);
-  } catch (e) {
-    if (owned) await agent.destroy().catch(() => {});
-    // a refusal raised while connecting (the proxy's answer to CONNECT) surfaces as itself
-    const cause = (e as { cause?: unknown } | null)?.cause;
-    throw cause instanceof NetDeniedError ? cause : e;
-  }
-  // close() waits for the in-flight request (the body still being read) before it closes
-  if (owned) void agent.close().catch(() => {});
   if (
     res.status >= 300 &&
     res.status < 400 &&
@@ -689,16 +670,57 @@ async function safeFetchOnce(
     }
   }
   const raw = res.body as ReadableStream<Uint8Array> | null;
-  const capped =
-    raw === null || NULL_BODY_STATUS.has(res.status)
-      ? null
-      : max === undefined
-        ? raw
-        : capBody(raw, max);
+  let capped: ReadableStream<Uint8Array> | null = null;
+  if (raw !== null && !NULL_BODY_STATUS.has(res.status)) {
+    capped = max === undefined ? raw : capBody(raw, max);
+  }
   const body = capped !== null && opts.wrapBody ? opts.wrapBody(capped) : capped;
   return new Response(body, {
     status: res.status,
     statusText: res.statusText,
     headers: new Headers([...res.headers]),
   });
+}
+
+async function safeFetchOnce(
+  url: string,
+  init: RequestInit & { signal: AbortSignal },
+  policy: NetPolicy,
+  opts: SafeFetchOptions,
+): Promise<Response> {
+  // Diagnostics only (#1519): the egress check and the request's stages of a traced brokered fetch.
+  const trace = netFetchTrace();
+  if (trace) trace.checkStartedAt ??= netTraceClock();
+  const egress = checkEgressNow(url, policy, opts, init.signal);
+  const { target, host, route, mapped } = egress instanceof Promise ? await egress : egress;
+  // the marks are the first attempt's (a retry reruns this function); counts sum every attempt
+  if (trace) trace.checkedAt ??= netTraceClock();
+  const owned = opts.acquireDispatcher === undefined;
+  init.signal.throwIfAborted();
+  const agent = selectFetchAgent(route, mapped, opts);
+  let res: Awaited<ReturnType<typeof undiciFetch>>;
+  try {
+    // Node and npm undici have different FormData brands. Preserve ordered entries
+    // and native File objects without reading the file contents into another buffer.
+    const dispatcher = wrapFetchDispatcher(agent, trace, opts);
+    let form: UndiciFormData | undefined;
+    if (init.body instanceof FormData) {
+      form = new UndiciFormData();
+      for (const [key, value] of init.body) form.append(key, value);
+    }
+    res = await undiciFetch(target, {
+      ...(init as object),
+      redirect: "manual",
+      ...(form && { body: form }),
+      dispatcher,
+    } as Parameters<typeof undiciFetch>[1]);
+  } catch (e) {
+    if (owned) await agent.destroy().catch(() => {});
+    // a refusal raised while connecting (the proxy's answer to CONNECT) surfaces as itself
+    const cause = (e as { cause?: unknown } | null)?.cause;
+    throw cause instanceof NetDeniedError ? cause : e;
+  }
+  // close() waits for the in-flight request (the body still being read) before it closes
+  if (owned) void agent.close().catch(() => {});
+  return checkFetchResponse(res, host, opts);
 }

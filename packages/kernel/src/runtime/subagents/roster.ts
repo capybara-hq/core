@@ -57,30 +57,22 @@ export const templateType = templateTypeOf;
  * checks their gates and refuses with the §4.5 text), with `agentName` only while the agent is
  * live.
  */
-export async function resolveRoster(
+function addTemplateAlias(e: RosterEntry, id: string): void {
+  if (e.templateId !== id && !e.aliasTemplateIds?.includes(id)) {
+    e.aliasTemplateIds = [...(e.aliasTemplateIds ?? []), id];
+  }
+}
+
+async function appendPluginTemplates(
   db: KernelSchemaDb,
   orgId: string,
-  parent: Pick<AgentDefinition, "subagents">,
+  templateIds: readonly string[],
+  inlineNames: ReadonlySet<string>,
+  out: RosterEntry[],
   log?: Pick<Logger, "warn">,
-): Promise<RosterEntry[]> {
-  const sub = parent.subagents;
-  const out: RosterEntry[] = [];
-  if (sub?.general !== false) {
-    out.push({
-      type: "general-purpose",
-      source: "general",
-      description: GENERAL_PURPOSE_DESCRIPTION,
-    });
-  }
-  const templateIds = sub?.templates ?? [];
+): Promise<void> {
   const templates = await loadTemplates(db, orgId, templateIds, log);
-  const inlineNames = new Set((sub?.inline ?? []).map((t) => t.name));
   const kept = new Map<string, { entry: RosterEntry; platformTemplateId?: string }>();
-  const alias = (e: RosterEntry, id: string) => {
-    if (e.templateId !== id && !e.aliasTemplateIds?.includes(id)) {
-      e.aliasTemplateIds = [...(e.aliasTemplateIds ?? []), id];
-    }
-  };
   for (const id of templateIds) {
     const r = templates.get(id);
     if (!r) continue;
@@ -92,7 +84,7 @@ export async function resolveRoster(
         (first.entry.templateId === r.id ||
           (r.platformTemplateId !== undefined && first.platformTemplateId === r.platformTemplateId))
       ) {
-        alias(first.entry, id);
+        addTemplateAlias(first.entry, id);
         continue;
       }
       log?.warn("agent template skipped in the roster: its type is taken", {
@@ -111,46 +103,72 @@ export async function resolveRoster(
       ...(r.plugin ? { plugin: r.plugin } : {}),
     };
     // a selected platform id that an org row of the same component shadows resolves to that row
-    if (r.id !== id) alias(entry, id);
+    if (r.id !== id) addTemplateAlias(entry, id);
     kept.set(type, {
       entry,
       ...(r.platformTemplateId !== undefined && { platformTemplateId: r.platformTemplateId }),
     });
     out.push(entry);
   }
+}
+
+async function appendAllowlistedAgents(
+  db: KernelSchemaDb,
+  orgId: string,
+  agents: NonNullable<NonNullable<AgentDefinition["subagents"]>["agents"]>,
+  out: RosterEntry[],
+): Promise<void> {
+  if (agents.length === 0) return;
+  const rows = await db
+    .selectFrom("agents")
+    .innerJoin("agent_versions", (j) =>
+      j
+        .onRef("agent_versions.agent_id", "=", "agents.id")
+        .onRef("agent_versions.version", "=", "agents.current_version"),
+    )
+    .select(["agents.id", "agent_versions.definition"])
+    .where("agents.org_id", "=", orgId)
+    .where("agents.deleted_at", "is", null)
+    .where(
+      "agents.id",
+      "in",
+      agents.map((a) => a.agentId),
+    )
+    .execute();
+  const names = new Map(rows.map((r) => [r.id, (r.definition as AgentDefinition).name]));
+  for (const a of agents) {
+    const agentName = names.get(a.agentId);
+    out.push({
+      type: a.as,
+      source: "agent",
+      description: cut(a.description),
+      agentId: a.agentId,
+      ...(agentName !== undefined && { agentName }),
+    });
+  }
+}
+
+export async function resolveRoster(
+  db: KernelSchemaDb,
+  orgId: string,
+  parent: Pick<AgentDefinition, "subagents">,
+  log?: Pick<Logger, "warn">,
+): Promise<RosterEntry[]> {
+  const sub = parent.subagents;
+  const out: RosterEntry[] = [];
+  if (sub?.general !== false) {
+    out.push({
+      type: "general-purpose",
+      source: "general",
+      description: GENERAL_PURPOSE_DESCRIPTION,
+    });
+  }
+  const inlineNames = new Set((sub?.inline ?? []).map((t) => t.name));
+  await appendPluginTemplates(db, orgId, sub?.templates ?? [], inlineNames, out, log);
   for (const t of sub?.inline ?? []) {
     out.push({ type: t.name, source: "inline", description: cut(t.description) });
   }
-  const agents = sub?.agents ?? [];
-  if (agents.length > 0) {
-    const rows = await db
-      .selectFrom("agents")
-      .innerJoin("agent_versions", (j) =>
-        j
-          .onRef("agent_versions.agent_id", "=", "agents.id")
-          .onRef("agent_versions.version", "=", "agents.current_version"),
-      )
-      .select(["agents.id", "agent_versions.definition"])
-      .where("agents.org_id", "=", orgId)
-      .where("agents.deleted_at", "is", null)
-      .where(
-        "agents.id",
-        "in",
-        agents.map((a) => a.agentId),
-      )
-      .execute();
-    const names = new Map(rows.map((r) => [r.id, (r.definition as AgentDefinition).name]));
-    for (const a of agents) {
-      const agentName = names.get(a.agentId);
-      out.push({
-        type: a.as,
-        source: "agent",
-        description: cut(a.description),
-        agentId: a.agentId,
-        ...(agentName !== undefined && { agentName }),
-      });
-    }
-  }
+  await appendAllowlistedAgents(db, orgId, sub?.agents ?? [], out);
   return out.slice(0, SUBAGENT_ROSTER_MAX);
 }
 

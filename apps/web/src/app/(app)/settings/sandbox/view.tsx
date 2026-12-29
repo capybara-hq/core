@@ -120,12 +120,16 @@ function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) 
   const badHost = network?.hosts.find((h) => allowHostProblem(h, { wildcard: true }) !== null);
   const hostsInvalid = badHost !== undefined || (network?.hosts.length ?? 0) > 200;
   const dirty = manage && network !== undefined;
-  const describe = (n: typeof effectiveNetwork) =>
-    n.mode === "open"
-      ? t("deviceNetwork.open")
-      : n.hosts.length === 0
-        ? t("deviceNetwork.blocked")
-        : n.hosts.join(", ");
+  const describe = (n: typeof effectiveNetwork) => {
+    if (n.mode === "open") return t("deviceNetwork.open");
+    return n.hosts.length === 0 ? t("deviceNetwork.blocked") : n.hosts.join(", ");
+  };
+  let hostsError: string | undefined;
+  if (badHost !== undefined) {
+    hostsError = t("deviceNetwork.invalidHost", { host: badHost });
+  } else if (hostsInvalid) {
+    hostsError = t("deviceNetwork.limit");
+  }
   async function save() {
     if (!manage || !network || hostsInvalid) return;
     const patch = { deviceNetwork: network };
@@ -212,11 +216,7 @@ function SandboxSettings({ orgId, manage }: { orgId: string; manage: boolean }) 
             <Field
               label={t("deviceNetwork.hosts")}
               help={t("deviceNetwork.hostsHelp")}
-              {...(badHost !== undefined
-                ? { error: t("deviceNetwork.invalidHost", { host: badHost }) }
-                : hostsInvalid
-                  ? { error: t("deviceNetwork.limit") }
-                  : {})}
+              {...(hostsError !== undefined ? { error: hostsError } : {})}
             >
               <Textarea
                 code

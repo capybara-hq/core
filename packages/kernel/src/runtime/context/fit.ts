@@ -135,87 +135,106 @@ export function planFit(input: PlanFitInput): FitPlan | null {
   );
 }
 
-/** {@link planFit} against an explicit input target (the squeezed fit, the reactive trim). */
-function planFitTo(input: PlanFitInput, target: number): FitPlan | null {
-  const { request, estimate } = input;
-  if (target <= 0 || estimate <= target) return null;
+interface FitState {
+  plan: FitPlan;
+  dropped: Set<number>;
+  current: number;
+}
 
-  const messages = request.messages;
-  // the latest user turn starts at the latest typed message, or (when the summary covers it) at the
-  // start: older messages may go whole, the turn itself only as complete tool pairs
-  const lastTyped = messages.findLastIndex(isTypedUser);
-  const keepFrom = lastTyped < 0 ? 0 : lastTyped;
-  const droppable = (i: number): boolean => {
+function isDroppableBefore(
+  messages: readonly ModelMessage[],
+  i: number,
+  keepFrom: number,
+): boolean {
+  const m = messages[i];
+  return i < keepFrom && m !== undefined && m.role !== "system" && !isSummary(m);
+}
+
+function isToolPairAt(messages: readonly ModelMessage[], i: number): boolean {
+  const m = messages[i];
+  const next = messages[i + 1];
+  return m !== undefined && hasToolCall(m) && next !== undefined && isResults(next);
+}
+
+function dropIndexes(
+  messages: readonly ModelMessage[],
+  state: FitState,
+  indexes: readonly number[],
+): void {
+  for (const i of indexes) {
+    if (state.dropped.has(i)) continue;
     const m = messages[i];
-    return i < keepFrom && m !== undefined && m.role !== "system" && !isSummary(m);
-  };
+    if (m === undefined) continue;
+    state.dropped.add(i);
+    state.plan.droppedMessageIndexes.push(i);
+    state.current -= messageTokens(m);
+  }
+}
 
-  const plan: FitPlan = { droppedMessageIndexes: [], truncated: [] };
-  const dropped = new Set<number>();
-  let current = estimate;
-  const drop = (indexes: readonly number[]): void => {
-    for (const i of indexes) {
-      if (dropped.has(i)) continue;
-      const m = messages[i];
-      if (m === undefined) continue;
-      dropped.add(i);
-      plan.droppedMessageIndexes.push(i);
-      current -= messageTokens(m);
-    }
-  };
-
+function dropOldMessages(
+  messages: readonly ModelMessage[],
+  keepFrom: number,
+  target: number,
+  state: FitState,
+): void {
   // complete tool pairs, oldest first: an assistant message with at least one tool call and the
   // results message that follows it stay together (its half would orphan the other)
-  for (let i = 0; i < keepFrom && current > target; i++) {
-    if (!droppable(i)) continue;
-    const m = messages[i] as ModelMessage;
-    if (!hasToolCall(m)) continue;
-    const next = messages[i + 1];
-    if (next === undefined || i + 1 >= keepFrom || !isResults(next)) continue;
-    drop([i, i + 1]);
+  for (let i = 0; i < keepFrom && state.current > target; i++) {
+    if (!isDroppableBefore(messages, i, keepFrom)) continue;
+    if (i + 1 >= keepFrom || !isToolPairAt(messages, i)) continue;
+    dropIndexes(messages, state, [i, i + 1]);
     i++;
   }
   // assistant text, oldest first
-  for (let i = 0; i < keepFrom && current > target; i++) {
-    if (!droppable(i) || dropped.has(i)) continue;
+  for (let i = 0; i < keepFrom && state.current > target; i++) {
+    if (!isDroppableBefore(messages, i, keepFrom) || state.dropped.has(i)) continue;
     const m = messages[i] as ModelMessage;
     if (m.role !== "assistant" || hasToolCall(m)) continue;
-    drop([i]);
+    dropIndexes(messages, state, [i]);
   }
   // complete older user turns, oldest first (their replies are already gone)
-  for (let i = 0; i < keepFrom && current > target; i++) {
-    if (!droppable(i) || dropped.has(i)) continue;
+  for (let i = 0; i < keepFrom && state.current > target; i++) {
+    if (!isDroppableBefore(messages, i, keepFrom) || state.dropped.has(i)) continue;
     if (!isTypedUser(messages[i] as ModelMessage)) continue;
-    drop([i]);
+    dropIndexes(messages, state, [i]);
   }
+}
+
+function dropLatestTurnPairs(
+  messages: readonly ModelMessage[],
+  keepFrom: number,
+  target: number,
+  state: FitState,
+): void {
   // complete tool pairs inside the latest user turn, oldest first, keeping the latest complete pair
   // (the one the next step answers)
-  const isPairAt = (i: number): boolean => {
-    const m = messages[i];
-    const next = messages[i + 1];
-    return m !== undefined && hasToolCall(m) && next !== undefined && isResults(next);
-  };
   let latestPair = -1;
   for (let i = messages.length - 2; i >= keepFrom; i--) {
-    if (isPairAt(i)) {
+    if (isToolPairAt(messages, i)) {
       latestPair = i;
       break;
     }
   }
-  for (let i = keepFrom; i < latestPair && current > target; i++) {
-    if (!isPairAt(i)) continue;
-    drop([i, i + 1]);
+  for (let i = keepFrom; i < latestPair && state.current > target; i++) {
+    if (!isToolPairAt(messages, i)) continue;
+    dropIndexes(messages, state, [i, i + 1]);
     i++;
   }
-  if (current <= target) return plan;
+}
 
+function truncateKeptBlocks(
+  messages: readonly ModelMessage[],
+  keepFrom: number,
+  target: number,
+  state: FitState,
+): void {
   // still too large: replace the kept messages' largest text / tool_result blocks with the note,
   // largest first, ties by position. In the summary message only the summary text is protected:
   // the turn's opening message re-rendered after it (spec §4.2) is a kept block like any other
   const candidates: { messageIndex: number; block: number; tokens: number }[] = [];
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i];
-    if (m === undefined || dropped.has(i) || m.role === "system") continue;
+    if (m === undefined || state.dropped.has(i) || m.role === "system") continue;
     if (i < keepFrom && !isSummary(m)) continue;
     m.content.forEach((b, block) => {
       if (!truncatable(b) || isSummaryText(b)) return;
@@ -227,15 +246,39 @@ function planFitTo(input: PlanFitInput, target: number): FitPlan | null {
     (a, b) => b.tokens - a.tokens || a.messageIndex - b.messageIndex || a.block - b.block,
   );
   for (const c of candidates) {
-    if (current <= target) break;
-    current -= c.tokens - NOTE_TOKENS;
-    plan.truncated.push({
+    if (state.current <= target) break;
+    state.current -= c.tokens - NOTE_TOKENS;
+    state.plan.truncated.push({
       messageIndex: c.messageIndex,
       block: c.block,
       note: FIT_TRUNCATION_NOTE,
     });
   }
-  return plan;
+}
+
+/** {@link planFit} against an explicit input target (the squeezed fit, the reactive trim). */
+function planFitTo(input: PlanFitInput, target: number): FitPlan | null {
+  const { request, estimate } = input;
+  if (target <= 0 || estimate <= target) return null;
+
+  const messages = request.messages;
+  // the latest user turn starts at the latest typed message, or (when the summary covers it) at the
+  // start: older messages may go whole, the turn itself only as complete tool pairs
+  const lastTyped = messages.findLastIndex(isTypedUser);
+  const keepFrom = lastTyped < 0 ? 0 : lastTyped;
+
+  const state: FitState = {
+    plan: { droppedMessageIndexes: [], truncated: [] },
+    dropped: new Set<number>(),
+    current: estimate,
+  };
+
+  dropOldMessages(messages, keepFrom, target, state);
+  dropLatestTurnPairs(messages, keepFrom, target, state);
+  if (state.current <= target) return state.plan;
+
+  truncateKeptBlocks(messages, keepFrom, target, state);
+  return state.plan;
 }
 
 /**

@@ -33,9 +33,10 @@ export function Field({
   const helpId = `${base}-help`;
   const errorId = `${base}-error`;
   const countId = `${base}-count`;
-  const describedBy = [error ? errorId : help ? helpId : null, count ? countId : null]
-    .filter(Boolean)
-    .join(" ");
+  let primaryDescribedBy: string | null = null;
+  if (error) primaryDescribedBy = errorId;
+  else if (help) primaryDescribedBy = helpId;
+  const describedBy = [primaryDescribedBy, count ? countId : null].filter(Boolean).join(" ");
   const control = cloneElement(children, {
     id,
     "aria-describedby": describedBy || undefined,
@@ -87,7 +88,8 @@ export function Field({
           <Icon name="circle-alert" size={12} />
           <span>{error}</span>
         </div>
-      ) : help ? (
+      ) : null}
+      {!error && help ? (
         <div className="cb-field-help" id={helpId}>
           {help}
         </div>

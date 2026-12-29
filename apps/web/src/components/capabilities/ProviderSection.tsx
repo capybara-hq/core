@@ -71,14 +71,14 @@ export function useProviderBaseMeta() {
   ): { version: ProviderMetaPart[]; problem: ProviderMetaPart[] } => {
     const version = extension?.version === undefined ? [] : [versionLabel(extension.version)];
     const status = extension?.status;
-    const problem: ProviderMetaPart[] =
-      !provider.enabled || provider.effective || status === undefined
-        ? []
-        : status === "disabled"
-          ? [{ text: t("extensionStopped"), tone: "warn" }]
-          : PROBLEMS.includes(status) && status !== "pending_config"
-            ? [{ text: t(`inventory.reason.${status}`), tone: "warn" }]
-            : [];
+    let problem: ProviderMetaPart[] = [];
+    if (provider.enabled && !provider.effective && status !== undefined) {
+      if (status === "disabled") {
+        problem = [{ text: t("extensionStopped"), tone: "warn" }];
+      } else if (PROBLEMS.includes(status) && status !== "pending_config") {
+        problem = [{ text: t(`inventory.reason.${status}`), tone: "warn" }];
+      }
+    }
     return { version, problem };
   };
 }

@@ -156,7 +156,8 @@ function ProviderListRow({ row: r, switchColumn }: { row: ProviderRow; switchCol
             {...(r.toggle.disabled !== undefined ? { disabled: r.toggle.disabled } : {})}
           />
         </span>
-      ) : switchColumn ? (
+      ) : null}
+      {r.toggle === undefined && switchColumn ? (
         <span className="cb-provider-switch" data-part="provider-switch" aria-hidden="true" />
       ) : null}
     </li>

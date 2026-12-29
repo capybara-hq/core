@@ -110,6 +110,117 @@ export type SetupGuideSectionProps = (
  * the page puts it in a section card (a FormSection or a Card), where the notice is a line.
  * Ask an agent sits in the head beside the title (never at the foot of a long guide).
  */
+function resolveCheckSource({
+  deployment,
+  checks,
+  admin,
+  saved,
+  orgId,
+  guide,
+  selection,
+}: {
+  deployment: string | undefined;
+  checks: "static" | "live";
+  admin: boolean;
+  saved: boolean;
+  orgId: string;
+  guide: SetupGuideRef;
+  selection: SetupCheckSelection;
+}): CheckSource | null {
+  if (deployment !== undefined) {
+    return {
+      states: deploymentCheckStatesQuery(deployment, guide.guideId),
+      runs: { kind: "deployment", plugin: deployment, guideId: guide.guideId },
+    };
+  }
+  if (checks === "live" && !admin && saved) {
+    return {
+      states: setupCheckStatesQuery(orgId, guide, selection),
+      runs: { kind: "org", orgId, guide, selection },
+    };
+  }
+  return null;
+}
+
+function useGuideRead({
+  orgId,
+  guide,
+  query,
+  locale,
+  mode,
+  admin,
+  deployment,
+}: {
+  orgId: string;
+  guide: SetupGuideRef;
+  query: SetupGuideSectionProps["query"];
+  locale: "en" | "zh";
+  mode: string | undefined;
+  admin: boolean;
+  deployment: string | undefined;
+}) {
+  const q = { ...query, locale };
+  const onDeployment = deployment !== undefined;
+  const ownRead = useQuery({
+    ...(admin
+      ? adminSetupGuideQuery(guide, locale, query.templateId)
+      : setupGuideQuery(orgId, guide, { ...q, ...(mode && { mode }) })),
+    // the name typed so far re-renders the guide: keep the last one on screen meanwhile
+    placeholderData: keepPreviousData,
+    enabled: !onDeployment,
+  });
+  // the extension's guides come as one list (the page's read): this guide is one of them
+  const deploymentRead = useQuery({
+    ...deploymentGuidesQuery(deployment ?? "", locale),
+    enabled: onDeployment,
+  });
+  if (onDeployment) {
+    return {
+      q,
+      data: deploymentRead.data?.find((g) => g.id === guide.guideId),
+      error: deploymentRead.error,
+      loaded: deploymentRead.data !== undefined,
+    };
+  }
+  return { q, data: ownRead.data, error: ownRead.error, loaded: false };
+}
+
+function GuideModeSwitch({
+  g,
+  controlled,
+  mode,
+  setMode,
+  modeNote,
+}: {
+  g: RenderedSetupGuide;
+  controlled: boolean;
+  mode: string | undefined;
+  setMode(m: string): void;
+  modeNote: SetupGuideSectionProps["modeNote"];
+}) {
+  const t = useTranslations("setupGuide");
+  if (g.modes.length <= 1) return null;
+  return (
+    <Stack gap={8}>
+      <Segmented
+        label={t("modeLabel")}
+        fill
+        value={(controlled ? mode : undefined) ?? g.mode ?? g.modes[0] ?? ""}
+        onChange={setMode}
+        options={g.modes.map((m) => ({
+          value: m,
+          label: KNOWN_MODES.has(m) ? t(`modes.${m as "long_connection" | "webhook"}`) : m,
+        }))}
+      />
+      {modeNote != null && (
+        <Text variant="small" tone={modeNote.tone}>
+          {modeNote.text}
+        </Text>
+      )}
+    </Stack>
+  );
+}
+
 export function SetupGuideSection({
   orgId: ownOrgId,
   guide,
@@ -135,28 +246,8 @@ export function SetupGuideSection({
   const controlled = onModeChange !== undefined;
   const mode = controlled ? controlledMode : ownMode;
   const setMode = (m: string) => (controlled ? onModeChange(m) : setOwnMode(m));
-  const q = { ...query, locale };
   const onDeployment = deployment !== undefined;
-  const ownRead = useQuery({
-    ...(admin
-      ? adminSetupGuideQuery(guide, locale, query.templateId)
-      : setupGuideQuery(orgId, guide, { ...q, ...(mode && { mode }) })),
-    // the name typed so far re-renders the guide: keep the last one on screen meanwhile
-    placeholderData: keepPreviousData,
-    enabled: !onDeployment,
-  });
-  // the extension's guides come as one list (the page's read): this guide is one of them
-  const deploymentRead = useQuery({
-    ...deploymentGuidesQuery(deployment ?? "", locale),
-    enabled: onDeployment,
-  });
-  const read = onDeployment
-    ? {
-        data: deploymentRead.data?.find((g) => g.id === guide.guideId),
-        error: deploymentRead.error,
-        loaded: deploymentRead.data !== undefined,
-      }
-    : { data: ownRead.data, error: ownRead.error, loaded: false };
+  const read = useGuideRead({ orgId, guide, query, locale, mode, admin, deployment });
   const shown = read.data?.mode;
   const onModeShownRef = useRef(onModeShown);
   onModeShownRef.current = onModeShown;
@@ -187,25 +278,14 @@ export function SetupGuideSection({
     ...(g.mode !== null && { mode: g.mode }),
     ...(query.audience !== undefined && { audience: query.audience }),
   };
-  const source: CheckSource | null =
-    deployment !== undefined
-      ? {
-          states: deploymentCheckStatesQuery(deployment, guide.guideId),
-          runs: { kind: "deployment", plugin: deployment, guideId: guide.guideId },
-        }
-      : checks === "live" && !admin && saved
-        ? {
-            states: setupCheckStatesQuery(orgId, guide, selection),
-            runs: { kind: "org", orgId, guide, selection },
-          }
-        : null;
+  const source = resolveCheckSource({ deployment, checks, admin, saved, orgId, guide, selection });
   return (
     <Stack gap={16}>
       {drift !== null && !admin && !onDeployment ? (
         <DriftNotice
           orgId={orgId}
           guide={guide}
-          query={q}
+          query={read.q}
           drift={drift}
           plugin={pluginLabel ?? g.plugin}
           place={g.place}
@@ -225,25 +305,13 @@ export function SetupGuideSection({
           />
         </Stack>
       )}
-      {g.modes.length > 1 && (
-        <Stack gap={8}>
-          <Segmented
-            label={t("modeLabel")}
-            fill
-            value={(controlled ? mode : undefined) ?? g.mode ?? g.modes[0] ?? ""}
-            onChange={setMode}
-            options={g.modes.map((m) => ({
-              value: m,
-              label: KNOWN_MODES.has(m) ? t(`modes.${m as "long_connection" | "webhook"}`) : m,
-            }))}
-          />
-          {modeNote !== null && (
-            <Text variant="small" tone={modeNote.tone}>
-              {modeNote.text}
-            </Text>
-          )}
-        </Stack>
-      )}
+      <GuideModeSwitch
+        g={g}
+        controlled={controlled}
+        mode={mode}
+        setMode={setMode}
+        modeNote={modeNote}
+      />
       {source !== null ? (
         <LiveGuideDocument
           // a mode's rows are their own: switching starts over
@@ -296,12 +364,12 @@ function AskAgent({
   const router = useRouter();
   const connectionId = g.target?.kind === "channel-connection" ? g.target.id : query.connectionId;
   const connectorId = g.target?.kind === "connector" ? g.target.id : query.connectorId;
-  const targetRef =
-    connectionId !== undefined
-      ? t("targetConnection", { id: connectionId })
-      : connectorId !== undefined
-        ? t("targetConnector", { id: connectorId })
-        : t("targetNone");
+  let targetRef = t("targetNone");
+  if (connectionId !== undefined) {
+    targetRef = t("targetConnection", { id: connectionId });
+  } else if (connectorId !== undefined) {
+    targetRef = t("targetConnector", { id: connectorId });
+  }
   const draft = [
     t("draft", { title: g.title, target }),
     t("reference", {

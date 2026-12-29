@@ -113,6 +113,74 @@ export function checkPluginTestImports(pluginDirs: string[]): Finding[] {
   return out;
 }
 
+type AddImportFinding = (offset: number, what: string) => void;
+
+function checkHashImportTargets(
+  spec: string,
+  start: number,
+  pluginDir: string,
+  allowed: Set<string>,
+  importMap: Record<string, unknown>,
+  inside: (p: string) => boolean,
+  add: AddImportFinding,
+): void {
+  const targets = resolveHashImport(spec, importMap);
+  if (targets.length === 0) {
+    add(start, `${spec} is not mapped by the imports of package.json`);
+  }
+  for (const target of targets) {
+    const pkg = SCOPED_NAME.exec(target)?.[1];
+    if (pkg !== undefined && !allowed.has(pkg)) add(start, `imports ${spec} -> ${target}`);
+    const isPath = target.startsWith(".") || isAbsolute(target);
+    if (isPath && !inside(resolve(pluginDir, target))) {
+      add(start, `${spec} -> ${target} leaves the plugin directory`);
+    }
+  }
+}
+
+function checkParsedImports(
+  program: Node,
+  pluginDir: string,
+  allowed: Set<string>,
+  importMap: Record<string, unknown>,
+  inside: (p: string) => boolean,
+  add: AddImportFinding,
+): void {
+  for (const { spec, start } of collectImports(program)) {
+    const scoped = SCOPED_NAME.exec(spec)?.[1];
+    if (scoped !== undefined && !allowed.has(scoped)) add(start, `imports ${spec}`);
+    if (spec.startsWith("#")) {
+      checkHashImportTargets(spec, start, pluginDir, allowed, importMap, inside, add);
+    }
+  }
+}
+
+function checkParsedAstNodes(
+  program: Node,
+  file: string,
+  allowed: Set<string>,
+  inside: (p: string) => boolean,
+  add: AddImportFinding,
+): void {
+  walk(program, (n) => {
+    if (n.type === "Literal" || n.type === "TemplateLiteral") {
+      const v = stringValue(n);
+      const scoped = v === undefined ? undefined : SCOPED_NAME.exec(v)?.[1];
+      if (scoped !== undefined && !allowed.has(scoped)) {
+        add(n.start, `names the package ${v}`);
+      }
+    }
+    if (n.type === "CallExpression") {
+      const callee = calleeName(n.callee as Node);
+      if (callee === undefined || !PATH_CALL.has(callee)) return;
+      const target = pathCallTarget(n, file);
+      if (target !== undefined && !inside(target)) {
+        add(n.start, `the ".." segments of this ${callee}() leave the plugin directory`);
+      }
+    }
+  });
+}
+
 function fileFindings(
   file: string,
   pluginDir: string,
@@ -123,7 +191,7 @@ function fileFindings(
   const source = readFileSync(file, "utf8");
   const inside = (p: string) => !relative(pluginDir, p).startsWith("..");
   const seen = new Set<number>();
-  const add = (offset: number, what: string) => {
+  const add: AddImportFinding = (offset, what) => {
     const line = lineAt(source, offset);
     if (seen.has(line)) return;
     seen.add(line);
@@ -141,43 +209,8 @@ function fileFindings(
   if (isParseError(parsed)) {
     out.push(parsed);
   } else {
-    const imports = new Set<number>();
-    for (const { spec, start } of collectImports(parsed.program)) {
-      imports.add(start);
-      const scoped = SCOPED_NAME.exec(spec)?.[1];
-      if (scoped !== undefined && !allowed.has(scoped)) add(start, `imports ${spec}`);
-      if (spec.startsWith("#")) {
-        const targets = resolveHashImport(spec, importMap);
-        if (targets.length === 0) {
-          add(start, `${spec} is not mapped by the imports of package.json`);
-        }
-        for (const target of targets) {
-          const pkg = SCOPED_NAME.exec(target)?.[1];
-          if (pkg !== undefined && !allowed.has(pkg)) add(start, `imports ${spec} -> ${target}`);
-          const isPath = target.startsWith(".") || isAbsolute(target);
-          if (isPath && !inside(resolve(pluginDir, target))) {
-            add(start, `${spec} -> ${target} leaves the plugin directory`);
-          }
-        }
-      }
-    }
-    walk(parsed.program, (n) => {
-      if (n.type === "Literal" || n.type === "TemplateLiteral") {
-        const v = stringValue(n);
-        const scoped = v === undefined ? undefined : SCOPED_NAME.exec(v)?.[1];
-        if (scoped !== undefined && !allowed.has(scoped)) {
-          add(n.start, `names the package ${v}`);
-        }
-      }
-      if (n.type === "CallExpression") {
-        const callee = calleeName(n.callee as Node);
-        if (callee === undefined || !PATH_CALL.has(callee)) return;
-        const target = pathCallTarget(n, file);
-        if (target !== undefined && !inside(target)) {
-          add(n.start, `the ".." segments of this ${callee}() leave the plugin directory`);
-        }
-      }
-    });
+    checkParsedImports(parsed.program, pluginDir, allowed, importMap, inside, add);
+    checkParsedAstNodes(parsed.program, file, allowed, inside, add);
   }
   for (const m of source.matchAll(RELATIVE_STRING)) {
     const p = m[2] ?? "";

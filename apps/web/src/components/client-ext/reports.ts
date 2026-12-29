@@ -10,18 +10,18 @@ import {
 
 /** The message a report carries: the error's message only, never its stack. */
 export function reportMessage(error: unknown): string {
-  const raw =
-    error instanceof Error
-      ? error.message
-      : typeof error === "string"
-        ? error
-        : (() => {
-            try {
-              return String(error);
-            } catch {
-              return "unknown error";
-            }
-          })();
+  let raw: string;
+  if (error instanceof Error) {
+    raw = error.message;
+  } else if (typeof error === "string") {
+    raw = error;
+  } else {
+    try {
+      raw = String(error);
+    } catch {
+      raw = "unknown error";
+    }
+  }
   return (raw === "" ? "unknown error" : raw).slice(0, REPORT_MESSAGE_MAX);
 }
 

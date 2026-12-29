@@ -89,6 +89,18 @@ export function storageStream(
       resolve();
     }
   }
+  async function assertStreamEof() {
+    for (;;) {
+      const tail = await reader.read();
+      if (tail.done) break;
+      if (!(tail.value instanceof Uint8Array) || tail.value.length)
+        throw new IsolatedRpcError("invalid");
+    }
+  }
+  async function writeChunkFrames(chunk: Uint8Array) {
+    for (let offset = 0; offset < chunk.length; offset += STREAM_FRAME_BYTES)
+      await writer.binary(chunk.subarray(offset, offset + STREAM_FRAME_BYTES));
+  }
   async function pump() {
     signal.addEventListener("abort", fail, { once: true });
     try {
@@ -102,16 +114,8 @@ export function storageStream(
         if (total > ceiling || (expected !== undefined && total > expected))
           throw new IsolatedRpcError("invalid");
         // Hold the final declared bytes until EOF. A longer body must never commit.
-        if (total === expected) {
-          for (;;) {
-            const tail = await reader.read();
-            if (tail.done) break;
-            if (!(tail.value instanceof Uint8Array) || tail.value.length)
-              throw new IsolatedRpcError("invalid");
-          }
-        }
-        for (let offset = 0; offset < chunk.length; offset += STREAM_FRAME_BYTES)
-          await writer.binary(chunk.subarray(offset, offset + STREAM_FRAME_BYTES));
+        if (total === expected) await assertStreamEof();
+        await writeChunkFrames(chunk);
         if (total === expected) break;
       }
       if (expected !== undefined && total !== expected) throw new IsolatedRpcError("invalid");

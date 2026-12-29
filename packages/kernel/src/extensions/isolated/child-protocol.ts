@@ -195,7 +195,12 @@ export type ChildCallback =
       subjectLinkId?: "trigger-source.subjectLink";
     }
   | { kind: "device-provider"; id: "device-provider"; descriptor: unknown }
-  | { kind: "conversation-target"; id: "conversation-target" }
+  | {
+      kind: "conversation-target";
+      id: "conversation-target";
+      readLocalCommands?: true;
+      readLocalGoal?: true;
+    }
   | { kind: "context"; id: "context.provide" }
   | {
       kind: "counter";

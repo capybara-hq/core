@@ -134,6 +134,21 @@ function brokerAccessMessage(error: sdk.DeviceAccessError) {
   return "Device access was refused";
 }
 
+function classifyOrdinaryFailureKind(error: unknown): keyof typeof publicMessages {
+  if (sdk.isDeviceRequestNotSent(error)) {
+    return error instanceof Error && sdk.isSandboxGoneError(error.cause)
+      ? "notSentGone"
+      : "notSent";
+  }
+  if (sdk.isSandboxScopeDeniedError(error)) return "scope";
+  if (sdk.isSandboxWorkUnsettledError(error)) return "unsettled";
+  if (sdk.isSandboxOperationOutcomeUnknownError(error)) return "unknown";
+  if (sdk.isSandboxGoneError(error)) return "gone";
+  if (sdk.isFileSystemGoneError(error)) return "fileSystemGone";
+  if (sdk.isDeviceReplacementRequired(error)) return "replacement";
+  return "ordinary";
+}
+
 function projectFailure(error: unknown, source: "provider" | "broker"): DeviceFailure {
   const broker = source === "broker";
   if (error instanceof sdk.DeviceAccessError)
@@ -160,16 +175,7 @@ function projectFailure(error: unknown, source: "provider" | "broker"): DeviceFa
   if (error instanceof sdk.DialInStreamElsewhereError) return { kind: "elsewhere" };
   if (sdk.isDialInAnswerTimeoutError(error)) return { kind: "answerTimeout" };
 
-  let kind: DeviceFailure["kind"] = "ordinary";
-  if (sdk.isDeviceRequestNotSent(error))
-    kind =
-      error instanceof Error && sdk.isSandboxGoneError(error.cause) ? "notSentGone" : "notSent";
-  else if (sdk.isSandboxScopeDeniedError(error)) kind = "scope";
-  else if (sdk.isSandboxWorkUnsettledError(error)) kind = "unsettled";
-  else if (sdk.isSandboxOperationOutcomeUnknownError(error)) kind = "unknown";
-  else if (sdk.isSandboxGoneError(error)) kind = "gone";
-  else if (sdk.isFileSystemGoneError(error)) kind = "fileSystemGone";
-  else if (sdk.isDeviceReplacementRequired(error)) kind = "replacement";
+  const kind = classifyOrdinaryFailureKind(error);
   if (!broker && error instanceof Error) return parseDeviceError({ kind, message: error.message });
   const refusal = kind === "scope" ? sdk.outsideSandboxConsentOf(error) : undefined;
   const message = publicMessages[kind];

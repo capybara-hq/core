@@ -61,9 +61,8 @@ export function SharedFilePage({
             <span className="cb-shared-meta" data-part="shared-file-meta">
               {meta}
             </span>
-          ) : loading ? (
-            <SkeletonText width={160} size="small" />
           ) : null}
+          {meta === "" && loading ? <SkeletonText width={160} size="small" /> : null}
           <DragFill />
           {onDownload && !loading ? (
             <Button onClick={onDownload}>

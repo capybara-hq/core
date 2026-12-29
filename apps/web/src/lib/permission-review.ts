@@ -329,6 +329,30 @@ const familyOf = (key: string, rows: Map<string, PermissionReviewRow>): string =
   return colon < 0 ? key : key.slice(0, colon);
 };
 
+function collectForcingReasons(
+  realm: ReviewRealm,
+  forcing: readonly string[] | undefined,
+  rows: Map<string, PermissionReviewRow>,
+): ForcingReason[] {
+  const reasons: ForcingReason[] = [];
+  const families = new Map<string, number>();
+  for (const key of forcing ?? []) {
+    if (key === HOST_NO_ISOLATION) reasons.push({ kind: "host" });
+    else if (key === CONFIG_UNSUPPORTED) reasons.push({ kind: "config" });
+    else if (key === IDENTITY_UNSUPPORTED) reasons.push({ kind: "identity" });
+    else if (key.startsWith(PROVIDER_UNSUPPORTED)) {
+      reasons.push({ kind: "provider", point: key.slice(PROVIDER_UNSUPPORTED.length) });
+    } else if (realm === "device" && key.startsWith(HOST_SERVICE)) {
+      reasons.push({ kind: "hostService", service: key.slice(HOST_SERVICE.length) });
+    } else {
+      const family = familyOf(key, rows);
+      families.set(family, (families.get(family) ?? 0) + 1);
+    }
+  }
+  for (const [family, count] of families) reasons.push({ kind: "family", family, count });
+  return reasons;
+}
+
 /**
  * Where each realm runs and why. `placement` is the live one (the review route's); without it
  * (the import review) the display's own modes. The server and the browser are always listed,
@@ -342,32 +366,14 @@ export function realmRows(
   const out: RealmRow[] = [];
   for (const realm of REVIEW_REALMS) {
     const forcing = display.execution.realms[realm];
+    const withdrawn = rows.get(`execution.full-access:${realm}`)?.change === "withdrawn";
     const mode: RealmPlacement =
-      (rows.get(`execution.full-access:${realm}`)?.change === "withdrawn"
-        ? "unavailable"
-        : undefined) ??
+      (withdrawn ? "unavailable" : undefined) ??
       placement?.[realm] ??
       display.execution[realm] ??
       (forcing !== undefined ? "full-access" : "none");
     if (realm === "device" && mode !== "full-access") continue;
-    const reasons: ForcingReason[] = [];
-    if (mode === "full-access") {
-      const families = new Map<string, number>();
-      for (const key of forcing ?? []) {
-        if (key === HOST_NO_ISOLATION) reasons.push({ kind: "host" });
-        else if (key === CONFIG_UNSUPPORTED) reasons.push({ kind: "config" });
-        else if (key === IDENTITY_UNSUPPORTED) reasons.push({ kind: "identity" });
-        else if (key.startsWith(PROVIDER_UNSUPPORTED)) {
-          reasons.push({ kind: "provider", point: key.slice(PROVIDER_UNSUPPORTED.length) });
-        } else if (realm === "device" && key.startsWith(HOST_SERVICE)) {
-          reasons.push({ kind: "hostService", service: key.slice(HOST_SERVICE.length) });
-        } else {
-          const family = familyOf(key, rows);
-          families.set(family, (families.get(family) ?? 0) + 1);
-        }
-      }
-      for (const [family, count] of families) reasons.push({ kind: "family", family, count });
-    }
+    const reasons = mode === "full-access" ? collectForcingReasons(realm, forcing, rows) : [];
     out.push({ realm, placement: mode, reasons });
   }
   return out;

@@ -456,7 +456,8 @@ export function FilesSection({
                 <span className="cb-property-from" data-part="file-from">
                   {fillCopy(t("props.fileFrom"), { name: f.from })}
                 </span>
-              ) : f.uploaded ? (
+              ) : null}
+              {!f.from && f.uploaded ? (
                 <span className="cb-property-from" data-part="file-uploaded">
                   {t("files.uploaded")}
                 </span>
@@ -535,6 +536,51 @@ export type RightPanelProps = {
   children?: ReactNode;
 };
 
+function buildSwitcherEntries(switcher: RightPanelSwitcher | undefined): ConvMenuEntry[] {
+  if (!switcher) return [];
+  const entries: ConvMenuEntry[] = [];
+  switcher.groups.forEach((g, gi) => {
+    if (gi > 0) entries.push({ kind: "separator" });
+    if (g.label) entries.push({ kind: "label", label: g.label });
+    for (const it of g.items) {
+      let iconProp: { icon: JSX.Element | IconName } | Record<string, never> = {};
+      if (it.badge) iconProp = { icon: <TypeBadge label={it.badge} /> };
+      else if (it.icon) iconProp = { icon: it.icon };
+      entries.push({
+        kind: "item",
+        id: it.id,
+        label: it.label,
+        ...iconProp,
+        ...(it.tag ? { tag: it.tag } : {}),
+        checked: it.id === switcher.current,
+        checkMark: false,
+        onSelect: () => switcher.onSwitch(it.id),
+      });
+    }
+  });
+  return entries;
+}
+
+function renderPanelContent(
+  state: BlockState,
+  title: string,
+  failure: RightPanelProps["failure"],
+  onRetry: RightPanelProps["onRetry"],
+  children: ReactNode,
+): ReactNode {
+  if (state === "loading") return <SkeletonBars />;
+  if (state === "failed") {
+    return (
+      <LoadFailed
+        name={failure?.name ?? title}
+        {...(failure?.reason ? { reason: failure.reason } : {})}
+        {...(onRetry ? { onRetry } : {})}
+      />
+    );
+  }
+  return children;
+}
+
 /** One right panel: an extension panel, a file or a sub-agent; full height, `panel-2`. */
 export function RightPanel({
   title,
@@ -572,23 +618,7 @@ export function RightPanel({
   back.current = onBack;
   const stepBack = useCallback(() => back.current?.(), []);
   useRegisterShellPage(pushed && onBack !== undefined ? { onBack: stepBack } : {}, 1);
-  const entries: ConvMenuEntry[] = [];
-  switcher?.groups.forEach((g, gi) => {
-    if (gi > 0) entries.push({ kind: "separator" });
-    if (g.label) entries.push({ kind: "label", label: g.label });
-    for (const it of g.items) {
-      entries.push({
-        kind: "item",
-        id: it.id,
-        label: it.label,
-        ...(it.badge ? { icon: <TypeBadge label={it.badge} /> } : it.icon ? { icon: it.icon } : {}),
-        ...(it.tag ? { tag: it.tag } : {}),
-        checked: it.id === switcher.current,
-        checkMark: false,
-        onSelect: () => switcher.onSwitch(it.id),
-      });
-    }
-  });
+  const entries = buildSwitcherEntries(switcher);
   const titleNode = switcher ? (
     <ConvMenu
       inline={referenceSwitcherOpen === true}
@@ -610,16 +640,7 @@ export function RightPanel({
       {title}
     </span>
   );
-  let content: ReactNode = children;
-  if (state === "failed")
-    content = (
-      <LoadFailed
-        name={failure?.name ?? title}
-        {...(failure?.reason ? { reason: failure.reason } : {})}
-        {...(onRetry ? { onRetry } : {})}
-      />
-    );
-  if (state === "loading") content = <SkeletonBars />;
+  const content = renderPanelContent(state, title, failure, onRetry, children);
   return (
     // A full-height pane holds content like a page (spec §1): no box around what it holds, even
     // when the narrow layout puts the pane in a Sheet.
@@ -706,16 +727,11 @@ export function PanelTabs({
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
   const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, i: number) => {
     const n = items.length;
-    const j =
-      e.key === "ArrowRight"
-        ? (i + 1) % n
-        : e.key === "ArrowLeft"
-          ? (i - 1 + n) % n
-          : e.key === "Home"
-            ? 0
-            : e.key === "End"
-              ? n - 1
-              : -1;
+    let j = -1;
+    if (e.key === "ArrowRight") j = (i + 1) % n;
+    else if (e.key === "ArrowLeft") j = (i - 1 + n) % n;
+    else if (e.key === "Home") j = 0;
+    else if (e.key === "End") j = n - 1;
     if (j < 0) return;
     e.preventDefault();
     const next = items[j];

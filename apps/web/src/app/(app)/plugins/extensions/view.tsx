@@ -101,14 +101,16 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
   const capabilities = [...new Set(rows.flatMap(({ ext }) => ext.provides))].sort((a, b) =>
     labelOf(a).localeCompare(labelOf(b), locale),
   );
-  const rank = (row: OrgExtensionRow) =>
-    row.problem !== undefined ||
-    row.ext.reason === "failed" ||
-    row.ext.reason === "isolation_unavailable"
-      ? 0
-      : row.needsConfig
-        ? 1
-        : row.rank + 1;
+  const rank = (row: OrgExtensionRow) => {
+    if (
+      row.problem !== undefined ||
+      row.ext.reason === "failed" ||
+      row.ext.reason === "isolation_unavailable"
+    ) {
+      return 0;
+    }
+    return row.needsConfig ? 1 : row.rank + 1;
+  };
   const shown = rows
     .filter(
       (row) =>
@@ -130,6 +132,23 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
         a.ext.plugin.localeCompare(b.ext.plugin, locale),
     );
   if (read.kind === "error") return <ErrorFrame reset={read.retry} />;
+  let listState: Partial<Pick<Parameters<typeof ListPage>[0], "loading" | "empty">> = {};
+  if (read.kind === "loading") {
+    listState = { loading: true as const };
+  } else if (rows.length === 0) {
+    listState = { empty: { text: t("empty") } };
+  } else if (shown.length === 0) {
+    listState = {
+      empty: {
+        text: t("noMatches"),
+        action: {
+          label: t("clearFilters"),
+          variant: "default",
+          onSelect: () => changeFilters({ q: "", state: "", capability: "" }),
+        },
+      },
+    };
+  }
   return (
     <ListPage
       header={{
@@ -164,22 +183,7 @@ function Extensions({ orgId, manage }: { orgId: string; manage: boolean }) {
       }
       variant="cards"
       listLabel={t("title")}
-      {...(read.kind === "loading"
-        ? { loading: true as const }
-        : rows.length === 0
-          ? { empty: { text: t("empty") } }
-          : shown.length === 0
-            ? {
-                empty: {
-                  text: t("noMatches"),
-                  action: {
-                    label: t("clearFilters"),
-                    variant: "default",
-                    onSelect: () => changeFilters({ q: "", state: "", capability: "" }),
-                  },
-                },
-              }
-            : {})}
+      {...listState}
     >
       {(read.kind === "loading" ? [] : shown).map((row) => {
         const packages = packagesOf(row);

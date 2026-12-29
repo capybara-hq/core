@@ -128,6 +128,12 @@ export function OrgNetworkSheet({
       {t("remove")}
     </Button>
   ));
+  let listContent: React.ReactNode = null;
+  if (read.kind === "error") {
+    listContent = <LoadFailed onRetry={read.retry} />;
+  } else if (read.kind === "ready") {
+    listContent = <ItemList label={t("listLabel")} rows={rows} empty={t("empty")} />;
+  }
   return (
     <Sheet
       open
@@ -171,11 +177,7 @@ export function OrgNetworkSheet({
             />
           </div>
         )}
-        {read.kind === "error" ? (
-          <LoadFailed onRetry={read.retry} />
-        ) : read.kind === "ready" ? (
-          <ItemList label={t("listLabel")} rows={rows} empty={t("empty")} />
-        ) : null}
+        {listContent}
       </Stack>
     </Sheet>
   );

@@ -204,7 +204,7 @@ function BrowserKills({
           rowKey={(row) => row.id}
           onOpen={(row) => setOpened({ id: row.id })}
           paging={paged.paging}
-          state={query.kind === "loading" ? "loading" : query.kind === "error" ? "error" : "ready"}
+          state={query.kind === "notFound" ? "error" : query.kind}
           {...(query.kind === "error" ? { error: { code: query.code, onRetry: query.retry } } : {})}
           empty={{ title: t("empty"), hint: t("emptyHint") }}
           columns={[

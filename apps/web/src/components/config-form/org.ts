@@ -12,6 +12,22 @@ export interface OverrideForm {
   meta: Record<string, FieldMeta>;
 }
 
+function buildFieldMeta(
+  f: OrgOverrideView["fields"][number],
+  copy: boolean,
+  issued: ReadonlySet<string>,
+): { meta: FieldMeta; isRequired: boolean } {
+  const m: FieldMeta = {};
+  if (!copy && !f.secret) m.platform = f.platform;
+  if (!f.secret) return { meta: m, isRequired: false };
+  const set = copy ? f.org?.set === true : f.platform.set === true;
+  if (!set) m.secretState = "unset";
+  else m.secretState = copy ? "own" : "platform";
+  m.secretSet = copy && set;
+  const isRequired = (!copy && f.platform.set === true) || issued.has(f.path);
+  return { meta: m, isRequired };
+}
+
 /**
  * An org's config (`GET …/overrides`) → the form: every field is overridable and shows the
  * platform's value while the org follows it and the copy's own once there is one; a secret shows
@@ -27,18 +43,11 @@ export function overrideForm(view: OrgOverrideView): OverrideForm {
   const required = new Set<string>();
   const fields: { path: string; secret: boolean; value?: unknown }[] = [];
   for (const f of view.fields) {
-    const own = copy;
-    const shown = own ? f.org : f.platform;
+    const shown = copy ? f.org : f.platform;
     fields.push({ path: f.path, secret: f.secret, value: f.secret ? undefined : shown?.value });
     if (!f.secret && shown?.value !== undefined) value = setPath(value, f.path, shown.value);
-    const m: FieldMeta = {};
-    if (!own && !f.secret) m.platform = f.platform;
-    if (f.secret) {
-      const set = own ? f.org?.set === true : f.platform.set === true;
-      m.secretState = set ? (own ? "own" : "platform") : "unset";
-      m.secretSet = own && set;
-      if ((!copy && f.platform.set === true) || issued.has(f.path)) required.add(f.path);
-    }
+    const { meta: m, isRequired } = buildFieldMeta(f, copy, issued);
+    if (isRequired) required.add(f.path);
     meta[f.path] = m;
   }
   // Without the kernel's schema the form is built from the fields and the required secrets are

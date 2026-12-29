@@ -175,14 +175,16 @@ export class AdminComponentsController {
     @ZParam(ComponentParamsDto) p: z.infer<typeof ComponentParams>,
     @ZBody(ComponentScopePreviewBody) body: z.infer<typeof PreviewBody>,
   ): Promise<ComponentScopePreview> {
+    if (body.scope !== undefined) {
+      return this.scope.preview(p.kind, p.id, {
+        scope: body.scope,
+        ...(body.orgs !== undefined && { orgs: body.orgs }),
+      });
+    }
     return this.scope.preview(
       p.kind,
       p.id,
-      body.scope !== undefined
-        ? { scope: body.scope, ...(body.orgs !== undefined && { orgs: body.orgs }) }
-        : body.disabled === true
-          ? { disabled: true }
-          : { follow: true },
+      body.disabled === true ? { disabled: true } : { follow: true },
     );
   }
 

@@ -48,7 +48,10 @@ export function KeyValueEditor({
 
   const set = (i: number, part: 0 | 1, text: string) =>
     onChange(
-      value.map((row, j) => (j === i ? (part === 0 ? [text, row[1]] : [row[0], text]) : row)),
+      value.map((row, j): [string, string] => {
+        if (j !== i) return row;
+        return part === 0 ? [text, row[1]] : [row[0], text];
+      }),
     );
 
   const remove = (i: number) => {

@@ -54,6 +54,12 @@ export type CheckListProps = {
  * and selects all of it, mixed while some are checked, with the `n/m` count; locked rows are
  * neither selected nor counted.
  */
+function selectAllState(checkedCount: number, totalCount: number): boolean | "indeterminate" {
+  if (checkedCount === 0) return false;
+  if (checkedCount === totalCount) return true;
+  return "indeterminate";
+}
+
 export function CheckList({
   label,
   rows,
@@ -66,7 +72,7 @@ export function CheckList({
   const t = useDesignT();
   const open = rows.filter((r) => r.locked !== true);
   const on = open.filter((r) => r.checked).length;
-  const allState = on === 0 ? false : on === open.length ? true : "indeterminate";
+  const allState = selectAllState(on, open.length);
   const selectAll = onCheckAll !== undefined && open.length > 0;
   return (
     <div

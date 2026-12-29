@@ -93,13 +93,15 @@ export function TaskOutputPanel({
   const t = useDesignT();
   const failed = status === "failed" || status === "timed_out";
   const env = unavailable ? t(`background.env.${unavailable.environment}`) : "";
-  const note =
-    source === "sandbox"
-      ? null
-      : unavailable
-        ? fillCopy(t(`background.unavailable.${unavailable.reason}`), { env }) +
-          (source === "event" && text !== "" ? ` ${t("background.lastLines")}` : "")
-        : t("background.unavailable.read_failed");
+  let note: string | null = null;
+  if (source !== "sandbox") {
+    if (unavailable) {
+      const suffix = source === "event" && text !== "" ? ` ${t("background.lastLines")}` : "";
+      note = fillCopy(t(`background.unavailable.${unavailable.reason}`), { env }) + suffix;
+    } else {
+      note = t("background.unavailable.read_failed");
+    }
+  }
   const never = unavailable?.reason === "not_started" || unavailable?.reason === "starting";
   return (
     <section className="cb-task-output" data-part="task-output" aria-label={description}>
@@ -145,13 +147,12 @@ export function TaskOutputPanel({
           {unavailable.detail}
         </div>
       ) : null}
-      {text !== "" ? (
-        <CodeBlock text={text} />
-      ) : never ? null : (
+      {text !== "" ? <CodeBlock text={text} /> : null}
+      {text === "" && !never ? (
         <div className="cb-muted cb-task-output-empty" data-part="task-output-empty">
           {t("background.noOutput")}
         </div>
-      )}
+      ) : null}
     </section>
   );
 }

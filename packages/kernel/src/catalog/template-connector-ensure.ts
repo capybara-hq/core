@@ -213,46 +213,61 @@ export class TemplateConnectorEnsurer {
     }
     const deps = this.installer.templateDeps();
     for (const [item, list] of byItem) {
-      // which are on, read once per plugin; re-checked for each create under the org lock
-      const on = await connectorTemplatesOn(
-        this.db,
-        orgId,
-        item,
-        list.map((m) => m.templateId),
-      );
-      for (const m of list) {
-        if (!on.has(m.templateId)) continue;
-        opts.signal?.throwIfAborted();
-        const t = m.file.template;
-        if (!deps.findConnector(t.plugin, t.connector)) {
-          result.notLoaded += 1;
-          continue;
-        }
-        try {
-          if (await this.createOne(m, opts.via ?? "ensure")) result.created += 1;
-        } catch (e) {
-          if (!(e instanceof ApiError)) throw e;
-          result.skipped += 1;
-          const fields = {
-            orgId,
-            itemId: m.itemId,
-            templateId: m.templateId,
-            code: e.code,
-            error: e.message,
-          };
-          // warned once (a day) per org and template; the same refusal on every later ensure
-          // (each sweep tick) is logged at debug
-          const first = await this.locks.lease(
-            `${TEMPLATE_CONNECTOR_REFUSAL_WARNED_PREFIX}${orgId}-${m.platformTemplateId}`,
-            "warned",
-            TEMPLATE_CONNECTOR_REFUSAL_WARNED_TTL_MS,
-          );
-          if (first) this.log.warn("template connector not created", fields);
-          else this.log.debug("template connector not created (warned before)", fields);
-        }
-      }
+      await this.ensureItemTemplates(orgId, item, list, deps, opts, result);
     }
     return result;
+  }
+
+  private async ensureItemTemplates(
+    orgId: string,
+    item: string,
+    list: Missing[],
+    deps: ReturnType<PluginInstaller["templateDeps"]>,
+    opts: { signal?: AbortSignal; via?: string },
+    result: EnsureResult,
+  ): Promise<void> {
+    // which are on, read once per plugin; re-checked for each create under the org lock
+    const on = await connectorTemplatesOn(
+      this.db,
+      orgId,
+      item,
+      list.map((m) => m.templateId),
+    );
+    for (const m of list) {
+      if (!on.has(m.templateId)) continue;
+      opts.signal?.throwIfAborted();
+      const t = m.file.template;
+      if (!deps.findConnector(t.plugin, t.connector)) {
+        result.notLoaded += 1;
+        continue;
+      }
+      try {
+        if (await this.createOne(m, opts.via ?? "ensure")) result.created += 1;
+      } catch (e) {
+        if (!(e instanceof ApiError)) throw e;
+        result.skipped += 1;
+        await this.logConnectorRefusal(orgId, m, e);
+      }
+    }
+  }
+
+  private async logConnectorRefusal(orgId: string, m: Missing, e: ApiError): Promise<void> {
+    const fields = {
+      orgId,
+      itemId: m.itemId,
+      templateId: m.templateId,
+      code: e.code,
+      error: e.message,
+    };
+    // warned once (a day) per org and template; the same refusal on every later ensure
+    // (each sweep tick) is logged at debug
+    const first = await this.locks.lease(
+      `${TEMPLATE_CONNECTOR_REFUSAL_WARNED_PREFIX}${orgId}-${m.platformTemplateId}`,
+      "warned",
+      TEMPLATE_CONNECTOR_REFUSAL_WARNED_TTL_MS,
+    );
+    if (first) this.log.warn("template connector not created", fields);
+    else this.log.debug("template connector not created (warned before)", fields);
   }
 
   /**

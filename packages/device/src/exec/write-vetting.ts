@@ -50,12 +50,9 @@ function compileRule(rule: SeatbeltWriteRule): CompiledRule {
     : new Set<WriteOp>(
         rule.operations.map((o) => (o === "file-write-create" ? "create" : "unlink")),
       );
-  const kind =
-    rule.vnodeType === "DIRECTORY"
-      ? "directory"
-      : rule.vnodeType === "SYMLINK"
-        ? "symlink"
-        : undefined;
+  let kind: WriteKind | undefined;
+  if (rule.vnodeType === "DIRECTORY") kind = "directory";
+  else if (rule.vnodeType === "SYMLINK") kind = "symlink";
   return {
     allow: rule.action === "allow",
     ...(ops ? { ops } : {}),

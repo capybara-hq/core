@@ -97,6 +97,16 @@ function declaredRealms(declared: readonly DeclaredGroup[]): RealmLine[] {
   ];
 }
 
+function serverRealmMode(entry: PermissionInventoryEntry | undefined): RealmMode | null {
+  const placements = new Set(entry?.placements.map((e) => e.placement) ?? []);
+  if (placements.has("unavailable")) return "unavailable";
+  if (placements.has("pending_review")) return "pending";
+  if (placements.has("in_process")) return "full-access";
+  if (placements.has("isolated")) return "isolated";
+  if ((entry?.decision.uncoveredForcing?.server ?? []).length > 0) return "full-access";
+  return null;
+}
+
 /**
  * Where the platform's revision runs, from its inventory entry: the server's placement across the
  * replicas (full access wins over isolated, a waiting or unavailable host is said as such), then
@@ -107,18 +117,7 @@ export function realmsOfEntry(
   entry: PermissionInventoryEntry | undefined,
   declared: readonly DeclaredGroup[],
 ): RealmLine[] {
-  const placements = new Set(entry?.placements.map((e) => e.placement) ?? []);
-  const server: RealmMode | null = placements.has("unavailable")
-    ? "unavailable"
-    : placements.has("pending_review")
-      ? "pending"
-      : placements.has("in_process")
-        ? "full-access"
-        : placements.has("isolated")
-          ? "isolated"
-          : (entry?.decision.uncoveredForcing?.server ?? []).length > 0
-            ? "full-access"
-            : null;
+  const server = serverRealmMode(entry);
   return [
     ...(server === null ? [] : [{ realm: "server" as const, mode: server }]),
     ...declaredRealms(declared).map((r) =>
@@ -165,13 +164,12 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
     out.push({ version: entry.approved.version, state: "approved", running: true });
   const candidate = pendingCandidate(entry);
   const installedWaits = pending && (!entry.decision.wouldServe || candidate === null);
+  let installedState: RevisionGrant["state"] = "approved";
+  if (installedWaits) installedState = "pending";
+  else if (entry.status === "partially_revoked") installedState = "partiallyRevoked";
   out.push({
     version: entry.revision.version,
-    state: installedWaits
-      ? "pending"
-      : entry.status === "partially_revoked"
-        ? "partiallyRevoked"
-        : "approved",
+    state: installedState,
     running: entry.approved === null && !installedWaits,
     ...(installedWaits && !reviewCandidate(entry) && confirm),
   });
@@ -183,6 +181,32 @@ export function revisionGrants(entry: PermissionInventoryEntry | undefined): Rev
       ...(reviewCandidate(entry) && confirm),
     });
   return out;
+}
+
+function toolPolicyStatus(params: {
+  audience: "platform" | "org";
+  category: string;
+  item: string;
+  policy: "allow" | "ask" | undefined;
+  silentGrants: ReadonlySet<string> | undefined;
+  t: ReturnType<typeof useTranslations<"packagePermissions">>;
+}): string | null {
+  const { audience, category, item, policy, silentGrants, t } = params;
+  if (audience === "platform" && category === "silentTools") {
+    if (policy === "allow") return t("toolSilent");
+    if (policy === undefined && silentGrants?.has(item)) return t("silentGrantOnly");
+    return t("toolAsksEachTime");
+  }
+  if (audience === "org" && category === "tools" && policy !== undefined) {
+    return t(policy === "allow" ? "toolSilent" : "toolAsks");
+  }
+  return null;
+}
+
+function realmToneProps(mode: RealmMode): { tone?: "warn" | "fail" } {
+  if (mode === "full-access" || mode === "pending") return { tone: "warn" };
+  if (mode === "unavailable") return { tone: "fail" };
+  return {};
 }
 
 export function PackagePermissions({
@@ -225,19 +249,14 @@ export function PackagePermissions({
       <Stack gap={4}>
         {g.sensitive && <Badge tone="warn">{te("sensitive")}</Badge>}
         {g.items.map((x) => {
-          const policy = toolDefaults?.get(x);
-          const status =
-            audience === "platform" && g.category === "silentTools"
-              ? t(
-                  policy === "allow"
-                    ? "toolSilent"
-                    : policy === undefined && silentGrants?.has(x)
-                      ? "silentGrantOnly"
-                      : "toolAsksEachTime",
-                )
-              : audience === "org" && g.category === "tools" && policy !== undefined
-                ? t(policy === "allow" ? "toolSilent" : "toolAsks")
-                : null;
+          const status = toolPolicyStatus({
+            audience,
+            category: g.category,
+            item: x,
+            policy: toolDefaults?.get(x),
+            silentGrants,
+            t,
+          });
           if (status === null) {
             return (
               <Text key={x} variant="small" tone="muted">
@@ -274,17 +293,7 @@ export function PackagePermissions({
             keyWidth="12ch"
             rows={realms.map((r) => ({
               k: t(`realms.realm.${r.realm}`),
-              v: (
-                <Text
-                  {...(r.mode === "full-access" || r.mode === "pending"
-                    ? { tone: "warn" as const }
-                    : r.mode === "unavailable"
-                      ? { tone: "fail" as const }
-                      : {})}
-                >
-                  {t(`realms.mode.${r.mode}`)}
-                </Text>
-              ),
+              v: <Text {...realmToneProps(r.mode)}>{t(`realms.mode.${r.mode}`)}</Text>,
             }))}
           />
         </FormSection>

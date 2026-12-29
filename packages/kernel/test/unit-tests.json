@@ -57,6 +57,7 @@
   "conversations/conversation-ref.test.ts",
   "conversations/event-people.test.ts",
   "conversations/events.test.ts",
+  "conversations/external-local-reads.unit.test.ts",
   "conversations/external-options.unit.test.ts",
   "conversations/external-title-batch.unit.test.ts",
   "conversations/external-title-input.unit.test.ts",

@@ -169,6 +169,12 @@ function RunWizardData({ orgId, setId }: { orgId: string; setId: string }) {
       </WizardPage>
     );
   }
+  let resolvedPurposes: PurposeView[] | null | undefined;
+  if (purposes.data !== undefined) {
+    resolvedPurposes = purposes.data.purposes;
+  } else if (purposes.error) {
+    resolvedPurposes = null;
+  }
   return (
     <RunWizard
       orgId={orgId}
@@ -178,9 +184,7 @@ function RunWizardData({ orgId, setId }: { orgId: string; setId: string }) {
       savedAt={
         new Map((versions.data?.versions ?? []).map((v) => [v.version, v.createdAt] as const))
       }
-      purposes={
-        purposes.data !== undefined ? purposes.data.purposes : purposes.error ? null : undefined
-      }
+      purposes={resolvedPurposes}
     />
   );
 }
@@ -198,6 +202,309 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** 改动后等多久再估算（输入上限、参数时不逐键请求；内核只读用例上存好的计划列）。 */
 const ESTIMATE_DEBOUNCE_MS = 500;
+
+type EvalsT = ReturnType<typeof useTranslations<"evals">>;
+
+function resolveCapError(
+  cap: number | null,
+  caps: { defaultTokenCap: number; maxTokenCap: number } | null,
+  t: EvalsT,
+): string | undefined {
+  if (cap === null) return undefined;
+  if (!(Number.isInteger(cap) && cap >= 1)) return t("wizard.tokenCapInvalid");
+  if (caps !== null && cap > caps.maxTokenCap) {
+    return t("wizard.tokenCapTooLarge", { max: grouped.format(caps.maxTokenCap) });
+  }
+  return undefined;
+}
+
+function resolveEstimateState(
+  estimating: boolean,
+  settledKey: string,
+  estimateKey: string,
+  estimateRead: {
+    isPlaceholderData: boolean;
+    isFetching: boolean;
+    error: unknown;
+    data: { estimate: EvalEstimate; effectiveTokenCap: number } | undefined;
+  },
+  errorMessage: (e: unknown) => string,
+): EstimateState {
+  if (!estimating) return { kind: "idle" };
+  if (settledKey !== estimateKey || estimateRead.isPlaceholderData || estimateRead.isFetching) {
+    return { kind: "loading" };
+  }
+  if (estimateRead.error) {
+    return {
+      kind: "error",
+      message: errorMessage(estimateRead.error),
+      lines: issueLines(estimateRead.error),
+    };
+  }
+  if (estimateRead.data !== undefined) {
+    return {
+      kind: "ready",
+      estimate: estimateRead.data.estimate,
+      cap: estimateRead.data.effectiveTokenCap,
+    };
+  }
+  return { kind: "loading" };
+}
+
+function CandidateStep({
+  mode,
+  setMode,
+  version,
+  setVersion,
+  versions,
+  versionLabel,
+  model,
+  modelOptions,
+  providers,
+  setModel,
+  decl,
+  params,
+  setParams,
+  override,
+  setOverride,
+  instructions,
+  setInstructions,
+}: {
+  mode: EvalMode;
+  setMode: (mode: EvalMode) => void;
+  version: string;
+  setVersion: (version: string) => void;
+  versions: number[];
+  versionLabel: (n: number) => string;
+  model: string;
+  modelOptions: { value: string; label: string }[];
+  providers: ProviderModels[];
+  setModel: (model: string) => void;
+  decl: NonNullable<ReturnType<typeof findModel>>["parameters"];
+  params: Record<string, ParamValue>;
+  setParams: (
+    updater:
+      | Record<string, ParamValue>
+      | ((p: Record<string, ParamValue>) => Record<string, ParamValue>),
+  ) => void;
+  override: boolean;
+  setOverride: (override: boolean) => void;
+  instructions: string;
+  setInstructions: (instructions: string) => void;
+}) {
+  const t = useTranslations("evals");
+  const locale = useLocale();
+  return (
+    <Stack gap={24}>
+      <FormSection id="mode" title={t("wizard.mode")}>
+        <RadioGroup
+          label={t("wizard.mode")}
+          variant="card"
+          value={mode}
+          onChange={(v) => setMode(v as EvalMode)}
+          options={(["step", "run"] as const).map((m) => ({
+            value: m,
+            label: t(`mode.${m}`),
+            description: t(`mode.${m}Hint`),
+          }))}
+        />
+      </FormSection>
+      <FormSection
+        id="candidate"
+        title={t("wizard.candidate")}
+        description={t("wizard.candidateHint")}
+      >
+        <Stack gap={12}>
+          <Field label={t("wizard.version")}>
+            <Select
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              options={[
+                { value: "", label: t("wizard.versionKeep") },
+                ...versions.map((v) => ({ value: String(v), label: versionLabel(v) })),
+              ]}
+            />
+          </Field>
+          <Field label={t("wizard.model")}>
+            <Select
+              value={model}
+              onChange={(e) => {
+                const v = e.target.value;
+                const r = v === "" ? null : decode(v);
+                setModel(v);
+                setParams((p) =>
+                  r === null ? {} : keepDeclared(findModel(providers, r)?.parameters ?? [], p),
+                );
+              }}
+              options={modelOptions}
+            />
+          </Field>
+          {decl.length > 0 ? (
+            <Stack gap={12}>
+              <Text variant="small" tone="muted">
+                {t("wizard.params")}
+              </Text>
+              <ModelParams parameters={decl} value={params} onChange={setParams} locale={locale} />
+            </Stack>
+          ) : null}
+          <Stack direction="row" gap={12} align="center">
+            <Switch
+              label={t("wizard.instructionsOverride")}
+              checked={override}
+              onChange={setOverride}
+            />
+            <Text>{t("wizard.instructionsOverride")}</Text>
+          </Stack>
+          {override ? (
+            <Field label={t("wizard.instructions")} help={t("wizard.instructionsHint")}>
+              <Textarea
+                value={instructions}
+                rows={8}
+                maxLength={100_000}
+                onChange={(e) => setInstructions(e.target.value)}
+              />
+            </Field>
+          ) : null}
+        </Stack>
+      </FormSection>
+    </Stack>
+  );
+}
+
+function JudgeStep({
+  judge,
+  judgeAvailable,
+  setJudgeOn,
+  purposes,
+  caps,
+  capError,
+  tokenCap,
+  setTokenCap,
+}: {
+  judge: boolean;
+  judgeAvailable: boolean;
+  setJudgeOn: (value: boolean) => void;
+  purposes: PurposeView[] | null | undefined;
+  caps: { defaultTokenCap: number; maxTokenCap: number } | null;
+  capError: string | undefined;
+  tokenCap: string;
+  setTokenCap: (value: string) => void;
+}) {
+  const t = useTranslations("evals");
+  const errorMessage = useErrorMessage();
+  let judgeNotice: ReactNode = null;
+  if (purposes === null) {
+    judgeNotice = <FormError message={errorMessage(new ApiClientError(0, "unknown", ""))} />;
+  } else if (!judgeAvailable) {
+    judgeNotice = (
+      <Stack gap={4}>
+        <Text tone="warn">{t("wizard.judgeUnmapped")}</Text>
+        <Link href={PURPOSES_HREF}>{t("wizard.judgeConfigure")}</Link>
+      </Stack>
+    );
+  }
+  return (
+    <Stack gap={24}>
+      <FormSection id="judge" title={t("wizard.judge")} description={t("wizard.judgeHint")}>
+        <Stack gap={8}>
+          <Stack direction="row" gap={12} align="center">
+            <Switch
+              label={t("wizard.judge")}
+              checked={judge}
+              disabled={!judgeAvailable}
+              onChange={setJudgeOn}
+            />
+            <Text tone={judgeAvailable ? "ink" : "muted"}>{t("wizard.judge")}</Text>
+          </Stack>
+          {judgeNotice}
+        </Stack>
+      </FormSection>
+      <FormSection id="cap" title={t("wizard.tokenCap")}>
+        <Field
+          label={t("wizard.tokenCap")}
+          help={
+            caps === null
+              ? t("wizard.tokenCapHint")
+              : `${t("wizard.tokenCapRange", {
+                  default: grouped.format(caps.defaultTokenCap),
+                  max: grouped.format(caps.maxTokenCap),
+                })} ${t("wizard.tokenCapHint")}`
+          }
+          {...(capError !== undefined && { error: capError })}
+        >
+          <Input
+            type="number"
+            min={1}
+            step={1}
+            value={tokenCap}
+            onChange={(e) => setTokenCap(e.target.value)}
+          />
+        </Field>
+      </FormSection>
+    </Stack>
+  );
+}
+
+function ConfirmStep({
+  mode,
+  version,
+  versionLabel,
+  refModel,
+  model,
+  modelOptions,
+  judge,
+  estimate,
+  startError,
+}: {
+  mode: EvalMode;
+  version: string;
+  versionLabel: (n: number) => string;
+  refModel: ModelRef | null;
+  model: string;
+  modelOptions: { value: string; label: string }[];
+  judge: boolean;
+  estimate: EstimateState;
+  startError: { message: string; lines: string[] } | null;
+}) {
+  const t = useTranslations("evals");
+  let estimateBody: ReactNode = <Text tone="muted">{t("wizard.estimating")}</Text>;
+  if (estimate.kind === "ready") {
+    estimateBody = <EstimateView estimate={estimate.estimate} cap={estimate.cap} />;
+  } else if (estimate.kind === "error") {
+    estimateBody = <FormError message={estimate.message} extra={estimate.lines} />;
+  }
+  return (
+    <Stack gap={16}>
+      <KeyValue
+        keyWidth="16ch"
+        rows={[
+          { k: t("wizard.summary.mode"), v: t(`mode.${mode}`) },
+          {
+            k: t("wizard.version"),
+            v: version === "" ? t("wizard.versionKeep") : versionLabel(Number(version)),
+          },
+          {
+            k: t("wizard.model"),
+            v:
+              refModel === null
+                ? t("wizard.modelKeep")
+                : (modelOptions.find((o) => o.value === model)?.label ?? encode(refModel)),
+          },
+          {
+            k: t("wizard.summary.judge"),
+            v: judge ? t("wizard.summary.on") : t("wizard.summary.off"),
+          },
+        ]}
+      />
+      <section aria-label={t("wizard.estimate.title")}>
+        <Card title={t("wizard.estimate.title")}>{estimateBody}</Card>
+      </section>
+      {startError !== null ? (
+        <FormError message={startError.message} extra={startError.lines} />
+      ) : null}
+    </Stack>
+  );
+}
 
 function RunWizard({
   orgId,
@@ -248,14 +555,7 @@ function RunWizard({
   const decl = ref === null ? [] : (findModel(providers, ref)?.parameters ?? []);
   const judge = judgeOn && judgeAvailable;
   const cap = tokenCap.trim() === "" ? null : Number(tokenCap);
-  const capError =
-    cap === null
-      ? undefined
-      : !(Number.isInteger(cap) && cap >= 1)
-        ? t("wizard.tokenCapInvalid")
-        : caps !== null && cap > caps.maxTokenCap
-          ? t("wizard.tokenCapTooLarge", { max: grouped.format(caps.maxTokenCap) })
-          : undefined;
+  const capError = resolveCapError(cap, caps, t);
   const capInvalid = capError !== undefined;
 
   const candidate = (): EvalCandidate => ({
@@ -278,23 +578,13 @@ function RunWizard({
     enabled: estimating && settledKey === estimateKey,
     placeholderData: keepPreviousData,
   });
-  const estimate: EstimateState = !estimating
-    ? { kind: "idle" }
-    : settledKey !== estimateKey || estimateRead.isPlaceholderData || estimateRead.isFetching
-      ? { kind: "loading" }
-      : estimateRead.error
-        ? {
-            kind: "error",
-            message: errorMessage(estimateRead.error),
-            lines: issueLines(estimateRead.error),
-          }
-        : estimateRead.data !== undefined
-          ? {
-              kind: "ready",
-              estimate: estimateRead.data.estimate,
-              cap: estimateRead.data.effectiveTokenCap,
-            }
-          : { kind: "loading" };
+  const estimate = resolveEstimateState(
+    estimating,
+    settledKey,
+    estimateKey,
+    estimateRead,
+    errorMessage,
+  );
   const answered = estimateRead.isPlaceholderData ? undefined : estimateRead.data;
   useEffect(() => {
     if (answered !== undefined)
@@ -368,172 +658,52 @@ function RunWizard({
   let body: ReactNode;
   if (step === 0) {
     body = (
-      <Stack gap={24}>
-        <FormSection id="mode" title={t("wizard.mode")}>
-          <RadioGroup
-            label={t("wizard.mode")}
-            variant="card"
-            value={mode}
-            onChange={(v) => setMode(v as EvalMode)}
-            options={(["step", "run"] as const).map((m) => ({
-              value: m,
-              label: t(`mode.${m}`),
-              description: t(`mode.${m}Hint`),
-            }))}
-          />
-        </FormSection>
-        <FormSection
-          id="candidate"
-          title={t("wizard.candidate")}
-          description={t("wizard.candidateHint")}
-        >
-          <Stack gap={12}>
-            <Field label={t("wizard.version")}>
-              <Select
-                value={version}
-                onChange={(e) => setVersion(e.target.value)}
-                options={[
-                  { value: "", label: t("wizard.versionKeep") },
-                  ...versions.map((v) => ({ value: String(v), label: versionLabel(v) })),
-                ]}
-              />
-            </Field>
-            <Field label={t("wizard.model")}>
-              <Select
-                value={model}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  const r = v === "" ? null : decode(v);
-                  setModel(v);
-                  setParams((p) =>
-                    r === null ? {} : keepDeclared(findModel(providers, r)?.parameters ?? [], p),
-                  );
-                }}
-                options={modelOptions}
-              />
-            </Field>
-            {decl.length > 0 ? (
-              <Stack gap={12}>
-                <Text variant="small" tone="muted">
-                  {t("wizard.params")}
-                </Text>
-                <ModelParams
-                  parameters={decl}
-                  value={params}
-                  onChange={setParams}
-                  locale={locale}
-                />
-              </Stack>
-            ) : null}
-            <Stack direction="row" gap={12} align="center">
-              <Switch
-                label={t("wizard.instructionsOverride")}
-                checked={override}
-                onChange={setOverride}
-              />
-              <Text>{t("wizard.instructionsOverride")}</Text>
-            </Stack>
-            {override ? (
-              <Field label={t("wizard.instructions")} help={t("wizard.instructionsHint")}>
-                <Textarea
-                  value={instructions}
-                  rows={8}
-                  maxLength={100_000}
-                  onChange={(e) => setInstructions(e.target.value)}
-                />
-              </Field>
-            ) : null}
-          </Stack>
-        </FormSection>
-      </Stack>
+      <CandidateStep
+        mode={mode}
+        setMode={setMode}
+        version={version}
+        setVersion={setVersion}
+        versions={versions}
+        versionLabel={versionLabel}
+        model={model}
+        modelOptions={modelOptions}
+        providers={providers}
+        setModel={setModel}
+        decl={decl}
+        params={params}
+        setParams={setParams}
+        override={override}
+        setOverride={setOverride}
+        instructions={instructions}
+        setInstructions={setInstructions}
+      />
     );
   } else if (step === 1) {
     body = (
-      <Stack gap={24}>
-        <FormSection id="judge" title={t("wizard.judge")} description={t("wizard.judgeHint")}>
-          <Stack gap={8}>
-            <Stack direction="row" gap={12} align="center">
-              <Switch
-                label={t("wizard.judge")}
-                checked={judge}
-                disabled={!judgeAvailable}
-                onChange={setJudgeOn}
-              />
-              <Text tone={judgeAvailable ? "ink" : "muted"}>{t("wizard.judge")}</Text>
-            </Stack>
-            {purposes === null ? (
-              <FormError message={errorMessage(new ApiClientError(0, "unknown", ""))} />
-            ) : !judgeAvailable ? (
-              <Stack gap={4}>
-                <Text tone="warn">{t("wizard.judgeUnmapped")}</Text>
-                <Link href={PURPOSES_HREF}>{t("wizard.judgeConfigure")}</Link>
-              </Stack>
-            ) : null}
-          </Stack>
-        </FormSection>
-        <FormSection id="cap" title={t("wizard.tokenCap")}>
-          <Field
-            label={t("wizard.tokenCap")}
-            help={
-              caps === null
-                ? t("wizard.tokenCapHint")
-                : `${t("wizard.tokenCapRange", {
-                    default: grouped.format(caps.defaultTokenCap),
-                    max: grouped.format(caps.maxTokenCap),
-                  })} ${t("wizard.tokenCapHint")}`
-            }
-            {...(capError !== undefined && { error: capError })}
-          >
-            <Input
-              type="number"
-              min={1}
-              step={1}
-              value={tokenCap}
-              onChange={(e) => setTokenCap(e.target.value)}
-            />
-          </Field>
-        </FormSection>
-      </Stack>
+      <JudgeStep
+        judge={judge}
+        judgeAvailable={judgeAvailable}
+        setJudgeOn={setJudgeOn}
+        purposes={purposes}
+        caps={caps}
+        capError={capError}
+        tokenCap={tokenCap}
+        setTokenCap={setTokenCap}
+      />
     );
   } else {
     body = (
-      <Stack gap={16}>
-        <KeyValue
-          keyWidth="16ch"
-          rows={[
-            { k: t("wizard.summary.mode"), v: t(`mode.${mode}`) },
-            {
-              k: t("wizard.version"),
-              v: version === "" ? t("wizard.versionKeep") : versionLabel(Number(version)),
-            },
-            {
-              k: t("wizard.model"),
-              v:
-                ref === null
-                  ? t("wizard.modelKeep")
-                  : (modelOptions.find((o) => o.value === model)?.label ?? encode(ref)),
-            },
-            {
-              k: t("wizard.summary.judge"),
-              v: judge ? t("wizard.summary.on") : t("wizard.summary.off"),
-            },
-          ]}
-        />
-        <section aria-label={t("wizard.estimate.title")}>
-          <Card title={t("wizard.estimate.title")}>
-            {estimate.kind === "ready" ? (
-              <EstimateView estimate={estimate.estimate} cap={estimate.cap} />
-            ) : estimate.kind === "error" ? (
-              <FormError message={estimate.message} extra={estimate.lines} />
-            ) : (
-              <Text tone="muted">{t("wizard.estimating")}</Text>
-            )}
-          </Card>
-        </section>
-        {startError !== null ? (
-          <FormError message={startError.message} extra={startError.lines} />
-        ) : null}
-      </Stack>
+      <ConfirmStep
+        mode={mode}
+        version={version}
+        versionLabel={versionLabel}
+        refModel={ref}
+        model={model}
+        modelOptions={modelOptions}
+        judge={judge}
+        estimate={estimate}
+        startError={startError}
+      />
     );
   }
 

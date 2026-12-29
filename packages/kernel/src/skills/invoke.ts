@@ -1,35 +1,22 @@
 import {
-  escapeSkillInvocationTags,
   hasShellInjection,
   parseSkillMd,
   renderSkillBody,
   renderSkillInvocation,
-  rootsOf,
-  type SandboxHandle,
   SKILL_ENTRY_FILE,
-  SKILL_INVOCATION_LIMITS,
-  SKILLS_SANDBOX_ROOT,
   skillDigest,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import { AgentLookup } from "../agents/agent-lookup.js";
-import { type AgentDefinition, builtinDisabled } from "../agents/definition.js";
+import type { AgentDefinition } from "../agents/definition.js";
 import { EventLog } from "../conversations/event-log.js";
-import type { EventPayload } from "../conversations/events.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { type ProjectPick, pickedProject } from "../devices/project-lookup.js";
 import { ApiError } from "../errors.js";
 import { KernelDb } from "../infra/database/kernel-db.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
-import {
-  callableProjectSkills,
-  type ProjectRootPayload,
-  projectSkillName,
-  projectSkillOf,
-} from "../runtime/context/project-root.js";
+import { type ProjectRootPayload, projectSkillOf } from "../runtime/context/project-root.js";
 import { isGeneralAlias, resolveSkillForkType } from "../runtime/subagents/roster.js";
-import { PROJECT_SKILLS_DIR } from "../sandbox/kernel-read.js";
 import { StorageService } from "../storage/storage.service.js";
 import { BUILTIN } from "../tools/builtin-names.js";
 import {
@@ -38,6 +25,28 @@ import {
   SkillIntegrityError,
 } from "../tools/builtins/skill-load.js";
 import { invocationOf, type ResolvedSkill, resolveSkills } from "./catalog.js";
+import {
+  latestKnownProjectRoot,
+  projectInvocables,
+  projectSkillBlocked,
+  projectSkillStub,
+  projectSnapshotOf,
+} from "./invoke/project.js";
+import { conversationSkillsRoot, knownSkillsRoot } from "./invoke/roots.js";
+import {
+  findSkill,
+  forkAgentUnknownText,
+  forkLeadText,
+  hasBuiltin,
+  type InvocableSkill,
+  type InvocationRecord,
+  invocableSource,
+  notInvocable,
+  projectUnavailable,
+  type RenderedInvocation,
+  rendered,
+  tooLarge,
+} from "./invoke/types.js";
 import { skillFileStore } from "./usable.js";
 
 /**
@@ -49,364 +58,32 @@ import { skillFileStore } from "./usable.js";
  * `content[0]` of the `user_message` together with {@link RenderedInvocation.skill}.
  */
 
-/**
- * Where a `/` menu entry comes from (project root spec §4.6; the palette groups by it): the agent's
- * own skill, a plugin's, the org library or the platform (`platform`), or the conversation's
- * project.
- */
-export type InvocableSource = "platform" | "plugin" | "agent" | "project";
-
-/** One skill of the `/` menu (`GET …/agents/:agentId/invocable-skills`). */
-export interface InvocableSkill {
-  /** A project skill's is its callable name, `project:<name>` (it has no row). */
-  id: string;
-  /** The bare name; a project skill's callable name `project:<name>`. */
-  name: string;
-  source: InvocableSource;
-  /** The plugin (catalog item) it came from. */
-  plugin?: string;
-  description: string;
-  version: number;
-  argumentHint?: string;
-  arguments?: string[];
-  /** Manual-only: not in the model's catalog. */
-  manual: boolean;
-  /** Runs as a sub-agent when a person invokes it. */
-  fork: boolean;
-}
-
-/**
- * The skills root of device `deviceId` as last known (#904): its instance's handle
- * (`rootsOf`, e.g. a connected machine's `<home>/<device>/skills`), else `/skills`. Read from the
- * database only: no device call, no binding. An invocation renders `${CLAUDE_SKILL_DIR}` and its
- * files line under it, so the path the model reads is the one `Skill` copies the files to.
- */
-export async function knownSkillsRoot(
-  db: KernelSchemaDb,
-  orgId: string,
-  deviceId: string | null | undefined,
-): Promise<string> {
-  if (deviceId === null || deviceId === undefined) return SKILLS_SANDBOX_ROOT;
-  const row = await db
-    .selectFrom("device_instances")
-    .select("handle")
-    .where("device_id", "=", deviceId)
-    .where("org_id", "=", orgId)
-    .executeTakeFirst();
-  const handle = row?.handle as SandboxHandle | null | undefined;
-  return handle ? rootsOf(handle).skills : SKILLS_SANDBOX_ROOT;
-}
-
-/** {@link knownSkillsRoot} of the device conversation `conversationId` is bound to. */
-export async function conversationSkillsRoot(
-  db: KernelSchemaDb,
-  orgId: string,
-  conversationId: string,
-): Promise<string> {
-  const conv = await db
-    .selectFrom("conversations")
-    .select("device_id")
-    .where("id", "=", conversationId)
-    .where("org_id", "=", orgId)
-    .executeTakeFirst();
-  return knownSkillsRoot(db, orgId, conv?.device_id);
-}
-
-/** The `skill` field of a `user_message`. */
-export type InvocationRecord = NonNullable<EventPayload<"user_message">["skill"]>;
-
-/** The result of {@link SkillInvoker.prepare}. */
-export interface RenderedInvocation {
-  /** The model-visible text of the person's message (`content[0]`). */
-  text: string;
-  skill: InvocationRecord;
-  /**
-   * Fork only: the rendered skill without the lead sentence (the sub-agent's task). Checks the
-   * size at send time; the dispatch renders it again from the record ({@link SkillInvoker.renderTask}).
-   */
-  task?: string;
-  /** Fork only: the requested sub-agent type did not resolve (recorded at dispatch, §6.2). */
-  warning?: string;
-}
-
-/** A leading `/<name>` or `/<plugin>:<name>`, then whitespace or the end (spec §3.2). */
-const SLASH_COMMAND_RE = /^\/([a-z0-9-]+(?::[a-z0-9-]+)?)(?:\s|$)/;
-
-/** `/name args` at the very start of a message, or null (`/etc/hosts`, ` /x`, `/Upper`). */
-export const parseSlashCommand = (text: string): { name: string; args: string } | null => {
-  const m = SLASH_COMMAND_RE.exec(text);
-  if (!m) return null;
-  return { name: m[1] as string, args: text.slice(m[0].length).trim() };
-};
-
-/** A Claude Code style qualified name `<plugin>:<skill>`. */
-const QUALIFIED_RE = /^([a-z0-9][a-z0-9-]{0,63}):(.+)$/;
-
-/** The effective skill `name` names: exactly, or `<plugin>:<name>` for a plugin's skill. */
-function findSkill(all: readonly ResolvedSkill[], name: string): ResolvedSkill | undefined {
-  const exact = all.find((r) => r.skill.name === name);
-  if (exact) return exact;
-  const m = QUALIFIED_RE.exec(name);
-  if (!m) return undefined;
-  return all.find((r) => r.skill.name === m[2] && r.skill.plugin === m[1]);
-}
-
-/** Why a person cannot invoke a skill (`skill.not_invocable` details). */
-export type NotInvocableReason = "not_found" | "not_user_invocable";
-
-export const notInvocable = (reason: NotInvocableReason, name: string) =>
-  new ApiError(
-    "skill.not_invocable",
-    reason === "not_found"
-      ? `Skill "${name}" is not one of this agent's skills`
-      : `Skill "${name}" cannot be invoked by a person`,
-    [{ reason }],
-  );
-
-/** Why a listed project skill cannot be used now (`skill.project_unavailable` details). */
-export type ProjectUnavailableReason =
-  | "gone"
-  | "outside_mode"
-  | "unreadable"
-  | "unparsable"
-  | "unsupported"
-  | "removed"
-  | "skill_tool_off";
-
-/** A project skill the project lists but cannot be used now: the person is told why. */
-const projectUnavailable = (reason: ProjectUnavailableReason, message: string) =>
-  new ApiError("skill.project_unavailable", message, [{ reason }]);
-
-/** Where an effective skill comes from, for the `/` menu ({@link InvocableSource}). */
-export const invocableSource = (r: {
-  scope: ResolvedSkill["scope"];
-  skill: { plugin?: string | undefined };
-}): InvocableSource =>
-  r.scope === "agent" ? "agent" : r.skill.plugin !== undefined ? "plugin" : "platform";
-
-/**
- * The `/` menu entries of a conversation's latest `project_root` (project root spec §4.6: what the
- * model saw, never a fresh read of the device): its skills as `project:<name>`, sorted, none for an
- * unavailable project or none. A skill whose callable name `Skill` cannot take is left out, as in
- * the model's list.
- */
-export function projectInvocables(p: ProjectRootPayload | undefined): InvocableSkill[] {
-  if (p === undefined || p.unavailable !== undefined) return [];
-  return callableProjectSkills(p)
-    .map((s) => ({
-      id: projectSkillName(s.name),
-      name: projectSkillName(s.name),
-      source: "project" as const,
-      description: s.description,
-      version: 0,
-      manual: false,
-      fork: false,
-    }))
-    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-}
-
-/**
- * Whether a recorded project skill invocation (`project:<name>`) is still one of the latest usable
- * `project_root`'s skills; null when it is.
- */
-export function projectSkillBlocked(
-  p: ProjectRootPayload | undefined,
-  name: string,
-): NotInvocableReason | null {
-  return projectInvocables(p).some((s) => s.name === name) ? null : "not_found";
-}
-
-/** The payload of the conversation's latest `project_root`, read with `db`. */
-// org-filter: callers verified conversationId in orgId before calling
-async function latestProjectRoot(
-  db: KernelSchemaDb,
-  conversationId: string,
-): Promise<ProjectRootPayload | undefined> {
-  const row = await db
-    .selectFrom("conversation_events")
-    .select("payload")
-    .where("conversation_id", "=", conversationId)
-    .where("type", "=", "project_root")
-    .orderBy("seq", "desc")
-    .limit(1)
-    .executeTakeFirst();
-  return row?.payload as ProjectRootPayload | undefined;
-}
-
-/** A conversation's project binding: the device and the project's name and root. */
-export interface ProjectBinding {
-  deviceId: string;
-  name: string;
-  path: string;
-}
-
-/** How many of the caller's bound conversations {@link latestKnownProjectRoot} looks through. */
-const KNOWN_SNAPSHOT_CONVERSATIONS = 20;
-
-/**
- * The last known snapshot of a project (project skills before the first run, design §3.1): the
- * newest usable `project_root` among the caller's own chat conversations bound to the same device,
- * project name and root (each conversation's latest one). What a run of the same person read from
- * that project; the device is never asked. Undefined when none is known.
- */
-export async function latestKnownProjectRoot(
-  db: KernelSchemaDb,
-  a: { orgId: string; accountId: string; binding: ProjectBinding },
-): Promise<ProjectRootPayload | undefined> {
-  // org-filter: lateral subquery correlates to conversations filtered by c.org_id = a.orgId
-  const rows = await db
-    .selectFrom("conversations as c")
-    .innerJoinLateral(
-      (eb) =>
-        eb
-          .selectFrom("conversation_events as e")
-          .select(["e.payload", "e.created_at"])
-          .whereRef("e.conversation_id", "=", "c.id")
-          .where("e.type", "=", "project_root")
-          .orderBy("e.seq", "desc")
-          .limit(1)
-          .as("p"),
-      (join) => join.onTrue(),
-    )
-    .select("p.payload")
-    .where("c.org_id", "=", a.orgId)
-    .where("c.account_id", "=", a.accountId)
-    .where("c.kind", "=", "chat")
-    .where("c.deleted_at", "is", null)
-    .where("c.device_id", "=", a.binding.deviceId)
-    .where("c.project_name", "=", a.binding.name)
-    .where("c.project_path", "=", a.binding.path)
-    .orderBy("p.created_at", "desc")
-    .limit(KNOWN_SNAPSHOT_CONVERSATIONS)
-    .execute();
-  return rows.map((r) => r.payload as ProjectRootPayload).find((p) => p.unavailable === undefined);
-}
-
-/**
- * The snapshot a conversation's project skills come from: its own latest `project_root`, or, when
- * its runs never recorded one, the last known snapshot of its binding among its owner's
- * conversations ({@link latestKnownProjectRoot}). `own` says which. Undefined when neither exists.
- */
-export async function projectSnapshotOf(
-  db: KernelSchemaDb,
-  a: { orgId: string; conversationId: string },
-  /** The conversation's own latest `project_root` (default: read with `db`). */
-  ownLatest: () => Promise<ProjectRootPayload | undefined> = () =>
-    latestProjectRoot(db, a.conversationId),
-): Promise<{ payload: ProjectRootPayload; own: boolean } | undefined> {
-  const own = await ownLatest();
-  if (own !== undefined) return { payload: own, own: true };
-  const bound = await bindingOf(db, a);
-  if (bound === undefined) return undefined;
-  const known = await latestKnownProjectRoot(db, { orgId: a.orgId, ...bound });
-  return known === undefined ? undefined : { payload: known, own: false };
-}
-
-/** The conversation's owner and project binding, or undefined for a free conversation. */
-async function bindingOf(
-  db: KernelSchemaDb,
-  a: { orgId: string; conversationId: string },
-): Promise<{ accountId: string; binding: ProjectBinding } | undefined> {
-  const row = await db
-    .selectFrom("conversations")
-    .select(["account_id", "device_id", "project_name", "project_path"])
-    .where("id", "=", a.conversationId)
-    .where("org_id", "=", a.orgId)
-    .executeTakeFirst();
-  if (!row || row.device_id === null || row.project_name === null || row.project_path === null)
-    return undefined;
-  return {
-    accountId: row.account_id,
-    binding: { deviceId: row.device_id, name: row.project_name, path: row.project_path },
-  };
-}
-
-/**
- * Whether the skill a queued invocation recorded is still one a person can invoke in this
- * conversation (phase D Task 9, checked again at dispatch): the same skill (by id) among the
- * agent's effective skills now, with `user` not false. Its version may have changed: the queued
- * text stays as rendered when queued. Null when it is, else the reason.
- */
-export async function recordedSkillBlocked(
-  db: KernelSchemaDb,
-  a: {
-    orgId: string;
-    agentId: string;
-    agent: Pick<AgentDefinition, "disabledSkills">;
-    conversationId: string;
-    skillId: string;
-  },
-): Promise<NotInvocableReason | null> {
-  if (projectSkillOf(a.skillId) !== undefined) {
-    const snapshot = await projectSnapshotOf(db, a);
-    return projectSkillBlocked(snapshot?.payload, a.skillId);
-  }
-  const found = (await resolveSkills(db, a)).find((r) => r.skill.id === a.skillId);
-  if (!found) return "not_found";
-  return invocationOf(found.manifest).user ? null : "not_user_invocable";
-}
-
-/** The model-visible text of a fork invocation in the parent's log (spec §6.3, frozen). */
-export const forkLeadText = (name: string, agentType: string, args: string): string =>
-  escapeSkillInvocationTags(
-    `The user ran the skill "${name}" in a sub-agent (${agentType}) with /${name}${args === "" ? "" : ` ${args}`}. The sub-agent gets the skill's instructions as its task; its report follows. Do not do the task yourself.`,
-  );
-
-/**
- * A person's `/project:<name>` invocation (permission activation L2, Hook 2): no device read at
- * send time (a person's send has no run, so nothing could admit it). The message is a stub
- * rendered from the conversation's latest `project_root` (the skill's name, its recorded digest,
- * its directory in the project and the person's arguments) telling the agent to load
- * `project:<name>` with its `Skill` tool, which reads it under the run's admission. Model-visible,
- * so English; tags in the arguments stay inert. Always inline, as before.
- */
-export function projectSkillStub(
-  a: { name: string; args: string },
-  latest: ProjectRootPayload,
-  bare: string,
-  /**
-   * Where `latest` comes from: `run`, this conversation's run start; `known`, the last known
-   * snapshot of the project from another conversation (no run of this one read it yet).
-   */
-  from: "run" | "known" = "run",
-): RenderedInvocation {
-  const skill = latest.skills.find((s) => s.name === bare);
-  if (skill === undefined) throw notInvocable("not_found", a.name);
-  const args = a.args.trim();
-  if ([...args].length > SKILL_INVOCATION_LIMITS.argumentsMaxChars) {
-    throw new ApiError("validation_failed", "Request validation failed", [
-      {
-        path: "text",
-        message: `skill arguments must be at most ${SKILL_INVOCATION_LIMITS.argumentsMaxChars} characters; shorten the arguments`,
-      },
-    ]);
-  }
-  const root =
-    latest.root.length > 1 && latest.root.endsWith("/") ? latest.root.slice(0, -1) : latest.root;
-  const dir = `${root === "/" ? "" : root}/${PROJECT_SKILLS_DIR}/${bare}`;
-  const text = escapeSkillInvocationTags(
-    [
-      `The user invoked the project skill "${a.name}" with /${a.name}${args === "" ? "" : ` ${args}`}.`,
-      `Its instructions are not included in this message: call ${BUILTIN.Skill} with the name "${a.name}" to load them from the project (its directory is ${dir}; the SKILL.md ${from === "run" ? "recorded at the run start" : "last recorded for this project"} has the digest ${skill.digest}), then follow them${args === "" ? "." : " with the user's arguments:"}`,
-      ...(args === "" ? [] : [args]),
-    ].join("\n\n"),
-  );
-  return {
-    text,
-    skill: {
-      id: a.name,
-      version: 0,
-      source: "project",
-      name: a.name,
-      arguments: args,
-      mode: "inline",
-    },
-  };
-}
-
-/** The warning recorded when a forked skill's `agent` does not resolve (spec §6.2). */
-export const forkAgentUnknownText = (name: string, agent: string): string =>
-  `Skill "${name}" asked for sub-agent type "${agent}", which this agent does not have; it ran as general-purpose.`;
+export {
+  latestKnownProjectRoot,
+  projectInvocables,
+  projectSkillBlocked,
+  projectSkillStub,
+  projectSnapshotOf,
+} from "./invoke/project.js";
+export {
+  conversationSkillsRoot,
+  knownSkillsRoot,
+  recordedSkillBlocked,
+} from "./invoke/roots.js";
+export {
+  forkAgentUnknownText,
+  forkLeadText,
+  type InvocableSkill,
+  type InvocableSource,
+  type InvocationRecord,
+  invocableSource,
+  type NotInvocableReason,
+  notInvocable,
+  type ProjectBinding,
+  type ProjectUnavailableReason,
+  parseSlashCommand,
+  type RenderedInvocation,
+} from "./invoke/types.js";
 
 /**
  * Skill invocations by a person (one provider: the HTTP routes, IM channels and fork dispatch all
@@ -627,11 +304,12 @@ export class SkillInvoker {
       throw notInvocable("not_found", a.name);
     }
     // no device read at send time: the agent loads the skill with Skill
-    if (!hasBuiltin(a.agent, BUILTIN.Skill))
+    if (!hasBuiltin(a.agent, BUILTIN.Skill)) {
       throw projectUnavailable(
         "skill_tool_off",
         `Skill "${a.name}" cannot be invoked: this agent cannot load project skills; turn on its ${BUILTIN.Skill} tool`,
       );
+    }
     return projectSkillStub(a, latest, bare, snapshot?.own === false ? "known" : "run");
   }
 
@@ -660,8 +338,9 @@ export class SkillInvoker {
     project?: { name: string; path: string };
   }): Promise<{ payload: ProjectRootPayload; own: boolean } | undefined> {
     if (a.conversationId !== undefined) return this.conversationSnapshot(a.orgId, a.conversationId);
-    if (a.project === undefined || a.deviceId === undefined || a.deviceId === null)
+    if (a.project === undefined || a.deviceId === undefined || a.deviceId === null) {
       return undefined;
+    }
     const known = await latestKnownProjectRoot(this.db.db, {
       orgId: a.orgId,
       accountId: a.accountId,
@@ -785,48 +464,5 @@ export class SkillInvoker {
     const parsed = parseSkillMd(text, { invocationKeys: false });
     if ("errors" in parsed) throw unreadable("cannot be parsed");
     return parsed.body;
-  }
-}
-
-/**
- * Does the definition leave builtin `name` on (tools default-on spec §4): not turned off and not
- * removed by a sub-agent's key filter. Whether it can run now (a sandbox) is not checked.
- */
-const hasBuiltin = (
-  agent: Pick<AgentDefinition, "disabledTools" | "subagentTools">,
-  name: string,
-): boolean =>
-  !builtinDisabled(agent.disabledTools, name) &&
-  !(agent.subagentTools?.deny ?? []).includes(name) &&
-  (agent.subagentTools?.allow === undefined || agent.subagentTools.allow.includes(name));
-
-/** The skill's own body over the rendered limit: a 400 on `skill` naming the skill. */
-function tooLarge(name: string, render: () => string): void {
-  try {
-    render();
-  } catch (e) {
-    if (e instanceof RangeError) {
-      throw new ApiError("validation_failed", "Request validation failed", [
-        {
-          path: "skill",
-          message: `the skill "${name}" is too large to invoke (its rendered text must be at most ${SKILL_INVOCATION_LIMITS.renderedMaxChars} characters)`,
-        },
-      ]);
-    }
-    throw e;
-  }
-}
-
-/** Runs an SDK render; its `RangeError` (a size limit) becomes a 400 on `text`. */
-function rendered(render: () => string): string {
-  try {
-    return render();
-  } catch (e) {
-    if (e instanceof RangeError) {
-      throw new ApiError("validation_failed", "Request validation failed", [
-        { path: "text", message: `${e.message}; shorten the arguments` },
-      ]);
-    }
-    throw e;
   }
 }

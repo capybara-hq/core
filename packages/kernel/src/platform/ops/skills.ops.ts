@@ -153,18 +153,20 @@ export class SkillsOperations implements OnModuleInit {
                 ).some((s) => s.name === name && s.origin === "org"),
               false,
             ));
-          const what =
-            name === null
-              ? { zh: "创建或更新组织技能", en: "Create or update an org skill" }
-              : exists
-                ? {
-                    zh: `给组织技能「${named(name)}」新增一个版本`,
-                    en: `Add a new version of org skill "${named(name)}"`,
-                  }
-                : {
-                    zh: `创建组织技能「${named(name)}」`,
-                    en: `Create org skill "${named(name)}"`,
-                  };
+          let what: { zh: string; en: string };
+          if (name === null) {
+            what = { zh: "创建或更新组织技能", en: "Create or update an org skill" };
+          } else if (exists) {
+            what = {
+              zh: `给组织技能「${named(name)}」新增一个版本`,
+              en: `Add a new version of org skill "${named(name)}"`,
+            };
+          } else {
+            what = {
+              zh: `创建组织技能「${named(name)}」`,
+              en: `Create org skill "${named(name)}"`,
+            };
+          }
           return i.shareable === true
             ? {
                 zh: `${what.zh}（技能包「${f}」），并允许共享给其他组织`,

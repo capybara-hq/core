@@ -3,35 +3,41 @@ import {
   useCallback,
   useEffect,
   useId,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { IconButton } from "../controls/index";
 import type { ConvMenuEntry } from "../conversation/menu";
-import { ConvMenu } from "../conversation/menu";
-import { Tooltip } from "../display/tooltip";
-import { Icon } from "../icons/icon";
 import type { NativeNavHandle } from "../native";
 import { type CommandGroup, CommandPalette } from "../overlays/index";
 import type { MenuItem } from "../overlays/menus";
-import { useDesignLink, useDesignT } from "../provider";
+import { useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
+import {
+  buildStateTokens,
+  FloatingBarTrailing,
+  mergeShellPages,
+  resolveCollapseHandler,
+  resolveFloatingLead,
+  resolveSidebarMode,
+  TopRowSidebarToggle,
+  useRouteSlide,
+  useSetupSteps,
+  useShellKeyboardInset,
+  useShellShortcuts,
+} from "./app-shell-helpers";
 import { BandSearch } from "./band-search";
 import { CompactDrawer } from "./compact-drawer";
 import { DragFill } from "./drag-fill";
-import { backTarget, FloatingBar, type FloatingLead, routeCommitted } from "./floating-bar";
-import { INSET_SETTLE_MS, KEYBOARD_INSET_SETTLED_EVENT } from "./keyboard-settled";
+import { FloatingBar } from "./floating-bar";
 import { useNativeStrip } from "./native-strip";
 import type { DrawerNavData } from "./nav-drawer";
 import type { OnboardingChecklistProps } from "./onboarding-checklist";
-import { readShellKeyboardInset } from "./pointer";
 import { SetupSteps } from "./setup-steps";
 import { useShellEnvironment } from "./shell-environment";
 import { type ShellPage, ShellPageContext } from "./shell-page";
-import { COLLAPSE_SHORTCUT, Sidebar, type SidebarProps, useSidebarWidthMode } from "./sidebar";
+import { Sidebar, type SidebarProps, useSidebarWidthMode } from "./sidebar";
 import { useShortWindow, useSizeClass } from "./size-class";
 import { useManagementHandoff } from "./touch";
 import { useHydrated } from "./use-media-query";
@@ -175,87 +181,19 @@ export function AppShell({
   };
   // the sidebar's mode by size class (one place: sidebar.tsx)
   const widthMode = useSidebarWidthMode(collapsed);
-  const railWidth = widthMode === "rail";
   // Public mirror of the sidebar's mode (`data-mode` is internal); none before hydration, when
   // both panels are drawn and CSS picks one, and none on compact, which has no sidebar.
-  const sidebarMode = !hydrated
-    ? null
-    : railRef || (reference === undefined && railWidth)
-      ? "rail"
-      : reference === undefined && widthMode === "none"
-        ? null
-        : "full";
-  const stateTokens = !hydrated
-    ? capState
-    : [
-        capState,
-        sidebarMode === null ? null : `sidebar=${sidebarMode}`,
-        sizeClass && `size=${sizeClass}`,
-        shellKind && `shell=${shellKind}`,
-      ]
-        .filter(Boolean)
-        .join(" ");
+  const sidebarMode = resolveSidebarMode(hydrated, railRef, reference, widthMode);
+  const stateTokens = buildStateTokens(hydrated, capState, sidebarMode, sizeClass, shellKind);
 
   // What the page tells the shell about itself (name, path, overflow menu): the floating row's.
-  const [pages, setPages] = useState<ReadonlyMap<symbol, { page: ShellPage; layer: number }>>(
-    () => new Map(),
-  );
-  const registerPage = useCallback((id: symbol, page: ShellPage | null, layer = 0) => {
-    setPages((prev) => {
-      const next = new Map(prev);
-      if (page === null) next.delete(id);
-      else next.set(id, { page, layer });
-      return next;
-    });
-  }, []);
-  const page = useMemo(() => {
-    const merged: ShellPage = {};
-    // later registrations win within a layer, a higher layer over a lower one (a stable sort)
-    const sorted = [...pages.values()].sort((a, b) => a.layer - b.layer);
-    let titleLayer: number | undefined;
-    for (const { page: p, layer } of sorted) {
-      if (p.title !== undefined) {
-        merged.title = p.title;
-        titleLayer = layer;
-      }
-      if (p.path !== undefined) merged.path = p.path;
-      if (p.menu !== undefined) merged.menu = p.menu;
-      if (p.onBack !== undefined) merged.onBack = p.onBack;
-      if (p.actions !== undefined) merged.actions = p.actions;
-      if (p.primary !== undefined) merged.primary = p.primary;
-    }
-    // The scrolled title belongs to the title drawn: only the layer that gave the title reports it
-    // (a pushed part's own title is not "away" because the page under it scrolled).
-    for (const { page: p, layer } of sorted) {
-      if (layer === titleLayer && p.titleAway !== undefined) merged.titleAway = p.titleAway;
-    }
-    return merged;
-  }, [pages]);
+  const { page, registerPage } = useShellPageRegistry();
 
   // The setup frame's steps are a page of their own on compact (spec §5.5): the setup home is the
   // tab root, the steps button pushes them (the URL hash `#steps`, so the system back closes them).
   const setup = sidebar.context.kind === "setup" ? sidebar.context : null;
   const inSetup = setup !== null;
-  const [stepsOpen, setStepsOpen] = useState(false);
-  // Whether the steps button pushed the `#steps` entry (closing steps back out of it), reset once
-  // the steps page is left any other way (the system back, a link)
-  const stepsPushed = useRef(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `pathname` re-reads the hash after a link left the steps page (a client navigation fires no hashchange)
-  useEffect(() => {
-    if (!inSetup) return;
-    const read = () => {
-      const open = window.location.hash === "#steps";
-      if (!open) stepsPushed.current = false;
-      setStepsOpen(open);
-    };
-    read();
-    window.addEventListener("hashchange", read);
-    window.addEventListener("popstate", read);
-    return () => {
-      window.removeEventListener("hashchange", read);
-      window.removeEventListener("popstate", read);
-    };
-  }, [inSetup, pathname]);
+  const { stepsOpen, openSteps, closeSteps } = useSetupSteps(inSetup, pathname);
   // The route (spec §4.6): a chat surface shows the menu button, every other page is pushed and
   // shows back, which goes to the previous in-app entry while one lies behind, else up the path.
   // An open list-detail item or right area is a pushed page too, keyed by its URL state (§6.47).
@@ -263,69 +201,8 @@ export function AppShell({
   const pushedPage = !surface || page.onBack !== undefined;
   // What the slide compares: chat surfaces are one level.
   const root = surface;
-  // How many in-app history entries lie behind this one: the Navigation API's current index minus
-  // the index when the shell mounted, so a replace (router.replace at the start) adds none and a
-  // forward is no pop. Without the API there is no count: a counter cannot tell a push from a
-  // replace, so back goes up the path rather than risk leaving the app.
-  // Read in render as an external store: Next's router moves the history inside an insertion
-  // effect, where `currententrychange` fires synchronously, so the subscription only tells React
-  // after that phase (`subscribeNavigation`) and a render always reads the current index.
-  const [startIndex] = useState(() => navigationApi()?.currentEntry?.index ?? 0);
-  const depth = useSyncExternalStore(
-    subscribeNavigation,
-    () => {
-      const nav = navigationApi();
-      return nav === null ? 0 : Math.max(0, (nav.currentEntry?.index ?? startIndex) - startIndex);
-    },
-    () => 0,
-  );
-  // The slide of the last route change: its direction and a parity that restarts the animation
-  // when two pushes follow each other (the CSS animations are named by both).
-  const [slide, setSlide] = useState<{ direction: "push" | "pop"; n: number } | null>(null);
-  const lastRoute = useRef({ pathname, root });
-  // A history move the browser animated itself (a back swipe: `hasUAVisualTransition`, mobile app
-  // spec §4.4), keyed by the URL it landed on: the route change it causes swaps at once, so the
-  // page never animates twice. A later navigation changes the URL, so a gesture that changed no
-  // route never swallows the next slide.
-  const uaTransition = useRef<string | null>(null);
-  // The path a native strip tap went to (`transition: "none"`): its route change swaps at once.
-  const instantRoute = useRef<string | null>(null);
-  useEffect(() => {
-    const onPop = (e: PopStateEvent) => {
-      const animated = (e as PopStateEvent & { hasUAVisualTransition?: boolean })
-        .hasUAVisualTransition;
-      uaTransition.current = animated === true ? window.location.href : null;
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, []);
-  // The new route is in the DOM: a floating back waiting for it settles (its view transition then
-  // captures the new page; `goBack` in floating-bar.tsx).
-  useLayoutEffect(() => {
-    routeCommitted(pathname);
-  }, [pathname]);
-  useEffect(() => {
-    const last = lastRoute.current;
-    if (last.pathname === pathname) return;
-    lastRoute.current = { pathname, root };
-    // A view transition already animates this move (the back button: `data-cb-transition` on
-    // `<html>`, view-transition.ts): a CSS slide as well would run again once it ends, when the
-    // `animation: none` that holds it during the transition lifts (the page slid in twice).
-    const animated =
-      uaTransition.current === window.location.href ||
-      instantRoute.current === pathname ||
-      document.documentElement.dataset.cbTransition !== undefined;
-    uaTransition.current = null;
-    instantRoute.current = null;
-    // A pushed page slides in from the end edge and the way back to a chat surface slides back; a
-    // move between chat surfaces and a move already animated (by the browser or a view
-    // transition) do not.
-    setSlide((prev) =>
-      animated || (root && last.root)
-        ? null
-        : { direction: root ? "pop" : "push", n: ((prev?.n ?? 0) + 1) % 2 },
-    );
-  }, [pathname, root]);
+  const depth = useNavigationDepth();
+  const { slide, instantRoute } = useRouteSlide(pathname, root);
 
   // The native strip (mobile app spec §6.1, interaction model §10.2–10.4): native-strip.tsx.
   const onboardingChecklist = sidebar.context.kind === "work" ? checklist : undefined;
@@ -348,147 +225,35 @@ export function AppShell({
     },
   });
 
-  const openSteps = useCallback(() => {
-    stepsPushed.current = true;
-    window.history.pushState(window.history.state, "", "#steps");
-    setStepsOpen(true);
-  }, []);
-  const closeSteps = useCallback(() => {
-    // `#steps` was pushed by the button: its entry goes; a deep link to it just drops the hash
-    if (stepsPushed.current) {
-      stepsPushed.current = false;
-      window.history.back();
-    } else {
-      window.history.replaceState(window.history.state, "", window.location.pathname);
-      setStepsOpen(false);
-    }
-  }, []);
-
   const searchable = commands !== undefined;
-  // ⌘K opens the palette; ⌘\ / Ctrl+\ collapses or expands the sidebar on the expanded class and
-  // opens or closes the medium rail's drawer (maintainer decision 2026-11-22; the collapsed choice
-  // stays); compact has no sidebar. A ref keeps one listener for the latest state.
-  const collapseKey = useRef<(() => void) | null>(null);
-  collapseKey.current =
-    reference !== undefined
-      ? null
-      : sizeClass === "expanded"
-        ? () => setCollapsed(!collapsed)
-        : sizeClass === "medium"
-          ? () => setSidebarDrawerOpen((open) => !open)
-          : null;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
-      if (searchable && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setPaletteOpen(true);
-      } else if (e.key === "\\" && collapseKey.current) {
-        e.preventDefault();
-        collapseKey.current();
-      }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [searchable]);
+  useShellShortcuts(
+    searchable,
+    resolveCollapseHandler(
+      reference,
+      sizeClass,
+      () => setCollapsed(!collapsed),
+      () => setSidebarDrawerOpen((open) => !open),
+    ),
+    () => setPaletteOpen(true),
+  );
 
-  // iOS (Safari and the WebKit Chrome) scrolls the document to show a focused text field even though
-  // the shell never lets it scroll, and does not always scroll back when the keyboard closes: the
-  // head then sits off screen and cannot be tapped. Once the keyboard is closed (the visual
-  // viewport is the full window again; without visualViewport: no text field focused), put the
-  // document back at the top.
-  // iOS also keeps the layout viewport when the keyboard opens, so a composer pinned at the bottom
-  // sat behind it (spec §4.3): the keyboard's height over the shell's bottom is the shell's
-  // `--cb-keyboard-inset` (with `data-keyboard="open"`), which the conversation page lifts its
-  // column by. While the keyboard is open the document is not scrolled; the inset does the work.
   const shellRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    // Catalog shells stack down the page. Their distance below the viewport is not a keyboard.
-    if (reference !== undefined || shellRef.current?.closest("[data-ref-block]")) return;
-    const vv = window.visualViewport;
-    let frame = 0;
-    let settleTimer: ReturnType<typeof setTimeout> | undefined;
-    let lastInset = 0;
-    const update = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        if (vv) {
-          const shell = shellRef.current;
-          const inset = readShellKeyboardInset(vv, shell?.getBoundingClientRect());
-          if (shell) {
-            shell.style.setProperty("--cb-keyboard-inset", `${inset}px`);
-            // The root carries the state too: sheets portal to the body, outside the shell.
-            const root = document.documentElement;
-            root.style.setProperty("--cb-keyboard-inset", `${inset}px`);
-            if (inset > 0) root.dataset.keyboard = "open";
-            else delete root.dataset.keyboard;
-            if (inset !== lastInset) {
-              lastInset = inset;
-              // The inset stopped changing (the keyboard's animation ended): fields scroll into view.
-              clearTimeout(settleTimer);
-              settleTimer = setTimeout(
-                () => window.dispatchEvent(new Event(KEYBOARD_INSET_SETTLED_EVENT)),
-                INSET_SETTLE_MS,
-              );
-            }
-            if (inset > 0) shell.dataset.keyboard = "open";
-            else delete shell.dataset.keyboard;
-          }
-          if (vv.height < window.innerHeight - 120) return;
-        } else {
-          const active = document.activeElement;
-          if (
-            active instanceof HTMLElement &&
-            (active.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName))
-          )
-            return;
-        }
-        if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0);
-      });
-    };
-    // The visual viewport can resize one frame before the shell's 100dvh settles.
-    // Recheck only a changed inset, so an initial resize cannot reset document scroll.
-    const shell = shellRef.current;
-    const observer =
-      vv && shell && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => {
-            const rect = shell.getBoundingClientRect();
-            if (rect.height > 0 && readShellKeyboardInset(vv, rect) !== lastInset) update();
-          })
-        : null;
-    if (shell) observer?.observe(shell);
-    document.addEventListener("focusout", update);
-    vv?.addEventListener("resize", update);
-    vv?.addEventListener("scroll", update);
-    return () => {
-      observer?.disconnect();
-      cancelAnimationFrame(frame);
-      clearTimeout(settleTimer);
-      document.documentElement.style.removeProperty("--cb-keyboard-inset");
-      delete document.documentElement.dataset.keyboard;
-      document.removeEventListener("focusout", update);
-      vv?.removeEventListener("resize", update);
-      vv?.removeEventListener("scroll", update);
-    };
-  }, [reference]);
+  useShellKeyboardInset(shellRef, reference);
 
   // The floating row's leading control (spec §4.6): the setup frame's steps (back while they are
   // open), back on a pushed page, else the menu button where there is a drawer.
-  const back =
-    setup !== null && stepsOpen
-      ? closeSteps
-      : (page.onBack ??
-        (pushedPage && setup === null
-          ? backTarget(page.path ?? [], depth > 0, pathname)
-          : undefined));
-  const lead: FloatingLead | undefined =
-    back !== undefined
-      ? { kind: "back", target: back }
-      : setup !== null
-        ? { kind: "steps", onOpen: openSteps }
-        : drawer
-          ? { kind: "menu", onOpen: () => setDrawerOpen(true), badge: drawer.menuBadge }
-          : undefined;
+  const lead = resolveFloatingLead({
+    inSetup,
+    stepsOpen,
+    closeSteps,
+    openSteps,
+    page,
+    pushedPage,
+    depth,
+    pathname,
+    drawer,
+    onOpenDrawer: () => setDrawerOpen(true),
+  });
   // The trailing "…" (responsive system spec §2.5): the page's menu, then the head's actions.
   const overflow = joinOverflow(
     page.menu ?? menu ?? [],
@@ -498,35 +263,38 @@ export function AppShell({
       handoff === true,
     ),
   );
-  const Link = useDesignLink();
-  const webPath = !surface && !nativeNav && shellKind !== "desktop";
-  const segments = page.path?.slice(-2) ?? [];
-  const titleAway = page.titleAway === true && page.title !== undefined;
-  // The collapsed sidebar's expand button in the desktop's top row (desktop client spec §7.3):
-  // drawn inside a desktop shell while the person has collapsed the sidebar on the expanded class
-  // (the medium rail cannot expand); CSS shows it only where the window controls reach past the
-  // rail, and hides the rail's own expand button then.
-  const topRowToggle =
-    shellKind === "desktop" && collapsed && reference === undefined && sizeClass === "expanded";
-  // The medium rail's sidebar toggle in the same place (maintainer decision 2026-11-21): it opens
-  // the full sidebar as a drawer below the band; CSS shows it where the rail drops below the band,
-  // and hides the rail's own toggle then.
-  const topRowDrawerToggle =
-    shellKind === "desktop" && reference === undefined && sizeClass === "medium";
+  const {
+    webPath,
+    segments,
+    titleAway,
+    topRowToggle,
+    topRowDrawerToggle,
+    showFloatingMenu,
+    showBandSearch,
+  } = computeAppShellFlags({
+    surface,
+    nativeNav,
+    shellKind,
+    page,
+    collapsed,
+    reference,
+    sizeClass,
+    drawer,
+    lead,
+    inSetup,
+    searchable,
+  });
 
-  const pageBody = desktopOnly ? (
-    // The server and the hydrating render draw both (CSS shows one in the native touch
-    // query); once the handoff is known only the one that applies is mounted.
-    <>
-      {handoff === false ? null : (
-        <div className="cb-desktop-only-notice" data-part="desktop-only-gate">
-          <DesktopOnlyNotice {...desktopOnly} />
-        </div>
-      )}
-      {handoff === true ? null : <div className="cb-desktop-only-page">{children}</div>}
-    </>
-  ) : (
-    children
+  const pageBody = (
+    <AppShellPageBody
+      desktopOnly={desktopOnly}
+      handoff={handoff}
+      setup={setup}
+      stepsOpen={stepsOpen}
+      activeNav={sidebar.activeNav}
+    >
+      {children}
+    </AppShellPageBody>
   );
   return (
     <ShellPageContext.Provider value={registerPage}>
@@ -547,31 +315,13 @@ export function AppShell({
         <a className="cb-skip-link" href={`#${mainId}`}>
           {t("shell.skipToContent")}
         </a>
-        {topRowToggle ? (
-          <div className="cb-shell-rail-toggle">
-            <Tooltip content={`${t("sidebar.expand")} ${COLLAPSE_SHORTCUT}`}>
-              <IconButton
-                label={t("sidebar.expand")}
-                icon={<Icon name="panel-left" />}
-                part="top-row-expand-toggle"
-                onClick={() => setCollapsed(false)}
-              />
-            </Tooltip>
-          </div>
-        ) : topRowDrawerToggle ? (
-          <div className="cb-shell-rail-toggle">
-            <Tooltip content={`${t("sidebar.show")} ${COLLAPSE_SHORTCUT}`}>
-              <IconButton
-                label={t("sidebar.show")}
-                icon={<Icon name="panel-left" />}
-                part="top-row-drawer-toggle"
-                aria-expanded={sidebarDrawerOpen}
-                aria-haspopup="dialog"
-                onClick={() => setSidebarDrawerOpen((open) => !open)}
-              />
-            </Tooltip>
-          </div>
-        ) : null}
+        <TopRowSidebarToggle
+          topRowToggle={topRowToggle}
+          topRowDrawerToggle={topRowDrawerToggle}
+          sidebarDrawerOpen={sidebarDrawerOpen}
+          onExpand={() => setCollapsed(false)}
+          onToggleDrawer={() => setSidebarDrawerOpen((open) => !open)}
+        />
         {banner ? (
           <div className="cb-shell-banner" data-part="shell-banner">
             {banner}
@@ -602,47 +352,14 @@ export function AppShell({
               lead={lead}
               title={titleAway ? page.title : undefined}
               trailing={
-                <>
-                  {webPath ? (
-                    <div className="cb-web-path" data-part="web-path">
-                      {drawer && lead?.kind === "back" && !page.onBack && setup === null ? (
-                        <IconButton
-                          label={t("shell.menu")}
-                          icon={<Icon name="panel-left" />}
-                          onClick={() => setDrawerOpen(true)}
-                        />
-                      ) : null}
-                      {segments.map((part, index) => (
-                        // biome-ignore lint/suspicious/noArrayIndexKey: breadcrumb positions repeat across paths
-                        <span key={index}>
-                          {index > 0 ? <span aria-hidden="true"> / </span> : null}
-                          {part.href && index < segments.length - 1 ? (
-                            <Link href={part.href}>{part.label}</Link>
-                          ) : (
-                            part.label
-                          )}
-                        </span>
-                      ))}
-                      {segments.length === 0 ? page.title : null}
-                    </div>
-                  ) : null}
-                  {overflow.length > 0 ? (
-                    <ConvMenu
-                      label={t("shell.moreActions")}
-                      align="end"
-                      size="touch"
-                      sideOffset={2}
-                      entries={overflow}
-                      trigger={
-                        <IconButton
-                          part="more"
-                          label={t("shell.moreActions")}
-                          icon={<Icon name="more-horizontal" />}
-                        />
-                      }
-                    />
-                  ) : null}
-                </>
+                <FloatingBarTrailing
+                  webPath={webPath}
+                  showMenuButton={showFloatingMenu}
+                  segments={segments}
+                  pageTitle={page.title}
+                  overflow={overflow}
+                  onOpenDrawer={() => setDrawerOpen(true)}
+                />
               }
             />
           </div>
@@ -653,20 +370,7 @@ export function AppShell({
             // The slide of the last push or pop (compact only, none under reduced motion).
             data-nav={slide ? `${slide.direction}-${slide.n}` : undefined}
           >
-            {setup !== null ? (
-              <>
-                <div className="cb-setup-body" data-steps-open={stepsOpen ? "true" : "false"}>
-                  {pageBody}
-                </div>
-                {stepsOpen ? (
-                  <div className="cb-setup-steps-page" data-open="true">
-                    <SetupSteps home={setup.home} steps={setup.steps} current={sidebar.activeNav} />
-                  </div>
-                ) : null}
-              </>
-            ) : (
-              pageBody
-            )}
+            {pageBody}
           </main>
         </div>
         {/* The ground band's search field (desktop shell, maintainer decision 2026-11-28): CSS
@@ -675,10 +379,105 @@ export function AppShell({
             later (the paper's gutter, a head's filler under the field) would take its clicks
             (#1120). The keyboard reaches it after the page, as the window's top row; ⌘K / Ctrl+K
             opens the palette from anywhere. */}
-        {searchable && shellKind === "desktop" && reference === undefined ? (
-          <BandSearch onOpen={() => setPaletteOpen(true)} />
-        ) : null}
+        {showBandSearch ? <BandSearch onOpen={() => setPaletteOpen(true)} /> : null}
       </div>
+      <AppShellOverlays
+        drawer={drawer}
+        nativeDrawer={nativeDrawer}
+        sidebar={sidebar}
+        drawerOpen={drawerOpen}
+        setDrawerOpen={setDrawerOpen}
+        pathname={pathname}
+        onNavigate={onNavigate}
+        onboardingChecklist={onboardingChecklist}
+        nativeNav={nativeNav}
+        searchable={searchable}
+        setPaletteOpen={setPaletteOpen}
+        stripAccountSheet={stripAccountSheet}
+        commands={commands}
+        paletteOpen={paletteOpen}
+      />
+    </ShellPageContext.Provider>
+  );
+}
+
+function AppShellPageBody({
+  desktopOnly,
+  handoff,
+  setup,
+  stepsOpen,
+  activeNav,
+  children,
+}: {
+  desktopOnly: DesktopOnlyNoticeProps | undefined;
+  handoff: boolean | null;
+  setup: Extract<SidebarProps["context"], { kind: "setup" }> | null;
+  stepsOpen: boolean;
+  activeNav: SidebarProps["activeNav"];
+  children: ReactNode;
+}) {
+  const gated = desktopOnly ? (
+    // The server and the hydrating render draw both (CSS shows one in the native touch
+    // query); once the handoff is known only the one that applies is mounted.
+    <>
+      {handoff === false ? null : (
+        <div className="cb-desktop-only-notice" data-part="desktop-only-gate">
+          <DesktopOnlyNotice {...desktopOnly} />
+        </div>
+      )}
+      {handoff === true ? null : <div className="cb-desktop-only-page">{children}</div>}
+    </>
+  ) : (
+    children
+  );
+  if (setup === null) return <>{gated}</>;
+  return (
+    <>
+      <div className="cb-setup-body" data-steps-open={stepsOpen ? "true" : "false"}>
+        {gated}
+      </div>
+      {stepsOpen ? (
+        <div className="cb-setup-steps-page" data-open="true">
+          <SetupSteps home={setup.home} steps={setup.steps} current={activeNav} />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function AppShellOverlays({
+  drawer,
+  nativeDrawer,
+  sidebar,
+  drawerOpen,
+  setDrawerOpen,
+  pathname,
+  onNavigate,
+  onboardingChecklist,
+  nativeNav,
+  searchable,
+  setPaletteOpen,
+  stripAccountSheet,
+  commands,
+  paletteOpen,
+}: {
+  drawer: DrawerNavData | undefined;
+  nativeDrawer: boolean;
+  sidebar: AppShellProps["sidebar"];
+  drawerOpen: boolean;
+  setDrawerOpen: (open: boolean) => void;
+  pathname: string | undefined;
+  onNavigate: AppShellProps["onNavigate"];
+  onboardingChecklist: OnboardingChecklistProps | undefined;
+  nativeNav: NativeNavHandle | undefined;
+  searchable: boolean;
+  setPaletteOpen: (open: boolean) => void;
+  stripAccountSheet: ReactNode;
+  commands: CommandGroup[] | undefined;
+  paletteOpen: boolean;
+}) {
+  return (
+    <>
       {drawer ? (
         <CompactDrawer
           native={nativeDrawer}
@@ -697,7 +496,72 @@ export function AppShell({
       {commands ? (
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} groups={commands} />
       ) : null}
-    </ShellPageContext.Provider>
+    </>
+  );
+}
+
+function computeAppShellFlags({
+  surface,
+  nativeNav,
+  shellKind,
+  page,
+  collapsed,
+  reference,
+  sizeClass,
+  drawer,
+  lead,
+  inSetup,
+  searchable,
+}: {
+  surface: boolean;
+  nativeNav: NativeNavHandle | undefined;
+  shellKind: string | null;
+  page: ShellPage;
+  collapsed: boolean;
+  reference: AppShellProps["reference"];
+  sizeClass: ReturnType<typeof useSizeClass>;
+  drawer: DrawerNavData | undefined;
+  lead: ReturnType<typeof resolveFloatingLead>;
+  inSetup: boolean;
+  searchable: boolean;
+}) {
+  const isDesktopUnref = shellKind === "desktop" && reference === undefined;
+  return {
+    webPath: !surface && !nativeNav && shellKind !== "desktop",
+    segments: page.path?.slice(-2) ?? [],
+    titleAway: page.titleAway === true && page.title !== undefined,
+    topRowToggle: isDesktopUnref && collapsed && sizeClass === "expanded",
+    topRowDrawerToggle: isDesktopUnref && sizeClass === "medium",
+    showFloatingMenu: Boolean(drawer && lead?.kind === "back" && !page.onBack && !inSetup),
+    showBandSearch: searchable && isDesktopUnref,
+  };
+}
+
+function useShellPageRegistry() {
+  const [pages, setPages] = useState<ReadonlyMap<symbol, { page: ShellPage; layer: number }>>(
+    () => new Map(),
+  );
+  const registerPage = useCallback((id: symbol, page: ShellPage | null, layer = 0) => {
+    setPages((prev) => {
+      const next = new Map(prev);
+      if (page === null) next.delete(id);
+      else next.set(id, { page, layer });
+      return next;
+    });
+  }, []);
+  const page = useMemo(() => mergeShellPages(pages), [pages]);
+  return { page, registerPage };
+}
+
+function useNavigationDepth(): number {
+  const [startIndex] = useState(() => navigationApi()?.currentEntry?.index ?? 0);
+  return useSyncExternalStore(
+    subscribeNavigation,
+    () => {
+      const nav = navigationApi();
+      return nav === null ? 0 : Math.max(0, (nav.currentEntry?.index ?? startIndex) - startIndex);
+    },
+    () => 0,
   );
 }
 

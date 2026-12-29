@@ -273,6 +273,84 @@ function propsOf(fn: Node): Props {
   return props;
 }
 
+function forEachAstChild(n: Node, fn: (child: Node) => void): void {
+  for (const [k, v] of Object.entries(n)) {
+    if (k === "type" || k === "start" || k === "end") continue;
+    if (Array.isArray(v)) {
+      for (const x of v) if (isNode(x)) fn(x);
+    } else if (isNode(v)) {
+      fn(v);
+    }
+  }
+}
+
+function recordNamedFunction(info: FileInfo, name: string, fn: Node): void {
+  info.functions.set(name, fn);
+  if (isCapitalized(name)) info.local.set(name, fn);
+}
+
+function readImportStatement(st: Node, file: string, webSrcDir: string, info: FileInfo): void {
+  const spec = String((st.source as Node).value);
+  const target = spec === DESIGN_PKG ? DESIGN_PKG : resolveModule(spec, file, webSrcDir);
+  if (target === undefined) return;
+  for (const sp of (st.specifiers as Node[]) ?? []) {
+    if (sp.importKind === "type") continue;
+    const local = (sp.local as Node).name as string;
+    let imported: string | undefined;
+    if (sp.type === "ImportSpecifier") {
+      const im = sp.imported as Node;
+      imported = String(im.name ?? im.value);
+    } else if (sp.type === "ImportDefaultSpecifier") {
+      imported = "default";
+    }
+    if (imported === undefined) continue;
+    if (target === DESIGN_PKG) info.design.set(local, imported);
+    else info.imported.set(local, [target, imported]);
+  }
+}
+
+function readReexportStatement(st: Node, file: string, webSrcDir: string, info: FileInfo): void {
+  const from = resolveModule(String((st.source as Node).value), file, webSrcDir);
+  if (!from) return;
+  if (st.type === "ExportAllDeclaration") {
+    info.reexports.push({ from });
+    return;
+  }
+  for (const sp of (st.specifiers as Node[]) ?? []) {
+    const loc = sp.local as Node;
+    const ex = sp.exported as Node;
+    info.reexports.push({
+      from,
+      local: String(loc.name ?? loc.value),
+      name: String(ex.name ?? ex.value),
+    });
+  }
+}
+
+function readTopLevelDecl(decl: Node | null, info: FileInfo): void {
+  if (decl?.type === "FunctionDeclaration" && decl.id) {
+    recordNamedFunction(info, (decl.id as Node).name as string, decl);
+  } else if (decl?.type === "VariableDeclaration") {
+    for (const d of (decl.declarations as Node[]) ?? []) {
+      const id = d.id as Node;
+      const fn = functionOf(d.init as Node | null);
+      if (id.type === "Identifier" && fn) recordNamedFunction(info, id.name as string, fn);
+    }
+  }
+}
+
+function readDefaultExport(st: Node, info: FileInfo): string | undefined {
+  const d = st.declaration as Node;
+  const fn = functionOf(d);
+  if (fn) {
+    info.defaultExport = fn;
+    const id = d.id as Node | undefined;
+    if (id?.name) recordNamedFunction(info, id.name as string, fn);
+    return undefined;
+  }
+  return d.type === "Identifier" ? (d.name as string) : undefined;
+}
+
 export class BoxReader {
   private files = new Map<string, FileInfo | null>();
   private traits = new Map<string, Traits>();
@@ -303,68 +381,17 @@ export class BoxReader {
     let deferredDefault: string | undefined;
     for (const st of (parsed.program.body as Node[] | undefined) ?? []) {
       if (st.type === "ImportDeclaration" && st.importKind !== "type") {
-        const spec = String((st.source as Node).value);
-        const target = spec === DESIGN_PKG ? DESIGN_PKG : resolveModule(spec, file, this.webSrcDir);
-        if (target === undefined) continue;
-        for (const sp of (st.specifiers as Node[]) ?? []) {
-          if (sp.importKind === "type") continue;
-          const local = (sp.local as Node).name as string;
-          let imported: string | undefined;
-          if (sp.type === "ImportSpecifier") {
-            const im = sp.imported as Node;
-            imported = String(im.name ?? im.value);
-          } else if (sp.type === "ImportDefaultSpecifier") imported = "default";
-          if (imported === undefined) continue;
-          if (target === DESIGN_PKG) info.design.set(local, imported);
-          else info.imported.set(local, [target, imported]);
-        }
-        continue;
-      }
-      if (st.type === "ExportAllDeclaration" && st.source) {
-        const from = resolveModule(String((st.source as Node).value), file, this.webSrcDir);
-        if (from) info.reexports.push({ from });
-        continue;
-      }
-      if (st.type === "ExportNamedDeclaration" && st.source) {
-        const from = resolveModule(String((st.source as Node).value), file, this.webSrcDir);
-        if (!from) continue;
-        for (const sp of (st.specifiers as Node[]) ?? []) {
-          const loc = sp.local as Node;
-          const ex = sp.exported as Node;
-          info.reexports.push({
-            from,
-            local: String(loc.name ?? loc.value),
-            name: String(ex.name ?? ex.value),
-          });
-        }
-        continue;
-      }
-      if (st.type === "ExportDefaultDeclaration") {
-        const d = st.declaration as Node;
-        const fn = functionOf(d);
-        if (fn) {
-          info.defaultExport = fn;
-          const id = d.id as Node | undefined;
-          if (id?.name) {
-            info.functions.set(id.name as string, fn);
-            if (isCapitalized(id.name as string)) info.local.set(id.name as string, fn);
-          }
-        } else if (d.type === "Identifier") deferredDefault = d.name as string;
-        continue;
-      }
-      const decl = st.type === "ExportNamedDeclaration" ? (st.declaration as Node | null) : st;
-      if (decl?.type === "FunctionDeclaration" && decl.id) {
-        const name = (decl.id as Node).name as string;
-        info.functions.set(name, decl);
-        if (isCapitalized(name)) info.local.set(name, decl);
-      } else if (decl?.type === "VariableDeclaration") {
-        for (const d of (decl.declarations as Node[]) ?? []) {
-          const id = d.id as Node;
-          const fn = functionOf(d.init as Node | null);
-          if (id.type !== "Identifier" || !fn) continue;
-          info.functions.set(id.name as string, fn);
-          if (isCapitalized(id.name as string)) info.local.set(id.name as string, fn);
-        }
+        readImportStatement(st, file, this.webSrcDir, info);
+      } else if (
+        (st.type === "ExportAllDeclaration" || st.type === "ExportNamedDeclaration") &&
+        st.source
+      ) {
+        readReexportStatement(st, file, this.webSrcDir, info);
+      } else if (st.type === "ExportDefaultDeclaration") {
+        deferredDefault = readDefaultExport(st, info) ?? deferredDefault;
+      } else {
+        const decl = st.type === "ExportNamedDeclaration" ? (st.declaration as Node | null) : st;
+        readTopLevelDecl(decl, info);
       }
     }
     if (deferredDefault !== undefined) {
@@ -376,6 +403,34 @@ export class BoxReader {
     return info;
   }
 
+  private recordNodeBindings(
+    n: Node,
+    scope: [number, number],
+    inner: [number, number],
+    add: (b: Binding) => void,
+  ): void {
+    if (n.type === "VariableDeclarator") {
+      const id = n.id as Node;
+      if (id.type === "Identifier") add({ name: id.name as string, kind: "const", node: n, scope });
+      if (id.type === "ObjectPattern") {
+        for (const p of (id.properties as Node[]) ?? []) {
+          const v = p.type === "Property" ? (p.value as Node) : undefined;
+          if (v?.type === "Identifier") {
+            add({ name: v.name as string, kind: "destructure", node: n, scope });
+          }
+        }
+      }
+    }
+    if (n.type === "FunctionDeclaration" && n.id) {
+      add({ name: (n.id as Node).name as string, kind: "function", node: n, scope });
+    }
+    if (FUNCTIONS.has(n.type)) {
+      for (const name of patternNames((n.params as Node[] | undefined) ?? [])) {
+        add({ name, kind: "param", node: n, scope: inner });
+      }
+    }
+  }
+
   /** Every declarator and function declaration of the file, with its innermost function scope. */
   private collectBindings(info: FileInfo): void {
     const add = (b: Binding) => {
@@ -385,29 +440,9 @@ export class BoxReader {
     };
     const program = info.parsed.program;
     const visit = (n: Node, scope: [number, number]) => {
-      if (n.type === "VariableDeclarator") {
-        const id = n.id as Node;
-        if (id.type === "Identifier")
-          add({ name: id.name as string, kind: "const", node: n, scope });
-        if (id.type === "ObjectPattern")
-          for (const p of (id.properties as Node[]) ?? []) {
-            const v = p.type === "Property" ? (p.value as Node) : undefined;
-            if (v?.type === "Identifier")
-              add({ name: v.name as string, kind: "destructure", node: n, scope });
-          }
-      }
-      if (n.type === "FunctionDeclaration" && n.id)
-        add({ name: (n.id as Node).name as string, kind: "function", node: n, scope });
       const inner: [number, number] = FUNCTIONS.has(n.type) ? [n.start, n.end] : scope;
-      if (FUNCTIONS.has(n.type))
-        for (const name of patternNames((n.params as Node[] | undefined) ?? []))
-          add({ name, kind: "param", node: n, scope: inner });
-      for (const [k, v] of Object.entries(n)) {
-        if (k === "type" || k === "start" || k === "end") continue;
-        if (Array.isArray(v)) {
-          for (const x of v) if (isNode(x)) visit(x, inner);
-        } else if (isNode(v)) visit(v, inner);
-      }
+      this.recordNodeBindings(n, scope, inner, add);
+      forEachAstChild(n, (x) => visit(x, inner));
     };
     visit(program, [program.start, program.end]);
   }
@@ -483,8 +518,7 @@ export class BoxReader {
   private hookReturnOf(hook: Located, info: FileInfo, key: string): Located | undefined {
     let found: Located | undefined;
     const visit = (n: Node) => {
-      if (found) return;
-      if (n !== hook.node && FUNCTIONS.has(n.type)) return;
+      if (found || (n !== hook.node && FUNCTIONS.has(n.type))) return;
       if (
         n.type === "ReturnStatement" &&
         (n.argument as Node | null)?.type === "ObjectExpression"
@@ -498,12 +532,7 @@ export class BoxReader {
               : { node: v, file: hook.file };
         }
       }
-      for (const [k, v] of Object.entries(n)) {
-        if (k === "type" || k === "start" || k === "end") continue;
-        if (Array.isArray(v)) {
-          for (const x of v) if (isNode(x)) visit(x);
-        } else if (isNode(v)) visit(v);
-      }
+      forEachAstChild(n, visit);
     };
     visit(hook.node);
     return found;
@@ -631,6 +660,39 @@ export class BoxReader {
         walkInto(v, box, portal, ground);
       }
     };
+    const applyDesignElement = (
+      design: string,
+      n: Node,
+      box: Box,
+      portal: boolean,
+      ground: boolean,
+    ): { next: Box; nextPortal: boolean; nextGround: boolean } => {
+      if (BOXED.has(design)) {
+        if (box && ALLOWED[design]?.outer !== box.name) report?.(design, box.name, n, "");
+        merge({ boxed: [design] }, portal, ground);
+      }
+      if (design === "DataTable") {
+        if (box?.name === "FormSection" && !box.flush) report?.("DataTable", box.name, n, "");
+        merge({ table: true }, portal, ground);
+      }
+      if (FRAMED.has(design) && box && attrTrue(n, "framed")) {
+        report?.(design, box.name, n, " (framed)");
+      }
+      let next = OUTER.has(design) ? { name: design, flush: attrTrue(n, "flush") } : box;
+      let nextPortal = portal;
+      let nextGround = ground;
+      if (PORTALS.has(design)) {
+        nextPortal = true;
+        if (!OUTER.has(design)) next = null;
+      }
+      // a pane or a ground grid starts again on the page ground: what it holds (a followed
+      // component's Card too) is not inside the box the component is drawn in
+      if (PANES.has(design) || GROUND.has(design)) {
+        next = null;
+        nextGround = true;
+      }
+      return { next, nextPortal, nextGround };
+    };
     const element = (n: Node, box: Box, portal: boolean, ground: boolean) => {
       const name = elementName(n);
       let next = box;
@@ -640,27 +702,7 @@ export class BoxReader {
       if (name !== undefined) {
         const design = info.design.get(name);
         if (design !== undefined) {
-          if (BOXED.has(design)) {
-            if (box && ALLOWED[design]?.outer !== box.name) report?.(design, box.name, n, "");
-            merge({ boxed: [design] }, portal, ground);
-          }
-          if (design === "DataTable") {
-            if (box?.name === "FormSection" && !box.flush) report?.("DataTable", box.name, n, "");
-            merge({ table: true }, portal, ground);
-          }
-          if (FRAMED.has(design) && box && attrTrue(n, "framed"))
-            report?.(design, box.name, n, " (framed)");
-          if (OUTER.has(design)) next = { name: design, flush: attrTrue(n, "flush") };
-          if (PORTALS.has(design)) {
-            nextPortal = true;
-            if (!OUTER.has(design)) next = null;
-          }
-          // a pane or a ground grid starts again on the page ground: what it holds (a followed
-          // component's Card too) is not inside the box the component is drawn in
-          if (PANES.has(design) || GROUND.has(design)) {
-            next = null;
-            nextGround = true;
-          }
+          ({ next, nextPortal, nextGround } = applyDesignElement(design, n, box, portal, ground));
         } else if (isCapitalized(name)) {
           const c = this.componentFor(file, name);
           if (c) {

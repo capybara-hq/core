@@ -408,6 +408,37 @@ export class CallbackScheduler {
     }
   }
 
+  private expiryReason(
+    principal: string,
+    permit: boolean,
+  ): "principal_limit" | "read_quota" | "queue_timeout" {
+    if (this.overPermits(principal, permit)) return "principal_limit";
+    if (!permit && this.readsTotal >= this.readQuota) return "read_quota";
+    return "queue_timeout";
+  }
+
+  private stepQueue(queue: string, now: number): boolean {
+    const waiter = this.queues.get(queue)?.[0];
+    if (!waiter) return false;
+    const { principal } = waiter;
+    if (now >= waiter.expiresAt) {
+      this.remove(waiter);
+      // Attributed to the permits when they, not the rate, still hold the principal back.
+      waiter.reject(new CallbackRefusal(this.expiryReason(principal, waiter.permit)));
+      return true;
+    }
+    if (!this.allowed(principal, waiter.permit)) return false;
+    this.remove(waiter);
+    // The served principal moves to the back, so the next turn starts with the one after it.
+    const rest = this.queues.get(queue);
+    if (rest) {
+      this.queues.delete(queue);
+      this.queues.set(queue, rest);
+    }
+    waiter.resolve(this.dispatch(principal, now - waiter.queuedAt, waiter.permit));
+    return true;
+  }
+
   /** Dispatches queued callbacks round robin by principal while the window allows. */
   private drain(now: number): void {
     this.saturation.advance(now);
@@ -415,34 +446,7 @@ export class CallbackScheduler {
     while (this.queued > 0 && progress) {
       progress = false;
       for (const queue of [...this.queues.keys()]) {
-        const waiter = this.queues.get(queue)?.[0];
-        if (!waiter) continue;
-        const { principal } = waiter;
-        if (now >= waiter.expiresAt) {
-          this.remove(waiter);
-          // Attributed to the permits when they, not the rate, still hold the principal back.
-          waiter.reject(
-            new CallbackRefusal(
-              this.overPermits(principal, waiter.permit)
-                ? "principal_limit"
-                : !waiter.permit && this.readsTotal >= this.readQuota
-                  ? "read_quota"
-                  : "queue_timeout",
-            ),
-          );
-          progress = true;
-          continue;
-        }
-        if (!this.allowed(principal, waiter.permit)) continue;
-        this.remove(waiter);
-        // The served principal moves to the back, so the next turn starts with the one after it.
-        const rest = this.queues.get(queue);
-        if (rest) {
-          this.queues.delete(queue);
-          this.queues.set(queue, rest);
-        }
-        waiter.resolve(this.dispatch(principal, now - waiter.queuedAt, waiter.permit));
-        progress = true;
+        if (this.stepQueue(queue, now)) progress = true;
       }
     }
     this.arm();

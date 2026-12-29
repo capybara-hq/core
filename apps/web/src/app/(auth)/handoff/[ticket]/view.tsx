@@ -135,12 +135,9 @@ export default function HandoffView({ ticket }: { ticket: string }) {
   }
   const code = codeOf(failure);
   const mismatch = code === "handoff.account_mismatch";
-  const title =
-    code === "handoff.invalid"
-      ? t("invalidTitle")
-      : mismatch
-        ? t("mismatchTitle")
-        : t("failedTitle");
+  let title = t("failedTitle");
+  if (code === "handoff.invalid") title = t("invalidTitle");
+  else if (mismatch) title = t("mismatchTitle");
   // the ticket's own errors already say to go back to the app
   const ownCopy = code?.startsWith("handoff.") === true;
   const retryable = !isFinal(failure) && failure !== BAD_LOCATION;

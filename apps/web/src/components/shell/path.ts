@@ -117,12 +117,10 @@ export function buildPagePath(
     org: "Workspace",
   },
 ): PathSegment[] {
-  const first: PathSegment =
-    scope === "home"
-      ? { label: labels.home, href: ACCOUNT_HOME }
-      : scope === "admin"
-        ? { label: labels.admin, href: "/admin" }
-        : { label: orgName ?? labels.org, href: HOME_PATH };
+  let first: PathSegment;
+  if (scope === "home") first = { label: labels.home, href: ACCOUNT_HOME };
+  else if (scope === "admin") first = { label: labels.admin, href: "/admin" };
+  else first = { label: orgName ?? labels.org, href: HOME_PATH };
   return [first, ...rest];
 }
 
@@ -307,7 +305,9 @@ export function isAppPage(parts: readonly string[]): boolean {
  */
 export function routeSegments(pathname: string): { scope: PathScope; rest: PathSegment[] } {
   const parts = pathname.split("/").filter((p) => p !== "");
-  const scope = parts[0] === "admin" ? "admin" : parts[0] === "account" ? "home" : "org";
+  let scope: PathScope = "org";
+  if (parts[0] === "admin") scope = "admin";
+  else if (parts[0] === "account") scope = "home";
   const offset = scope === "org" ? 0 : 1;
   const rest = parts.slice(offset).map((raw, i, all): PathSegment => {
     let label = raw;

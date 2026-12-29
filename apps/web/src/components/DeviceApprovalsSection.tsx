@@ -51,6 +51,47 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
   });
   if (read.isError && refused(read.error)) return null;
   const items = read.data?.items;
+  function renderBody() {
+    if (read.isError && items === undefined) {
+      return (
+        <Stack gap={8}>
+          <FormError message={t("loadFailed")} />
+          <div>
+            <Button density="dense" onClick={() => void read.refetch()}>
+              {t("retry")}
+            </Button>
+          </div>
+        </Stack>
+      );
+    }
+    if (items === undefined) return null;
+    return (
+      <Subsection title={t("label")}>
+        {items.length === 0 ? (
+          <Text tone="muted">{t("empty")}</Text>
+        ) : (
+          <ItemList
+            label={t("label")}
+            rows={items.map((h) => ({
+              id: h.id,
+              title: h.host,
+              meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
+              actions: (
+                <Button
+                  density="dense"
+                  aria-label={t("revokeLabel", { host: h.host })}
+                  onClick={() => setRevoking(h)}
+                >
+                  {t("revoke")}
+                </Button>
+              ),
+            }))}
+          />
+        )}
+      </Subsection>
+    );
+  }
+
   return (
     <FormSection
       id="approvals"
@@ -60,40 +101,7 @@ export function DeviceApprovalsSection({ orgId, device }: { orgId: string; devic
         ? { loading: { items: [{ lines: 2, buttons: 1 }] } }
         : {})}
     >
-      {read.isError && items === undefined ? (
-        <Stack gap={8}>
-          <FormError message={t("loadFailed")} />
-          <div>
-            <Button density="dense" onClick={() => void read.refetch()}>
-              {t("retry")}
-            </Button>
-          </div>
-        </Stack>
-      ) : items === undefined ? null : (
-        <Subsection title={t("label")}>
-          {items.length === 0 ? (
-            <Text tone="muted">{t("empty")}</Text>
-          ) : (
-            <ItemList
-              label={t("label")}
-              rows={items.map((h) => ({
-                id: h.id,
-                title: h.host,
-                meta: t("approvedAt", { at: formatDateTime(h.createdAt, "full", zone) }),
-                actions: (
-                  <Button
-                    density="dense"
-                    aria-label={t("revokeLabel", { host: h.host })}
-                    onClick={() => setRevoking(h)}
-                  >
-                    {t("revoke")}
-                  </Button>
-                ),
-              }))}
-            />
-          )}
-        </Subsection>
-      )}
+      {renderBody()}
       <DangerConfirm
         open={revoking !== null}
         onOpenChange={(open) => {

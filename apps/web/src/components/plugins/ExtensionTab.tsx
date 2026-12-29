@@ -234,16 +234,12 @@ export const pluginHrefOf = (e: Pick<OrgExtension, "catalogItem">): string =>
 /** Where an org extension is available, in the reader's words. */
 export function useExtensionAvailability(): (e: OrgExtension) => string {
   const t = useTranslations("plugins.availability");
-  return (e) =>
-    e.required === true
-      ? t("required")
-      : e.catalogItem == null
-        ? t("deployment")
-        : e.switchable === false
-          ? t("builtin")
-          : e.catalogItem.scope === "all"
-            ? t("all")
-            : t("choice");
+  return (e) => {
+    if (e.required === true) return t("required");
+    if (e.catalogItem == null) return t("deployment");
+    if (e.switchable === false) return t("builtin");
+    return e.catalogItem.scope === "all" ? t("all") : t("choice");
+  };
 }
 
 /** The extension's capabilities in the reader's words. */
@@ -573,32 +569,37 @@ function MemberChannelPanel({
   const canConnect = settings !== undefined && membersConnectChannels(settings);
   const agentName = (id: string) =>
     agents.data?.agents.find((a) => a.id === id)?.definition.name ?? id;
-  const stateOf = (c: (typeof mine)[number]) =>
-    c.status === "disabled"
-      ? tc("status.disabled")
-      : channelFailing(c)
-        ? tc("status.error")
-        : tc("status.active");
+  const stateOf = (c: (typeof mine)[number]) => {
+    if (c.status === "disabled") return tc("status.disabled");
+    if (channelFailing(c)) return tc("status.error");
+    return tc("status.active");
+  };
+  let channelContent: ReactNode;
+  if (channels.data === undefined) {
+    channelContent = <Skeleton rows={2} />;
+  } else if (mine.length === 0) {
+    channelContent = (
+      <Text variant="prose" tone="muted">
+        {tx("noConnections", { name: parts.label })}
+      </Text>
+    );
+  } else {
+    channelContent = (
+      <KeyValue
+        keyWidth="10ch"
+        rows={mine.map((c) => ({
+          k: c.name,
+          v: t("boundTo", {
+            agent: c.agentId === null ? "—" : agentName(c.agentId),
+            state: stateOf(c),
+          }),
+        }))}
+      />
+    );
+  }
   return (
     <CapabilityFrame parts={parts}>
-      {channels.data === undefined ? (
-        <Skeleton rows={2} />
-      ) : mine.length === 0 ? (
-        <Text variant="prose" tone="muted">
-          {tx("noConnections", { name: parts.label })}
-        </Text>
-      ) : (
-        <KeyValue
-          keyWidth="10ch"
-          rows={mine.map((c) => ({
-            k: c.name,
-            v: t("boundTo", {
-              agent: c.agentId === null ? "—" : agentName(c.agentId),
-              state: stateOf(c),
-            }),
-          }))}
-        />
-      )}
+      {channelContent}
       {canConnect && (
         <Text variant="prose" tone="muted">
           {tx("channels")}
@@ -734,12 +735,14 @@ function statusLines({
       reason === undefined
         ? te("unavailable")
         : te("unavailableWith", { reason: te(`reasons.${reason}`) });
-    const next =
-      reason === undefined
-        ? te("unavailableHint")
-        : reason === "loading" || reason === "pending_migration"
-          ? te("unavailableNext.wait")
-          : te(`unavailableNext.${superAdmin ? "superAdmin" : "orgAdmin"}`);
+    let next: string;
+    if (reason === undefined) {
+      next = te("unavailableHint");
+    } else if (reason === "loading" || reason === "pending_migration") {
+      next = te("unavailableNext.wait");
+    } else {
+      next = te(`unavailableNext.${superAdmin ? "superAdmin" : "orgAdmin"}`);
+    }
     return [
       { text: why, tone: "warn" },
       {

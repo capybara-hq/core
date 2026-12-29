@@ -173,10 +173,16 @@ export async function checkBootstrapPreseedHashes(
   return findings;
 }
 
+function compareKeys(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 /** A points record as JSON with its keys sorted ("none" when it is not an object). */
 function canonicalPoints(value: unknown): string {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return "none";
   return JSON.stringify(
-    Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))),
+    Object.fromEntries(Object.entries(value).sort(([a], [b]) => compareKeys(a, b))),
   );
 }

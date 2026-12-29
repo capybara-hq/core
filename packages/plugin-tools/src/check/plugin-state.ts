@@ -109,6 +109,54 @@ function moduleStateFindings(f: ParsedFile): Finding[] {
   return out;
 }
 
+const PROPERTY_KEY_PARENTS = new Set(["Property", "PropertyDefinition", "MethodDefinition"]);
+
+function isIgnoredTimerIdentifier(
+  parent: Node | null | undefined,
+  key: string | undefined,
+): boolean {
+  if (!parent) return true;
+  if (parent.type === "MemberExpression" && key === "property" && !parent.computed) return true;
+  if (PROPERTY_KEY_PARENTS.has(parent.type) && key === "key" && !parent.computed) return true;
+  if (parent.type.startsWith("TS")) return true;
+  // Imports from timers modules are already reported by the import check above.
+  return /^(Import|Export)/.test(parent.type);
+}
+
+function checkTimerNode(
+  n: Node,
+  parent: Node | null | undefined,
+  key: string | undefined,
+  add: (node: Node) => void,
+): void {
+  if (n.type === "Identifier" && TIMERS.has(n.name as string)) {
+    if (!isIgnoredTimerIdentifier(parent, key)) add(n);
+    return;
+  }
+  if (n.type === "ObjectPattern") {
+    // e.g. `const { setTimeout: st } = globalThis`: the key references the timer even when renamed.
+    for (const prop of n.properties as Node[]) {
+      const k = prop.type === "Property" ? (prop.key as Node) : undefined;
+      if (k && !prop.computed && k.type === "Identifier" && TIMERS.has(k.name as string)) add(k);
+    }
+    return;
+  }
+  if (
+    n.type === "Literal" ||
+    n.type === "TemplateLiteral" ||
+    (n.type === "BinaryExpression" && n.operator === "+")
+  ) {
+    // Any string equal to a timer name (including literal `+` concatenation), evaluated via stringValue.
+    const v = stringValue(n);
+    if (v !== undefined && TIMERS.has(v)) add(n);
+    return;
+  }
+  if (n.type === "MemberExpression" && !n.computed) {
+    const prop = n.property as Node;
+    if (prop.type === "Identifier" && TIMERS.has(prop.name as string)) add(n);
+  }
+}
+
 function timerFindings(f: ParsedFile): Finding[] {
   const out: Finding[] = [];
   const add = (n: Node) =>
@@ -119,44 +167,7 @@ function timerFindings(f: ParsedFile): Finding[] {
       out.push({ file: f.file, line: f.lineOf(start), rule: "plugin-timer", message: MSG_TIMER });
     }
   }
-  walk(f.program, (n, parent, key) => {
-    if (n.type === "Identifier" && TIMERS.has(n.name as string)) {
-      if (!parent) return;
-      const p = parent;
-      if (p.type === "MemberExpression" && key === "property" && !p.computed) return;
-      if (
-        (p.type === "Property" ||
-          p.type === "PropertyDefinition" ||
-          p.type === "MethodDefinition") &&
-        key === "key" &&
-        !p.computed
-      ) {
-        return;
-      }
-      if (p.type.startsWith("TS")) return;
-      if (/^(Import|Export)/.test(p.type)) return; // 从 timers 导入的写法由上面的 import 检查报
-      add(n);
-    } else if (n.type === "ObjectPattern") {
-      // const { setTimeout: st } = globalThis：键名指向定时器，改名后就认不出了。
-      for (const prop of n.properties as Node[]) {
-        const k = prop.type === "Property" ? (prop.key as Node) : undefined;
-        if (k && !prop.computed && k.type === "Identifier" && TIMERS.has(k.name as string)) add(k);
-      }
-    } else if (
-      n.type === "Literal" ||
-      n.type === "TemplateLiteral" ||
-      (n.type === "BinaryExpression" && n.operator === "+")
-    ) {
-      // 任何恰好等于定时器名的字符串（Reflect.get(globalThis, "setInterval")、globalThis["setTimeout"]），
-      // 含字符串字面量 / 无插值模板的 `+` 拼接（globalThis["set" + "Immediate"]），由 stringValue 求值。
-      // 刻意保守：误报用豁免之外的办法解决——换个写法。
-      const v = stringValue(n);
-      if (v !== undefined && TIMERS.has(v)) add(n);
-    } else if (n.type === "MemberExpression" && !n.computed) {
-      const prop = n.property as Node;
-      if (prop.type === "Identifier" && TIMERS.has(prop.name as string)) add(n);
-    }
-  });
+  walk(f.program, (n, parent, key) => checkTimerNode(n, parent, key, add));
   return out;
 }
 
@@ -187,39 +198,47 @@ function timerFindings(f: ParsedFile): Finding[] {
  * 类静态可变字段、块内 `var` 提升、`queueMicrotask` / `process.nextTick` 递归循环、
  * 含非字面量成分的运行时拼接（变量、函数调用、带插值的模板）与非字面量动态 import。
  */
+function appendDeduplicatedFindings(all: Finding[], findings: Finding[]): void {
+  all.sort((a, b) => a.line - b.line);
+  const seen = new Set<string>();
+  for (const x of all) {
+    const k = `${x.line}|${x.rule}`;
+    if (!seen.has(k)) findings.push(x);
+    seen.add(k);
+  }
+}
+
+async function checkPluginDirState(dir: string, findings: Finding[]): Promise<void> {
+  const browser = await browserOnlyModules(dir);
+  // The server bundle only decides which embed UI and device service files to skip, so build it only when the
+  // plugin has such a directory.
+  const hasNonServerDir = [...NOT_SERVER_DIRS].some((d) => existsSync(join(dir, d)));
+  const server = hasNonServerDir ? await serverBundleInputs(dir) : undefined;
+  for (const { file, isTest } of listSourceFiles(dir)) {
+    if (isTest) continue;
+    if (
+      server !== undefined &&
+      NOT_SERVER_DIRS.has(relative(dir, file).split(sep)[0] ?? "") &&
+      !server.has(realpathSync(file))
+    ) {
+      continue;
+    }
+    const parsed = parseFile(file);
+    if (isParseError(parsed)) {
+      findings.push(parsed);
+      continue;
+    }
+    const all = browser.has(realpathSync(file))
+      ? []
+      : [...moduleStateFindings(parsed), ...timerFindings(parsed)];
+    appendDeduplicatedFindings(all, findings);
+  }
+}
+
 export async function checkPluginState(pluginDirs: string[]): Promise<Finding[]> {
   const findings: Finding[] = [];
   for (const dir of pluginDirs) {
-    const browser = await browserOnlyModules(dir);
-    // The server bundle only decides which embed UI and device service files to skip, so build it only when the
-    // plugin has such a directory.
-    const hasNonServerDir = [...NOT_SERVER_DIRS].some((d) => existsSync(join(dir, d)));
-    const server = hasNonServerDir ? await serverBundleInputs(dir) : undefined;
-    for (const { file, isTest } of listSourceFiles(dir)) {
-      if (isTest) continue;
-      if (
-        server !== undefined &&
-        NOT_SERVER_DIRS.has(relative(dir, file).split(sep)[0] ?? "") &&
-        !server.has(realpathSync(file))
-      ) {
-        continue;
-      }
-      const parsed = parseFile(file);
-      if (isParseError(parsed)) {
-        findings.push(parsed);
-        continue;
-      }
-      const all = browser.has(realpathSync(file))
-        ? []
-        : [...moduleStateFindings(parsed), ...timerFindings(parsed)];
-      all.sort((a, b) => a.line - b.line);
-      const seen = new Set<string>();
-      for (const x of all) {
-        const k = `${x.line}|${x.rule}`;
-        if (!seen.has(k)) findings.push(x);
-        seen.add(k);
-      }
-    }
+    await checkPluginDirState(dir, findings);
   }
   return findings;
 }

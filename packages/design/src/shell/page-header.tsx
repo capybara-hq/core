@@ -1,6 +1,5 @@
 import {
   createContext,
-  Fragment,
   type ReactNode,
   useContext,
   useLayoutEffect,
@@ -8,22 +7,22 @@ import {
   useRef,
   useState,
 } from "react";
-import { Button, IconButton, Input, LinkButton } from "../controls/index";
+import { Input } from "../controls/index";
 import type { MetricProps } from "../display/index";
-import {
-  SkeletonAnnouncement,
-  SkeletonBox,
-  SkeletonText,
-  useSkeletonAnnounces,
-} from "../display/skeleton";
-import { Tabs } from "../display/tabs";
+import { SkeletonAnnouncement, SkeletonText, useSkeletonAnnounces } from "../display/skeleton";
 import { Icon } from "../icons/icon";
 import type { IconName } from "../icons/paths";
-import { Menu, type MenuItem, menuActions, menuLone } from "../overlays/index";
-import { LinkPendingMark, useDesignLink, useDesignT } from "../provider";
+import type { MenuItem } from "../overlays/index";
 import { ClassForms, useClassForm } from "./class-forms";
-import { DesktopOnly, menuWithoutDesktopOnly, withoutDesktopOnly } from "./desktop-only";
 import { DragFill } from "./drag-fill";
+import {
+  isFirstLevelPath,
+  normalizeHeaderActions,
+  PageHeaderActions,
+  PageHeaderAvatar,
+  PageHeaderPath,
+  PageHeaderTabs,
+} from "./page-header-helpers";
 import { useHasShell, useRegisterShellPage } from "./shell-page";
 import { useManagementHandoff } from "./touch";
 
@@ -349,8 +348,6 @@ function HeaderDescription({ text }: { text: string }) {
 export function PageHeader(p: PageHeaderProps) {
   assertHeader(p);
   // The compact floating row goes up the page's path (design spec §4.6, §6.56).
-  const t = useDesignT();
-  const Link = useDesignLink();
   const hasShell = useHasShell();
   const form = useClassForm();
   const handoff = useManagementHandoff();
@@ -359,43 +356,7 @@ export function PageHeader(p: PageHeaderProps) {
   const segments = headPath(p.path, p.tabs, p.activeTab);
   const level = useContext(PageLevelContext);
   const tabItems = p.tabs ?? [];
-  // The primary action is rightmost (spec §4.2), whatever order the page gives.
-  const isPrimary = (a: HeaderAction) => "variant" in a && a.variant === "primary";
-  // No menu of one (spec §6.7): a menu action with one safe item is that item, with none it is
-  // dropped; a lone destructive item stays in its menu.
-  // The native touch shell gets no desktop-only action (§6.72), nor a desktop-only menu item
-  const offered = withoutDesktopOnly(p.actions ?? [], handoff).map((a) =>
-    "menu" in a ? { ...a, menu: menuWithoutDesktopOnly(a.menu, handoff) } : a,
-  );
-  const given = offered.flatMap((a): HeaderAction[] => {
-    if (!("menu" in a)) return [a];
-    if (menuActions(a.menu).length === 0) return [];
-    const only = menuLone(a.menu);
-    if (only === undefined) return [a];
-    const keep = a.desktopOnly === true || only.desktopOnly === true ? { desktopOnly: true } : {};
-    return [
-      only.href !== undefined
-        ? { label: only.label, variant: "default", href: only.href, ...keep }
-        : { label: only.label, variant: "default", onSelect: () => only.onSelect?.(), ...keep },
-    ];
-  });
-  const actions = [...given.filter((a) => !isPrimary(a)), ...given.filter(isPrimary)];
-  const folded: MenuItem[] = [];
-  for (const a of actions) {
-    if (isPrimary(a)) continue;
-    const only = a.desktopOnly === true ? { desktopOnly: true } : {};
-    if ("menu" in a) folded.push(...a.menu.map((i) => (i === "separator" ? i : { ...i, ...only })));
-    else if (a.href !== undefined) folded.push({ label: a.label, href: a.href, ...only });
-    else {
-      folded.push({
-        label: a.label,
-        onSelect: () => a.onSelect?.(),
-        ...(a.variant === "danger" ? { danger: true } : {}),
-        ...(a.loading || a.disabled ? { disabled: true } : {}),
-        ...only,
-      });
-    }
-  }
+  const { actions, folded } = normalizeHeaderActions(p.actions, handoff);
   // The shell's floating row draws them in its "…" (shown on compact only, by CSS), so they are
   // registered whatever the class: the server render and the first paint agree (D1).
   const shellActions = useStableItems(folded);
@@ -404,191 +365,30 @@ export function PageHeader(p: PageHeaderProps) {
     path: segments,
     ...(hasShell && folded.length > 0 ? { actions: shellActions } : {}),
   });
-  const rest = actions.filter((a) => !isPrimary(a));
-  const primaries = actions.filter(isPrimary);
   const primaryForm = p.primaryForm ?? "head";
-  const content = (a: Extract<HeaderAction, { variant: string }>, primary: boolean) =>
-    primary ? (
-      <>
-        <span className="cb-pageheader-primary-icon" data-implicit={a.icon ? undefined : "true"}>
-          <Icon name={a.icon ?? "plus"} size={14} />
-        </span>
-        <span className="cb-pageheader-primary-label">{a.label}</span>
-      </>
-    ) : (
-      <>
-        {a.icon ? <Icon name={a.icon} size={14} /> : null}
-        {a.label}
-      </>
-    );
-  // Before hydration a desktop-only action is in the markup, hidden in the native touch shell by CSS (§6.72)
-  const gate = (a: HeaderAction, node: ReactNode): ReactNode =>
-    a.desktopOnly === true && handoff === null ? (
-      <DesktopOnly key={`desktop-only-${a.label}`}>{node}</DesktopOnly>
-    ) : (
-      node
-    );
-  const renderAction = (a: HeaderAction, primary = false) => {
-    if ("menu" in a) {
-      return (
-        <Menu
-          key={a.label}
-          items={a.menu}
-          trigger={
-            <IconButton
-              label={a.label}
-              icon={<Icon name="more-horizontal" />}
-              density="default"
-              variant="default"
-            />
-          }
-        />
-      );
-    }
-    if (a.href !== undefined) {
-      return (
-        <LinkButton
-          key={a.label}
-          href={a.href}
-          variant={a.variant}
-          density="default"
-          {...(a.shortcut !== undefined ? { shortcut: a.shortcut } : {})}
-        >
-          {content(a, primary)}
-        </LinkButton>
-      );
-    }
-    return (
-      <Button
-        key={a.label}
-        variant={a.variant}
-        density="default"
-        {...(a.shortcut !== undefined ? { shortcut: a.shortcut } : {})}
-        {...(a.loading ? { loading: true } : {})}
-        {...(a.disabled ? { disabled: true } : {})}
-        {...(a.onSelect ? { onClick: a.onSelect } : {})}
-      >
-        {content(a, primary)}
-      </Button>
-    );
-  };
-  // The primary in a wrapper of no box of its own. A ListPage restyles this very button as its
-  // floating action button below 600 (responsive system spec §2.5, §5.4: one DOM, CSS only), so
-  // its icon (default `plus`, drawn only there when the action has none) and label are parts.
-  // `data-form` names its compact form: `block` CSS makes it the full-width button under the
-  // title (the actions take a line of their own there), `fab` the ListPage's CSS restyles it.
-  const renderPrimary = (a: HeaderAction) =>
-    gate(
-      a,
-      <span
-        key={`primary-${a.label}`}
-        className="cb-pageheader-primary"
-        data-head-primary="true"
-        data-form={primaryForm}
-      >
-        {renderAction(a, true)}
-      </span>,
-    );
-  // The secondaries per class (spec §5.4, D1, D9): wide draws them as buttons; compact folds them
-  // all into the head's ⋯ (also one), which a hydrated page in a shell drops because the shell's
-  // "…" holds them then. The server render and the first client render (`form` null) keep the
-  // head ⋯, so a page without JavaScript still reaches them (coordinator ruling 2026-11-22).
-  const secondaries: ReactNode =
-    rest.length === 0 ? null : (
-      <ClassForms
-        key="secondaries"
-        compact={
-          hasShell && form !== null
-            ? null
-            : renderAction({ label: t("shell.moreActions"), menu: folded })
-        }
-        wide={rest.map((a) => gate(a, renderAction(a)))}
-      />
-    );
-  const drawn: ReactNode[] = [secondaries, ...primaries.map(renderPrimary)];
   const loading = p.loading;
   const actionSlots = actions.length === 0 ? (loading?.actions ?? 0) : 0;
   const tabSlots = tabItems.length === 0 ? (loading?.tabs ?? 0) : 0;
   // Web keeps the primary in the header. Only desktop floats it outside the row.
   const compactSlots = Math.min(actionSlots, hasShell ? 1 : 2);
-  const slotBoxes = (n: number) =>
-    n === 0
-      ? null
-      : Array.from({ length: n }, (_, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
-          <SkeletonBox key={i} part="default" width={72} />
-        ));
-  const navNode =
-    segments.length > 0 ? (
-      <nav className="cb-pageheader-path" data-part="path" aria-label={t("shell.path")}>
-        {segments.map((c, i) => {
-          const last = i === segments.length - 1;
-          return (
-            // biome-ignore lint/suspicious/noArrayIndexKey: segments are positional (labels may repeat)
-            <Fragment key={`${i}-${c.label}`}>
-              {i > 0 ? (
-                <span className="cb-pageheader-path-sep" aria-hidden="true">
-                  /
-                </span>
-              ) : null}
-              {c.href !== undefined && !last ? (
-                <Link href={c.href} className="cb-pageheader-path-seg">
-                  {c.label}
-                  <LinkPendingMark />
-                </Link>
-              ) : (
-                <span
-                  className="cb-pageheader-path-seg"
-                  data-current={last ? "true" : undefined}
-                  aria-current={last ? "page" : undefined}
-                >
-                  {c.label}
-                </span>
-              )}
-            </Fragment>
-          );
-        })}
-        <DragFill />
-      </nav>
-    ) : null;
-  // No path row on compact (design spec §4.2): the floating row's back and the h1 name the page.
-  // Before hydration the path is drawn and the compact stylesheet hides it; after, compact drops
-  // it (one element, no ClassForms wrapper: the path keeps its place as the head's first row).
-  // A first-level page (scope / page: two segments or fewer) draws none at any width: the
-  // sidebar already names the place. The path stays a prop (the compact back walks it). An
-  // object page passes its two-segment parent path while its name loads (`loading.title`): it
-  // counts as deep already, so the path row does not appear under a loaded head and shift it.
-  // The app's navigation level decides where it is set (PageLevelContext).
-  const firstLevel =
-    level === "first"
-      ? true
-      : level === "deeper"
-        ? segments.length <= 1
-        : segments.length <= 1 || (segments.length === 2 && loading?.title !== true);
-  const pathNode = form === "compact" || firstLevel ? null : navNode;
-  const actionsNode =
-    actions.length > 0 || shown(p.controls) ? (
-      <div className="cb-pageheader-actions" data-part="page-header-actions">
-        {shown(p.controls) ? <div data-part="page-header-controls">{p.controls}</div> : null}
-        {drawn}
-      </div>
-    ) : actionSlots > 0 ? (
-      <div
-        className="cb-pageheader-actions"
-        data-part="page-header-action-slots"
-        data-form={primaryForm}
-      >
-        <ClassForms compact={slotBoxes(compactSlots)} wide={slotBoxes(actionSlots)} />
-      </div>
-    ) : null;
+  const firstLevel = isFirstLevelPath(level, segments.length, loading?.title);
+  const pathNode = form === "compact" || firstLevel ? null : <PageHeaderPath segments={segments} />;
+  const actionsNode = (
+    <PageHeaderActions
+      actions={actions}
+      folded={folded}
+      controls={p.controls}
+      hasControls={shown(p.controls)}
+      actionSlots={actionSlots}
+      compactSlots={compactSlots}
+      primaryForm={primaryForm}
+      hasShell={hasShell}
+      form={form}
+      handoff={handoff}
+    />
+  );
   // The count beside the title: `count`; on compact, without one, the first tab's (D10).
-  const tabCount = tabItems[0]?.pending ? undefined : tabItems[0]?.count;
-  const countSpan = (v: ReactNode) => <span className="cb-pageheader-count">{v}</span>;
-  const countNode = shown(p.count) ? (
-    countSpan(p.count)
-  ) : tabCount !== undefined ? (
-    <ClassForms compact={countSpan(tabCount)} wide={null} />
-  ) : null;
+  const countNode = resolvePageHeaderCount(p.count, tabItems);
   return (
     <header
       className="cb-pageheader"
@@ -607,73 +407,89 @@ export function PageHeader(p: PageHeaderProps) {
           {actionsNode}
         </div>
       ) : (
-        <>
-          {pathNode}
-          <div
-            className="cb-pageheader-row"
-            data-part="page-header-row"
-            data-avatar={shown(p.avatar) || loading?.avatar ? "true" : undefined}
-          >
-            {shown(p.avatar) ? (
-              <span className="cb-pageheader-avatar" data-part="page-header-avatar">
-                {p.avatar}
-              </span>
-            ) : loading?.avatar ? (
-              <span className="cb-pageheader-avatar" data-part="page-header-avatar">
-                <SkeletonBox part="block" width={40} height={40} />
-              </span>
-            ) : null}
-            <div className="cb-pageheader-text">
-              <div className="cb-pageheader-titleline">
-                {loading?.title ? (
-                  <span className="cb-pageheader-title-bar" data-part="page-header-title-bar">
-                    <SkeletonText width="30%" size="title" />
-                  </span>
-                ) : (
-                  <h1 className="cb-pageheader-title" data-part="page-header-title" title={p.title}>
-                    {p.title}
-                  </h1>
-                )}
-                {countNode}
-                {shown(p.status) ? <span className="cb-pageheader-count">{p.status}</span> : null}
-              </div>
-              {p.description ? (
-                <HeaderDescription key={p.description} text={p.description} />
-              ) : null}
-            </div>
-            {/* The title row's drag area in a desktop shell (spec §5): the room before the
-                actions, so a page without a path row still drags the window. */}
-            <DragFill />
-            {actionsNode}
-          </div>
-        </>
+        <PageHeaderTitleBlock
+          p={p}
+          pathNode={pathNode}
+          countNode={countNode}
+          actionsNode={actionsNode}
+        />
       )}
       {shown(p.notice) ? <div className="cb-pageheader-notice">{p.notice}</div> : null}
       {hasTabRow(p) ? (
-        <div className="cb-pageheader-tabs" data-part="page-header-tabs">
-          {tabItems.length > 0 ? (
-            <Tabs
-              look="segmented-compact"
-              label={t("shell.pageViews")}
-              items={tabItems.map(({ onSelect: _o, ...it }) => it)}
-              value={p.activeTab ?? tabItems[0]?.id ?? ""}
-              onChange={(id) => tabItems.find((x) => x.id === id)?.onSelect?.()}
-            />
-          ) : tabSlots > 0 ? (
-            <div className="cb-pageheader-tab-slots" data-part="page-header-tab-slots">
-              {Array.from({ length: tabSlots }, (_, i) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: the placeholders are positional
-                <SkeletonText key={i} width={56} />
-              ))}
-            </div>
-          ) : null}
-          {p.search ? (
-            <div className="cb-pageheader-search" data-part="page-header-search">
-              <HeadSearch search={p.search} />
-            </div>
-          ) : null}
-        </div>
+        <PageHeaderTabs
+          tabItems={tabItems}
+          activeTab={p.activeTab}
+          tabSlots={tabSlots}
+          searchSlot={
+            p.search ? (
+              <div className="cb-pageheader-search" data-part="page-header-search">
+                <HeadSearch search={p.search} />
+              </div>
+            ) : null
+          }
+        />
       ) : null}
     </header>
+  );
+}
+
+function resolvePageHeaderCount(
+  count: ReactNode,
+  tabItems: NonNullable<PageHeaderProps["tabs"]>,
+): ReactNode {
+  const countSpan = (v: ReactNode) => <span className="cb-pageheader-count">{v}</span>;
+  if (shown(count)) return countSpan(count);
+  const tabCount = tabItems[0]?.pending ? undefined : tabItems[0]?.count;
+  if (tabCount !== undefined) return <ClassForms compact={countSpan(tabCount)} wide={null} />;
+  return null;
+}
+
+function PageHeaderTitleBlock({
+  p,
+  pathNode,
+  countNode,
+  actionsNode,
+}: {
+  p: PageHeaderProps;
+  pathNode: ReactNode;
+  countNode: ReactNode;
+  actionsNode: ReactNode;
+}) {
+  const loading = p.loading;
+  return (
+    <>
+      {pathNode}
+      <div
+        className="cb-pageheader-row"
+        data-part="page-header-row"
+        data-avatar={shown(p.avatar) || loading?.avatar ? "true" : undefined}
+      >
+        <PageHeaderAvatar
+          avatar={p.avatar}
+          hasAvatar={shown(p.avatar)}
+          loadingAvatar={loading?.avatar}
+        />
+        <div className="cb-pageheader-text">
+          <div className="cb-pageheader-titleline">
+            {loading?.title ? (
+              <span className="cb-pageheader-title-bar" data-part="page-header-title-bar">
+                <SkeletonText width="30%" size="title" />
+              </span>
+            ) : (
+              <h1 className="cb-pageheader-title" data-part="page-header-title" title={p.title}>
+                {p.title}
+              </h1>
+            )}
+            {countNode}
+            {shown(p.status) ? <span className="cb-pageheader-count">{p.status}</span> : null}
+          </div>
+          {p.description ? <HeaderDescription key={p.description} text={p.description} /> : null}
+        </div>
+        {/* The title row's drag area in a desktop shell (spec §5): the room before the
+            actions, so a page without a path row still drags the window. */}
+        <DragFill />
+        {actionsNode}
+      </div>
+    </>
   );
 }

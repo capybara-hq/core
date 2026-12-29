@@ -357,7 +357,10 @@ export class ExtensionPointDefaults {
       const c = await this.serving.evaluate(orgId, point, extension, impl, failed, this.log);
       if (c) out.push(c);
     }
-    out.sort((a, b) => (a.extension < b.extension ? -1 : a.extension > b.extension ? 1 : 0));
+    out.sort((a, b) => {
+      if (a.extension < b.extension) return -1;
+      return a.extension > b.extension ? 1 : 0;
+    });
     return { candidates: out, failed };
   }
 

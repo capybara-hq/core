@@ -29,13 +29,15 @@ const FAIL: ReadonlySet<DividerKind> = new Set(["failed", "hook-denied"]);
 export function RunDivider({ kind, text, action, children }: RunDividerProps): JSX.Element {
   const t = useDesignT();
   const fail = FAIL.has(kind);
-  const label =
-    action?.label ??
-    (kind === "compacted"
-      ? t(action?.expanded ? "conv.hideSummary" : "conv.viewSummary")
-      : kind === "notice"
-        ? t("conv.open")
-        : t("conv.retry"));
+  let defaultLabel: string;
+  if (kind === "compacted") {
+    defaultLabel = t(action?.expanded ? "conv.hideSummary" : "conv.viewSummary");
+  } else if (kind === "notice") {
+    defaultLabel = t("conv.open");
+  } else {
+    defaultLabel = t("conv.retry");
+  }
+  const label = action?.label ?? defaultLabel;
   return (
     <div className="cb-run-divider-wrap">
       <div

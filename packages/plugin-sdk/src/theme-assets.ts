@@ -123,6 +123,26 @@ const escapeAttr = (s: string) =>
     .replace(/\n/g, "&#10;")
     .replace(/\r/g, "&#13;");
 
+function checkFunctionAt(el: string, attr: string, value: string, parenIndex: number): void {
+  let end = parenIndex;
+  while (end > 0 && isSpace(value.charAt(end - 1))) end -= 1;
+  let start = end;
+  while (start > 0 && isIdentChar(value.charAt(start - 1))) start -= 1;
+  const fn = value.slice(start, end).toLowerCase();
+  if (!ALLOWED_FUNCTIONS.has(fn)) {
+    reject(
+      `attribute ${attr} on <${el}> must not call ${fn === "" ? "a bare (" : `${fn}()`}; only url(#id), colors and transforms are allowed`,
+    );
+  }
+  if (fn === "url") {
+    let j = parenIndex + 1;
+    while (j < value.length && isSpace(value.charAt(j))) j += 1;
+    if (value.charAt(j) !== "#") {
+      reject(`attribute ${attr} on <${el}> may only reference url(#id) inside the document`);
+    }
+  }
+}
+
 /** Rejects an attribute value that could run script or load a resource outside the document. */
 function checkValue(el: string, attr: string, value: string): void {
   const squeezed = value.replace(IGNORED_IN_SCHEME_RE, "").toLowerCase();
@@ -136,24 +156,32 @@ function checkValue(el: string, attr: string, value: string): void {
   }
   // Linear scan: at every "(", walk back over spaces and the function name.
   for (let i = value.indexOf("("); i !== -1; i = value.indexOf("(", i + 1)) {
-    let end = i;
-    while (end > 0 && isSpace(value.charAt(end - 1))) end -= 1;
-    let start = end;
-    while (start > 0 && isIdentChar(value.charAt(start - 1))) start -= 1;
-    const fn = value.slice(start, end).toLowerCase();
-    if (!ALLOWED_FUNCTIONS.has(fn)) {
-      reject(
-        `attribute ${attr} on <${el}> must not call ${fn === "" ? "a bare (" : `${fn}()`}; only url(#id), colors and transforms are allowed`,
-      );
-    }
-    if (fn === "url") {
-      let j = i + 1;
-      while (j < value.length && isSpace(value.charAt(j))) j += 1;
-      if (value.charAt(j) !== "#") {
-        reject(`attribute ${attr} on <${el}> may only reference url(#id) inside the document`);
-      }
-    }
+    checkFunctionAt(el, attr, value, i);
   }
+}
+
+function resolveSvgAttrName(
+  a: SaxesTagNS["attributes"][string],
+  el: string,
+  isRoot: boolean,
+  usesXlink: { value: boolean },
+): string | null {
+  if (a.uri === XMLNS_NS || a.name === "xmlns") return null;
+  const lower = a.local.toLowerCase();
+  if (a.uri === "") {
+    if (lower === "style") reject(`attribute style on <${el}> is not allowed`);
+    if (lower.startsWith("on"))
+      reject(`event handler attribute ${a.name} on <${el}> is not allowed`);
+    if (isRoot && ROOT_DROPPED.has(a.local)) return null;
+    return a.local;
+  }
+  if (a.uri === XLINK_NS) {
+    usesXlink.value = true;
+    return `xlink:${a.local}`;
+  }
+  if (a.uri === XML_NS) return XML_ATTRS.has(a.local) ? `xml:${a.local}` : null;
+  // Editor metadata (inkscape:*, sodipodi:*, …) in foreign namespaces is dropped.
+  return null;
 }
 
 /** The serialized attributes of an allowed SVG element; rejects the forbidden ones. */
@@ -161,25 +189,9 @@ function attributesOf(tag: SaxesTagNS, isRoot: boolean, usesXlink: { value: bool
   const el = tag.local;
   let out = "";
   for (const a of Object.values(tag.attributes)) {
+    const name = resolveSvgAttrName(a, el, isRoot, usesXlink);
+    if (name === null) continue;
     const lower = a.local.toLowerCase();
-    if (a.uri === XMLNS_NS || a.name === "xmlns") continue;
-    let name: string;
-    if (a.uri === "") {
-      if (lower === "style") reject(`attribute style on <${el}> is not allowed`);
-      if (lower.startsWith("on"))
-        reject(`event handler attribute ${a.name} on <${el}> is not allowed`);
-      if (isRoot && ROOT_DROPPED.has(a.local)) continue;
-      name = a.local;
-    } else if (a.uri === XLINK_NS) {
-      usesXlink.value = true;
-      name = `xlink:${a.local}`;
-    } else if (a.uri === XML_NS) {
-      if (!XML_ATTRS.has(a.local)) continue;
-      name = `xml:${a.local}`;
-    } else {
-      // Editor metadata (inkscape:*, sodipodi:*, …) in foreign namespaces is dropped.
-      continue;
-    }
     if (lower === "href" && !a.value.startsWith("#")) {
       reject(`attribute ${name} on <${el}> must reference an element of the document (#id)`);
     }
@@ -211,6 +223,18 @@ function attributesOf(tag: SaxesTagNS, isRoot: boolean, usesXlink: { value: bool
 export function sanitizeThemeSvg(bytes: Uint8Array): { svg: string } | { error: string } {
   const r = sanitize(bytes);
   return "error" in r ? r : { svg: r.svg };
+}
+
+function validateRootSvg(tag: SaxesTagNS): [number, number, number, number] {
+  if (tag.local !== "svg") reject("the root element must be <svg>");
+  if (tag.uri !== SVG_NS) reject(`the root <svg> must be in the SVG namespace (${SVG_NS})`);
+  const viewBox = Object.values(tag.attributes).find((a) => a.uri === "" && a.local === "viewBox");
+  if (viewBox === undefined) reject("the root <svg> must have a viewBox");
+  const box = parseViewBox((viewBox as { value: string }).value);
+  if (box === undefined) {
+    reject("the root <svg> viewBox must be four numbers with a positive width and height");
+  }
+  return box as [number, number, number, number];
 }
 
 /** {@link sanitizeThemeSvg} plus the root viewBox (for the favicon's squareness). */
@@ -257,20 +281,7 @@ function sanitize(
     const isRoot = !sawRoot;
     sawRoot = true;
     if (tag.uri === XHTML_NS) reject(`XHTML element <${tag.name}> is not allowed`);
-    if (isRoot) {
-      if (tag.local !== "svg") reject("the root element must be <svg>");
-      if (tag.uri !== SVG_NS) reject(`the root <svg> must be in the SVG namespace (${SVG_NS})`);
-      const viewBox = Object.values(tag.attributes).find(
-        (a) => a.uri === "" && a.local === "viewBox",
-      );
-      if (viewBox === undefined) reject("the root <svg> must have a viewBox");
-      else {
-        const box = parseViewBox(viewBox.value);
-        if (box === undefined) {
-          reject("the root <svg> viewBox must be four numbers with a positive width and height");
-        } else rootBox = box;
-      }
-    }
+    if (isRoot) rootBox = validateRootSvg(tag);
     if (tag.uri !== SVG_NS) {
       skipFrom = depth;
       return;
@@ -477,14 +488,23 @@ export function validateThemeAssets(
     return b;
   };
 
+  const checkerFor = (kind: AssetKind, ref: string): ((b: Uint8Array) => Uint8Array | string) => {
+    switch (kind) {
+      case "font":
+        return font;
+      case "appIcon":
+        return appIcon(ref);
+      case "favicon":
+        return image(ref, "favicon");
+      case "avatar":
+        return image(ref, "avatar");
+      case "image":
+        return image(ref, undefined);
+    }
+  };
+
   for (const { field, ref, kind } of refsWithKind(theme)) {
-    const check =
-      kind === "font"
-        ? font
-        : kind === "appIcon"
-          ? appIcon(ref)
-          : image(ref, kind === "favicon" ? "favicon" : kind === "avatar" ? "avatar" : undefined);
-    resolve(field, ref, check);
+    resolve(field, ref, checkerFor(kind, ref));
   }
 
   let total = 0;

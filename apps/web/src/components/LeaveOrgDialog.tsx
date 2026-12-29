@@ -97,13 +97,17 @@ export function LeaveOrgDialog({
         </>
       }
     >
-      {checking ? (
-        <Skeleton rows={2} />
-      ) : countFailed && members.error !== null ? (
-        <FormError message={errorMessage(new ApiClientError(0, members.error.code, ""))} />
-      ) : (
-        <Text variant="prose">{t("description")}</Text>
-      )}
+      {(() => {
+        if (checking) {
+          return <Skeleton rows={2} />;
+        }
+        if (countFailed && members.error !== null) {
+          return (
+            <FormError message={errorMessage(new ApiClientError(0, members.error.code, ""))} />
+          );
+        }
+        return <Text variant="prose">{t("description")}</Text>;
+      })()}
       {error !== null && <FormError message={error} />}
     </Dialog>
   );

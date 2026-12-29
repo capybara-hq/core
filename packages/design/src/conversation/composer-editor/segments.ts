@@ -150,8 +150,11 @@ export function $plainWithCaret(selection: BaseSelection | null): {
   let caret: number | null = null;
   const collapsed = $isRangeSelection(selection) && selection.isCollapsed();
   const anchor = collapsed ? selection.anchor : null;
-  const piece = (n: LexicalNode): string =>
-    $isTokenNode(n) ? TOKEN_MARKER : $isLineBreakNode(n) ? "\n" : n.getTextContent();
+  const piece = (n: LexicalNode): string => {
+    if ($isTokenNode(n)) return TOKEN_MARKER;
+    if ($isLineBreakNode(n)) return "\n";
+    return n.getTextContent();
+  };
   $getRoot()
     .getChildren()
     .forEach((block, i) => {

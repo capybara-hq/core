@@ -6,10 +6,7 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
 import type { Redis } from "ioredis";
-import type { Expression } from "kysely";
 import { secretValues } from "../config/fields.js";
-import type { KernelConfig } from "../config/schema.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { ApiError } from "../errors.js";
 import { enabledExtensionsQuery } from "../extensions/enabled.js";
 import { ExtensionRegistry } from "../extensions/registry.js";
@@ -19,9 +16,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { asPlatform, withOrgScope } from "../infra/database/org-scope.js";
 import { type LeaseHandle, LockService } from "../infra/lock/lock.service.js";
 import { recordChannelFailure } from "../infra/metrics/kernel-metrics.js";
-import { LockedCron } from "../infra/schedule/locked-cron.decorator.js";
 import { KERNEL_BUS, KERNEL_LOGGER, REDIS } from "../infra/tokens.js";
-import { createRedactor, type KernelLogger } from "../log.js";
+import { createRedactor } from "../log.js";
 import {
   CHANNEL_CHANGED_TOPIC,
   ChannelConnections,
@@ -29,166 +25,82 @@ import {
   channelFailsKey,
 } from "./connections.service.js";
 import { ChannelInbound } from "./inbound.js";
-import { GATEWAY_CHECK_JOB } from "./job-ids.js";
 import { DELIVERY_ERROR_PREFIX } from "./outbound.js";
+import {
+  checkGatewayPresence,
+  GATEWAY_CHECK_EVERY_MS,
+  GATEWAY_CHECK_JOB,
+  GatewayCheckJob,
+} from "./supervisor/gateway-check.js";
+import {
+  CHANNEL_HANDOFF_TOPIC,
+  channelHandoffKey,
+  channelLeaseKey,
+  errMsg,
+  FAILS_TTL_SECONDS,
+  gatewayMissingWarnedKey,
+  gatewayReplicasKey,
+  HEARTBEAT,
+  type Held,
+  liveGateways,
+  MAX_BACKOFF_MS,
+  MAX_ERROR_CHARS,
+  pausedChannelProvider,
+  SETTLE_MS,
+  shareTarget,
+} from "./supervisor/keys.js";
 
-function pausedChannelProvider(db: KernelSchemaDb, plugin: Expression<string>) {
-  return db
-    .selectFrom("platform_capability_denials")
-    .select("point")
-    .where("point", "=", "channel")
-    .where("extension", "=", plugin);
-}
-
-/** 长连接租约键（内核锁）：值为持有方的随机 token。 */
-export const channelLeaseKey = (connectionId: string) => `capk:channel-lease:${connectionId}`;
-
-/**
- * Gateway heartbeats, one ZSET per channel plugin (Ruling R3): members are process replica ids of the
- * gateways that have that plugin loaded, scores the Redis server time (ms) of the member's last
- * lease-renewal round. Live = score > server now - `leaseTtlMs`. Per plugin, so a gateway that cannot
- * load a plugin does not count toward that plugin's share.
- */
-export const gatewayReplicasKey = (plugin: string) => `capk:gateway-replicas:${plugin}`;
-
-/** Bus topic published after an over-share replica handed a connection back (claim-only nudge). */
-export const CHANNEL_HANDOFF_TOPIC = "channel.handoff";
-
-/**
- * Handoff marker written when an over-share replica gives a connection back: value = that replica's
- * id, PX = 2 x `scanIntervalMs`. The releasing replica does not claim the connection while it exists.
- */
-export const channelHandoffKey = (connectionId: string) => `capk:channel-handoff:${connectionId}`;
-
-/** Rate-limit key of the "no live gateway" warning (one line per check interval, cluster-wide). */
-export const gatewayMissingWarnedKey = "capk:gateway-missing-warned";
-
-/**
- * Upper bound of the connections one gateway replica holds: `ceil(runnable / live) + slack`, with
- * `live < 1` treated as 1. With `rank` (this replica's index among the live replicas sorted by id)
- * the remainder goes to the lowest ranks only, so the per-replica targets add up to exactly
- * `runnable + live * slack`: with slack 0, 4 connections on 3 replicas split 2 / 1 / 1 instead of
- * leaving a newcomer with nothing next to two replicas that each sit at the ceiling. Rank 0 (the
- * default) gets the full ceiling.
- */
-export function shareTarget(runnable: number, live: number, slack: number, rank = 0): number {
-  const n = Math.max(1, live);
-  return Math.floor(runnable / n) + (rank < runnable % n ? 1 : 0) + slack;
-}
-
-/** 连续失败的退避上限。 */
-const MAX_BACKOFF_MS = 300_000;
-/** 连续失败计数的保留时长（秒）。 */
-const FAILS_TTL_SECONDS = 3600;
-/**
- * 中止后等插件 `connect` 返回的上限：等待期间照常续租；超时则停止续租、不主动释放，让租约在一个 TTL 后自然过期。
- */
-const SETTLE_MS = 5_000;
-/** `last_error` 的最大长度。 */
-const MAX_ERROR_CHARS = 1000;
+export {
+  CHANNEL_HANDOFF_TOPIC,
+  channelHandoffKey,
+  channelLeaseKey,
+  checkGatewayPresence,
+  GATEWAY_CHECK_EVERY_MS,
+  GATEWAY_CHECK_JOB,
+  GatewayCheckJob,
+  gatewayMissingWarnedKey,
+  gatewayReplicasKey,
+  liveGateways,
+  shareTarget,
+};
 
 /**
- * Heartbeat with the Redis server clock (replica wall clocks may drift): for each key, ZADD the
- * member, trim members older than one TTL and refresh the key's expiry. KEYS = heartbeat keys to
- * write; ARGV = [member, ttlMs, ...stale keys to leave].
- */
-const HEARTBEAT = `
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-local ttl = tonumber(ARGV[2])
-for _, k in ipairs(KEYS) do
-  redis.call('ZADD', k, now, ARGV[1])
-  redis.call('ZREMRANGEBYSCORE', k, '-inf', now - ttl)
-  redis.call('PEXPIRE', k, ttl * 2)
-end
-for i = 3, #ARGV do
-  redis.call('ZREM', ARGV[i], ARGV[1])
-end
-return now
-`;
-
-/**
- * Live members per heartbeat key, by the Redis server clock: returns one array per key (in KEYS
- * order) of members with score > now - ARGV[1].
- */
-const LIVE = `
-local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
-local out = {}
-for i, k in ipairs(KEYS) do
-  out[i] = redis.call('ZRANGEBYSCORE', k, '(' .. (now - tonumber(ARGV[1])), '+inf')
-end
-return out
-`;
-
-/** Live heartbeat members of each plugin (Redis server clock). */
-export async function liveGateways(
-  redis: Redis,
-  plugins: string[],
-  ttlMs: number,
-): Promise<Map<string, string[]>> {
-  const out = new Map<string, string[]>();
-  if (plugins.length === 0) return out;
-  const res = (await redis.eval(
-    LIVE,
-    plugins.length,
-    ...plugins.map(gatewayReplicasKey),
-    ttlMs,
-  )) as string[][];
-  plugins.forEach((p, i) => {
-    out.set(p, res[i] ?? []);
-  });
-  return out;
-}
-
-/** 本进程持有的一条长连接。 */
-interface Held {
-  orgId: string;
-  /** 提供这条连接的插件（实例撤销 / 替换时据此交还）。 */
-  plugin: string;
-  /** The lease `capk:channel-lease:<id>` (LockService renews it; `lost` drops the connection). */
-  lease: LeaseHandle;
-  abort: AbortController;
-  done: Promise<void>;
-  startedAt: number;
-  /** 最近一次续租成功的时刻。 */
-  renewedAt: number;
-  /** 已连续稳定运行超过一个租约周期并清掉了失败计数。 */
-  stable: boolean;
-}
-
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/**
- * 渠道长连接选主（runs only on the gateway role: a provider of `GatewayModule`, started and stopped by
- * `KernelLifecycle` through `GatewayRole` after the extension load）。每个副本两个各自独立的循环，周期都是 `channels.scanIntervalMs`（默认 10s）：
- * - 心跳循环：写本副本的 gateway 心跳，再为本进程持有的连接续一次租。它不做任何可能慢的事（不等交还、不查库），
- *   一个插件迟迟不退出不会拖慢其他连接的续租。
- * - 扫描循环：复核持有的连接仍为 active、未删除且插件在该组织启用（不满足就交还，交还不阻塞本轮），
- *   再扫描无人持有的这类连接，取到租约（`LockService.hold`）的副本调用插件 `connect`（传 `signal`）。
+ * Channel long-connection leader election (runs only on the gateway role: a provider of
+ * `GatewayModule`, started and stopped by `KernelLifecycle` through `GatewayRole` after extension
+ * loading). Each replica runs two independent loops on `channels.scanIntervalMs` (default 10 s):
+ * - Heartbeat loop: writes this replica's gateway heartbeat and renews leases held by this process.
+ *   It avoids slow work (no release waits, no DB queries) so a slow-exiting plugin cannot stall
+ *   renewals for other connections.
+ * - Scan loop: rechecks that held connections are still active, non-deleted, and enabled for their
+ *   org (releasing in the background otherwise), then scans unheld connections and calls plugin
+ *   `connect` (with `signal`) after acquiring the lease (`LockService.hold`).
  * The lease `capk:channel-lease:<id>` (value: this replica's random token, TTL
  * `channels.leaseTtlMs`, default 30 s) is renewed by `LockService` (every TTL/3, plus once in the
  * heartbeat loop). A lost lease (overwritten or expired, or no successful renewal by the renewal
  * deadline) aborts at once and is not released (it is no longer ours).
- * 连接被停用 / 删除 / 改配置（内核 bus `channel.changed`，或扫描时复核发现）→ 中止、等 `connect` 返回后释放租约，下一轮任一副本按新配置重连；取得租约到 `connect` 开始之间
- * 收到的重连广播会被记下，开始后立即交还。
- * `connect` 抛错或提前返回 → 记 `last_error`，在 Redis 写退避标记（指数退避，上限 5 分钟），释放租约后由任一副本重试。
+ * When a connection is disabled, deleted, or reconfigured (kernel bus `channel.changed` or scan
+ * recheck), abort, wait for `connect` to return, and release the lease so any replica reconnects
+ * with the new config. Reconnect broadcasts arriving between lease acquisition and `connect` start
+ * are recorded and trigger an immediate release once started.
+ * If `connect` throws or returns early, record `last_error`, set an exponential backoff key in
+ * Redis (capped at 5 minutes), and release the lease for any replica to retry.
  * Fair share (E11-B): the heartbeat loop writes this replica's heartbeat into `capk:gateway-replicas`;
  * each scan computes this replica's target from the runnable count and the live replicas
  * (`shareTarget`), stops claiming at the target and, when above it, gives back one connection per
  * round (the most recently connected) with a handoff marker. Exactly one holder per connection is
  * still guaranteed by the lease alone; the share only decides who claims.
- * 停机时中止全部长连接并释放租约，并等进行中的 `onEvent`（入队）结束。持有的长连接、租约与定时器都是「本进程持有的资源」，
- * 跨副本的状态（租约、退避、失败计数）都在 Redis。
+ * On shutdown, abort all long connections, release leases, and wait for in-flight `onEvent`
+ * enqueues to finish. Held connections, leases, and timers are process-local resources; cross-replica
+ * state (leases, backoff, failure counts) lives in Redis.
  */
 @Injectable()
 export class ChannelSupervisor {
   private readonly held = new Map<string, Held>();
-  /** 已取得租约、正在读配置准备 `connect` 的连接；值为期间是否收到了重连广播。 */
+  /** Connections whose lease was acquired and config is loading; tracks reconnect broadcasts during load. */
   private readonly connecting = new Map<string, { reconnect: boolean }>();
-  /** 进行中的交还（`stop()` 要等它们全部结束）。 */
+  /** In-progress releases (`stop()` waits for all of them to settle). */
   private readonly releasing = new Set<Promise<void>>();
-  /** 进行中的 `onEvent`（去重 + 入队，很快）：`stop()` 等它们结束，插件才不会在内核关闭队列之后才拿到结果。 */
+  /** In-flight `onEvent` calls (dedupe + enqueue, fast): `stop()` waits so queues stay open until acked. */
   private readonly inflight = new Set<Promise<void>>();
   private readonly loops: {
     timer?: NodeJS.Timeout | undefined;
@@ -229,7 +141,7 @@ export class ChannelSupervisor {
     this.replicaId = replicaStatus.replicaId;
   }
 
-  /** 本进程已加载、提供 `channel@1` 的插件名。 */
+  /** Names of `channel@1` plugins loaded in this process. */
   private localPlugins(): string[] {
     return this.registry
       .list("channel")
@@ -281,7 +193,7 @@ export class ChannelSupervisor {
     return p;
   }
 
-  /** 周期循环：上一轮结束后隔 `scanIntervalMs` 再跑下一轮；首轮立即执行。 */
+  /** Periodic loop: schedules the next round `scanIntervalMs` after the previous completes; first round runs immediately. */
   private loop(name: string, fn: () => Promise<void>): void {
     const st: { timer?: NodeJS.Timeout | undefined; running?: Promise<void> | undefined } = {};
     this.loops.push(st);
@@ -426,8 +338,9 @@ export class ChannelSupervisor {
   }
 
   /**
-   * 可以持有的连接：active、未删除、所属组织未删除、插件在该组织启用（组织停用插件 / 删除组织时持有方据此断开），
-   * 且插件在本进程已加载——滚动升级期间还没有该插件的副本根本不考虑它（不取租约、不记失败），留给有插件的副本。
+   * Connections eligible to be held: active, not deleted, owning org not deleted, plugin enabled
+   * for the org (so holders disconnect when an org disables the plugin or is deleted), and plugin
+   * loaded in this process (replicas without the plugin during a rolling upgrade ignore it).
    */
   private runnable(plugins: string[], ids?: string[]) {
     const db = this.db.db;
@@ -465,8 +378,9 @@ export class ChannelSupervisor {
   }
 
   /**
-   * 持有的连接仍须可持有（bus 广播是尽力而为，这里兜底）。交还不等待：交还要等插件 `connect` 返回（至多 SETTLE_MS），
-   * 不能让一个迟迟不退出的插件拖住扫描。
+   * Rechecks that held connections are still eligible (backstop for best-effort bus broadcasts).
+   * Releases run in the background so a slow-exiting plugin `connect` (up to SETTLE_MS) cannot
+   * block the scan loop.
    */
   private async recheckHeld(): Promise<void> {
     const ids = [...this.held.keys()];
@@ -479,6 +393,20 @@ export class ChannelSupervisor {
       const h = this.held.get(id);
       if (h && !live.has(id)) this.releaseInBackground(id, this.nudge(h.plugin));
     }
+  }
+
+  private async tryClaim(id: string, orgId: string): Promise<void> {
+    if (this.held.has(id)) return;
+    if ((await this.redis.exists(channelBackoffKey(id))) === 1) return;
+    if ((await this.redis.get(channelHandoffKey(id))) === this.replicaId) return;
+    const ttl = this.config.get().channels.leaseTtlMs;
+    const lease = await this.locks.hold(channelLeaseKey(id), randomUUID(), ttl);
+    if (!lease) return;
+    if (this.stopped) {
+      await lease.release();
+      return;
+    }
+    await withOrgScope(orgId, () => this.connect(id, lease));
   }
 
   /**
@@ -508,21 +436,11 @@ export class ChannelSupervisor {
         full.add(plugin);
         continue;
       }
-      if (this.held.has(id)) continue;
-      if ((await this.redis.exists(channelBackoffKey(id))) === 1) continue;
-      if ((await this.redis.get(channelHandoffKey(id))) === this.replicaId) continue;
-      const ttl = this.config.get().channels.leaseTtlMs;
-      const lease = await this.locks.hold(channelLeaseKey(id), randomUUID(), ttl);
-      if (!lease) continue;
-      if (this.stopped) {
-        await lease.release();
-        return;
-      }
-      await withOrgScope(orgId, () => this.connect(id, lease));
+      await this.tryClaim(id, orgId);
     }
   }
 
-  /** 已取得租约：读配置并在后台跑插件的 `connect`。 */
+  /** Lease acquired: load config and run the plugin's `connect` in the background. */
   private async connect(id: string, lease: LeaseHandle): Promise<void> {
     const pending = { reconnect: false };
     this.connecting.set(id, pending);
@@ -542,7 +460,7 @@ export class ChannelSupervisor {
       lease.abandon();
       return;
     }
-    // 插件异常信息可能带上凭据：写进 last_error / 日志前按该连接的密钥打码
+    // Plugin error messages may include credentials; redact this connection's secrets before logging or saving `last_error`.
     const redact = createRedactor(secretValues(rt.channel.connectionSchema, rt.config), 4);
     const abort = new AbortController();
     const now = Date.now();
@@ -558,7 +476,7 @@ export class ChannelSupervisor {
     };
     this.held.set(id, h);
     this.connecting.delete(id);
-    // 租约丢失（LockService 记一行 `lock lost`）：中止，不释放（已不是自己的）
+    // Lease lost (`LockService` logs `lock lost`): abort without releasing (no longer ours).
     lease.lost.addEventListener("abort", () => this.drop(id, h), { once: true });
     h.done = (async () => {
       let entry: import("../extensions/inflight.js").InflightEntry | undefined;
@@ -591,18 +509,18 @@ export class ChannelSupervisor {
         await this.failed(id, err, redact);
       } finally {
         entry?.leave();
-        // 自己结束（出错 / 提前返回）：交还租约，退避后由任一副本重试
+        // Self-terminated (error or early return): release lease so any replica retries after backoff.
         if (!abort.signal.aborted && this.held.get(id) === h) {
           this.held.delete(id);
           await lease.release();
         }
       }
     })();
-    // 读配置期间收到了重连广播（配置可能已在读取之后改过）：立即交还，下一轮按新配置重连
+    // A reconnect broadcast arrived while reading config (config may have changed): release immediately.
     if (pending.reconnect) this.releaseInBackground(id);
   }
 
-  /** 记下进行中的 `onEvent`，原样返回（结果与异常都交给插件）。 */
+  /** Tracks an in-flight `onEvent` and returns the original promise (result and errors go to the plugin). */
   private track(p: Promise<void>): Promise<void> {
     const t: Promise<void> = p.then(
       () => {},
@@ -613,7 +531,7 @@ export class ChannelSupervisor {
     return p;
   }
 
-  /** 记录失败：`last_error`、连续失败计数与退避标记（都跨副本可见）。 */
+  /** Records a failure: `last_error`, consecutive failure count, and backoff marker (all cross-replica). */
   private async failed(id: string, err: unknown, redact?: (s: string) => string): Promise<void> {
     if (err instanceof ApiError && err.code === "channel.provider_paused") return;
     const raw = errMsg(err);
@@ -639,7 +557,7 @@ export class ChannelSupervisor {
     }
   }
 
-  /** 租约已丢：中止，不释放（已不是自己的；续租已停）。 */
+  /** Lease already lost: abort without releasing (no longer ours; renewal already stopped). */
   private drop(id: string, h: Held): void {
     if (this.held.get(id) !== h) return;
     this.held.delete(id);
@@ -647,7 +565,7 @@ export class ChannelSupervisor {
     h.abort.abort();
   }
 
-  /** 后台交还，记入 `releasing` 供 `stop()` 等待；`after` runs once the lease is released. */
+  /** Releases in the background and tracks in `releasing` for `stop()`; `after` runs once the lease is released. */
   private releaseInBackground(id: string, after?: () => Promise<void>): void {
     const p = this.release(id)
       .then(async (released) => {
@@ -658,8 +576,9 @@ export class ChannelSupervisor {
   }
 
   /**
-   * 主动交还：中止，等 `connect` 返回（至多 SETTLE_MS，期间租约照常续着，不会在别的副本眼里提前过期）后释放租约；
-   * 超时则停止续租、让租约自然过期，避免两边同时在线。
+   * Voluntary release: abort, wait for `connect` to return (up to SETTLE_MS, renewing the lease
+   * meanwhile so another replica does not see it expire early), then release the lease. On timeout,
+   * stop renewing and let the lease expire naturally to avoid dual active connections.
    */
   private async release(id: string): Promise<boolean> {
     const h = this.held.get(id);
@@ -686,9 +605,10 @@ export class ChannelSupervisor {
   }
 
   /**
-   * 本进程的插件实例变了（撤销、替换为新实例；内核接 `host.onChange`，C17）：交还该插件持有的全部长连接
-   * （中止旧实例的 `connect`、等它返回后释放租约）。插件仍在本进程（新实例）时，下一轮扫描由任一副本按新实例重新选主；
-   * 已撤销则本副本不再考虑它（`localPlugins` 里没有了）。
+   * Called when a plugin instance in this process changes (revoked or replaced; wired to
+   * `host.onChange`, C17): releases all long connections held for that plugin (aborts the old
+   * instance's `connect` and releases the lease once returned). If the plugin is still loaded
+   * (new instance), any replica re-elects it on the next scan; if revoked, `localPlugins` omits it.
    */
   pluginChanged(plugin: string): void {
     if (this.stopped) return;
@@ -697,7 +617,7 @@ export class ChannelSupervisor {
     }
   }
 
-  /** 停机：停止扫描，中止全部长连接并释放租约。幂等。 */
+  /** Shutdown: stop scanning, abort all long connections, and release leases. Idempotent. */
   async stop(): Promise<void> {
     this.stopped = true;
     for (const st of this.loops) clearTimeout(st.timer);
@@ -718,117 +638,9 @@ export class ChannelSupervisor {
     );
     this.heartbeated.clear();
     await Promise.all([...this.held.keys()].map((id) => this.release(id)));
-    // 别处发起、仍在进行的交还（bus 广播、复核）也要等完，租约才都释放了
+    // Wait for releases initiated elsewhere (bus broadcasts, recheck) so all leases are released.
     await Promise.all([...this.releasing]);
-    // 插件交来的事件已在入队途中：等它们结束（之后内核才关闭队列）
+    // Wait for in-flight plugin events being enqueued before the kernel closes the queues.
     await Promise.all([...this.inflight]);
   }
-}
-
-export { GATEWAY_CHECK_JOB } from "./job-ids.js";
-/** The period of the gateway check (`@LockedCron` every minute). */
-export const GATEWAY_CHECK_EVERY_MS = 60_000;
-
-/**
- * Warns when channel connections need a gateway and none is live (Ruling R1 / R3 / R4):
- * {@link checkGatewayPresence}, every minute, once across replicas; a worker-role job
- * (`WorkerModule`), as the maintenance job it replaces was. Silent for one lease TTL after this
- * worker process built its providers (the gateways' first heartbeats; the old handler's grace also
- * started at the worker's kernel construction).
- */
-@Injectable()
-export class GatewayCheckJob {
-  /** The start of the grace period: when this process built its providers. */
-  private readonly graceFrom = Date.now();
-
-  constructor(
-    @Inject(KernelDb) private readonly db: KernelDb,
-    @Inject(REDIS) private readonly redis: Redis,
-    @Inject(KernelConfigService) private readonly config: Pick<KernelConfigService, "get">,
-    @Inject(LockService) readonly lockService: LockService,
-    @Inject(KERNEL_LOGGER) readonly log: KernelLogger,
-  ) {}
-
-  @LockedCron("* * * * *", { name: GATEWAY_CHECK_JOB })
-  async run(): Promise<void> {
-    await checkGatewayPresence({
-      db: this.db.db,
-      redis: this.redis,
-      locks: this.lockService,
-      config: this.config,
-      log: this.log,
-      graceUntil: this.graceFrom + this.config.get().channels.leaseTtlMs,
-    });
-  }
-}
-
-/**
- * Runs once a minute across replicas ({@link GatewayCheckJob}), per channel plugin (Ruling R3): when a plugin has
- * active connections (not deleted, org not deleted, plugin enabled for the org; long connection or
- * webhook mode, Ruling R4) but no gateway replica with that plugin loaded has a heartbeat newer than
- * one lease TTL (Redis server clock), nobody holds those long connections or answers their webhooks.
- * - Logs one `warn` (naming the plugins) per interval at most across the cluster: a Redis
- *   marker (`LockService.lease`, a `SET NX PX`) a little shorter than the job period, so a
- *   duplicated job or several replicas do not repeat it while each period still gets its line.
- * - Silent before `graceUntil` (this process's start + one lease TTL), so a fresh cluster does not
- *   warn before the gateways' first heartbeat.
- * Returns whether it warned.
- */
-export async function checkGatewayPresence(deps: {
-  db: KernelSchemaDb;
-  redis: Redis;
-  locks: Pick<LockService, "lease">;
-  config: { get(): Pick<KernelConfig, "channels"> };
-  log: Pick<Logger, "warn">;
-  everyMs?: number;
-  graceUntil?: number;
-}): Promise<boolean> {
-  if (deps.graceUntil !== undefined && Date.now() < deps.graceUntil) return false;
-  // Webhook-mode connections count too (Ruling R4): the webhook route is served only by gateway
-  // replicas, so without one their callbacks get no answer either
-  // org-filter: deployment-wide count of active connections requiring a gateway
-  const rows = await asPlatform("count connections needing a gateway across orgs", () =>
-    deps.db
-      .selectFrom("channel_connections")
-      .innerJoin("orgs", "orgs.id", "channel_connections.org_id")
-      .where(({ exists, ref }) =>
-        exists(
-          enabledExtensionsQuery(
-            deps.db,
-            ref("channel_connections.org_id"),
-            ref("channel_connections.plugin"),
-          ),
-        ),
-      )
-      .where(({ exists, not, ref }) =>
-        not(exists(pausedChannelProvider(deps.db, ref("channel_connections.plugin")))),
-      )
-      .select(["channel_connections.plugin", (eb) => eb.fn.countAll<string>().as("n")])
-      .where("channel_connections.status", "=", "active")
-      .where("channel_connections.deleted_at", "is", null)
-      .where("orgs.deleted_at", "is", null)
-      .groupBy("channel_connections.plugin")
-      .execute(),
-  );
-  const counts = new Map(rows.map((r) => [r.plugin, Number(r.n)] as const));
-  const plugins = [...counts.keys()].filter((p) => (counts.get(p) ?? 0) > 0).sort();
-  if (plugins.length === 0) return false;
-  const live = await liveGateways(deps.redis, plugins, deps.config.get().channels.leaseTtlMs);
-  const missing = plugins.filter((p) => (live.get(p) ?? []).length === 0);
-  if (missing.length === 0) return false;
-  const everyMs = deps.everyMs ?? GATEWAY_CHECK_EVERY_MS;
-  const first = await deps.locks.lease(
-    gatewayMissingWarnedKey,
-    "1",
-    Math.max(Math.ceil(everyMs / 2), everyMs - 5_000),
-  );
-  if (!first) return false;
-  deps.log.warn(
-    "active channel connections have no live gateway replica with their plugin loaded; add the gateway role to a process (CAPYBARA_ROLES) that can load the plugin, or they receive no messages",
-    {
-      plugins: missing,
-      connections: missing.reduce((n, p) => n + (counts.get(p) ?? 0), 0),
-    },
-  );
-  return true;
 }

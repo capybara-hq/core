@@ -23,6 +23,22 @@ const dec = (s: string) => {
   }
 };
 
+function parsePanelHash(value: string): RightTarget | null {
+  const parts = value.split("/").map(dec);
+  const [plugin, contribution, item] = parts;
+  if (parts.length < 2 || parts.length > 3 || !plugin || !contribution || parts.includes(null)) {
+    return null;
+  }
+  return { kind: "panel", plugin, contribution, ...(item ? { item } : {}) };
+}
+
+function parseAgentsHash(value: string): RightTarget | null {
+  const [raw, rest, ...more] = value.split("/");
+  const id = dec(raw ?? "");
+  if (!id || more.length > 0 || (rest !== undefined && rest !== "transcript")) return null;
+  return { kind: "agents", id, ...(rest === "transcript" ? { transcript: true } : {}) };
+}
+
 /** The target of a location hash (with or without `#`), or null. */
 export function parseRightHash(hash: string): RightTarget | null {
   const h = hash.startsWith("#") ? hash.slice(1) : hash;
@@ -38,19 +54,8 @@ export function parseRightHash(hash: string): RightTarget | null {
   const key = h.slice(0, eq);
   const value = h.slice(eq + 1);
   if (value === "") return null;
-  if (key === "panel") {
-    const parts = value.split("/").map(dec);
-    const [plugin, contribution, item] = parts;
-    if (parts.length < 2 || parts.length > 3 || !plugin || !contribution || parts.includes(null))
-      return null;
-    return { kind: "panel", plugin, contribution, ...(item ? { item } : {}) };
-  }
-  if (key === "agents") {
-    const [raw, rest, ...more] = value.split("/");
-    const id = dec(raw ?? "");
-    if (!id || more.length > 0 || (rest !== undefined && rest !== "transcript")) return null;
-    return { kind: "agents", id, ...(rest === "transcript" ? { transcript: true } : {}) };
-  }
+  if (key === "panel") return parsePanelHash(value);
+  if (key === "agents") return parseAgentsHash(value);
   const v = dec(value);
   if (v === null || v === "") return null;
   if (key === "file") return { kind: "file", id: v };

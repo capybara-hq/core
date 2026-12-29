@@ -25,6 +25,18 @@ export type ReplyActionsProps = {
  * and the manual-copy hint instead), then the time, `HH:mm` in the viewer's zone
  * with the full date and time as its tooltip.
  */
+const COPY_LABEL_KEY = {
+  idle: "copy.copy",
+  copied: "copy.copied",
+  manual: "copy.manual",
+} as const;
+
+const COPY_ICON_NAME = {
+  idle: "copy",
+  copied: "check",
+  manual: "circle-alert",
+} as const;
+
 export function ReplyActions({
   markdown,
   at,
@@ -53,9 +65,7 @@ export function ReplyActions({
   };
   const date = new Date(at);
   const valid = !Number.isNaN(date.getTime());
-  const label = t(
-    state === "copied" ? "copy.copied" : state === "manual" ? "copy.manual" : "copy.copy",
-  );
+  const label = t(COPY_LABEL_KEY[state]);
   return (
     <div
       className="cb-reply-actions"
@@ -66,12 +76,7 @@ export function ReplyActions({
         part="reply-copy"
         density="dense"
         label={label}
-        icon={
-          <Icon
-            name={state === "copied" ? "check" : state === "manual" ? "circle-alert" : "copy"}
-            size={14}
-          />
-        }
+        icon={<Icon name={COPY_ICON_NAME[state]} size={14} />}
         onClick={() => void copy()}
       />
       <time

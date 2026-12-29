@@ -286,7 +286,11 @@ async function readSkills(
   const all = listed.entries
     .filter((e) => e.isDir)
     .map((e) => e.name)
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    .sort((a, b) => {
+      if (a < b) return -1;
+      if (a > b) return 1;
+      return 0;
+    });
   const truncated = listed.truncated || all.length > PROJECT_SKILLS_MAX;
   if (truncated) {
     r.log("project has more skill directories than a run reads; the rest are left out", {

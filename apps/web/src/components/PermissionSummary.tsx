@@ -25,12 +25,11 @@ export function PermissionSummary({
   children: ReactNode;
 }) {
   const t = useTranslations("extensions");
-  const label = (category: string) =>
-    t.has(`categoryShort.${category}`)
-      ? t(`categoryShort.${category}`)
-      : t.has(`category.${category}`)
-        ? t(`category.${category}`)
-        : category;
+  const label = (category: string) => {
+    if (t.has(`categoryShort.${category}`)) return t(`categoryShort.${category}`);
+    if (t.has(`category.${category}`)) return t(`category.${category}`);
+    return category;
+  };
   const parts = groups
     .filter((g) => g.category !== "provides" && g.items.length > 0)
     .map((g) => `${label(g.category)} ${g.items.length}`);

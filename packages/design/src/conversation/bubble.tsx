@@ -95,7 +95,10 @@ export function bubbleLooksLong(text: string): boolean {
 /** The segments' plain text, what the clamp's guess and the empty check read (a token is its label). */
 function segmentsText(segments: ComposerSegment[]): string {
   return segments
-    .map((x) => (typeof x === "string" ? x : x.kind === "skill" ? skillText(x.label) : x.label))
+    .map((x) => {
+      if (typeof x === "string") return x;
+      return x.kind === "skill" ? skillText(x.label) : x.label;
+    })
     .join("");
 }
 
