@@ -1985,6 +1985,41 @@ a.cb-object-name:hover {
   padding: 0 var(--cb-space-4);
   border-bottom: 1px solid var(--cb-line-soft);
 }
+.cb-shared-details {
+  display: contents;
+}
+@media not all and (min-width: 600px) {
+  .cb-shared-bar:has(.cb-shared-name) {
+    height: auto;
+    min-height: var(--cb-layout-title-bar);
+    padding-block: 5px;
+
+    & .cb-shared-details {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    /* Keep the gap available for dragging even when the text fills the row. */
+    & .cb-drag-fill {
+      min-width: var(--cb-space-2);
+      margin-inline: calc(-1 * var(--cb-space-2));
+    }
+  }
+  @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+    .cb-shared-download {
+      --cb-control-default: 28px;
+      position: relative;
+    }
+    .cb-shared-download::after {
+      position: absolute;
+      inset-inline: 0;
+      top: 50%;
+      height: var(--cb-touch-hit);
+      transform: translateY(-50%);
+      content: "";
+    }
+  }
+}
 .cb-shared-name {
   flex: 0 1 auto;
   min-width: 0;

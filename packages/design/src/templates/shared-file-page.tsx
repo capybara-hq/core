@@ -50,22 +50,24 @@ export function SharedFilePage({
       >
         <header className="cb-shared-bar" data-part="shared-file-bar">
           {badge !== "" ? <TypeBadge label={badge} /> : null}
-          {name !== "" ? (
-            <h1 className="cb-shared-name" data-part="shared-file-name" title={name}>
-              {name}
-            </h1>
-          ) : (
-            <SkeletonText width={200} />
-          )}
-          {meta !== "" ? (
-            <span className="cb-shared-meta" data-part="shared-file-meta">
-              {meta}
-            </span>
-          ) : null}
-          {meta === "" && loading ? <SkeletonText width={160} size="small" /> : null}
+          <div className="cb-shared-details">
+            {name !== "" ? (
+              <h1 className="cb-shared-name" data-part="shared-file-name" title={name}>
+                {name}
+              </h1>
+            ) : (
+              <SkeletonText width={200} />
+            )}
+            {meta !== "" ? (
+              <span className="cb-shared-meta" data-part="shared-file-meta">
+                {meta}
+              </span>
+            ) : null}
+            {meta === "" && loading ? <SkeletonText width={160} size="small" /> : null}
+          </div>
           <DragFill />
           {onDownload && !loading ? (
-            <Button onClick={onDownload}>
+            <Button className="cb-shared-download" onClick={onDownload}>
               <Icon name="download" size={14} />
               {t("sharedPage.download")}
             </Button>
