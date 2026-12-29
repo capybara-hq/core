@@ -3,6 +3,7 @@ import { currentTurn, type LocalOwner } from "../../../device-access/host-decisi
 import { ApiError } from "../../../errors.js";
 import type { KernelDb } from "../../../infra/database/kernel-db.js";
 import { EXTERNAL_CALL_JOBS, EXTERNAL_CALLS_QUEUE } from "../external-calls.js";
+import { stoppedTurnFinishedAt } from "./delivery-local.js";
 import { requestResolvedKey } from "./shared.js";
 
 // A send enters the log before it has a host decision. Check the whole delivery
@@ -38,6 +39,7 @@ async function settledInput(db: KernelDb, who: LocalOwner, treeId: string) {
         SELECT 1 FROM capybara.outbox o WHERE o.org_id=c.org_id
           AND o.queue=${EXTERNAL_CALLS_QUEUE} AND o.job_name=${EXTERNAL_CALL_JOBS.stop}
           AND o.data->>'conversationId'=c.id
+          AND NOT ${stoppedTurnFinishedAt(who.orgId, who.conversationId, sql`(o.data->>'seq')::bigint`)}
       )
     LIMIT 2
   `.execute(db.db);
@@ -54,6 +56,8 @@ export async function currentLocalReadTurn(
 ): Promise<{ turnId: string | null } | null> {
   const input = await settledInput(db, who, treeId);
   if (!input?.message_id) return null;
+  // An answered request stays open during delivery, including held retries.
+  // Only host closure or the terminal turn settles that decision.
   const open = await db
     .selectFrom("device_host_decisions")
     .select([
