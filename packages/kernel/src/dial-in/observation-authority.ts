@@ -4,6 +4,7 @@ import type { ObservationService } from "../conversations/external/local-observa
 import {
   approvedDialInProvider,
   approvedHostService,
+  approvedLocalSessionPlacement,
 } from "../extensions/approved-host-service.js";
 import { extensionIntent } from "../extensions/enabled.js";
 import type { KernelDb } from "../infra/database/kernel-db.js";
@@ -23,6 +24,7 @@ export function observationPlacements(
   orgId: string,
   accountId: string,
   target: RawBuilder<unknown>,
+  purpose: "passive" | "local-read" = "passive",
 ) {
   // Share the exact enrollment join used by the binding reader. Extract the caller
   // once because the same placement document also holds the service bundle.
@@ -33,6 +35,7 @@ export function observationPlacements(
       plan.caller->>'sha256' AS package_sha,
       plan.caller #>> '{revision,version}' AS config_version,
       plan.caller #>> '{revision,sha512}' AS config_digest
+      ${purpose === "local-read" ? sql`,plan.caller->'localReadGrant' AS local_read_grant` : sql``}
     FROM capybara.device_service_placements p
     JOIN capybara.memberships member ON member.org_id=p.org_id AND member.account_id=p.account_id
     JOIN capybara.accounts owner_account ON owner_account.id=p.account_id AND owner_account.status='active'
@@ -70,6 +73,53 @@ function validRegistration({
   return true;
 }
 
+function registeredPlacement(
+  db: KernelDb,
+  identity: MachineIdentity,
+  registration: Pick<ObservationService, "placementId" | "digest">,
+  purpose: "passive" | "local-read",
+) {
+  const { orgId, deviceId, accountId, machineId } = identity;
+  const { placementId, digest } = registration;
+  const scope = currentScope();
+  if (scope?.kind !== "org" || scope.orgId !== orgId) return;
+  if (!validRegistration(registration)) return;
+  const registered = sql`p.device_id=${deviceId} AND p.machine_id=${machineId}
+    AND p.placement_id=${placementId} AND p.digest=${digest}`;
+  if (purpose === "passive") return observationPlacements(db, orgId, accountId, registered);
+  // Check the original JSON types before the shared query's text extraction.
+  return observationPlacements(
+    db,
+    orgId,
+    accountId,
+    sql`
+    ${registered} AND p.status='ready' AND p.rotation_from IS NULL AND p.next_spec IS NULL
+    AND p.spec->'digest'=to_jsonb(p.digest) AND p.spec->>'service'='local-agents.agents'
+    AND (
+      (jsonb_typeof(plan.caller->'sha256')='string' AND NOT (plan.caller ? 'revision'))
+      OR (plan.caller->>'sha256' IS NULL
+        AND plan.caller->'revision'=jsonb_build_object(
+          'version',plan.caller #>> '{revision,version}',
+          'sha512',plan.caller #>> '{revision,sha512}'))
+    )`,
+    purpose,
+  );
+}
+
+/** Placement evidence only. The caller must still verify the serving target and socket lease. */
+export async function readLocalSessionPlacement(
+  db: KernelDb,
+  identity: MachineIdentity,
+  registration: Pick<ObservationService, "placementId" | "digest">,
+) {
+  const placement = registeredPlacement(db, identity, registration, "local-read");
+  if (!placement) return;
+  const current = await approvedLocalSessionPlacement(db.db, identity.orgId, placement);
+  if (!current) return;
+  const service = observationService(current.placement);
+  if (service) return { service, grant: current.grant };
+}
+
 /** Only after a negotiated hello, under the authenticated machine's org scope.
  * Registration names a candidate, never an owner, enrollment or instance. This
  * snapshot cannot replace the gateway's live socket and lease checks. */
@@ -78,20 +128,9 @@ export async function readObservationService(
   identity: MachineIdentity,
   registration: Pick<ObservationService, "placementId" | "digest">,
 ): Promise<ObservationService | undefined> {
-  const { orgId, deviceId, accountId, machineId } = identity;
-  const { placementId, digest } = registration;
-  const scope = currentScope();
-  if (scope?.kind !== "org" || scope.orgId !== orgId) return;
-  if (!validRegistration(registration)) return;
-  const placement = observationPlacements(
-    db,
-    orgId,
-    accountId,
-    sql`
-    p.device_id=${deviceId} AND p.machine_id=${machineId}
-    AND p.placement_id=${placementId} AND p.digest=${digest}`,
-  );
-  const row = await approvedHostService(db.db, orgId, "local-agents", "agents", placement);
+  const placement = registeredPlacement(db, identity, registration, "passive");
+  if (!placement) return;
+  const row = await approvedHostService(db.db, identity.orgId, "local-agents", "agents", placement);
   return row && observationService(row);
 }
 
