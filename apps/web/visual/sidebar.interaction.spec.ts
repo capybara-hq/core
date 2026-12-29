@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { openInteractive } from "./reference-page";
 
 /**
@@ -90,6 +90,65 @@ test("rail: icons only; 会话 opens the conversations sheet; Esc closes it and 
   await expect(conversations).toBeFocused();
 });
 
+test("mouse actions align at the row end without moving the conversation title", async ({
+  page,
+}) => {
+  await open(page);
+  const group = block(page, "sidebar-default").locator(".cb-sidebar-group").first();
+  const header = group.locator(".cb-sidebar-group-head");
+  const plus = header.locator(".cb-icon-btn");
+  await header.hover();
+  await plus.hover();
+  const hover = await plus.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
+  const create = await plus.boundingBox();
+  const head = await header.boundingBox();
+  if (!create || !head) throw new Error("Missing group action");
+  expect(create).toMatchObject({ width: 24, height: 24 });
+  expect(head.width + head.x - create.x - create.width / 2).toBe(16);
+  await expect(plus).toHaveCSS("border-radius", "5px");
+  const row = group.locator('[data-part="conversation-row"]').first();
+  const menu = row.locator('[data-part="row-menu"]');
+  const dots = menu.locator(".cb-icon");
+  const time = menu.locator("time");
+  const title = row.locator('[data-part="conversation"] .cb-sidebar-label');
+  const widths = new Set<number>();
+  // Exercise both widths without relying on the date of the fixture or the system clock.
+  for (const label of ["刚刚", "59 分钟前"]) {
+    await header.hover();
+    await time.evaluate((el, text) => {
+      el.textContent = text;
+    }, label);
+    await expect(time).toBeVisible();
+    const before = await title.boundingBox();
+    const target = await menu.boundingBox();
+    if (!before || !target) throw new Error("Missing conversation action");
+    expect(target.width).toBeGreaterThanOrEqual(32);
+    expect(target.height).toBe(28);
+    widths.add(target.width);
+    await menu.hover();
+    await expect(time).toBeHidden();
+    await expect(dots).toHaveCSS("background-color", hover);
+    await expect(dots).toHaveCSS("border-radius", "5px");
+    const box = await row.boundingBox();
+    if (!box) throw new Error("Missing conversation row");
+    expect(await dots.boundingBox()).toMatchObject({
+      x: create.x,
+      y: box.y + (box.height - create.height) / 2,
+      width: create.width,
+      height: create.height,
+    });
+    expect(await title.boundingBox()).toEqual(before);
+    expect(await menu.boundingBox()).toEqual(target);
+  }
+  expect(widths.size).toBe(2);
+  await menu.click({ position: { x: 2, y: 14 } });
+  await expect(menu).toHaveAttribute("data-state", "open");
+  await expect(dots).toHaveCSS("background-color", hover);
+});
+
 test("long titles truncate inside the 256 sidebar", async ({ page }) => {
   await open(page);
   const b = block(page, "sidebar-long-title");
@@ -151,17 +210,45 @@ test("更多 is active while the current page is one of its items", async ({ pag
   );
 });
 
-test("管理后台 sits directly above the account row, outside the nav", async ({ page }) => {
+async function expectAccountActions(sidebar: Locator) {
+  const account = await sidebar.locator('[data-part="account"]').boundingBox();
+  const shield = await sidebar.getByRole("link", { name: "管理后台" }).boundingBox();
+  const theme = await sidebar.getByRole("radiogroup").boundingBox();
+  const panel = await sidebar.boundingBox();
+  if (!account || !shield || !theme || !panel) throw new Error("Missing footer geometry");
+  expect(account.x).toBeGreaterThanOrEqual(panel.x);
+  expect(account.x + account.width).toBeLessThanOrEqual(shield.x);
+  expect(shield.x + shield.width).toBeLessThanOrEqual(theme.x);
+  expect(theme.x + theme.width).toBeLessThanOrEqual(panel.x + panel.width);
+  const center = shield.y + shield.height / 2;
+  expect(account.y + account.height / 2).toBeCloseTo(center);
+  expect(theme.y + theme.height / 2).toBeCloseTo(center);
+}
+
+test("the compact org switcher and the admin shield in the account row", async ({
+  page,
+  baseURL,
+}) => {
+  if (!baseURL) throw new Error("Missing catalog origin");
+  await page.context().addCookies([{ name: "cb-theme", value: "light", url: baseURL }]);
   await open(page);
-  const b = block(page, "sidebar-default");
-  const entry = b.locator('[data-part="admin-entry"]');
-  await expect(entry).toHaveAccessibleName(/管理后台/);
-  expect(await entry.evaluate((e) => e.closest("nav") === null)).toBe(true);
-  const box = await entry.boundingBox();
-  const account = await b.locator('[data-part="account"]').boundingBox();
-  // Above it, with only the block gap and the account divider between them (no other item).
-  expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(account?.y ?? 0);
-  expect((account?.y ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0))).toBeLessThanOrEqual(24);
+  const b = block(page, "sidebar-account-status").locator('.cb-sidebar[data-mode="full"]');
+  await expect(b.locator('[data-part="org-switcher"]')).toHaveCSS("height", "34px");
+  await expect(b.locator('[data-part="org-initial"]')).toHaveCSS("width", "20px");
+  const entry = b.getByRole("link", { name: "管理后台" });
+  await expect(entry).toHaveCSS("width", "30px");
+  await expect(entry).toHaveCSS("height", "30px");
+  const account = b.locator('[data-part="account"]');
+  await account.focus();
+  await page.keyboard.press("Tab");
+  await expect(entry).toBeFocused();
+  await expect(page.locator(".cb-tooltip").filter({ hasText: "管理后台" })).toHaveAttribute(
+    "data-side",
+    "top",
+  );
+  await expectAccountActions(b);
+  await page.keyboard.press("Tab");
+  await expect(b.getByRole("radio", { name: "浅色", checked: true })).toBeFocused();
 });
 
 test("many groups: the conversation section scrolls on its own, the account stays pinned", async ({
@@ -403,7 +490,9 @@ test.describe("touch conversation groups", () => {
     }) => {
       await page.setViewportSize({ width: 1024, height });
       await open(page);
-      const sidebar = block(page, "sidebar-default").locator('.cb-sidebar[data-mode="full"]');
+      const sidebar = block(page, "sidebar-account-status").locator(
+        '.cb-sidebar[data-mode="full"]',
+      );
       await sidebar.evaluate((el, height) => {
         el.style.height = `${height}px`;
       }, height);
@@ -416,7 +505,12 @@ test.describe("touch conversation groups", () => {
       const current = sidebar.locator('.cb-sidebar-item[aria-current="page"]');
       await expect(current).toHaveCSS("height", "44px");
       await expect(current).toHaveCSS("background-clip", "padding-box");
-      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "28px");
+      await expect(org).toHaveCSS("background-clip", "padding-box");
+      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "20px");
+      const entry = sidebar.locator('[data-part="admin-entry"]');
+      await expect(entry).toHaveCSS("width", "44px");
+      await expect(entry).toHaveCSS("height", "44px");
+      await expectAccountActions(sidebar);
       const list = sidebar.locator(".cb-sidebar-convs");
       const last = list.locator('[data-part="conversation"]').last();
       await last.focus();

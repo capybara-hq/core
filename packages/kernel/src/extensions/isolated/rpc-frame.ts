@@ -322,8 +322,16 @@ export function validateDecoded(value: unknown, depth = 0): void {
   if (depth > MAX_JSON_DEPTH || (typeof value === "number" && !Number.isFinite(value))) {
     throw new IsolatedRpcError("invalid");
   }
-  if (value !== null && typeof value === "object") {
-    for (const child of Object.values(value)) validateDecoded(child, depth + 1);
+  if (value === null || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index++) {
+      validateDecoded(value[index], depth + 1);
+    }
+    return;
+  }
+  const record = value as Record<string, unknown>;
+  for (const key in record) {
+    if (Object.hasOwn(record, key)) validateDecoded(record[key], depth + 1);
   }
 }
 
@@ -540,8 +548,17 @@ export function decodeFrame(
   return frame;
 }
 
+function isPlainAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code > 0x7e || code === 0x22 || code === 0x5c) return false;
+  }
+  return true;
+}
+
 function stringBytes(value: string, limit: number): number {
   if (value.length + 2 > limit) throw new IsolatedRpcError("invalid");
+  if (isPlainAscii(value)) return value.length + 2;
   // Avoid allocating a second serialized copy of large strings that need no JSON
   // escaping. Unicode mode distinguishes lone surrogates from valid pairs.
   if (value.length >= 1024 && !/["\\\p{Cc}\p{Cs}]/u.test(value))

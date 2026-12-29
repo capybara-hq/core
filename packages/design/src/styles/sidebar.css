@@ -84,8 +84,7 @@
   color: var(--cb-ink);
 }
 
-/* The org switcher and the admin context block: 40 high, the 24 initial on ink; no frame and no
-   ground of their own (layered shell spec §4: nothing framed on the ground), hover shows hover. */
+/* The org switcher and admin context share an unframed row. Only the full switcher shrinks. */
 .cb-sidebar-org {
   display: flex;
   flex: none;
@@ -104,6 +103,14 @@
   text-align: left;
   cursor: pointer;
   transition: background-color var(--cb-motion-hover);
+}
+.cb-sidebar[data-mode="full"] [data-part="org-switcher"] {
+  height: 34px;
+  border-radius: var(--cb-radius-sm);
+}
+.cb-sidebar[data-mode="full"] [data-part="org-switcher"] .cb-sidebar-org-initial {
+  width: var(--cb-space-5);
+  height: var(--cb-space-5);
 }
 .cb-sidebar-org[data-static="true"] {
   cursor: default;
@@ -305,11 +312,6 @@
   line-height: var(--cb-type-micro-line);
 }
 .cb-sidebar-admin {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-}
-.cb-sidebar-admin .cb-icon:last-child:not(:first-child) {
   flex: none;
 }
 /* List items take the 1px inset focus line (spec §2.5). */
@@ -739,30 +741,30 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   .cb-sidebar-unread .cb-sidebar-label {
     font-weight: 500;
   }
-  .cb-sidebar-row-menu .cb-icon {
-    width: 13px;
-    height: 13px;
+  /* The timestamp sizes the target. Anchor only the dense icon box to the same edge as New. */
+  .cb-sidebar-row-menu {
+    position: relative;
   }
-  /* Paint behind the dots without resizing the timestamp slot or the focus ring. */
+  .cb-sidebar-row-menu .cb-icon {
+    position: absolute;
+    grid-area: auto;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin-block: auto;
+    box-sizing: border-box;
+    width: var(--cb-control-dense);
+    height: var(--cb-control-dense);
+    padding: 5px;
+    border-radius: var(--cb-radius-control-dense);
+  }
   .cb-sidebar-row-menu:hover,
   .cb-sidebar-row-menu[data-state="open"] {
-    position: relative;
-    isolation: isolate;
     background: transparent;
     color: var(--cb-ink);
   }
-  .cb-sidebar-row-menu:hover::before,
-  .cb-sidebar-row-menu[data-state="open"]::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    margin: auto;
-    width: 22px;
-    height: 22px;
-    z-index: -1;
-    background: var(--cb-selected);
-    border-radius: var(--cb-radius-control-default);
-    pointer-events: none;
+  .cb-sidebar-row-menu:hover .cb-icon,
+  .cb-sidebar-row-menu[data-state="open"] .cb-icon {
+    background: var(--cb-hover);
   }
 }
 .cb-sidebar-hint {
@@ -840,13 +842,28 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   margin-left: calc(-1 * var(--cb-pad-dense-x));
 }
 
-/* Account row, pinned at the bottom with no line above it (layered shell spec §4). */
+/* The pinned footer keeps the account and its actions outside the scroll area. */
 .cb-sidebar-foot {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--cb-space-2);
+  gap: var(--cb-space-1);
   padding: var(--cb-space-2) var(--cb-space-1) 0;
+}
+.cb-sidebar[data-mode="full"] .cb-sidebar-foot::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  inset-inline: var(--cb-space-2);
+  height: 1px;
+  background: var(--cb-line-soft);
+}
+.cb-sidebar-foot [data-part="admin-entry"] {
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
 }
 .cb-sidebar-account {
   display: flex;
@@ -1246,12 +1263,25 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
     gap: var(--cb-space-1);
     padding-top: 6px;
   }
-  .cb-sidebar[data-mode="full"] .cb-sidebar-org {
-    height: 44px;
+  .cb-sidebar[data-mode="full"] [data-part="context-block"] {
+    height: var(--cb-row-default);
   }
-  .cb-sidebar[data-mode="full"] .cb-sidebar-org-initial {
+  .cb-sidebar[data-mode="full"] [data-part="context-block"] .cb-sidebar-org-initial {
     width: 28px;
     height: 28px;
+  }
+  .cb-sidebar[data-mode="full"] [data-part="org-switcher"] {
+    height: var(--cb-row-default);
+    border-block: 5px solid transparent;
+    background-clip: padding-box;
+  }
+  .cb-sidebar[data-mode="full"] .cb-sidebar-foot {
+    padding-inline: 0;
+    gap: 2px;
+  }
+  .cb-sidebar[data-mode="full"] [data-part="admin-entry"] {
+    width: var(--cb-row-default);
+    height: var(--cb-row-default);
   }
   .cb-sidebar[data-mode="full"] .cb-sidebar-nav {
     gap: 0;

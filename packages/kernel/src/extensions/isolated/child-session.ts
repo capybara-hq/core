@@ -52,29 +52,36 @@ export function createChildSession(
     report: true,
   };
 
-  const broker: InvokeBroker = async <T>(
+  const broker: InvokeBroker = <T>(
     domain: string,
     method: string,
     args: unknown[],
     signal?: AbortSignal | null,
     bytes?: Uint8Array,
   ): Promise<T> => {
-    const state = currentInvocation(scope);
-    const qualified = `${domain}.${method}`;
-    if (session.mode === "setupCheck" && !allowedDuringCheck.has(qualified)) return unsupported();
-    while (args.length > 0 && args.at(-1) === undefined) args.pop();
-    const payload = { invocation: state.id, args };
-    // The extension's signal may be its ctx.signal, which lives as long as the lane: a linked
-    // signal for this callback, detached when the reply arrives (linked-signal.ts).
-    const link = signal ? linkSignals([state.signal, signal]) : undefined;
+    let link: ReturnType<typeof linkSignals> | undefined;
     try {
-      return (await send(
-        `broker.${qualified}`,
-        bytes === undefined ? payload : new RpcByteChunk(payload, bytes),
-        { signal: link?.signal ?? state.signal },
-      )) as T;
-    } finally {
+      const state = currentInvocation(scope);
+      const qualified = `${domain}.${method}`;
+      if (session.mode === "setupCheck" && !allowedDuringCheck.has(qualified)) {
+        return Promise.resolve(unsupported());
+      }
+      while (args.length > 0 && args.at(-1) === undefined) args.pop();
+      const payload = { invocation: state.id, args };
+      const body = bytes === undefined ? payload : new RpcByteChunk(payload, bytes);
+      if (!signal) {
+        return send(`broker.${qualified}`, body, { signal: state.signal }) as Promise<T>;
+      }
+      // The extension's signal may be its ctx.signal, which lives as long as the lane: a linked
+      // signal for this callback, detached when the reply arrives (linked-signal.ts).
+      link = linkSignals([state.signal, signal]);
+      const activeLink = link;
+      return (
+        send(`broker.${qualified}`, body, { signal: activeLink.signal }) as Promise<T>
+      ).finally(() => activeLink.dispose());
+    } catch (error) {
       link?.dispose();
+      return Promise.reject(error);
     }
   };
 

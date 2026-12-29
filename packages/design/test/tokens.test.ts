@@ -45,9 +45,10 @@ describe("tokens.css", () => {
     });
   });
 
-  it("keeps the original light surfaces and solid accent", () => {
+  it("uses warm white for the light sidebar and a subtle current item", () => {
     expect(Object.fromEntries(themeTokens("light"))).toMatchObject({
-      sidebar: "#EDECE7",
+      sidebar: "#F1F1EE",
+      "sidebar-active": "rgba(26,26,24,0.068)",
       bg: "#FDFDFC",
       panel: "#F9F8F5",
       field: "#FFFFFF",

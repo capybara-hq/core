@@ -154,19 +154,33 @@ export class RpcTransport {
       return;
     }
     try {
-      while (
-        !this.host.isClosed() &&
-        (offset < chunk.length || this.headerLength === HEADER_BYTES)
-      ) {
-        if (!this.body) {
-          const nextOffset = this.readHeader(chunk, offset, receivedAt, codingArrival);
-          if (nextOffset === null) return;
-          offset = nextOffset;
-        }
-        offset = this.readBody(chunk, offset, receivedAt, codingArrival);
-      }
+      this.readLoop(chunk, offset, receivedAt, codingArrival);
     } catch (error) {
       this.host.terminate(safeError(error, "invalid"), "protocol");
+    }
+  }
+
+  private readLoop(
+    chunk: Buffer,
+    offset: number,
+    receivedAt: number | undefined,
+    codingArrival: number | undefined,
+  ): void {
+    while (!this.host.isClosed() && (offset < chunk.length || this.headerLength === HEADER_BYTES)) {
+      if (!this.body) {
+        if (this.headerLength === 0 && chunk.length - offset >= HEADER_BYTES) {
+          const fastOffset = this.tryReadContiguousFrame(chunk, offset, receivedAt, codingArrival);
+          if (fastOffset === null) return;
+          if (fastOffset >= 0) {
+            offset = fastOffset;
+            continue;
+          }
+        }
+        const nextOffset = this.readHeader(chunk, offset, receivedAt, codingArrival);
+        if (nextOffset === null) return;
+        offset = nextOffset;
+      }
+      offset = this.readBody(chunk, offset, receivedAt, codingArrival);
     }
   }
 
@@ -224,6 +238,74 @@ export class RpcTransport {
     this.readTimer.unref();
   }
 
+  /**
+   * Zero-copy fast path when a complete non-binary frame lies contiguously in `chunk`.
+   * Returns next offset on success, `null` when paused for budget, or `-1` to fall back
+   * to the buffered header/body reader (binary frames or split chunks).
+   */
+  private tryReadContiguousFrame(
+    chunk: Buffer,
+    offset: number,
+    receivedAt: number | undefined,
+    codingArrival: number | undefined,
+  ): number | null {
+    const header = readFrameHeader(chunk.subarray(offset, offset + HEADER_BYTES));
+    const { length, binary } = header;
+    if (length === 0 || length > this.limits.frameBytes) throw new IsolatedRpcError("invalid");
+    const bodyStart = offset + HEADER_BYTES;
+    if (binary || chunk.length - bodyStart < length) {
+      // Cache parsed header so readHeader does not parse the same 4 bytes again.
+      this.frameHeader = header;
+      return -1;
+    }
+    const size = length + HEADER_BYTES;
+    if (!this.budget.take(size)) {
+      this.frameHeader = header;
+      this.headerLength = HEADER_BYTES;
+      this.pauseForBudget(chunk, bodyStart, size, receivedAt, codingArrival);
+      return null;
+    }
+    this.decodeAndDeliver(
+      chunk.subarray(bodyStart, bodyStart + length),
+      false,
+      size,
+      receivedAt,
+      codingArrival,
+    );
+    return bodyStart + length;
+  }
+
+  private decodeAndDeliver(
+    body: Buffer,
+    binary: boolean,
+    bytes: number,
+    receivedAt: number | undefined,
+    codingArrival: number | undefined,
+  ): void {
+    // Diagnostics only (#1519): the decode's stamps, for a traced call's frame coding.
+    const codingAt = this.options.frameCoding?.active() ? diagnosticClock() : undefined;
+    const frame = decodeFrame(
+      body,
+      binary,
+      this.limits.timeoutMs,
+      this.options.lease === "accept" ? this.transfers : undefined,
+    );
+    const coding: FrameCoding | undefined =
+      codingAt === undefined
+        ? undefined
+        : {
+            startedAt: codingAt,
+            endedAt: diagnosticClock(),
+            ...(codingArrival !== undefined && { arrivedAt: codingArrival }),
+          };
+    this.host.receive(
+      frame,
+      bytes,
+      receivedAt === undefined ? undefined : { receivedAt, decodedAt: diagnosticClock(), bytes },
+      coding,
+    );
+  }
+
   private readBody(
     chunk: Buffer,
     offset: number,
@@ -242,29 +324,9 @@ export class RpcTransport {
     const nextOffset = offset + copied;
     if (this.bodyLength < body.length) return nextOffset;
     const bytes = body.length + HEADER_BYTES;
-    // Diagnostics only (#1519): the decode's stamps, for a traced call's frame coding.
-    const codingAt = this.options.frameCoding?.active() ? diagnosticClock() : undefined;
-    const frame = decodeFrame(
-      body,
-      this.bodyIsBinary,
-      this.limits.timeoutMs,
-      this.options.lease === "accept" ? this.transfers : undefined,
-    );
-    const coding: FrameCoding | undefined =
-      codingAt === undefined
-        ? undefined
-        : {
-            startedAt: codingAt,
-            endedAt: diagnosticClock(),
-            ...(codingArrival !== undefined && { arrivedAt: codingArrival }),
-          };
+    const binary = this.bodyIsBinary;
     this.body = undefined;
-    this.host.receive(
-      frame,
-      bytes,
-      receivedAt === undefined ? undefined : { receivedAt, decodedAt: diagnosticClock(), bytes },
-      coding,
-    );
+    this.decodeAndDeliver(body, binary, bytes, receivedAt, codingArrival);
     return nextOffset;
   }
 }

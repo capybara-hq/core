@@ -140,6 +140,13 @@ const invalidate = (orgId = "o1") =>
     await client.invalidateQueries({ queryKey: keys.org(orgId).conversationGroupsAll() });
   });
 
+it("includes the theme control in the account status preview only", () => {
+  for (const scheme of ["dark", "light"] as const) {
+    expect(sidebarProps({ accountStatusTheme: scheme }, (id) => id).theme?.value).toBe(scheme);
+  }
+  expect(sidebarProps({}, (id) => id).theme).toBeUndefined();
+});
+
 it("counts only waiting conversations in the filtered catalog and hides More", () => {
   const c = sidebarProps({ filter: { state: "waiting", q: "" } }, (id) => id).conversations;
   expect(c?.groups.map((g) => [g.count, g.conversations.length, g.more])).toEqual([

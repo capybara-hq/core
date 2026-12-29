@@ -128,10 +128,10 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         org === undefined &&
         scope.storageProbe?.() === true);
 
-    const run = async () => {
+    const run = (): Promise<unknown> => {
       if (!admitted()) return refuse();
       const channelResult = dispatchChannelCall(name, args, org, scope, signal, requester, readers);
-      if (channelResult !== UNHANDLED) return channelResult;
+      if (channelResult !== UNHANDLED) return Promise.resolve(channelResult);
       const preConfigResult = scopedRouter.dispatchPreConfig(
         name,
         args,
@@ -140,7 +140,7 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         signal,
         requester,
       );
-      if (preConfigResult !== UNHANDLED) return preConfigResult;
+      if (preConfigResult !== UNHANDLED) return Promise.resolve(preConfigResult);
       const platformListing = scopedRouter.validateCredentialConfig(scope, org, requester);
       const postConfigResult = scopedRouter.dispatchPostConfig(
         name,
@@ -151,16 +151,18 @@ export function createIsolatedBroker(options: BrokerOptions): IsolatedBroker {
         requester,
         platformListing,
       );
-      if (postConfigResult !== UNHANDLED) return postConfigResult;
+      if (postConfigResult !== UNHANDLED) return Promise.resolve(postConfigResult);
       const nonOrgResult = scopedRouter.dispatchNonOrg(name, args, org, scope, signal);
-      if (nonOrgResult !== UNHANDLED) return nonOrgResult;
+      if (nonOrgResult !== UNHANDLED) return Promise.resolve(nonOrgResult);
       if (scope.mode !== "org" || org === undefined || !Object.hasOwn(dispatch, name)) {
         return refuse();
       }
-      return invokeOrgDispatch(dispatch, name, args, org, scope, signal, requester);
+      return Promise.resolve(
+        invokeOrgDispatch(dispatch, name, args, org, scope, signal, requester),
+      );
     };
 
-    const dispatchCall = async () => {
+    const dispatchCall = (): Promise<unknown> => {
       const config = scope.credentialConfig;
       if (
         !ctx.modelGateway ||

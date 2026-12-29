@@ -16,7 +16,7 @@ export type ThemeChoice = ThemeSwatchGroupItem;
  * The page's color scheme (`<html data-theme>`, the account row's toggle): dark while hydrating
  * (the server cannot know it), then the document's, following later toggles.
  */
-function usePageScheme(): ThemeScheme {
+export function usePageScheme(): ThemeScheme {
   const [scheme, setScheme] = useState<ThemeScheme>("dark");
   useEffect(() => {
     const root = document.documentElement;

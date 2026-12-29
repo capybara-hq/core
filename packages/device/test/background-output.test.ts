@@ -7,7 +7,12 @@ import {
   MacOperationSupervisor,
   type SupervisorOptions,
 } from "../src/exec/operation-supervisor.js";
-import { type MacWorkerRequest, startMacOperationWorker } from "../src/exec/operation-worker.js";
+import { runMacOperationWorker } from "../src/exec/operation-worker/runner.js";
+import {
+  type MacWorkerRequest,
+  startMacOperationWorker,
+  WORKER,
+} from "../src/exec/operation-worker.js";
 import { shellQuote } from "../src/exec/shared.js";
 import { scopeMacFixtureProcesses } from "./helpers/mac-fixture-processes.js";
 import { removeTempParent, testDeviceId } from "./mac-temp-parent.js";
@@ -450,6 +455,24 @@ it.runIf(process.platform === "darwin")(
   },
 );
 
+// This fixture exercises a successful drain after cancellation. A real worker can force its
+// pipes closed while the test is paused or the sink is syncing, which correctly leaves stop
+// pending on Darwin. Freeze only this worker module's clock after cancel. The original command
+// budget, disconnect and teardown all restore real time even if the fixture fails to drain.
+const drainWorker = `
+let budget, cancelledAt;
+process.on("message", ({ type, timeoutMs }) => {
+  if (type === "prepare") budget = AbortSignal.timeout(timeoutMs);
+  if (type === "cancel") cancelledAt ??= globalThis.Date.now();
+  if (type === "stop" || type === "release") cancelledAt = undefined;
+});
+const Date = {
+  now: () => process.connected && budget && !budget.aborted && cancelledAt !== undefined
+    ? cancelledAt
+    : globalThis.Date.now(),
+};
+${WORKER}`;
+
 it.runIf(process.platform === "darwin").each([false, true])(
   "actual macOS credit-starved control and terminal delivery bypass the paused sink (fault: %s)",
   async (fault) => {
@@ -460,7 +483,7 @@ it.runIf(process.platform === "darwin").each([false, true])(
       exit = gate();
     let block = true;
     const f = await fixture({
-      start: startMacOperationWorker,
+      start: (request, signal) => runMacOperationWorker(request, signal, drainWorker),
       outputBarrier: async (name) => {
         if (block && name === "spool-write") {
           entered.release();

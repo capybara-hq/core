@@ -94,7 +94,7 @@ export type SidebarContext =
        * only while something is pending; current when `activeNav` is `inbox`.
        */
       inbox?: { href: string; count?: number; countMore?: boolean };
-      /** The admin console (super admins): the entry above the account row. */
+      /** The admin console (super admins): beside the account in full mode, above it on the rail. */
       adminHref?: string;
     }
   | {
@@ -111,7 +111,7 @@ export type SidebarContext =
       home: { href: string };
       /** The required steps, then (after the "Do later" label) the optional ones. */
       steps: SetupStep[];
-      /** The admin console (super admins): the entry above the account row. */
+      /** The admin console (super admins): beside the account in full mode, above it on the rail. */
       adminHref?: string;
     };
 
