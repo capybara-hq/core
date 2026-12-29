@@ -47,14 +47,11 @@ export class PermissionTransitions {
     change: PermissionTransition,
     writer: { subject: AuthoritySubject; level: AuthorityLevel },
   ): Promise<void> {
-    const id =
-      writer.level === "platform"
-        ? "platform"
-        : writer.level === "org"
-          ? writer.subject.orgId
-          : writer.level === "device"
-            ? writer.subject.deviceId
-            : writer.subject.rootConversationId;
+    let id: string | undefined;
+    if (writer.level === "platform") id = "platform";
+    else if (writer.level === "org") id = writer.subject.orgId;
+    else if (writer.level === "device") id = writer.subject.deviceId;
+    else id = writer.subject.rootConversationId;
     if (!id) throw new Error("Permission transition requires the actual writer subject");
     this.locks.assertHeld(writer.level, id, true);
     if (

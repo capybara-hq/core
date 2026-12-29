@@ -181,133 +181,28 @@ export class E2bDispatch {
       method === "resume" ||
       method === "create";
     if (lifecycle) requireBinding(exclusive);
-    const instance = () =>
-      this.db
-        .selectFrom("device_instances")
-        .select(["generation", "status", "handle", "fs_handle", "instance_limits"])
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("provider", "=", provider)
-        .executeTakeFirstOrThrow();
-    const allocation = async () => {
-      const rows = await this.db
-        .selectFrom("device_provider_allocations")
-        .select(["allocation_id", "engine_resource_id", "state", "resource_role"])
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("provider", "=", provider)
-        .where("state", "!=", "retired")
-        .limit(2)
-        .execute();
-      requireBinding(rows.length <= 1);
-      return rows[0];
-    };
+    const instance = () => this.readE2bInstance(orgId, deviceId);
+    const allocation = () => this.readActiveE2bAllocation(orgId, deviceId);
     const initial = await instance();
     const row = await allocation();
-    if (remove) {
-      // A retired allocation may still have a VM after reconcile abandoned a lost create.
-      // Only the live allocation this call removes can still have an identified intent.
-      let outstanding = this.db
-        .selectFrom("device_create_intents as i")
-        .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
-        .select("i.allocation_id")
-        .where("i.org_id", "=", orgId)
-        .where("a.org_id", "=", orgId)
-        .where("a.device_id", "=", deviceId)
-        .where("a.provider", "=", provider)
-        .where("i.phase", "not in", ["no_effect", "deleted"]);
-      if (row?.state === "bound")
-        outstanding = outstanding.where((eb) =>
-          eb.or([
-            eb("i.allocation_id", "!=", row.allocation_id),
-            eb("i.phase", "!=", "identified"),
-          ]),
-        );
-      if (await outstanding.executeTakeFirst())
-        throw new Error(
-          "An unresolved E2B create may still hold files. Restore access with the pinned E2B key and retry after the inventory sweep. Follow the documented E2B cleanup procedure. If the pinned key is retired or lost, escalate to the deployment owner. Manual deletion does not release the hold.",
-        );
-    }
-    if (row)
+    if (remove) await this.assertNoOutstandingCreateIntents(orgId, deviceId, row);
+    if (row) {
       requireBinding(
         row.state === "bound" && row.resource_role === "instance" && row.engine_resource_id,
       );
+    }
     if (provision) requireBinding(initial.status === "creating" && !initial.fs_handle);
     if (!row && !provision) {
-      requireBinding(remove || pause);
-      // The DELETE transaction can commit before SandboxService clears its handles.
-      // An outstanding handle requires both halves of the exact deletion evidence.
-      const previous = initial.fs_handle?.id ?? initial.handle?.id;
-      if ("h" in call.args) requireBinding(call.args.h.id === previous);
-      if ("fileSystem" in call.args) requireBinding(call.args.fileSystem.id === previous);
-      if (previous) {
-        requireBinding(!initial.handle || initial.handle.id === previous);
-        await this.db
-          .selectFrom("device_create_intents as i")
-          .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
-          .select("a.allocation_id")
-          .where("i.org_id", "=", orgId)
-          .where("a.org_id", "=", orgId)
-          .where("a.device_id", "=", deviceId)
-          .where("a.provider", "=", provider)
-          .where("a.resource_role", "=", "instance")
-          .where("a.state", "=", "retired")
-          .where("i.phase", "=", "deleted")
-          .where("i.engine_resource_id", "=", previous)
-          .where("a.engine_resource_id", "=", previous)
-          .executeTakeFirstOrThrow();
-      }
-      await live();
+      await this.verifyRetiredRemoval(orgId, deviceId, initial, call, remove || pause, live);
       return;
     }
     const generation = row?.allocation_id ?? randomUUID();
     const instanceId = row?.engine_resource_id ?? `cap-device-${deviceId}`;
-    if ("h" in call.args)
-      requireBinding(
-        call.args.h.id === instanceId &&
-          (initial.handle?.id === instanceId ||
-            (pause && initial.status === "creating" && !initial.handle)),
-      );
-    if ("fileSystem" in call.args)
-      requireBinding(
-        call.args.fileSystem.id === instanceId && initial.fs_handle?.id === instanceId,
-      );
-    if (call.method === "create")
-      requireBinding(initial.status === "creating" && initial.generation === call.args.fence.token);
-    if (initial.fs_handle) requireBinding(initial.fs_handle.id === instanceId);
+    validateBoundCallHandles(call, initial, instanceId, pause);
     const check = async () => {
       const state = await instance();
-      requireBinding(state.generation === initial.generation);
-      if (!lifecycle) {
-        // A pre-resume revocation targets the original handle and tag, even while
-        // suspended. The backend records the stop without waking the sandbox.
-        requireBinding(
-          (state.status === "running" || (method === "kill" && state.status === "suspended")) &&
-            state.handle?.id === instanceId,
-        );
-        if (method !== "kill" && "h" in call.args && call.args.h.networkFence) {
-          const limits = readInstanceLimits(state.instance_limits);
-          requireBinding(
-            !limits.pending &&
-              !limits.unapplied &&
-              networkGeneration(state) === call.args.h.networkFence.token,
-          );
-        }
-      }
-      const now = await allocation();
-      if (row)
-        requireBinding(
-          now?.allocation_id === generation &&
-            now.state === "bound" &&
-            now.engine_resource_id === instanceId &&
-            now.resource_role === "instance",
-        );
-      else if (now)
-        requireBinding(
-          now.allocation_id === generation &&
-            now.resource_role === "instance" &&
-            (now.state === "reserved" || now.state === "bound"),
-        );
+      checkLiveInstanceBinding(state, initial, call, method, lifecycle, instanceId);
+      checkAllocationBinding(await allocation(), row, generation, instanceId);
       await live();
     };
     await check();
@@ -394,5 +289,178 @@ export class E2bDispatch {
       .where("engine_resource_id", "=", instanceId)
       .executeTakeFirst();
     requireBinding(allocation.numUpdatedRows === 1n);
+  }
+
+  private readE2bInstance(orgId: string, deviceId: string) {
+    return this.db
+      .selectFrom("device_instances")
+      .select(["generation", "status", "handle", "fs_handle", "instance_limits"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("provider", "=", provider)
+      .executeTakeFirstOrThrow();
+  }
+
+  private async readActiveE2bAllocation(orgId: string, deviceId: string) {
+    const rows = await this.db
+      .selectFrom("device_provider_allocations")
+      .select(["allocation_id", "engine_resource_id", "state", "resource_role"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("provider", "=", provider)
+      .where("state", "!=", "retired")
+      .limit(2)
+      .execute();
+    requireBinding(rows.length <= 1);
+    return rows[0];
+  }
+
+  private async assertNoOutstandingCreateIntents(
+    orgId: string,
+    deviceId: string,
+    row: { allocation_id: string; state: string } | undefined,
+  ): Promise<void> {
+    // A retired allocation may still have a VM after reconcile abandoned a lost create.
+    // Only the live allocation this call removes can still have an identified intent.
+    let outstanding = this.db
+      .selectFrom("device_create_intents as i")
+      .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
+      .select("i.allocation_id")
+      .where("i.org_id", "=", orgId)
+      .where("a.org_id", "=", orgId)
+      .where("a.device_id", "=", deviceId)
+      .where("a.provider", "=", provider)
+      .where("i.phase", "not in", ["no_effect", "deleted"]);
+    if (row?.state === "bound") {
+      outstanding = outstanding.where((eb) =>
+        eb.or([eb("i.allocation_id", "!=", row.allocation_id), eb("i.phase", "!=", "identified")]),
+      );
+    }
+    if (await outstanding.executeTakeFirst()) {
+      throw new Error(
+        "An unresolved E2B create may still hold files. Restore access with the pinned E2B key and retry after the inventory sweep. Follow the documented E2B cleanup procedure. If the pinned key is retired or lost, escalate to the deployment owner. Manual deletion does not release the hold.",
+      );
+    }
+  }
+
+  private async verifyRetiredRemoval(
+    orgId: string,
+    deviceId: string,
+    initial: { handle: { id: string } | null; fs_handle: { id: string } | null },
+    call: Extract<DeviceCall, { method: DeviceHostMethod }>,
+    allowMissing: boolean,
+    live: () => Promise<void>,
+  ): Promise<void> {
+    requireBinding(allowMissing);
+    // The DELETE transaction can commit before SandboxService clears its handles.
+    // An outstanding handle requires both halves of the exact deletion evidence.
+    const previous = initial.fs_handle?.id ?? initial.handle?.id;
+    if ("h" in call.args) requireBinding(call.args.h.id === previous);
+    if ("fileSystem" in call.args) requireBinding(call.args.fileSystem.id === previous);
+    if (previous) {
+      requireBinding(!initial.handle || initial.handle.id === previous);
+      await this.db
+        .selectFrom("device_create_intents as i")
+        .innerJoin("device_provider_allocations as a", "a.allocation_id", "i.allocation_id")
+        .select("a.allocation_id")
+        .where("i.org_id", "=", orgId)
+        .where("a.org_id", "=", orgId)
+        .where("a.device_id", "=", deviceId)
+        .where("a.provider", "=", provider)
+        .where("a.resource_role", "=", "instance")
+        .where("a.state", "=", "retired")
+        .where("i.phase", "=", "deleted")
+        .where("i.engine_resource_id", "=", previous)
+        .where("a.engine_resource_id", "=", previous)
+        .executeTakeFirstOrThrow();
+    }
+    await live();
+  }
+}
+
+function validateBoundCallHandles(
+  call: Extract<DeviceCall, { method: DeviceHostMethod }>,
+  initial: {
+    generation: number;
+    status: string;
+    handle: { id: string } | null;
+    fs_handle: { id: string } | null;
+  },
+  instanceId: string,
+  pause: boolean,
+): void {
+  if ("h" in call.args) {
+    requireBinding(
+      call.args.h.id === instanceId &&
+        (initial.handle?.id === instanceId ||
+          (pause && initial.status === "creating" && !initial.handle)),
+    );
+  }
+  if ("fileSystem" in call.args) {
+    requireBinding(call.args.fileSystem.id === instanceId && initial.fs_handle?.id === instanceId);
+  }
+  if (call.method === "create") {
+    requireBinding(initial.status === "creating" && initial.generation === call.args.fence.token);
+  }
+  if (initial.fs_handle) requireBinding(initial.fs_handle.id === instanceId);
+}
+
+function checkLiveInstanceBinding(
+  state: {
+    generation: number;
+    status: string;
+    handle: { id: string } | null;
+    instance_limits: unknown;
+  },
+  initial: { generation: number },
+  call: Extract<DeviceCall, { method: DeviceHostMethod }>,
+  method: DeviceCall["method"],
+  lifecycle: boolean,
+  instanceId: string,
+): void {
+  requireBinding(state.generation === initial.generation);
+  if (lifecycle) return;
+  // A pre-resume revocation targets the original handle and tag, even while
+  // suspended. The backend records the stop without waking the sandbox.
+  requireBinding(
+    (state.status === "running" || (method === "kill" && state.status === "suspended")) &&
+      state.handle?.id === instanceId,
+  );
+  if (method !== "kill" && "h" in call.args && call.args.h.networkFence) {
+    const limits = readInstanceLimits(state.instance_limits);
+    requireBinding(
+      !limits.pending &&
+        !limits.unapplied &&
+        networkGeneration(state) === call.args.h.networkFence.token,
+    );
+  }
+}
+
+function checkAllocationBinding(
+  now:
+    | {
+        allocation_id: string;
+        state: string;
+        engine_resource_id: string | null;
+        resource_role: string;
+      }
+    | undefined,
+  row: unknown,
+  generation: string,
+  instanceId: string,
+): void {
+  if (row) {
+    requireBinding(
+      now?.allocation_id === generation &&
+        now.state === "bound" &&
+        now.engine_resource_id === instanceId &&
+        now.resource_role === "instance",
+    );
+  } else if (now) {
+    requireBinding(
+      now.allocation_id === generation &&
+        now.resource_role === "instance" &&
+        (now.state === "reserved" || now.state === "bound"),
+    );
   }
 }

@@ -38,6 +38,63 @@ export class PermissionLockOrderError extends Error {
     );
   }
 }
+type WantedLock = { key: string; mode: "shared" | "exclusive" };
+
+function isPlatformIntent(intent: AuthorityLockIntent): boolean {
+  return (
+    intent.kind === "platform-read" || (intent.kind === "write" && intent.level === "platform")
+  );
+}
+
+function buildWantedLocks(subject: AuthoritySubject, intent: AuthorityLockIntent): WantedLock[] {
+  const entries = authorityEntries(subject);
+  const stop =
+    intent.kind === "write"
+      ? entries.findIndex(([level]) => level === intent.level)
+      : entries.length - 1;
+  if (stop < 0) throw new Error("The changed authority level is missing");
+  // Enabling device consent while deciding a call also validates the candidate at its
+  // conversation root. Take that shared lock in the same ordered acquisition as the device
+  // writer. A root change that also enables device consent needs both writers up front.
+  const through = intent.kind === "write" && intent.level === "device" ? entries.length : stop + 1;
+  return entries.slice(0, through).map(([level, id], index) => ({
+    key: keyOf(level, id),
+    mode:
+      intent.kind === "write" && (index === stop || (intent.deviceWrite && level === "device"))
+        ? ("exclusive" as const)
+        : ("shared" as const),
+  }));
+}
+
+function assertLockClaimsAllowed(
+  claims: Map<string, "shared" | "exclusive">,
+  wanted: readonly WantedLock[],
+  hasAdmission: boolean,
+): void {
+  // Validate the whole acquisition before taking any locks; upgrading or reordering can deadlock.
+  for (const item of wanted) {
+    if (claims.get(item.key) === "shared" && item.mode === "exclusive") {
+      throw new Error(
+        "Authority lock upgrades are forbidden; choose the highest write intent first",
+      );
+    }
+  }
+  if (claims.size && wanted.some((item) => !claims.has(item.key))) {
+    throw new Error("Acquire the complete authority subject once in fixed order");
+  }
+  // the global lock order puts these locks after the org row and before the conversation rows:
+  // a transaction a run fence already admitted holds its conversation rows, so a new authority
+  // lock there (shared or exclusive) would invert the order. Readers (context, managed writer,
+  // admission, review) and ceiling writers (deletion, device, org, platform and account writes
+  // a Platform operation reaches from a tool step) take theirs in the ordered prelude instead
+  // (`withTransactionFencePrelude`, `withOrderedLocks`), which runs inside the fence before
+  // those rows; the body may then name the same, already held, subject again
+  const missing = wanted.filter((item) => !claims.has(item.key));
+  if (hasAdmission && missing.length) {
+    throw new PermissionLockOrderError(missing.map((item) => item.key));
+  }
+}
+
 /** Shared readers and exclusive changed-level writers, held until the caller commits. */
 @Injectable()
 export class PermissionAuthorityLock {
@@ -51,75 +108,50 @@ export class PermissionAuthorityLock {
     assertNotSharedAdmission("the permission authority lock");
     if (intent.deviceWrite && (!subject.deviceId || !subject.rootConversationId))
       throw new Error("Combined authority writes require both device and root IDs");
-    if (
-      intent.kind === "platform-read" ||
-      (intent.kind === "write" && intent.level === "platform")
-    ) {
-      if (subject.orgId || subject.deviceId || subject.rootConversationId)
-        throw new Error(
-          intent.kind === "platform-read"
-            ? "Platform reads cannot acquire descendant locks"
-            : "Platform writes cannot acquire descendant locks",
-        );
-    } else {
-      if (
-        !subject.orgId ||
-        !(await this.db
-          .selectFrom("orgs")
-          .select("id")
-          .where("id", "=", subject.orgId)
-          .executeTakeFirst())
-      )
-        throw new ApiError("org.not_found", "The authority organization does not exist");
-    }
-    const entries = authorityEntries(subject);
-    const stop =
-      intent.kind === "write"
-        ? entries.findIndex(([level]) => level === intent.level)
-        : entries.length - 1;
-    if (stop < 0) throw new Error("The changed authority level is missing");
+    await this.verifyOrgScope(subject, intent);
     const store = currentStore();
     if (!store) throw new Error("Authority locks require a transaction");
     store.permissionLocks ??= new Map();
     const claims = store.permissionLocks;
-    // Validate the whole acquisition before taking any locks; upgrading or reordering can deadlock.
-    // Enabling device consent while deciding a call also validates the candidate at its
-    // conversation root. Take that shared lock in the same ordered acquisition as the device
-    // writer. A root change that also enables device consent needs both writers up front.
-    const through =
-      intent.kind === "write" && intent.level === "device" ? entries.length : stop + 1;
-    const wanted = entries.slice(0, through).map(([level, id], index) => ({
-      key: keyOf(level, id),
-      mode:
-        intent.kind === "write" && (index === stop || (intent.deviceWrite && level === "device"))
-          ? ("exclusive" as const)
-          : ("shared" as const),
-    }));
-    for (const item of wanted) {
-      const held = claims.get(item.key);
-      if (held === "shared" && item.mode === "exclusive")
-        throw new Error(
-          "Authority lock upgrades are forbidden; choose the highest write intent first",
-        );
-    }
-    if (claims.size && wanted.some((item) => !claims.has(item.key)))
-      throw new Error("Acquire the complete authority subject once in fixed order");
-    // the global lock order puts these locks after the org row and before the conversation rows:
-    // a transaction a run fence already admitted holds its conversation rows, so a new authority
-    // lock there (shared or exclusive) would invert the order. Readers (context, managed writer,
-    // admission, review) and ceiling writers (deletion, device, org, platform and account writes
-    // a Platform operation reaches from a tool step) take theirs in the ordered prelude instead
-    // (`withTransactionFencePrelude`, `withOrderedLocks`), which runs inside the fence before
-    // those rows; the body may then name the same, already held, subject again
-    const missing = wanted.filter((item) => !claims.has(item.key));
-    if (store.admission !== undefined && missing.length)
-      throw new PermissionLockOrderError(missing.map((item) => item.key));
+    const wanted = buildWantedLocks(subject, intent);
+    assertLockClaimsAllowed(claims, wanted, store.admission !== undefined);
     for (const item of wanted) {
       if (claims.has(item.key)) continue;
       if (item.mode === "exclusive") await this.locks.lock(item.key);
       else await this.locks.shared(item.key);
       claims.set(item.key, item.mode);
     }
+    await this.verifyDescendantRows(subject, intent);
+  }
+
+  private async verifyOrgScope(
+    subject: AuthoritySubject,
+    intent: AuthorityLockIntent,
+  ): Promise<void> {
+    if (isPlatformIntent(intent)) {
+      if (subject.orgId || subject.deviceId || subject.rootConversationId) {
+        throw new Error(
+          intent.kind === "platform-read"
+            ? "Platform reads cannot acquire descendant locks"
+            : "Platform writes cannot acquire descendant locks",
+        );
+      }
+      return;
+    }
+    const orgRow = subject.orgId
+      ? await this.db
+          .selectFrom("orgs")
+          .select("id")
+          .where("id", "=", subject.orgId)
+          .executeTakeFirst()
+      : undefined;
+    if (!orgRow) throw new ApiError("org.not_found", "The authority organization does not exist");
+  }
+
+  private async verifyDescendantRows(
+    subject: AuthoritySubject,
+    intent: AuthorityLockIntent,
+  ): Promise<void> {
     if (subject.deviceId) {
       const orgId = subject.orgId;
       const row =

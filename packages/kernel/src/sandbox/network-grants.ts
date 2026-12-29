@@ -77,6 +77,35 @@ function askedOf(detail: unknown): string[] {
 
 /** Read historical public decisions for settlement. Only live session-confirmed private
  * decisions add execution rights. Task delegation is checked separately at admission. */
+function applyApprovalRow(
+  state: NetworkRunState,
+  row: { run_id: string | null; status: string; scope: string | null; detail: unknown },
+  runId: string,
+  deviceId: string | undefined,
+): void {
+  if (row.run_id === runId) state.asks++;
+  if (row.status === "pending") {
+    state.pending = true;
+    return;
+  }
+  // another device's decision says nothing about this one
+  if (deviceId !== undefined && deviceOf(row.detail) !== deviceId) return;
+  if (row.status === "approved") {
+    const granted = grantedOf(row.detail);
+    if (row.scope === "once") {
+      for (const h of granted) state.granted.add(h);
+    }
+    // the hosts left unchecked in a partial decision count as denied (P-D5)
+    for (const h of askedOf(row.detail)) {
+      if (!granted.includes(h)) state.refused.add(h);
+    }
+    return;
+  }
+  if (REFUSING.has(row.status)) {
+    for (const h of askedOf(row.detail)) state.refused.add(h);
+  }
+}
+
 @Injectable()
 export class NetworkGrants {
   constructor(@Inject(KernelDb) private readonly db: KernelDb) {}
@@ -112,21 +141,7 @@ export class NetworkGrants {
       asks: 0,
       pending: false,
     };
-    for (const r of rows) {
-      if (r.run_id === runId) state.asks++;
-      if (r.status === "pending") {
-        state.pending = true;
-      } else if (deviceId !== undefined && deviceOf(r.detail) !== deviceId) {
-        // another device's decision says nothing about this one
-      } else if (r.status === "approved") {
-        const granted = grantedOf(r.detail);
-        if (r.scope === "once") for (const h of granted) state.granted.add(h);
-        // the hosts left unchecked in a partial decision count as denied (P-D5)
-        for (const h of askedOf(r.detail)) if (!granted.includes(h)) state.refused.add(h);
-      } else if (REFUSING.has(r.status)) {
-        for (const h of askedOf(r.detail)) state.refused.add(h);
-      }
-    }
+    for (const r of rows) applyApprovalRow(state, r, runId, deviceId);
     if (task !== undefined) state.taskGranted = new Set(task.hosts);
     return state;
   }

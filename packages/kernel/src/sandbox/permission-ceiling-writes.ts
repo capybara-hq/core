@@ -265,14 +265,11 @@ export class PermissionCeilingWrites {
     platformProfiles?: readonly PermissionProfile[],
     network?: NetworkTargets,
   ): Promise<void> {
-    const id =
-      level === "platform"
-        ? "platform"
-        : level === "org"
-          ? subject.orgId
-          : level === "device"
-            ? subject.deviceId
-            : subject.rootConversationId;
+    let id: string | undefined;
+    if (level === "platform") id = "platform";
+    else if (level === "org") id = subject.orgId;
+    else if (level === "device") id = subject.deviceId;
+    else id = subject.rootConversationId;
     if (!id) throw new Error("Ceiling publication requires its actual subject");
     this.locks.assertHeld(level, id, true);
     const vector = await this.epochs.readLocked(subject);
@@ -323,38 +320,18 @@ export class PermissionCeilingWrites {
     network?: NetworkTargets,
   ) {
     if (invalidateFullConsent) {
-      await this.db
-        .updateTable("permission_authority_epochs")
-        .set((eb) => ({ full_revision: eb("full_revision", "+", 1) }))
-        .where("kind", "=", level)
-        .where("id", "=", id)
-        .execute();
-      let roots = this.db
-        .selectFrom("conversations")
-        .selectAll()
-        .where("parent_conversation_id", "is", null)
-        .where("permission_profile", "=", "full-access");
-      if (level !== "platform") roots = roots.where("org_id", "=", required(subject.orgId));
-      if (level === "device") roots = roots.where("device_id", "=", required(subject.deviceId));
-      if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
-      // a platform or org widening never resets a consent given on a device with an owner
-      if (level === "platform" || level === "org") roots = roots.where(notOwnerConsent);
-      if (network)
-        roots = network.widened.length
-          ? roots.where("device_id", "in", network.widened)
-          : roots.where(sql<boolean>`false`);
-      for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute())
-        await this.resetRoot(
-          root,
-          underPlatform ? {} : subject,
-          underPlatform ? "platform" : level,
-          undefined,
-          platformProfiles,
-        );
+      await this.invalidateFullConsentRoots(
+        subject,
+        level,
+        id,
+        platformProfiles,
+        underPlatform,
+        network,
+      );
     }
     // every revoking writer may have narrowed the outside-sandbox ceiling: the refresh of each
     // live loopback grant set under the subject decides, and revokes the grants it now refuses
-    if (revoke !== false && (!network || network.narrowed.size > 0))
+    if (revoke !== false && (!network || network.narrowed.size > 0)) {
       await oweLoopbackRefreshes(
         this.db.db,
         this.outbox,
@@ -370,7 +347,57 @@ export class PermissionCeilingWrites {
         refreshStartedServices,
         network?.narrowed,
       );
+    }
     if (!revoke) return;
+    await this.revokeMatchingIntents(subject, level, revoke, network);
+  }
+
+  private async invalidateFullConsentRoots(
+    subject: AuthoritySubject,
+    level: "platform" | "org" | "device" | "root",
+    id: string,
+    platformProfiles: readonly PermissionProfile[] | undefined,
+    underPlatform: boolean,
+    network: NetworkTargets | undefined,
+  ) {
+    await this.db
+      .updateTable("permission_authority_epochs")
+      .set((eb) => ({ full_revision: eb("full_revision", "+", 1) }))
+      .where("kind", "=", level)
+      .where("id", "=", id)
+      .execute();
+    let roots = this.db
+      .selectFrom("conversations")
+      .selectAll()
+      .where("parent_conversation_id", "is", null)
+      .where("permission_profile", "=", "full-access");
+    if (level !== "platform") roots = roots.where("org_id", "=", required(subject.orgId));
+    if (level === "device") roots = roots.where("device_id", "=", required(subject.deviceId));
+    if (level === "root") roots = roots.where("id", "=", required(subject.rootConversationId));
+    // a platform or org widening never resets a consent given on a device with an owner
+    if (level === "platform" || level === "org") roots = roots.where(notOwnerConsent);
+    if (network) {
+      roots = network.widened.length
+        ? roots.where("device_id", "in", network.widened)
+        : roots.where(sql<boolean>`false`);
+    }
+    for (const root of await roots.orderBy("org_id").orderBy("id").forUpdate().execute()) {
+      await this.resetRoot(
+        root,
+        underPlatform ? {} : subject,
+        underPlatform ? "platform" : level,
+        undefined,
+        platformProfiles,
+      );
+    }
+  }
+
+  private async revokeMatchingIntents(
+    subject: AuthoritySubject,
+    level: "platform" | "org" | "device" | "root",
+    revoke: NonNullable<Parameters<PermissionCeilingWrites["publishLocked"]>[2]>,
+    network: NetworkTargets | undefined,
+  ) {
     // Acknowledged background starts stay revocable by every actual revoking writer (deletion is
     // the root-level one). Profile changes never reach here: they only bump the root epoch.
     let candidates = this.db
@@ -384,14 +411,16 @@ export class PermissionCeilingWrites {
       ]);
     if (network) candidates = candidates.where("org_id", "in", network.narrowedOrgs);
     if (level !== "platform") candidates = candidates.where("org_id", "=", required(subject.orgId));
-    if (level === "device")
+    if (level === "device") {
       candidates = candidates.where("device_id", "=", required(subject.deviceId));
-    if (level === "root")
+    }
+    if (level === "root") {
       candidates = candidates.where(
         "root_conversation_id",
         "=",
         required(subject.rootConversationId),
       );
+    }
     for (const row of await candidates.orderBy("operation_id").forUpdate().execute()) {
       if (typeof revoke === "function" && !revoke(row.rules, row)) continue;
       await this.revokeIntent(row);
@@ -525,6 +554,11 @@ export class PermissionCeilingWrites {
       .where("id", "=", root.id)
       .where("org_id", "=", root.org_id)
       .execute();
+    let reason: "platform-profile-ceiling" | "org-profile-ceiling" | "authority-changed" =
+      "authority-changed";
+    if (forcedProfile !== undefined) {
+      reason = level === "platform" ? "platform-profile-ceiling" : "org-profile-ceiling";
+    }
     await this.transitions.recordLocked(
       {
         orgId: root.org_id,
@@ -535,12 +569,7 @@ export class PermissionCeilingWrites {
         revision,
         scopeRevision: null,
         actorAccountId: null,
-        reason:
-          forcedProfile !== undefined
-            ? level === "platform"
-              ? "platform-profile-ceiling"
-              : "org-profile-ceiling"
-            : "authority-changed",
+        reason,
       },
       { subject, level },
     );

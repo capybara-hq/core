@@ -119,15 +119,11 @@ const STATUS_LINE = /^HTTP\/1\.1 ([1-5][0-9]{2})(?: [\t\x20-\x7e]*)?$/;
 const HEADER_LINE =
   /^([!#$%&'*+.^_`|~0-9A-Za-z-]+):[\t ]*((?:[\x21-\x7e](?:[\t\x20-\x7e]*[\x21-\x7e])?)?)[\t ]*$/;
 
-/**
- * An HTTP/1.1 response head with unambiguous framing: CRLF lines only, no folding, at most one
- * Content-Length (digits only) and at most one Transfer-Encoding (exactly `chunked`), never both.
- */
-export async function readResponseHead(reader: ByteReader): Promise<ResponseHead> {
-  const block = (await reader.readUntil("\r\n\r\n", MAX_HEAD)).toString("latin1");
-  const [statusLine = "", ...lines] = block.split("\r\n");
-  const status = STATUS_LINE.exec(statusLine);
-  if (!status) refuse("engine_response_invalid");
+function parseResponseHeaders(lines: readonly string[]): {
+  headers: Map<string, string>;
+  rawHeaders: [string, string][];
+  counts: Map<string, number>;
+} {
   const headers = new Map<string, string>();
   const rawHeaders: [string, string][] = [];
   const counts = new Map<string, number>();
@@ -141,6 +137,37 @@ export async function readResponseHead(reader: ByteReader): Promise<ResponseHead
     headers.set(lower, value);
     rawHeaders.push([name, value]);
   }
+  return { headers, rawHeaders, counts };
+}
+
+function resolveResponseFraming(
+  code: number,
+  length: string | undefined,
+  coding: string | undefined,
+): Framing {
+  if (code === 101) return { kind: "upgrade" };
+  if (code < 200) refuse("engine_response_invalid");
+  if (code === 204 || code === 304) {
+    if (coding !== undefined || (length !== undefined && Number(length) !== 0)) {
+      refuse("engine_response_invalid");
+    }
+    return { kind: "none" };
+  }
+  if (coding !== undefined) return { kind: "chunked" };
+  if (length !== undefined) return { kind: "length", length: Number(length) };
+  return { kind: "close" };
+}
+
+/**
+ * An HTTP/1.1 response head with unambiguous framing: CRLF lines only, no folding, at most one
+ * Content-Length (digits only) and at most one Transfer-Encoding (exactly `chunked`), never both.
+ */
+export async function readResponseHead(reader: ByteReader): Promise<ResponseHead> {
+  const block = (await reader.readUntil("\r\n\r\n", MAX_HEAD)).toString("latin1");
+  const [statusLine = "", ...lines] = block.split("\r\n");
+  const status = STATUS_LINE.exec(statusLine);
+  if (!status) refuse("engine_response_invalid");
+  const { headers, rawHeaders, counts } = parseResponseHeaders(lines);
   const code = Number(status[1]);
   const length = headers.get("content-length");
   const coding = headers.get("transfer-encoding");
@@ -149,17 +176,40 @@ export async function readResponseHead(reader: ByteReader): Promise<ResponseHead
   if (length !== undefined && coding !== undefined) refuse("engine_response_invalid");
   if (length !== undefined && !/^[0-9]{1,15}$/.test(length)) refuse("engine_response_invalid");
   if (coding !== undefined && coding.toLowerCase() !== "chunked") refuse("engine_response_invalid");
-  let framing: Framing;
-  if (code === 101) framing = { kind: "upgrade" };
-  else if (code < 200) refuse("engine_response_invalid");
-  else if (code === 204 || code === 304) {
-    if (coding !== undefined || (length !== undefined && Number(length) !== 0))
-      refuse("engine_response_invalid");
-    framing = { kind: "none" };
-  } else if (coding !== undefined) framing = { kind: "chunked" };
-  else if (length !== undefined) framing = { kind: "length", length: Number(length) };
-  else framing = { kind: "close" };
+  const framing = resolveResponseFraming(code, length, coding);
   return { status: code, headers, rawHeaders, framing };
+}
+
+async function* readExactChunks(reader: ByteReader, size: number): AsyncGenerator<Buffer> {
+  let left = size;
+  while (left > 0) {
+    const chunk = await reader.readSome(Math.min(left, 64 * 1024));
+    if (!chunk) refuse("engine_closed");
+    left -= chunk.length;
+    yield chunk;
+  }
+}
+
+async function* readChunkedBody(
+  reader: ByteReader,
+  count: (size: number) => void,
+): AsyncGenerator<Buffer> {
+  for (;;) {
+    const line = (await reader.readUntil("\r\n", 8)).toString("latin1");
+    if (!/^[0-9a-fA-F]{1,8}$/.test(line)) refuse("engine_response_invalid");
+    const size = Number.parseInt(line, 16);
+    if (size === 0) {
+      if ((await reader.readExact(2)).toString("latin1") !== "\r\n") {
+        refuse("engine_response_invalid");
+      }
+      return;
+    }
+    count(size);
+    yield* readExactChunks(reader, size);
+    if ((await reader.readExact(2)).toString("latin1") !== "\r\n") {
+      refuse("engine_response_invalid");
+    }
+  }
 }
 
 /**
@@ -178,36 +228,12 @@ export async function* bodyChunks(
   };
   if (framing.kind === "length") {
     count(framing.length);
-    let left = framing.length;
-    while (left > 0) {
-      const chunk = await reader.readSome(Math.min(left, 64 * 1024));
-      if (!chunk) refuse("engine_closed");
-      left -= chunk.length;
-      yield chunk;
-    }
+    yield* readExactChunks(reader, framing.length);
     return;
   }
   if (framing.kind === "chunked") {
-    for (;;) {
-      const line = (await reader.readUntil("\r\n", 8)).toString("latin1");
-      if (!/^[0-9a-fA-F]{1,8}$/.test(line)) refuse("engine_response_invalid");
-      const size = Number.parseInt(line, 16);
-      if (size === 0) {
-        if ((await reader.readExact(2)).toString("latin1") !== "\r\n")
-          refuse("engine_response_invalid");
-        return;
-      }
-      count(size);
-      let left = size;
-      while (left > 0) {
-        const chunk = await reader.readSome(Math.min(left, 64 * 1024));
-        if (!chunk) refuse("engine_closed");
-        left -= chunk.length;
-        yield chunk;
-      }
-      if ((await reader.readExact(2)).toString("latin1") !== "\r\n")
-        refuse("engine_response_invalid");
-    }
+    yield* readChunkedBody(reader, count);
+    return;
   }
   if (framing.kind === "close") {
     for (;;) {

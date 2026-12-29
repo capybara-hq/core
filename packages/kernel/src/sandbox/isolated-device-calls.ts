@@ -202,6 +202,130 @@ function boundStreamGateway(
  * its call check reads the hold and the gateway's connection again, and the one open goes to this
  * replica's gateway on the binding's connection. Every other `openStream` is refused.
  */
+function assertStreamBindingValid(
+  stream: ReturnType<typeof takeStreamBinding>,
+  installation: Installation,
+  grant: NonNullable<ReturnType<typeof authorityGrant>>,
+  plugin: string,
+  deviceId: string,
+  leaseToken: string,
+  named: Record<string, unknown>,
+): void {
+  if (
+    !stream ||
+    // an expired binding opens nothing (the capture's floor and the host's margin would
+    // otherwise still admit it)
+    stream.expiresAt <= performance.now() ||
+    !installation.streams ||
+    grant.narrow ||
+    grant.base.kind !== "account" ||
+    grant.base.accountId !== stream.accountId ||
+    stream.provider !== plugin ||
+    stream.deviceId !== deviceId ||
+    stream.holdToken !== leaseToken ||
+    (named.target as { service?: unknown } | undefined)?.service !== stream.service
+  ) {
+    refused();
+  }
+}
+
+function parseExpectedWork(
+  method: DeviceHostMethod,
+  named: Record<string, unknown>,
+): ExpectedWork | undefined {
+  if (method !== "exec" && method !== "startBackground") return undefined;
+  assertExecNotWidening(named.req);
+  try {
+    return expectedWork(method === "exec" ? "exec" : "backgroundStart", named.req);
+  } catch {
+    refused();
+  }
+}
+
+function parseServiceRequestOp(
+  method: DeviceHostMethod,
+  named: Record<string, unknown>,
+): { op: "service.request"; timeoutMs: number } | undefined {
+  if (method !== "serviceRequest") return undefined;
+  const timeoutMs = named.timeoutMs;
+  if (
+    typeof timeoutMs !== "number" ||
+    !Number.isSafeInteger(timeoutMs) ||
+    timeoutMs < 1 ||
+    timeoutMs > SERVICE_REQUEST_MAX_MS
+  ) {
+    refused();
+  }
+  return { op: "service.request", timeoutMs };
+}
+
+function resolveCaptureMs(input: {
+  stream: ReturnType<typeof takeStreamBinding>;
+  method: DeviceHostMethod;
+  named: Record<string, unknown>;
+  service: { op: "service.request"; timeoutMs: number } | undefined;
+  launch: { op: "service.ensure"; name: string } | undefined;
+  answerMarginMs: () => number;
+}): number {
+  const { stream, method, named, service, launch, answerMarginMs } = input;
+  if (stream) {
+    return Math.min(
+      ISOLATED_STREAM_CAPTURE_MS,
+      // half the margin: the capture's deadline is taken a moment later, and the host refuses
+      // one past the binding's expiry and the whole margin
+      Math.max(1, Math.ceil(stream.expiresAt - performance.now())) +
+        BOUND_STREAM_MARKER_MARGIN_MS / 2,
+    );
+  }
+  if (method === "exec") return execCaptureMs(named, answerMarginMs());
+  if (service) return serviceCaptureMs(service.timeoutMs, answerMarginMs());
+  if (launch) return HOST_LAUNCH_DEADLINE_MS;
+  if (method === "ensureService") return MAX_CAPTURE_MS;
+  return DEFAULT_CAPTURE_MS;
+}
+
+function resolveInvokeGateway(
+  method: DeviceHostMethod,
+  stream: ReturnType<typeof takeStreamBinding>,
+  g: Captured["gateway"],
+  bound: BoundDeviceCall,
+  serviceGateway: Captured["gateway"] & {
+    captureUpload: (remainingMs: number) => Promise<Captured>;
+  },
+  installation: Installation,
+) {
+  if (stream) return boundStreamGateway(g, bound, stream, installation);
+  if (method === "ensureService") return serviceGateway;
+  return g;
+}
+
+function createBoundCheck(input: {
+  lifetime: ReturnType<typeof linkSignals>;
+  captured: Captured;
+  stream: ReturnType<typeof takeStreamBinding>;
+  installation: Installation;
+  deviceId: string;
+  leaseToken: string;
+  narrow: NonNullable<ReturnType<typeof authorityGrant>>["narrow"];
+}): () => Promise<void> {
+  const { lifetime, captured, stream, installation, deviceId, leaseToken, narrow } = input;
+  return async () => {
+    lifetime.signal.throwIfAborted();
+    await captured.check();
+    // a bound stream lives under its stream hold and on the connection it was minted on
+    if (stream) {
+      // an unreadable hold is a lost one (fail closed)
+      const live = stream.connectionLive() && (await stream.holdLive().catch(() => false));
+      if (!live) refused();
+    } else if (!(await installation.leases.holderLive(deviceId, leaseToken))) {
+      refused();
+    }
+    // an owner removed or disabled, or a device whose owner or provider changed, ends it
+    if (narrow && !(await narrow.live())) refused();
+    lifetime.signal.throwIfAborted();
+  };
+}
+
 export function isolatedDeviceFacade(
   plugin: string,
   point: DeviceProvider,
@@ -221,34 +345,13 @@ export function isolatedDeviceFacade(
     const named = args as Record<string, unknown>;
     // taken before any check: a binding opens at most once, even when this call is refused
     const stream = method === "openStream" ? takeStreamBinding(scope.stream) : undefined;
-    if (
-      method === "openStream" &&
-      (!stream ||
-        // an expired binding opens nothing (the capture's floor and the host's margin would
-        // otherwise still admit it)
-        stream.expiresAt <= performance.now() ||
-        !installation.streams ||
-        grant.narrow ||
-        grant.base.kind !== "account" ||
-        grant.base.accountId !== stream.accountId ||
-        stream.provider !== plugin ||
-        stream.deviceId !== deviceId ||
-        stream.holdToken !== lease.token ||
-        (named.target as { service?: unknown } | undefined)?.service !== stream.service)
-    )
-      refused();
+    if (method === "openStream") {
+      assertStreamBindingValid(stream, installation, grant, plugin, deviceId, lease.token, named);
+    }
     // D2 (G2a): work that widens device access is refused before any capture, with no frame
     // an exec or background start: the relay sends exactly the machine body of this request
     // (and binds and consumes its one-time approval, if it carries one)
-    let work: ExpectedWork | undefined;
-    if (method === "exec" || method === "startBackground") {
-      assertExecNotWidening(named.req);
-      try {
-        work = expectedWork(method === "exec" ? "exec" : "backgroundStart", named.req);
-      } catch {
-        refused();
-      }
-    }
+    const work = parseExpectedWork(method, named);
     // the org the authority was read under; the capture must be for the same org
     let readOrg: string | undefined;
     if (isAuthorityChecked(method)) {
@@ -269,40 +372,20 @@ export function isolatedDeviceFacade(
     if (narrow && !narrowAllows(narrow, plugin, deviceId, method, named)) refused();
     const principal = narrow ? narrow.owner : grant.base;
     // Bind the machine timeout before the child receives its one-use step ticket.
-    let service: { op: "service.request"; timeoutMs: number } | undefined;
-    if (method === "serviceRequest") {
-      const timeoutMs = named.timeoutMs;
-      if (
-        typeof timeoutMs !== "number" ||
-        !Number.isSafeInteger(timeoutMs) ||
-        timeoutMs < 1 ||
-        timeoutMs > SERVICE_REQUEST_MAX_MS
-      )
-        refused();
-      service = { op: "service.request", timeoutMs };
-    }
+    const service = parseServiceRequestOp(method, named);
     const spec = method === "ensureService" ? (named.spec as Record<string, unknown>) : undefined;
     const launch =
       spec?.host === true && named.ifRunning === undefined && typeof spec.name === "string"
         ? { op: "service.ensure" as const, name: spec.name }
         : undefined;
-    const captureMs = stream
-      ? Math.min(
-          ISOLATED_STREAM_CAPTURE_MS,
-          // half the margin: the capture's deadline is taken a moment later, and the host refuses
-          // one past the binding's expiry and the whole margin
-          Math.max(1, Math.ceil(stream.expiresAt - performance.now())) +
-            BOUND_STREAM_MARKER_MARGIN_MS / 2,
-        )
-      : method === "exec"
-        ? execCaptureMs(named, installation.relay.answerMarginMs())
-        : service
-          ? serviceCaptureMs(service.timeoutMs, installation.relay.answerMarginMs())
-          : launch
-            ? HOST_LAUNCH_DEADLINE_MS
-            : method === "ensureService"
-              ? MAX_CAPTURE_MS
-              : DEFAULT_CAPTURE_MS;
+    const captureMs = resolveCaptureMs({
+      stream,
+      method,
+      named,
+      service,
+      launch,
+      answerMarginMs: () => installation.relay.answerMarginMs(),
+    });
     const c: Captured = stream
       ? await installation.relay.capture(deviceId, { stream: stream.service }, captureMs, stream)
       : await installation.relay.capture(
@@ -337,19 +420,15 @@ export function isolatedDeviceFacade(
       signal: lifetime.signal,
       principal,
       ...(stream && { stream }),
-      check: async () => {
-        lifetime.signal.throwIfAborted();
-        await c.check();
-        // a bound stream lives under its stream hold and on the connection it was minted on
-        if (stream) {
-          // an unreadable hold is a lost one (fail closed)
-          const live = stream.connectionLive() && (await stream.holdLive().catch(() => false));
-          if (!live) refused();
-        } else if (!(await installation.leases.holderLive(deviceId, lease.token))) refused();
-        // an owner removed or disabled, or a device whose owner or provider changed, ends it
-        if (narrow && !(await narrow.live())) refused();
-        lifetime.signal.throwIfAborted();
-      },
+      check: createBoundCheck({
+        lifetime,
+        captured: c,
+        stream,
+        installation,
+        deviceId,
+        leaseToken: lease.token,
+        narrow,
+      }),
       dispose: () => {
         lifetime.abort();
         c.dispose();
@@ -373,11 +452,7 @@ export function isolatedDeviceFacade(
       method === "report"
         ? undefined
         : {
-            gateway: stream
-              ? boundStreamGateway(g, bound, stream, installation)
-              : method === "ensureService"
-                ? serviceGateway
-                : g,
+            gateway: resolveInvokeGateway(method, stream, g, bound, serviceGateway, installation),
             timeoutMs: captureMs,
             ...(method === "lowerCeiling" && c.ceiling && { ceiling: c.ceiling }),
           },

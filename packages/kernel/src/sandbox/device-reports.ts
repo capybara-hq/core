@@ -293,33 +293,10 @@ export class DeviceReports {
     const { deviceId, orgId } = device;
     const isolated = this.providers.isolatedReport(entry);
     if (report && !isolated) throw new Error("Connection refused");
-    // Create and resume lend their exclusive lease. Standalone reports share the command cap.
-    // Only a host-minted connection report can borrow one slot above the
-    // ordinary command cap. Exclusive leases and pending writers still win.
-    let acquired: SandboxLease | null | undefined;
-    if (isolated && !held) {
-      const cap = this.config.get().sandbox.maxConcurrentCommands;
-      if (report && !report.socket.ready()) {
-        // A lifecycle writer may itself need ready. Leave the stored report
-        // untouched and let the gateway perform this read after the handshake.
-        acquired = await this.leases.tryShared(deviceId, cap + 1);
-        if (!acquired) {
-          signal.throwIfAborted();
-          report.socket.deferReport();
-          return { changed: false, published: false };
-        }
-      } else if (report) {
-        try {
-          acquired = await this.leases.acquireShared(deviceId, cap + 1, signal, this.timeoutMs);
-        } catch (error) {
-          // The host sees the cause before the control codec erases it.
-          // Keep a long writer ahead of readers, even across wait windows.
-          if (error instanceof ApiError && error.code === "sandbox.busy" && !signal.aborted)
-            report.socket.deferReport();
-          throw error;
-        }
-      } else acquired = await this.leases.tryShared(deviceId, cap);
-    }
+    const acquiredResult =
+      isolated && !held ? await this.acquireReportLease(deviceId, signal, report) : undefined;
+    if (acquiredResult?.deferred) return { changed: false, published: false };
+    const acquired = acquiredResult?.lease;
     const lease = held ?? acquired;
     if (isolated && !lease) throw sandboxBusy();
     try {
@@ -336,43 +313,107 @@ export class DeviceReports {
         ...(lease ? [lease.signal] : []),
       ]);
       lifetime.throwIfAborted();
-      let answer: DeviceReport;
-      if (isolated && lease) {
-        answer = await untilAborted(
-          report ? report.read(ref, lifetime) : isolated(ref, lease, lifetime),
-          lifetime,
-        );
-        if (!(await this.leases.holderLive(deviceId, lease.token)))
-          throw new SandboxLockLostError(deviceId);
-      } else {
-        answer = await untilAborted(entry.impl.report(ref, lifetime), lifetime);
-      }
+      const answer = await this.fetchReport(entry, ref, isolated, lease, report, lifetime);
       lifetime.throwIfAborted();
       const parsed = parseDeviceReport(answer);
       if (!report) return await this.store(entry.plugin, ref, parsed, undefined, lease?.signal);
-      // Retry only the transaction, never the report RPC. All attempts share
-      // the original lifetime. Reauthorization can borrow a DB connection.
-      let backoff = 10;
-      for (;;) {
-        lifetime.throwIfAborted();
-        if (!(await untilAborted(report.confirm(), lifetime)))
-          throw new Error("Connection refused");
-        try {
-          return await this.store(entry.plugin, ref, parsed, undefined, lifetime, report.canCommit);
-        } catch (error) {
-          if (!(error instanceof ReconfirmConnection)) throw error;
-          await delay(backoff, undefined, { signal: lifetime });
-          backoff = Math.min(250, backoff * 2);
-        }
-      }
+      return await this.storeConfirmedReport(entry.plugin, ref, parsed, report, lifetime);
     } finally {
-      if (acquired) {
-        try {
-          await acquired.release();
-        } catch (err) {
-          this.log.warn("cannot release the device report lease", { deviceId, err });
-        }
+      await this.releaseReportLease(deviceId, acquired);
+    }
+  }
+
+  private async acquireReportLease(
+    deviceId: string,
+    signal: AbortSignal,
+    report?: ConnectionReport,
+  ): Promise<{ lease: SandboxLease | null; deferred: boolean }> {
+    // Create and resume lend their exclusive lease. Standalone reports share the command cap.
+    // Only a host-minted connection report can borrow one slot above the
+    // ordinary command cap. Exclusive leases and pending writers still win.
+    const cap = this.config.get().sandbox.maxConcurrentCommands;
+    if (!report) return { lease: await this.leases.tryShared(deviceId, cap), deferred: false };
+    if (!report.socket.ready()) {
+      // A lifecycle writer may itself need ready. Leave the stored report
+      // untouched and let the gateway perform this read after the handshake.
+      const lease = await this.leases.tryShared(deviceId, cap + 1);
+      if (!lease) {
+        signal.throwIfAborted();
+        report.socket.deferReport();
+        return { lease: null, deferred: true };
       }
+      return { lease, deferred: false };
+    }
+    try {
+      const lease = await this.leases.acquireShared(deviceId, cap + 1, signal, this.timeoutMs);
+      return { lease, deferred: false };
+    } catch (error) {
+      // The host sees the cause before the control codec erases it.
+      // Keep a long writer ahead of readers, even across wait windows.
+      if (error instanceof ApiError && error.code === "sandbox.busy" && !signal.aborted) {
+        report.socket.deferReport();
+      }
+      throw error;
+    }
+  }
+
+  private async fetchReport(
+    entry: DeviceProviderEntry,
+    ref: DeviceRef,
+    isolated:
+      | ((ref: DeviceRef, lease: SandboxLease, signal: AbortSignal) => Promise<DeviceReport>)
+      | undefined,
+    lease: SandboxLease | null | undefined,
+    report: ConnectionReport | undefined,
+    lifetime: AbortSignal,
+  ): Promise<DeviceReport> {
+    if (isolated && lease) {
+      const answer = await untilAborted(
+        report ? report.read(ref, lifetime) : isolated(ref, lease, lifetime),
+        lifetime,
+      );
+      if (!(await this.leases.holderLive(ref.deviceId, lease.token))) {
+        throw new SandboxLockLostError(ref.deviceId);
+      }
+      return answer;
+    }
+    return untilAborted(entry.impl.report(ref, lifetime), lifetime);
+  }
+
+  private async storeConfirmedReport(
+    plugin: string,
+    ref: DeviceRef,
+    parsed: DeviceReport,
+    report: ConnectionReport,
+    lifetime: AbortSignal,
+  ): Promise<{ changed: boolean; published: boolean }> {
+    // Retry only the transaction, never the report RPC. All attempts share
+    // the original lifetime. Reauthorization can borrow a DB connection.
+    let backoff = 10;
+    for (;;) {
+      lifetime.throwIfAborted();
+      if (!(await untilAborted(report.confirm(), lifetime))) {
+        throw new Error("Connection refused");
+      }
+      try {
+        return await this.store(plugin, ref, parsed, undefined, lifetime, report.canCommit);
+      } catch (error) {
+        if (!(error instanceof ReconfirmConnection)) throw error;
+        await delay(backoff, undefined, { signal: lifetime });
+        backoff = Math.min(250, backoff * 2);
+      }
+    }
+  }
+
+  private async releaseReportLease(
+    deviceId: string,
+    acquired: SandboxLease | null | undefined,
+  ): Promise<void> {
+    if (!acquired) return;
+    try {
+      await acquired.release();
+    } catch (err) {
+      this.log.warn("cannot release the device report lease", { deviceId, err });
     }
   }
 

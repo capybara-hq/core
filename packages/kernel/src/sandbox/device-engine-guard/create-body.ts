@@ -224,79 +224,100 @@ function fieldsAllowed(
   return required.every((key) => seen.has(key));
 }
 
+function strictField(object: StrictObject, name: string): unknown {
+  return Object.entries(object).find(([key]) => key.toLowerCase() === name)?.[1];
+}
+
+function checkEgressCreate(
+  create: StrictObject,
+  host: StrictObject,
+  policy: CreatePolicy,
+  mounts: unknown,
+  tmpfs: unknown,
+  memory: unknown,
+  healthcheck: unknown,
+): void {
+  // The egress proxy mounts nothing and runs with fixed, small limits, under its device's name.
+  if (
+    strictField(host, "capadd") !== undefined ||
+    deviceOfContainer(policy.name)?.kind !== "egress" ||
+    healthcheck === undefined ||
+    strictField(host, "shmsize") !== EGRESS_PROFILE.shmSize ||
+    strictField(create, "user") !== EGRESS_PROFILE.user ||
+    (Array.isArray(mounts) && mounts.length > 0) ||
+    (isStrictObject(tmpfs) && Object.keys(tmpfs).length > 0) ||
+    strictField(host, "pidslimit") !== EGRESS_PROFILE.pidsLimit ||
+    memory !== EGRESS_PROFILE.memory ||
+    strictField(host, "nanocpus") !== EGRESS_PROFILE.nanoCpus
+  ) {
+    refuse("create_refused");
+  }
+}
+
+function checkSandboxMounts(mounts: unknown, policy: CreatePolicy): void {
+  if (!Array.isArray(mounts) || mounts.length === 0) return;
+  const device = DEVICE_CONTAINER.exec(policy.name)?.[1];
+  if (device === undefined) refuse("create_refused");
+  const targets = new Set<string>();
+  for (const mount of mounts) {
+    const target = strictField(mount as StrictObject, "target");
+    // Own keys only: the table is a plain object with a prototype.
+    const expected =
+      typeof target === "string" && Object.hasOwn(SANDBOX_MOUNTS, target)
+        ? SANDBOX_MOUNTS[target]
+        : undefined;
+    if (
+      !expected ||
+      targets.has(target as string) ||
+      strictField(mount as StrictObject, "source") !== `cap-device-${device}-${expected.suffix}` ||
+      (strictField(mount as StrictObject, "readonly") ?? false) !== expected.readOnly
+    ) {
+      refuse("create_refused");
+    }
+    targets.add(target as string);
+  }
+  if (targets.has("/skills") !== targets.has("/opt/capybara/skills")) refuse("create_refused");
+}
+
 /**
  * Applies the field allowlist, then the runtime and image rules. Refuses `create_refused`,
  * `runtime_refused` or `image_refused`; the network names are checked by the caller.
  */
 export function checkCreateFields(create: unknown, policy: CreatePolicy): void {
   if (!isStrictObject(create)) refuse("body_invalid");
-  const field = (object: StrictObject, name: string) =>
-    Object.entries(object).find(([key]) => key.toLowerCase() === name)?.[1];
-  const host = field(create, "hostconfig");
+  const host = strictField(create, "hostconfig");
   if (!isStrictObject(host)) refuse("create_refused");
-  const runtime = field(host, "runtime");
+  const runtime = strictField(host, "runtime");
   if (policy.paired ? runtime !== "runsc" : runtime !== "runc" && runtime !== "runsc")
     refuse("runtime_refused");
-  const image = field(create, "image");
+  const image = strictField(create, "image");
   if (typeof image !== "string" || !policy.images.includes(image)) refuse("image_refused");
   if (!fieldsAllowed(create, TOP_KEYS, ["image", "hostconfig", "user"])) refuse("create_refused");
-  const mounts = field(host, "mounts");
-  const tmpfs = field(host, "tmpfs");
-  const memory = field(host, "memory");
-  if (field(host, "memoryswap") !== memory) refuse("create_refused");
-  const healthcheck = field(create, "healthcheck");
+  const mounts = strictField(host, "mounts");
+  const tmpfs = strictField(host, "tmpfs");
+  const memory = strictField(host, "memory");
+  if (strictField(host, "memoryswap") !== memory) refuse("create_refused");
+  const healthcheck = strictField(create, "healthcheck");
   if (image === policy.egressImage) {
-    // The egress proxy mounts nothing and runs with fixed, small limits, under its device's name.
-    if (
-      field(host, "capadd") !== undefined ||
-      deviceOfContainer(policy.name)?.kind !== "egress" ||
-      healthcheck === undefined ||
-      field(host, "shmsize") !== EGRESS_PROFILE.shmSize ||
-      field(create, "user") !== EGRESS_PROFILE.user ||
-      (Array.isArray(mounts) && mounts.length > 0) ||
-      (isStrictObject(tmpfs) && Object.keys(tmpfs).length > 0) ||
-      field(host, "pidslimit") !== EGRESS_PROFILE.pidsLimit ||
-      memory !== EGRESS_PROFILE.memory ||
-      field(host, "nanocpus") !== EGRESS_PROFILE.nanoCpus
-    )
-      refuse("create_refused");
+    checkEgressCreate(create, host, policy, mounts, tmpfs, memory, healthcheck);
     return;
   }
   if (
-    field(host, "capadd") === undefined ||
+    strictField(host, "capadd") === undefined ||
     healthcheck !== undefined ||
-    field(create, "user") !== "0" ||
-    field(host, "pidslimit") !== SANDBOX_PIDS_LIMIT ||
+    strictField(create, "user") !== "0" ||
+    strictField(host, "pidslimit") !== SANDBOX_PIDS_LIMIT ||
     (memory as number) > policy.maxima.memoryBytes ||
-    (field(host, "nanocpus") as number) > policy.maxima.nanoCpus
-  )
+    (strictField(host, "nanocpus") as number) > policy.maxima.nanoCpus
+  ) {
     refuse("create_refused");
-  if (isStrictObject(tmpfs) && Object.keys(tmpfs).some((path) => !SANDBOX_TMPFS.includes(path)))
+  }
+  if (isStrictObject(tmpfs) && Object.keys(tmpfs).some((path) => !SANDBOX_TMPFS.includes(path))) {
     refuse("create_refused");
+  }
   // A device mounts only its own volumes, each at its own target. A create whose name is not a
   // device's mounts nothing.
-  if (Array.isArray(mounts) && mounts.length > 0) {
-    const device = DEVICE_CONTAINER.exec(policy.name)?.[1];
-    if (device === undefined) refuse("create_refused");
-    const targets = new Set<string>();
-    for (const mount of mounts) {
-      const target = field(mount as StrictObject, "target");
-      // Own keys only: the table is a plain object with a prototype.
-      const expected =
-        typeof target === "string" && Object.hasOwn(SANDBOX_MOUNTS, target)
-          ? SANDBOX_MOUNTS[target]
-          : undefined;
-      if (
-        !expected ||
-        targets.has(target as string) ||
-        field(mount as StrictObject, "source") !== `cap-device-${device}-${expected.suffix}` ||
-        (field(mount as StrictObject, "readonly") ?? false) !== expected.readOnly
-      )
-        refuse("create_refused");
-      targets.add(target as string);
-    }
-    if (targets.has("/skills") !== targets.has("/opt/capybara/skills")) refuse("create_refused");
-  }
+  checkSandboxMounts(mounts, policy);
 }
 
 /**

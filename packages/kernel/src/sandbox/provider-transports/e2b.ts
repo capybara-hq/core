@@ -244,12 +244,12 @@ function session(
     const headers: Record<string, string> = token
       ? { "X-Access-Token": token, ...(!upload && { Authorization: userAuth }) }
       : { "X-API-Key": apiKey };
-    if (body !== undefined)
-      headers["Content-Type"] = upload
-        ? "multipart/form-data"
-        : path === "/process.Process/Start"
-          ? "application/connect+json"
-          : "application/json";
+    if (body !== undefined) {
+      if (upload) headers["Content-Type"] = "multipart/form-data";
+      else if (path === "/process.Process/Start") {
+        headers["Content-Type"] = "application/connect+json";
+      } else headers["Content-Type"] = "application/json";
+    }
     const origin = token ? `https://49983-${resourceId}.${domain}` : apiOrigin;
     const wire = JSON.stringify({ origin, method, path, headers, query, body });
     active();
