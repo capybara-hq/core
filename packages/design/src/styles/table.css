@@ -182,7 +182,7 @@
   position: relative;
   outline: none;
 }
-.cb-table-sort:focus-visible::after {
+.cb-table-sort:focus-visible:not([data-quiet-focus="true"])::after {
   content: "";
   position: absolute;
   inset: 0 -4px;
@@ -190,7 +190,7 @@
   pointer-events: none;
 }
 @media (forced-colors: active) {
-  .cb-table-sort:focus-visible::after {
+  .cb-table-sort:focus-visible:not([data-quiet-focus="true"])::after {
     border-color: Highlight;
   }
 }

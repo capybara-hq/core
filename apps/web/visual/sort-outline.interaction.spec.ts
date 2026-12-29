@@ -79,6 +79,13 @@ for (const [width, height] of [
         fitsSides: true,
       });
 
+      await button.evaluate((el) => el.setAttribute("data-quiet-focus", "true"));
+      await expect(button).toBeFocused();
+      const frameContent = () => button.evaluate((el) => getComputedStyle(el, "::after").content);
+      expect(await frameContent()).toBe("none");
+      await button.evaluate((el) => el.removeAttribute("data-quiet-focus"));
+      expect(await frameContent()).toBe('""');
+
       await page.keyboard.press("Enter");
       await expect(header).toHaveAttribute("aria-sort", "ascending");
       await page.keyboard.press("Space");
