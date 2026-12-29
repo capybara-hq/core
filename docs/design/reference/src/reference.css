@@ -6798,6 +6798,9 @@ div.r-textarea textarea {
   font-size: var(--cb-type-body-size);
   line-height: var(--cb-type-body-line);
 }
+.r-tool-policy-switch > .r-switch:disabled {
+  opacity: 0.5;
+}
 .r-tool-policy-switch {
   display: inline-flex;
   flex: none;
