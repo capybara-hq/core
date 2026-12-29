@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import { DEVICE_SERVICE_SOCKET_ENV } from "@capybara-hq/plugin-sdk";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { currentBootId } from "../src/boot-id.js";
 import { ConsentStore } from "../src/consent/consent-store.js";
 import { macOrphanProcesses, type ProcessRow } from "../src/exec/mac-orphans.js";
@@ -115,7 +115,9 @@ function withdrawnSessions(pid: number) {
   const scoped = vi
     .spyOn(macOrphanProcesses, "list")
     .mockImplementation(async (roots) => (await list(roots)).filter(visible));
-  cleanups.push(async () => scoped.mockRestore());
+  onTestFinished(() => {
+    scoped.mockRestore();
+  });
   return async (scan?: HostScanOptions) => (await hostSessions(scan)).filter(visible);
 }
 
