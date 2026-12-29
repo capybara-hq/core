@@ -120,20 +120,14 @@ export class ChannelCardActions {
     }
     // Guests share an account and may only answer within their own thread.
     if (who.threadAccount === null) {
-      const own = await findThread(this.deps.db, {
+      const allowed = await this.isGuestOwnThread(
         connectionId,
-        chatId: e.target.chatId,
-        // 点击带了话题就按它判断（更严格），否则用卡片记下的话题
-        threadKey: threadKeyOf(
-          isGroup && e.target.threadId !== undefined
-            ? { ...target, threadId: e.target.threadId }
-            : target,
-          e.sender.externalId,
-          e.messageId,
-        ),
-        accountId: null,
-      });
-      if (own !== card.conversation_id) {
+        e,
+        target,
+        isGroup,
+        card.conversation_id,
+      );
+      if (!allowed) {
         await reply("cannotHandle");
         return;
       }
@@ -149,5 +143,26 @@ export class ChannelCardActions {
     // the delivery of the card's conversation (the thread's): for a sub-agent's card the decided
     // row is the child's, which has no delivery of its own
     await this.deps.outbound.enqueue(card.conversation_id);
+  }
+
+  private async isGuestOwnThread(
+    connectionId: string,
+    e: CardActionEvent,
+    target: ChannelTarget,
+    isGroup: boolean,
+    conversationId: string,
+  ): Promise<boolean> {
+    // Use the clicked thread when present (stricter), otherwise fall back to the card's recorded thread.
+    const threadTarget =
+      isGroup && e.target.threadId !== undefined
+        ? { ...target, threadId: e.target.threadId }
+        : target;
+    const own = await findThread(this.deps.db, {
+      connectionId,
+      chatId: e.target.chatId,
+      threadKey: threadKeyOf(threadTarget, e.sender.externalId, e.messageId),
+      accountId: null,
+    });
+    return own === conversationId;
   }
 }

@@ -323,56 +323,16 @@ export class OwnerDecisions {
       bindings,
       dependencies,
     };
-    if (
-      original &&
-      !original.archived &&
-      machineId !== null &&
-      (original.revoked_at || requiresSignIn)
-    ) {
-      const row = await db
-        .updateTable("device_machines")
-        .set({
-          revoked_at: sql`coalesce(revoked_at, clock_timestamp())`,
-          consent: null,
-          consent_revision: null,
-          legacy_settlement_fence: null,
-          legacy_settlement_boot_id: null,
-          legacy_retirement: JSON.stringify(archive),
-          legacy_settlement_attempt: null,
-        })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("account_id", "=", accountId)
-        .where("id", "=", machineId)
-        .where("legacy_settlement_fence", legacy ? "=" : "is", legacy ?? null)
-        .where("legacy_retirement", "is", null)
-        .returning("id")
-        .executeTakeFirst();
-      if (!row) throw staleDecision();
-      if (!replacement)
-        await db
-          .updateTable("devices")
-          .set({ logged_out_at: sql`clock_timestamp()` })
-          .where("org_id", "=", orgId)
-          .where("id", "=", deviceId)
-          .execute();
-    } else if (original && legacy) {
-      await db
-        .updateTable("device_machines")
-        .set({
-          legacy_settlement_fence: null,
-          legacy_settlement_boot_id: null,
-          legacy_settlement_attempt: null,
-        })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("id", "=", original.id)
-        .where("account_id", "=", accountId)
-        .where("legacy_settlement_fence", "=", legacy)
-        .where("revoked_at", "is", null)
-        .returning("id")
-        .executeTakeFirstOrThrow();
-    }
+    await this.archiveRetiredMachine(
+      db,
+      who,
+      machineId,
+      original,
+      legacy,
+      archive,
+      replacement,
+      requiresSignIn,
+    );
     await audit(db, {
       orgId,
       actorAccountId: accountId,
@@ -426,34 +386,7 @@ export class OwnerDecisions {
       for (const id of withdrawn.hostIds) await revoke("private-host", id);
     }
     if (requiresSignIn) {
-      for (const [table, kind] of [
-        ["device_delegations", "delegation"],
-        ["device_person_modes", "person-mode"],
-      ] as const) {
-        const revoked = await db
-          .updateTable(table)
-          .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
-          .where("org_id", "=", orgId)
-          .where("device_id", "=", deviceId)
-          .where("revoked_at", "is", null)
-          .returning("id")
-          .execute();
-        for (const { id } of revoked) await revoke(kind, id);
-      }
-      const consents = await db
-        .updateTable("device_owner_consents")
-        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
-        .where("org_id", "=", orgId)
-        .where("device_id", "=", deviceId)
-        .where("revoked_at", "is", null)
-        .returning(["id", "kind"])
-        .execute();
-      for (const { id, kind } of consents) await revoke(consentAuthority(kind), id);
-      await db
-        .updateTable("device_projects")
-        .set({ confirmed_at: null })
-        .where("device_id", "=", deviceId)
-        .execute();
+      await this.revokeSignInAuthorities(db, orgId, deviceId, revoke);
     }
     await this.networks.invalidate(orgId, deviceId);
     // Preserve commands on a retained enrollment unless they use a permission
@@ -474,5 +407,107 @@ export class OwnerDecisions {
           : false),
     );
     return { outcome: detail.outcome };
+  }
+
+  private async archiveRetiredMachine(
+    db: typeof this.db.db,
+    who: DeviceOwner,
+    machineId: string | null,
+    original: NonNullable<Awaited<ReturnType<typeof retirementSnapshot>>>["original"],
+    legacy: string | null | undefined,
+    archive: Record<string, unknown>,
+    replacement: boolean,
+    requiresSignIn: boolean,
+  ) {
+    const { orgId, deviceId, accountId } = who;
+    if (
+      original &&
+      !original.archived &&
+      machineId !== null &&
+      (original.revoked_at || requiresSignIn)
+    ) {
+      const row = await db
+        .updateTable("device_machines")
+        .set({
+          revoked_at: sql`coalesce(revoked_at, clock_timestamp())`,
+          consent: null,
+          consent_revision: null,
+          legacy_settlement_fence: null,
+          legacy_settlement_boot_id: null,
+          legacy_retirement: JSON.stringify(archive),
+          legacy_settlement_attempt: null,
+        })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("account_id", "=", accountId)
+        .where("id", "=", machineId)
+        .where("legacy_settlement_fence", legacy ? "=" : "is", legacy ?? null)
+        .where("legacy_retirement", "is", null)
+        .returning("id")
+        .executeTakeFirst();
+      if (!row) throw staleDecision();
+      if (!replacement) {
+        await db
+          .updateTable("devices")
+          .set({ logged_out_at: sql`clock_timestamp()` })
+          .where("org_id", "=", orgId)
+          .where("id", "=", deviceId)
+          .execute();
+      }
+      return;
+    }
+    if (original && legacy) {
+      await db
+        .updateTable("device_machines")
+        .set({
+          legacy_settlement_fence: null,
+          legacy_settlement_boot_id: null,
+          legacy_settlement_attempt: null,
+        })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("id", "=", original.id)
+        .where("account_id", "=", accountId)
+        .where("legacy_settlement_fence", "=", legacy)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .executeTakeFirstOrThrow();
+    }
+  }
+
+  private async revokeSignInAuthorities(
+    db: typeof this.db.db,
+    orgId: string,
+    deviceId: string,
+    revoke: (kind: string, id: string) => Promise<void>,
+  ) {
+    for (const [table, kind] of [
+      ["device_delegations", "delegation"],
+      ["device_person_modes", "person-mode"],
+    ] as const) {
+      const revoked = await db
+        .updateTable(table)
+        .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .where("revoked_at", "is", null)
+        .returning("id")
+        .execute();
+      for (const { id } of revoked) await revoke(kind, id);
+    }
+    const consents = await db
+      .updateTable("device_owner_consents")
+      .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "retired" })
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("revoked_at", "is", null)
+      .returning(["id", "kind"])
+      .execute();
+    for (const { id, kind } of consents) await revoke(consentAuthority(kind), id);
+    await db
+      .updateTable("device_projects")
+      .set({ confirmed_at: null })
+      .where("device_id", "=", deviceId)
+      .execute();
   }
 }

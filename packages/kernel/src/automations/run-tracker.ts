@@ -110,98 +110,15 @@ export class AutomationRunTracker {
       .forUpdate()
       .executeTakeFirst();
     if (!tr || (tr.status !== "pending" && tr.status !== "running")) return false;
-    if (tr.status === "running") {
-      if (tr.run_id === null) return true;
-      const run = await t
-        .selectFrom("runs")
-        .select("status")
-        .where("id", "=", tr.run_id)
-        .executeTakeFirst();
-      if (!run) {
-        await this.settle(tr, "failed", "The run was lost");
-        return false;
-      }
-      if (!RUN_TERMINAL.has(run.status)) return true;
-      await this.settle(tr, run.status as RunOutcome);
-      return false;
-    }
+    if (tr.status === "running") return this.isRunningInFlight(tr);
     // not claimed yet: its fire job is still to come (the run's unfired settle check skips it
     // when the job failed for good before its claim)
     if (tr.fired_at === null) return true;
-    // only a run with a target conversation is ever queued (`conversation`, `chat`, `subject`):
-    // no scan of every queue's markers for the others
-    const queued =
-      tr.conversation_id === null
-        ? undefined
-        : await t
-            .selectFrom("conversation_queue")
-            .select("id")
-            .where("conversation_id", "=", tr.conversation_id)
-            .where(
-              sql<string>`coalesce(schedule ->> 'taskRunId', automation_event ->> 'automationRunId')`,
-              "=",
-              tr.id,
-            )
-            .limit(1)
-            .executeTakeFirst();
-    if (queued) return true;
-    const conv =
-      tr.conversation_id ??
-      (
-        await t
-          .selectFrom("conversations")
-          .select("id")
-          .where("org_id", "=", tr.org_id)
-          .where("automation_id", "=", tr.automation_id)
-          .where("create_request_id", "=", tr.id)
-          .executeTakeFirst()
-      )?.id;
+    if (await this.isQueuedForRun(tr)) return true;
+    const conv = await this.resolveRunConversation(tr);
     if (conv !== undefined) {
-      const run = await t
-        .selectFrom("runs")
-        .select(["id", "status"])
-        .where("conversation_id", "=", conv)
-        .where("automation_run_id", "=", tr.id)
-        .orderBy("created_at")
-        .limit(1)
-        .executeTakeFirst();
-      if (run) {
-        await t
-          .updateTable("automation_runs")
-          .set({ status: "running", run_id: run.id, conversation_id: conv })
-          .where("id", "=", tr.id)
-          .where("org_id", "=", tr.org_id)
-          .execute();
-        if (!RUN_TERMINAL.has(run.status)) return true;
-        await this.settle(tr, run.status as RunOutcome);
-        return false;
-      }
-      const message = await t
-        .selectFrom("conversation_events")
-        .select("seq")
-        .where("conversation_id", "=", conv)
-        .where("type", "=", "user_message")
-        .where(
-          sql<string>`coalesce(payload -> 'schedule' ->> 'taskRunId', payload -> 'automationEvent' ->> 'automationRunId')`,
-          "=",
-          tr.id,
-        )
-        .limit(1)
-        .executeTakeFirst();
-      if (message) {
-        const c = await t
-          .selectFrom("conversations")
-          .select("consumed_seq")
-          .where("id", "=", conv)
-          .where("org_id", "=", tr.org_id)
-          .executeTakeFirst();
-        // posted, its run still to be created (`ensureRun`)
-        if (c === undefined || Number(message.seq) > Number(c.consumed_seq)) return true;
-        // taken in by another run (a person's message posted with it): its content was handled
-        // and no run of its own will come, so it ends as completed rather than in flight forever
-        await this.settle(tr, "completed");
-        return false;
-      }
+      const convState = await this.checkConversationInFlight(conv, tr);
+      if (convState !== null) return convState;
     }
     const firedAt = tr.fired_at instanceof Date ? tr.fired_at : new Date(tr.fired_at);
     if (now.getTime() - firedAt.getTime() < START_GRACE_MS) return true;
@@ -212,6 +129,113 @@ export class AutomationRunTracker {
       .where("org_id", "=", tr.org_id)
       .where("status", "=", "pending")
       .execute();
+    return false;
+  }
+
+  private async isRunningInFlight(
+    tr: Parameters<AutomationRunTracker["settle"]>[0] & { run_id: string | null },
+  ): Promise<boolean> {
+    if (tr.run_id === null) return true;
+    const run = await this.db
+      .selectFrom("runs")
+      .select("status")
+      .where("id", "=", tr.run_id)
+      .executeTakeFirst();
+    if (!run) {
+      await this.settle(tr, "failed", "The run was lost");
+      return false;
+    }
+    if (!RUN_TERMINAL.has(run.status)) return true;
+    await this.settle(tr, run.status as RunOutcome);
+    return false;
+  }
+
+  private async isQueuedForRun(tr: {
+    id: string;
+    conversation_id: string | null;
+  }): Promise<boolean> {
+    // only a run with a target conversation is ever queued (`conversation`, `chat`, `subject`):
+    // no scan of every queue's markers for the others
+    if (tr.conversation_id === null) return false;
+    const queued = await this.db
+      .selectFrom("conversation_queue")
+      .select("id")
+      .where("conversation_id", "=", tr.conversation_id)
+      .where(
+        sql<string>`coalesce(schedule ->> 'taskRunId', automation_event ->> 'automationRunId')`,
+        "=",
+        tr.id,
+      )
+      .limit(1)
+      .executeTakeFirst();
+    return queued !== undefined;
+  }
+
+  private async resolveRunConversation(tr: {
+    id: string;
+    org_id: string;
+    automation_id: string;
+    conversation_id: string | null;
+  }): Promise<string | undefined> {
+    if (tr.conversation_id !== null) return tr.conversation_id;
+    const row = await this.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", tr.org_id)
+      .where("automation_id", "=", tr.automation_id)
+      .where("create_request_id", "=", tr.id)
+      .executeTakeFirst();
+    return row?.id;
+  }
+
+  private async checkConversationInFlight(
+    conv: string,
+    tr: Parameters<AutomationRunTracker["settle"]>[0] & { id: string; org_id: string },
+  ): Promise<boolean | null> {
+    const t = this.db;
+    const run = await t
+      .selectFrom("runs")
+      .select(["id", "status"])
+      .where("conversation_id", "=", conv)
+      .where("automation_run_id", "=", tr.id)
+      .orderBy("created_at")
+      .limit(1)
+      .executeTakeFirst();
+    if (run) {
+      await t
+        .updateTable("automation_runs")
+        .set({ status: "running", run_id: run.id, conversation_id: conv })
+        .where("id", "=", tr.id)
+        .where("org_id", "=", tr.org_id)
+        .execute();
+      if (!RUN_TERMINAL.has(run.status)) return true;
+      await this.settle(tr, run.status as RunOutcome);
+      return false;
+    }
+    const message = await t
+      .selectFrom("conversation_events")
+      .select("seq")
+      .where("conversation_id", "=", conv)
+      .where("type", "=", "user_message")
+      .where(
+        sql<string>`coalesce(payload -> 'schedule' ->> 'taskRunId', payload -> 'automationEvent' ->> 'automationRunId')`,
+        "=",
+        tr.id,
+      )
+      .limit(1)
+      .executeTakeFirst();
+    if (!message) return null;
+    const c = await t
+      .selectFrom("conversations")
+      .select("consumed_seq")
+      .where("id", "=", conv)
+      .where("org_id", "=", tr.org_id)
+      .executeTakeFirst();
+    // posted, its run still to be created (`ensureRun`)
+    if (c === undefined || Number(message.seq) > Number(c.consumed_seq)) return true;
+    // taken in by another run (a person's message posted with it): its content was handled
+    // and no run of its own will come, so it ends as completed rather than in flight forever
+    await this.settle(tr, "completed");
     return false;
   }
 

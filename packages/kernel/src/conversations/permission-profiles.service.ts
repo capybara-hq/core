@@ -304,6 +304,40 @@ export class PermissionProfilesService {
       () => this.setLocked(orgId, id, accountId, body, binding, target),
     );
   }
+  private assertSetPreconditions(
+    row: {
+      parent_conversation_id: string | null;
+      kind: string;
+      automation_id: string | null;
+      device_id: string | null;
+      project_name: string | null;
+      project_path: string | null;
+      permission_revision: number;
+    },
+    body: ProfilePatch,
+    binding: {
+      deviceId: string | null;
+      projectName: string | null;
+      projectPath: string | null;
+    },
+  ): void {
+    if (row.parent_conversation_id || row.kind !== "chat" || row.automation_id)
+      throw new ApiError(
+        "forbidden",
+        "Only interactive root conversations have editable permissions",
+      );
+    // A binding writer may have won before root-write. Retry from a fresh subject instead of
+    // validating another device under the old locks or acquiring a device lock after the root.
+    if (
+      row.device_id !== binding.deviceId ||
+      row.project_name !== binding.projectName ||
+      row.project_path !== binding.projectPath
+    )
+      throw new ApiError("conflict", "The conversation binding changed; refresh and retry");
+    if (row.permission_revision !== body.expectedRevision)
+      throw new ApiError("conflict", "Permissions changed; refresh and retry");
+  }
+
   @Transactional()
   private async setLocked(
     orgId: string,
@@ -319,26 +353,12 @@ export class PermissionProfilesService {
     target?: OwnerTarget,
   ) {
     const row = await this.store.own(orgId, id, accountId);
-    if (row.parent_conversation_id || row.kind !== "chat" || row.automation_id)
-      throw new ApiError(
-        "forbidden",
-        "Only interactive root conversations have editable permissions",
-      );
+    this.assertSetPreconditions(row, body, binding);
     const subject = {
       orgId,
       rootConversationId: id,
       ...(binding.deviceId ? { deviceId: binding.deviceId } : {}),
     };
-    // A binding writer may have won before root-write. Retry from a fresh subject instead of
-    // validating another device under the old locks or acquiring a device lock after the root.
-    if (
-      row.device_id !== binding.deviceId ||
-      row.project_name !== binding.projectName ||
-      row.project_path !== binding.projectPath
-    )
-      throw new ApiError("conflict", "The conversation binding changed; refresh and retry");
-    if (row.permission_revision !== body.expectedRevision)
-      throw new ApiError("conflict", "Permissions changed; refresh and retry");
     await this.assertAllowed(orgId, body.profile);
     const off = body.profile === "request-approval";
     if ((off && body.deviceGrant) || (!off && body.expectedGrantRevision !== undefined))

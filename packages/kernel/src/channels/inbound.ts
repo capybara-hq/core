@@ -302,42 +302,78 @@ export class ChannelInbound {
       return;
     }
 
-    let conversationId = await findThread(db, k);
-    if (conversationId === undefined) {
-      let created: string;
-      try {
-        // bound to the person's IM default device, else their default (environments spec
-        // §4.2 item 8); an anonymous sender's stays unbound (no sandbox)
-        created = (
-          await this.conversations.create(
-            row.orgId,
-            accountId,
-            row.agentId,
-            { im: true },
-            { source: channelSource(e.target.chatType) },
-          )
-        ).id;
-      } catch (err) {
-        if (err instanceof ApiError && err.code === "agent.not_found") {
-          await reply("agentUnavailable");
-          return;
-        }
-        throw err;
-      }
-      conversationId = await insertThread(db, k, created);
-      if (conversationId !== created) {
-        // 同一话题的另一条消息抢先建好了：删掉刚建、还没有任何事件的空会话
-        await db
-          .deleteFrom("conversations")
-          .where("id", "=", created)
-          .where("org_id", "=", row.orgId)
-          .where("last_seq", "=", "0")
-          .execute();
-      }
-    }
-    let seq: number;
+    const conversationId = await this.ensureThreadConversation(row, accountId, e, k, reply);
+    if (conversationId === undefined) return;
+    const seq = await this.postInboundMessage(
+      row.orgId,
+      conversationId,
+      accountId,
+      threadAccount,
+      connectionId,
+      e,
+      im,
+      reply,
+    );
+    if (seq === undefined) return;
+    // the reply target and its delivery, owed in one transaction (transactional outbox spec §8.1)
+    await this.jobs.bind(row.orgId, conversationId, connectionId, replyTarget, seq);
+  }
+
+  private async ensureThreadConversation(
+    row: { orgId: string; agentId: string },
+    accountId: string,
+    e: MessageEvent,
+    k: ThreadKey,
+    reply: (key: ChannelPhrase, cards?: ChannelCard[]) => Promise<void>,
+  ): Promise<string | undefined> {
+    const db = this.kdb.db;
+    const existing = await findThread(db, k);
+    if (existing !== undefined) return existing;
+    let created: string;
     try {
-      const posted = await this.post(row.orgId, conversationId, accountId, {
+      // bound to the person's IM default device, else their default (environments spec
+      // §4.2 item 8); an anonymous sender's stays unbound (no sandbox)
+      created = (
+        await this.conversations.create(
+          row.orgId,
+          accountId,
+          row.agentId,
+          { im: true },
+          { source: channelSource(e.target.chatType) },
+        )
+      ).id;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "agent.not_found") {
+        await reply("agentUnavailable");
+        return undefined;
+      }
+      throw err;
+    }
+    const conversationId = await insertThread(db, k, created);
+    if (conversationId !== created) {
+      // Another message in the same thread won the race; remove the empty conversation we just created.
+      await db
+        .deleteFrom("conversations")
+        .where("id", "=", created)
+        .where("org_id", "=", row.orgId)
+        .where("last_seq", "=", "0")
+        .execute();
+    }
+    return conversationId;
+  }
+
+  private async postInboundMessage(
+    orgId: string,
+    conversationId: string,
+    accountId: string,
+    threadAccount: string | null,
+    connectionId: string,
+    e: MessageEvent,
+    im: ReturnType<typeof imSenderContext>,
+    reply: (key: ChannelPhrase, cards?: ChannelCard[]) => Promise<void>,
+  ): Promise<number | undefined> {
+    try {
+      const posted = await this.post(orgId, conversationId, accountId, {
         text: e.text,
         clientMessageId: `${connectionId}:${e.messageId}`,
         // run context spec §7: an anonymous guest is named by their IM profile name; a bound
@@ -346,7 +382,6 @@ export class ChannelInbound {
           e.sender.displayName !== undefined && { senderName: e.sender.displayName }),
         im,
       });
-      seq = posted.event.seq;
       // best-effort (batch 5 review m4): a failed note must not fail the job before the thread
       // is bound for the agent's reply below
       if (posted.skillNotRun) {
@@ -358,21 +393,20 @@ export class ChannelInbound {
           }),
         );
       }
+      return posted.event.seq;
     } catch (err) {
       // a project skill the project cannot serve now: say why, post nothing (project root §4.6)
       if (err instanceof ApiError && err.code === "skill.project_unavailable") {
         await reply(projectSkillPhrase(err));
-        return;
+        return undefined;
       }
-      // agent 已对此人不可用（改了可见范围 / 已删除）：会话按不存在处理
+      // The agent is no longer available to this user; treat the conversation as absent.
       if (err instanceof ApiError && err.code === "conversation.not_found") {
         await reply("agentUnavailable");
-        return;
+        return undefined;
       }
       throw err;
     }
-    // the reply target and its delivery, owed in one transaction (transactional outbox spec §8.1)
-    await this.jobs.bind(row.orgId, conversationId, connectionId, replyTarget, seq);
   }
 
   /**

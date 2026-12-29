@@ -74,7 +74,9 @@ const byKindThenName = (a: ProjectFileEntry, b: ProjectFileEntry): number => {
   if (a.kind !== b.kind) return a.kind === "dir" ? -1 : 1;
   const ci = a.name.localeCompare(b.name, "en", { sensitivity: "base" });
   if (ci !== 0) return ci;
-  return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  return 0;
 };
 
 /** The device answered in a shape the kernel does not accept (503, never a 500). */

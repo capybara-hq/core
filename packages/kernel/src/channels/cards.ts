@@ -24,7 +24,7 @@ import {
 } from "../tools/approvals.service.js";
 import { type ToolInfo, toolInfo } from "../tools/info.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { type ChannelLocale, phrase } from "./phrases.js";
+import { type ChannelLocale, type ChannelPhrase, phrase } from "./phrases.js";
 
 /** The longest call line of an approval card (characters, the ellipsis included). */
 export const CARD_SUMMARY_MAX = 300;
@@ -362,6 +362,51 @@ export function gitCardText(
  * {@link CARD_SUMMARY_MAX} (a file ask: its target path). The scopes are the approval's; `session` is
  * labelled only when offered. Model-controlled values are redacted by `redact`.
  */
+function escalationLines(
+  escalation: PermissionEscalation,
+  detail: { workingRoot?: string; reason: string },
+  reason: string,
+  locale: ChannelLocale,
+  redact: (s: string) => string,
+): string[] {
+  const lines = [phrase("escalationLine", locale)];
+  if (escalation.background === true) {
+    lines.push(
+      escalation.maxSeconds !== undefined
+        ? phrase("escalationBackgroundLimit", locale).replace(
+            "{minutes}",
+            String(Math.ceil(escalation.maxSeconds / 60)),
+          )
+        : phrase("escalationBackground", locale),
+    );
+  }
+  if (detail.workingRoot !== undefined) {
+    lines.push(phrase("escalationCwd", locale).replace("{dir}", redact(detail.workingRoot)));
+  }
+  lines.push(
+    phrase("escalationJustification", locale).replace(
+      "{text}",
+      cut(redact(quotedJustification(escalation.justification)), CARD_SUMMARY_MAX),
+    ),
+  );
+  if (detail.reason.trim() !== escalationAskReason(escalation)) {
+    lines.push(reason);
+  }
+  return lines;
+}
+
+function commandCardTitleKey(
+  write: boolean,
+  file: boolean,
+  escalation: PermissionEscalation | undefined,
+): ChannelPhrase {
+  if (write) return "commandWriteTitle";
+  if (file) return "commandReadTitle";
+  if (escalation?.background === true) return "escalationBackgroundTitle";
+  if (escalation) return "escalationTitle";
+  return "commandTitle";
+}
+
 export function commandCardText(
   detail: Pick<CommandAskDetail, "kind" | "command" | "reason" | "permissionScope"> & {
     path?: string;
@@ -386,42 +431,9 @@ export function commandCardText(
   const escalation = file ? undefined : detail.escalation;
   // an escalation states the crossing from its own facts, never from the reason alone (a review
   // model's ask may word the reason any way); the reason follows only when it adds something
-  const lines = escalation
-    ? [
-        phrase("escalationLine", locale),
-        ...(escalation.background === true
-          ? [
-              escalation.maxSeconds !== undefined
-                ? phrase("escalationBackgroundLimit", locale).replace(
-                    "{minutes}",
-                    String(Math.ceil(escalation.maxSeconds / 60)),
-                  )
-                : phrase("escalationBackground", locale),
-            ]
-          : []),
-        ...(detail.workingRoot !== undefined
-          ? [phrase("escalationCwd", locale).replace("{dir}", redact(detail.workingRoot))]
-          : []),
-        phrase("escalationJustification", locale).replace(
-          "{text}",
-          cut(redact(quotedJustification(escalation.justification)), CARD_SUMMARY_MAX),
-        ),
-        ...(detail.reason.trim() !== escalationAskReason(escalation) ? [reason] : []),
-      ]
-    : [reason];
+  const lines = escalation ? escalationLines(escalation, detail, reason, locale, redact) : [reason];
   return {
-    title: phrase(
-      write
-        ? "commandWriteTitle"
-        : file
-          ? "commandReadTitle"
-          : escalation?.background === true
-            ? "escalationBackgroundTitle"
-            : escalation
-              ? "escalationTitle"
-              : "commandTitle",
-      locale,
-    ),
+    title: phrase(commandCardTitleKey(write, file, escalation), locale),
     inputPreview: [...lines, ...(shown !== "" ? ["", shown] : [])].join("\n"),
     scopeLabels: {
       ...(scopes.includes("once") ? { once: phrase("commandAllowOnce", locale) } : {}),
@@ -478,6 +490,23 @@ export async function personFieldsCard(
  * review ask names the review's reason and the held command (a write: its path) and labels its
  * scopes ({@link commandCardText}). `webUrl` = `http.publicUrl` + the conversation path.
  */
+function specialApprovalText(
+  v: NonNullable<Awaited<ReturnType<CardDeps["approvals"]["describe"]>>>,
+  locale: ChannelLocale,
+  redact?: (s: string) => string,
+): NetworkCardText | null {
+  if (v.kind === "network" && v.detail !== null && v.detail.kind !== "site") {
+    return networkCardText(v.detail, locale, redact, v.scopes);
+  }
+  if (v.kind === "git" && v.git != null) {
+    return gitCardText(v.git, locale, redact);
+  }
+  if (v.kind === "command" && v.command !== null) {
+    return commandCardText(v.command, v.scopes, locale, redact);
+  }
+  return null;
+}
+
 export async function approvalCard(
   d: CardDeps,
   approvalId: string,
@@ -496,28 +525,21 @@ export async function approvalCard(
     return undefined;
   const decidedBy = await displayName(d.db, v.decidedBy);
   // a network, git or command ask names what it asks about instead of a tool call (same shape)
-  const network =
-    v.kind === "network" && v.detail !== null
-      ? networkCardText(v.detail, locale, redact, v.scopes)
-      : v.kind === "git" && v.git != null
-        ? gitCardText(v.git, locale, redact)
-        : null;
-  // a command review ask: the reason and the held command (or a write's path), its own scopes
-  const command =
-    v.kind === "command" && v.command !== null
-      ? commandCardText(v.command, v.scopes, locale, redact)
-      : null;
-  const special = network ?? command;
+  const special = specialApprovalText(v, locale, redact);
   const serviceAsk =
     v.kind === "network" && (v.detail?.kind === "service" || v.detail?.kind === "loopback");
   const display =
     v.summary === null && special === null
       ? (await toolInfo({ db: d.db, registry: d.registry }, v.orgId, [v.toolKey]))[0]
       : undefined;
+  let denyReason: string | undefined;
+  if (v.status === "denied" && v.denyReason !== null && v.denyReason !== "") {
+    denyReason = redact ? redact(v.denyReason) : v.denyReason;
+  }
   return {
     kind: "approval",
     id: v.id,
-    title: network?.title ?? command?.title ?? phrase("approvalTitle", locale),
+    title: special?.title ?? phrase("approvalTitle", locale),
     // the label carries the source, so no separate appName (renderers would repeat it); a
     // command's network ask and a command ask ran in Bash, a device service's ask (network or
     // loopback port) names the extension's tool that asked
@@ -547,9 +569,7 @@ export async function approvalCard(
     state: v.status === "superseded" ? "cancelled" : v.status,
     ...(decidedBy !== undefined && { decidedBy }),
     // a denial's reason, as the web shows it (UI refresh B); redacted like the input
-    ...(v.status === "denied" &&
-      v.denyReason !== null &&
-      v.denyReason !== "" && { denyReason: redact ? redact(v.denyReason) : v.denyReason }),
+    ...(denyReason !== undefined && { denyReason }),
     webUrl: `${base}${v.conversationPath}`,
   };
 }

@@ -19,12 +19,9 @@ export class PrincipalThrottlerGuard implements CanActivate {
     const route = req.routeOptions.url;
     if (route !== "/api" && !route?.startsWith("/api/")) return true;
     const p = req.principal;
-    const tracker =
-      p?.kind === "user"
-        ? `account:${p.account.id}`
-        : p?.kind === "service"
-          ? `service:${p.orgId}:${p.tokenId}`
-          : `ip:${req.ip}`;
+    let tracker = `ip:${req.ip}`;
+    if (p?.kind === "user") tracker = `account:${p.account.id}`;
+    else if (p?.kind === "service") tracker = `service:${p.orgId}:${p.tokenId}`;
     const { principalRequestsPerMinute, anonymousRequestsPerMinute } = this.config.get().http;
     const { name, ttl, message } = API_DEFAULT_THROTTLER;
     const result = await this.storage.increment(

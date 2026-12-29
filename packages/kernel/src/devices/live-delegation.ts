@@ -66,6 +66,31 @@ export function ownedConversation(db: KernelSchemaDb, who: DeviceOwner, id: stri
     .where("kind", "=", "chat");
 }
 
+async function resolveRunTaskId(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountId: string,
+  runId: string,
+): Promise<{ ok: false } | { ok: true; taskId: string | undefined }> {
+  const run = await db
+    .selectFrom("runs as r")
+    .innerJoin("conversations as c", "c.id", "r.conversation_id")
+    .leftJoin("automation_runs as a", (j) =>
+      j.onRef("a.id", "=", "r.automation_run_id").on("a.org_id", "=", orgId),
+    )
+    .select(["r.automation_run_id", "a.automation_id", "c.automation_id as conversation_task"])
+    .where("r.id", "=", runId)
+    .where("c.org_id", "=", orgId)
+    .where("r.trigger_account_id", "=", accountId)
+    .where("c.account_id", "=", accountId)
+    .where("c.deleted_at", "is", null)
+    .executeTakeFirst();
+  if (!run || ((run.automation_run_id || run.conversation_task) && !run.automation_id)) {
+    return { ok: false };
+  }
+  return { ok: true, taskId: run.automation_id ?? undefined };
+}
+
 /** Resolve a run's persisted task first. Missing task lineage cannot become interactive authority. */
 export async function liveDelegation(
   db: KernelSchemaDb,
@@ -74,21 +99,9 @@ export async function liveDelegation(
   const { orgId, deviceId, accountId } = input;
   let taskId = "taskId" in input ? input.taskId : undefined;
   if ("runId" in input && input.runId) {
-    const run = await db
-      .selectFrom("runs as r")
-      .innerJoin("conversations as c", "c.id", "r.conversation_id")
-      .leftJoin("automation_runs as a", (j) =>
-        j.onRef("a.id", "=", "r.automation_run_id").on("a.org_id", "=", orgId),
-      )
-      .select(["r.automation_run_id", "a.automation_id", "c.automation_id as conversation_task"])
-      .where("r.id", "=", input.runId)
-      .where("c.org_id", "=", orgId)
-      .where("r.trigger_account_id", "=", accountId)
-      .where("c.account_id", "=", accountId)
-      .where("c.deleted_at", "is", null)
-      .executeTakeFirst();
-    if (!run || ((run.automation_run_id || run.conversation_task) && !run.automation_id)) return;
-    taskId = run.automation_id ?? undefined;
+    const resolved = await resolveRunTaskId(db, orgId, accountId, input.runId);
+    if (!resolved.ok) return;
+    taskId = resolved.taskId;
   }
   const conversationId =
     !taskId && "rootConversationId" in input ? input.rootConversationId : undefined;

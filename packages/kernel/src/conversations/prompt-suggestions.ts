@@ -134,8 +134,10 @@ const textOf = (content: readonly ContentBlock[]): string =>
   content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
 
 /** The failed call's error code; an abort of the call's own signal is its time limit. */
-const errorCodeOf = (err: unknown, signal: AbortSignal): string =>
-  isModelError(err) ? `model.${err.kind}` : signal.aborted ? "model.timeout" : "model.unknown";
+const errorCodeOf = (err: unknown, signal: AbortSignal): string => {
+  if (isModelError(err)) return `model.${err.kind}`;
+  return signal.aborted ? "model.timeout" : "model.unknown";
+};
 
 /** The facts the job reads about the run (spec §2), or a skip reason. */
 interface RunFacts {
@@ -181,6 +183,65 @@ export class PromptSuggestionGenerator {
     return this.kdb.db;
   }
 
+  private async prepareRequest(
+    conversationId: string,
+    runId: string,
+    facts: RunFacts,
+  ): Promise<
+    | { skip: string }
+    | {
+        provider: BoundProvider;
+        info: Awaited<ReturnType<ProviderRegistry["resolve"]>>["info"];
+        ref: { provider: string; model: string };
+        request: Exclude<ReturnType<typeof buildSuggestionRequest>, { skip: string }>["request"];
+        estimate: number;
+        finalText: string;
+      }
+  > {
+    let snapshot: CaseSnapshot;
+    try {
+      snapshot = await takeSnapshot(
+        this.db,
+        facts.orgId,
+        conversationId,
+        runId,
+        this.config.get().evals.maxCaseBytes,
+      );
+    } catch (err) {
+      if (err instanceof ApiError) return { skip: err.code };
+      throw err;
+    }
+    const last = lastModelCallOf(toEvents(snapshot), runId);
+    if (last === undefined) return { skip: "no_model_call" };
+    const ref = { provider: last.payload.provider, model: last.payload.model };
+    let provider: BoundProvider;
+    let info: Awaited<ReturnType<ProviderRegistry["resolve"]>>["info"];
+    try {
+      ({ provider, info } = await this.registry.resolve(facts.orgId, ref));
+    } catch {
+      return { skip: "model_unavailable" };
+    }
+    let media: Awaited<ReturnType<typeof loadSnapshotMedia>>;
+    try {
+      media = await loadSnapshotMedia(snapshot, last.seq, info, {
+        info: (orgId, convId, ids) => this.media.mediaInfo(orgId, convId, ids),
+        fetch: (orgId, convId, ids, caps) => this.media.fetchMedia(orgId, convId, ids, caps),
+      });
+    } catch {
+      return { skip: "media_unavailable" };
+    }
+    const { reserveTokens } = await resolveCompactionSettings(this.settings, this.db, facts.orgId);
+    const built = buildSuggestionRequest({
+      snapshot,
+      model: info,
+      mediaInfo: media.mediaInfo,
+      media: media.media,
+      reserveTokens,
+    });
+    if ("skip" in built) return built;
+    return { provider, info, ref, ...built };
+  }
+
   /**
    * One suggestion for the run (spec §1–§4); `shutdown` aborts the call (the worker stopping).
    * Never throws: every skip and failure is logged and means no suggestion.
@@ -208,52 +269,9 @@ export class PromptSuggestionGenerator {
         return skip("not_fresh");
       }
 
-      let snapshot: CaseSnapshot;
-      try {
-        snapshot = await takeSnapshot(
-          this.db,
-          facts.orgId,
-          conversationId,
-          runId,
-          this.config.get().evals.maxCaseBytes,
-        );
-      } catch (err) {
-        if (err instanceof ApiError) return skip(err.code);
-        throw err;
-      }
-      const last = lastModelCallOf(toEvents(snapshot), runId);
-      if (last === undefined) return skip("no_model_call");
-      const ref = { provider: last.payload.provider, model: last.payload.model };
-      let provider: BoundProvider;
-      let info: Awaited<ReturnType<ProviderRegistry["resolve"]>>["info"];
-      try {
-        ({ provider, info } = await this.registry.resolve(facts.orgId, ref));
-      } catch {
-        return skip("model_unavailable");
-      }
-      let media: Awaited<ReturnType<typeof loadSnapshotMedia>>;
-      try {
-        media = await loadSnapshotMedia(snapshot, last.seq, info, {
-          info: (orgId, convId, ids) => this.media.mediaInfo(orgId, convId, ids),
-          fetch: (orgId, convId, ids, caps) => this.media.fetchMedia(orgId, convId, ids, caps),
-        });
-      } catch {
-        return skip("media_unavailable");
-      }
-      const { reserveTokens } = await resolveCompactionSettings(
-        this.settings,
-        this.db,
-        facts.orgId,
-      );
-      const built = buildSuggestionRequest({
-        snapshot,
-        model: info,
-        mediaInfo: media.mediaInfo,
-        media: media.media,
-        reserveTokens,
-      });
-      if ("skip" in built) return skip(built.skip);
-      const { request, estimate, finalText } = built;
+      const prepared = await this.prepareRequest(conversationId, runId, facts);
+      if ("skip" in prepared) return skip(prepared.skip);
+      const { provider, info, ref, request, estimate, finalText } = prepared;
 
       const scope: HookScope = {
         orgId: facts.orgId,

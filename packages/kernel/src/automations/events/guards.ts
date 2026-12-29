@@ -54,6 +54,31 @@ const isScalarOf = (type: TriggerFactDeclaration["type"], v: unknown): boolean =
  * a scalar of the fact's type, `in` a string list on a string fact, `contains` a string on a
  * string-list fact.
  */
+function validateClauseOp(
+  c: EventFilter[number],
+  type: TriggerFactDeclaration["type"],
+): string | null {
+  if (c.op === "eq") {
+    if (!isScalarOf(type, c.value)) {
+      return type === "string[]"
+        ? `Fact "${c.fact}" is a list: use "contains" with a string`
+        : `Operator "eq" on fact "${c.fact}" needs a ${type} value`;
+    }
+    return null;
+  }
+  if (c.op === "in") {
+    const ok =
+      type === "string" && Array.isArray(c.value) && c.value.every((v) => typeof v === "string");
+    return ok ? null : `Operator "in" on fact "${c.fact}" needs a list of strings on a string fact`;
+  }
+  if (c.op === "contains") {
+    return type !== "string[]" || typeof c.value !== "string"
+      ? `Operator "contains" on fact "${c.fact}" needs a string on a string-list fact`
+      : null;
+  }
+  return `Operator "${String(c.op)}" is not supported`;
+}
+
 export function validateFilter(filter: EventFilter, decls: TriggerEventDeclaration[]): string[] {
   const errors: string[] = [];
   if (filter.length > FILTER_MAX_CLAUSES) {
@@ -83,26 +108,8 @@ export function validateFilter(filter: EventFilter, decls: TriggerEventDeclarati
       continue;
     }
     const type = declared[0]?.type as TriggerFactDeclaration["type"];
-    if (c.op === "eq") {
-      if (!isScalarOf(type, c.value)) {
-        errors.push(
-          type === "string[]"
-            ? `Fact "${c.fact}" is a list: use "contains" with a string`
-            : `Operator "eq" on fact "${c.fact}" needs a ${type} value`,
-        );
-      }
-    } else if (c.op === "in") {
-      const ok =
-        type === "string" && Array.isArray(c.value) && c.value.every((v) => typeof v === "string");
-      if (!ok)
-        errors.push(`Operator "in" on fact "${c.fact}" needs a list of strings on a string fact`);
-    } else if (c.op === "contains") {
-      if (type !== "string[]" || typeof c.value !== "string") {
-        errors.push(`Operator "contains" on fact "${c.fact}" needs a string on a string-list fact`);
-      }
-    } else {
-      errors.push(`Operator "${String(c.op)}" is not supported`);
-    }
+    const opError = validateClauseOp(c, type);
+    if (opError !== null) errors.push(opError);
   }
   return errors;
 }

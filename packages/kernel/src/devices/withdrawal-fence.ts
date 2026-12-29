@@ -46,17 +46,21 @@ export async function oweWithdrawalPage(outbox: Owed, data: WithdrawalPage) {
   });
 }
 
+function defaultWithdrawalScope(
+  orgId: string | null,
+  provider: string | null,
+): WithdrawalPage["scope"] {
+  if (provider === null) return "org";
+  return orgId === null ? "platform-provider" : "org-provider";
+}
+
 /** Every disable has its own generation, even when a previous one is still draining. */
 export async function fenceWithdrawal(
   db: KernelSchemaDb,
   outbox: Owed,
   orgId: string | null,
   provider: string | null,
-  scope: WithdrawalPage["scope"] = provider === null
-    ? "org"
-    : orgId === null
-      ? "platform-provider"
-      : "org-provider",
+  scope: WithdrawalPage["scope"] = defaultWithdrawalScope(orgId, provider),
 ) {
   const write = async () => {
     const scopes = await db

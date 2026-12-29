@@ -207,17 +207,49 @@ export function assembleCalendar(
     truncated = true;
   }
 
+  const raw = buildRawEntries(input, planned.ticks);
+  const days = groupByLocalDay(raw, cut, timeZone);
+  const collected = collectCalendarEntries(days, input, limits, firstDay, cut, timeZone);
+  if (collected.truncated) {
+    cut = collected.cut;
+    truncated = true;
+  }
+
+  const kept = collected.entries.filter((e) => e.at < cut);
+  kept.sort((a, b) => a.at - b.at || cmp(a.taskId, b.taskId) || cmp(entryKey(a), entryKey(b)));
+  const items: CalendarItem[] = [];
+  const collapsed: CalendarCollapsed[] = [];
+  const named = new Set<string>();
+  for (const e of kept) {
+    named.add(e.taskId);
+    if (e.kind === "item") items.push(e.item);
+    else collapsed.push(e.collapsed);
+  }
+  return {
+    tasks: input.tasks.filter((t) => named.has(t.id)).map(calendarTask),
+    items,
+    collapsed,
+    horizon: new Date(
+      Math.max(fromMs, truncated ? Math.min(cut, horizonAt) : horizonAt),
+    ).toISOString(),
+    truncated,
+  };
+}
+
+type RawEntry = { at: number; taskId: string; item: CalendarItem };
+
+function buildRawEntries(input: CalendarInput, plannedTicks: Map<string, number[]>): RawEntry[] {
   // a tick the scan recorded is shown as its run, never twice
   const recorded = new Set(
     input.runs.filter((r) => !r.trial).map((r) => `${r.taskId}|${r.scheduledFor.getTime()}`),
   );
   const byId = new Map(input.tasks.map((t) => [t.id, t]));
-  const raw: { at: number; taskId: string; item: CalendarItem }[] = [];
+  const raw: RawEntry[] = [];
   for (const r of input.runs) {
     const own = byId.get(r.taskId)?.accountId === input.viewerAccountId;
     raw.push({ at: r.scheduledFor.getTime(), taskId: r.taskId, item: runItem(r, own) });
   }
-  for (const [taskId, ticks] of planned.ticks) {
+  for (const [taskId, ticks] of plannedTicks) {
     const jitterMs = (byId.get(taskId)?.jitterSeconds ?? 0) * 1000;
     for (const tick of ticks) {
       if (recorded.has(`${taskId}|${tick}`)) continue;
@@ -233,9 +265,16 @@ export function assembleCalendar(
       });
     }
   }
+  return raw;
+}
 
+function groupByLocalDay(
+  raw: RawEntry[],
+  cut: number,
+  timeZone: string,
+): Map<string, Map<string, RawEntry[]>> {
   // group by local day, then by task: a task-day over the threshold becomes one summary
-  const days = new Map<string, Map<string, typeof raw>>();
+  const days = new Map<string, Map<string, RawEntry[]>>();
   for (const e of raw) {
     if (e.at >= cut) continue;
     const day = dayKey(e.at, timeZone);
@@ -248,11 +287,23 @@ export function assembleCalendar(
     if (list) list.push(e);
     else tasks.set(e.taskId, [e]);
   }
+  return days;
+}
 
+function collectCalendarEntries(
+  days: Map<string, Map<string, RawEntry[]>>,
+  input: CalendarInput,
+  limits: CalendarLimits,
+  firstDay: string,
+  initialCut: number,
+  timeZone: string,
+): { entries: Entry[]; cut: number; truncated: boolean } {
   // walk the days in order; a day is added whole or not at all
   const entries: Entry[] = [];
   // the first day's entries do not count against the cap (the day is always returned whole)
   let counted = 0;
+  let cut = initialCut;
+  let truncated = false;
   for (const day of [...days.keys()].sort()) {
     const dayEntries: Entry[] = [];
     for (const [taskId, list] of days.get(day) ?? []) {
@@ -278,26 +329,7 @@ export function assembleCalendar(
     entries.push(...dayEntries);
     if (day !== firstDay) counted += dayEntries.length;
   }
-
-  const kept = entries.filter((e) => e.at < cut);
-  kept.sort((a, b) => a.at - b.at || cmp(a.taskId, b.taskId) || cmp(entryKey(a), entryKey(b)));
-  const items: CalendarItem[] = [];
-  const collapsed: CalendarCollapsed[] = [];
-  const named = new Set<string>();
-  for (const e of kept) {
-    named.add(e.taskId);
-    if (e.kind === "item") items.push(e.item);
-    else collapsed.push(e.collapsed);
-  }
-  return {
-    tasks: input.tasks.filter((t) => named.has(t.id)).map(calendarTask),
-    items,
-    collapsed,
-    horizon: new Date(
-      Math.max(fromMs, truncated ? Math.min(cut, horizonAt) : horizonAt),
-    ).toISOString(),
-    truncated,
-  };
+  return { entries, cut, truncated };
 }
 
 /** One active task's ticks, pulled one at a time (`after`: the last tick pulled). */
@@ -339,6 +371,51 @@ function pull(s: TickStream): number | null {
  * taken: each stream's lookahead past its `until` and `scanStep`'s doubling search for a task
  * already due are not counted (at most about 2 × tasks evaluations more).
  */
+function initTaskStream(
+  task: Automation,
+  input: CalendarInput,
+  horizonAt: number,
+  fromMs: number,
+  end: number,
+): { at: number; stream: TickStream } | null {
+  if (task.status !== "active" || task.nextRunAt === null) return null;
+  const jitterMs = task.jitterSeconds * 1000;
+  const until = Math.min(end - 1, horizonAt, task.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY);
+  if (until < fromMs) return null;
+  let after = task.nextRunAt.getTime() - jitterMs - 1;
+  let first: number | null = null;
+  if (task.nextRunAt.getTime() <= input.now.getTime()) {
+    let step: ScanStep;
+    try {
+      step = scanStep(
+        {
+          trigger: task.trigger,
+          nextRunAt: task.nextRunAt,
+          jitterSeconds: task.jitterSeconds,
+          expiresAt: task.expiresAt,
+        },
+        input.now,
+        input.catchUpWindowMinutes,
+      );
+    } catch {
+      return null;
+    }
+    const fire = step.fire?.getTime();
+    if (fire !== undefined && fire >= fromMs && fire <= until) first = fire;
+    after =
+      step.nextRunAt === null ? Number.POSITIVE_INFINITY : step.nextRunAt.getTime() - jitterMs - 1;
+  }
+  let ticker: Ticker;
+  try {
+    ticker = tickerOf(task.trigger);
+  } catch {
+    return null;
+  }
+  const stream: TickStream = { task, ticker, until, after: Math.max(after, fromMs - 1) };
+  const head = first ?? pull(stream);
+  return head === null ? null : { at: head, stream };
+}
+
 function planOccurrences(
   input: CalendarInput,
   horizonAt: number,
@@ -350,50 +427,10 @@ function planOccurrences(
   const ticks = new Map<string, number[]>();
   const heap = new TickHeap();
   for (const task of input.tasks) {
-    if (task.status !== "active" || task.nextRunAt === null) continue;
-    const jitterMs = task.jitterSeconds * 1000;
-    const until = Math.min(
-      end - 1,
-      horizonAt,
-      task.expiresAt?.getTime() ?? Number.POSITIVE_INFINITY,
-    );
-    if (until < fromMs) continue;
-    let after = task.nextRunAt.getTime() - jitterMs - 1;
-    let first: number | null = null;
-    if (task.nextRunAt.getTime() <= input.now.getTime()) {
-      let step: ScanStep;
-      try {
-        step = scanStep(
-          {
-            trigger: task.trigger,
-            nextRunAt: task.nextRunAt,
-            jitterSeconds: task.jitterSeconds,
-            expiresAt: task.expiresAt,
-          },
-          input.now,
-          input.catchUpWindowMinutes,
-        );
-      } catch {
-        continue;
-      }
-      const fire = step.fire?.getTime();
-      if (fire !== undefined && fire >= fromMs && fire <= until) first = fire;
-      after =
-        step.nextRunAt === null
-          ? Number.POSITIVE_INFINITY
-          : step.nextRunAt.getTime() - jitterMs - 1;
-    }
-    let ticker: Ticker;
-    try {
-      ticker = tickerOf(task.trigger);
-    } catch {
-      continue;
-    }
-    const stream: TickStream = { task, ticker, until, after: Math.max(after, fromMs - 1) };
-    const head = first ?? pull(stream);
-    if (head === null) continue;
+    const entry = initTaskStream(task, input, horizonAt, fromMs, end);
+    if (entry === null) continue;
     ticks.set(task.id, []);
-    heap.push({ at: head, stream });
+    heap.push(entry);
   }
   let cut = end;
   // the first local day has its own safety cap; the budget counts the days after it
@@ -531,9 +568,15 @@ function calendarTask(t: Automation): CalendarTask {
 }
 
 const firstAt = (list: readonly { at: number }[]) => Math.min(...list.map((e) => e.at));
-const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const entryKey = (e: Entry) =>
-  e.kind === "collapsed" ? "~" : e.item.kind === "run" ? `r${e.item.id}` : "o";
+const cmp = (a: string, b: string): number => {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+};
+const entryKey = (e: Entry): string => {
+  if (e.kind === "collapsed") return "~";
+  return e.item.kind === "run" ? `r${e.item.id}` : "o";
+};
 
 const dayFormats = new Map<string, Intl.DateTimeFormat>();
 

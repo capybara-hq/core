@@ -101,6 +101,126 @@ async function revokeRows(
   }
 }
 
+async function resolveWithdrawalConversations(
+  db: Db,
+  orgId: string,
+  root: string | undefined,
+  autoOnly: boolean,
+): Promise<string[]> {
+  if (!root) return [];
+  if (autoOnly) return [root];
+  const res = await sql<{ id: string }>`
+ WITH RECURSIVE tree(id) AS (
+ SELECT id FROM capybara.conversations WHERE org_id=${orgId} AND id=${root}
+ UNION SELECT c.id FROM capybara.conversations c JOIN tree t ON t.id=c.parent_conversation_id WHERE c.org_id=${orgId}
+ ) SELECT id FROM capybara.conversations WHERE org_id=${orgId} AND id IN (SELECT id FROM tree) ORDER BY id FOR UPDATE`.execute(
+    db,
+  );
+  return res.rows.map((r) => r.id);
+}
+
+async function revokeDirectoryAuthorities(
+  db: Db,
+  outbox: Owed,
+  orgId: string,
+  device: string | undefined,
+  reduction: Extract<WithdrawalTarget, { deviceId: string }>["reduction"],
+  roots: string[],
+  reason: string,
+  affected: Set<string>,
+): Promise<void> {
+  if (reduction && !roots.length) return;
+  let dirs = db
+    .selectFrom("conversation_device_directories")
+    .select(["id", "device_id"])
+    .where("org_id", "=", orgId)
+    .where("revoked_at", "is", null);
+  if (device) dirs = dirs.where("device_id", "=", device);
+  if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
+  const directories = await dirs.orderBy("id").forUpdate().execute();
+  await revokeRows(
+    db,
+    orgId,
+    "directory",
+    directories.map((d) => d.id),
+    reason,
+  );
+  for (const d of directories) {
+    await changeAuthority(db, outbox, orgId, "directory", d.id, reason);
+    affected.add(d.device_id);
+  }
+}
+
+async function revokeModesAndBindings(
+  db: Db,
+  outbox: Owed,
+  orgId: string,
+  device: string | undefined,
+  reduction: Extract<WithdrawalTarget, { deviceId: string }>["reduction"],
+  conversations: string[],
+  reason: string,
+  affected: Set<string>,
+): Promise<void> {
+  let modes = db
+    .selectFrom("device_person_modes")
+    .select("id")
+    .where("org_id", "=", orgId)
+    .where("revoked_at", "is", null);
+  let work = db
+    .selectFrom("device_work_bindings")
+    .selectAll()
+    .where("org_id", "=", orgId)
+    .where("status", "not in", ["stopping", "stopped"]);
+  let decisions = db
+    .updateTable("device_host_decisions")
+    .set({ closed_at: sql<Date>`clock_timestamp()` })
+    .where("org_id", "=", orgId)
+    .where("closed_at", "is", null);
+  if (device) {
+    modes = modes.where("device_id", "=", device);
+    work = work.where("device_id", "=", device);
+    decisions = decisions.where("device_id", "=", device);
+  } else {
+    modes = modes.where("conversation_id", "in", conversations);
+    work = work.where("conversation_id", "in", conversations);
+    decisions = decisions.where("conversation_id", "in", conversations);
+  }
+  const decisionsByPerson = await modes.orderBy("id").forUpdate().execute();
+  await revokeRows(
+    db,
+    orgId,
+    "person-mode",
+    decisionsByPerson.map((m) => m.id),
+    reason,
+  );
+  for (const m of decisionsByPerson)
+    await changeAuthority(db, outbox, orgId, "person-mode", m.id, reason);
+  if (reduction) work = work.where("tree_id", "is not", null);
+  if (reduction?.service) work = work.where("service", "=", reduction.service);
+  // As in changeAuthority, completion locks the journal before the binding.
+  if (!reduction) {
+    let intents = db
+      .selectFrom("sandbox_operation_intents")
+      .select("operation_id")
+      .where("org_id", "=", orgId)
+      .where("state", "in", [
+        "admitted",
+        "dispatching",
+        "started-or-unknown",
+        "background-running",
+      ]);
+    intents = device
+      ? intents.where("device_id", "=", device)
+      : intents.where("conversation_id", "in", conversations);
+    await intents.orderBy("operation_id").forUpdate().execute();
+  }
+  for (const b of await work.orderBy("id").forUpdate().execute()) {
+    await stopBinding(db, outbox, b, reason);
+    affected.add(b.device_id);
+  }
+  await decisions.execute();
+}
+
 /** The caller owns the enclosing authority lock. Lock each authority before inspecting
  * dependencies so that a concurrent reservation cannot escape the stop. */
 export async function withdrawAuthority(
@@ -115,20 +235,7 @@ export async function withdrawAuthority(
   const device = "deviceId" in target ? target.deviceId : undefined;
   const reduction = "reduction" in target ? target.reduction : undefined;
   const affected = new Set<string>();
-  const conversations =
-    root && !autoOnly
-      ? (
-          await sql<{ id: string }>`
- WITH RECURSIVE tree(id) AS (
- SELECT id FROM capybara.conversations WHERE org_id=${orgId} AND id=${root}
- UNION SELECT c.id FROM capybara.conversations c JOIN tree t ON t.id=c.parent_conversation_id WHERE c.org_id=${orgId}
- ) SELECT id FROM capybara.conversations WHERE org_id=${orgId} AND id IN (SELECT id FROM tree) ORDER BY id FOR UPDATE`.execute(
-            db,
-          )
-        ).rows.map((r) => r.id)
-      : root
-        ? [root]
-        : [];
+  const conversations = await resolveWithdrawalConversations(db, orgId, root, Boolean(autoOnly));
   let grants = db
     .selectFrom("device_delegations")
     .select(["id", "device_id", "conversation_id"])
@@ -163,90 +270,21 @@ export async function withdrawAuthority(
     const roots = reduction
       ? locked.flatMap((g) => (g.conversation_id ? [g.conversation_id] : []))
       : conversations;
-    if (!reduction || roots.length) {
-      let dirs = db
-        .selectFrom("conversation_device_directories")
-        .select(["id", "device_id"])
-        .where("org_id", "=", orgId)
-        .where("revoked_at", "is", null);
-      if (device) dirs = dirs.where("device_id", "=", device);
-      if (!device || reduction) dirs = dirs.where("root_conversation_id", "in", roots);
-      const directories = await dirs.orderBy("id").forUpdate().execute();
-      await revokeRows(
+    await revokeDirectoryAuthorities(db, outbox, orgId, device, reduction, roots, reason, affected);
+    const revokesServices =
+      !reduction ||
+      (reduction.services && (!reduction.service || reduction.service === "local-agents.agents"));
+    if (!autoOnly && revokesServices) {
+      await revokeModesAndBindings(
         db,
+        outbox,
         orgId,
-        "directory",
-        directories.map((d) => d.id),
+        device,
+        reduction,
+        conversations,
         reason,
+        affected,
       );
-      for (const d of directories) {
-        await changeAuthority(db, outbox, orgId, "directory", d.id, reason);
-        affected.add(d.device_id);
-      }
-    }
-    if (
-      !autoOnly &&
-      (!reduction ||
-        (reduction.services && (!reduction.service || reduction.service === "local-agents.agents")))
-    ) {
-      let modes = db
-        .selectFrom("device_person_modes")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("revoked_at", "is", null);
-      let work = db
-        .selectFrom("device_work_bindings")
-        .selectAll()
-        .where("org_id", "=", orgId)
-        .where("status", "not in", ["stopping", "stopped"]);
-      let decisions = db
-        .updateTable("device_host_decisions")
-        .set({ closed_at: sql<Date>`clock_timestamp()` })
-        .where("org_id", "=", orgId)
-        .where("closed_at", "is", null);
-      if (device) {
-        modes = modes.where("device_id", "=", device);
-        work = work.where("device_id", "=", device);
-        decisions = decisions.where("device_id", "=", device);
-      } else {
-        modes = modes.where("conversation_id", "in", conversations);
-        work = work.where("conversation_id", "in", conversations);
-        decisions = decisions.where("conversation_id", "in", conversations);
-      }
-      const decisionsByPerson = await modes.orderBy("id").forUpdate().execute();
-      await revokeRows(
-        db,
-        orgId,
-        "person-mode",
-        decisionsByPerson.map((m) => m.id),
-        reason,
-      );
-      for (const m of decisionsByPerson)
-        await changeAuthority(db, outbox, orgId, "person-mode", m.id, reason);
-      if (reduction) work = work.where("tree_id", "is not", null);
-      if (reduction?.service) work = work.where("service", "=", reduction.service);
-      // As in changeAuthority, completion locks the journal before the binding.
-      if (!reduction) {
-        let intents = db
-          .selectFrom("sandbox_operation_intents")
-          .select("operation_id")
-          .where("org_id", "=", orgId)
-          .where("state", "in", [
-            "admitted",
-            "dispatching",
-            "started-or-unknown",
-            "background-running",
-          ]);
-        intents = device
-          ? intents.where("device_id", "=", device)
-          : intents.where("conversation_id", "in", conversations);
-        await intents.orderBy("operation_id").forUpdate().execute();
-      }
-      for (const b of await work.orderBy("id").forUpdate().execute()) {
-        await stopBinding(db, outbox, b, reason);
-        affected.add(b.device_id);
-      }
-      await decisions.execute();
     }
   }
   if (device) affected.add(device);
@@ -308,14 +346,13 @@ async function withdrawBatch(
     return work.length === pageSize ? (work.at(-1)?.id ?? null) : null;
   }
 
-  const table =
-    phase === "delegation"
-      ? "device_delegations"
-      : phase === "directory"
-        ? "conversation_device_directories"
-        : phase === "consent"
-          ? "device_owner_consents"
-          : "device_person_modes";
+  const PHASE_TABLE = {
+    delegation: "device_delegations",
+    directory: "conversation_device_directories",
+    consent: "device_owner_consents",
+    "person-mode": "device_person_modes",
+  } as const;
+  const table = PHASE_TABLE[phase];
   const rows = await db
     .selectFrom(table)
     .select("id")

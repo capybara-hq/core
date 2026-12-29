@@ -99,7 +99,10 @@ const deliveryOrder = (a: FileReference, b: FileReference): number => {
     return a.firstSeq - b.firstSeq;
   }
   const t = a.referencedAt.getTime() - b.referencedAt.getTime();
-  return t !== 0 ? t : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  if (t !== 0) return t;
+  if (a.id < b.id) return -1;
+  if (a.id > b.id) return 1;
+  return 0;
 };
 
 /** One readable file version of the conversation, for the kernel only (the key never leaves it). */
@@ -130,8 +133,11 @@ const resolvedOf = (f: ReferencedFile): ResolvedConversationFile => ({
 });
 
 /** The built-in preview kind of a content type (the files list's `previewable`; share metadata too). */
-export const previewKind = (contentType: string): FileOutput["previewable"] =>
-  isInlineArtifactType(contentType) ? "image" : isTextArtifactType(contentType) ? "text" : null;
+export const previewKind = (contentType: string): FileOutput["previewable"] => {
+  if (isInlineArtifactType(contentType)) return "image";
+  if (isTextArtifactType(contentType)) return "text";
+  return null;
+};
 
 /** Drops an incomplete UTF-8 sequence at the end of a cut buffer. */
 export function trimUtf8(b: Buffer): Buffer {
@@ -143,7 +149,10 @@ export function trimUtf8(b: Buffer): Buffer {
   }
   if (i < 0) return b;
   const lead = b[i] as number;
-  const need = lead >= 0xf0 ? 3 : lead >= 0xe0 ? 2 : lead >= 0xc0 ? 1 : 0;
+  let need = 0;
+  if (lead >= 0xf0) need = 3;
+  else if (lead >= 0xe0) need = 2;
+  else if (lead >= 0xc0) need = 1;
   return need > cont ? b.subarray(0, i) : b;
 }
 

@@ -13,12 +13,12 @@ import { parseWithZod } from "./parse-with-zod.js";
 @Injectable()
 export class ZodValidationPipe implements PipeTransform {
   transform(value: unknown, metadata: ArgumentMetadata): unknown {
-    const schema =
-      metadata.type === "custom"
-        ? zodSchemaOf(metadata.data)
-        : metadata.type === "body" || metadata.type === "query" || metadata.type === "param"
-          ? zodSchemaOf(metadata.metatype)
-          : undefined;
+    let schema: ReturnType<typeof zodSchemaOf>;
+    if (metadata.type === "custom") {
+      schema = zodSchemaOf(metadata.data);
+    } else if (metadata.type === "body" || metadata.type === "query" || metadata.type === "param") {
+      schema = zodSchemaOf(metadata.metatype);
+    }
     return schema === undefined ? value : parseWithZod(schema, value);
   }
 }

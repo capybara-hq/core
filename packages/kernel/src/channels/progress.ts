@@ -97,6 +97,62 @@ export function promotedAnswer(s: ProgressState): string | undefined {
  * sub-agent's approval or question (`subagent_waiting`, logged on the root run) waits the same
  * way; its decision is in the child's log, so the sub-agent's `subagent_finished` resumes.
  */
+function reduceAssistantMessage(
+  s: ProgressState,
+  e: Extract<ConversationEvent, { type: "assistant_message" }>,
+  label: (toolKey: string, input: unknown) => string,
+): ProgressState {
+  const content = e.payload.content;
+  const calls = content.filter((b) => b.type === "tool_call");
+  const thoughts = content.filter((b) => b.type === "thinking").length;
+  let status = s.status;
+  let unanswered = s.unanswered;
+  const texts = content.flatMap((b) => (b.type === "text" ? [b.text] : []));
+  const said = texts.join("").trim() !== "";
+  // narration (spec §1.1): the text of a message that also calls a tool; answer text is not
+  if (calls.length > 0) {
+    status = statusLine(texts.join("\n")) ?? status;
+    if (said) unanswered = texts.join("");
+  } else if (said) {
+    unanswered = undefined;
+  }
+  const recent = [...s.recent, ...calls.map((c) => label(c.name, c.input))].slice(-RECENT_MAX);
+  const { unanswered: _prev, ...rest } = s;
+  return {
+    ...rest,
+    ...(status !== undefined && { status }),
+    ...(unanswered !== undefined && { unanswered }),
+    recent,
+    thoughts: s.thoughts + thoughts,
+  };
+}
+
+function reduceToolResult(
+  s: ProgressState,
+  e: Extract<ConversationEvent, { type: "tool_result" }>,
+  base: string | undefined,
+): ProgressState {
+  const p = e.payload;
+  let next: ProgressState = {
+    ...s,
+    tools: s.tools + 1,
+    errors: s.errors + (p.isError ? 1 : 0),
+  };
+  const v = p.view;
+  if (v?.kind === "handoff" && base !== undefined) {
+    const url =
+      v.target.type === "link" ? `${base}${v.target.url}` : conversationUrl(base, e.conversationId);
+    next = {
+      ...next,
+      pending: [...next.pending, { text: v.title.en, url, titles: v.title }],
+    };
+  }
+  if (p.card?.placement === "pinned" && p.card.text !== undefined && p.card.text !== s.pinned) {
+    next = { ...next, pinned: p.card.text, pinnedVersion: s.pinnedVersion + 1 };
+  }
+  return next;
+}
+
 export function reduceProgress(
   s: ProgressState,
   e: ConversationEvent,
@@ -106,55 +162,10 @@ export function reduceProgress(
   if (e.runId !== null && e.runId !== s.runId) return s;
   if (s.endedAt !== undefined) return s;
   switch (e.type) {
-    case "assistant_message": {
-      const content = e.payload.content;
-      const calls = content.filter((b) => b.type === "tool_call");
-      const thoughts = content.filter((b) => b.type === "thinking").length;
-      let status = s.status;
-      let unanswered = s.unanswered;
-      const texts = content.flatMap((b) => (b.type === "text" ? [b.text] : []));
-      const said = texts.join("").trim() !== "";
-      // narration (spec §1.1): the text of a message that also calls a tool; answer text is not
-      if (calls.length > 0) {
-        status = statusLine(texts.join("\n")) ?? status;
-        if (said) unanswered = texts.join("");
-      } else if (said) {
-        unanswered = undefined;
-      }
-      const recent = [...s.recent, ...calls.map((c) => label(c.name, c.input))].slice(-RECENT_MAX);
-      const { unanswered: _prev, ...rest } = s;
-      return {
-        ...rest,
-        ...(status !== undefined && { status }),
-        ...(unanswered !== undefined && { unanswered }),
-        recent,
-        thoughts: s.thoughts + thoughts,
-      };
-    }
-    case "tool_result": {
-      const p = e.payload;
-      let next: ProgressState = {
-        ...s,
-        tools: s.tools + 1,
-        errors: s.errors + (p.isError ? 1 : 0),
-      };
-      const v = p.view;
-      if (v?.kind === "handoff" && base !== undefined) {
-        const url =
-          v.target.type === "link"
-            ? `${base}${v.target.url}`
-            : conversationUrl(base, e.conversationId);
-        next = {
-          ...next,
-          pending: [...next.pending, { text: v.title.en, url, titles: v.title }],
-        };
-      }
-      if (p.card?.placement === "pinned" && p.card.text !== undefined) {
-        if (p.card.text !== s.pinned)
-          next = { ...next, pinned: p.card.text, pinnedVersion: s.pinnedVersion + 1 };
-      }
-      return next;
-    }
+    case "assistant_message":
+      return reduceAssistantMessage(s, e, label);
+    case "tool_result":
+      return reduceToolResult(s, e, base);
     case "approval_requested":
     case "question_asked":
       return { ...s, state: "waiting" };
@@ -248,11 +259,9 @@ export function progressCard(
     ...(s.errors > 0 ? [t.errors(s.errors)] : []),
   ];
   const title = s.state === "finished" ? t.worked(duration(ended - started, t)) : t[s.state];
-  const meta = ongoing
-    ? t.elapsed(clock(ended - started))
-    : counts.length > 0
-      ? counts.join(" · ")
-      : undefined;
+  let meta: string | undefined;
+  if (ongoing) meta = t.elapsed(clock(ended - started));
+  else if (counts.length > 0) meta = counts.join(" · ");
   const live = ongoing && opts.mode === "detailed";
   return {
     kind: "progress",

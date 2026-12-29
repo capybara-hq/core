@@ -247,14 +247,7 @@ export class OutboxDispatcher {
       const rows = await query.orderBy("id").forUpdate().skipLocked().execute();
       if (rows.length === 0) return { sent: 0, failed: [] };
 
-      const byQueue = new Map<string, typeof rows>();
-      for (const row of rows) {
-        if (row.job_name === EXTENSION_QUEUE_EFFECT_JOB) continue;
-        const group = byQueue.get(row.queue);
-        if (group) group.push(row);
-        else byQueue.set(row.queue, [row]);
-      }
-
+      const byQueue = groupKernelRows(rows);
       const now = Date.now();
       const deadline = now + OUTBOX_REDIS_TIMEOUT_MS;
       const delivered: string[] = [];
@@ -265,18 +258,9 @@ export class OutboxDispatcher {
       let firstError: string | undefined;
       for (const [name, group] of byQueue) {
         const ids = group.map((r) => r.id);
-        if (this.dispatchFails(name as KernelQueueName)) {
-          failed.push({ ids, error: "outbox dispatch failure (test seam)" });
-          continue;
-        }
-        if (firstError !== undefined) {
-          failed.push({
-            ids,
-            error: `not tried after an earlier queue failed: ${firstError}`.slice(
-              0,
-              MAX_ERROR_LENGTH,
-            ),
-          });
+        const skipError = this.skipKernelQueueError(name as KernelQueueName, firstError);
+        if (skipError !== undefined) {
+          failed.push({ ids, error: skipError });
           continue;
         }
         try {
@@ -285,46 +269,59 @@ export class OutboxDispatcher {
           const left = deadline - Date.now();
           if (left <= 0)
             throw new Error(`no time left of the pass's ${OUTBOX_REDIS_TIMEOUT_MS} ms`);
-          await withTimeout(
-            queue.addBulk(
-              group.map((r) => ({
-                name: r.job_name,
-                data: r.data,
-                opts: {
-                  ...(QUEUE_JOB_DEFAULTS as JobsOptions),
-                  ...outboxJobOptions(r.job_name),
-                  jobId: r.job_id,
-                  delay: r.run_at ? Math.max(0, r.run_at.getTime() - now) : 0,
-                },
-              })),
-            ),
-            left,
-            `addBulk to ${name}`,
-          );
+          await withTimeout(queue.addBulk(buildBulkJobs(group, now)), left, `addBulk to ${name}`);
           delivered.push(...ids);
         } catch (e) {
           firstError = errMsg(e);
           failed.push({ ids, error: firstError.slice(0, MAX_ERROR_LENGTH) });
         }
       }
-      for (const row of rows) {
-        if (row.job_name !== EXTENSION_QUEUE_EFFECT_JOB) continue;
-        try {
-          if (this.dispatchFails(row.queue as KernelQueueName)) {
-            throw new Error("outbox dispatch failure (test seam)");
-          }
-          const left = deadline - Date.now();
-          if (left <= 0) throw new Error("No time left in the outbox dispatch pass");
-          await withTimeout(this.sendExtensionJob(row), left, "add to extension queue");
-          delivered.push(row.id);
-        } catch (error) {
-          failed.push({ ids: [row.id], error: effectFailureMessage(classifyEffectFailure(error)) });
-        }
-      }
+      await this.dispatchExtensionJobs(rows, deadline, delivered, failed);
       if (delivered.length > 0)
         await this.db.deleteFrom("outbox").where("id", "in", delivered).execute();
       return { sent: delivered.length, failed };
     });
+  }
+
+  private skipKernelQueueError(
+    name: KernelQueueName,
+    firstError: string | undefined,
+  ): string | undefined {
+    if (this.dispatchFails(name)) return "outbox dispatch failure (test seam)";
+    if (firstError !== undefined) {
+      return `not tried after an earlier queue failed: ${firstError}`.slice(0, MAX_ERROR_LENGTH);
+    }
+    return undefined;
+  }
+
+  private async dispatchExtensionJobs(
+    rows: {
+      id: string;
+      queue: string;
+      job_name: string;
+      job_id: string;
+      data: unknown;
+      run_at: Date | null;
+      org_id: string | null;
+    }[],
+    deadline: number,
+    delivered: string[],
+    failed: FailedGroup[],
+  ): Promise<void> {
+    for (const row of rows) {
+      if (row.job_name !== EXTENSION_QUEUE_EFFECT_JOB) continue;
+      try {
+        if (this.dispatchFails(row.queue as KernelQueueName)) {
+          throw new Error("outbox dispatch failure (test seam)");
+        }
+        const left = deadline - Date.now();
+        if (left <= 0) throw new Error("No time left in the outbox dispatch pass");
+        await withTimeout(this.sendExtensionJob(row), left, "add to extension queue");
+        delivered.push(row.id);
+      } catch (error) {
+        failed.push({ ids: [row.id], error: effectFailureMessage(classifyEffectFailure(error)) });
+      }
+    }
   }
 
   private async sendExtensionJob(row: {
@@ -412,4 +409,33 @@ export class OutboxDispatcher {
       return dead;
     });
   }
+}
+
+function groupKernelRows<T extends { queue: string; job_name: string }>(
+  rows: T[],
+): Map<string, T[]> {
+  const byQueue = new Map<string, T[]>();
+  for (const row of rows) {
+    if (row.job_name === EXTENSION_QUEUE_EFFECT_JOB) continue;
+    const group = byQueue.get(row.queue);
+    if (group) group.push(row);
+    else byQueue.set(row.queue, [row]);
+  }
+  return byQueue;
+}
+
+function buildBulkJobs(
+  group: { job_name: string; job_id: string; data: unknown; run_at: Date | null }[],
+  now: number,
+) {
+  return group.map((r) => ({
+    name: r.job_name,
+    data: r.data,
+    opts: {
+      ...(QUEUE_JOB_DEFAULTS as JobsOptions),
+      ...outboxJobOptions(r.job_name),
+      jobId: r.job_id,
+      delay: r.run_at ? Math.max(0, r.run_at.getTime() - now) : 0,
+    },
+  }));
 }

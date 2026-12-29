@@ -55,6 +55,96 @@ function refuse(): never {
   throw new Error("E2B legacy cleanup incomplete");
 }
 
+type LegacySend = (
+  method: "GET" | "DELETE",
+  path: string,
+  query?: Record<string, string>,
+) => Promise<{ status: number; body: unknown; nextToken?: string }>;
+
+function parseLegacyPage(
+  body: unknown,
+  seen: Set<string>,
+): { id: string; state: string; name: string }[] {
+  const matches: { id: string; state: string; name: string }[] = [];
+  for (const row of page.parse(body)) {
+    if (seen.has(row.sandboxID)) refuse();
+    seen.add(row.sandboxID);
+    const name = legacyName(row);
+    if (name) matches.push({ id: row.sandboxID, state: row.state, name });
+  }
+  return matches;
+}
+
+async function scanLegacySandboxes(
+  send: LegacySend,
+  ownedNames: (names: string[]) => Promise<Set<string>>,
+  opts: Options,
+  setStage: (stage: string) => void,
+): Promise<Map<string, string>> {
+  const candidates = new Map<string, string>();
+  const tokens = new Set<string>();
+  let nextToken: string | undefined;
+  // Complete the scan before changing its pagination. A loop, duplicate id
+  // or oversized response leaves every sandbox untouched.
+  const seen = new Set<string>();
+  do {
+    setStage("list");
+    if (tokens.size >= 1000) refuse();
+    const result = await send("GET", "/v2/sandboxes", {
+      state: "running,paused",
+      limit: "100",
+      ...(nextToken && { nextToken }),
+    });
+    if (result.status !== 200) refuse();
+    const matches = parseLegacyPage(result.body, seen);
+    const owned = await ownedNames(matches.map((row) => row.name));
+    for (const { id, state, name } of matches) {
+      const attributed = owned.has(name);
+      if (attributed) candidates.set(id, name);
+      opts.print([id, state, name, attributed ? "deletable" : "unattributed"].join(" "));
+    }
+    setStage("list");
+    nextToken = result.nextToken;
+    if (nextToken) {
+      if (tokens.has(nextToken)) refuse();
+      tokens.add(nextToken);
+    }
+  } while (nextToken);
+  return candidates;
+}
+
+async function deleteLegacySandboxes(
+  db: KernelDb["db"],
+  send: LegacySend,
+  ownedNames: (names: string[]) => Promise<Set<string>>,
+  candidates: Map<string, string>,
+  opts: Options,
+  setStage: (stage: string) => void,
+): Promise<void> {
+  for (const [id, name] of candidates) {
+    setStage("inspect");
+    const path = `/sandboxes/${id}`;
+    const checked = await send("GET", path);
+    if (absent(checked)) continue;
+    if (checked.status !== 200) refuse();
+    const current = vm.parse(checked.body);
+    if (current.sandboxID !== id || legacyName(current) !== name) refuse();
+    if (!(await ownedNames([name])).has(name)) refuse();
+    setStage("audit-requested");
+    // Record intent before the irreversible call. A lost reply must never
+    // turn into a success event merely because the next list omits this id.
+    const event = { target: id, detail: { provider: E2B_PLUGIN, source: "cleanup-legacy" } };
+    await audit(db, { ...event, action: "device.cloud_legacy_delete_requested" });
+    setStage("delete");
+    const removed = await send("DELETE", path);
+    if (absent(removed)) continue;
+    if (removed.status !== 204) refuse();
+    setStage("audit-deleted");
+    await audit(db, { ...event, action: "device.cloud_legacy_deleted" });
+    opts.print(`Deleted ${id}`);
+  }
+}
+
 /** Operator-only team scan. No extension code runs and no legacy table has to survive the upgrade. */
 export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Promise<void> {
   // Only path-based errors are safe to report outside the generic cleanup failure.
@@ -62,6 +152,9 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
     resolvedExtensionFiles(config.extensionConfig) ?? extensionFilePaths(process.env),
   );
   let stage = "startup";
+  const setStage = (next: string) => {
+    stage = next;
+  };
   try {
     const app = await openKernelCli(config, { logger: opts.logger, modules: [], redis: false });
     const shutdown = new AbortController();
@@ -105,7 +198,7 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
             shutdown.signal,
           ),
         });
-        const send = (method: "GET" | "DELETE", path: string, query: Record<string, string> = {}) =>
+        const send: LegacySend = (method, path, query = {}) =>
           endpoint.requestFor(
             pin,
             ({ apiOrigin }) =>
@@ -133,41 +226,7 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
             .execute();
           return new Set(rows.map((row) => `cap-device-${row.id}`));
         };
-        const candidates = new Map<string, string>();
-        const tokens = new Set<string>();
-        let nextToken: string | undefined;
-        // Complete the scan before changing its pagination. A loop, duplicate id
-        // or oversized response leaves every sandbox untouched.
-        const seen = new Set<string>();
-        do {
-          stage = "list";
-          if (tokens.size >= 1000) refuse();
-          const result = await send("GET", "/v2/sandboxes", {
-            state: "running,paused",
-            limit: "100",
-            ...(nextToken && { nextToken }),
-          });
-          if (result.status !== 200) refuse();
-          const matches = [];
-          for (const row of page.parse(result.body)) {
-            if (seen.has(row.sandboxID)) refuse();
-            seen.add(row.sandboxID);
-            const name = legacyName(row);
-            if (name) matches.push({ id: row.sandboxID, state: row.state, name });
-          }
-          const owned = await ownedNames(matches.map((row) => row.name));
-          for (const { id, state, name } of matches) {
-            const attributed = owned.has(name);
-            if (attributed) candidates.set(id, name);
-            opts.print([id, state, name, attributed ? "deletable" : "unattributed"].join(" "));
-          }
-          stage = "list";
-          nextToken = result.nextToken;
-          if (nextToken) {
-            if (tokens.has(nextToken)) refuse();
-            tokens.add(nextToken);
-          }
-        } while (nextToken);
+        const candidates = await scanLegacySandboxes(send, ownedNames, opts, setStage);
         stage = "confirmation";
         const digest = createHash("sha256")
           .update(JSON.stringify([...candidates.keys()].sort()))
@@ -180,28 +239,7 @@ export async function cleanupLegacyE2b(config: KernelConfig, opts: Options): Pro
           return;
         }
         if (opts.confirm !== digest) refuse();
-        for (const [id, name] of candidates) {
-          stage = "inspect";
-          const path = `/sandboxes/${id}`;
-          const checked = await send("GET", path);
-          if (absent(checked)) continue;
-          if (checked.status !== 200) refuse();
-          const current = vm.parse(checked.body);
-          if (current.sandboxID !== id || legacyName(current) !== name) refuse();
-          if (!(await ownedNames([name])).has(name)) refuse();
-          stage = "audit-requested";
-          // Record intent before the irreversible call. A lost reply must never
-          // turn into a success event merely because the next list omits this id.
-          const event = { target: id, detail: { provider: E2B_PLUGIN, source: "cleanup-legacy" } };
-          await audit(db, { ...event, action: "device.cloud_legacy_delete_requested" });
-          stage = "delete";
-          const removed = await send("DELETE", path);
-          if (absent(removed)) continue;
-          if (removed.status !== 204) refuse();
-          stage = "audit-deleted";
-          await audit(db, { ...event, action: "device.cloud_legacy_deleted" });
-          opts.print(`Deleted ${id}`);
-        }
+        await deleteLegacySandboxes(db, send, ownedNames, candidates, opts, setStage);
       });
       stage = "shutdown";
     } finally {

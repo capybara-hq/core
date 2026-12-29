@@ -280,25 +280,9 @@ export class ChannelWebhooks {
     request: ChannelWebhookRequest,
     deadline: AbortSignal,
   ): Promise<ChannelWebhookResponse> {
-    let runtime: Runtime;
-    try {
-      runtime = await this.runtime(connectionId, orgId, deadline);
-    } catch (err) {
-      if (err instanceof WebhookDeadline) throw err;
-      if (
-        err instanceof ApiError &&
-        (err.code === "channel.not_found" ||
-          err.code === "extension.not_enabled" ||
-          err.code === "channel.provider_paused")
-      ) {
-        return notFound();
-      }
-      this.log.warn("channel webhook cannot load its connection", {
-        connectionId,
-        code: err instanceof ApiError ? err.code : undefined,
-      });
-      return jsonError(503, "extension.unavailable", "The channel is not available right now");
-    }
+    const loaded = await this.loadRuntimeOrResponse(connectionId, orgId, deadline);
+    if ("response" in loaded) return loaded.response;
+    const { runtime } = loaded;
     const webhook = runtime.channel.webhook;
     if (webhook === undefined) return notFound();
 
@@ -316,55 +300,95 @@ export class ChannelWebhooks {
     }
     const callSignal = inflight?.signal ?? deadline;
     try {
-      let result: ChannelWebhookResult;
-      try {
-        result = await raceAbort(
-          Promise.resolve().then(() =>
-            webhook.handle({ connectionId, config: runtime.config, request, signal: callSignal }),
-          ),
-          callSignal,
-        );
-      } catch (err) {
-        if (err instanceof WebhookDeadline) {
-          this.log.warn("channel webhook handler timed out; the platform will retry", {
-            connectionId,
-          });
-          return retryLater();
-        }
-        // The kernel log redacts the connection's secrets (runtime() registered them)
-        this.log.warn("channel webhook handler failed", { connectionId, err });
-        return jsonError(500, "internal", "Internal error");
-      }
+      const invoked = await this.invokeWebhook(connectionId, runtime, webhook, request, callSignal);
+      if ("response" in invoked) return invoked.response;
       if (callSignal.aborted) return retryLater();
-      switch (result?.kind) {
-        case "respond":
-          return sanitize(result.response);
-        case "reject":
-          return rejected(result.status);
-        case "events": {
-          const events: unknown = result.events;
-          if (!Array.isArray(events)) break;
-          for (const e of events as InboundEvent[]) {
-            try {
-              if (callSignal.aborted) return retryLater();
-              await raceAbort(this.inbound.onEvent(connectionId, e), callSignal);
-            } catch (err) {
-              this.log.warn("channel webhook event not accepted; the platform will retry", {
-                connectionId,
-                ...(err instanceof WebhookDeadline ? { timedOut: true } : { err }),
-              });
-              return retryLater();
-            }
-          }
-          await this.markSeen(connectionId);
-          return callSignal.aborted ? retryLater() : sanitize(result.ack);
-        }
-      }
-      this.log.warn("channel webhook handler returned an invalid result", { connectionId });
-      return jsonError(500, "internal", "Internal error");
+      return await this.handleWebhookResult(connectionId, invoked.result, callSignal);
     } finally {
       inflight?.leave();
     }
+  }
+
+  private async loadRuntimeOrResponse(
+    connectionId: string,
+    orgId: string,
+    deadline: AbortSignal,
+  ): Promise<{ runtime: Runtime } | { response: ChannelWebhookResponse }> {
+    try {
+      return { runtime: await this.runtime(connectionId, orgId, deadline) };
+    } catch (err) {
+      if (err instanceof WebhookDeadline) throw err;
+      if (
+        err instanceof ApiError &&
+        (err.code === "channel.not_found" ||
+          err.code === "extension.not_enabled" ||
+          err.code === "channel.provider_paused")
+      ) {
+        return { response: notFound() };
+      }
+      this.log.warn("channel webhook cannot load its connection", {
+        connectionId,
+        code: err instanceof ApiError ? err.code : undefined,
+      });
+      return {
+        response: jsonError(503, "extension.unavailable", "The channel is not available right now"),
+      };
+    }
+  }
+
+  private async invokeWebhook(
+    connectionId: string,
+    runtime: Runtime,
+    webhook: NonNullable<Runtime["channel"]["webhook"]>,
+    request: ChannelWebhookRequest,
+    callSignal: AbortSignal,
+  ): Promise<{ result: ChannelWebhookResult } | { response: ChannelWebhookResponse }> {
+    try {
+      const result = await raceAbort(
+        Promise.resolve().then(() =>
+          webhook.handle({ connectionId, config: runtime.config, request, signal: callSignal }),
+        ),
+        callSignal,
+      );
+      return { result };
+    } catch (err) {
+      if (err instanceof WebhookDeadline) {
+        this.log.warn("channel webhook handler timed out; the platform will retry", {
+          connectionId,
+        });
+        return { response: retryLater() };
+      }
+      // The kernel log redacts the connection's secrets (runtime() registered them)
+      this.log.warn("channel webhook handler failed", { connectionId, err });
+      return { response: jsonError(500, "internal", "Internal error") };
+    }
+  }
+
+  private async handleWebhookResult(
+    connectionId: string,
+    result: ChannelWebhookResult,
+    callSignal: AbortSignal,
+  ): Promise<ChannelWebhookResponse> {
+    if (result?.kind === "respond") return sanitize(result.response);
+    if (result?.kind === "reject") return rejected(result.status);
+    if (result?.kind === "events" && Array.isArray(result.events)) {
+      for (const e of result.events as InboundEvent[]) {
+        try {
+          if (callSignal.aborted) return retryLater();
+          await raceAbort(this.inbound.onEvent(connectionId, e), callSignal);
+        } catch (err) {
+          this.log.warn("channel webhook event not accepted; the platform will retry", {
+            connectionId,
+            ...(err instanceof WebhookDeadline ? { timedOut: true } : { err }),
+          });
+          return retryLater();
+        }
+      }
+      await this.markSeen(connectionId);
+      return callSignal.aborted ? retryLater() : sanitize(result.ack);
+    }
+    this.log.warn("channel webhook handler returned an invalid result", { connectionId });
+    return jsonError(500, "internal", "Internal error");
   }
 }
 
