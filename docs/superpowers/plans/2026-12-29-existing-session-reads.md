@@ -70,7 +70,9 @@ and SDK changeset before consumers.
 In `conversations/external` guard both no-store GETs with
 `decisionSessionAccountId`, org membership and exact ownership. Exclude both
 from platform operations. Allow only the conversation ID, no body or selectors.
-Hide inaccessible conversations. Under the conversation lock reserve the
+Hide inaccessible conversations. On a verified Codex binding allow an
+explicit owner goal GET without a prior catalog, catalog revision or support
+bit. All authority checks and V1 negotiation still apply. Under the conversation lock reserve the
 latest per-conversation, per-method sequence and request UUID in a transaction
 before dispatch. Use an org-scoped forced-RLS migration, one replaceable slot
 per method, cascade on deletion. Set expiry from the initial DB clock plus
@@ -123,7 +125,13 @@ per method, cascade on deletion. Set expiry from the initial DB clock plus
    only the original SDK value and a fresh opaque server revision bound in PG
    to that scope, sequence and daemon revision until the original expiry.
    Unknown and unavailable have no server revision. Persist no observation.
-   Keep content out of logs, traces, errors, caches, jobs, events and replay.
+   Only a committed present or
+   absent goal read establishes a support bit. Keep it in the goal slot with
+   its original DB expiry, daemon revision and connection. When projecting
+   the catalog, intersect Codex hints with this current proof or independent
+   content-free proof before callback and again at commit. Return unknown
+   without proof. Cap catalog validity at the proof expiry. Never let catalog
+   reads renew goal evidence. Keep content out of logs, traces, errors, caches, jobs, events and replay.
 
 ## 3. Device and plugin owners · high risk · private channel
 
@@ -154,9 +162,12 @@ internal RPC, dial-in and fd 5 requests. At each forward handoff subtract elapse
 conservative transit bound, round down and clamp to DB lifetime. Derive a
 local monotonic deadline on receipt. Never extend a prior deadline for the
 callback, check or return. Refuse uncertain clocks, unbounded transit, stalls,
-overload or exhausted budget. Abort on cancellation or supersession, release
-each local slot on termination or its own deadline even if another hop stalls,
-and discard late, unsolicited and mismatched replies.
+overload or exhausted budget. Cancel locally on abort or supersession. Invalidate the
+exact request and reject its late replies and checks. Send no cancellation
+frame. Downstream work already sent expires independently at its own deadline.
+Reject overlapping reads immediately as busy without waiting for a remote
+slot. Release slots conditionally by request and connection on completion or
+timeout. Ignore late cancellation for a predecessor.
 
 Plugin owner in `plugins/local-agents` after SDK release. Implement identity
 callbacks in `src/target.ts` and a separate daemon pipe. In `daemon/sessions.ts`
@@ -177,8 +188,9 @@ after each await and at final validation. Ignore obsolete callbacks. Use
 empty. Only an explicit owner goal read may invoke `thread/goal/get` through
 the experimental `codex-goal.ts` adapter on a verified live peer. Slash
 discovery never fetches goal content. Advertise at most `goal.read` from
-fresh content-free protocol support or the support bit from a successful
-explicit read within its validity window on the same unchanged binding.
+fresh content-free protocol support or as a candidate hint on the same
+unchanged daemon revision after a valid explicit read. The kernel alone
+knows if the callback and final commit succeeded.
 Version alone proves nothing. Otherwise return unknown and preserve the draft.
 Only an explicit null goal means absent. For a matching native goal omit
 a null or missing budget, reject zero and validate the projected value with
@@ -199,7 +211,10 @@ zero objective delivery to another revision,
 rejection of mutated or substituted callback results and no content in
 diagnostics. Test a default-only launch after a preference edit and reject an
 explicit-choice mismatch. Prove zero goal calls on slash discovery. Reject
-wrong-direction frames and stale read registrations. Exercise cancellation,
+wrong-direction frames and stale read registrations. With no independent
+proof, test cold discovery, direct goal read, discovery and original expiry.
+A rejected callback must leave no proof. While a cancelled request stalls,
+verify immediate busy rejection and a late abort that spares its successor. Exercise cancellation,
 skew, stalled hops, late frames, pressure, split frames and fd reuse while Stop
 and passive observations continue. Assert zero starts, writes to session
 state, prompts, approvals, title jobs or mutations. Deploy readers before
