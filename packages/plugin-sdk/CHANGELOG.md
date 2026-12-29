@@ -1,5 +1,11 @@
 # @capybara-hq/plugin-sdk
 
+## 0.1.0-rc.165
+
+### Patch Changes
+
+- 813caaf: Lighten the sidebar and soften the current item highlight in the built-in light theme. Update the SDK theme defaults to match.
+
 ## 0.1.0-rc.164
 
 ### Patch Changes

@@ -2307,6 +2307,10 @@ button.cb-file-card:focus-visible {
   overflow: auto;
   padding: var(--cb-space-4);
 }
+/* The preview fills its clipped panel. Keep the keyboard outline inside the scrollport. */
+.cb-preview-scroll:focus-visible {
+  outline-offset: -2px;
+}
 .cb-preview-flush {
   padding: 0;
 }
