@@ -19,6 +19,7 @@ import {
   MARKETPLACE_ERROR_KINDS,
   MARKETPLACE_SKIP_REASONS,
   marketplaceErrorKind,
+  type PluginInstall,
   TRANSLATION_CODE_PLACEHOLDERS,
   TRANSLATION_CODES,
   TRANSLATION_DETAIL_KEYS,
@@ -1507,38 +1508,49 @@ describe("/plugins/[itemId]: the package page's tabs (plugin package and extensi
     expect(findNestedBoxes(document.body).map(describeNestedBox)).toEqual([]);
   };
 
-  it("an org admin's 概览 is form sections only: 插件状态 with 打开扩展页, 详情, the installs", async () => {
-    stubApi({
-      [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
-      [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
-      [`GET ${ORG}/plugin-installs`]: () =>
-        json(200, {
-          installs: [
-            {
-              id: "i1",
-              itemId: ID,
-              name: "crm",
-              version: "1.0.0",
-              status: "installed",
-              installedAt: "2026-10-22T00:00:00.000Z",
-              deploymentPending: false,
-              error: null,
-              components: [],
-            },
-          ],
-        }),
-    });
-    await renderDetail();
-    const status = await screen.findByRole("region", { name: en.plugins.bundle.title });
-    expect(within(status).getByRole("switch")).toBeTruthy();
-    expect(
-      within(status).getByRole("link", { name: en.extensionPage.open }).getAttribute("href"),
-    ).toBe("/plugins/extensions/crm");
-    expect(screen.getByRole("region", { name: en.plugins.details.title })).toBeTruthy();
-    expect(await screen.findByRole("region", { name: en.plugins.detail.installs })).toBeTruthy();
-    expect(document.querySelectorAll('[data-part="content-section"]')).toHaveLength(0);
-    sectionsClean();
-  });
+  it.each(LOCALES)(
+    "an org admin sees localized plugin status and install details in form sections (%s)",
+    async (locale) => {
+      const messages = locale === "zh" ? zh : en;
+      stubApi({
+        [`GET ${ORG}/catalog/${ID}`]: () => json(200, DETAIL()),
+        [`GET ${ORG}/extensions`]: () => json(200, { extensions: [EXT] }),
+        [`GET ${ORG}/plugin-installs`]: () =>
+          json(200, {
+            installs: [
+              {
+                id: "i1",
+                itemId: ID,
+                name: "crm",
+                version: "1.0.0",
+                status: "on",
+                installedBy: null,
+                upgradeAvailable: null,
+                installedAt: "2026-10-22T00:00:00.000Z",
+                deploymentPending: false,
+                error: null,
+                components: [],
+              } satisfies PluginInstall,
+            ],
+          }),
+      });
+      await renderDetail({ locale });
+      const status = await screen.findByRole("region", { name: messages.plugins.bundle.title });
+      expect(within(status).getByRole("switch")).toBeTruthy();
+      expect(
+        within(status)
+          .getByRole("link", { name: messages.extensionPage.open })
+          .getAttribute("href"),
+      ).toBe("/plugins/extensions/crm");
+      expect(screen.getByRole("region", { name: messages.plugins.details.title })).toBeTruthy();
+      const installs = await screen.findByRole("region", {
+        name: messages.plugins.detail.installs,
+      });
+      expect(installs.textContent).toContain(`${messages.catalog.plugins.status.on} · `);
+      expect(document.querySelectorAll('[data-part="content-section"]')).toHaveLength(0);
+      sectionsClean();
+    },
+  );
 
   it("a member sees a pending setup once alongside the extension link", async () => {
     stubApi({
