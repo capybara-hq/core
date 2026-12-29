@@ -136,8 +136,12 @@ export async function readOutputRange(
 }
 
 /** How many bytes a UTF-8 lead byte starts (1 for anything that is not a multi-byte lead). */
-const sequenceLength = (b: number): number =>
-  b >= 0xf0 && b <= 0xf7 ? 4 : b >= 0xe0 ? (b <= 0xef ? 3 : 1) : b >= 0xc0 ? 2 : 1;
+const sequenceLength = (b: number): number => {
+  if (b >= 0xf0 && b <= 0xf7) return 4;
+  if (b >= 0xe0) return b <= 0xef ? 3 : 1;
+  if (b >= 0xc0) return 2;
+  return 1;
+};
 
 /**
  * The bytes still missing to complete the character `buf` ends inside, 0 when it ends on a

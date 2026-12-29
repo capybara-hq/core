@@ -23,8 +23,11 @@ export interface CancelledDrafts {
   seqs: [string, number][];
 }
 
-const byName = (a: CatalogSkill, b: CatalogSkill) =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+const byName = (a: CatalogSkill, b: CatalogSkill): number => {
+  if (a.name < b.name) return -1;
+  if (a.name > b.name) return 1;
+  return 0;
+};
 
 /**
  * In the caller's transaction, derives the conversation's next skills catalog snapshot from its

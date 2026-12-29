@@ -285,12 +285,14 @@ export class AccountDeviceCleanup {
     if (Number(deps.numAffectedRows)) return { done: false };
     for (const [table, order] of dependents) {
       const relation = sql.id("capybara", table);
-      const predicate =
-        table === "permission_authority_epochs"
-          ? sql`kind='device' AND id=${device.id}`
-          : table === "device_generation_high_water"
-            ? sql`device_id::text=${device.id}`
-            : sql`device_id=${device.id}`;
+      let predicate: ReturnType<typeof sql>;
+      if (table === "permission_authority_epochs") {
+        predicate = sql`kind='device' AND id=${device.id}`;
+      } else if (table === "device_generation_high_water") {
+        predicate = sql`device_id::text=${device.id}`;
+      } else {
+        predicate = sql`device_id=${device.id}`;
+      }
       const result = await sql<DiscardRow>`WITH page AS (
         SELECT ctid FROM ${relation} WHERE ${predicate} ORDER BY ${sql.raw(order)}
         LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE

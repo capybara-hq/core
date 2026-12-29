@@ -372,90 +372,41 @@ export class SsoFlow {
     }
     const entry = await this.entry(plugin);
     if (!entry) return fail("sso.unavailable");
-    let identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
-    const startedAt = performance.now();
-    let signal: AbortSignal | undefined;
-    try {
-      if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
-        this.log.warn("Isolated identity request refused", { stage: "binding" });
-        return fail("sso.state_invalid");
-      }
-      signal = AbortSignal.timeout(isolatedCallBudget(entry.source, SSO_CALLBACK_TIMEOUT_MS));
-      const result = await entry.source.callback({
-        config: this.registry.deploymentConfig(plugin),
-        redirectUri: rec.redirectUri,
-        query,
-        nonce: rec.nonce,
-        signal,
-        codeVerifier: rec.codeVerifier,
-      });
-      signal.throwIfAborted();
-      if (!result || !("source" in result)) return fail("sso.provider_error");
-      if (this.isolatedBinding(plugin, entry.source) !== rec.isolatedBinding) {
-        this.log.warn("Isolated identity request refused", { stage: "binding" });
-        return fail("sso.state_invalid");
-      }
-      identity = result;
-    } catch (err) {
-      if (isolatedIdentityRevision in entry.source) {
-        // Only the kernel's own refusal type counts: a child's error, whatever its name or text,
-        // is a provider error
-        if (err instanceof IsolatedIdentityRefused) {
-          // a closed field: who refused, never the plugin's message
-          this.log.warn("isolated identity source refused the account", { plugin, by: err.by });
-          return fail("sso.account_not_allowed");
-        }
-        this.log.warn("Isolated identity request refused", {
-          stage: "callback",
-          ...isolatedFailureFields(err, startedAt, { callerTimedOut: signal?.aborted === true }),
-        });
-        return fail("sso.provider_error");
-      }
-      // A deliberate refusal gets its own code; its message goes to the log only, never the URL
-      if (isIdentitySourceRefused(err)) {
-        this.log.warn("identity source refused the account", {
-          plugin,
-          reason: (err as Error).message,
-        });
-        return fail("sso.account_not_allowed");
-      }
-      this.log.warn("identity source callback failed", { plugin, err });
-      return fail("sso.provider_error");
-    }
-    // the kernel derives the source key (Ruling A19): a plugin claims identities only for itself,
-    // for the tenant it reports
-    if (
-      typeof identity?.tenantId !== "string" ||
-      identity.source !== `${plugin}:${identity.tenantId}`
-    ) {
-      this.log.warn("identity source returned a source key that does not match its tenant", {
-        plugin,
-      });
-      return fail("sso.provider_error");
-    }
+    const fetched = await this.invokeIdentityCallback(plugin, entry.source, rec, query);
+    if (!fetched.ok) return fail(fetched.error);
+    const { identity } = fetched;
     if (intent === "reauth") {
-      if (sessionId === undefined || sessionAccountId === undefined) {
-        return fail("sso.session_mismatch", false);
-      }
-      try {
-        await this.stepUp.verifySso(sessionId, sessionAccountId, identity);
-      } catch (err) {
-        if (!(err instanceof ApiError) || err.status >= 500) throw err;
-        // The session can end while the identity provider is answering.
-        return fail("sso.session_mismatch", err.code === "sso.session_mismatch");
-      }
-      return {
-        ok: true,
-        kind: "reauthenticated",
-        returnTo: withReturnParam(rec.returnTo, "reauth", "ok"),
-      };
+      return this.finishReauthCallback(rec, sessionId, sessionAccountId, identity, fail);
     }
+    return this.finishSignInCallback(
+      plugin,
+      entry.settings.signUp,
+      rec,
+      intent,
+      sessionAccountId,
+      identity,
+      fail,
+    );
+  }
+
+  private async finishSignInCallback(
+    plugin: string,
+    signUp: "link" | "create",
+    rec: StateRecord,
+    intent: "signin" | "link",
+    sessionAccountId: string | undefined,
+    identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>,
+    fail: (
+      error: SsoLoginError | "identity.taken",
+      returnToStart?: boolean,
+    ) => Promise<SsoCallbackResult>,
+  ): Promise<SsoCallbackResult> {
     let decided: Awaited<ReturnType<ExternalIdentities["decideSignIn"]>>;
     try {
       decided = await this.external.decideSignIn(identity, {
         intent,
         ...(intent === "link" && sessionAccountId !== undefined && { sessionAccountId }),
-        signUp: entry.settings.signUp,
+        signUp,
       });
     } catch (err) {
       if (!(err instanceof ApiError)) throw err;
@@ -484,5 +435,121 @@ export class SsoFlow {
           returnTo: rec.returnTo,
         };
     }
+  }
+
+  private async invokeIdentityCallback(
+    plugin: string,
+    source: IdentitySource,
+    rec: StateRecord,
+    query: Record<string, string>,
+  ): Promise<
+    | {
+        ok: true;
+        identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
+      }
+    | { ok: false; error: SsoLoginError }
+  > {
+    const startedAt = performance.now();
+    let signal: AbortSignal | undefined;
+    let identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>;
+    try {
+      if (this.isolatedBinding(plugin, source) !== rec.isolatedBinding) {
+        this.log.warn("Isolated identity request refused", { stage: "binding" });
+        return { ok: false, error: "sso.state_invalid" };
+      }
+      signal = AbortSignal.timeout(isolatedCallBudget(source, SSO_CALLBACK_TIMEOUT_MS));
+      const result = await source.callback({
+        config: this.registry.deploymentConfig(plugin),
+        redirectUri: rec.redirectUri,
+        query,
+        nonce: rec.nonce,
+        signal,
+        codeVerifier: rec.codeVerifier,
+      });
+      signal.throwIfAborted();
+      if (!result || !("source" in result)) return { ok: false, error: "sso.provider_error" };
+      if (this.isolatedBinding(plugin, source) !== rec.isolatedBinding) {
+        this.log.warn("Isolated identity request refused", { stage: "binding" });
+        return { ok: false, error: "sso.state_invalid" };
+      }
+      identity = result;
+    } catch (err) {
+      return {
+        ok: false,
+        error: this.handleIdentityCallbackError(plugin, source, err, startedAt, signal),
+      };
+    }
+    // the kernel derives the source key (Ruling A19): a plugin claims identities only for itself,
+    // for the tenant it reports
+    if (
+      typeof identity?.tenantId !== "string" ||
+      identity.source !== `${plugin}:${identity.tenantId}`
+    ) {
+      this.log.warn("identity source returned a source key that does not match its tenant", {
+        plugin,
+      });
+      return { ok: false, error: "sso.provider_error" };
+    }
+    return { ok: true, identity };
+  }
+
+  private handleIdentityCallbackError(
+    plugin: string,
+    source: IdentitySource,
+    err: unknown,
+    startedAt: number,
+    signal: AbortSignal | undefined,
+  ): SsoLoginError {
+    if (isolatedIdentityRevision in source) {
+      // Only the kernel's own refusal type counts: a child's error, whatever its name or text,
+      // is a provider error
+      if (err instanceof IsolatedIdentityRefused) {
+        // a closed field: who refused, never the plugin's message
+        this.log.warn("isolated identity source refused the account", { plugin, by: err.by });
+        return "sso.account_not_allowed";
+      }
+      this.log.warn("Isolated identity request refused", {
+        stage: "callback",
+        ...isolatedFailureFields(err, startedAt, { callerTimedOut: signal?.aborted === true }),
+      });
+      return "sso.provider_error";
+    }
+    // A deliberate refusal gets its own code; its message goes to the log only, never the URL
+    if (isIdentitySourceRefused(err)) {
+      this.log.warn("identity source refused the account", {
+        plugin,
+        reason: (err as Error).message,
+      });
+      return "sso.account_not_allowed";
+    }
+    this.log.warn("identity source callback failed", { plugin, err });
+    return "sso.provider_error";
+  }
+
+  private async finishReauthCallback(
+    rec: StateRecord,
+    sessionId: string | undefined,
+    sessionAccountId: string | undefined,
+    identity: Exclude<Awaited<ReturnType<IdentitySource["callback"]>>, { evidence: unknown }>,
+    fail: (
+      error: SsoLoginError | "identity.taken",
+      returnToStart?: boolean,
+    ) => Promise<SsoCallbackResult>,
+  ): Promise<SsoCallbackResult> {
+    if (sessionId === undefined || sessionAccountId === undefined) {
+      return fail("sso.session_mismatch", false);
+    }
+    try {
+      await this.stepUp.verifySso(sessionId, sessionAccountId, identity);
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.status >= 500) throw err;
+      // The session can end while the identity provider is answering.
+      return fail("sso.session_mismatch", err.code === "sso.session_mismatch");
+    }
+    return {
+      ok: true,
+      kind: "reauthenticated",
+      returnTo: withReturnParam(rec.returnTo, "reauth", "ok"),
+    };
   }
 }

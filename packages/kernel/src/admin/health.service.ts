@@ -276,46 +276,8 @@ export class AdminHealthService {
       db === null ? null : db.channels.filter(f).reduce((n, c) => n + c.n, 0);
     const longActive = channelCount((c) => c.status === "active" && c.mode === "long_connection");
 
-    // Each replica counts only the devices whose lease it holds, so a device is online on at most
-    // one; the clamp covers a lease handover in flight and devices deleted while still connected
-    const connected = sum("devicesConnected");
-    const dialIn =
-      db === null
-        ? null
-        : db.devices.reduce((n, d) => {
-            const p = this.providers.forDevice(d.provider);
-            return p !== undefined && servesDialIn(p) ? n + d.n : n;
-          }, 0);
-    const devicesOnline =
-      connected === null || dialIn === null ? connected : Math.min(connected, dialIn);
-    const devicesByProvider =
-      db === null
-        ? null
-        : db.devices
-            .flatMap((d) => (d.provider === null ? [] : [{ provider: d.provider, devices: d.n }]))
-            .sort((a, b) => b.devices - a.devices || a.provider.localeCompare(b.provider));
-
-    let sandboxes: AdminHealth["sandboxes"] = null;
-    if (db !== null) {
-      const byProvider = new Map<string, number>();
-      let running = 0;
-      let suspended = 0;
-      for (const i of db.instances) {
-        if (i.status === "suspended") suspended += i.n;
-        if (i.status !== "running") continue;
-        running += i.n;
-        if (i.provider !== null) {
-          byProvider.set(i.provider, (byProvider.get(i.provider) ?? 0) + i.n);
-        }
-      }
-      sandboxes = {
-        running,
-        suspended,
-        byProvider: [...byProvider]
-          .map(([provider, n]) => ({ provider, running: n }))
-          .sort((a, b) => b.running - a.running || a.provider.localeCompare(b.provider)),
-      };
-    }
+    const devices = this.buildDevices(sum("devicesConnected"), db);
+    const sandboxes = buildSandboxes(db);
 
     return {
       kernel: { version: KERNEL_VERSION },
@@ -343,13 +305,33 @@ export class AdminHealthService {
         disabled: channelCount((c) => c.status === "disabled"),
         error: channelCount((c) => c.status === "error"),
       },
-      devices: { online: devicesOnline, dialIn, byProvider: devicesByProvider },
+      devices,
       sandboxes,
       retentionBlockers: db?.retentionBlockers ?? null,
       privateEndpointGaps: g.status === "fulfilled" ? g.value : null,
       configFallbacks: [...this.config.configFallbacks()],
       unavailable,
     };
+  }
+
+  private buildDevices(connected: number | null, db: DbFacts | null): AdminHealth["devices"] {
+    // Each replica counts only the devices whose lease it holds, so a device is online on at most
+    // one; the clamp covers a lease handover in flight and devices deleted while still connected
+    const dialIn =
+      db === null
+        ? null
+        : db.devices.reduce((n, d) => {
+            const p = this.providers.forDevice(d.provider);
+            return p !== undefined && servesDialIn(p) ? n + d.n : n;
+          }, 0);
+    const online = connected === null || dialIn === null ? connected : Math.min(connected, dialIn);
+    const byProvider =
+      db === null
+        ? null
+        : db.devices
+            .flatMap((d) => (d.provider === null ? [] : [{ provider: d.provider, devices: d.n }]))
+            .sort((a, b) => b.devices - a.devices || a.provider.localeCompare(b.provider));
+    return { online, dialIn, byProvider };
   }
 
   private async readRedis(): Promise<RedisFacts> {
@@ -483,4 +465,26 @@ export class AdminHealthService {
       })),
     };
   }
+}
+
+function buildSandboxes(db: DbFacts | null): AdminHealth["sandboxes"] {
+  if (db === null) return null;
+  const byProvider = new Map<string, number>();
+  let running = 0;
+  let suspended = 0;
+  for (const i of db.instances) {
+    if (i.status === "suspended") suspended += i.n;
+    if (i.status !== "running") continue;
+    running += i.n;
+    if (i.provider !== null) {
+      byProvider.set(i.provider, (byProvider.get(i.provider) ?? 0) + i.n);
+    }
+  }
+  return {
+    running,
+    suspended,
+    byProvider: [...byProvider]
+      .map(([provider, n]) => ({ provider, running: n }))
+      .sort((a, b) => b.running - a.running || a.provider.localeCompare(b.provider)),
+  };
 }

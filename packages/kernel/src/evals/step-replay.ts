@@ -160,13 +160,16 @@ export function resolveCandidate(
     subagent === "agent" && c.agentVersion !== undefined && versionDef !== undefined
       ? versionDef
       : undefined;
-  const params =
-    c.modelParams ??
-    (orgAgentVersion !== undefined && sameModel(model, orgAgentVersion.model)
-      ? { ...(orgAgentVersion.modelParams ?? {}) }
-      : sameModel(model, from.model)
-        ? { ...(from.modelParams ?? {}) }
-        : {});
+  let params: NonNullable<AgentDefinition["modelParams"]>;
+  if (c.modelParams !== undefined) {
+    params = c.modelParams;
+  } else if (orgAgentVersion !== undefined && sameModel(model, orgAgentVersion.model)) {
+    params = { ...(orgAgentVersion.modelParams ?? {}) };
+  } else if (sameModel(model, from.model)) {
+    params = { ...(from.modelParams ?? {}) };
+  } else {
+    params = {};
+  }
   const definition: AgentDefinition = {
     ...withInstructions(from, c.instructions),
     model,

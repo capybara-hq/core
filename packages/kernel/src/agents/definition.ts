@@ -162,7 +162,11 @@ export function canonicalDisabledSkills(disabled: readonly DisabledSkillRef[]): 
   return [
     ...plugins
       .filter((p) => p.skills === "all" || p.skills.length > 0)
-      .sort((a, b) => (a.plugin < b.plugin ? -1 : a.plugin > b.plugin ? 1 : 0)),
+      .sort((a, b) => {
+        if (a.plugin < b.plugin) return -1;
+        if (a.plugin > b.plugin) return 1;
+        return 0;
+      }),
     ...[...ids].sort().map((skillId) => ({ kind: "skill" as const, skillId })),
   ];
 }

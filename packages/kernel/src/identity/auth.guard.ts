@@ -209,6 +209,15 @@ export class AuthGuard implements CanActivate {
     const p = resolved.principal;
     req.principal = p;
     if (isPublic) return true;
+    this.enforceAccess(p, targets, flag);
+    return true;
+  }
+
+  private enforceAccess(
+    p: Principal,
+    targets: Parameters<Reflector["getAllAndOverride"]>[1],
+    flag: (key: string) => boolean,
+  ): void {
     if (p.kind === "service" && !flag(ALLOW_SERVICE_KEY)) {
       throw new ApiError("forbidden", "Service tokens cannot access this endpoint");
     }
@@ -233,7 +242,6 @@ export class AuthGuard implements CanActivate {
       );
       if (!orgRoute) bindRequestScope({ kind: "platform", reason: "super admin route" });
     }
-    return true;
   }
 }
 

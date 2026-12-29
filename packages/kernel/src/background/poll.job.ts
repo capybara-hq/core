@@ -243,12 +243,14 @@ export class BackgroundTaskPollJob {
     );
     let n = 0;
     for (const t of tasks) {
-      const end: { to: BackgroundFinish; lastLines: string } | undefined =
-        r.kind === "ran"
-          ? r.value.get(t.id)
-          : r.kind === "not_running"
-            ? { to: notRunningAs(r.status), lastLines: "" }
-            : { to: RECREATED, lastLines: "" };
+      let end: { to: BackgroundFinish; lastLines: string } | undefined;
+      if (r.kind === "ran") {
+        end = r.value.get(t.id);
+      } else if (r.kind === "not_running") {
+        end = { to: notRunningAs(r.status), lastLines: "" };
+      } else {
+        end = { to: RECREATED, lastLines: "" };
+      }
       // a stop that claimed the task after the read above finishes it itself
       if (end && (await this.finisher.finish(t, end.to, end.lastLines, false, { unclaimed: true })))
         n++;

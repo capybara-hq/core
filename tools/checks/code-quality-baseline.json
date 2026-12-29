@@ -1,45 +1,8 @@
 {
-  "packages/kernel/src/admin/audit-log.service.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/admin/health.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/admin/usage-counters.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/admin/usage.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/agents/admin-agents.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/agents/agent-profile.service.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/agents/definition.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/agents/pending-connectors.service.ts": {
-    "complexFunctions": 1
-  },
   "packages/kernel/src/attribution/platform-attribution.ts": {
     "nestedTernaries": 1
   },
   "packages/kernel/src/audit/full-access.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/background/finish.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/background/managed-output.ts": {
-    "nestedTernaries": 3
-  },
-  "packages/kernel/src/background/poll.job.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/background/tasks.service.ts": {
-    "complexFunctions": 1,
     "nestedTernaries": 1
   },
   "packages/kernel/src/client/client-files.ts": {
@@ -82,57 +45,10 @@
   "packages/kernel/src/dial-in/machine-consent.ts": {
     "complexFunctions": 1
   },
-  "packages/kernel/src/erasure/account-batches.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/erasure/account-files.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/erasure/account-worker.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/erasure/device-cleanup.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/erasure/e2b-create-reconcile.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/erasure/e2b-inventory.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/evals/recorded-tools.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/evals/step-replay.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/evals/trajectory.controller.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/evals/trajectory.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/evals/trajectory.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 3
-  },
   "packages/kernel/src/git/pkt-line.ts": {
     "complexFunctions": 1
   },
   "packages/kernel/src/http/plugin-dispatch.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/identity/account-avatar.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/identity/api-tokens.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/identity/auth.guard.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/identity/sso.ts": {
     "complexFunctions": 1
   },
   "packages/kernel/src/inbox/inbox.service.ts": {
@@ -182,21 +98,6 @@
     "lines": 1141,
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/skills/catalog.ts": {
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/skills/changes.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/skills/conversation-catalog.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/skills/package.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/skills/usable.ts": {
-    "nestedTernaries": 6
   },
   "packages/kernel/src/themes/render-css.ts": {
     "complexFunctions": 1

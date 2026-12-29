@@ -65,8 +65,14 @@ export interface SkillVersionRow extends UsableSkill {
   format: SourceFormat;
 }
 
+function compareStrings(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 const byNameThenId = (a: UsableSkill, b: UsableSkill): number =>
-  a.name < b.name ? -1 : a.name > b.name ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  compareStrings(a.name, b.name) || compareStrings(a.id, b.id);
 
 /** The live platform skill rows on in the org (`ids`: only those), before any name clash. */
 async function platformRowsOn(
@@ -244,14 +250,8 @@ async function platformOn(
   const ownByName = new Map(own.map((r) => [r.name, r]));
   const out: SkillVersionRow[] = [];
   const taken = new Map<string, string>();
-  rows.sort((a, b) =>
-    (a.plugin_name ?? "") < (b.plugin_name ?? "")
-      ? -1
-      : (a.plugin_name ?? "") > (b.plugin_name ?? "")
-        ? 1
-        : a.id < b.id
-          ? -1
-          : 1,
+  rows.sort(
+    (a, b) => compareStrings(a.plugin_name ?? "", b.plugin_name ?? "") || (a.id < b.id ? -1 : 1),
   );
   for (const r of rows) {
     const o = ownByName.get(r.name);
@@ -647,7 +647,7 @@ export async function agentSkills(
     if (copy === undefined) out.set(r.id, r);
     else if (!out.has(copy)) out.set(copy, { ...r, id: copy });
   }
-  return [...out.values()].sort((x, y) => (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  return [...out.values()].sort((x, y) => compareStrings(x.id, y.id));
 }
 
 /**

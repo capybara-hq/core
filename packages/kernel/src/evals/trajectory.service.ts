@@ -284,51 +284,8 @@ export class TrajectoryService {
       throw notFound();
     }
     const agentId = agentIdOf(conv);
-    if (!(await this.canView(orgId, accountId, authAgentId))) throw notFound();
-    // an org agent child also needs that agent to be visible to a non-admin viewer, as on the
-    // conversation read path (batch 9 ruling; final review m3)
-    if (conv.kind === "subagent" && agentId !== authAgentId) {
-      const role = await this.role(orgId, accountId);
-      if (
-        (role === null || !roleAtLeast(role, "admin")) &&
-        !(await isAgentVisibleTo(this.db.db, agentId, accountId))
-      ) {
-        throw notFound();
-      }
-    }
-    // 评测对话只给组织管理员（Ruling S1-c）：负责人也 404
-    if (conv.kind === "eval") {
-      const role = await this.role(orgId, accountId);
-      if (role === null || !roleAtLeast(role, "admin")) throw notFound();
-    }
-    const events: ConversationEvent[] = [];
-    let next: string | null | undefined;
-    if (window === undefined) {
-      for (let after = 0; ; ) {
-        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE, {
-          includeUsagePricing: true,
-        });
-        events.push(...page);
-        const last = page.at(-1);
-        if (page.length < EVENT_PAGE || last === undefined) break;
-        after = last.seq;
-      }
-    } else {
-      const picked = await this.windowRuns(conversationId, window);
-      next = picked.next;
-      // 运行的事件都在它的 trigger_seq 之后：从窗口里最小的 trigger_seq 开始读，不扫更早的历史
-      let after = Math.min(...picked.runs.map((r) => r.triggerSeq));
-      const ids = picked.runs.map((r) => r.id);
-      while (ids.length > 0) {
-        const page = await this.eventLog.readRunsAfter(conversationId, ids, after, EVENT_PAGE, {
-          includeUsagePricing: true,
-        });
-        events.push(...page);
-        const last = page.at(-1);
-        if (page.length < EVENT_PAGE || last === undefined) break;
-        after = last.seq;
-      }
-    }
+    await this.authorizeView(orgId, accountId, conv.kind, authAgentId, agentId);
+    const { events, next } = await this.readEventsForWindow(conversationId, window);
     const parent = conv.kind === "subagent" ? await this.firstDispatch(conv.id) : undefined;
     await audit(this.db.db, {
       actorAccountId: accountId,
@@ -351,6 +308,66 @@ export class TrajectoryService {
       people: await peopleOfEvents(this.db.db, events, [conv.account_id]),
       ...(next !== undefined && { next }),
     };
+  }
+
+  private async authorizeView(
+    orgId: string,
+    accountId: string,
+    kind: string,
+    authAgentId: string,
+    agentId: string,
+  ): Promise<void> {
+    if (!(await this.canView(orgId, accountId, authAgentId))) throw notFound();
+    // an org agent child also needs that agent to be visible to a non-admin viewer, as on the
+    // conversation read path (batch 9 ruling; final review m3)
+    if (kind === "subagent" && agentId !== authAgentId) {
+      const role = await this.role(orgId, accountId);
+      if (
+        (role === null || !roleAtLeast(role, "admin")) &&
+        !(await isAgentVisibleTo(this.db.db, agentId, accountId))
+      ) {
+        throw notFound();
+      }
+    }
+    // eval conversations are visible to org admins only (Ruling S1-c): owners also get 404
+    if (kind === "eval") {
+      const role = await this.role(orgId, accountId);
+      if (role === null || !roleAtLeast(role, "admin")) throw notFound();
+    }
+  }
+
+  private async readEventsForWindow(
+    conversationId: string,
+    window?: RunWindow,
+  ): Promise<{ events: ConversationEvent[]; next: string | null | undefined }> {
+    const events: ConversationEvent[] = [];
+    if (window === undefined) {
+      for (let after = 0; ; ) {
+        const page = await this.eventLog.readAfter(conversationId, after, EVENT_PAGE, {
+          includeUsagePricing: true,
+        });
+        events.push(...page);
+        const last = page.at(-1);
+        if (page.length < EVENT_PAGE || last === undefined) break;
+        after = last.seq;
+      }
+      return { events, next: undefined };
+    }
+    const picked = await this.windowRuns(conversationId, window);
+    // A run's events all follow its trigger_seq: start reading from the smallest trigger_seq in
+    // the window instead of scanning earlier history
+    let after = Math.min(...picked.runs.map((r) => r.triggerSeq));
+    const ids = picked.runs.map((r) => r.id);
+    while (ids.length > 0) {
+      const page = await this.eventLog.readRunsAfter(conversationId, ids, after, EVENT_PAGE, {
+        includeUsagePricing: true,
+      });
+      events.push(...page);
+      const last = page.at(-1);
+      if (page.length < EVENT_PAGE || last === undefined) break;
+      after = last.seq;
+    }
+    return { events, next: picked.next };
   }
 
   /** The parent call that first dispatched a sub-agent conversation. */

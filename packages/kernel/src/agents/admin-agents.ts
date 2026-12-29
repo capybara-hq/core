@@ -177,7 +177,11 @@ export class AdminAgents {
       ...toRow(row, off.get(agentId) ?? 0),
       skills: skills
         .map((s) => ({ id: s.id, name: s.name, scope: s.scope }))
-        .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+        .sort((a, b) => {
+          if (a.name < b.name) return -1;
+          if (a.name > b.name) return 1;
+          return 0;
+        }),
       connectors,
       profile: {
         description: view.profile.description === "" ? null : view.profile.description,

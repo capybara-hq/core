@@ -230,7 +230,14 @@ export class E2bCreateReconcile {
       );
       if (outcome !== "deleted") return;
     }
-    const proof = found.kind === "one" ? "removed" : claim.recorded ? "missing" : "empty";
+    let proof: "removed" | "missing" | "empty";
+    if (found.kind === "one") {
+      proof = "removed";
+    } else if (claim.recorded) {
+      proof = "missing";
+    } else {
+      proof = "empty";
+    }
     // org-filter: deployment-wide submit only the scoped intent's evidence under its platform pin.
     await asPlatform("record a pinned E2B recovery receipt", async () => {
       await sql`INSERT INTO capybara.device_e2b_create_receipts
@@ -257,78 +264,117 @@ export class E2bCreateReconcile {
     const linked = linkSignals([outer]);
     linked.deadline(LOOKUP_MS);
     try {
-      const ids = new Set<string>();
-      const seen = new Set<string>();
-      let nextToken: string | undefined;
-      let pages = 0;
-      do {
-        const reply = await endpoint.requestFor(
-          endpointDigest,
-          ({ apiOrigin }) =>
-            JSON.stringify({
-              origin: apiOrigin,
-              method: "GET",
-              path: "/v2/sandboxes",
-              headers: { "X-API-Key": apiKey },
-              query: {
-                metadata: `${NAME}=${own}`,
-                state: "running,paused",
-                limit: String(PAGE),
-                ...(nextToken !== undefined && { nextToken }),
-              },
-            }),
-          linked.signal,
-        );
-        if (reply.status !== 200) return;
-        const items = z.array(listed).max(PAGE).safeParse(reply.body);
-        if (!items.success) return;
-        // The listing is filtered by the marker: anything else is not a listing to trust.
-        for (const item of items.data) {
-          if (item.metadata[NAME] !== own) return;
-          if (frozen && item.metadata[DEPLOYMENT] !== markers.deployment(claim.deploymentId))
-            return;
-          ids.add(item.sandboxID);
-        }
-        nextToken = reply.nextToken;
-        pages++;
-        if (nextToken !== undefined) {
-          if (!nextToken.trim() || !items.data.length || seen.has(nextToken)) return;
-          seen.add(nextToken);
-        }
-      } while (nextToken !== undefined && pages < PAGES);
-      const list = [...ids];
-      // Never stage a partial set or infer absence from an incomplete listing.
-      if (nextToken !== undefined) return;
+      const deploymentMarker = frozen ? markers.deployment(claim.deploymentId) : undefined;
+      const list = await this.listAllocationSandboxes(
+        endpoint,
+        endpointDigest,
+        apiKey,
+        own,
+        deploymentMarker,
+        linked.signal,
+      );
+      if (!list) return;
       if (list.length === 0 && !recorded) return { kind: "none" };
       if (list.length > 1) return { kind: "many", ids: list };
       const id = list[0] ?? recorded;
       if (!id || (recorded && recorded !== id)) return;
+      return await this.inspectAllocationSandbox(
+        endpoint,
+        endpointDigest,
+        apiKey,
+        claim,
+        id,
+        list.length > 0,
+        linked.signal,
+      );
+    } finally {
+      linked.dispose();
+    }
+  }
+
+  private async listAllocationSandboxes(
+    endpoint: ReturnType<NonNullable<ReturnType<E2bEndpointSource["e2bEndpoint"]>>["cleanup"]>,
+    endpointDigest: Buffer,
+    apiKey: string,
+    own: string,
+    deploymentMarker: string | undefined,
+    signal: AbortSignal,
+  ): Promise<string[] | undefined> {
+    const ids = new Set<string>();
+    const seen = new Set<string>();
+    let nextToken: string | undefined;
+    let pages = 0;
+    do {
       const reply = await endpoint.requestFor(
         endpointDigest,
         ({ apiOrigin }) =>
           JSON.stringify({
             origin: apiOrigin,
             method: "GET",
-            path: `/sandboxes/${id}`,
+            path: "/v2/sandboxes",
             headers: { "X-API-Key": apiKey },
-            query: {},
+            query: {
+              metadata: `${NAME}=${own}`,
+              state: "running,paused",
+              limit: String(PAGE),
+              ...(nextToken !== undefined && { nextToken }),
+            },
           }),
-        linked.signal,
+        signal,
       );
-      // A transferred ID survives erasure handoff. Both an empty complete
-      // listing and the exact ID's authenticated absence are required.
-      if (!list.length)
-        return reply.status === 404 && isE2bError(reply) ? { kind: "none" } : undefined;
       if (reply.status !== 200) return;
-      const { domain } = await endpoint.resolve(endpointDigest);
-      const sandbox = inspected.extend({ domain: e2bResponseDomain(domain) }).safeParse(reply.body);
-      if (!sandbox.success || sandbox.data.sandboxID !== id) return;
-      return this.madeByThisRequest(claim, sandbox.data)
-        ? { kind: "one", id }
-        : { kind: "many", ids: [id] };
-    } finally {
-      linked.dispose();
-    }
+      const items = z.array(listed).max(PAGE).safeParse(reply.body);
+      if (!items.success) return;
+      // The listing is filtered by the marker: anything else is not a listing to trust.
+      for (const item of items.data) {
+        if (item.metadata[NAME] !== own) return;
+        if (deploymentMarker !== undefined && item.metadata[DEPLOYMENT] !== deploymentMarker)
+          return;
+        ids.add(item.sandboxID);
+      }
+      nextToken = reply.nextToken;
+      pages++;
+      if (nextToken !== undefined) {
+        if (!nextToken.trim() || !items.data.length || seen.has(nextToken)) return;
+        seen.add(nextToken);
+      }
+    } while (nextToken !== undefined && pages < PAGES);
+    // Never stage a partial set or infer absence from an incomplete listing.
+    if (nextToken !== undefined) return;
+    return [...ids];
+  }
+
+  private async inspectAllocationSandbox(
+    endpoint: ReturnType<NonNullable<ReturnType<E2bEndpointSource["e2bEndpoint"]>>["cleanup"]>,
+    endpointDigest: Buffer,
+    apiKey: string,
+    claim: Identity | Frozen,
+    id: string,
+    hasListed: boolean,
+    signal: AbortSignal,
+  ): Promise<Lookup | undefined> {
+    const reply = await endpoint.requestFor(
+      endpointDigest,
+      ({ apiOrigin }) =>
+        JSON.stringify({
+          origin: apiOrigin,
+          method: "GET",
+          path: `/sandboxes/${id}`,
+          headers: { "X-API-Key": apiKey },
+          query: {},
+        }),
+      signal,
+    );
+    // A transferred ID survives erasure handoff. Both an empty complete
+    // listing and the exact ID's authenticated absence are required.
+    if (!hasListed) return reply.status === 404 && isE2bError(reply) ? { kind: "none" } : undefined;
+    if (reply.status !== 200) return;
+    const { domain } = await endpoint.resolve(endpointDigest);
+    const sandbox = inspected.extend({ domain: e2bResponseDomain(domain) }).safeParse(reply.body);
+    if (!sandbox.success || sandbox.data.sandboxID !== id) return;
+    return this.madeByThisRequest(claim, sandbox.data)
+      ? { kind: "one", id }
+      : { kind: "many", ids: [id] };
   }
 
   /** Only the exact request's echo adopts: its template, pinned domain and both markers (N6). */

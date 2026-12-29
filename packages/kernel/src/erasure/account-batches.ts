@@ -652,6 +652,60 @@ export async function accountRootBatch(
   return { removed: Number(parent.numDeletedRows) };
 }
 
+async function runAccountPreBatches(
+  db: KernelSchemaDb,
+  accountId: string,
+  orgId: string | null,
+): Promise<Result | null> {
+  if (orgId !== null) {
+    const automation = await erasePrivateAutomation(db, orgId, accountId);
+    if (automation.blocked || automation.removed) return automation;
+    const transfer = await transferAgent(db, accountId, orgId);
+    if (transfer.blocked || transfer.removed) return transfer;
+  }
+  const auditBatch = await redactAudit(db, accountId, orgId);
+  if (auditBatch.removed) return auditBatch;
+  if (orgId !== null) {
+    const inbox = await redactInbox(db, accountId, orgId);
+    if (inbox.removed) return inbox;
+    return null;
+  }
+  const removed = await redactBrowserKillAccount(db, accountId);
+  if (removed > 0) return { removed };
+  // Every org's purge ran first. A surviving decision keeps the sessions that may prove it.
+  const relogin = await reloginAccountResidual(db, accountId);
+  return relogin ? blocked(relogin) : null;
+}
+
+async function checkAccountRuleGuards(
+  db: KernelSchemaDb,
+  table: string,
+  accountId: string,
+  orgId: string | null,
+  subject: ReturnType<typeof sql>,
+): Promise<Result | null> {
+  if (orgId === null && (table === "identities" || table === "api_tokens")) {
+    // org-filter: deployment-wide check before discarding the only source of a historical audit selector
+    const audit = await asPlatform(
+      "verify all audit selectors before discarding their source",
+      () =>
+        sql`WITH ${subject} SELECT FROM capybara.audit_events WHERE
+      ${sql.raw(`(${auditToken}) OR (${auditTarget}) OR (${identityDetail})`)} LIMIT 1`.execute(db),
+    );
+    if (audit.rows.length) return blocked("account-audit-selectors");
+  }
+  if (table === "memberships") {
+    const last = await sql`SELECT FROM capybara.memberships m JOIN capybara.orgs o ON o.id=m.org_id
+      WHERE m.org_id=${orgId} AND m.account_id=${accountId} AND m.role='owner' AND o.deleted_at IS NULL
+      AND NOT EXISTS (SELECT FROM capybara.memberships n JOIN capybara.accounts a ON a.id=n.account_id
+        WHERE n.org_id=m.org_id AND n.role='owner' AND a.status='active' AND NOT a.erasure_requested)`.execute(
+      db,
+    );
+    if (last.rows.length) return blocked("last-active-owner");
+  }
+  return null;
+}
+
 // The worker holds the request and admission locks, verifies external cleanup independently,
 // and advances its continuation in the same transaction. No cascading parent deletion here.
 export async function accountErasureBatch(
@@ -667,25 +721,8 @@ export async function accountErasureBatch(
   const fence = await sql`SELECT FROM capybara.accounts WHERE id = ${accountId}
     AND erasure_requested AND status = 'disabled'`.execute(db);
   if (!fence.rows.length) return blocked("account-fence");
-  if (orgId !== null) {
-    const automation = await erasePrivateAutomation(db, orgId, accountId);
-    if (automation.blocked || automation.removed) return automation;
-    const transfer = await transferAgent(db, accountId, orgId);
-    if (transfer.blocked || transfer.removed) return transfer;
-  }
-  const auditBatch = await redactAudit(db, accountId, orgId);
-  if (auditBatch.removed) return auditBatch;
-  if (orgId !== null) {
-    const inbox = await redactInbox(db, accountId, orgId);
-    if (inbox.removed) return inbox;
-  }
-  if (orgId === null) {
-    const removed = await redactBrowserKillAccount(db, accountId);
-    if (removed > 0) return { removed };
-    // Every org's purge ran first. A surviving decision keeps the sessions that may prove it.
-    const relogin = await reloginAccountResidual(db, accountId);
-    if (relogin) return blocked(relogin);
-  }
+  const pre = await runAccountPreBatches(db, accountId, orgId);
+  if (pre) return pre;
   const subject = sql`subject AS (SELECT ${accountId}::text AS account, ${orgId}::text AS id)`;
   const tests = rules.map(
     (r, i) => sql`WHEN EXISTS (SELECT FROM ${sql.id("capybara", r.table)}
@@ -698,25 +735,8 @@ export async function accountErasureBatch(
   if (first?.idx == null) return { removed: 0 };
   const r = rules[first.idx];
   if (!r) return blocked("account-rule");
-  if (orgId === null && (r.table === "identities" || r.table === "api_tokens")) {
-    // org-filter: deployment-wide check before discarding the only source of a historical audit selector
-    const audit = await asPlatform(
-      "verify all audit selectors before discarding their source",
-      () =>
-        sql`WITH ${subject} SELECT FROM capybara.audit_events WHERE
-      ${sql.raw(`(${auditToken}) OR (${auditTarget}) OR (${identityDetail})`)} LIMIT 1`.execute(db),
-    );
-    if (audit.rows.length) return blocked("account-audit-selectors");
-  }
-  if (r.table === "memberships") {
-    const last = await sql`SELECT FROM capybara.memberships m JOIN capybara.orgs o ON o.id=m.org_id
-      WHERE m.org_id=${orgId} AND m.account_id=${accountId} AND m.role='owner' AND o.deleted_at IS NULL
-      AND NOT EXISTS (SELECT FROM capybara.memberships n JOIN capybara.accounts a ON a.id=n.account_id
-        WHERE n.org_id=m.org_id AND n.role='owner' AND a.status='active' AND NOT a.erasure_requested)`.execute(
-      db,
-    );
-    if (last.rows.length) return blocked("last-active-owner");
-  }
+  const guard = await checkAccountRuleGuards(db, r.table, accountId, orgId, subject);
+  if (guard) return guard;
   const relation = sql.id("capybara", r.table);
   const page = await sql<{
     address: string;

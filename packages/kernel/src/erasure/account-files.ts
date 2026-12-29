@@ -100,6 +100,89 @@ async function capture(
   };
 }
 
+async function releaseAccountFileRecord(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountId: string,
+  prior: AccountFileIntent,
+): Promise<Result | null> {
+  const blob = prior.blob;
+  const before = await db
+    .selectFrom("files")
+    .select(["id", "account_id", "status", "blob_id"])
+    .where("org_id", "=", orgId)
+    .where("id", "=", prior.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    before &&
+    (before.account_id !== accountId ||
+      before.status !== "deleted" ||
+      (before.blob_id !== null && before.blob_id !== blob?.id))
+  )
+    return { blocked: "account-file-changed" };
+  // org-filter: deployment-wide reads protect detached associations and cross-org foreign keys
+  const refs = await asPlatform("verify incoming account file references", () =>
+    sql<{ conversation: boolean; share: boolean }>`
+      SELECT EXISTS(SELECT FROM capybara.conversation_files WHERE file_id=${prior.id}) AS conversation,
+        EXISTS(SELECT FROM capybara.file_shares WHERE source_file_id=${prior.id}) AS share`.execute(
+      db,
+    ),
+  );
+  if (refs.rows[0]?.conversation) return { blocked: "account-file-conversations" };
+  if (refs.rows[0]?.share) {
+    // A snapshot owns its own blob. Detaching its source pointer preserves the recipient's copy.
+    // A different org or a share without an intact snapshot needs a separate disposition.
+    const result = await sql`UPDATE capybara.file_shares SET source_file_id=NULL WHERE id IN (
+        SELECT s.id FROM capybara.file_shares s JOIN capybara.blobs b ON b.id=s.blob_id AND b.org_id=s.org_id
+        WHERE s.org_id=${orgId} AND s.source_file_id=${prior.id} AND s.created_by<>${accountId}
+          AND b.status='ready' ORDER BY s.id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF s)`.execute(
+      db,
+    );
+    if (result.numAffectedRows) return { intent: prior };
+    return { blocked: "account-file-surviving-share" };
+  }
+  await db
+    .deleteFrom("files")
+    .where("org_id", "=", orgId)
+    .where("id", "=", prior.id)
+    .where("account_id", "=", accountId)
+    .where("status", "=", "deleted")
+    .execute();
+  return null;
+}
+
+async function releaseAccountShareRecord(
+  db: KernelSchemaDb,
+  orgId: string,
+  accountId: string,
+  prior: AccountFileIntent,
+): Promise<Result | null> {
+  const blob = prior.blob;
+  const before = await db
+    .selectFrom("file_shares")
+    .select(["created_by", "blob_id", "revoked_at"])
+    .where("id", "=", prior.id)
+    .where("org_id", "=", orgId)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    before &&
+    (before.created_by !== accountId ||
+      !before.revoked_at ||
+      (before.blob_id !== null && before.blob_id !== blob?.id))
+  )
+    return { blocked: "account-share-changed" };
+  await db
+    .deleteFrom("file_shares")
+    .where("org_id", "=", orgId)
+    .where("id", "=", prior.id)
+    .where("created_by", "=", accountId)
+    .where("revoked_at", "is not", null)
+    .execute();
+  return null;
+}
+
 export async function accountFileBatch(
   db: KernelSchemaDb,
   orgId: string,
@@ -136,72 +219,11 @@ export async function accountFileBatch(
       .executeTakeFirst());
   if (record && (record.object_key !== blob?.key || record.status === "pending"))
     return { blocked: "account-file-blob-state" };
-  if (prior.kind === "file") {
-    const before = await db
-      .selectFrom("files")
-      .select(["id", "account_id", "status", "blob_id"])
-      .where("org_id", "=", orgId)
-      .where("id", "=", prior.id)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
-      before &&
-      (before.account_id !== accountId ||
-        before.status !== "deleted" ||
-        (before.blob_id !== null && before.blob_id !== blob?.id))
-    )
-      return { blocked: "account-file-changed" };
-    // org-filter: deployment-wide reads protect detached associations and cross-org foreign keys
-    const refs = await asPlatform("verify incoming account file references", () =>
-      sql<{ conversation: boolean; share: boolean }>`
-      SELECT EXISTS(SELECT FROM capybara.conversation_files WHERE file_id=${prior.id}) AS conversation,
-        EXISTS(SELECT FROM capybara.file_shares WHERE source_file_id=${prior.id}) AS share`.execute(
-        db,
-      ),
-    );
-    if (refs.rows[0]?.conversation) return { blocked: "account-file-conversations" };
-    if (refs.rows[0]?.share) {
-      // A snapshot owns its own blob. Detaching its source pointer preserves the recipient's copy.
-      // A different org or a share without an intact snapshot needs a separate disposition.
-      const result = await sql`UPDATE capybara.file_shares SET source_file_id=NULL WHERE id IN (
-        SELECT s.id FROM capybara.file_shares s JOIN capybara.blobs b ON b.id=s.blob_id AND b.org_id=s.org_id
-        WHERE s.org_id=${orgId} AND s.source_file_id=${prior.id} AND s.created_by<>${accountId}
-          AND b.status='ready' ORDER BY s.id LIMIT ${PURGE_BATCH_SIZE} FOR UPDATE OF s)`.execute(
-        db,
-      );
-      if (result.numAffectedRows) return { intent: prior };
-      return { blocked: "account-file-surviving-share" };
-    }
-    await db
-      .deleteFrom("files")
-      .where("org_id", "=", orgId)
-      .where("id", "=", prior.id)
-      .where("account_id", "=", accountId)
-      .where("status", "=", "deleted")
-      .execute();
-  } else {
-    const before = await db
-      .selectFrom("file_shares")
-      .select(["created_by", "blob_id", "revoked_at"])
-      .where("id", "=", prior.id)
-      .where("org_id", "=", orgId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
-      before &&
-      (before.created_by !== accountId ||
-        !before.revoked_at ||
-        (before.blob_id !== null && before.blob_id !== blob?.id))
-    )
-      return { blocked: "account-share-changed" };
-    await db
-      .deleteFrom("file_shares")
-      .where("org_id", "=", orgId)
-      .where("id", "=", prior.id)
-      .where("created_by", "=", accountId)
-      .where("revoked_at", "is not", null)
-      .execute();
-  }
+  const released =
+    prior.kind === "file"
+      ? await releaseAccountFileRecord(db, orgId, accountId, prior)
+      : await releaseAccountShareRecord(db, orgId, accountId, prior);
+  if (released) return released;
   if (!blob) return { intent: { ...prior, phase: "objects", blob: null }, external: true };
   // org-filter: deployment-wide verification of incoming blob FKs before releasing exclusive bytes
   const invalid = await asPlatform("verify blob references belong to the same org", () =>
