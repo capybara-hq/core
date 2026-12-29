@@ -129,6 +129,8 @@ export interface UiView {
   data?: unknown;
 }
 
+export type HostReview = { deviceId: string; intentId: string; digest: string; service: string };
+
 export type UiLocale = "zh" | "en";
 
 /**
@@ -371,11 +373,14 @@ export const postUiAction = (
     ? Promise.reject(fenced())
     : bridged(
         plugin,
-        apiFetch<UiActionResult>(`${base(orgId)}/actions/${target(plugin, id)}`, {
-          method: "POST",
-          body: JSON.stringify(body),
-          headers: buildHeaders(plugin),
-        }),
+        apiFetch<UiActionResult & { hostReview?: HostReview }>(
+          `${base(orgId)}/actions/${target(plugin, id)}`,
+          {
+            method: "POST",
+            body: JSON.stringify(body),
+            headers: buildHeaders(plugin),
+          },
+        ),
       );
 
 /**
