@@ -42,6 +42,7 @@ it("drains an archive already written before the cursor existed, without consumi
       expect((await cursor()).high_water).toBe("0");
     });
   });
+  expect(await run(reserve, "repeatable read")).toBeUndefined();
   const first = await run(cursor);
   expect(first.writer_horizon).toMatch(/^\d+$/);
   expect(await run(mark)).toBe(true);

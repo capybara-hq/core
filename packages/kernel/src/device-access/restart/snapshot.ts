@@ -191,7 +191,7 @@ export async function reserveRestartSnapshot(
   // must be able to observe the fence before a snapshot can be allocated.
   const visible = await db
     .selectFrom("device_restart_cursors")
-    .select("machine_id")
+    .select("boot_changed_through")
     .where("org_id", "=", p.owner.orgId)
     .where("machine_id", "=", p.enrollment.machineId)
     .where("service", "=", LOCAL_SERVICE)
@@ -218,12 +218,14 @@ export async function reserveRestartSnapshot(
       .executeTakeFirst();
     if (!latest) return;
   }
-  // Returning to the original hello cannot undo an observed boot change.
+  // The first changed hello may precede an authenticated observation.
+  // Neither cancellation nor a later return to the old hello undoes it.
   const stale = await history
     .select("snapshot_id")
     .where("placement_id", "=", p.enrollment.placementId)
     .where((eb) =>
       eb.or([
+        eb("sequence", "<=", visible.boot_changed_through),
         eb("boot_id", "!=", p.enrollment.bootId),
         eb("observed_boot_id", "is not", null),
         eb("phase", "=", "finished"),

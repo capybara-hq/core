@@ -161,8 +161,8 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // 0317 restart rows pin the enrollment and carry its exact owner, without raw proofs.
 // Erase leaves first under org, personal-device and historical-enrollment fences.
 // Committed delivery blocks evidence disposal until the journal finish is recorded.
-// 0322 adds a transaction boundary on the same cursor, with no new subject
-// references. Erasure of the enrollment cursor also removes the boundary.
+// 0322 and 0323 add transaction and boot boundaries to the cursor with no new subject
+// references. Erasure of the enrollment cursor also removes both boundaries.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -194,5 +194,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "498659908011b6cc1a207ca0d9146b17" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "514951b90653e9176d1dab736210a208" ? undefined : "schema-drift";
 }

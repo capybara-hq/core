@@ -70,8 +70,10 @@ async function lockEnrollment(
   return { owner, machineId, deviceEpoch };
 }
 
-/** Explicit preparation only. Commit this transaction before attempting
- * reservation. This does not capture material or authorize any control. */
+/** Explicit preparation only. Commit provisioning, then markRestartVisibility
+ * in a fresh transaction. Only reserve after that transaction commits.
+ * Source mutations require READ COMMITTED so late writers see this cursor.
+ * This does not capture material or authorize any control. */
 export async function provisionRestartCursor(host: RestartProjectionHost, target: DeviceOwner) {
   const locked = await lockEnrollment(host, target);
   if (!locked) return;

@@ -67,8 +67,13 @@ afterAll(async () => {
   await kernel?.close();
   await Promise.all([pg?.stop(), redis?.stop()]);
 });
-function run<T>(fn: () => Promise<T>) {
-  return withOrgScope(owner.orgId, () => kernel.app.get(TransactionHost).run(fn));
+function run<T>(
+  fn: () => Promise<T>,
+  isolationLevel: "read committed" | "repeatable read" = "read committed",
+) {
+  return withOrgScope(owner.orgId, () =>
+    kernel.app.get(TransactionHost).run(fn, { isolationLevel }),
+  );
 }
 async function isolated(check: () => Promise<void>) {
   const rollback = new Error("rollback snapshot");
@@ -97,7 +102,7 @@ function reboot(boot_id: string) {
     .execute();
 }
 
-async function observe(first: Awaited<ReturnType<typeof mustReserve>>) {
+async function observe(first: Awaited<ReturnType<typeof mustReserve>>, stopAtHello = false) {
   const db = host.db.db;
   const snapshot_id = first.scope.snapshotId;
   const update = () =>
@@ -147,6 +152,7 @@ async function observe(first: Awaited<ReturnType<typeof mustReserve>>) {
     bootId: first.bootId,
     currentBootId: next,
   });
+  if (stopAtHello) return;
   await update().set({ observed_boot_id: next }).execute();
 
   await verified("observe");
