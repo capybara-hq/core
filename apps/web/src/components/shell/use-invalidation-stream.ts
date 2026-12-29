@@ -2,10 +2,11 @@
 
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import type { Conversation } from "../../lib/conversations";
 import { HINT_KINDS, type HintKind, openMeStream } from "../../lib/me-stream";
 import { invalidateLive } from "../../lib/query/client";
 import { inboxChangeKeys } from "../../lib/query/inbox";
-import { keys } from "../../lib/query/keys";
+import { isConversationKey, keys } from "../../lib/query/keys";
 import { interruptReadRefresh, refreshReadPositions } from "../../lib/query/read-refresh";
 import { enableAskKeys } from "../use-enable-ask";
 
@@ -14,7 +15,8 @@ export const HINT_COALESCE_MS = 250;
 
 /**
  * An inbox hint also refreshes pending actions across the viewer's conversation groups.
- * Conversation state reaches all of the account's streams. Each refreshes only its org's groups.
+ * Conversation state reaches all of the account's streams. Each refreshes its org's groups
+ * and active local details (selected separately by localDetailRefresh).
  */
 export function hintKeys(orgId: string, kind: HintKind): (readonly unknown[])[] {
   const k = keys.org(orgId);
@@ -61,6 +63,43 @@ function invalidate(qc: QueryClient, queryKeys: (readonly unknown[])[]): void {
   for (const queryKey of queryKeys) invalidateLive(qc, queryKey);
 }
 
+/** Account hints carry no id. Only active local conversations need another
+ * detail read. When the first request has no answer yet, defer that decision
+ * until its kind is known and withdraw any overtaken evidence before paint. */
+function localDetailRefresh(qc: QueryClient, orgId: string) {
+  const pending = new WeakSet<object>();
+  const refresh = (queryKey: readonly unknown[], data: unknown) => {
+    const row = data as Conversation | undefined;
+    if (row?.kind === "external" && row.external?.extension === "local-agents")
+      invalidateLive(qc, queryKey);
+  };
+  const close = qc.getQueryCache().subscribe((event) => {
+    if (
+      event.type !== "updated" ||
+      event.query.state.fetchStatus !== "idle" ||
+      !pending.delete(event.query)
+    )
+      return;
+    if (event.action.type === "success" && event.query.isActive())
+      refresh(event.query.queryKey, event.query.state.data);
+  });
+  return {
+    close,
+    refresh() {
+      // query-exempt: filter mounted conversation detail reads.
+      const rows = qc.getQueryCache().findAll({
+        queryKey: keys.org(orgId).conversationsAll(),
+        type: "active",
+        predicate: (q) => isConversationKey(orgId, q.queryKey, (c) => c.row(), true),
+      });
+      for (const row of rows) {
+        if (row.state.data === undefined && row.state.fetchStatus === "fetching") pending.add(row);
+        else refresh(row.queryKey, row.state.data);
+      }
+    },
+  };
+}
+
 /**
  * Refreshes the queries mapped by {@link hintKeys} from the account invalidation stream
  * (`lib/me-stream.ts`; one stream per browser per org), mounted once in the workspace frame. Hints
@@ -75,6 +114,7 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
   const qc = useQueryClient();
   const [connected, setConnected] = useState(false);
   useEffect(() => {
+    const details = localDetailRefresh(qc, orgId);
     let stopped = false;
     let pending = new Set<HintKind>();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -88,6 +128,7 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
       if (open && kinds.size === 1 && kinds.has("conversation-read"))
         refreshReadPositions(qc, orgId);
       else invalidate(qc, keysOf(orgId, kinds));
+      if (kinds.has("conversation-state")) details.refresh();
     };
     const close = openMeStream(orgId, {
       onHint(kind) {
@@ -105,8 +146,10 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
           return;
         }
         const all = keysOf(orgId, HINT_KINDS);
-        if (opened) invalidate(qc, all);
-        else
+        if (opened) {
+          invalidate(qc, all);
+          details.refresh();
+        } else
           for (const queryKey of all)
             void qc.refetchQueries(
               { queryKey, stale: true, type: "active" },
@@ -117,6 +160,7 @@ export function useInvalidationStream(orgId: string): { connected: boolean } {
     });
     return () => {
       stopped = true;
+      details.close();
       if (timer !== undefined) clearTimeout(timer);
       close();
       setConnected(false);

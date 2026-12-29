@@ -54,6 +54,7 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
 const MAX_REOPEN = 3;
@@ -212,6 +213,7 @@ export type SendResult =
   | { ok: false; error: unknown; unconfirmed?: boolean; reason?: string };
 
 export type ConversationState = {
+  localStartReview?: boolean;
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
@@ -274,7 +276,11 @@ const reduceProgress = (
  * invalidated; without one it follows its freshness class. Reconnects (the browser's own, or a
  * reopen after the browser gave up) resume from the last seq the cache holds.
  */
-export function useConversation(orgId: string, conversationId: string): ConversationState {
+export function useConversation(
+  orgId: string,
+  conversationId: string,
+  accountId?: string,
+): ConversationState {
   const t = useTranslations("chat");
   const owner = useTranslations("owner");
   const router = useRouter();
@@ -284,6 +290,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
   const rowQ = conversationQuery(orgId, conversationId);
   const log = useQuery({ ...eventsQ, retryOnMount: retryOnMountOf(eventsQ.queryKey) });
   const row = useQuery({ ...rowQ, retryOnMount: retryOnMountOf(rowQ.queryKey) });
+  const localStartReview = useDetailReview(orgId, conversationId, accountId, row);
   const events = log.data?.events;
   const peopleOfWindow = log.data?.people ?? NO_PEOPLE;
   /** The deltas since the log last changed in a way that drops them (applied per frame). */
@@ -438,7 +445,9 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (
         !disposed &&
         after &&
-        (after.title !== before.title || after.external?.state !== before.external?.state)
+        (!!after.localStartReview !== !!before.localStartReview ||
+          after.title !== before.title ||
+          after.external?.state !== before.external?.state)
       ) {
         invalidate(groups);
       }
@@ -774,6 +783,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     readsSettled:
       row.isSuccess && log.isSuccess && row.fetchStatus === "idle" && log.fetchStatus === "idle",
     conversation: row.data,
+    localStartReview,
     compaction,
     suggestion,
     running: state.running,

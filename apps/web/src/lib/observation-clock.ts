@@ -1,15 +1,32 @@
 /** Display-only evidence. A stopped process is a separate, kernel-confirmed signal. */
-export interface ObservationRow {
+interface Review {
+  localStartReview?: { remainingMs: number } | undefined;
+}
+export type ReviewSubject = Review & ({ id: string } | { key: string });
+export interface ObservationRow extends Review {
   id: string;
   localProcess?: { state: string; remainingMs?: number };
 }
 type Activity = { state: "running" | "idle" };
-type Rows = { conversations: readonly ObservationRow[] };
+export type ReviewGroup = Review & { key: string; conversations: readonly ObservationRow[] };
+type Rows = Review & { key?: string; conversations: readonly ObservationRow[] };
 type Page = Rows | { groups: readonly Rows[] };
 type Time = { wall: number; mono: number };
-type Stamp = { id: string; activity: Activity; start: Time; lifetime: number };
+type Stamp = { id: string; activity?: Activity; start: Time; lifetime: number };
 type Snapshot = ReadonlyMap<object, Stamp>;
 
+const MAX_REVIEW = 600_000;
+function reviewKey(subject: ReviewSubject) {
+  return "key" in subject ? `group/${subject.key}` : `row/${subject.id}`;
+}
+export function reviewing(snapshot: Snapshot | undefined, subject: ReviewSubject): boolean {
+  const sample = subject.localStartReview;
+  if (!sample) return false;
+  const stamp = snapshot?.get(sample);
+  return (
+    stamp?.id === reviewKey(subject) && !stamp.activity && stamp.lifetime === sample.remainingMs
+  );
+}
 const MAX_LIFETIME = 25_000;
 const MIN_REFRESH_GAP = 5_000;
 
@@ -35,7 +52,7 @@ function foreground() {
 }
 
 /**
- * Use as defineQuery.keep only for the first groups page and its continuations.
+ * Use as defineQuery.keep for observed groups and their continuations.
  * Deep sharing could replace a new sample with an identical, already expired object.
  */
 export function keepObservationPage(_old: unknown, next: unknown) {
@@ -49,7 +66,7 @@ export function activityOf(snapshot: Snapshot, row: ObservationRow): Activity | 
   const stamp = snapshot.get(sample);
   if (
     stamp?.id === row.id &&
-    stamp.activity.state === sample.state &&
+    stamp.activity?.state === sample.state &&
     stamp.lifetime === sample.remainingMs
   )
     return stamp.activity;
@@ -69,6 +86,8 @@ export class ObservationClock {
   private visible: Snapshot = new Map();
   private readonly listeners = new Set<() => void>();
   private rows: readonly ObservationRow[] = [];
+  private reviews: readonly ReviewSubject[] = [];
+
   private refresh: (() => Promise<unknown>) | undefined;
   private timer: number | undefined;
   private due = false;
@@ -81,6 +100,11 @@ export class ObservationClock {
   private renewing = false;
   private renewal: object | undefined;
   private handoff: WeakSet<object> | undefined;
+
+  /** Server, prefetch and cache reads never start this view's clock. */
+  get started() {
+    return this.first > 0;
+  }
 
   canHoldRenewal(page: object) {
     return this.isRenewal(page) || this.handoff?.has(page) === true;
@@ -115,9 +139,22 @@ export class ObservationClock {
     if (!continuation) this.retire(kind === "receipt");
     if (renewal && this.shown) this.renewal = page;
     for (const group of pageGroups(page)) {
-      for (const row of group.conversations) this.record(row, start, duration);
+      if (group.key !== undefined) this.recordReview({ ...group, key: group.key }, start, duration);
+      for (const row of group.conversations) {
+        this.record(row, start, duration);
+        this.recordReview(row, start, duration);
+      }
     }
     return page;
+  }
+
+  private recordReview(subject: ReviewSubject, start: Time, duration: number) {
+    const sample = subject.localStartReview;
+    if (!sample || typeof sample !== "object" || this.seen.has(sample)) return;
+    this.seen.add(sample);
+    const lifetime = sample.remainingMs;
+    if (!Number.isInteger(lifetime) || lifetime <= duration || lifetime > MAX_REVIEW) return;
+    this.stamps.set(sample, { id: reviewKey(subject), start, lifetime });
   }
 
   private record(row: ObservationRow, start: Time, duration: number) {
@@ -192,9 +229,45 @@ export class ObservationClock {
     this.update();
   }
 
+  watchReviews(subjects: readonly ReviewSubject[]) {
+    this.reviews = subjects;
+    this.update();
+  }
+
+  private *samples() {
+    for (const row of this.rows) {
+      const sample = row.localProcess;
+      if (!sample) continue;
+      const stamp = this.stamps.get(sample);
+      if (
+        stamp?.activity &&
+        stamp.id === row.id &&
+        stamp.activity.state === sample.state &&
+        stamp.lifetime === sample.remainingMs
+      )
+        yield { sample, stamp };
+    }
+    for (const subject of this.reviews) {
+      const sample = subject.localStartReview;
+      if (!sample) continue;
+      const stamp = this.stamps.get(sample);
+      if (
+        stamp &&
+        !stamp.activity &&
+        stamp.id === reviewKey(subject) &&
+        stamp.lifetime === sample.remainingMs
+      )
+        yield { sample, stamp };
+    }
+  }
+
+  private watching() {
+    return this.rows.length > 0 || this.reviews.length > 0;
+  }
+
   private update = () => {
     this.cancelTimer();
-    if (!this.refresh || !this.active() || !this.rows.length) {
+    if (!this.refresh || !this.active() || !this.watching()) {
       this.due = false;
       this.publish(new Map());
       return;
@@ -202,17 +275,7 @@ export class ObservationClock {
     const next = new Map<object, Stamp>();
     const time = now();
     let delay = Infinity;
-    for (const row of this.rows) {
-      const sample = row.localProcess;
-      if (!sample) continue;
-      const stamp = this.stamps.get(sample);
-      if (
-        !stamp ||
-        stamp.id !== row.id ||
-        stamp.activity.state !== sample.state ||
-        stamp.lifetime !== sample.remainingMs
-      )
-        continue;
+    for (const { sample, stamp } of this.samples()) {
       const left = stamp.lifetime - elapsed(stamp.start, time);
       if (!Number.isFinite(left)) return this.invalidate();
       if (left <= 0) {
@@ -240,7 +303,7 @@ export class ObservationClock {
     const epoch = this.epoch;
     void Promise.resolve()
       .then(() => {
-        if (epoch !== this.epoch || !this.refresh || !this.rows.length || !this.active()) return;
+        if (epoch !== this.epoch || !this.refresh || !this.watching() || !this.active()) return;
         if (!this.shown) {
           this.due = true;
           return;
@@ -295,6 +358,7 @@ export class ObservationClock {
       });
       this.refresh = undefined;
       this.rows = [];
+      this.reviews = [];
     };
   };
 }
