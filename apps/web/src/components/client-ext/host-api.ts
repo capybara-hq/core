@@ -12,6 +12,7 @@ import {
   Badge,
   Board,
   Button,
+  type ButtonProps,
   Card,
   CardGrid,
   CellTitle,
@@ -81,6 +82,7 @@ import type { ClientExtensionItem } from "../../lib/client-extensions";
 import { CLIENT_API_VERSION } from "../../lib/client-host/api.generated";
 import { isParamRecord, safeHref } from "../../lib/page-params";
 import { meQuery } from "../../lib/query/shell";
+import { trustedButtonClick } from "../../lib/review-click";
 import type { UiActionRequest, UiView } from "../../lib/ui";
 import { useHostNotice, useTemplateMark } from "../extension-ui/template-guard";
 import { useResolvedTheme } from "../theme-root";
@@ -168,6 +170,7 @@ export interface HostServices {
 }
 
 export interface HostContextValue {
+  setupClick?: { current: MouseEvent | null };
   plugin: string;
   contribution: string;
   slot: string;
@@ -574,6 +577,24 @@ function HostAvatar(
   });
 }
 
+/** Only the synchronous handler of the component's own button can request a handoff. */
+function HostButton(props: ButtonProps) {
+  const click = useContext(HostContext)?.setupClick;
+  const handle = props.onClick;
+  if (!click || !handle) return createElement(Button, props);
+  return createElement(Button, {
+    ...props,
+    onClick(event) {
+      click.current = trustedButtonClick(event.nativeEvent) ? event.nativeEvent : null;
+      try {
+        handle(event);
+      } finally {
+        click.current = null;
+      }
+    },
+  });
+}
+
 /** The design components a client bundle may use (`DESIGN_SUBSET`; their props are frozen per API). */
 export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   ActionRow,
@@ -581,7 +602,7 @@ export const HOST_DESIGN: Record<string, ComponentType<never>> = {
   AvatarStack,
   Badge,
   Board,
-  Button,
+  Button: HostButton,
   Card,
   CardGrid: withLinks<{ empty?: unknown }>(
     CardGrid as unknown as ComponentType<never>,

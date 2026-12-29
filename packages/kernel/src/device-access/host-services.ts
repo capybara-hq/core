@@ -116,6 +116,7 @@ function resolveAt(at: HostAt, extension: string): Resolved {
     deviceId,
     call: null,
     live: () => personOf(handle) === person,
+    ...(person.setup && { setup: person.setup }),
     ...(person.invocation && { invocation: person.invocation }),
     ...(person.authority && { authority: person.authority }),
   };

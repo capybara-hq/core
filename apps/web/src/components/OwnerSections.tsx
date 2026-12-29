@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
 
 import { retryOnMountOf } from "../lib/query/client";
@@ -40,6 +40,7 @@ import {
 } from "../lib/query/owner";
 import { useErrorMessage } from "../lib/use-error-message";
 import { ConversationGrantEditor, GrantSummary, useServiceName } from "./Grant";
+import { useIncomingReview } from "./owner-review";
 
 function HostDecisionExpiry({ expiresAt }: { expiresAt: number }) {
   const t = useTranslations("owner");
@@ -78,6 +79,8 @@ type Decision = {
   title: string;
   detail: string;
   host?: HostIntent & { allow: boolean };
+  returnToSetup?: () => void;
+  valid?: () => boolean;
   run: () => Promise<unknown>;
 };
 
@@ -378,6 +381,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   const { id } = device;
   const owner = deviceHasOwner(device);
   const [decision, setDecision] = useState<Decision>();
+  const submitted = useRef<Decision | null>(null);
   const machineRead = machineQuery(orgId, id);
   const machine = useQuery({
     ...machineRead,
@@ -405,7 +409,10 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   const write = useAppMutation({
     fn: (d: Decision) => d.run(),
     invalidates: () => [keys.org(orgId).device(id), keys.org(orgId).devices()],
-    onSuccess: () => setDecision(undefined),
+    onSuccess: (_, d) => {
+      setDecision(undefined);
+      d.returnToSetup?.();
+    },
     onError: (e) => {
       setDecision(undefined);
       toast.error(errorMessage(e));
@@ -422,9 +429,46 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
     orgId,
     !!pendingHosts?.length || !!m?.consents.some((c) => c.kind === "service" && !c.revokedAt),
   );
+  useIncomingReview(orgId, id, ({ intent, returnToSetup, valid }) => {
+    if (
+      !owner ||
+      decision ||
+      write.isPending ||
+      !intent.expiresAt ||
+      intent.expiresAt <= Date.now()
+    )
+      return;
+    setDecision({
+      title: t("allow"),
+      detail: t("serviceScope"),
+      host: { ...intent, allow: true },
+      run: () => decideHost(orgId, id, intent.intentId, true),
+      returnToSetup,
+      valid,
+    });
+  });
+  // The account and device belong to the outer page. A cache update can invalidate
+  // the review before that page renders again, including between the offer and mount.
+  useLayoutEffect(() => {
+    const valid = decision?.valid;
+    if (!valid || write.isPending) return;
+    const check = () => {
+      if (!valid()) setDecision((current) => (current === decision ? undefined : current));
+    };
+    check();
+    return qc.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" || event.type === "removed") check();
+    });
+  }, [decision, qc, write.isPending]);
+  const cancel = () => {
+    if (write.isPending) return;
+    setDecision(undefined);
+    decision?.returnToSetup?.();
+  };
   const reviewedHost = decision?.host;
   if (
     reviewedHost &&
+    !(decision.returnToSetup && write.isPending) &&
     !pendingHosts?.some((p) => matchesIntent(p, reviewedHost) && canApprove(m, p, now))
   ) {
     setDecision(undefined);
@@ -433,12 +477,14 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
   // A cache update can precede React's next render. Check both reads again for
   // immediate denials as well as the final click in an approval dialog.
   const submit = (d: Decision) => {
+    if (d.returnToSetup && submitted.current === d) return;
     const reviewed = d.host;
     if (reviewed) {
       const machineState = qc.getQueryState<Machine>(machineRead.queryKey);
       const hostState = qc.getQueryState<typeof hosts.data>(hostRead.queryKey);
       const intent = hostState?.data?.pending.find((p) => matchesIntent(p, reviewed));
       const hostValid =
+        (!d.valid || d.valid()) &&
         enrollmentReady &&
         machineState?.status === "success" &&
         hashKey(hostDecisionsQuery(orgId, id, machineState.data).queryKey) ===
@@ -451,6 +497,7 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
         return;
       }
     }
+    if (d.returnToSetup) submitted.current = d;
     write.mutate(d);
   };
   const failure = machine.error ?? (owner ? (grants.error ?? hostError) : null);
@@ -501,36 +548,75 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
         />
       )}
       {decision && (
-        <Dialog
-          open
-          title={decision.title}
-          onOpenChange={(open) => {
-            if (!open && !write.isPending) setDecision(undefined);
-          }}
-          footer={
-            <>
-              <Button
-                variant="ghost"
-                onClick={() => setDecision(undefined)}
-                disabled={write.isPending}
-              >
-                {t("cancel")}
-              </Button>
-              <Button variant="primary" loading={write.isPending} onClick={() => submit(decision)}>
-                {decision.title}
-              </Button>
-            </>
-          }
-        >
-          <Stack gap={8}>
-            <Text>{identity}</Text>
-            <Text variant="prose">{decision.detail}</Text>
-            {decision.host && (
-              <ServiceDetails service={decision.host.service} digest={decision.host.digest} />
-            )}
-          </Stack>
-        </Dialog>
+        <DecisionDialog
+          decision={decision}
+          identity={identity}
+          serviceName={serviceName}
+          pending={write.isPending}
+          cancel={cancel}
+          submit={submit}
+        />
       )}
     </>
+  );
+}
+
+function DecisionDialog({
+  decision,
+  identity,
+  serviceName,
+  pending,
+  cancel,
+  submit,
+}: {
+  decision: Decision;
+  identity: string;
+  serviceName(service: string): string;
+  pending: boolean;
+  cancel(): void;
+  submit(d: Decision): void;
+}) {
+  const t = useTranslations("owner");
+  return (
+    <Dialog
+      open
+      title={
+        decision.returnToSetup && decision.host
+          ? t("reviewService", { service: serviceName(decision.host.service) })
+          : decision.title
+      }
+      closeBlocked={pending}
+      initialFocus={decision.host ? "cancel" : undefined}
+      onOpenChange={(open) => {
+        if (!open) cancel();
+      }}
+      footer={
+        <>
+          <Button variant="ghost" onClick={cancel} disabled={pending}>
+            {t("cancel")}
+          </Button>
+          <Button variant="primary" loading={pending} onClick={() => submit(decision)}>
+            {decision.title}
+          </Button>
+        </>
+      }
+    >
+      <Stack gap={8}>
+        <Text>{identity}</Text>
+        {decision.returnToSetup ? (
+          <>
+            <Text variant="prose">{t("serviceRisk")}</Text>
+            <Text variant="small" tone="muted">
+              {decision.detail}
+            </Text>
+          </>
+        ) : (
+          <Text variant="prose">{decision.detail}</Text>
+        )}
+        {decision.host && (
+          <ServiceDetails service={decision.host.service} digest={decision.host.digest} />
+        )}
+      </Stack>
+    </Dialog>
   );
 }

@@ -49,6 +49,7 @@ import {
 } from "../client-ext/host-api";
 import { useClientHostControls, useClientRegistry } from "../client-ext/registry";
 import { BlockBoundary } from "../conversation/BlockBoundary";
+import { useSetupReview } from "../owner-review";
 import { targetKey, useExtensionViews, type ViewTarget } from "./ExtensionViewTab";
 import { HostNoticeProvider, TemplateGuard } from "./template-guard";
 
@@ -363,11 +364,13 @@ export function ComponentHost({
               : keys.org(orgId).pluginQueries(plugin, id, name),
           ),
   });
-  const latest = useRef({ mutateAsync, toast, errorMessage });
-  latest.current = { mutateAsync, toast, errorMessage };
+  const { handoff: setupReview, click: setupClick } = useSetupReview(c, orgId);
+  const latest = useRef({ mutateAsync, toast, errorMessage, setupReview });
+  latest.current = { mutateAsync, toast, errorMessage, setupReview };
   const action = useCallback<ActionFn>(
     async (actionId, input) => {
       const { mutateAsync: run, toast: show, errorMessage: messageOf } = latest.current;
+      const handoff = latest.current.setupReview(actionId, input?.payload);
       let r: Awaited<ReturnType<typeof postUiAction>>;
       try {
         r = await run({
@@ -379,6 +382,7 @@ export function ComponentHost({
         throw new Error(messageOf(e));
       }
       const invalidate = r?.invalidate === undefined ? {} : { invalidate: [...r.invalidate] };
+      if (r?.hostReview && handoff?.(r.hostReview)) return invalidate;
       if (r !== undefined && "view" in r) {
         viewsRef.current.setView(key, r.view);
         return { view: r.view as UiView, ...invalidate };
@@ -509,8 +513,15 @@ export function ComponentHost({
     return out;
   }, [conversationId, agentId, item, callId, cardKey]);
   const ctx = useMemo<HostContextValue>(
-    () => ({ plugin, contribution: id, slot, args: scopeArgs, api }),
-    [plugin, id, slot, scopeArgs, api],
+    () => ({
+      plugin,
+      contribution: id,
+      slot,
+      args: scopeArgs,
+      api,
+      ...(slot === "org.page" && c.frame === "page" && { setupClick }),
+    }),
+    [plugin, id, slot, scopeArgs, api, c.frame, setupClick],
   );
   const body = createElement(render, { ...hostProps, plugin, contribution: id, slot });
   const liveLostLine = liveLost ? (

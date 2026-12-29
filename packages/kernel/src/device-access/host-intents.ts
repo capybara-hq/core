@@ -186,7 +186,7 @@ export class HostIntents {
     epoch: string,
     ceilingRevision: number,
     first: { conversationId: string; messageId: string } | undefined,
-  ): Promise<"startReviewRequested" | null> {
+  ): Promise<"startReviewRequested" | { intentId: string }> {
     const revisions = (await this.latest(w, machineId, epoch, plan.service)).map(
       (r) => r?.revision ?? 0,
     );
@@ -208,8 +208,11 @@ export class HostIntents {
         .where("decision", "is", null)
         .where("expires_at", ">", sql<Date>`clock_timestamp()`)
         .where(sql<boolean>`scope = ${serialized}::jsonb`)
-        .executeTakeFirst();
-      if (pending) return null;
+        .limit(2)
+        .execute();
+      // Never pick an arbitrary review or replace ambiguous outstanding requests.
+      if (pending.length > 1) throw missing();
+      if (pending[0]) return { intentId: pending[0].id };
     }
     const id = randomUUID();
     await this.db
@@ -237,7 +240,7 @@ export class HostIntents {
       .returning("expires_at")
       .executeTakeFirstOrThrow();
     if (!created.expires_at) throw staleDecision();
-    if (!first) return null;
+    if (!first) return { intentId: id };
     publishConversationState(this.hints, w.accountId);
     await this.outbox.add({
       ...externalCallJob(

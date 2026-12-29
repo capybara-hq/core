@@ -22,7 +22,7 @@ import type { HostServiceGate } from "../host-gate.js";
 import type { HostIntents } from "../host-intents.js";
 import type { PlacementKey } from "../host-placements.js";
 import type { LocalAdmissions } from "../local-admissions.js";
-import type { HostInvocation } from "../person-handles.js";
+import type { HostInvocation, SetupObservation } from "../person-handles.js";
 import { PERSON_SCOPE_HOLDER } from "./errors.js";
 
 export type HostAt = DeviceToolScope | DevicePersonScope;
@@ -46,6 +46,7 @@ export interface Admitted {
 
 /** Who and where a host service call is for, read from a scope the kernel issued. */
 export interface Resolved {
+  setup?: SetupObservation;
   invocation?: HostInvocation;
   orgId: string;
   accountId: string;
