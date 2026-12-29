@@ -184,3 +184,39 @@ for (const theme of THEMES) {
     expect(Math.abs(got.above - got.below)).toBeLessThanOrEqual(1);
   });
 }
+
+test("the device nameplate ellipsizes long names inside the band", async ({ page }) => {
+  await openReference(page, "device-nameplate", "light", ORIGIN);
+  const block = page.locator('[data-ref-block="device-nameplate-cloud"]');
+  // The catalog's 640px reference block stands in for the device page's content column.
+  await block.evaluate((el) => {
+    el.style.maxWidth = "calc(100vw - 32px)";
+    const name = el.querySelector('[data-part="device-nameplate-name"]');
+    if (!name) throw new Error("Missing device name");
+    name.textContent = "Workstation · Build verification 设备一号 · integration-runner-long-name";
+  });
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    const metrics = await block.evaluate((el) => {
+      const name = el.querySelector('[data-part="device-nameplate-name"]');
+      const plate = el.querySelector('[data-part="device-nameplate"]');
+      const figures = el.querySelector('[data-part="device-nameplate-figures"]');
+      if (!name || !plate || !figures) throw new Error("Incomplete device nameplate");
+      const edge = figures.getBoundingClientRect();
+      const bounds = name.getBoundingClientRect();
+      return {
+        right: bounds.right,
+        edge: { left: edge.left, right: edge.right },
+        overflow: plate.scrollWidth - plate.clientWidth,
+        clipped: name.scrollWidth > name.clientWidth,
+        treatment: getComputedStyle(name).textOverflow,
+      };
+    });
+    expect
+      .soft(metrics.right, String(width))
+      .toBeLessThanOrEqual(width === 1440 ? metrics.edge.left : metrics.edge.right);
+    expect.soft(metrics.overflow, String(width)).toBe(0);
+    expect.soft(metrics.clipped, String(width)).toBe(true);
+    expect.soft(metrics.treatment, String(width)).toBe("ellipsis");
+  }
+});
