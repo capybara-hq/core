@@ -2415,7 +2415,8 @@ div.r-textarea textarea {
   width: 4ch;
   color: var(--cb-faint);
   font-size: var(--cb-type-micro-size);
-  font-weight: 700;
+  line-height: var(--cb-type-small-line);
+  font-weight: 600;
 }
 .r-tio-b {
   display: flex;
