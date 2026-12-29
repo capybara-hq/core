@@ -1,9 +1,1 @@
-{
-  "packages/kernel/src/config/schema.ts": {
-    "lines": 3450,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/db/kernel-schema.ts": {
-    "lines": 4222
-  }
-}
+{}

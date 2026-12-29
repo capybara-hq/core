@@ -13,6 +13,22 @@ export const LINE_RATCHET_STEP = 50;
 
 export const CODE_QUALITY_BASELINE = "tools/checks/code-quality-baseline.json";
 
+/**
+ * Declarative single-file schemas bound to one path by other static checks.
+ * Exempt from `MAX_FILE_LINES` only; cognitive complexity and nested-ternary
+ * ceilings still apply.
+ */
+export const LINE_LIMIT_EXEMPT_FILES: Readonly<Record<string, string>> = {
+  "packages/kernel/src/config/schema.ts":
+    "Bound as a single file by check:terms (CONFIG_SCHEMA_FILE)",
+  "packages/kernel/src/db/kernel-schema.ts":
+    "Bound as a single file by check:org-filter and kernel-schema-drift.test.ts",
+};
+
+function isLineLimitExempt(rel: string): boolean {
+  return Object.hasOwn(LINE_LIMIT_EXEMPT_FILES, rel);
+}
+
 const SCAN_ROOTS = ["packages", "apps", "plugins", "tools"] as const;
 const SKIP_DIRS = new Set([
   "node_modules",
@@ -245,7 +261,7 @@ export function buildCodeQualityBaseline(root: string): CodeQualityBaseline {
       throw new Error(`Cannot build baseline: parse error in ${rel}: ${m.parseError.message}`);
     }
     const entry: BaselineEntry = {};
-    if (m.lines > MAX_FILE_LINES) entry.lines = m.lines;
+    if (!isLineLimitExempt(rel) && m.lines > MAX_FILE_LINES) entry.lines = m.lines;
     if (m.complexFunctions.length > 0) entry.complexFunctions = m.complexFunctions.length;
     if (m.nestedTernaries.length > 0) entry.nestedTernaries = m.nestedTernaries.length;
     if (Object.keys(entry).length > 0) baseline[rel] = entry;
@@ -258,6 +274,57 @@ export function writeCodeQualityBaseline(root: string): number {
   const baseline = buildCodeQualityBaseline(root);
   writeFileSync(join(root, CODE_QUALITY_BASELINE), `${JSON.stringify(baseline, null, 2)}\n`);
   return Object.keys(baseline).length;
+}
+
+function checkFileLines(
+  file: string,
+  rel: string,
+  lines: number,
+  baseLines: number | undefined,
+  baselineFile: string,
+): Finding[] {
+  if (isLineLimitExempt(rel)) {
+    if (baseLines !== undefined) {
+      return [
+        {
+          rule: "code-quality-baseline-stale",
+          file: baselineFile,
+          line: 1,
+          message: `${rel} is exempt from MAX_FILE_LINES: remove its lines baseline from ${CODE_QUALITY_BASELINE}`,
+        },
+      ];
+    }
+    return [];
+  }
+
+  const lineCap = baseLines ?? MAX_FILE_LINES;
+  if (lines > lineCap) {
+    return [
+      {
+        rule: "code-quality-file-lines",
+        file,
+        line: lineCap + 1,
+        message:
+          baseLines !== undefined
+            ? `File grew to ${lines} lines, over its baseline of ${baseLines} (limit ${MAX_FILE_LINES}): split new logic into a dedicated module`
+            : `File has ${lines} lines, over the ${MAX_FILE_LINES}-line limit: split responsibilities into smaller modules`,
+      },
+    ];
+  }
+  if (
+    baseLines !== undefined &&
+    (lines <= MAX_FILE_LINES || lines <= baseLines - LINE_RATCHET_STEP)
+  ) {
+    return [
+      {
+        rule: "code-quality-baseline-stale",
+        file: baselineFile,
+        line: 1,
+        message: `${rel} shrank to ${lines} lines (baseline ${baseLines}): tighten ${CODE_QUALITY_BASELINE} with \`pnpm check:code-quality --write-baseline\``,
+      },
+    ];
+  }
+  return [];
 }
 
 function checkFileAgainstBaseline(
@@ -284,28 +351,7 @@ function checkFileAgainstBaseline(
     });
   }
 
-  const lineCap = base?.lines ?? MAX_FILE_LINES;
-  if (m.lines > lineCap) {
-    findings.push({
-      rule: "code-quality-file-lines",
-      file,
-      line: lineCap + 1,
-      message:
-        base?.lines !== undefined
-          ? `File grew to ${m.lines} lines, over its baseline of ${base.lines} (limit ${MAX_FILE_LINES}): split new logic into a dedicated module`
-          : `File has ${m.lines} lines, over the ${MAX_FILE_LINES}-line limit: split responsibilities into smaller modules`,
-    });
-  } else if (
-    base?.lines !== undefined &&
-    (m.lines <= MAX_FILE_LINES || m.lines <= base.lines - LINE_RATCHET_STEP)
-  ) {
-    findings.push({
-      rule: "code-quality-baseline-stale",
-      file: baselineFile,
-      line: 1,
-      message: `${rel} shrank to ${m.lines} lines (baseline ${base.lines}): tighten ${CODE_QUALITY_BASELINE} with \`pnpm check:code-quality --write-baseline\``,
-    });
-  }
+  findings.push(...checkFileLines(file, rel, m.lines, base?.lines, baselineFile));
 
   const complexCap = base?.complexFunctions ?? 0;
   if (m.complexFunctions.length > complexCap) {

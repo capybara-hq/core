@@ -118,6 +118,39 @@ describe("check:code-quality", () => {
     expect(checkCodeQuality(dir)).toEqual([]);
   });
 
+  it("exempts single-file schema allowlist from line count only, keeping complexity and ternary rules", () => {
+    const rel = "packages/kernel/src/config/schema.ts";
+    const bigOk = makeRepo({
+      [rel]: "export const x = 1;\n".repeat(MAX_FILE_LINES + 100),
+    });
+    expect(checkCodeQuality(bigOk)).toEqual([]);
+
+    const withNestedTernary = makeRepo({
+      [rel]: [
+        "export const x = 1;\n".repeat(MAX_FILE_LINES + 10),
+        "export const f = (a: boolean, b: boolean) => (a ? (b ? 1 : 2) : 3);\n",
+      ].join(""),
+    });
+    expect(checkCodeQuality(withNestedTernary).map((f) => f.rule)).toEqual([
+      "code-quality-nested-ternary",
+    ]);
+
+    const withComplexity = makeRepo({
+      [rel]: `${"export const x = 1;\n".repeat(MAX_FILE_LINES + 10)}${complexFunctionSource()}`,
+    });
+    expect(checkCodeQuality(withComplexity).map((f) => f.rule)).toEqual([
+      "code-quality-complexity",
+    ]);
+
+    const staleBaseline = makeRepo(
+      { [rel]: "export const x = 1;\n".repeat(MAX_FILE_LINES + 100) },
+      { [rel]: { lines: MAX_FILE_LINES + 100 } },
+    );
+    expect(checkCodeQuality(staleBaseline).map((f) => f.rule)).toEqual([
+      "code-quality-baseline-stale",
+    ]);
+  });
+
   // The full repository scan runs in pnpm check and CI.
   it.each(["apps", "packages", "plugins", "tools"])(
     "checks production sources under %s",
