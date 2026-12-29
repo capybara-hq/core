@@ -97,12 +97,18 @@ const privateLead = (hosts: readonly string[]) =>
 export const privateRememberedNote = (hosts: readonly string[]) =>
   `${privateLead(hosts)} The user allowed ${pron(hosts)} on this device. Run the command again.`;
 
+const RUN_GRANT_ACTOR: Record<"review-model" | "full-access" | "task-grant", string> = {
+  "task-grant": "The task grant",
+  "review-model": "The reviewer",
+  "full-access": "This conversation's Full access",
+};
+
 /** A run grant only. The device does not remember the address. */
 export const privateRunGrantNote = (
   hosts: readonly string[],
   source: "review-model" | "full-access" | "task-grant",
 ) =>
-  `${privateLead(hosts)} ${source === "task-grant" ? "The task grant" : source === "review-model" ? "The reviewer" : "This conversation's Full access"} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
+  `${privateLead(hosts)} ${RUN_GRANT_ACTOR[source]} allowed ${pron(hosts)} for the rest of this task. Run the command again.`;
 
 /** The reviewer declined a private address (Approve for me). */
 export const reviewerDeniedNote = (hosts: readonly string[], reason?: string | null) =>
@@ -372,113 +378,177 @@ export function blockedEventHosts(blocked: readonly ReportedHost[]): ReportedHos
  *   ask of the run tree is pending or the run made {@link MAX_NETWORK_ASKS_PER_RUN} asks (a note
  *   each).
  */
+interface PlanBuckets {
+  address: string[];
+  org: string[];
+  platform: string[];
+  refused: string[];
+  unattended: string[];
+  taskIgnored: string[];
+  candidates: { host: string; port: number }[];
+  privates: { host: string; port: number }[];
+  missingGrants: string[];
+  unavailable: string[];
+  onList: { host: string; appliesAt: NetworkAppliesAt }[];
+  deviceOwn: string[];
+}
+
+function classifyPrivateHost(
+  b: Extract<ReportedHost, { layer: "private" }>,
+  run: NetworkRunState | null,
+  ctx: NetworkPlanContext,
+  buckets: PlanBuckets,
+): void {
+  // a private address of a device with an owner: never metadata or a malformed name
+  if (validatePrivateHost(b.host).length > 0) return;
+  if (run?.refused.has(b.host)) buckets.refused.push(b.host);
+  else if (unattendedFails(ctx.unattended) && !ctx.taskCoversPrivateHost?.(b.host)) {
+    buckets.unattended.push(b.host);
+    buckets.missingGrants.push(networkGrantKey(b.host));
+  } else buckets.privates.push({ host: b.host, port: b.port });
+}
+
+function classifyOrgHost(host: string, ctx: NetworkPlanContext, buckets: PlanBuckets): void {
+  const why = ctx.refusal?.(host) ?? null;
+  const listed = ctx.onList?.(host);
+  if (listed) {
+    buckets.onList.push({ host, appliesAt: listed });
+    return;
+  }
+  if (why !== null) buckets.unavailable.push(unavailableHostNote(host, why));
+  else if (ctx.outsideCeiling?.(host) === true) buckets.platform.push(host);
+  else buckets.org.push(host);
+  if (why === null && unattendedRules(ctx.unattended)) {
+    buckets.missingGrants.push(networkGrantKey(host));
+  }
+}
+
+function classifyDeviceHost(
+  b: ReportedHost,
+  run: NetworkRunState | null,
+  ctx: NetworkPlanContext,
+  buckets: PlanBuckets,
+): void {
+  if (ctx.offer === undefined) return;
+  const why = ctx.refusal?.(b.host) ?? null;
+  // relayer already made an invalid name an address; a wildcard is never asked
+  const listed = ctx.onList?.(b.host) ?? null;
+  if (b.host.startsWith("*.") || validateAllowHost(b.host).length > 0) {
+    buckets.address.push(b.host);
+  } else if (why !== null) buckets.unavailable.push(unavailableHostNote(b.host, why));
+  else if (ctx.deviceBlocks?.(b.host) === true) buckets.deviceOwn.push(b.host);
+  else if (listed !== null) buckets.onList.push({ host: b.host, appliesAt: listed });
+  else if (run?.taskGranted?.has(b.host)) buckets.taskIgnored.push(b.host);
+  else if (run?.refused.has(b.host)) buckets.refused.push(b.host);
+  else if (unattendedFails(ctx.unattended)) {
+    buckets.unattended.push(b.host);
+    buckets.missingGrants.push(networkGrantKey(b.host));
+  } else if (b.port !== undefined) buckets.candidates.push({ host: b.host, port: b.port });
+}
+
+function selectNetworkAsk(
+  buckets: PlanBuckets,
+  run: NetworkRunState | null,
+  ctx: NetworkPlanContext,
+  notes: string[],
+): { ask: { host: string; port: number }[]; offer: NetworkAskOffer | null } {
+  if (buckets.privates.length > 0) {
+    const names = buckets.privates.map((c) => c.host);
+    if (ctx.privateHostsFull === true) notes.push(privateHostsFullNote(names));
+    else if (run?.pending === true) notes.push(otherAskPendingNote(names));
+    else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
+    else return { ask: buckets.privates.slice(0, 1), offer: PRIVATE_ASK_OFFER };
+    return { ask: [], offer: null };
+  }
+  if (buckets.candidates.length > 0) {
+    const asked = buckets.candidates.slice(0, NETWORK_ASK_MAX_HOSTS);
+    const names = buckets.candidates.map((c) => c.host);
+    const offer = ctx.offer?.(asked.map((c) => c.host)) ?? null;
+    if (offer === null) {
+      for (const h of names) buckets.unavailable.push(unavailableHostNote(h, NO_OFFER_WHY));
+    } else if (run?.pending === true) notes.push(otherAskPendingNote(names));
+    else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
+    else return { ask: asked, offer };
+    return { ask: [], offer };
+  }
+  return { ask: [], offer: null };
+}
+
+function appendAddressNote(
+  address: readonly string[],
+  ctx: NetworkPlanContext,
+  notes: string[],
+): NetworkPlan["addressNote"] {
+  if (address.length === 0) return undefined;
+  const why = ctx.unattended != null ? ESCALATION_UNATTENDED_WHY : ctx.escalationRefusal;
+  const escalate = ctx.escalation === true && ctx.unattended == null;
+  notes.push(escalate ? addressEscalationNote(address) : addressLayerNote(address, why));
+  return escalate || why !== undefined ? "remedy" : "fact";
+}
+
 export function planNetworkAsk(
   blocked: readonly ReportedHost[],
   run: NetworkRunState | null,
   ctx: NetworkPlanContext,
 ): NetworkPlan {
-  const address: string[] = [];
-  const org: string[] = [];
-  const platform: string[] = [];
-  const refused: string[] = [];
-  const unattended: string[] = [];
-  const taskIgnored: string[] = [];
-  const candidates: { host: string; port: number }[] = [];
-  const privates: { host: string; port: number }[] = [];
-  const missingGrants: string[] = [];
-  const unavailable: string[] = [];
-  const onList: { host: string; appliesAt: NetworkAppliesAt }[] = [];
-  const deviceOwn: string[] = [];
+  const buckets: PlanBuckets = {
+    address: [],
+    org: [],
+    platform: [],
+    refused: [],
+    unattended: [],
+    taskIgnored: [],
+    candidates: [],
+    privates: [],
+    missingGrants: [],
+    unavailable: [],
+    onList: [],
+    deviceOwn: [],
+  };
   for (const b of hostsOf(blocked)) {
-    if (b.layer === "private") {
-      // a private address of a device with an owner: never metadata or a malformed name
-      if (validatePrivateHost(b.host).length > 0) continue;
-      if (run?.refused.has(b.host)) refused.push(b.host);
-      else if (unattendedFails(ctx.unattended) && !ctx.taskCoversPrivateHost?.(b.host)) {
-        unattended.push(b.host);
-        missingGrants.push(networkGrantKey(b.host));
-      } else privates.push({ host: b.host, port: b.port });
-    } else if (b.layer === "address") address.push(b.host);
-    else if (b.layer === "org") {
-      const why = ctx.refusal?.(b.host) ?? null;
-      const listed = ctx.onList?.(b.host);
-      if (listed) {
-        onList.push({ host: b.host, appliesAt: listed });
-        continue;
-      }
-      if (why !== null) unavailable.push(unavailableHostNote(b.host, why));
-      else if (ctx.outsideCeiling?.(b.host) === true) platform.push(b.host);
-      else org.push(b.host);
-      if (why === null && unattendedRules(ctx.unattended))
-        missingGrants.push(networkGrantKey(b.host));
-    } else if (b.layer === "device") {
-      if (ctx.offer === undefined) continue;
-      const why = ctx.refusal?.(b.host) ?? null;
-      // relayer already made an invalid name an address; a wildcard is never asked
-      const listed = ctx.onList?.(b.host) ?? null;
-      if (b.host.startsWith("*.") || validateAllowHost(b.host).length > 0) {
-        address.push(b.host);
-      } else if (why !== null) unavailable.push(unavailableHostNote(b.host, why));
-      else if (ctx.deviceBlocks?.(b.host) === true) deviceOwn.push(b.host);
-      else if (listed !== null) onList.push({ host: b.host, appliesAt: listed });
-      else if (run?.taskGranted?.has(b.host)) taskIgnored.push(b.host);
-      else if (run?.refused.has(b.host)) refused.push(b.host);
-      else if (unattendedFails(ctx.unattended)) {
-        unattended.push(b.host);
-        missingGrants.push(networkGrantKey(b.host));
-      } else if (b.port !== undefined) candidates.push({ host: b.host, port: b.port });
-    }
+    if (b.layer === "private") classifyPrivateHost(b, run, ctx, buckets);
+    else if (b.layer === "address") buckets.address.push(b.host);
+    else if (b.layer === "org") classifyOrgHost(b.host, ctx, buckets);
+    else if (b.layer === "device") classifyDeviceHost(b, run, ctx, buckets);
   }
   const notes: string[] = [];
-  if (refused.length > 0) notes.push(deniedNote(refused));
-  if (taskIgnored.length > 0) notes.push(taskGrantIgnoredNote(taskIgnored));
-  if (unattended.length > 0) notes.push(unattendedNetworkNote(unattended));
+  if (buckets.refused.length > 0) notes.push(deniedNote(buckets.refused));
+  if (buckets.taskIgnored.length > 0) notes.push(taskGrantIgnoredNote(buckets.taskIgnored));
+  if (buckets.unattended.length > 0) notes.push(unattendedNetworkNote(buckets.unattended));
   for (const at of ["next-command", "next-use", "files-reset"] as const) {
-    const hosts = onList.filter((o) => o.appliesAt === at).map((o) => o.host);
+    const hosts = buckets.onList.filter((o) => o.appliesAt === at).map((o) => o.host);
     if (hosts.length > 0) notes.push(onListNote(hosts, at));
   }
-  if (deviceOwn.length > 0) notes.push(deviceOwnBlockNote(deviceOwn));
-  let ask: { host: string; port: number }[] = [];
-  let offer: NetworkAskOffer | null = null;
-  if (privates.length > 0) {
-    const names = privates.map((c) => c.host);
-    if (ctx.privateHostsFull === true) notes.push(privateHostsFullNote(names));
-    else if (run?.pending === true) notes.push(otherAskPendingNote(names));
-    else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
-    else {
-      ask = privates.slice(0, 1);
-      offer = PRIVATE_ASK_OFFER;
-    }
-  } else if (candidates.length > 0) {
-    const asked = candidates.slice(0, NETWORK_ASK_MAX_HOSTS);
-    const names = candidates.map((c) => c.host);
-    offer = ctx.offer?.(asked.map((c) => c.host)) ?? null;
-    if (offer === null)
-      for (const h of names) unavailable.push(unavailableHostNote(h, NO_OFFER_WHY));
-    else if (run?.pending === true) notes.push(otherAskPendingNote(names));
-    else if ((run?.asks ?? 0) >= MAX_NETWORK_ASKS_PER_RUN) notes.push(tooManyNote(names));
-    else ask = asked;
-  }
-  notes.push(...unavailable);
-  if (org.length > 0) notes.push(orgLayerNote(org));
-  if (platform.length > 0) notes.push(platformCeilingNote(platform));
-  let addressNote: NetworkPlan["addressNote"];
-  if (address.length > 0) {
-    const why = ctx.unattended != null ? ESCALATION_UNATTENDED_WHY : ctx.escalationRefusal;
-    const escalate = ctx.escalation === true && ctx.unattended == null;
-    notes.push(escalate ? addressEscalationNote(address) : addressLayerNote(address, why));
-    addressNote = escalate || why !== undefined ? "remedy" : "fact";
-  }
+  if (buckets.deviceOwn.length > 0) notes.push(deviceOwnBlockNote(buckets.deviceOwn));
+  const { ask, offer } = selectNetworkAsk(buckets, run, ctx, notes);
+  notes.push(...buckets.unavailable);
+  if (buckets.org.length > 0) notes.push(orgLayerNote(buckets.org));
+  if (buckets.platform.length > 0) notes.push(platformCeilingNote(buckets.platform));
+  const addressNote = appendAddressNote(buckets.address, ctx, notes);
   return {
     ask,
     ...(ask.length > 0 && offer !== null && { offer }),
     notes,
-    missingGrants,
+    missingGrants: buckets.missingGrants,
     ...(addressNote !== undefined && { addressNote }),
   };
 }
 
 const NO_OFFER_WHY = "ask an administrator to review the public network policy";
+
+function approvedNetworkNote(granted: readonly string[], detail: ApprovalRecord["detail"]): string {
+  if (
+    detail === null ||
+    detail.kind === "loopback" ||
+    detail.kind === "site" ||
+    detail.class !== "private"
+  ) {
+    return historicalPublicNote(granted);
+  }
+  return detail.decisionSource !== undefined
+    ? privateRunGrantNote(granted, detail.decisionSource)
+    : privateRememberedNote(granted);
+}
 
 /**
  * A newly settled public ask describes the historical decision without granting access.
@@ -498,15 +568,8 @@ export function settledNetworkNotes(a: ApprovalRecord, hours: number): string[] 
       const granted = detail?.grantedHosts ?? asked;
       const rest = asked.filter((h) => !granted.includes(h));
       const notes: string[] = [];
-      const priv = detail !== null && detail.class === "private";
       if (granted.length > 0) {
-        notes.push(
-          priv
-            ? detail.decisionSource !== undefined
-              ? privateRunGrantNote(granted, detail.decisionSource)
-              : privateRememberedNote(granted)
-            : historicalPublicNote(granted),
-        );
+        notes.push(approvedNetworkNote(granted, detail));
       }
       if (rest.length > 0) notes.push(deniedNote(rest));
       return notes;

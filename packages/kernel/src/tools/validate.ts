@@ -46,6 +46,24 @@ interface SanitizeState {
  * `unevaluatedProperties` / `unevaluatedItems`（剥 patternProperties 会改变「已评估」集合）时，
  * 剥离可能收紧，调用方据 {@link SanitizeState} 放弃校验。
  */
+function mergePatternProperties(
+  src: Record<string, unknown>,
+  out: Record<string, unknown>,
+  state: SanitizeState,
+  nonPositive: boolean,
+): void {
+  const pp = src.patternProperties;
+  if (pp === null || typeof pp !== "object" || Array.isArray(pp)) return;
+  const subs = Object.values(pp).map((x) => sanitize(x, state, nonPositive));
+  if (subs.length === 0) return;
+  const ap = src.additionalProperties;
+  if (ap === false) {
+    out.additionalProperties = { anyOf: subs };
+  } else if (ap !== undefined && ap !== true) {
+    out.additionalProperties = { anyOf: [out.additionalProperties, ...subs] };
+  }
+}
+
 function sanitize(node: unknown, state: SanitizeState, nonPositive = false): unknown {
   if (Array.isArray(node)) return node.map((x) => sanitize(x, state, nonPositive));
   if (node === null || typeof node !== "object") return node;
@@ -66,15 +84,7 @@ function sanitize(node: unknown, state: SanitizeState, nonPositive = false): unk
       );
     } else out[k] = sanitize(v, state, childNeg);
   }
-  const pp = src.patternProperties;
-  if (pp !== null && typeof pp === "object" && !Array.isArray(pp)) {
-    const subs = Object.values(pp).map((x) => sanitize(x, state, nonPositive));
-    const ap = src.additionalProperties;
-    if (subs.length > 0 && ap === false) out.additionalProperties = { anyOf: subs };
-    else if (subs.length > 0 && ap !== undefined && ap !== true) {
-      out.additionalProperties = { anyOf: [out.additionalProperties, ...subs] };
-    }
-  }
+  mergePatternProperties(src, out, state, nonPositive);
   return out;
 }
 

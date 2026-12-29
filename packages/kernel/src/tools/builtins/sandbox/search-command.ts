@@ -58,6 +58,18 @@ export interface GrepCommandOptions {
  * file is always searched with grep: there is nothing to walk, and `grep -I` treats a binary file
  * as not matching where ripgrep would print a "binary file matches" line.
  */
+function grepModeFlags(mode: GrepCommandOptions["mode"], numbered: boolean): string[] {
+  if (mode === "files_with_matches") return ["-rlIE", "--null"];
+  if (mode === "count") return ["-rcHIE", "--null"];
+  return [numbered ? "-rnHIE" : "-rHIE", "--null"];
+}
+
+function rgModeFlags(mode: GrepCommandOptions["mode"], numbered: boolean): string[] {
+  if (mode === "files_with_matches") return ["-l"];
+  if (mode === "count") return ["-c"];
+  return [numbered ? "-n" : "-N", "--no-heading"];
+}
+
 export function grepCommand(o: GrepCommandOptions): string {
   const context =
     o.mode === "content"
@@ -68,12 +80,7 @@ export function grepCommand(o: GrepCommandOptions): string {
   const ignoreCase = o.ignoreCase ? ["-i"] : [];
   const tail = ["-e", shellQuote(o.pattern), "--", shellQuote(o.target)];
   // --null: a NUL instead of `:` after the file name, so names with newlines or colons parse
-  const grepMode =
-    o.mode === "files_with_matches"
-      ? ["-rlIE", "--null"]
-      : o.mode === "count"
-        ? ["-rcHIE", "--null"]
-        : [o.numbered ? "-rnHIE" : "-rHIE", "--null"];
+  const grepMode = grepModeFlags(o.mode, o.numbered);
   const grep = [
     "grep",
     ...grepMode,
@@ -85,12 +92,7 @@ export function grepCommand(o: GrepCommandOptions): string {
     ...tail,
   ].join(" ");
   if (!o.directory) return grep;
-  const rgMode =
-    o.mode === "files_with_matches"
-      ? ["-l"]
-      : o.mode === "count"
-        ? ["-c"]
-        : [o.numbered ? "-n" : "-N", "--no-heading"];
+  const rgMode = rgModeFlags(o.mode, o.numbered);
   const rg = [
     ...RG_BASE,
     "--color=never",

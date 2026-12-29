@@ -323,6 +323,160 @@ interface ManagedSeen {
  * decoding. Unavailable retained output moves nothing and, for a finished task, shows its labelled
  * finish summary, never invented bytes.
  */
+function unstartedTaskReason(task: BackgroundTaskRow): string {
+  if (task.status === "running") {
+    return task.launchState === "cancel-pending"
+      ? "[No output: the task was stopped while it was starting.]"
+      : "[The task is still starting; no output yet.]";
+  }
+  if (task.lostReason === "stop_unconfirmed") {
+    return "[No output: the device did not confirm the command's final state.]";
+  }
+  if (task.lostReason === "stop_confirmed") {
+    return "[No output: the device confirmed the command ended.]";
+  }
+  if (task.lostReason === "launch_unknown") {
+    return "[No output: whether the command started could not be confirmed.]";
+  }
+  if (task.status === "stopped" && task.instanceGeneration !== null) {
+    // dispatched (its instance recorded), then stopped by its operation revoke unconfirmed
+    return "[No output: the task was stopped before its start was confirmed.]";
+  }
+  return "[No output: the command never started.]";
+}
+
+async function waitForManagedTask(
+  env: TaskEnv,
+  ctx: BuiltinCallContext,
+  first: BackgroundTaskRow,
+  timeout: number | undefined,
+): Promise<BackgroundTaskRow> {
+  let task = first;
+  const wait = Math.max(
+    0,
+    Math.min(
+      timeout ?? TASK_OUTPUT_DEFAULT_TIMEOUT_MS,
+      TASK_OUTPUT_MAX_TIMEOUT_MS,
+      runTimeLeftMs(ctx.runDeadline),
+    ),
+  );
+  const until = Date.now() + wait;
+  while (task.status === "running" && Date.now() < until) {
+    let r: Awaited<ReturnType<typeof onManagedInstance<BackgroundFinish | null>>>;
+    try {
+      r = await onManagedInstance(
+        env.ifRunning,
+        task,
+        async (bg, h, ref, sig) => statusEnd(await commandStatus(bg, h, ref, sig)),
+        ctx.signal,
+      );
+    } catch (e) {
+      throw managedReadError(env, task, e);
+    }
+    if (r.kind !== "ran" || r.value !== null) break;
+    const left = until - Date.now();
+    if (left <= 0) break;
+    await sleep(Math.min(TASK_CHECK_INTERVAL_MS, left), undefined, { signal: ctx.signal });
+    task = (await env.store.get(task.id)) ?? task;
+  }
+  return task;
+}
+
+async function settleManagedEnd(
+  env: TaskEnv,
+  ctx: BuiltinCallContext,
+  t: BackgroundTaskRow,
+  cancelling: boolean,
+  end: { to: BackgroundFinish; lastLines: string } | null,
+): Promise<BackgroundTaskRow> {
+  if (end === null || t.status !== "running") return t;
+  if (!cancelling) return settle(env, t, end);
+  try {
+    return await env.tasks.stopper.stop(t, "revoked", ctx.signal, { reported: true });
+  } catch (e) {
+    // the owed stop stays with the poller; this read still answers
+    env.log?.warn("cannot settle a cancelled background task from TaskOutput", {
+      taskId: t.id,
+      err: e,
+    });
+    return (await env.store.get(t.id)) ?? t;
+  }
+}
+
+async function readManagedSnapshot(
+  env: TaskEnv,
+  cur: BackgroundTaskRow,
+  budget: number,
+  cancelling: boolean,
+  signal: AbortSignal,
+): Promise<Awaited<ReturnType<typeof onManagedInstance<ManagedSeen>>>> {
+  return onManagedInstance(
+    env.ifRunning,
+    cur,
+    async (bg, h, ref, sig): Promise<ManagedSeen> => {
+      // terminal collection is established before the metadata snapshot, never after it
+      const end = cur.status === "running" ? statusEnd(await commandStatus(bg, h, ref, sig)) : null;
+      let read: ManagedSeen["read"];
+      try {
+        read = await assembleTaskOutput(readerOf(bg, h, ref, sig), {
+          offset: cur.readOffset,
+          budget,
+          terminal: cur.status !== "running" || end !== null,
+          signal: sig,
+        });
+      } catch (e) {
+        if (!(e instanceof ManagedOutputUnavailableError)) throw e;
+        read = e;
+      }
+      // a cancellation's end is settled by the exact stop below, which reads its own tail
+      const lastLines =
+        end === null || cancelling ? "" : summaryLines(await lastLinesByRef(bg, h, ref, sig));
+      return { end, read, lastLines };
+    },
+    signal,
+  );
+}
+
+async function offlineEndedResult(
+  deps: SandboxToolDeps,
+  task: BackgroundTaskRow,
+): Promise<BuiltinResult> {
+  const summary = await finishSummary(deps, task);
+  return result(task, [
+    statusLine(task),
+    "[Output unavailable: the machine that ran this task is offline or was signed out, so its output cannot be read.]",
+    ...(summary === null
+      ? []
+      : [`Last lines recorded when the task finished (not new output):\n${summary}`]),
+    ...(await finishedMergeNotes(deps, task)),
+  ]);
+}
+
+async function retainedUnavailableResult(
+  deps: SandboxToolDeps,
+  env: TaskEnv,
+  ctx: BuiltinCallContext,
+  task: BackgroundTaskRow,
+  cancelling: boolean,
+  end: BackgroundFinish | null,
+  lastLines: string,
+  read: ManagedOutputUnavailableError,
+): Promise<BuiltinResult> {
+  const settled = await settleManagedEnd(
+    env,
+    ctx,
+    task,
+    cancelling,
+    end === null ? null : { to: end, lastLines },
+  );
+  const lines = [statusLine(settled), retainedUnavailableText(read)];
+  const summary = settled.status === "running" ? null : await finishSummary(deps, settled);
+  if (summary !== null) {
+    lines.push(`Last lines recorded when the task finished (not new output):\n${summary}`);
+  }
+  return result(settled, [...lines, ...(await finishedMergeNotes(deps, settled))]);
+}
+
 async function managedTaskOutput(
   deps: SandboxToolDeps,
   env: TaskEnv,
@@ -333,146 +487,53 @@ async function managedTaskOutput(
 ): Promise<BuiltinResult> {
   let task = first;
   if (task.executionRef === null) {
-    let why = "[No output: the command never started.]";
-    if (task.status === "running") {
-      why =
-        task.launchState === "cancel-pending"
-          ? "[No output: the task was stopped while it was starting.]"
-          : "[The task is still starting; no output yet.]";
-    } else if (task.lostReason === "stop_unconfirmed") {
-      why = "[No output: the device did not confirm the command's final state.]";
-    } else if (task.lostReason === "stop_confirmed") {
-      why = "[No output: the device confirmed the command ended.]";
-    } else if (task.lostReason === "launch_unknown") {
-      why = "[No output: whether the command started could not be confirmed.]";
-    } else if (task.status === "stopped" && task.instanceGeneration !== null) {
-      // dispatched (its instance recorded), then stopped by its operation revoke unconfirmed
-      why = "[No output: the task was stopped before its start was confirmed.]";
-    }
-    return result(task, [statusLine(task), why]);
+    return result(task, [statusLine(task), unstartedTaskReason(task)]);
   }
   try {
     exactRefOf(task);
   } catch (e) {
     throw managedReadError(env, task, e);
   }
-  const ifRunning = env.ifRunning;
   if (block && task.status === "running") {
-    const wait = Math.max(
-      0,
-      Math.min(
-        timeout ?? TASK_OUTPUT_DEFAULT_TIMEOUT_MS,
-        TASK_OUTPUT_MAX_TIMEOUT_MS,
-        runTimeLeftMs(ctx.runDeadline),
-      ),
-    );
-    const until = Date.now() + wait;
-    while (task.status === "running" && Date.now() < until) {
-      let r: Awaited<ReturnType<typeof onManagedInstance<BackgroundFinish | null>>>;
-      try {
-        r = await onManagedInstance(
-          ifRunning,
-          task,
-          async (bg, h, ref, sig) => statusEnd(await commandStatus(bg, h, ref, sig)),
-          ctx.signal,
-        );
-      } catch (e) {
-        throw managedReadError(env, task, e);
-      }
-      if (r.kind !== "ran" || r.value !== null) break;
-      const left = until - Date.now();
-      if (left <= 0) break;
-      await sleep(Math.min(TASK_CHECK_INTERVAL_MS, left), undefined, { signal: ctx.signal });
-      task = (await env.store.get(task.id)) ?? task;
-    }
+    task = await waitForManagedTask(env, ctx, task, timeout);
   }
   const budget = deps.config.get().tools.outputSpillChars;
   const cur = task;
   // A stop was asked for: the SDK status has no stopped state (an applied cancellation reads as an
   // exit), so the end is settled only by the provider's atomically claimed stop outcome.
   const cancelling = cur.launchState === "cancel-pending" || cur.cancelRequestedAt !== null;
-  const settleEnd = async (
-    t: BackgroundTaskRow,
-    end: { to: BackgroundFinish; lastLines: string } | null,
-  ): Promise<BackgroundTaskRow> => {
-    if (end === null || t.status !== "running") return t;
-    if (!cancelling) return settle(env, t, end);
-    try {
-      return await env.tasks.stopper.stop(t, "revoked", ctx.signal, { reported: true });
-    } catch (e) {
-      // the owed stop stays with the poller; this read still answers
-      env.log?.warn("cannot settle a cancelled background task from TaskOutput", {
-        taskId: t.id,
-        err: e,
-      });
-      return (await env.store.get(t.id)) ?? t;
-    }
-  };
   let seen: Awaited<ReturnType<typeof onManagedInstance<ManagedSeen>>>;
   try {
-    seen = await onManagedInstance(
-      ifRunning,
-      cur,
-      async (bg, h, ref, sig): Promise<ManagedSeen> => {
-        // terminal collection is established before the metadata snapshot, never after it
-        const end =
-          cur.status === "running" ? statusEnd(await commandStatus(bg, h, ref, sig)) : null;
-        let read: ManagedSeen["read"];
-        try {
-          read = await assembleTaskOutput(readerOf(bg, h, ref, sig), {
-            offset: cur.readOffset,
-            budget,
-            terminal: cur.status !== "running" || end !== null,
-            signal: sig,
-          });
-        } catch (e) {
-          if (!(e instanceof ManagedOutputUnavailableError)) throw e;
-          read = e;
-        }
-        // a cancellation's end is settled by the exact stop below, which reads its own tail
-        const lastLines =
-          end === null || cancelling ? "" : summaryLines(await lastLinesByRef(bg, h, ref, sig));
-        return { end, read, lastLines };
-      },
-      ctx.signal,
-    );
+    seen = await readManagedSnapshot(env, cur, budget, cancelling, ctx.signal);
   } catch (e) {
     if (isSandboxGoneError(e)) seen = { kind: "other_instance" };
     // an aborted call ends as aborted, never as an answer
     else if (ctx.signal.aborted) throw e;
     else if (task.status !== "running") {
       // an ended task's status stands when its device cannot be read (offline, signed out)
-      const summary = await finishSummary(deps, task);
-      return result(task, [
-        statusLine(task),
-        "[Output unavailable: the machine that ran this task is offline or was signed out, so its output cannot be read.]",
-        ...(summary === null
-          ? []
-          : [`Last lines recorded when the task finished (not new output):\n${summary}`]),
-        ...(await finishedMergeNotes(deps, task)),
-      ]);
+      return offlineEndedResult(deps, task);
     } else throw managedReadError(env, task, e);
   }
   if (seen.kind !== "ran") {
     if (task.status === "running") {
       const to = seen.kind === "not_running" ? notRunningAs(seen.status) : RECREATED;
-      task = await settleEnd(task, { to, lastLines: "" });
+      task = await settleManagedEnd(env, ctx, task, cancelling, { to, lastLines: "" });
     }
     return result(task, [statusLine(task), unavailableText(task, seen)]);
   }
   const { end, read, lastLines } = seen.value;
   if (read instanceof ManagedOutputUnavailableError) {
-    task = await settleEnd(task, end === null ? null : { to: end, lastLines });
-    const lines = [statusLine(task), retainedUnavailableText(read)];
-    const summary = task.status === "running" ? null : await finishSummary(deps, task);
-    if (summary !== null) {
-      lines.push(`Last lines recorded when the task finished (not new output):\n${summary}`);
-    }
-    return result(task, [...lines, ...(await finishedMergeNotes(deps, task))]);
+    return retainedUnavailableResult(deps, env, ctx, task, cancelling, end, lastLines, read);
   }
   const used = read.delivered.length;
   if (used > 0) await env.store.advanceOffset(task.id, read.nextOffset);
-  task = await settleEnd(task, end === null ? null : { to: end, lastLines });
+  task = await settleManagedEnd(
+    env,
+    ctx,
+    task,
+    cancelling,
+    end === null ? null : { to: end, lastLines },
+  );
   const parts: string[] = [];
   if (read.remaining > 0) {
     parts.push(

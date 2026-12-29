@@ -109,13 +109,7 @@ export function searchTools<T extends CatalogTool>(
     })
     .filter((x) => x.score > 0)
     .sort((a, b) =>
-      b.score !== a.score
-        ? b.score - a.score
-        : a.tool.key < b.tool.key
-          ? -1
-          : a.tool.key > b.tool.key
-            ? 1
-            : 0,
+      b.score !== a.score ? b.score - a.score : compareCodePoints(a.tool.key, b.tool.key),
     )
     .slice(0, limit)
     .map((x) => x.tool);
@@ -139,8 +133,14 @@ export function catalogLine(t: CatalogTool): string {
  * The catalog text: the header, then one line per tool sorted by key. It depends only on the tool
  * set, never on what is loaded (a stable cache prefix).
  */
+function compareCodePoints(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
 export function catalogText(tools: readonly CatalogTool[]): string {
-  const sorted = [...tools].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const sorted = [...tools].sort((a, b) => compareCodePoints(a.key, b.key));
   return [CATALOG_HEADER, ...sorted.map(catalogLine)].join("\n");
 }
 

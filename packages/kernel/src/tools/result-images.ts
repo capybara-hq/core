@@ -120,7 +120,9 @@ const decode = (data: string): Uint8Array => new Uint8Array(Buffer.from(data, "b
 /** The decoded size of base64 data, without decoding it. */
 export function base64Bytes(data: string): number {
   const s = data.replace(/\s/g, "");
-  const pad = s.endsWith("==") ? 2 : s.endsWith("=") ? 1 : 0;
+  let pad = 0;
+  if (s.endsWith("==")) pad = 2;
+  else if (s.endsWith("=")) pad = 1;
   return Math.max(0, Math.floor((s.length * 3) / 4) - pad);
 }
 
@@ -182,6 +184,81 @@ const isApiStorageUnavailable = (e: unknown): boolean =>
  * is still written). A copy stored before a crash that keeps the result from being written stays bound
  * and unreferenced until the conversation's purge (the same window as `Read`'s copies).
  */
+async function storeOneResultImage(
+  b: { type: "image"; data: string; mimeType?: unknown },
+  index: number,
+  state: { noStorage: boolean; texts: string[]; media: ToolResultMedia[] },
+  opts: {
+    toolKey: string;
+    store: StoreResultImage | undefined;
+    onError: ((err: unknown) => void) | undefined;
+    signal: AbortSignal | undefined;
+  },
+): Promise<void> {
+  const declared = typeof b.mimeType === "string" ? b.mimeType : "unknown";
+  const declaredSize = base64Bytes(b.data);
+  const notStored = (reason: NotStoredReason, size = declaredSize) =>
+    state.texts.push(resultImageNotStoredText(declared, size, reason));
+  if (index >= RESULT_IMAGES_MAX) {
+    notStored("count");
+    return;
+  }
+  if (declaredSize > MEDIA_LIMITS.imageBytes) {
+    notStored("size");
+    return;
+  }
+  if (state.noStorage || opts.store === undefined) {
+    // the head is enough to tell an image from another type, so that reason still wins
+    notStored(
+      sniffImage(decode(b.data.slice(0, SNIFF_BASE64_CHARS))) === null ? "type" : "storage",
+    );
+    return;
+  }
+  if (opts.signal?.aborted) {
+    notStored("stopped");
+    return;
+  }
+  const data = decode(b.data);
+  const size = data.byteLength;
+  const sniffed = sniffImage(data);
+  if (sniffed === null) {
+    notStored("type", size);
+    return;
+  }
+  const bad = await checkResultImage(data);
+  if (bad !== null) {
+    notStored(bad, size);
+    return;
+  }
+  if (opts.signal?.aborted) {
+    notStored("stopped", size);
+    return;
+  }
+  const name = resultImageName(opts.toolKey, state.media.length, sniffed.mediaType);
+  try {
+    const stored = await opts.store({ name, contentType: sniffed.mediaType, data });
+    if (!stored.ok) {
+      notStored("cap", size);
+      return;
+    }
+    state.media.push({
+      attachmentId: stored.attachmentId,
+      name,
+      mediaType: sniffed.mediaType,
+      size: stored.size,
+    });
+    state.texts.push(resultImageText(sniffed.mediaType, stored.size, sniffed, stored.attachmentId));
+  } catch (e) {
+    if (isApiStorageUnavailable(e)) {
+      state.noStorage = true;
+      notStored("storage", size);
+    } else {
+      opts.onError?.(e);
+      notStored("error", size);
+    }
+  }
+}
+
 export async function storeResultImages(
   result: unknown,
   toolKey: string,
@@ -193,72 +270,14 @@ export async function storeResultImages(
   if (!Array.isArray(content)) return undefined;
   const blocks = content.filter(isToolImageBlock);
   if (blocks.length === 0) return undefined;
-  const texts: string[] = [];
-  const media: ToolResultMedia[] = [];
-  let noStorage = store === undefined;
+  const state = {
+    noStorage: store === undefined,
+    texts: [] as string[],
+    media: [] as ToolResultMedia[],
+  };
+  const opts = { toolKey, store, onError, signal };
   for (const [i, b] of blocks.entries()) {
-    const declared = typeof b.mimeType === "string" ? b.mimeType : "unknown";
-    const declaredSize = base64Bytes(b.data);
-    const notStored = (reason: NotStoredReason, size = declaredSize) =>
-      texts.push(resultImageNotStoredText(declared, size, reason));
-    if (i >= RESULT_IMAGES_MAX) {
-      notStored("count");
-      continue;
-    }
-    if (declaredSize > MEDIA_LIMITS.imageBytes) {
-      notStored("size");
-      continue;
-    }
-    if (noStorage || store === undefined) {
-      // the head is enough to tell an image from another type, so that reason still wins
-      notStored(
-        sniffImage(decode(b.data.slice(0, SNIFF_BASE64_CHARS))) === null ? "type" : "storage",
-      );
-      continue;
-    }
-    if (signal?.aborted) {
-      notStored("stopped");
-      continue;
-    }
-    const data = decode(b.data);
-    const size = data.byteLength;
-    const sniffed = sniffImage(data);
-    if (sniffed === null) {
-      notStored("type", size);
-      continue;
-    }
-    const bad = await checkResultImage(data);
-    if (bad !== null) {
-      notStored(bad, size);
-      continue;
-    }
-    if (signal?.aborted) {
-      notStored("stopped", size);
-      continue;
-    }
-    const name = resultImageName(toolKey, media.length, sniffed.mediaType);
-    try {
-      const stored = await store({ name, contentType: sniffed.mediaType, data });
-      if (!stored.ok) {
-        notStored("cap", size);
-        continue;
-      }
-      media.push({
-        attachmentId: stored.attachmentId,
-        name,
-        mediaType: sniffed.mediaType,
-        size: stored.size,
-      });
-      texts.push(resultImageText(sniffed.mediaType, stored.size, sniffed, stored.attachmentId));
-    } catch (e) {
-      if (isApiStorageUnavailable(e)) {
-        noStorage = true;
-        notStored("storage", size);
-      } else {
-        onError?.(e);
-        notStored("error", size);
-      }
-    }
+    await storeOneResultImage(b, i, state, opts);
   }
-  return { texts, ...(media.length > 0 && { media }) };
+  return { texts: state.texts, ...(state.media.length > 0 && { media: state.media }) };
 }

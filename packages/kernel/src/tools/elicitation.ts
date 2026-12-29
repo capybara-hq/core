@@ -62,6 +62,75 @@ const str = (v: unknown): string | undefined =>
 
 type Field = InputForm["fields"][number];
 
+function stringFieldSchema(
+  at: string,
+  p: Record<string, unknown>,
+  notes: string[],
+): ParamSchema | string {
+  if (typeof p.minLength === "number" && p.minLength > 1) return `${at} uses minLength`;
+  if (Array.isArray(p.enum)) {
+    const values = p.enum.filter((x): x is string => typeof x === "string");
+    if (values.length !== p.enum.length || values.length === 0) {
+      return `${at} has a non-string enum`;
+    }
+    const names = Array.isArray(p.enumNames) ? p.enumNames : undefined;
+    if (names && names.length === values.length && names.every((n) => typeof n === "string")) {
+      notes.push(`Options: ${values.map((v, i) => `${v} = ${names[i]}`).join("; ")}.`);
+    }
+    return { type: "string", enum: values };
+  }
+  if (Array.isArray(p.oneOf)) {
+    const opts = p.oneOf.filter(
+      (o): o is { const: string; title?: unknown } => isObj(o) && typeof o.const === "string",
+    );
+    if (opts.length !== p.oneOf.length || opts.length === 0) {
+      return `${at} has unsupported oneOf`;
+    }
+    notes.push(
+      `Options: ${opts.map((o) => `${o.const} = ${str(o.title) ?? o.const}`).join("; ")}.`,
+    );
+    return { type: "string", enum: opts.map((o) => o.const) };
+  }
+  if (typeof p.format === "string") notes.push(`Format: ${p.format}.`);
+  return typeof p.maxLength === "number" && Number.isInteger(p.maxLength) && p.maxLength >= 0
+    ? { type: "string", maxLength: p.maxLength }
+    : { type: "string" };
+}
+
+function numberFieldSchema(p: Record<string, unknown>, type: "number" | "integer"): ParamSchema {
+  const s: { type: "number" | "integer"; minimum?: number; maximum?: number } = { type };
+  if (typeof p.minimum === "number" && Number.isFinite(p.minimum)) s.minimum = p.minimum;
+  if (typeof p.maximum === "number" && Number.isFinite(p.maximum)) s.maximum = p.maximum;
+  return s as ParamSchema;
+}
+
+function arrayFieldSchema(
+  at: string,
+  p: Record<string, unknown>,
+  notes: string[],
+): ParamSchema | string {
+  const items = isObj(p.items) ? p.items : undefined;
+  let values: string[] | undefined;
+  if (items && Array.isArray(items.enum)) {
+    values = items.enum.filter((x): x is string => typeof x === "string");
+    if (values.length !== items.enum.length) values = undefined;
+  } else if (items && Array.isArray(items.anyOf)) {
+    const opts = items.anyOf.filter(
+      (o): o is { const: string; title?: unknown } => isObj(o) && typeof o.const === "string",
+    );
+    if (opts.length === items.anyOf.length) {
+      values = opts.map((o) => o.const);
+      notes.push(
+        `Options: ${opts.map((o) => `${o.const} = ${str(o.title) ?? o.const}`).join("; ")}.`,
+      );
+    }
+  }
+  if (!values || values.length === 0) return `${at} is an array without string options`;
+  if (typeof p.minItems === "number" && p.minItems > 1) return `${at} uses minItems`;
+  if (typeof p.maxItems === "number" && p.maxItems < values.length) return `${at} uses maxItems`;
+  return { type: "string", enum: values };
+}
+
 /** 一个属性 → 表单字段；超出子集返回原因。 */
 function fieldFor(key: string, p: unknown, required: boolean): Field | string {
   const at = `field "${key}"`;
@@ -74,70 +143,22 @@ function fieldFor(key: string, p: unknown, required: boolean): Field | string {
   let multiSelect = false;
   switch (p.type) {
     case "string": {
-      if (typeof p.minLength === "number" && p.minLength > 1) return `${at} uses minLength`;
-      if (Array.isArray(p.enum)) {
-        const values = p.enum.filter((x): x is string => typeof x === "string");
-        if (values.length !== p.enum.length || values.length === 0)
-          return `${at} has a non-string enum`;
-        const names = Array.isArray(p.enumNames) ? p.enumNames : undefined;
-        if (names && names.length === values.length && names.every((n) => typeof n === "string")) {
-          notes.push(`Options: ${values.map((v, i) => `${v} = ${names[i]}`).join("; ")}.`);
-        }
-        schema = { type: "string", enum: values };
-      } else if (Array.isArray(p.oneOf)) {
-        const opts = p.oneOf.filter(
-          (o): o is { const: string; title?: unknown } => isObj(o) && typeof o.const === "string",
-        );
-        if (opts.length !== p.oneOf.length || opts.length === 0)
-          return `${at} has unsupported oneOf`;
-        notes.push(
-          `Options: ${opts.map((o) => `${o.const} = ${str(o.title) ?? o.const}`).join("; ")}.`,
-        );
-        schema = { type: "string", enum: opts.map((o) => o.const) };
-      } else {
-        if (typeof p.format === "string") notes.push(`Format: ${p.format}.`);
-        schema =
-          typeof p.maxLength === "number" && Number.isInteger(p.maxLength) && p.maxLength >= 0
-            ? { type: "string", maxLength: p.maxLength }
-            : { type: "string" };
-      }
+      const res = stringFieldSchema(at, p, notes);
+      if (typeof res === "string") return res;
+      schema = res;
       break;
     }
     case "boolean":
       schema = { type: "boolean" };
       break;
     case "number":
-    case "integer": {
-      const s: { type: "number" | "integer"; minimum?: number; maximum?: number } = {
-        type: p.type,
-      };
-      if (typeof p.minimum === "number" && Number.isFinite(p.minimum)) s.minimum = p.minimum;
-      if (typeof p.maximum === "number" && Number.isFinite(p.maximum)) s.maximum = p.maximum;
-      schema = s as ParamSchema;
+    case "integer":
+      schema = numberFieldSchema(p, p.type);
       break;
-    }
     case "array": {
-      const items = isObj(p.items) ? p.items : undefined;
-      let values: string[] | undefined;
-      if (items && Array.isArray(items.enum)) {
-        values = items.enum.filter((x): x is string => typeof x === "string");
-        if (values.length !== items.enum.length) values = undefined;
-      } else if (items && Array.isArray(items.anyOf)) {
-        const opts = items.anyOf.filter(
-          (o): o is { const: string; title?: unknown } => isObj(o) && typeof o.const === "string",
-        );
-        if (opts.length === items.anyOf.length) {
-          values = opts.map((o) => o.const);
-          notes.push(
-            `Options: ${opts.map((o) => `${o.const} = ${str(o.title) ?? o.const}`).join("; ")}.`,
-          );
-        }
-      }
-      if (!values || values.length === 0) return `${at} is an array without string options`;
-      if (typeof p.minItems === "number" && p.minItems > 1) return `${at} uses minItems`;
-      if (typeof p.maxItems === "number" && p.maxItems < values.length)
-        return `${at} uses maxItems`;
-      schema = { type: "string", enum: values };
+      const res = arrayFieldSchema(at, p, notes);
+      if (typeof res === "string") return res;
+      schema = res;
       multiSelect = true;
       break;
     }

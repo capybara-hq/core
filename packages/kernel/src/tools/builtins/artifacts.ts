@@ -84,6 +84,79 @@ export const REPEAT_TEXT = (name: string, prior: { name: string; artifactId: str
  * first's event (and record no file for it), making that file a repeat of the returned event.
  * No process state.
  */
+interface WrittenArtifact {
+  index: number;
+  artifactId: string;
+  idemKey?: string;
+  blob: BlobRow;
+}
+
+async function appendArtifactsWithRetry(
+  deliveries: NonNullable<ArtifactStoreDeps["deliveries"]>,
+  ctx: BuiltinCallContext,
+  files: readonly ArtifactFile[],
+  written: WrittenArtifact[],
+  hashes: readonly string[],
+  ensure: (i: number) => Promise<BlobRow>,
+): Promise<ConversationEvent[]> {
+  for (let attempt = 1; written.length > 0; attempt++) {
+    try {
+      return await deliveries.appendDelivered(
+        ctx.orgId,
+        ctx.conversationId,
+        written.map((w) => artifactEvent(ctx, files[w.index] as ArtifactFile, w, hashes)),
+        written.map((w) => {
+          const f = files[w.index] as ArtifactFile;
+          return {
+            id: w.artifactId,
+            blobId: w.blob.id,
+            name: f.name,
+            contentType: f.contentType,
+            size: f.data.byteLength,
+            origin: f.sourcePath.startsWith("generated/") ? "generated" : "delivered",
+            sourcePath: f.sourcePath,
+          };
+        }),
+      );
+    } catch (e) {
+      if (!(e instanceof DeliveryBlobGoneError) || attempt >= BLOB_ATTEMPTS) throw e;
+      // a deletion claimed the blob after it was ensured: ensure those bytes again
+      for (const w of written) {
+        if (w.blob.id === e.blobId) w.blob = await ensure(w.index);
+      }
+      ctx.signal.throwIfAborted();
+    }
+  }
+  return [];
+}
+
+function reconcileStoredArtifacts(
+  out: StoredArtifact[],
+  written: readonly WrittenArtifact[],
+  stored: readonly ConversationEvent[],
+  firstOf: readonly number[],
+): boolean {
+  // an event that is not the one generated (a parallel call appended the same key first): the
+  // file repeats that event
+  let fresh = false;
+  for (const [j, w] of written.entries()) {
+    const ev = stored[j];
+    const payload = ev?.type === "artifact_created" ? ev.payload : undefined;
+    if (payload === undefined || payload.artifactId === w.artifactId) {
+      fresh = true;
+      continue;
+    }
+    setRepeat(out, w.index, payload);
+  }
+  // a file equal to an earlier one of the call repeats whatever that one became
+  for (const [i, first] of firstOf.entries()) {
+    if (first === i) continue;
+    const prior = out[first] as StoredArtifact;
+    setRepeat(out, i, prior.repeatOf ?? prior);
+  }
+  return fresh;
+}
+
 export async function storeArtifacts(
   deps: ArtifactStoreDeps,
   ctx: BuiltinCallContext,
@@ -98,7 +171,7 @@ export async function storeArtifacts(
   /** Per input: the earlier input of the same call it repeats (with a run), else itself. */
   const firstOf = hashes.map((h, i) => (ctx.runId === undefined ? i : hashes.indexOf(h)));
   /** The inputs to write as events, in event order, with their generated ids and blobs. */
-  const written: { index: number; artifactId: string; idemKey?: string; blob: BlobRow }[] = [];
+  const written: WrittenArtifact[] = [];
   let stored: ConversationEvent[] = [];
   try {
     const deliveries = deps.deliveries;
@@ -137,57 +210,12 @@ export async function storeArtifacts(
     }
     // a call stopped while storing writes no event (its blobs are shared or the sweep's)
     ctx.signal.throwIfAborted();
-    for (let attempt = 1; written.length > 0; attempt++) {
-      try {
-        stored = await deliveries.appendDelivered(
-          ctx.orgId,
-          ctx.conversationId,
-          written.map((w) => artifactEvent(ctx, files[w.index] as ArtifactFile, w, hashes)),
-          written.map((w) => {
-            const f = files[w.index] as ArtifactFile;
-            return {
-              id: w.artifactId,
-              blobId: w.blob.id,
-              name: f.name,
-              contentType: f.contentType,
-              size: f.data.byteLength,
-              origin: f.sourcePath.startsWith("generated/") ? "generated" : "delivered",
-              sourcePath: f.sourcePath,
-            };
-          }),
-        );
-        break;
-      } catch (e) {
-        if (!(e instanceof DeliveryBlobGoneError) || attempt >= BLOB_ATTEMPTS) throw e;
-        // a deletion claimed the blob after it was ensured: ensure those bytes again
-        for (const w of written) {
-          if (w.blob.id === e.blobId) w.blob = await ensure(w.index);
-        }
-        ctx.signal.throwIfAborted();
-      }
-    }
+    stored = await appendArtifactsWithRetry(deliveries, ctx, files, written, hashes, ensure);
   } catch (e) {
     if (isStorageUnavailable(e)) throw new ToolError(NO_STORAGE);
     throw e;
   }
-  // an event that is not the one generated (a parallel call appended the same key first): the
-  // file repeats that event
-  let fresh = false;
-  for (const [j, w] of written.entries()) {
-    const ev = stored[j];
-    const payload = ev?.type === "artifact_created" ? ev.payload : undefined;
-    if (payload === undefined || payload.artifactId === w.artifactId) {
-      fresh = true;
-      continue;
-    }
-    setRepeat(out, w.index, payload);
-  }
-  // a file equal to an earlier one of the call repeats whatever that one became
-  for (const [i, first] of firstOf.entries()) {
-    if (first === i) continue;
-    const prior = out[first] as StoredArtifact;
-    setRepeat(out, i, prior.repeatOf ?? prior);
-  }
+  const fresh = reconcileStoredArtifacts(out, written, stored, firstOf);
   if (fresh) await deps.eventLog.publishChanged?.(ctx.conversationId, "files");
   return out;
 }

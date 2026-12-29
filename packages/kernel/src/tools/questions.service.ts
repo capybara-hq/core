@@ -251,12 +251,14 @@ export class QuestionsService {
     };
     const t = this.db.db;
     // the kernel's deadline: the tool's, bounded by the input timeout
-    const deadlineMs =
-      input.attempt === 0
-        ? 30 * 60_000
-        : watch === undefined
-          ? hours * 3_600_000
-          : Math.min(watch.deadlineMs, hours * 3_600_000);
+    let deadlineMs: number;
+    if (input.attempt === 0) {
+      deadlineMs = 30 * 60_000;
+    } else if (watch === undefined) {
+      deadlineMs = hours * 3_600_000;
+    } else {
+      deadlineMs = Math.min(watch.deadlineMs, hours * 3_600_000);
+    }
     if (watch !== undefined) {
       const existing = await t
         .selectFrom("questions")

@@ -147,15 +147,12 @@ const cut = (s: string) =>
  * change. Output is capped at {@link TOOL_VIEW_DIFF_MAX_LINES} lines (`truncated: true` beyond);
  * when either side is over 1 MB no hunks are computed and the counts come from comparing line sets.
  */
-export function lineDiff(before: string, after: string, context = 3): LineDiff {
-  const a = splitLines(before);
-  const b = splitLines(after);
-  if (
-    byteLength(before) > TOOL_VIEW_DIFF_MAX_BYTES ||
-    byteLength(after) > TOOL_VIEW_DIFF_MAX_BYTES
-  ) {
-    return { hunks: [], ...countOnly(a, b), truncated: true };
-  }
+type DiffOp = { kind: DiffLine["kind"]; ai: number; bi: number };
+
+function buildDiffOps(
+  a: readonly string[],
+  b: readonly string[],
+): { all: DiffOp[]; added: number; removed: number } {
   // common prefix and suffix first: most edits change one small region
   let pre = 0;
   while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
@@ -180,8 +177,7 @@ export function lineDiff(before: string, after: string, context = 3): LineDiff {
   ];
 
   // walk the script, keeping old / new line numbers for every operation
-  type Op = { kind: DiffLine["kind"]; ai: number; bi: number };
-  const all: Op[] = [];
+  const all: DiffOp[] = [];
   let ai = 0;
   let bi = 0;
   let added = 0;
@@ -199,18 +195,29 @@ export function lineDiff(before: string, after: string, context = 3): LineDiff {
       added++;
     }
   }
+  return { all, added, removed };
+}
 
+function groupHunkRanges(all: readonly DiffOp[], context: number): [number, number][] {
   // group changes into hunks: a change starts or extends a hunk when within 2 * context of the last
   const ranges: [number, number][] = [];
   for (let i = 0; i < all.length; i++) {
-    if ((all[i] as Op).kind === "ctx") continue;
+    if ((all[i] as DiffOp).kind === "ctx") continue;
     const start = Math.max(0, i - context);
     const end = Math.min(all.length, i + context + 1);
     const lastRange = ranges.at(-1);
     if (lastRange && start <= lastRange[1]) lastRange[1] = end;
     else ranges.push([start, end]);
   }
+  return ranges;
+}
 
+function emitHunks(
+  all: readonly DiffOp[],
+  ranges: readonly [number, number][],
+  a: readonly string[],
+  b: readonly string[],
+): { hunks: Hunk[]; truncated: boolean } {
   const hunks: Hunk[] = [];
   let emitted = 0;
   let textBytes = 0;
@@ -223,7 +230,7 @@ export function lineDiff(before: string, after: string, context = 3): LineDiff {
     const slice = all.slice(start, end);
     const room = TOOL_VIEW_DIFF_MAX_LINES - emitted;
     const lines: DiffLine[] = [];
-    let first: Op | undefined;
+    let first: DiffOp | undefined;
     for (const o of slice.length > room ? slice.slice(0, room) : slice) {
       const text = cut((o.kind === "add" ? b[o.bi] : a[o.ai]) as string);
       const size = byteLength(text);
@@ -243,6 +250,21 @@ export function lineDiff(before: string, after: string, context = 3): LineDiff {
     });
     emitted += lines.length;
   }
+  return { hunks, truncated };
+}
+
+export function lineDiff(before: string, after: string, context = 3): LineDiff {
+  const a = splitLines(before);
+  const b = splitLines(after);
+  if (
+    byteLength(before) > TOOL_VIEW_DIFF_MAX_BYTES ||
+    byteLength(after) > TOOL_VIEW_DIFF_MAX_BYTES
+  ) {
+    return { hunks: [], ...countOnly(a, b), truncated: true };
+  }
+  const { all, added, removed } = buildDiffOps(a, b);
+  const ranges = groupHunkRanges(all, context);
+  const { hunks, truncated } = emitHunks(all, ranges, a, b);
   return { hunks, added, removed, truncated };
 }
 

@@ -20,7 +20,11 @@ export async function recordToolSpecs(
   if (unique.size === 0) return;
   // 按指纹排序插入：并发事务插入同一批指纹时加锁顺序一致，不会互相死锁
   const rows = [...unique]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a], [b]) => {
+      if (a < b) return -1;
+      if (a > b) return 1;
+      return 0;
+    })
     .map(([hash, spec]) => {
       const text = JSON.stringify(spec);
       return { spec_hash: hash, spec: text, spec_text: text };

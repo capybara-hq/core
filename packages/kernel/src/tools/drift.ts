@@ -134,6 +134,64 @@ export function connectFailedMessage(e: unknown, redact: (s: string) => string):
  * 同名的后者丢弃；key 超长 / 含非法字符或定义不合规的工具
  * 照样入库但只能停用，并给出原因——一个坏工具不挡住整个连接器。名字不是非空字符串的无法入库，只报原因。
  */
+function parseConnectorToolRow(
+  slug: string,
+  raw: unknown,
+  seen: Set<string>,
+  issues: ToolIssue[],
+): SnapshotRow | null {
+  const s = isObj(raw) ? raw : {};
+  const name = s.name;
+  if (typeof name !== "string" || name === "" || name.length > 200) {
+    issues.push({
+      name: typeof name === "string" ? name.slice(0, 200) : String(name),
+      reason: "Tool name must be a non-empty string of at most 200 characters",
+    });
+    return null;
+  }
+  if (seen.has(name)) {
+    issues.push({ name, reason: "Duplicate tool name; only the first one is kept" });
+    return null;
+  }
+  seen.add(name);
+  const spec: ToolSpec = {
+    name,
+    description: typeof s.description === "string" ? s.description : "",
+    // Keep non-object inputSchema as-is (default null) so toolIssue still flags it during review.
+    inputSchema: isObj(s.inputSchema)
+      ? s.inputSchema
+      : ((s.inputSchema ?? null) as unknown as Record<string, unknown>),
+    ...(isObj(s.annotations) && { annotations: s.annotations as ToolAnnotations }),
+    // Opaque connector data (Ruling A21): stored in snapshot/fingerprint and returned on call; never sent to model.
+    ...(isObj(s.connectorData) && { connectorData: s.connectorData }),
+    ...displayFields(s),
+  };
+  let issue = toolKeyIssue(connectorToolKey(slug, name));
+  if (!issue && !isObj(s.inputSchema)) issue = "Tool inputSchema must be an object";
+  if (issue) issues.push({ name, reason: issue });
+  return { name, spec, specHash: specHash(spec), issue, source: "connector" };
+}
+
+function appendResourceTools(
+  slug: string,
+  seen: ReadonlySet<string>,
+  rows: SnapshotRow[],
+  issues: ToolIssue[],
+): void {
+  for (const spec of resourceToolSpecs()) {
+    if (seen.has(spec.name)) {
+      issues.push({
+        name: spec.name,
+        reason: `The connector has its own tool named ${spec.name}; the built-in resource tool is not added`,
+      });
+      continue;
+    }
+    const issue = toolKeyIssue(connectorToolKey(slug, spec.name));
+    if (issue) issues.push({ name: spec.name, reason: issue });
+    rows.push({ name: spec.name, spec, specHash: specHash(spec), issue, source: "resources" });
+  }
+}
+
 export function snapshot(
   slug: string,
   specs: unknown,
@@ -146,52 +204,11 @@ export function snapshot(
   }
   const seen = new Set<string>();
   for (const raw of specs) {
-    const s = isObj(raw) ? raw : {};
-    const name = s.name;
-    if (typeof name !== "string" || name === "" || name.length > 200) {
-      issues.push({
-        name: typeof name === "string" ? name.slice(0, 200) : String(name),
-        reason: "Tool name must be a non-empty string of at most 200 characters",
-      });
-      continue;
-    }
-    if (seen.has(name)) {
-      issues.push({ name, reason: "Duplicate tool name; only the first one is kept" });
-      continue;
-    }
-    seen.add(name);
-    const spec: ToolSpec = {
-      name,
-      description: typeof s.description === "string" ? s.description : "",
-      // 不是对象的 inputSchema 原样保留（缺省记 null）：存库后 toolIssue 仍能认出不合规，复核时拒绝批准
-      inputSchema: isObj(s.inputSchema)
-        ? s.inputSchema
-        : ((s.inputSchema ?? null) as unknown as Record<string, unknown>),
-      ...(isObj(s.annotations) && { annotations: s.annotations as ToolAnnotations }),
-      // 连接器的不透明数据（Ruling A21）：进快照与指纹，调用时交回连接器；不发给模型
-      ...(isObj(s.connectorData) && { connectorData: s.connectorData }),
-      ...displayFields(s),
-    };
-    let issue = toolKeyIssue(connectorToolKey(slug, name));
-    if (!issue && !isObj(s.inputSchema)) issue = "Tool inputSchema must be an object";
-    if (issue) issues.push({ name, reason: issue });
-    rows.push({ name, spec, specHash: specHash(spec), issue, source: "connector" });
+    const row = parseConnectorToolRow(slug, raw, seen, issues);
+    if (row !== null) rows.push(row);
   }
-  // 连接器支持 resources：补上 list_resources / read_resource；连接器自己的同名工具优先
-  if (resources) {
-    for (const spec of resourceToolSpecs()) {
-      if (seen.has(spec.name)) {
-        issues.push({
-          name: spec.name,
-          reason: `The connector has its own tool named ${spec.name}; the built-in resource tool is not added`,
-        });
-        continue;
-      }
-      const issue = toolKeyIssue(connectorToolKey(slug, spec.name));
-      if (issue) issues.push({ name: spec.name, reason: issue });
-      rows.push({ name: spec.name, spec, specHash: specHash(spec), issue, source: "resources" });
-    }
-  }
+  // When the connector supports resources, append list_resources / read_resource unless shadowed.
+  if (resources) appendResourceTools(slug, seen, rows, issues);
   return { rows, issues };
 }
 
@@ -232,6 +249,14 @@ function displayFields(s: Record<string, unknown>): Pick<ToolSpec, "title" | "ke
   )
     out.keyArgs = [...(s.keyArgs as string[])];
   return out;
+}
+
+function initialRowStatus(
+  r: SnapshotRow,
+  initial: boolean,
+): "disabled" | "enabled" | "pending_review" {
+  if (r.issue) return "disabled";
+  return initial ? "enabled" : "pending_review";
 }
 
 const displayOf = (spec: unknown): string => {
@@ -426,11 +451,7 @@ export class ToolDrift {
             name: r.name,
             spec: JSON.stringify(r.spec),
             spec_hash: r.specHash,
-            status: r.issue
-              ? ("disabled" as const)
-              : initial
-                ? ("enabled" as const)
-                : ("pending_review" as const),
+            status: initialRowStatus(r, initial),
             default_policy: policyFromAnnotations(r.spec.annotations),
             source: r.source,
             ...(initial && !r.issue && { reviewed_at: sql<Date>`now()` }),
@@ -443,77 +464,7 @@ export class ToolDrift {
     for (const r of rows) {
       const c = before.get(r.name);
       if (!c) continue;
-      const sameAsReviewed = r.specHash === c.spec_hash && r.source === c.source;
-      // An unreviewed tool has no approved definition to compare. Replace the current spec
-      // directly, keeping its pending-review or disabled state.
-      const replace = {
-        spec: JSON.stringify(r.spec),
-        spec_hash: r.specHash,
-        source: r.source,
-        pending_spec: null,
-        pending_spec_hash: null,
-        pending_source: null,
-        ...((c.policy_source === "derived" || c.source !== r.source) && {
-          default_policy:
-            app.template_tool_policies?.[r.name] ?? policyFromAnnotations(r.spec.annotations),
-          policy_source:
-            app.template_tool_policies?.[r.name] === undefined
-              ? ("derived" as const)
-              : ("template" as const),
-        }),
-      };
-      // 复核过的工具：新定义（含不合规的）只进 pending，`spec` 始终是上次复核通过的定义（复核对比的基准）；
-      // 不合规的新定义只能停用（approve 会因不合规被拒，reject 清掉）
-      const pending = sameAsReviewed
-        ? { pending_spec: null, pending_spec_hash: null, pending_source: null }
-        : {
-            pending_spec: JSON.stringify(r.spec),
-            pending_spec_hash: r.specHash,
-            pending_source: r.source,
-          };
-      const next = c.reviewed_at === null ? replace : pending;
-      const status = r.issue ? "disabled" : "pending_review";
-      let set: Record<string, unknown>;
-      if (c.missing_since !== null) {
-        // 消失后又出现：按新增处理（待复核）
-        set = { ...next, status, missing_since: null };
-        added.push(r.name);
-      } else {
-        const latestHash = c.pending_spec_hash ?? c.spec_hash;
-        const latestSource = c.pending_source ?? c.source;
-        if (r.specHash === latestHash && r.source === latestSource) {
-          // Only display-only fields (title / keyArgs) may differ under the same hash: take them
-          // into the latest definition silently (not drift, no review, no audit).
-          const pendingLatest = c.pending_spec_hash !== null;
-          if (displayOf(pendingLatest ? c.pending_spec : c.spec) !== displayOf(r.spec)) {
-            await t
-              .updateTable("connector_tools")
-              .set(
-                pendingLatest
-                  ? { pending_spec: JSON.stringify(r.spec) }
-                  : { spec: JSON.stringify(r.spec) },
-              )
-              .where("connector_id", "=", app.id)
-              .where("name", "=", r.name)
-              .execute();
-            // No audit row (the model sees nothing new), but leave a trace for operators.
-            this.log.info("connector tool display updated", {
-              event: "connector.tool_display_updated",
-              connectorId: app.id,
-              tool: r.name,
-            });
-          }
-          continue;
-        }
-        set = { ...next, status };
-        changed.push(r.name);
-      }
-      await t
-        .updateTable("connector_tools")
-        .set(set)
-        .where("connector_id", "=", app.id)
-        .where("name", "=", r.name)
-        .execute();
+      await this.reconcileExistingTool(t, app, r, c, added, changed);
     }
 
     const removed = current
@@ -554,6 +505,99 @@ export class ToolDrift {
       .where("id", "=", app.id)
       .execute();
     return { added: added.sort(), changed: changed.sort(), removed: removed.sort() };
+  }
+
+  private async reconcileExistingTool(
+    t: KernelDb["db"],
+    app: {
+      id: string;
+      template_tool_policies?: Record<string, "allow" | "ask" | "deny"> | null;
+    },
+    r: SnapshotRow,
+    c: {
+      spec: unknown;
+      spec_hash: string;
+      source: string;
+      pending_spec: unknown;
+      pending_spec_hash: string | null;
+      pending_source: string | null;
+      missing_since: Date | null;
+      policy_source: string;
+      reviewed_at: Date | null;
+    },
+    added: string[],
+    changed: string[],
+  ): Promise<void> {
+    const sameAsReviewed = r.specHash === c.spec_hash && r.source === c.source;
+    // An unreviewed tool has no approved definition to compare. Replace the current spec
+    // directly, keeping its pending-review or disabled state.
+    const replace = {
+      spec: JSON.stringify(r.spec),
+      spec_hash: r.specHash,
+      source: r.source,
+      pending_spec: null,
+      pending_spec_hash: null,
+      pending_source: null,
+      ...((c.policy_source === "derived" || c.source !== r.source) && {
+        default_policy:
+          app.template_tool_policies?.[r.name] ?? policyFromAnnotations(r.spec.annotations),
+        policy_source:
+          app.template_tool_policies?.[r.name] === undefined
+            ? ("derived" as const)
+            : ("template" as const),
+      }),
+    };
+    // Reviewed tools only stage new definitions in pending; `spec` stays the last approved baseline.
+    const pending = sameAsReviewed
+      ? { pending_spec: null, pending_spec_hash: null, pending_source: null }
+      : {
+          pending_spec: JSON.stringify(r.spec),
+          pending_spec_hash: r.specHash,
+          pending_source: r.source,
+        };
+    const next = c.reviewed_at === null ? replace : pending;
+    const status = r.issue ? "disabled" : "pending_review";
+    let set: Record<string, unknown>;
+    if (c.missing_since !== null) {
+      // Reappeared after going missing: treat as newly added (pending review).
+      set = { ...next, status, missing_since: null };
+      added.push(r.name);
+    } else {
+      const latestHash = c.pending_spec_hash ?? c.spec_hash;
+      const latestSource = c.pending_source ?? c.source;
+      if (r.specHash === latestHash && r.source === latestSource) {
+        // Only display-only fields (title / keyArgs) may differ under the same hash: take them
+        // into the latest definition silently (not drift, no review, no audit).
+        const pendingLatest = c.pending_spec_hash !== null;
+        if (displayOf(pendingLatest ? c.pending_spec : c.spec) !== displayOf(r.spec)) {
+          await t
+            .updateTable("connector_tools")
+            .set(
+              pendingLatest
+                ? { pending_spec: JSON.stringify(r.spec) }
+                : { spec: JSON.stringify(r.spec) },
+            )
+            .where("connector_id", "=", app.id)
+            .where("name", "=", r.name)
+            .execute();
+          // No audit row (the model sees nothing new), but leave a trace for operators.
+          this.log.info("connector tool display updated", {
+            event: "connector.tool_display_updated",
+            connectorId: app.id,
+            tool: r.name,
+          });
+        }
+        return;
+      }
+      set = { ...next, status };
+      changed.push(r.name);
+    }
+    await t
+      .updateTable("connector_tools")
+      .set(set)
+      .where("connector_id", "=", app.id)
+      .where("name", "=", r.name)
+      .execute();
   }
 
   /** Reconciles an unattended tool listing. Personal credentials require an acting account. */
