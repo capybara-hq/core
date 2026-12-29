@@ -26,8 +26,14 @@ vi.mock("../../src/extensions/isolated/revision.js", { spy: true });
 const name = "reload-store";
 let app: Awaited<ReturnType<typeof startKernelApp>>;
 let beforeAdmission: (() => void) | undefined;
-let onProbe: (() => Promise<void>) | undefined;
-const revoke = vi.fn();
+let onProbe: ReturnType<typeof armProbe> | undefined;
+
+// Previously published lanes can still receive revocations during a replacement probe.
+function armProbe(run: () => Promise<void>) {
+  const probe = { run, revoke: vi.fn() };
+  onProbe = probe;
+  return probe;
+}
 const cleanups: (() => Promise<unknown>)[] = [];
 
 // Another revision's approval changes the deployment epoch without revoking the store.
@@ -89,7 +95,7 @@ beforeAll(async () => {
         warmStatus: () => 1,
         prewarm: async () => true,
         activate() {},
-        revokeOrg: probe ? revoke : vi.fn(),
+        revokeOrg: probe?.revoke ?? vi.fn(),
         beginDrain: async () => {},
       } as never);
       options.storageGate?.bind(
@@ -100,7 +106,7 @@ beforeAll(async () => {
           const call = await options.authorize(undefined, { signal });
           if (!call) throw new Error("Storage probe refused");
           call.release();
-          await probe();
+          await probe.run();
         },
         () => ctx.config,
       );
@@ -205,10 +211,9 @@ it.each([
   let recheck: Promise<void> | undefined;
   const read = authorization.readIsolatedGrant;
   const grant = vi.spyOn(authorization, "readIsolatedGrant");
-  revoke.mockClear();
   // Clear the old instance's idle entry so the delayed read belongs to the candidate.
   host["isolatedGrants"].revoke({ plugin: name });
-  onProbe = async () => {
+  const { revoke } = armProbe(async () => {
     if (scenario === "unknown initial epoch") {
       // The cache schedules the check with a fresh epoch. Lose it before the host
       // callback runs and keep it unknown so equality alone cannot approve the read.
@@ -239,7 +244,7 @@ it.each([
       release.open();
       await recheck;
     }
-  };
+  });
   const unsubscribe = registry.onChange((plugin, change) => {
     if (plugin === name && change === "instance" && scenario === "published") release.open();
   });
@@ -296,6 +301,11 @@ it.each(admissionFailures)(
   async (scenario) => {
     const host = app.get(ExtensionHost);
     await host.converge();
+    let previous: ReturnType<typeof armProbe> | undefined;
+    if (scenario === "revoked after read") {
+      previous = armProbe(async () => {});
+      await host.reload(name);
+    }
     const epochs = host["grantEpoch"];
     // Observe setup commits first so an old cached epoch cannot supply the crossing.
     if (scenario === "two consecutive epoch crossings")
@@ -305,8 +315,8 @@ it.each(admissionFailures)(
     const admitted = vi.fn(async () => {});
     const decisions: boolean[] = [];
     let restoreGrant: (() => Promise<unknown>) | undefined;
-    revoke.mockClear();
-    onProbe = admitted;
+    const { revoke } = armProbe(admitted);
+    const admission = new AsyncLocalStorage<boolean>();
     beforeAdmission = () => {
       if (scenario === "two consecutive epoch crossings") {
         const crossEpoch: typeof read = async (db, scope) => {
@@ -319,45 +329,54 @@ it.each(admissionFailures)(
         grant.mockImplementationOnce(crossEpoch).mockImplementationOnce(crossEpoch);
         return;
       }
-      grant
-        .mockImplementationOnce(async (db, scope) => {
-          const withdraw = async () => {
-            const change = (state: "approved" | "revoked") =>
-              db
-                .updateTable("extension_revision_grants")
-                .set({ state })
-                .where("plugin", "=", name)
-                .where("state", "=", state === "approved" ? "revoked" : "approved")
-                .executeTakeFirstOrThrow();
-            await change("revoked");
-            restoreGrant = () => change("approved");
-            await epochs.refreshAfterCommit();
-          };
-          if (scenario === "denied") await withdraw();
-          const ok = await read(db, scope);
-          decisions.push(ok);
-          if (scenario === "revoked after read") await withdraw();
-          if (scenario === "expired") vi.spyOn(epochs, "fresh").mockReturnValue(undefined);
-          if (scenario === "stopping") host["stopping"] = true;
-          return ok;
-        })
-        .mockImplementationOnce(async (db, scope) => {
+      grant.mockImplementation(async (db, scope) => {
+        if (!admission.getStore()) return read(db, scope);
+        if (decisions.length) {
           const ok = await read(db, scope);
           decisions.push(ok);
           return ok;
-        });
+        }
+        const withdraw = async () => {
+          const change = (state: "approved" | "revoked") =>
+            db
+              .updateTable("extension_revision_grants")
+              .set({ state })
+              .where("plugin", "=", name)
+              .where("state", "=", state === "approved" ? "revoked" : "approved")
+              .executeTakeFirstOrThrow();
+          await change("revoked");
+          restoreGrant = () => change("approved");
+          await epochs.refreshAfterCommit();
+        };
+        if (scenario === "denied") await withdraw();
+        const ok = await read(db, scope);
+        decisions.push(ok);
+        if (scenario === "revoked after read") {
+          await withdraw();
+          // Recheck the published instance before the first candidate read returns.
+          await admission.exit(() => host.revalidateIsolatedInvocations());
+        }
+        if (scenario === "expired") vi.spyOn(epochs, "fresh").mockReturnValue(undefined);
+        if (scenario === "stopping") host["stopping"] = true;
+        return ok;
+      });
     };
     try {
-      await expect(host.reload(name).then((i) => i.generation)).rejects.toThrow("during backend");
+      await expect(
+        admission.run(true, () => host.reload(name)).then((i) => i.generation),
+      ).rejects.toThrow("during backend");
       expect(admitted).not.toHaveBeenCalled();
       expect(revoke).toHaveBeenCalledOnce();
       if (scenario === "two consecutive epoch crossings") expect(decisions).toEqual([true, true]);
-      else if (scenario === "revoked after read") expect(decisions).toEqual([true, false]);
-      else expect(decisions).toEqual([scenario !== "denied"]);
+      else if (scenario === "revoked after read") {
+        expect(previous?.revoke).toHaveBeenCalledOnce();
+        expect(decisions).toEqual([true, false]);
+      } else expect(decisions).toEqual([scenario !== "denied"]);
     } finally {
       if (scenario === "stopping") host["stopping"] = false;
       onProbe = undefined;
       beforeAdmission = undefined;
+      admission.disable();
       vi.restoreAllMocks();
       await restoreGrant?.();
     }
