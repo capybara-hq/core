@@ -168,7 +168,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     else if (t.input) {
       input = `<div class="r-kv">${t.input.map(([k, v]) => `<span class="r-kv-k">${esc(k)}</span><span class="r-kv-v">${esc(v)}</span>`).join("")}</div>`;
     }
-    if (input) parts.push(io("IN", input));
+    if (input) parts.push(io("输入", input));
     if (t.output) {
       const foot = [];
       if (t.exitCode !== undefined) foot.push(`<span data-part="tool-exit">退出码 ${t.exitCode}</span>`);
@@ -184,7 +184,7 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
         : "";
       parts.push(
         io(
-          "OUT",
+          "输出",
           `<pre class="r-tout">${esc(t.output)}</pre>${thumbs}${foot.length ? `<div class="r-tfoot">${foot.join("")}</div>` : ""}`,
         ),
       );

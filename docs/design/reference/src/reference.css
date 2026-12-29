@@ -2418,9 +2418,14 @@ div.r-textarea textarea {
   font-weight: 700;
 }
 .r-tio-b {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cb-space-2);
   min-width: 0;
   flex: 1;
 }
+/* Keep tool inputs on the grid when the key/value editor sets its own column layout. */
+.r-tio-b > .r-kv,
 .r-kv {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
