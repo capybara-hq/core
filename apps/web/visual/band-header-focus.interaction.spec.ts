@@ -5,7 +5,7 @@ test.use({ locale: "en", reducedMotion: "reduce" });
 
 for (const [width, height] of [
   [640, 356],
-  [1280, 713],
+  [1280, 356],
 ] as const) {
   for (const forcedColors of ["none", "active"] as const) {
     test(`band header keeps the Rename outline at ${width}px (forced colors ${forcedColors})`, async ({
@@ -57,6 +57,34 @@ for (const [width, height] of [
       expect(edge.outline).toBe("solid");
       expect(edge.extent).toBe(4);
       expect(edge.clearance).toBeGreaterThanOrEqual(edge.extent);
+
+      // Scroll body content behind the outline and return from the first body tab.
+      await page.keyboard.press("Tab");
+      await expect(body.getByRole("tab", { name: "Overview" })).toBeFocused();
+      await body.evaluate((el) => {
+        el.scrollTop = 260;
+      });
+      const scrolled = await layout();
+      expect(scrolled.bodyScroll).toEqual([0, 260]);
+      await page.keyboard.press("Shift+Tab");
+      await expect(rename).toBeFocused();
+      expect(await layout()).toEqual(scrolled);
+
+      // The solid middle of the bottom stroke must paint like the unobstructed top stroke.
+      const box = before.button;
+      if (!box) throw new Error("Missing Rename button");
+      const x = Math.floor(box.x + box.width / 2);
+      const stroke = (y: number) =>
+        page.screenshot({ clip: { x: x - 10, y, width: 20, height: 2 } });
+      const bottom = box.y + box.height;
+      expect(
+        await body.evaluate(
+          (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
+          { x, y: bottom + 3 },
+        ),
+      ).toBe(true);
+      const topStroke = await stroke(box.y - 4);
+      expect(await stroke(bottom + 2)).toEqual(topStroke);
     });
   }
 }

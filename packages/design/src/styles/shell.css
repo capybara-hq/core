@@ -480,6 +480,11 @@
     padding-bottom: var(--cb-space-1);
     margin-bottom: calc(-1 * var(--cb-space-1));
   }
+  /* Paint the actions above scrolling content. Raising the padded head itself would
+     intercept pointer events at the top of the body. */
+  .cb-template-head[data-band="true"] .cb-pageheader-actions {
+    z-index: 1;
+  }
 }
 /* One content width for every frame (spec §4.3). */
 .cb-template-head-frame[data-width="content"],
