@@ -1571,6 +1571,12 @@ export function decodeLocalObservationKernelFrame(message: Uint8Array, maxBytes:
 export function decodeLocalObservationMachineFrame(message: Uint8Array, maxBytes: number): LocalObservationMachineFrame;
 
 // @public
+export function decodeLocalRestartKernelFrame(wire: Uint8Array, maxBytes: number): LocalRestartKernelFrame;
+
+// @public
+export function decodeLocalRestartMachineFrame(wire: Uint8Array, maxBytes: number): LocalRestartMachineFrame;
+
+// @public
 export function decodeLocalSessionReadReplyFrame(bytes: Uint8Array, maxBytes: number): LocalSessionReadReply | undefined;
 
 // @public
@@ -2590,6 +2596,12 @@ export function encodeLocalObservationKernelFrame(frame: LocalObservationKernelF
 
 // @public
 export function encodeLocalObservationMachineFrame(frame: LocalObservationMachineFrame, maxBytes: number): Uint8Array;
+
+// @public
+export function encodeLocalRestartKernelFrame(value: unknown, maxBytes: number): Uint8Array;
+
+// @public
+export function encodeLocalRestartMachineFrame(value: unknown, maxBytes: number): Uint8Array;
 
 // @public
 export function encodeLocalSessionReadReplyFrame(value: unknown, maxBytes: number): Uint8Array | undefined;
@@ -4117,6 +4129,9 @@ export function isFileSystemGoneError(e: unknown): e is FileSystemGoneError;
 export function isIdentitySourceRefused(err: unknown): boolean;
 
 // @public
+export function isLocalRestartChallengeCurrent(challenge: LocalRestartChallenge, now: number): boolean;
+
+// @public
 export function isLoopbackGrantHost(host: string): boolean;
 
 // @public
@@ -4254,6 +4269,9 @@ export const LOCAL_OBSERVATION_TAG = 2;
 
 // @public
 export const LOCAL_OBSERVATION_VERSION = 1;
+
+// @public
+export const LOCAL_RESTART_MAX_FRAME_BYTES: number;
 
 // @public
 export const LOCAL_SESSION_READ_MAX_FRAME_BYTES: number;
@@ -4449,6 +4467,106 @@ export type LocalObservationMachineFrame = {
 
 // @public
 export function localObservationMaxRows(maxBytes: number): number;
+
+// @public
+export type LocalRestartChallenge = LocalRestartIdentity & {
+    type: "restart.challenge";
+    issuedAt: number;
+    deadline: number;
+} & ({
+    phase: "prepare";
+    work: LocalRestartWork;
+} | {
+    phase: "observe";
+    observedBootId: string;
+} | {
+    phase: "confirm";
+    observedBootId: string;
+    reviewId: string;
+} | {
+    phase: "deliver" | "finish";
+    observedBootId: string;
+    decisionId: string;
+    work: LocalRestartWork;
+});
+
+// @public
+export type LocalRestartEvidence = LocalRestartIdentity & ({
+    type: "restart.proof";
+    phase: "prepare";
+} | {
+    type: "restart.proof";
+    phase: "observe";
+    observedBootId: string;
+} | {
+    type: "restart.proof";
+    phase: "confirm";
+    observedBootId: string;
+    reviewId: string;
+} | ({
+    type: "restart.receipt";
+    observedBootId: string;
+    decisionId: string;
+    treeIds: readonly string[];
+} & ({
+    phase: "deliver";
+    status: "progress" | "complete";
+} | {
+    phase: "finish";
+    status: "finished";
+})));
+
+// @public
+export interface LocalRestartIdentity {
+    attempt: string;
+    bootId: string;
+    connectionId: string;
+    machineId: string;
+    nonce: string;
+    scope: LocalRestartScope;
+}
+
+// @public
+export type LocalRestartKernelFrame = LocalRestartChallenge | {
+    type: "restart.cancel";
+    scope: LocalRestartScope;
+    machineId: string;
+    connectionId: string;
+};
+
+// @public
+export type LocalRestartMachineFrame = (LocalRestartEvidence & {
+    proof: string;
+}) | {
+    type: "restart.refused";
+    attempt: string;
+    reason: "unavailable" | "expired" | "mismatch" | "busy";
+};
+
+// @public
+export function localRestartProofBytes(challenge: LocalRestartChallenge, evidence: LocalRestartEvidence, pin: string): Uint8Array;
+
+// @public
+export interface LocalRestartScope {
+    deviceId: string;
+    epoch: string;
+    expiresAt: number;
+    orgId: string;
+    ownerId: string;
+    scopeDigest: string;
+    sequence: number;
+    snapshotId: string;
+}
+
+// @public
+export interface LocalRestartWork {
+    digest: string;
+    entry: string;
+    generation: number;
+    placementId: string;
+    service: "local-agents.agents";
+    treeIds: readonly string[];
+}
 
 // @public
 export interface LocalSessionReadEcho extends LocalSessionReadLaunch {
@@ -5216,6 +5334,9 @@ export interface ObjectStore {
 
 // @public
 export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean;
+
+// @public
+export function offersLocalRestartV1(provider: string, frame: DialInMachineFrame): boolean;
 
 // @public
 export function offersLocalSessionReadV1(provider: string, frame: DialInMachineFrame): boolean;
