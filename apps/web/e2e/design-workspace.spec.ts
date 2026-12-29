@@ -1,4 +1,23 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+
+async function expectTouchEdges(control: Locator) {
+  // Wait for the responsive shell to settle before centering an item in its scrollport.
+  await control.scrollIntoViewIfNeeded();
+  await control.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await expect(control).toBeInViewport({ ratio: 1 });
+  await expect
+    .poll(() =>
+      control.evaluate((el) => {
+        const rect = el.getBoundingClientRect();
+        return [-21, 21].every((dy) =>
+          el.contains(
+            document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2 + dy),
+          ),
+        );
+      }),
+    )
+    .toBe(true);
+}
 
 async function openTemplate(page: Page, name: string, width: number) {
   await page.setViewportSize({ width, height: 800 });
@@ -373,6 +392,230 @@ test("compact page header retains one baseline under its scrolling tabs", async 
 for (const hasTouch of [false, true]) {
   test.describe(hasTouch ? "touch" : "mouse", () => {
     test.use({ hasTouch, reducedMotion: "reduce" });
+
+    test("the focused field stays visible when the form changes scroll containers", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 390);
+      const field = page.locator("main .cb-stepper input");
+      if (hasTouch) await field.tap();
+      else await field.click();
+      for (const width of [720, 1440, 390, 600, 599]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+          "data-cap-state",
+          width < 600 ? /size=compact/ : width <= 840 ? /size=medium/ : /size=expanded/,
+        );
+        await expect(field).toBeFocused();
+        await expect(field).toBeInViewport({ ratio: 1 });
+        await expect
+          .poll(() =>
+            field.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return [rect.top + 1, rect.bottom - 1].every(
+                (y) => document.elementFromPoint(rect.x + rect.width / 2, y) === el,
+              );
+            }),
+          )
+          .toBe(true);
+      }
+    });
+
+    test("the focused field stays visible for custom controls across scroll containers", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 390);
+      for (const role of ["combobox", "slider"] as const) {
+        const field = page.getByRole("main").getByRole(role).first();
+        await field.focus();
+        for (const width of [600, 390]) {
+          await page.setViewportSize({ width, height: 360 });
+          await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+            "data-cap-state",
+            width < 600 ? /size=compact/ : /size=medium/,
+          );
+          await expect(field).toBeFocused();
+          await expect
+            .poll(() =>
+              field.evaluate((el) => {
+                const rect = el.getBoundingClientRect();
+                return [rect.top + 1, rect.bottom - 1].every((y) =>
+                  el.contains(document.elementFromPoint(rect.left + rect.width / 2, y)),
+                );
+              }),
+            )
+            .toBe(true);
+        }
+      }
+    });
+
+    test("form fields preserve touch targets without stretching their visible borders", async ({
+      page,
+    }) => {
+      await openTemplate(page, "form", 320);
+      const fields = page.locator("main .cb-field :is(.cb-input, .cb-select, .cb-stepper)");
+      await expect(fields).toHaveCount(4);
+      for (const width of [320, 720, 1440]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator(".cb-shell").first()).toHaveAttribute(
+          "data-cap-state",
+          width < 600 ? /size=compact/ : width <= 840 ? /size=medium/ : /size=expanded/,
+        );
+        if (width >= 720) {
+          await expect(
+            page.locator("main .cb-pageheader-actions .cb-btn:not(.cb-icon-btn)").first(),
+          ).toHaveCSS("height", hasTouch ? "32px" : "28px");
+        }
+        if (hasTouch) {
+          await expect(page.locator("main .cb-slider-number")).toHaveCSS("height", "32px");
+        }
+        for (const field of await fields.all()) {
+          await expect(field).toHaveCSS("height", hasTouch ? "32px" : "28px");
+          if (!hasTouch) continue;
+          const target = field.locator("input");
+          if (await target.count()) {
+            await expect(target).toHaveCSS("font-size", "16px");
+            await expectTouchEdges(target);
+          } else {
+            await expectTouchEdges(field);
+          }
+        }
+      }
+    });
+
+    if (hasTouch) {
+      test("sheet header icon links stay square beside the close button", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto("/dev/ui/overlays/sheet");
+        const actions = page.locator(".cb-sheet-actions");
+        const link = actions.locator(".cb-sheet-open");
+        await expect(link).toBeVisible();
+        for (const width of [390, 720, 1440]) {
+          await page.setViewportSize({ width, height: 844 });
+          await expect(link).toHaveCSS("width", "44px");
+          await expect(link).toHaveCSS("height", "44px");
+          await expect(actions.getByRole("button")).toHaveCSS("height", "44px");
+        }
+      });
+
+      test("number fields keep the focus and disabled paint inside their touch area", async ({
+        page,
+      }) => {
+        await openTemplate(page, "form", 390);
+        const slider = page.locator("main .cb-slider-number");
+        const input = slider.locator("input");
+        await input.tap();
+        await expect(input).toBeFocused();
+        await expect(slider).not.toHaveCSS("box-shadow", "none");
+        await input.blur();
+        await input.evaluate((el: HTMLInputElement) => {
+          el.disabled = true;
+        });
+        await expect(input).toBeDisabled();
+        await expect(slider).toHaveCSS(
+          "background-color",
+          await page
+            .locator("main .cb-input[data-state=disabled]")
+            .evaluate((el) => getComputedStyle(el).backgroundColor),
+        );
+        await expect(input).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await expect(slider).toHaveCSS("height", "32px");
+        const controls = page.locator(
+          "main .cb-field :is(.cb-slider, .cb-slider-input, .cb-stepper-btn)",
+        );
+        await expect(controls).toHaveCount(4);
+        for (const control of await controls.all()) {
+          await expectTouchEdges(control);
+        }
+      });
+    }
+
+    for (const name of ["form", "wizard"]) {
+      test(`${name} keeps short Web actions on one line across the compact breakpoint`, async ({
+        page,
+      }) => {
+        await openTemplate(page, name, 320);
+        const actions = page.locator(".cb-actionrow").getByRole("button");
+        await expect(actions).toHaveCount(3);
+        for (const width of [320, 390, 599, 600, 720]) {
+          await page.setViewportSize({ width, height: 620 });
+          await expect
+            .poll(() =>
+              actions.evaluateAll((buttons, touch) => {
+                const rects = buttons.map((button) => button.getBoundingClientRect());
+                const offset = touch ? 21 : 12;
+                return (
+                  buttons.length === 3 &&
+                  buttons.every((button, i) => {
+                    const rect = rects[i];
+                    const prev = rects[i - 1];
+                    return (
+                      rect?.height === 28 &&
+                      rect.top === rects[0]?.top &&
+                      (!prev || prev.right < rect.left) &&
+                      [-offset, offset].every((dy) =>
+                        button.contains(
+                          document.elementFromPoint(
+                            rect.x + rect.width / 2,
+                            rect.y + rect.height / 2 + dy,
+                          ),
+                        ),
+                      )
+                    );
+                  })
+                );
+              }, hasTouch),
+            )
+            .toBe(true);
+        }
+      });
+    }
+
+    if (hasTouch) {
+      test("the inbox action bar leaves the full height of each touch target reachable", async ({
+        page,
+      }) => {
+        for (const width of [1440, 320]) {
+          await page.setViewportSize({ width, height: 800 });
+          await page.goto("/dev/ui/templates/inbox");
+          await expect(page.locator('[data-template="InboxPage"]')).toBeVisible();
+          await page.evaluate(() => document.fonts.ready);
+          const actions = page.locator(".cb-actionrow:visible").getByRole("button");
+          const row = page.locator(".cb-ld-row").nth(1);
+          if (width === 320) {
+            await row.tap();
+            const detail = page.locator('[data-part="detail-pane"]');
+            await expect(detail.getByText("doc.sign", { exact: true })).toBeVisible();
+            await expect(detail.getByText(/客户申请退款/)).toHaveCount(0);
+          }
+          await expect(actions).toHaveCount(3);
+          await expect
+            .poll(() =>
+              actions.evaluateAll(
+                (buttons) =>
+                  buttons.length === 3 &&
+                  buttons.every((button) => {
+                    const rect = button.getBoundingClientRect();
+                    return [-21, 21].every((dy) =>
+                      button.contains(
+                        document.elementFromPoint(
+                          rect.x + rect.width / 2,
+                          rect.y + rect.height / 2 + dy,
+                        ),
+                      ),
+                    );
+                  }),
+              ),
+            )
+            .toBe(true);
+          if (width === 320) {
+            await page.getByRole("button", { name: /^(返回|Back)$/ }).tap();
+            await expect(row).toBeVisible();
+            await expect(actions).toHaveCount(0);
+          }
+        }
+      });
+    }
 
     test("settings keeps Cancel and Save together and reachable across the compact breakpoint", async ({
       page,

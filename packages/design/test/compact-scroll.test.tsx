@@ -279,6 +279,180 @@ describe("useCompactScroll", () => {
     expect(seen).toEqual({ titleAway: false, barHidden: false });
   });
 
+  it.each([
+    { top: 50, height: 32, delta: -58 },
+    { top: 200, height: 32, delta: 0 },
+    { top: 700, height: 32, delta: 240 },
+    { top: 300, height: 600, delta: 192 },
+  ])(
+    "widening reveals the focused field at $top without moving a visible one",
+    ({ top, height, delta }) => {
+      const mm = matchMediaFor(390);
+      window.matchMedia = mm.matchMedia;
+      const p = page();
+      p.scroller.className = "cb-template";
+      const body = document.createElement("div");
+      body.className = "cb-body-content";
+      body.style.fontSize = "16px";
+      const input = document.createElement("textarea");
+      body.append(input);
+      p.scroller.append(body);
+      Object.defineProperty(body, "clientHeight", { value: 400 });
+      body.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+      input.getBoundingClientRect = () => new DOMRect(0, top, 300, height);
+      render(<Probe {...p.els} />);
+      input.focus();
+      body.scrollTop = 100;
+      act(() => mm.resize(720));
+      expect(document.activeElement).toBe(input);
+      expect(body.scrollTop).toBe(100 + delta);
+      p.scroller.remove();
+    },
+  );
+
+  it.each([
+    { role: "combobox", left: 0, delta: -38 },
+    { role: "slider", left: 0, delta: -38 },
+    { role: "textbox", left: 0, delta: -38 },
+    { role: "textbox", left: 320, delta: 0 },
+  ])("reveals a $role behind a sticky navigation at $left", ({ role, left, delta }) => {
+    const mm = matchMediaFor(390);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    body.style.fontSize = "16px";
+    const nav = document.createElement("nav");
+    nav.className = "cb-settings-nav";
+    nav.style.position = "sticky";
+    nav.getBoundingClientRect = () => new DOMRect(left, 100, 300, 40);
+    const tag = { textbox: "input", combobox: "button", slider: "div" };
+    const field = document.createElement(tag[role as keyof typeof tag]);
+    field.setAttribute("role", role);
+    field.tabIndex = 0;
+    field.getBoundingClientRect = () => new DOMRect(20, 110, 180, 32);
+    body.append(nav, field);
+    p.scroller.append(body);
+    Object.defineProperty(body, "clientHeight", { value: 400 });
+    body.getBoundingClientRect = () => new DOMRect(0, 100, 600, 400);
+    render(<Probe {...p.els} />);
+    field.focus();
+    body.scrollTop = 100;
+    act(() => mm.resize(720));
+    expect(document.activeElement).toBe(field);
+    expect(body.scrollTop).toBe(100 + delta);
+    p.scroller.remove();
+  });
+
+  it("reveals the focused input above the wrapped settings footer", () => {
+    window.matchMedia = matchMediaFor(390).matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.fontSize = "16px";
+    const group = document.createElement("div");
+    group.className = "cb-skeleton-group";
+    const input = document.createElement("input");
+    const footer = document.createElement("section");
+    footer.className = "cb-actionrow";
+    input.getBoundingClientRect = () => new DOMRect(0, 530, 200, 44);
+    footer.getBoundingClientRect = () => new DOMRect(0, 548, 390, 52);
+    group.append(input, footer);
+    p.scroller.append(group);
+    render(<Probe {...p.els} />);
+    input.focus();
+    expect(p.scroller.scrollTop).toBe(34);
+    p.scroller.remove();
+  });
+
+  it("reveals a field above the floating title when the compact scroll position returns", () => {
+    const mm = matchMediaFor(720);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.setProperty("--cb-float-row", "44px");
+    p.scroller.style.fontSize = "16px";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    const input = document.createElement("input");
+    body.append(input);
+    p.scroller.append(body);
+    p.scroller.scrollTop = 250;
+    input.getBoundingClientRect = () => new DOMRect(0, 260 - p.scroller.scrollTop, 200, 44);
+    render(<Probe {...p.els} />);
+    input.focus();
+    act(() => mm.resize(390));
+    expect(input.getBoundingClientRect().top).toBe(52);
+    expect(document.activeElement).toBe(input);
+    p.scroller.remove();
+  });
+
+  it("accounts for a header reflow after switching to the wider body", () => {
+    const mm = matchMediaFor(390);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    body.style.fontSize = "16px";
+    const input = document.createElement("input");
+    body.append(input);
+    p.scroller.append(body);
+    let bottom = 760;
+    Object.defineProperty(body, "clientHeight", { get: () => bottom - 126 });
+    body.getBoundingClientRect = () => new DOMRect(0, 126, 300, bottom - 126);
+    input.getBoundingClientRect = () => new DOMRect(0, 700 - body.scrollTop, 300, 44);
+    render(<Probe {...p.els} />);
+    input.focus();
+    let resize = () => {};
+    const disconnect = vi.fn();
+    const observe = vi.fn();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(cb: () => void) {
+          resize = cb;
+        }
+        observe = observe;
+        disconnect = disconnect;
+      },
+    );
+    try {
+      act(() => mm.resize(600));
+      expect(body.scrollTop).toBe(0);
+      expect(observe).toHaveBeenCalledWith(body);
+      bottom = 739;
+      resize();
+      expect(body.scrollTop).toBe(13);
+      input.blur();
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    p.scroller.remove();
+  });
+
+  it("does not scroll on wide mount or when the page title changes", () => {
+    window.matchMedia = matchMediaFor(720).matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    const input = document.createElement("input");
+    body.append(input);
+    p.scroller.append(body);
+    Object.defineProperty(body, "clientHeight", { value: 400 });
+    body.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+    input.getBoundingClientRect = () => new DOMRect(0, 700, 300, 32);
+    input.focus();
+    const { rerender } = render(<Probe {...p.els} />);
+    expect(body.scrollTop).toBe(0);
+    body.scrollTop = 40;
+    rerender(<Probe {...p.els} title={null} />);
+    expect(body.scrollTop).toBe(40);
+    p.scroller.remove();
+  });
+
   it("a scroller that goes away while compact resets both", () => {
     window.matchMedia = matchMediaFor(390).matchMedia;
     const p = page();

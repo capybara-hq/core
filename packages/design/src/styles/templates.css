@@ -2177,12 +2177,25 @@ a.cb-object-name:hover {
   }
 }
 
-/* Browser settings retain the desktop action order. Keep a full hit area in flow
+/* A 40px desktop bar clips touch targets. Reserve the border in addition to the
+   full hit height, including for the inbox's decision buttons. */
+@media (min-width: 600px) and (pointer: coarse),
+  (min-width: 600px) and (any-pointer: coarse) and (not (any-pointer: fine)) {
+  :root:not([data-shell]) .cb-template .cb-actionrow:not([data-consent]) {
+    min-height: calc(var(--cb-touch-hit) + 1px);
+  }
+}
+
+/* Browser forms retain the desktop action order. Keep a full hit area in flow
    for each wrapped line, including above the compact keyboard inset. */
 @media not all and (min-width: 600px), (pointer: coarse),
   (any-pointer: coarse) and (not (any-pointer: fine)) {
   :root:not([data-shell])
-    .cb-template[data-template="SettingsPage"]
+    .cb-template:is(
+      [data-template="SettingsPage"],
+      [data-template="FormPage"],
+      [data-template="WizardPage"]
+    )
     .cb-actionrow:not([data-consent]) {
     height: auto;
     padding-block: var(--cb-space-1)
