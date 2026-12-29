@@ -16,7 +16,7 @@ import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
 import { BOOT_UUID_RE, TOKEN_RE } from "./host-launcher/records.js";
-import { nextMutation } from "./placement-mutation.js";
+import { exitBytes, nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
 import { serviceCodeRoot } from "./supervisor/types.js";
 
@@ -28,7 +28,7 @@ const MAX_PLACEMENT = 1_200_000;
 const MAX_LAUNCH = 256 * 1024;
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 
-interface RestartWork {
+export interface RestartWork {
   readonly service: string;
   readonly machineId: string;
   readonly placementId: string;
@@ -42,6 +42,9 @@ interface RestartWork {
 
 /** Local to the device journal. Never return even the fingerprint to the platform. */
 export interface RestartCandidate extends RestartWork {
+  readonly placementIdentity: string;
+  readonly launcherIdentity: string;
+  readonly exitDigest: string;
   readonly fingerprint: string;
 }
 
@@ -110,6 +113,7 @@ function readRecord(root: string, directory: string, limit: number) {
     return {
       // A same-content replacement is a different record. A mount's dev
       // number, unlike a persisted inode, need not survive a reboot.
+      text,
       identity: [st.ino.toString(), st.ctimeNs.toString(), text],
       value,
       verify() {
@@ -173,7 +177,7 @@ function validateWork(w: RestartWork): RestartWork {
   };
 }
 
-function matchPlacement(value: unknown, w: RestartWork) {
+function matchWork(value: unknown, w: RestartWork) {
   const b = record(value, [
     "mutation",
     "machineId",
@@ -191,7 +195,6 @@ function matchPlacement(value: unknown, w: RestartWork) {
     "retiredMachineId",
     "retiredBootId",
   ]);
-  nextMutation(b.mutation);
   requireEvidence(
     b.machineId === w.machineId && b.placementId === w.placementId && b.generation === w.generation,
   );
@@ -216,9 +219,16 @@ function matchPlacement(value: unknown, w: RestartWork) {
     pending.size + stopped.length <= LOCAL_AGENT_PLACEMENT_TREE_LIMIT &&
       !stopped.some((id) => pending.has(id)),
   );
+  return b;
+}
+
+function matchPlacement(value: unknown, w: RestartWork) {
+  const b = matchWork(value, w);
+  // Reserve one write for exit and another for a separately authorized finish.
+  nextMutation(nextMutation(b.mutation));
   const { token } = record(b.launch, ["token"]);
   requireEvidence(typeof token === "string" && TOKEN_RE.test(token));
-  return token;
+  return { token, exitDigest: hash(exitBytes(b)) };
 }
 
 function validPid(pid: unknown): pid is number {
@@ -302,20 +312,109 @@ export function inspectRestartEvidence(input: Inspection): RestartCandidate | un
       requireEvidence(input.prepared === undefined && current === w.bootId);
     else requireEvidence(input.phase === "capture" && current !== w.bootId);
     const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
-    const token = matchPlacement(placement.value, w);
+    const { token, exitDigest } = matchPlacement(placement.value, w);
     const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
     matchLauncher(host.value, w, input.deviceDir, token);
     noReceipts(input.deviceDir, w);
     placement.verify();
     host.verify();
-    const fingerprint = hash(
-      JSON.stringify(["local-restart-v1", placement.identity, host.identity]),
+    const candidate = projection(
+      w,
+      hash(JSON.stringify(placement.identity)),
+      hash(JSON.stringify(host.identity)),
+      exitDigest,
     );
-    if (input.phase === "capture") {
-      requireEvidence(input.prepared.fingerprint === fingerprint);
-      requireEvidence(JSON.stringify(validateWork(input.prepared)) === JSON.stringify(w));
+    if (input.phase === "capture")
+      requireEvidence(JSON.stringify(input.prepared) === JSON.stringify(candidate));
+    return candidate;
+  } catch {
+    return undefined;
+  }
+}
+
+function projection(
+  w: RestartWork,
+  placementIdentity: string,
+  launcherIdentity: string,
+  exitDigest: string,
+) {
+  const fields = { ...w, placementIdentity, launcherIdentity, exitDigest };
+  return Object.freeze({
+    ...fields,
+    fingerprint: hash(JSON.stringify(["local-restart-v2", fields])),
+  });
+}
+
+/** Canonical private data only. Structural validation never grants authority. */
+export function validateRestartCandidate(value: RestartCandidate) {
+  const { placementIdentity, launcherIdentity, exitDigest } = value;
+  for (const id of [placementIdentity, launcherIdentity, exitDigest])
+    requireEvidence(typeof id === "string" && /^[a-f0-9]{64}$/.test(id));
+  const candidate = projection(
+    validateWork(value),
+    placementIdentity,
+    launcherIdentity,
+    exitDigest,
+  );
+  requireEvidence(JSON.stringify(candidate) === JSON.stringify(value));
+  return candidate;
+}
+
+function absentLauncher(stateDir: string) {
+  requireEvidence(realpathSync.native(stateDir) === stateDir);
+  const ancestor = checkedDirectory(dirname(stateDir), false);
+  const root = checkedDirectory(stateDir, true);
+  const dir = join(stateDir, HOST_RECORD_DIR_NAME);
+  const child = checkedDirectory(dir, true);
+  const file = join(dir, `${SERVICE}.json`);
+  requireEvidence(!lstatSync(file, { throwIfNoEntry: false }));
+  return () => {
+    requireEvidence(
+      realpathSync.native(stateDir) === stateDir &&
+        ancestor === checkedDirectory(dirname(stateDir), false) &&
+        root === checkedDirectory(stateDir, true) &&
+        child === checkedDirectory(dir, true) &&
+        !lstatSync(file, { throwIfNoEntry: false }),
+    );
+  };
+}
+
+/** Under service serialization, compare only a captured projection. The original
+ * launcher case is an intermediate cleanup checkpoint, never a completed exit.
+ * The caller separately checks occupancy, scope, and journal durability.
+ */
+export function inspectRestartExit(
+  input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId"> & {
+    candidate: RestartCandidate;
+    observedBootId: string;
+    launcher?: "original";
+  },
+): string | undefined {
+  try {
+    requireEvidence(input.platform === "darwin");
+    const machineDir = machineDirOfConnection(input.stateDir);
+    requireEvidence(input.deviceDir === deviceDir(machineDir, basename(input.stateDir)));
+    const c = validateRestartCandidate(input.candidate);
+    const current = boot(input.currentBootId);
+    requireEvidence(current !== c.bootId && current === input.observedBootId);
+    const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
+    requireEvidence(hash(placement.text) === c.exitDigest);
+    const exited = matchWork(placement.value, c);
+    requireEvidence(exited.launch === "exited" && exited.mutation !== undefined);
+    nextMutation(exited.mutation);
+    let verify: () => void;
+    if (input.launcher === "original") {
+      const host = readRecord(input.stateDir, HOST_RECORD_DIR_NAME, MAX_LAUNCH);
+      requireEvidence(hash(JSON.stringify(host.identity)) === c.launcherIdentity);
+      verify = host.verify;
+    } else {
+      requireEvidence(input.launcher === undefined);
+      verify = absentLauncher(input.stateDir);
     }
-    return Object.freeze({ ...w, fingerprint });
+    noReceipts(input.deviceDir, c);
+    placement.verify();
+    verify();
+    return hash(JSON.stringify(placement.identity));
   } catch {
     return undefined;
   }

@@ -20,7 +20,11 @@ import {
   writePrivate,
 } from "../state.js";
 import { BOOT_UUID_RE } from "./host-launcher/records.js";
-import { inspectRestartEvidence, type RestartCandidate } from "./restart-evidence.js";
+import {
+  inspectRestartEvidence,
+  type RestartCandidate,
+  type RestartWork,
+} from "./restart-evidence.js";
 
 const fileName = "restart-journal.json";
 const format = "local-restart-journal-v1";
@@ -254,7 +258,7 @@ function successor(old: Journal, next: Base, time: number) {
  * under service serialization. No control frame can prepare a journal yet.
  */
 export function prepareRestartEvidence(
-  input: Source & { scope: RestartScope; expected: Omit<RestartCandidate, "fingerprint"> },
+  input: Source & { scope: RestartScope; expected: RestartWork },
 ) {
   return update(input, ({ existing, enrollment, time }) => {
     const base = { scope: scopeOf(input.scope, input.cred), enrollment };
