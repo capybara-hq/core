@@ -719,6 +719,52 @@ a.cb-sidebar-section-label:is(:hover, :focus-visible) {
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
+@media (pointer: fine) {
+  .cb-sidebar-group-head,
+  .cb-sidebar-row,
+  .cb-sidebar-more {
+    height: 34px;
+    border-radius: var(--cb-radius-control-prominent);
+  }
+  .cb-sidebar-group-head:has([aria-expanded="true"]) {
+    margin-bottom: calc(var(--cb-space-1) / 2);
+  }
+  .cb-sidebar-group-rows .cb-sidebar-more {
+    padding-inline-start: var(--cb-space-4);
+  }
+  .cb-sidebar-row .cb-sidebar-label {
+    font-size: var(--cb-type-body-size);
+    line-height: 18px;
+  }
+  .cb-sidebar-unread .cb-sidebar-label {
+    font-weight: 500;
+  }
+  .cb-sidebar-row-menu .cb-icon {
+    width: 13px;
+    height: 13px;
+  }
+  /* Paint behind the dots without resizing the timestamp slot or the focus ring. */
+  .cb-sidebar-row-menu:hover,
+  .cb-sidebar-row-menu[data-state="open"] {
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+    color: var(--cb-ink);
+  }
+  .cb-sidebar-row-menu:hover::before,
+  .cb-sidebar-row-menu[data-state="open"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 22px;
+    height: 22px;
+    z-index: -1;
+    background: var(--cb-selected);
+    border-radius: var(--cb-radius-control-default);
+    pointer-events: none;
+  }
+}
 .cb-sidebar-hint {
   margin: 0;
   padding: 0 var(--cb-pad-default-x);

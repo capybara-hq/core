@@ -126,6 +126,24 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
     Object.assign({}, ...ruleOf(sel, at).map((r) => r.decls)) as Record<string, string>;
   const WIDE = "(min-width: 600px)";
 
+  it("aligns the desktop list and keeps the menu target larger than its highlight", () => {
+    const mouse = "(pointer: fine)";
+    for (const row of [".cb-sidebar-group-head", ".cb-sidebar-row", ".cb-sidebar-more"]) {
+      expect(declsOf(row, mouse).height).toBe("34px");
+    }
+    expect(declsOf(".cb-sidebar-row-menu")).toMatchObject({
+      "min-width": "var(--cb-row-default)",
+      height: "var(--cb-control-default)",
+    });
+    for (const state of [":hover", '[data-state="open"]']) {
+      expect(declsOf(`.cb-sidebar-row-menu${state}::before`, mouse)).toMatchObject({
+        width: "22px",
+        height: "22px",
+        position: "absolute",
+      });
+    }
+  });
+
   // check:tokens enforces 4.5:1 for muted on the sidebar in both themes.
   it.each([
     ".cb-sidebar-kbd",

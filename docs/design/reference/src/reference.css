@@ -953,12 +953,16 @@ div.r-textarea textarea {
   color: var(--cb-ink);
   font-weight: 600;
 }
+.r-group-head,
+.r-conv-row,
+.r-conv-more {
+  height: 34px;
+  border-radius: var(--cb-radius-control-prominent);
+}
 .r-group-head {
   display: flex;
   align-items: center;
-  height: var(--cb-row-default);
   padding-inline: var(--cb-space-1);
-  border-radius: var(--cb-radius-md);
 }
 .r-group-head[data-state~="hover"] {
   background: color-mix(in srgb, var(--cb-hover) 70%, var(--cb-sidebar));
@@ -979,9 +983,7 @@ div.r-textarea textarea {
   width: 14px;
   color: var(--cb-muted);
 }
-.r-group-head + .r-conv-row {
-  margin-top: var(--cb-space-1);
-}
+.r-group-head + :is(.r-conv-row, .r-conv-more),
 .r-conv-row + :is(.r-conv-row, .r-conv-more) {
   margin-top: calc(var(--cb-space-1) / 2);
 }
@@ -1006,9 +1008,7 @@ div.r-textarea textarea {
   display: flex;
   align-items: center;
   gap: var(--cb-space-1);
-  height: var(--cb-space-8);
   padding: 0 var(--cb-space-1) 0 var(--cb-space-4);
-  border-radius: var(--cb-radius-md);
 }
 .r-conv-row[data-current="true"] {
   background: var(--cb-sidebar-active);
@@ -1050,22 +1050,59 @@ div.r-textarea textarea {
 .r-conv {
   flex: 1;
   height: 100%;
+  font-size: var(--cb-type-body-size);
+  line-height: 18px;
 }
 .r-row-menu {
   flex: none;
   display: inline-grid;
   place-items: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
+  min-width: var(--cb-row-default);
+  height: var(--cb-control-default);
+  padding: 0 var(--cb-space-1);
   border: 0;
   border-radius: var(--cb-radius-sm);
   background: transparent;
   color: var(--cb-muted);
 }
+.r-row-menu > * {
+  grid-area: 1 / 1;
+}
+.r-row-menu .cb-icon {
+  width: 13px;
+  height: 13px;
+  visibility: hidden;
+}
+.r-conv-row:is([data-state], :hover, :focus-within) .r-row-menu .cb-icon,
+.r-row-menu[data-state="open"] .cb-icon {
+  visibility: visible;
+}
+.r-conv-row:is([data-state], :hover, :focus-within) .r-location-time,
+.r-row-menu[data-state="open"] .r-location-time {
+  visibility: hidden;
+}
+.r-row-menu:is(:hover, [data-state="open"]) {
+  position: relative;
+  isolation: isolate;
+  color: var(--cb-ink);
+}
+.r-row-menu:is(:hover, [data-state="open"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 22px;
+  height: 22px;
+  z-index: -1;
+  background: var(--cb-selected);
+  border-radius: var(--cb-radius-control-default);
+}
+.r-group > .r-conv-more {
+  padding-inline-start: var(--cb-space-4);
+}
 .r-conv-more {
+  flex: none;
   width: 100%;
-  height: 26px;
   padding: 0 var(--cb-pad-dense-x);
   border: 0;
   background: transparent;
