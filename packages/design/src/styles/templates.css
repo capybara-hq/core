@@ -860,6 +860,31 @@
 .cb-status-page-action {
   margin-top: 12px;
 }
+.cb-status-page[data-standalone] {
+  padding-block: clamp(48px, 16vh, 144px) 24px;
+  text-wrap: balance;
+}
+.cb-status-page[data-standalone] .cb-status-page-action {
+  max-width: 100%;
+  margin-block-start: 4px;
+}
+.cb-status-page[data-standalone] .cb-btn {
+  position: relative;
+  min-width: 64px;
+  max-width: 100%;
+  height: auto;
+  min-height: 28px;
+  margin-block: 8px;
+  padding: 3px 12px;
+  font-size: 13px;
+  line-height: 20px;
+}
+/* Extend the hit area into the reserved margins for a 44px target. */
+.cb-status-page[data-standalone] .cb-btn::after {
+  content: "";
+  position: absolute;
+  inset: -9px -1px;
+}
 /* Actions stacked full width on compact (responsive system spec §3.5): a StatusPage's actions one
    under another, an OnboardingPage step's action on its own line under the step's text. */
 @media not all and (min-width: 600px) {

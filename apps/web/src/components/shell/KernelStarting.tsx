@@ -41,7 +41,7 @@ export function KernelStarting() {
   };
   return (
     <StatusPage
-      header={{ path: [{ label: "~" }], title: t("starting") }}
+      header={{ path: [], title: t("starting"), titleHidden: true }}
       kind="maintenance"
       title={t("starting")}
       description={gaveUp ? t("startingStill") : t("startingDescription")}

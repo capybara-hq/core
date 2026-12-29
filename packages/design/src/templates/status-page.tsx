@@ -35,11 +35,13 @@ export function StatusPage({
   ask?: string;
 }) {
   const t = useDesignT();
+  // Before the shell loads there is no path or title row. The status itself owns the h1.
+  const standalone = kind === "maintenance" && header.titleHidden && header.path.length === 0;
   return (
     <TemplateFrame template="StatusPage" data-kind={kind}>
-      <TemplateHead header={header} statsInHead />
+      {standalone ? null : <TemplateHead header={header} statsInHead />}
       <Body layout="single" width="content">
-        <div className="cb-status-page">
+        <div className="cb-status-page" data-standalone={standalone || undefined}>
           <Logo scale={3} tone="muted" />
           {kind === "no-access" || kind === "desktop-only" ? (
             <span className="cb-status-lock" data-part="status-lock" aria-hidden="true">
@@ -50,7 +52,9 @@ export function StatusPage({
               {CODE[kind]}
             </Text>
           )}
-          <Text variant="h2">{title}</Text>
+          <Text variant="h2" as={standalone ? "h1" : "h2"}>
+            {title}
+          </Text>
           <Text tone="muted">{description}</Text>
           {need !== undefined ? (
             <span className="cb-status-need" data-part="status-need">
@@ -60,7 +64,7 @@ export function StatusPage({
           {ask !== undefined ? <Text tone="muted">{ask}</Text> : null}
           {action ? (
             // Stacked full width on compact (responsive system spec §3.5)
-            <div className="cb-status-page-action" data-stack="true">
+            <div className="cb-status-page-action" data-stack={standalone ? undefined : "true"}>
               {action}
             </div>
           ) : null}
