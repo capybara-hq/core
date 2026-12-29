@@ -71,7 +71,7 @@ export async function seedRestartWork(
      (id,org_id,device_id,account_id,conversation_id,kind,placement_id,tree_id,turn_id,scope,dispatched_at,decision,closed_at)
      VALUES (${`dispatch-${tree}`},${orgId},${deviceId},${accountId},${chat},'message',${placementId},${tree},
        ${`message-${tree}`},${JSON.stringify(scope)}::jsonb,'2026-12-01 01:02:03.456789+00',
-       '{"launch":true,"outcome":"accepted"}',clock_timestamp())`.execute(db);
+       '{"launch":true,"outcome":"accepted"}','2026-12-01 01:02:04.456789+00')`.execute(db);
     await sql`INSERT INTO capybara.device_local_launches
      (org_id,device_id,account_id,machine_id,epoch,conversation_id,instance_id,service,digest,placement_id,tree_id,
       binding_id,mode_id,mode_revision,host_consent_id,host_consent_revision,service_consent_id,service_consent_revision,
