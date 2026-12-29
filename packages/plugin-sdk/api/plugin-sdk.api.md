@@ -2198,6 +2198,12 @@ export type DialInKernelFrame = DebtChallenge
     maxFrameBytes: number;
     binaryStreamData?: true;
     localObservationV1?: true;
+    localSessionReadV1?: true;
+}
+/** Read or check on this connection only, after session read negotiation. */
+| {
+    type: "local-session-read";
+    body: LocalSessionReadRequest;
 }
 /**
 * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
@@ -2266,6 +2272,11 @@ export type DialInMachineFrame = DebtReceipt | {
     ok: true;
     proof: "reboot";
     bootId: string;
+}
+/** Connection-local registration or reply. Never forward to a provider or store as an RPC result. */
+| {
+    type: "local-session-read";
+    body: LocalSessionReadReply;
 }
 /** The answer to the kernel's `req` with the same `id`. */
 | {
@@ -4228,6 +4239,9 @@ export const LOCAL_OBSERVATION_TAG = 2;
 export const LOCAL_OBSERVATION_VERSION = 1;
 
 // @public
+export const LOCAL_SESSION_READ_MAX_FRAME_BYTES: number;
+
+// @public
 export type LocalAgentKind = "claude" | "codex" | "agy" | "copilot" | "qwen" | "kimi";
 
 // @public
@@ -4418,6 +4432,65 @@ export type LocalObservationMachineFrame = {
 
 // @public
 export function localObservationMaxRows(maxBytes: number): number;
+
+// @public
+export interface LocalSessionReadEcho extends LocalSessionReadLaunch {
+    requestId: string;
+    treeId: string;
+    turnId: string | null;
+}
+
+// @public
+export interface LocalSessionReadLaunch {
+    launchId: string;
+    placementId: string;
+    readConnectionId: string;
+}
+
+// @public
+export interface LocalSessionReadReady extends LocalSessionReadLaunch {
+    digest: string;
+    kind: "ready";
+}
+
+// @public
+export type LocalSessionReadReply = LocalSessionReadReady | (LocalSessionReadEcho & {
+    kind: "result";
+    revision: string | null;
+} & ({
+    method: "readLocalCommands";
+    observation: LocalCommandCatalogObservation;
+} | {
+    method: "readLocalGoal";
+    observation: LocalGoalObservation;
+})) | (LocalSessionReadEcho & {
+    kind: "checked";
+    method: "readLocalCommands" | "readLocalGoal";
+    revision: string;
+    current: boolean;
+});
+
+// @public
+export type LocalSessionReadRequest = LocalSessionReadEcho & TargetLaunch & {
+    method: "readLocalCommands" | "readLocalGoal";
+    digest: string;
+    orgId: string;
+    accountId: string;
+    deviceId: string;
+    conversationId: string;
+    modeDigest: string;
+    root: string;
+    cwd: string;
+    model: string | null;
+    effort: string | null;
+    expiresAt: number;
+    remainingMs: number;
+} & ({
+    kind: "read";
+} | {
+    kind: "check";
+    revision: string;
+});
 
 // @public
 export interface LocalTargetReadCall extends ConversationTargetCall {
@@ -4641,6 +4714,9 @@ export type MarketplaceSource = {
 
 // @public
 export function matchesFilter(filter: EventFilter, facts: Record<string, TriggerFactValue>): boolean;
+
+// @public
+export function matchesLocalSessionReadReply(request: LocalSessionReadRequest, reply: LocalSessionReadReply): boolean;
 
 // @public
 export function matchesNetworkRule(grant: unknown, destination: unknown): boolean;
@@ -5118,6 +5194,9 @@ export interface ObjectStore {
 export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean;
 
 // @public
+export function offersLocalSessionReadV1(provider: string, frame: DialInMachineFrame): boolean;
+
+// @public
 export function oklabL(hex: string): number;
 
 // @public
@@ -5354,6 +5433,15 @@ export function parseLocalGoalAction(value: unknown): LocalGoalAction | undefine
 
 // @public
 export function parseLocalGoalObservation(value: unknown): LocalGoalObservation | undefined;
+
+// @public
+export function parseLocalSessionReadReady(value: unknown): LocalSessionReadReady | undefined;
+
+// @public
+export function parseLocalSessionReadReply(value: unknown): LocalSessionReadReply | undefined;
+
+// @public
+export function parseLocalSessionReadRequest(value: unknown): LocalSessionReadRequest | undefined;
 
 // @public
 export function parseLowerCeiling(value: unknown): LowerCeiling;

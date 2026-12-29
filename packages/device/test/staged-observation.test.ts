@@ -7,6 +7,8 @@ import {
   encodeLocalObservationKernelFrame,
   encodeLocalObservationMachineFrame,
   offersLocalObservationV1,
+  offersLocalSessionReadV1,
+  parseDialInKernelFrame,
   parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
 import type { DeviceHello } from "@capybara-hq/plugin-sdk/device-protocol";
@@ -134,6 +136,62 @@ function open(
     send: (bytes: Uint8Array) => connect.mock.calls[0]?.[0].trySend(bytes),
   };
 }
+
+it("never inherits a session read offer from a report", () => {
+  const hello: DeviceHello = { ...body };
+  // Simulate a runtime report carrying a transport flag outside the DeviceFeature union.
+  Reflect.set(hello, "features", ["hostServices", "localSessionReadV1"]);
+  const opened = open({ hello });
+  expect(offersLocalSessionReadV1("device-local", opened.hello)).toBe(false);
+  expect(offersLocalObservationV1("device-local", opened.hello)).toBe(true);
+  expect(hello.features).toContain("localSessionReadV1");
+});
+
+it("refuses unsolicited session read acceptance before admission", () => {
+  const { wire, served, session, connect } = open();
+  wire.ready({ localSessionReadV1: true, localObservationV1: true });
+  expect(wire.close).toHaveBeenCalledWith(4400, expect.any(String));
+  expect(served.ready()).toBeUndefined();
+  expect(session.admitted).toBeFalsy();
+  expect(connect).not.toHaveBeenCalled();
+});
+
+it("does not dispatch session reads on an observation-only connection", () => {
+  const { wire, receive } = open();
+  wire.ready();
+  const frame = {
+    type: "local-session-read",
+    body: {
+      kind: "read",
+      requestId: randomUUID(),
+      method: "readLocalGoal",
+      launchId: randomUUID(),
+      readConnectionId: randomUUID(),
+      placementId: randomUUID(),
+      digest: `sha256:${"a".repeat(64)}`,
+      orgId: "org",
+      accountId: "account",
+      deviceId: "device",
+      conversationId: "conversation",
+      treeId,
+      turnId: null,
+      agent: "codex",
+      mode: "read-only",
+      modeDigest: "b".repeat(64),
+      root: "/work",
+      cwd: "/work",
+      model: null,
+      effort: null,
+      expiresAt: Date.now() + 5000,
+      remainingMs: 5000,
+    },
+  };
+  expect(parseDialInKernelFrame(JSON.stringify(frame), 1024)).toEqual(frame);
+  wire.receive(frame);
+  expect(wire.close).toHaveBeenCalledWith(4400, "Error: Session reads not negotiated");
+  expect(receive).not.toHaveBeenCalled();
+  expect(wire.sent).toHaveLength(2);
+});
 
 it("offers on a copy and negotiates independently of binary stream data", () => {
   const { wire, hello, connect, receive, send } = open();
@@ -353,7 +411,7 @@ it("bounds valid bursts and rate limits malformed traffic before decoding", () =
   }
 });
 
-it("round trips eight challenge fragments and a stop over a real loopback socket", async () => {
+async function loopback(run: (client: WebSocket, gateway: WebSocket) => Promise<void>) {
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   await once(server, "listening");
   const address = server.address();
@@ -363,6 +421,29 @@ it("round trips eight challenge fragments and a stop over a real loopback socket
   try {
     await once(client, "open");
     const [gateway] = (await accepted) as [WebSocket];
+    await run(client, gateway);
+  } finally {
+    client.terminate();
+    for (const peer of server.clients) peer.terminate();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+it("rejects invalid UTF-8 text before the device receives a message", async () => {
+  await loopback(async (client, gateway) => {
+    const message = vi.fn();
+    client.on("message", message);
+    const error = once(client, "error");
+    const closed = once(gateway, "close");
+    gateway.send(Buffer.from([0xff]), { binary: false });
+    expect((await error)[0]).toMatchObject({ code: "WS_ERR_INVALID_UTF8" });
+    expect((await closed)[0]).toBe(1007);
+    expect(message).not.toHaveBeenCalled();
+  });
+});
+
+it("round trips eight challenge fragments and a stop over a real loopback socket", async () => {
+  await loopback(async (client, gateway) => {
     const hello = once(gateway, "message");
     const stop = vi.fn(() => client.close());
     const closed = once(gateway, "close");
@@ -452,9 +533,5 @@ it("round trips eight challenge fragments and a stop over a real loopback socket
     });
     expect(returned).toEqual(selected);
     expect(session.pending.size).toBe(0);
-  } finally {
-    client.terminate();
-    for (const peer of server.clients) peer.terminate();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
+  });
 });

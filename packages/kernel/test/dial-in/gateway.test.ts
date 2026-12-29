@@ -10,6 +10,7 @@ import {
   encodeDialInStreamData,
   encodeLocalObservationMachineFrame,
   parseDialInKernelFrame,
+  parseDialInMachineFrame,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
 import {
@@ -30,6 +31,7 @@ import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { DialInAccess } from "../../src/dial-in/access.js";
+import { DeviceConnection } from "../../src/dial-in/gateway/connection.js";
 import { DialInGateway } from "../../src/dial-in/gateway.js";
 import {
   deviceLeaseKey,
@@ -387,6 +389,51 @@ describe("protocol 10 admission", () => {
       },
     };
   }
+  it("rejects unsolicited session read replies before provider or reply dispatch", async () => {
+    const f = await fixture("device-local");
+    const store = vi.spyOn(DeviceConnection.prototype, "store");
+    try {
+      const c = await f.dial({
+        ...body,
+        features: ["hostServices", "localObservationV1", "localSessionReadV1"],
+      });
+      const ready = await c.frame();
+      expect(ready).toMatchObject({ type: "ready", localObservationV1: true });
+      expect(ready).not.toHaveProperty("localSessionReadV1");
+      const text = JSON.stringify({
+        type: "local-session-read",
+        body: {
+          kind: "ready",
+          placementId: randomUUID(),
+          launchId: randomUUID(),
+          readConnectionId: randomUUID(),
+          digest: `sha256:${"a".repeat(64)}`,
+        },
+      });
+      expect(parseDialInMachineFrame(text, MAX_FRAME_BYTES).type).toBe("local-session-read");
+      c.ws.send(text);
+      expect(await c.closed).toBe(4400);
+      expect(store).not.toHaveBeenCalled();
+      expect(f.onFrame).not.toHaveBeenCalled();
+    } finally {
+      store.mockRestore();
+      f.cleanup();
+    }
+  });
+
+  it("rejects invalid UTF-8 text before gateway dispatch", async () => {
+    const f = await fixture("device-local");
+    try {
+      const c = await f.dial();
+      expect((await c.frame()).type).toBe("ready");
+      c.ws.send(Buffer.from([0xff]), { binary: false });
+      expect(await c.closed).toBe(1007);
+      expect(f.onFrame).not.toHaveBeenCalled();
+    } finally {
+      f.cleanup();
+    }
+  });
+
   describe("activity observations", () => {
     const offered = { ...body, features: ["hostServices", "localObservationV1"] };
     const launch = { generation: 1, incarnation: randomUUID() };
