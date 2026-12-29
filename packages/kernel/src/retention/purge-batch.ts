@@ -445,6 +445,63 @@ export async function lockPurgeRoot(
   return { ...target, deviceId, deleted_at: row.deleted_at, now: row.now };
 }
 
+async function detachConversationAutomations(
+  db: KernelSchemaDb,
+  orgId: string,
+  leafId: string,
+  outbox: Pick<OutboxService, "add">,
+): Promise<boolean> {
+  if (
+    await deleteKeyBatch(
+      db,
+      "automation_conversations",
+      ["automation_id", "subject_kind", "subject_id"],
+      sql`org_id = ${orgId} AND conversation_id = ${leafId}`,
+    )
+  )
+    return true;
+
+  const runs = await db
+    .updateTable("automation_runs")
+    .set({ conversation_id: null, run_id: null })
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("automation_runs")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", leafId)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .executeTakeFirst();
+  if (runs.numUpdatedRows > 0n) return true;
+
+  const automations = await db
+    .updateTable("automations")
+    .set({
+      conversation_id: null,
+      status: sql`CASE WHEN status = 'active' THEN 'paused' ELSE status END`,
+      pause_reason: sql`CASE WHEN status = 'active' THEN 'conversation_gone' ELSE pause_reason END`,
+      next_run_at: null,
+    })
+    .where("org_id", "=", orgId)
+    .where("id", "in", (eb) =>
+      eb
+        .selectFrom("automations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", leafId)
+        .orderBy("id")
+        .limit(PURGE_BATCH_SIZE),
+    )
+    .returning("id")
+    .execute();
+  for (const task of automations)
+    await invalidateDeviceGrant(db, outbox, undefined, orgId, task.id, null);
+  return automations.length > 0;
+}
+
 /** One slice under the worker's progress and root row locks. */
 export async function purgeConversationBatch(
   db: KernelSchemaDb,
@@ -509,55 +566,7 @@ export async function purgeConversationBatch(
     .executeTakeFirst();
   if (child) return "more";
 
-  if (
-    await deleteKeyBatch(
-      db,
-      "automation_conversations",
-      ["automation_id", "subject_kind", "subject_id"],
-      sql`org_id = ${orgId} AND conversation_id = ${leaf.id}`,
-    )
-  )
-    return "more";
-
-  const runs = await db
-    .updateTable("automation_runs")
-    .set({ conversation_id: null, run_id: null })
-    .where("org_id", "=", orgId)
-    .where("id", "in", (eb) =>
-      eb
-        .selectFrom("automation_runs")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", leaf.id)
-        .orderBy("id")
-        .limit(PURGE_BATCH_SIZE),
-    )
-    .executeTakeFirst();
-  if (runs.numUpdatedRows > 0n) return "more";
-
-  const automations = await db
-    .updateTable("automations")
-    .set({
-      conversation_id: null,
-      status: sql`CASE WHEN status = 'active' THEN 'paused' ELSE status END`,
-      pause_reason: sql`CASE WHEN status = 'active' THEN 'conversation_gone' ELSE pause_reason END`,
-      next_run_at: null,
-    })
-    .where("org_id", "=", orgId)
-    .where("id", "in", (eb) =>
-      eb
-        .selectFrom("automations")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", leaf.id)
-        .orderBy("id")
-        .limit(PURGE_BATCH_SIZE),
-    )
-    .returning("id")
-    .execute();
-  for (const task of automations)
-    await invalidateDeviceGrant(db, outbox, undefined, orgId, task.id, null);
-  if (automations.length) return "more";
+  if (await detachConversationAutomations(db, orgId, leaf.id, outbox)) return "more";
   if (leaf.id === conversationId) {
     await db
       .deleteFrom("permission_authority_epochs")

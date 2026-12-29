@@ -59,6 +59,56 @@ const SHALLOW = /^shallow [0-9a-f]{40}(?:[0-9a-f]{24})?$/;
  * a body that ends early or a list over {@link MAX_COMMANDS} / {@link MAX_COMMAND_BYTES} throws
  * {@link ReceivePackParseError}. An empty list (a bare flush-pkt: git's auth probe) is valid.
  */
+function parseRefCommandLine(
+  rawLine: string,
+  parseCapabilities: boolean,
+): {
+  command?: RefCommand;
+  capabilities?: string[];
+} {
+  let line = rawLine.endsWith("\n") ? rawLine.slice(0, -1) : rawLine;
+  let capabilities: string[] | undefined;
+  if (parseCapabilities) {
+    const nul = line.indexOf("\0");
+    if (nul >= 0) {
+      capabilities = line
+        .slice(nul + 1)
+        .split(" ")
+        .filter((c) => c !== "");
+      line = line.slice(0, nul);
+    }
+  }
+  if (line.startsWith("push-cert")) {
+    throw new ReceivePackParseError("signed pushes are not supported through the gateway");
+  }
+  if (SHALLOW.test(line)) {
+    return capabilities !== undefined ? { capabilities } : {};
+  }
+  const parts = line.split(" ");
+  const [oldId, newId, ref] = parts;
+  if (
+    parts.length !== 3 ||
+    oldId === undefined ||
+    newId === undefined ||
+    ref === undefined ||
+    !OBJECT_ID.test(oldId) ||
+    !OBJECT_ID.test(newId) ||
+    !ref.startsWith("refs/")
+  ) {
+    throw new ReceivePackParseError("malformed ref update command");
+  }
+  const command: RefCommand = { oldId, newId, ref };
+  return capabilities !== undefined ? { command, capabilities } : { command };
+}
+
+function readNextPktLen(buf: Buffer, pos: number): number {
+  const lenHex = buf.toString("latin1", pos, pos + 4);
+  if (!/^[0-9a-f]{4}$/i.test(lenHex)) throw new ReceivePackParseError("bad pkt-line length");
+  const len = Number.parseInt(lenHex, 16);
+  if (len !== 0 && len < 4) throw new ReceivePackParseError("unexpected special pkt-line");
+  return len;
+}
+
 export async function readReceivePackCommands(
   chunks: AsyncIterator<Buffer | string>,
 ): Promise<ReceivePackCommands> {
@@ -69,44 +119,17 @@ export async function readReceivePackCommands(
   for (;;) {
     // parse every complete pkt-line in the buffer
     while (buf.length - pos >= 4) {
-      const lenHex = buf.toString("latin1", pos, pos + 4);
-      if (!/^[0-9a-f]{4}$/i.test(lenHex)) throw new ReceivePackParseError("bad pkt-line length");
-      const len = Number.parseInt(lenHex, 16);
+      const len = readNextPktLen(buf, pos);
       if (len === 0) return { commands, capabilities, prefix: buf };
-      if (len < 4) throw new ReceivePackParseError("unexpected special pkt-line");
       if (buf.length - pos < len) break;
-      let line = buf.toString("utf8", pos + 4, pos + len);
+      const line = buf.toString("utf8", pos + 4, pos + len);
       pos += len;
-      if (line.endsWith("\n")) line = line.slice(0, -1);
-      if (commands.length === 0) {
-        const nul = line.indexOf("\0");
-        if (nul >= 0) {
-          capabilities = line
-            .slice(nul + 1)
-            .split(" ")
-            .filter((c) => c !== "");
-          line = line.slice(0, nul);
-        }
+      const parsed = parseRefCommandLine(line, commands.length === 0);
+      if (parsed.capabilities !== undefined) capabilities = parsed.capabilities;
+      if (parsed.command !== undefined) {
+        commands.push(parsed.command);
+        if (commands.length > MAX_COMMANDS) throw new ReceivePackParseError("too many ref updates");
       }
-      if (line.startsWith("push-cert")) {
-        throw new ReceivePackParseError("signed pushes are not supported through the gateway");
-      }
-      if (SHALLOW.test(line)) continue;
-      const parts = line.split(" ");
-      const [oldId, newId, ref] = parts;
-      if (
-        parts.length !== 3 ||
-        oldId === undefined ||
-        newId === undefined ||
-        ref === undefined ||
-        !OBJECT_ID.test(oldId) ||
-        !OBJECT_ID.test(newId) ||
-        !ref.startsWith("refs/")
-      ) {
-        throw new ReceivePackParseError("malformed ref update command");
-      }
-      commands.push({ oldId, newId, ref });
-      if (commands.length > MAX_COMMANDS) throw new ReceivePackParseError("too many ref updates");
     }
     if (buf.length > MAX_COMMAND_BYTES) throw new ReceivePackParseError("command list too long");
     const next = await chunks.next();

@@ -161,12 +161,10 @@ export async function fetchNpmAttestations(
     const registry = new URL(cfg.registry.endsWith("/") ? cfg.registry : `${cfg.registry}/`);
     // npm's CDN can reuse a cache entry despite no-cache or a query string. The public
     // registry accepts these scope separators as equivalent package names with distinct cache keys.
-    const scopeSeparator =
-      attempt > 1 && registry.origin === "https://registry.npmjs.org"
-        ? attempt === 2
-          ? "/"
-          : "%252f"
-        : "%2f";
+    let scopeSeparator = "%2f";
+    if (attempt > 1 && registry.origin === "https://registry.npmjs.org") {
+      scopeSeparator = attempt === 2 ? "/" : "%252f";
+    }
     const url = new URL(
       `-/npm/v1/attestations/${name.replace("/", scopeSeparator)}@${encodeURIComponent(version)}`,
       registry,
@@ -217,41 +215,55 @@ export async function fetchNpmAttestations(
  * Parses an attestations answer (`{ attestations: [{ predicateType, bundle: { dsseEnvelope } }] }`).
  * Exported for tests.
  */
-export function parseAttestations(body: unknown, integrity?: string): ProvenanceResult {
+function decodeInTotoStatement(
+  body: unknown,
+): { ok: true; stmt: Record<string, unknown> } | { ok: false; result: ProvenanceResult } {
   if (!isObject(body) || !Array.isArray(body.attestations)) {
-    return notChecked("the attestations answer is not in the npm format");
+    return { ok: false, result: notChecked("the attestations answer is not in the npm format") };
   }
   const att = body.attestations.find(
     (a): a is Record<string, unknown> => isObject(a) && a.predicateType === SLSA_PROVENANCE_V1,
   );
-  if (!att) return notChecked("the registry has no SLSA provenance for this version");
+  if (!att) {
+    return {
+      ok: false,
+      result: notChecked("the registry has no SLSA provenance for this version"),
+    };
+  }
   const env = isObject(att.bundle) ? att.bundle.dsseEnvelope : undefined;
   if (!isObject(env) || typeof env.payload !== "string") {
-    return notChecked("the provenance has no DSSE envelope");
+    return { ok: false, result: notChecked("the provenance has no DSSE envelope") };
   }
   if (env.payloadType !== "application/vnd.in-toto+json") {
-    return notChecked("the provenance is not an in-toto statement");
+    return { ok: false, result: notChecked("the provenance is not an in-toto statement") };
   }
   let stmt: unknown;
   try {
     stmt = JSON.parse(Buffer.from(env.payload, "base64").toString("utf8"));
   } catch {
-    return notChecked("the provenance statement is not valid JSON");
+    return { ok: false, result: notChecked("the provenance statement is not valid JSON") };
   }
   if (!isObject(stmt) || stmt.predicateType !== SLSA_PROVENANCE_V1 || !isObject(stmt.predicate)) {
-    return notChecked("the provenance statement is not SLSA provenance v1");
+    return { ok: false, result: notChecked("the provenance statement is not SLSA provenance v1") };
   }
-  if (integrity !== undefined) {
-    const want = sha512Hex(integrity);
-    const subjects = Array.isArray(stmt.subject) ? stmt.subject : [];
-    const matches = subjects.some(
-      (s) => isObject(s) && isObject(s.digest) && s.digest.sha512 === want,
-    );
-    if (want === undefined || !matches) {
-      return notChecked("the provenance is about another tarball than the one downloaded");
-    }
+  return { ok: true, stmt };
+}
+
+function subjectMatchesIntegrity(stmt: Record<string, unknown>, integrity: string): boolean {
+  const want = sha512Hex(integrity);
+  if (want === undefined) return false;
+  const subjects = Array.isArray(stmt.subject) ? stmt.subject : [];
+  return subjects.some((s) => isObject(s) && isObject(s.digest) && s.digest.sha512 === want);
+}
+
+export function parseAttestations(body: unknown, integrity?: string): ProvenanceResult {
+  const decoded = decodeInTotoStatement(body);
+  if (!decoded.ok) return decoded.result;
+  const { stmt } = decoded;
+  if (integrity !== undefined && !subjectMatchesIntegrity(stmt, integrity)) {
+    return notChecked("the provenance is about another tarball than the one downloaded");
   }
-  const def = stmt.predicate.buildDefinition;
+  const def = (stmt.predicate as Record<string, unknown>).buildDefinition;
   if (!isObject(def)) return notChecked("the provenance has no build definition");
   const workflow = isObject(def.externalParameters) ? def.externalParameters.workflow : undefined;
   const repository = isObject(workflow) ? str(workflow.repository) : undefined;

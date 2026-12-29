@@ -162,16 +162,52 @@ export function envForProvenance(env: NodeJS.ProcessEnv): Record<string, unknown
   return collectOverrides(env, () => true);
 }
 
+interface OverrideEntry {
+  key: string;
+  path: string[];
+  raw: string;
+  schema: z.core.$ZodType | undefined;
+}
+
+function assertNoConflictingOverrides(entries: OverrideEntry[]): void {
+  for (const a of entries) {
+    for (const b of entries) {
+      if (a === b) continue;
+      if (a.path.length === b.path.length && a.path.every((s, i) => s === b.path[i])) {
+        const keyPath = a.path.join(".");
+        if (a.schema || b.schema || permissionInputs.has(keyPath) || secrets.has(keyPath)) {
+          throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
+        }
+      }
+      if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
+        throw new ConfigError(
+          `conflicting environment variables: ${a.key} sets a scalar but ${b.key} sets a nested value under it`,
+        );
+      }
+    }
+  }
+}
+
+function setNestedValue(out: Record<string, unknown>, path: string[], value: unknown): void {
+  let node = out;
+  for (const seg of path.slice(0, -1)) {
+    const next = node[seg];
+    if (typeof next === "object" && next !== null && !Array.isArray(next)) {
+      node = next as Record<string, unknown>;
+    } else {
+      const created: Record<string, unknown> = {};
+      node[seg] = created;
+      node = created;
+    }
+  }
+  node[path[path.length - 1] as string] = value;
+}
+
 function collectOverrides(
   env: NodeJS.ProcessEnv,
   secretValue: (key: string, file: string, schema: z.core.$ZodType, path: string[]) => unknown,
 ): Record<string, unknown> {
-  const entries: {
-    key: string;
-    path: string[];
-    raw: string;
-    schema: z.core.$ZodType | undefined;
-  }[] = [];
+  const entries: OverrideEntry[] = [];
   for (const [key, raw] of Object.entries(env)) {
     if (raw === undefined || !key.startsWith(PREFIX)) continue;
     if (IGNORED.some((p) => key.startsWith(p))) continue;
@@ -180,41 +216,12 @@ function collectOverrides(
     if (path.some((s) => s === "")) continue;
     entries.push({ key, path, raw, schema: field?.schema });
   }
-  for (const a of entries) {
-    for (const b of entries) {
-      if (
-        a !== b &&
-        a.path.length === b.path.length &&
-        a.path.every((s, i) => s === b.path[i]) &&
-        (a.schema ||
-          b.schema ||
-          permissionInputs.has(a.path.join(".")) ||
-          secrets.has(a.path.join(".")))
-      )
-        throw new ConfigError(`conflicting environment variables: ${a.key} and ${b.key}`);
-      if (a.path.length < b.path.length && a.path.every((s, i) => s === b.path[i])) {
-        throw new ConfigError(
-          `conflicting environment variables: ${a.key} sets a scalar but ${b.key} sets a nested value under it`,
-        );
-      }
-    }
-  }
+  assertNoConflictingOverrides(entries);
   const out: Record<string, unknown> = {};
   for (const { key, path, raw, schema } of entries) {
     const value = schema ? secretValue(key, raw, schema, path) : parseValue(raw);
     rejectRetiredPaths(value, path);
-    let node = out;
-    for (const seg of path.slice(0, -1)) {
-      const next = node[seg];
-      if (typeof next === "object" && next !== null && !Array.isArray(next)) {
-        node = next as Record<string, unknown>;
-      } else {
-        const created: Record<string, unknown> = {};
-        node[seg] = created;
-        node = created;
-      }
-    }
-    node[path[path.length - 1] as string] = value;
+    setNestedValue(out, path, value);
   }
   return out;
 }

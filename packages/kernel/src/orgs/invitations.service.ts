@@ -337,12 +337,9 @@ function invitationViewOf({
   expired,
   ...r
 }: Selectable<InvitationsTable> & { expired: boolean }): InvitationView {
-  const status: InvitationStatus = r.revoked_at
-    ? "revoked"
-    : r.accepted_at
-      ? "accepted"
-      : expired
-        ? "expired"
-        : "pending";
+  let status: InvitationStatus = "pending";
+  if (r.revoked_at) status = "revoked";
+  else if (r.accepted_at) status = "accepted";
+  else if (expired) status = "expired";
   return { ...toInvitation(r), status };
 }

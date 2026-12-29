@@ -33,6 +33,45 @@ const STACK_VARIABLE = { mono: "--cb-font", prose: "--cb-font-prose" } as const;
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 
+function applyGroupOverrides(
+  out: Map<string, string>,
+  colors: Set<string>,
+  over: Record<string, unknown>,
+  scheme: ThemeScheme,
+  group: (typeof GROUPS)[number],
+  skip: (path: string) => void,
+): void {
+  const values = over[group];
+  if (!isRecord(values)) return;
+  for (const [n, raw] of Object.entries(values)) {
+    const v = OVERRIDABLE[group].has(n) ? canonicalThemeValue(group, raw) : undefined;
+    if (v === undefined) skip(`schemes.${scheme}.${group}.${n}`);
+    else {
+      out.set(VARIABLE[group](n), v);
+      if (group === "color") colors.add(n);
+    }
+  }
+}
+
+function applyRadiusOverrides(
+  out: Map<string, string>,
+  radius: unknown,
+  scheme: ThemeScheme,
+  skip: (path: string) => void,
+): void {
+  if (!isRecord(radius)) return;
+  for (const [n, raw] of Object.entries(radius)) {
+    const ok =
+      OVERRIDABLE.radius.has(n) &&
+      typeof raw === "number" &&
+      Number.isInteger(raw) &&
+      raw >= 0 &&
+      raw <= 16;
+    if (ok) out.set(VARIABLE.radius(n), `${raw}px`);
+    else skip(`schemes.${scheme}.radius.${n}`);
+  }
+}
+
 /**
  * One scheme's declarations: the stored overrides that pass their checks, keyed by variable.
  * `full`: start from every built-in value of `scheme` (a single-scheme theme writes the whole
@@ -54,33 +93,10 @@ function schemeDeclarations(
   const over: unknown = (theme.schemes as Record<string, unknown> | undefined)?.[scheme];
   if (!isRecord(over)) return out;
   const colors = new Set<string>();
-  for (const g of GROUPS) {
-    const values = over[g];
-    if (!isRecord(values)) continue;
-    for (const [n, raw] of Object.entries(values)) {
-      const v = OVERRIDABLE[g].has(n) ? canonicalThemeValue(g, raw) : undefined;
-      if (v === undefined) skip(`schemes.${scheme}.${g}.${n}`);
-      else {
-        out.set(VARIABLE[g](n), v);
-        if (g === "color") colors.add(n);
-      }
-    }
-  }
+  for (const g of GROUPS) applyGroupOverrides(out, colors, over, scheme, g, skip);
   // A token the built-in palette fills only for itself (the SDK names them)
   for (const [n, v] of Object.entries(themeSchemeFallbacks(colors))) out.set(VARIABLE.color(n), v);
-  const radius = over.radius;
-  if (isRecord(radius)) {
-    for (const [n, raw] of Object.entries(radius)) {
-      const ok =
-        OVERRIDABLE.radius.has(n) &&
-        typeof raw === "number" &&
-        Number.isInteger(raw) &&
-        raw >= 0 &&
-        raw <= 16;
-      if (ok) out.set(VARIABLE.radius(n), `${raw}px`);
-      else skip(`schemes.${scheme}.radius.${n}`);
-    }
-  }
+  applyRadiusOverrides(out, over.radius, scheme, skip);
   return out;
 }
 

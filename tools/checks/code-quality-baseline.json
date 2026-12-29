@@ -1,111 +1,17 @@
 {
-  "packages/kernel/src/attribution/platform-attribution.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/audit/full-access.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/client/client-files.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/config/env.ts": {
-    "complexFunctions": 1
-  },
   "packages/kernel/src/config/schema.ts": {
     "lines": 3450,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/ctx/durable-envelope.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/ctx/durable-relay.ts": {
-    "complexFunctions": 2,
     "nestedTernaries": 1
   },
   "packages/kernel/src/db/kernel-schema.ts": {
     "lines": 4222
   },
-  "packages/kernel/src/db/migrator.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/db/sql-statements.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/device-access/host-intents.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/device-access/local-admissions.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/dial-in/control-callback.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/dial-in/machine-consent.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/git/pkt-line.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/http/plugin-dispatch.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/inbox/inbox.service.ts": {
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/inbox/platform-inbox.service.ts": {
-    "nestedTernaries": 3
-  },
-  "packages/kernel/src/kubernetes/watch.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/log-loki.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/models/budget-admission.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/models/budget-policy.ts": {
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/models/purposes.ts": {
     "lines": 802
-  },
-  "packages/kernel/src/orgs/invitations.service.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/packages/npm.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/packages/provenance.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/packages/tgz.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/push/provider-host.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/push/recipients.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/retention/purge-batch.ts": {
-    "complexFunctions": 1
   },
   "packages/kernel/src/runtime/providers.ts": {
     "lines": 1141,
     "complexFunctions": 1,
     "nestedTernaries": 2
-  },
-  "packages/kernel/src/themes/render-css.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/themes/themes.service.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/ui/embed-tickets.ts": {
-    "complexFunctions": 1
   }
 }

@@ -224,43 +224,253 @@ export async function verifyMigrations(db: QueryExecutorProvider, { schema, dir 
   }
 }
 
+type StagedPlan = { create: Map<string, number>; index: Set<string> };
+
+interface MigrateOptions {
+  connectTimeoutMs?: number | undefined;
+  signal?: AbortSignal | undefined;
+  /**
+   * An extension migration: the session must authenticate as this dedicated login, which owns
+   * its pre-provisioned schema and cannot create schemas.
+   */
+  extensionLogin?: string | undefined;
+  /** An older revision still serves during staged migration. */
+  expandOnly?: boolean;
+  /** Session `statement_timeout` in milliseconds; unset if omitted. */
+  statementTimeoutMs?: number | undefined;
+  /** Session `lock_timeout` in milliseconds (including schema advisory lock); unset if omitted. */
+  lockTimeoutMs?: number | undefined;
+}
+
+function createAbortTerminator(
+  client: pg.Client,
+  newClient: () => pg.Client,
+  end: () => Promise<void>,
+): () => Promise<void> {
+  return async () => {
+    // pg.Client records the backend pid during handshake (BackendKeyData), though untyped.
+    const internals = client as unknown as {
+      processID: number | null;
+      connection?: { stream?: { destroy(): void } };
+    };
+    const pid = internals.processID;
+    if (!pid) {
+      // Still connecting (TCP/startup handshake incomplete, no backend to terminate): destroy the
+      // underlying socket directly so connect() fails immediately without waiting for
+      // connectTimeoutMs. Do not call end() first because pg ignores disconnect after end().
+      internals.connection?.stream?.destroy();
+      return;
+    }
+    const killer = newClient();
+    try {
+      await killer.connect();
+      await killer.query("select pg_terminate_backend($1)", [pid]);
+    } catch {
+      // Best-effort: local session will still be closed via end() below.
+    } finally {
+      await killer.end().catch(() => {});
+    }
+    await end();
+  };
+}
+
+async function prepareMigrationSession(
+  client: pg.Client,
+  schema: string,
+  table: string,
+  opts: MigrateOptions,
+): Promise<Map<string, string>> {
+  if (opts.extensionLogin !== undefined)
+    await assertExtensionSession(client, opts.extensionLogin, schema);
+  if (opts.statementTimeoutMs !== undefined) {
+    await client.query(
+      `set statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`,
+    );
+  }
+  if (opts.lockTimeoutMs !== undefined) {
+    await client.query(`set lock_timeout = ${Math.max(1, Math.floor(opts.lockTimeoutMs))}`);
+  }
+  await lockMigrationSchema(client, schema, "session");
+  if (opts.extensionLogin !== undefined) {
+    await assertExtensionSchemaOwner(client, schema, opts.extensionLogin);
+  }
+  if (schema === "capybara") {
+    const {
+      rows: [privileges],
+    } = await client.query<KernelMigrationPrivileges>(kernelMigrationPrivileges);
+    if (privileges?.split_identity && !privileges.owns_schema) {
+      throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
+    }
+  }
+  if (opts.extensionLogin === undefined)
+    await client.query(`create schema if not exists ${ident(schema)}`);
+  await client.query(`create table if not exists ${table} (
+    name text primary key,
+    checksum text not null,
+    applied_at timestamptz not null default now()
+  )`);
+  const rows = (
+    await client.query<{ name: string; checksum: string }>(`select name, checksum from ${table}`)
+  ).rows;
+  return new Map(rows.map((r) => [r.name, r.checksum]));
+}
+
+function validateAppliedHistory(
+  schema: string,
+  files: Awaited<ReturnType<typeof migrationFiles>>,
+  done: Map<string, string>,
+): void {
+  for (const f of files) {
+    const prev = done.get(f.name);
+    if (prev !== undefined && prev !== f.checksum) {
+      throw new Error(
+        `Migration ${schema}/${f.name} was modified after being applied (checksum mismatch)`,
+      );
+    }
+  }
+  const highest = Math.max(-1, ...[...done.keys()].map((name) => num(name)));
+  for (const f of files) {
+    if (!done.has(f.name) && num(f.name) < highest) {
+      throw new Error(
+        `Migration ${schema}/${f.name} is out of order: a higher-numbered migration (${String(highest).padStart(4, "0")}) is already applied`,
+      );
+    }
+  }
+}
+
+async function buildExpandPlans(
+  client: pg.Client,
+  schema: string,
+  files: Awaited<ReturnType<typeof migrationFiles>>,
+  done: Map<string, string>,
+): Promise<{ plans: Map<string, StagedPlan>; indexed: Set<string> }> {
+  // Check every pending file before running the first one. A packaging waiver cannot
+  // authorize contracting a shared schema or executing an opaque block during overlap.
+  const plans = new Map<string, StagedPlan>();
+  const indexed = new Set<string>();
+  // This session owns the schema migration lock. IF NOT EXISTS on an old relation
+  // is a no-op and must never authorize a write-blocking index build on that relation.
+  const prior = await client.query<{ relname: string }>(
+    "select relname from pg_catalog.pg_class where relnamespace = pg_catalog.to_regnamespace($1)",
+    [ident(schema)],
+  );
+  const existing = new Set(prior.rows.map((r) => r.relname));
+  const created = new Set<string>();
+  for (const f of files) {
+    if (done.has(f.name)) continue;
+    const plan: StagedPlan = { create: new Map<string, number>(), index: new Set<string>() };
+    plans.set(f.name, plan);
+    if (!isStagedExpansion(f.content, created, existing, plan))
+      throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
+    for (const table of plan.index) indexed.add(table);
+  }
+  return { plans, indexed };
+}
+
+async function prepareStagedContent(
+  client: pg.Client,
+  schema: string,
+  content: string,
+  plan: StagedPlan,
+  indexed: Set<string>,
+  createdOids: Map<string, string>,
+  oid: (name: string) => Promise<string | undefined>,
+): Promise<string> {
+  // The extension DDL runs here, on a different login from the later pointer
+  // publication. Check identity inside this transaction before taking index locks.
+  for (const name of plan.index) {
+    if (plan.create.has(name)) continue;
+    await client.query(`lock table ${ident(schema)}.${ident(name)} in access share mode`);
+    if (!createdOids.has(name) || (await oid(name)) !== createdOids.get(name))
+      throw new Error("Staged index target changed");
+  }
+  // Recheck absence and require an actual CREATE. Even a concurrent creator
+  // between this query and the DDL must cause a rollback, never a silent no-op.
+  let rewritten = content;
+  for (const [name, offset] of [...plan.create].reverse()) {
+    if (!indexed.has(name)) continue;
+    const prefix = /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+/i.exec(rewritten.slice(offset));
+    if (!prefix || (await oid(name)))
+      throw new Error("Staged index target already exists or is ambiguous");
+    rewritten = `${rewritten.slice(0, offset)}CREATE TABLE ${rewritten.slice(offset + prefix[0].length)}`;
+  }
+  return rewritten;
+}
+
+async function applyMigrationFile(
+  client: pg.Client,
+  schema: string,
+  table: string,
+  f: Awaited<ReturnType<typeof migrationFiles>>[number],
+  opts: {
+    extensionLogin?: string | undefined;
+    isFirstApplied: boolean;
+    plan: StagedPlan | undefined;
+    indexed: Set<string>;
+    createdOids: Map<string, string>;
+    oid: (name: string) => Promise<string | undefined>;
+  },
+): Promise<void> {
+  try {
+    await client.query("begin");
+    await client.query(`set local search_path to ${ident(schema)}, public`);
+    if (opts.extensionLogin !== undefined) {
+      await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
+        pg_catalog.set_config('capybara.org_id', '', true),
+        pg_catalog.set_config('capybara.rls', 'off', true)`);
+      if (opts.isFirstApplied) await client.query(EXTENSION_RLS_PREDICATE);
+    }
+    const content = opts.plan
+      ? await prepareStagedContent(
+          client,
+          schema,
+          f.content,
+          opts.plan,
+          opts.indexed,
+          opts.createdOids,
+          opts.oid,
+        )
+      : f.content;
+    await client.query(content);
+    if (opts.plan) {
+      for (const name of opts.plan.create.keys()) {
+        if (!opts.indexed.has(name)) continue;
+        const id = await opts.oid(name);
+        if (!id) throw new Error("Missing staged index target");
+        opts.createdOids.set(name, id);
+      }
+    }
+    await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [
+      f.name,
+      f.checksum,
+    ]);
+    await client.query("commit");
+  } catch (e) {
+    await client.query("rollback").catch(() => {});
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new Error(`Migration ${schema}/${f.name} failed: ${msg}`, { cause: e });
+  }
+}
+
 /**
- * 执行目录下尚未应用的 SQL 迁移。
- * 使用独立的 pg.Client（不走连接池），在该会话上持有 advisory lock（按 schema 名哈希）；
- * 结束时无论成败都 end() 会话，会话结束即释放锁，不会把持锁连接还给连接池。
- * 执行前先校验已应用文件的 checksum 与编号顺序；每个文件在独立事务中执行。
- * `opts.connectTimeoutMs` 为建立连接的超时（不设则 pg 无限等待）。
- * `opts.signal` 中止时结束会话：先从另一条连接 `pg_terminate_backend` 迁移会话的后端（后端阻塞在
- * advisory lock 或长语句上时不会读到客户端的断开，只 end() 会一直占着连接），再 end()；迁移以
- * `aborted` 失败；中止时若仍在建立连接，直接销毁正在建立的套接字（不等 `connectTimeoutMs`）。
- * 返回（或抛出）时会话与用于终止的连接都已结束。
+ * Applies pending SQL migrations in `owner.dir` using a dedicated `pg.Client` (outside the pool)
+ * holding a session advisory lock hashed by schema name. Always closes the session on completion.
+ * Validates checksums and numbering before running each file in its own transaction.
+ * When `opts.signal` aborts, terminates the backend from a separate connection (or destroys the
+ * connecting socket if handshake is still in progress) and fails with `aborted`.
  */
 export async function migrate(
   connectionString: string,
   owner: MigrationOwner,
-  opts: {
-    connectTimeoutMs?: number | undefined;
-    signal?: AbortSignal | undefined;
-    /**
-     * An extension migration: the session must authenticate as this dedicated login, which owns
-     * its pre-provisioned schema and cannot create schemas.
-     */
-    extensionLogin?: string | undefined;
-    /** An older revision still serves during staged migration. */
-    expandOnly?: boolean;
-    /** 迁移会话的 `statement_timeout`（毫秒）；不给不设。 */
-    statementTimeoutMs?: number | undefined;
-    /** 迁移会话的 `lock_timeout`（毫秒，含按 schema 的咨询锁）；不给不设。 */
-    lockTimeoutMs?: number | undefined;
-  } = {},
+  opts: MigrateOptions = {},
 ): Promise<{ applied: string[] }> {
   const { schema, dir, reviewed } = owner;
   const { signal } = opts;
   if (signal?.aborted) throw new Error(`Migration ${schema} aborted`);
   const files = await migrationFiles(dir, schema, reviewed);
   const table = `${ident(schema)}._migrations`;
-  // 读文件期间可能已中止（AbortSignal 不会对之后才挂上的监听器补发 abort）：连接前再查一次。
-  // 从这里到 client.connect() 之间没有 await，监听器挂上前不会错过中止。
+  // Re-check after reading files (AbortSignal does not replay past aborts to new listeners).
+  // No await between here and client.connect() so the listener cannot miss an abort.
   if (signal?.aborted) throw new Error(`Migration ${schema} aborted`);
 
   const newClient = () => {
@@ -274,33 +484,7 @@ export async function migrate(
     ending ??= client.end().catch(() => {});
     return ending;
   };
-  /** 从独立连接终止迁移会话的后端，再结束本地会话。 */
-  const terminate = async (): Promise<void> => {
-    // pg.Client 在握手时记录后端 pid（BackendKeyData），类型定义未暴露
-    const internals = client as unknown as {
-      processID: number | null;
-      connection?: { stream?: { destroy(): void } };
-    };
-    const pid = internals.processID;
-    if (!pid) {
-      // 还在建立连接（TCP / 启动握手未完成，没有后端可终止）：直接销毁正在建立的套接字，
-      // connect() 随即以连接中断失败，不必等到 connectTimeoutMs。这里不能先调 end()：
-      // pg 在 end() 之后收到断开不会再回调 connect()，connect 会一直挂着。
-      // connect 失败后由 finally 里的 end() 收尾（此时已是空操作）。
-      internals.connection?.stream?.destroy();
-      return;
-    }
-    const killer = newClient();
-    try {
-      await killer.connect();
-      await killer.query("select pg_terminate_backend($1)", [pid]);
-    } catch {
-      // 尽力而为：终止失败时仍会 end() 本地会话
-    } finally {
-      await killer.end().catch(() => {});
-    }
-    await end();
-  };
+  const terminate = createAbortTerminator(client, newClient, end);
   let aborting: Promise<void> | undefined;
   const onAbort = () => {
     aborting ??= terminate();
@@ -308,61 +492,12 @@ export async function migrate(
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     await client.connect();
-    if (opts.extensionLogin !== undefined)
-      await assertExtensionSession(client, opts.extensionLogin, schema);
-    if (opts.statementTimeoutMs !== undefined) {
-      await client.query(
-        `set statement_timeout = ${Math.max(1, Math.floor(opts.statementTimeoutMs))}`,
-      );
-    }
-    if (opts.lockTimeoutMs !== undefined) {
-      await client.query(`set lock_timeout = ${Math.max(1, Math.floor(opts.lockTimeoutMs))}`);
-    }
-    await lockMigrationSchema(client, schema, "session");
-    if (opts.extensionLogin !== undefined) {
-      await assertExtensionSchemaOwner(client, schema, opts.extensionLogin);
-    }
-    if (schema === "capybara") {
-      const {
-        rows: [privileges],
-      } = await client.query<KernelMigrationPrivileges>(kernelMigrationPrivileges);
-      if (privileges?.split_identity && !privileges.owns_schema) {
-        throw new Error(`The migration login must own the capybara schema. ${migrateHint}`);
-      }
-    }
-    if (opts.extensionLogin === undefined)
-      await client.query(`create schema if not exists ${ident(schema)}`);
-    await client.query(`create table if not exists ${table} (
-      name text primary key,
-      checksum text not null,
-      applied_at timestamptz not null default now()
-    )`);
-    const rows = (
-      await client.query<{ name: string; checksum: string }>(`select name, checksum from ${table}`)
-    ).rows;
-    const done = new Map(rows.map((r) => [r.name, r.checksum]));
+    const done = await prepareMigrationSession(client, schema, table, opts);
+    validateAppliedHistory(schema, files, done);
 
-    for (const f of files) {
-      const prev = done.get(f.name);
-      if (prev !== undefined && prev !== f.checksum) {
-        throw new Error(
-          `Migration ${schema}/${f.name} was modified after being applied (checksum mismatch)`,
-        );
-      }
-    }
-    const highest = Math.max(-1, ...rows.map((r) => num(r.name)));
-    for (const f of files) {
-      if (!done.has(f.name) && num(f.name) < highest) {
-        throw new Error(
-          `Migration ${schema}/${f.name} is out of order: a higher-numbered migration (${String(highest).padStart(4, "0")}) is already applied`,
-        );
-      }
-    }
-
-    // Check every pending file before running the first one. A packaging waiver cannot
-    // authorize contracting a shared schema or executing an opaque block during overlap.
-    const plans = new Map<string, { create: Map<string, number>; index: Set<string> }>();
-    const indexed = new Set<string>();
+    const staged = opts.expandOnly
+      ? await buildExpandPlans(client, schema, files, done)
+      : { plans: new Map<string, StagedPlan>(), indexed: new Set<string>() };
     const createdOids = new Map<string, string>();
     const oid = async (name: string) => {
       const relation = await client.query<{ oid: string }>(
@@ -371,76 +506,18 @@ export async function migrate(
       );
       return relation.rows[0]?.oid;
     };
-    if (opts.expandOnly) {
-      // This session owns the schema migration lock. IF NOT EXISTS on an old relation
-      // is a no-op and must never authorize a write-blocking index build on that relation.
-      const prior = await client.query<{ relname: string }>(
-        "select relname from pg_catalog.pg_class where relnamespace = pg_catalog.to_regnamespace($1)",
-        [ident(schema)],
-      );
-      const existing = new Set(prior.rows.map((r) => r.relname));
-      const created = new Set<string>();
-      for (const f of files) {
-        if (done.has(f.name)) continue;
-        const plan = { create: new Map<string, number>(), index: new Set<string>() };
-        plans.set(f.name, plan);
-        if (!isStagedExpansion(f.content, created, existing, plan))
-          throw new Error(`Staged migration ${schema}/${f.name} must be expand-only`);
-        for (const table of plan.index) indexed.add(table);
-      }
-    }
     const applied: string[] = [];
 
     for (const f of files) {
       if (done.has(f.name)) continue;
-      try {
-        await client.query("begin");
-        await client.query(`set local search_path to ${ident(schema)}, public`);
-        if (opts.extensionLogin !== undefined) {
-          await client.query(`select pg_catalog.set_config('capybara.scope', 'platform', true),
-            pg_catalog.set_config('capybara.org_id', '', true),
-            pg_catalog.set_config('capybara.rls', 'off', true)`);
-          if (applied.length === 0) await client.query(EXTENSION_RLS_PREDICATE);
-        }
-        const plan = plans.get(f.name);
-        let content = f.content;
-        if (plan) {
-          // The extension DDL runs here, on a different login from the later pointer
-          // publication. Check identity inside this transaction before taking index locks.
-          for (const name of plan.index) {
-            if (plan.create.has(name)) continue;
-            await client.query(`lock table ${ident(schema)}.${ident(name)} in access share mode`);
-            if (!createdOids.has(name) || (await oid(name)) !== createdOids.get(name))
-              throw new Error("Staged index target changed");
-          }
-          // Recheck absence and require an actual CREATE. Even a concurrent creator
-          // between this query and the DDL must cause a rollback, never a silent no-op.
-          for (const [name, offset] of [...plan.create].reverse()) {
-            if (!indexed.has(name)) continue;
-            const prefix = /^CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+/i.exec(content.slice(offset));
-            if (!prefix || (await oid(name)))
-              throw new Error("Staged index target already exists or is ambiguous");
-            content = `${content.slice(0, offset)}CREATE TABLE ${content.slice(offset + prefix[0].length)}`;
-          }
-        }
-        await client.query(content);
-        if (plan)
-          for (const name of plan.create.keys()) {
-            if (!indexed.has(name)) continue;
-            const id = await oid(name);
-            if (!id) throw new Error("Missing staged index target");
-            createdOids.set(name, id);
-          }
-        await client.query(`insert into ${table} (name, checksum) values ($1, $2)`, [
-          f.name,
-          f.checksum,
-        ]);
-        await client.query("commit");
-      } catch (e) {
-        await client.query("rollback").catch(() => {});
-        const msg = e instanceof Error ? e.message : String(e);
-        throw new Error(`Migration ${schema}/${f.name} failed: ${msg}`, { cause: e });
-      }
+      await applyMigrationFile(client, schema, table, f, {
+        extensionLogin: opts.extensionLogin,
+        isFirstApplied: applied.length === 0,
+        plan: staged.plans.get(f.name),
+        indexed: staged.indexed,
+        createdOids,
+        oid,
+      });
       applied.push(f.name);
     }
     return { applied };

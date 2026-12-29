@@ -44,7 +44,10 @@ export async function readModelBudgetAccount(
   site?: ModelBudgetSite,
 ): Promise<string | null> {
   const claim = currentExecutionClaim();
-  const source = site && "evalRunId" in site ? site : claim?.orgId === orgId ? claim : site;
+  let source = site;
+  if (!(site && "evalRunId" in site) && claim?.orgId === orgId) {
+    source = claim;
+  }
   if (!source) return null;
   if ("evalRunId" in source) {
     const evalRun = await db
@@ -106,14 +109,15 @@ function enforce(
       { scope, constraint: "spend" },
     );
   }
-  const constraint =
-    budget.tokens !== undefined && BigInt(total.tokens) >= BigInt(budget.tokens)
-      ? "tokens"
-      : budget.spend &&
-          compareBudgetAmounts(total.amounts[budget.spend.currency] ?? "0", budget.spend.amount) >=
-            0
-        ? "spend"
-        : undefined;
+  let constraint: "tokens" | "spend" | undefined;
+  if (budget.tokens !== undefined && BigInt(total.tokens) >= BigInt(budget.tokens)) {
+    constraint = "tokens";
+  } else if (
+    budget.spend &&
+    compareBudgetAmounts(total.amounts[budget.spend.currency] ?? "0", budget.spend.amount) >= 0
+  ) {
+    constraint = "spend";
+  }
   if (constraint) {
     const who = scope === "org" ? "organization" : "member";
     throw new ModelBudgetRefused(

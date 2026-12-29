@@ -89,6 +89,48 @@ const isForbiddenFile = (path: string): string | undefined => {
   return undefined;
 };
 
+async function gunzipTar(bytes: Uint8Array, maxUnpackedBytes: number): Promise<Buffer> {
+  try {
+    return await promisify(gunzip)(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), {
+      maxOutputLength: maxUnpackedBytes,
+    });
+  } catch (e) {
+    if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError) {
+      throw new PackageTgzError([`the package is larger than ${maxUnpackedBytes} bytes unpacked`]);
+    }
+    throw new PackageTgzError(["the file is not a gzip-compressed tar archive"]);
+  }
+}
+
+function validateFileEntryPath(
+  raw: string,
+  rel: string,
+  seen: Set<string>,
+  dirs: Set<string>,
+): void {
+  if (!isSafePackagePath(rel)) fail(`${raw}: unsafe path`);
+  const forbidden = isForbiddenFile(rel);
+  if (forbidden) fail(forbidden);
+  const key = rel.toLowerCase();
+  if (seen.has(key) || dirs.has(key)) {
+    fail(`${raw}: duplicate path (paths are compared case-insensitively)`);
+  }
+  seen.add(key);
+  const segs = key.split("/");
+  for (let i = 1; i < segs.length; i++) {
+    const d = segs.slice(0, i).join("/");
+    if (seen.has(d)) fail(`${raw}: path conflicts with file "${d}"`);
+    dirs.add(d);
+  }
+}
+
+async function readEntryData(entry: AsyncIterable<unknown>): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const c of entry) chunks.push(c as Buffer);
+  // One chunk is used as is (no copy); only several are concatenated
+  return chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks);
+}
+
 /** Decompresses and parses the tar and returns the files in it (with `package/` removed from paths). Anything non-conforming -> {@link PackageTgzError}. */
 async function unpack(
   bytes: Uint8Array,
@@ -97,22 +139,7 @@ async function unpack(
   if (bytes.byteLength > opts.maxBytes) {
     fail(`the package is larger than ${opts.maxBytes} bytes`);
   }
-  let tarBuf: Buffer;
-  try {
-    tarBuf = await promisify(gunzip)(
-      Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
-      {
-        maxOutputLength: opts.maxUnpackedBytes,
-      },
-    );
-  } catch (e) {
-    if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE" || e instanceof RangeError) {
-      throw new PackageTgzError([
-        `the package is larger than ${opts.maxUnpackedBytes} bytes unpacked`,
-      ]);
-    }
-    throw new PackageTgzError(["the file is not a gzip-compressed tar archive"]);
-  }
+  const tarBuf = await gunzipTar(bytes, opts.maxUnpackedBytes);
 
   const files: PackageFile[] = [];
   const seen = new Set<string>();
@@ -122,11 +149,10 @@ async function unpack(
   ex.end(tarBuf);
   try {
     for await (const entry of ex) {
-      const h = entry.header;
       entries++;
       if (entries > opts.maxEntries) fail(`the package has more than ${opts.maxEntries} entries`);
-      const raw = String(h.name);
-      const type = h.type as string | null;
+      const raw = String(entry.header.name);
+      const type = entry.header.type as string | null;
       if (type !== "file" && type !== "directory") {
         entry.resume();
         fail(`${raw}: ${type ?? "unknown"} entries are not allowed (only regular files)`);
@@ -142,34 +168,13 @@ async function unpack(
         if (rel !== "" && !isSafePackagePath(rel)) fail(`${raw}: unsafe path`);
         continue;
       }
-      if (!isSafePackagePath(rel)) {
+      try {
+        validateFileEntryPath(raw, rel, seen, dirs);
+      } catch (e) {
         entry.resume();
-        fail(`${raw}: unsafe path`);
+        throw e;
       }
-      const forbidden = isForbiddenFile(rel);
-      if (forbidden) {
-        entry.resume();
-        fail(forbidden);
-      }
-      const key = rel.toLowerCase();
-      if (seen.has(key) || dirs.has(key)) {
-        entry.resume();
-        fail(`${raw}: duplicate path (paths are compared case-insensitively)`);
-      }
-      seen.add(key);
-      const segs = key.split("/");
-      for (let i = 1; i < segs.length; i++) {
-        const d = segs.slice(0, i).join("/");
-        if (seen.has(d)) fail(`${raw}: path conflicts with file "${d}"`);
-        dirs.add(d);
-      }
-      const chunks: Buffer[] = [];
-      for await (const c of entry) chunks.push(c as Buffer);
-      // One chunk is used as is (no copy); only several are concatenated
-      files.push({
-        path: rel,
-        data: chunks.length === 1 ? (chunks[0] as Buffer) : Buffer.concat(chunks),
-      });
+      files.push({ path: rel, data: await readEntryData(entry) });
     }
   } catch (e) {
     ex.destroy();

@@ -189,37 +189,7 @@ export class MachineConsents {
     if (!before || (before.outsideSandbox && !consent.outsideSandbox))
       await revokeLoopbackGrantsOfDevice(db, this.outbox, subject, "outside-sandbox-off");
     if (before) {
-      const outside = before.outsideSandbox && !consent.outsideSandbox;
-      const services = before.hostServices && !consent.hostServices;
-      if (outside || services) {
-        await withdrawAuthority(
-          db,
-          this.outbox,
-          { ...subject, reduction: { outside, services } },
-          "ceiling",
-        );
-        const kinds: ("outsideSandbox" | "hostServices" | "service")[] = [];
-        if (outside) kinds.push("outsideSandbox");
-        if (services) kinds.push("hostServices", "service");
-        const revoked = await db
-          .updateTable("device_owner_consents")
-          .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "ceiling" })
-          .where("org_id", "=", subject.orgId)
-          .where("machine_id", "=", machineId)
-          .where("kind", "in", kinds)
-          .where("revoked_at", "is", null)
-          .returning(["id", "kind"])
-          .execute();
-        for (const row of revoked.sort((a, b) => a.id.localeCompare(b.id)))
-          await changeAuthority(
-            db,
-            this.outbox,
-            subject.orgId,
-            row.kind === "outsideSandbox" ? "outside" : "service-consent",
-            row.id,
-            "ceiling",
-          );
-      }
+      await this.revokeReducedConsents(db, subject, machineId, before, consent);
     }
     await this.ceilings.publishLocked(subject, "device", false);
     afterCommit(async () => {
@@ -228,5 +198,44 @@ export class MachineConsents {
     if (withdrawnHostServices(before, consent))
       await oweHostServicesStopOnDevice(db, this.outbox, { ...subject, unowedOnly: true });
     return true;
+  }
+
+  private async revokeReducedConsents(
+    db: KernelDb["db"],
+    subject: { orgId: string; deviceId: string },
+    machineId: string,
+    before: MachineConsent,
+    consent: MachineConsent,
+  ): Promise<void> {
+    const outside = before.outsideSandbox && !consent.outsideSandbox;
+    const services = before.hostServices && !consent.hostServices;
+    if (!outside && !services) return;
+    await withdrawAuthority(
+      db,
+      this.outbox,
+      { ...subject, reduction: { outside, services } },
+      "ceiling",
+    );
+    const kinds: ("outsideSandbox" | "hostServices" | "service")[] = [];
+    if (outside) kinds.push("outsideSandbox");
+    if (services) kinds.push("hostServices", "service");
+    const revoked = await db
+      .updateTable("device_owner_consents")
+      .set({ revoked_at: sql`clock_timestamp()`, revoked_reason: "ceiling" })
+      .where("org_id", "=", subject.orgId)
+      .where("machine_id", "=", machineId)
+      .where("kind", "in", kinds)
+      .where("revoked_at", "is", null)
+      .returning(["id", "kind"])
+      .execute();
+    for (const row of revoked.sort((a, b) => a.id.localeCompare(b.id)))
+      await changeAuthority(
+        db,
+        this.outbox,
+        subject.orgId,
+        row.kind === "outsideSandbox" ? "outside" : "service-consent",
+        row.id,
+        "ceiling",
+      );
   }
 }

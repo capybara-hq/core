@@ -89,14 +89,10 @@ export async function dispatchDeviceCallback(
             : { ...identity, kind: event.kind, body: controls.body(event.body), maxFrameBytes },
         );
         deviceJson(request, CODEC_CONTROL_BYTES);
-        const timeoutMs = Math.min(
-          invocation.remainingMs(),
-          event.kind === "hello"
-            ? HELLO_TIMEOUT_MS
-            : event.kind === "close"
-              ? DEVICES_STOP_MS
-              : CODEC_RPC_CEILING_MS,
-        );
+        let eventTimeoutMs = CODEC_RPC_CEILING_MS;
+        if (event.kind === "hello") eventTimeoutMs = HELLO_TIMEOUT_MS;
+        else if (event.kind === "close") eventTimeoutMs = DEVICES_STOP_MS;
+        const timeoutMs = Math.min(invocation.remainingMs(), eventTimeoutMs);
         const reply = await peer.call("device.callback", request, { signal, timeoutMs });
         await controls.authorized();
         checkControlReply(reply);
@@ -241,11 +237,9 @@ export function localCallbacks(host: LocalCallbacks): Required<DialInHandler> {
   }
   async function invoke(event: Event, parent?: AbortSignal) {
     const terminal = event.kind === "close";
-    const maxTimeoutMs = terminal
-      ? DEVICES_STOP_MS
-      : event.kind === "hello"
-        ? HELLO_TIMEOUT_MS
-        : CODEC_RPC_CEILING_MS;
+    let maxTimeoutMs = CODEC_RPC_CEILING_MS;
+    if (terminal) maxTimeoutMs = DEVICES_STOP_MS;
+    else if (event.kind === "hello") maxTimeoutMs = HELLO_TIMEOUT_MS;
     const invocation = new CodecInvocation<unknown, unknown>(
       { ...scope, invocation: randomUUID() },
       {

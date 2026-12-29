@@ -367,6 +367,80 @@ export async function registerPluginDispatch(
     });
   };
 
+  const holdStreamLease = (
+    route: Route,
+    caller: RouteCaller,
+    req: FastifyRequest,
+    reply: FastifyReply,
+    ac: AbortController,
+  ): boolean => {
+    // A streamed response holds a slot of its route and caller on this replica while it is open,
+    // and ends at its longest life (or an embed token's expiry), whatever the handler does
+    if (route.declaration.response !== "stream") return true;
+    const held = hold(route, caller, req.ip);
+    if (held === "full") {
+      tooManyStreams(reply, route);
+      return false;
+    }
+    if (held) {
+      const timer = deadline(held.lifeMs, () => {
+        ac.abort();
+        reply.raw.destroy();
+      });
+      reply.raw.once("close", () => {
+        clearTimeout(timer);
+        held.release();
+      });
+    }
+    return true;
+  };
+
+  const handleRouteError = (
+    err: unknown,
+    route: Route,
+    req: FastifyRequest,
+    reply: FastifyReply,
+    path: string,
+  ) => {
+    if (
+      err instanceof ExtensionDrainingError ||
+      (err instanceof IsolatedRpcError && err.code === "draining")
+    )
+      return unavailable(reply, route.plugin, "This extension is draining");
+    if (err instanceof ApiError && err.code === "model.hook_denied") {
+      log.warn("plugin handler refused: a policy hook denied its model call", {
+        method: req.method,
+        path: redactPath(path),
+      });
+      return reply
+        .code(ERROR_CODES["model.hook_denied"])
+        .send(errorBody(err.code, "An organization policy denied this model call"));
+    }
+    log.error("plugin handler failed", { method: req.method, path: redactPath(path), err });
+    return reply.code(500).send(errorBody("internal", "Internal error"));
+  };
+
+  const sendPolicedResponse = async (
+    req: FastifyRequest,
+    reply: FastifyReply,
+    out: PolicedResponse,
+  ) => {
+    reply.code(out.status);
+    const grouped = new Map<string, string[]>();
+    for (const [name, value] of out.headers)
+      grouped.set(name, [...(grouped.get(name) ?? []), value]);
+    for (const [name, values] of grouped) {
+      reply.header(name, values.length === 1 ? values[0] : values);
+    }
+    if (out.body === null) return reply.send();
+    if (req.method === "HEAD") {
+      if (!(out.body instanceof Uint8Array)) await out.body.cancel().catch(() => {});
+      return reply.send();
+    }
+    if (out.body instanceof Uint8Array) return reply.send(Buffer.from(out.body));
+    return reply.send(Readable.fromWeb(out.body as NodeReadableStream<Uint8Array>));
+  };
+
   const handler = async (req: FastifyRequest, reply: FastifyReply) => {
     const path = req.url.split("?")[0] as string;
     const entry = resolved.get(req);
@@ -405,22 +479,7 @@ export async function registerPluginDispatch(
           ),
         );
     }
-    // A streamed response holds a slot of its route and caller on this replica while it is open,
-    // and ends at its longest life (or an embed token's expiry), whatever the handler does
-    if (route.declaration.response === "stream") {
-      const held = hold(route, caller, req.ip);
-      if (held === "full") return tooManyStreams(reply, route);
-      if (held) {
-        const timer = deadline(held.lifeMs, () => {
-          ac.abort();
-          reply.raw.destroy();
-        });
-        reply.raw.once("close", () => {
-          clearTimeout(timer);
-          held.release();
-        });
-      }
-    }
+    if (!holdStreamLease(route, caller, req, reply, ac)) return reply;
     let input: RouteInput;
     try {
       input = inputOf(req, route, params);
@@ -446,22 +505,7 @@ export async function registerPluginDispatch(
         signal: ac.signal,
       });
     } catch (err) {
-      if (
-        err instanceof ExtensionDrainingError ||
-        (err instanceof IsolatedRpcError && err.code === "draining")
-      )
-        return unavailable(reply, route.plugin, "This extension is draining");
-      if (err instanceof ApiError && err.code === "model.hook_denied") {
-        log.warn("plugin handler refused: a policy hook denied its model call", {
-          method: req.method,
-          path: redactPath(path),
-        });
-        return reply
-          .code(ERROR_CODES["model.hook_denied"])
-          .send(errorBody(err.code, "An organization policy denied this model call"));
-      }
-      log.error("plugin handler failed", { method: req.method, path: redactPath(path), err });
-      return reply.code(500).send(errorBody("internal", "Internal error"));
+      return handleRouteError(err, route, req, reply, path);
     }
     // its route stopped being served while the handler ran: the response is not passed on
     if (flight.withdrawn) {
@@ -484,20 +528,7 @@ export async function registerPluginDispatch(
       });
       return reply.code(502).send(errorBody("extension.bad_response", err.message));
     }
-    reply.code(out.status);
-    const grouped = new Map<string, string[]>();
-    for (const [name, value] of out.headers)
-      grouped.set(name, [...(grouped.get(name) ?? []), value]);
-    for (const [name, values] of grouped) {
-      reply.header(name, values.length === 1 ? values[0] : values);
-    }
-    if (out.body === null) return reply.send();
-    if (req.method === "HEAD") {
-      if (!(out.body instanceof Uint8Array)) await out.body.cancel().catch(() => {});
-      return reply.send();
-    }
-    if (out.body instanceof Uint8Array) return reply.send(Buffer.from(out.body));
-    return reply.send(Readable.fromWeb(out.body as NodeReadableStream<Uint8Array>));
+    return sendPolicedResponse(req, reply, out);
   };
 
   /** An accepted WebSocket upgrade of a `websocket` route (`onRequest` resolved it). */

@@ -3,10 +3,8 @@ import {
   DeviceAccessError,
   type ExternalEvent,
   localAgentModeDigest,
-  localAgentModePolicy,
   parseServiceAdmission,
   type ServiceAdmission,
-  type TargetOption,
   type ToolCallContext,
   type TreeStop,
 } from "@capybara-hq/plugin-sdk";
@@ -37,12 +35,14 @@ import {
   currentTurn,
   LOCAL_SERVICE,
   type LocalOwner,
-  offeredDecision,
-  recoverMessage,
-  requireTakeover,
 } from "./host-decisions.js";
 import { lockHostDevice } from "./host-gate.js";
-import { firstConsent, missing, restarting } from "./host-intents.js";
+import { missing, restarting } from "./host-intents.js";
+import {
+  prepareAnswerAction,
+  prepareMessageAction,
+  resolveLocalBindingContext,
+} from "./local-admission-actions.js";
 import { bindTitleLaunch, currentLaunch, invalidateReplacedLaunch } from "./local-launches.js";
 import type { HostInvocation } from "./person-handles.js";
 
@@ -347,75 +347,22 @@ export class LocalAdmissions {
       .executeTakeFirst();
     if (conv?.external?.extension !== "local-agents") throw reject();
     const placement = await this.checkPlacement(w, service, placementId);
-    const root = conv.project_path ?? `~/.capybara/workspace/${deviceId}`;
-    if (
-      conv.project_path &&
-      !(await this.db
-        .selectFrom("device_projects")
-        .select("name")
-        .where("device_id", "=", deviceId)
-        .where("name", "=", conv.project_name ?? "")
-        .where("path", "=", root)
-        .where("confirmed_at", "is not", null)
-        .executeTakeFirst())
-    )
-      throw reject();
-    const rows = await this.db
-      .selectFrom("device_work_bindings")
-      .selectAll()
-      .where("org_id", "=", orgId)
-      .where("conversation_id", "=", conversationId)
-      .where("service", "=", service)
-      .where("status", "!=", "stopped")
-      .forUpdate()
-      .execute();
-    const b = rows[0];
-    if (
-      rows.length > 1 ||
-      (b &&
-        (b.status !== "running" ||
-          b.placement_id !== placementId ||
-          b.device_id !== deviceId ||
-          b.account_id !== accountId ||
-          b.instance_id !== instanceId ||
-          !b.tree_id))
-    )
-      throw reject();
-    const scope = b?.required_scope as
-      | { agent: string; mode: string; root: string; initiator: string }
-      | undefined;
-    const initiator = "person";
-    const person = await this.db
-      .selectFrom("device_person_modes")
-      .selectAll()
-      .where("org_id", "=", orgId)
-      .where("device_id", "=", deviceId)
-      .where("conversation_id", "=", conversationId)
-      .where("account_id", "=", accountId)
-      .where("revoked_at", "is", null)
-      .forShare()
-      .executeTakeFirst();
-    if (!b && person)
-      await requireTakeover(
-        this.db,
-        { orgId, deviceId, accountId, conversationId },
-        person.revision,
-      );
-    const agent = scope?.agent ?? person?.agent;
-    if (!agent || (scope && scope.root !== root)) throw reject();
-    const { mode } = localAgentModePolicy(agent, initiator, scope?.mode ?? person?.mode);
-    if (
-      scope?.initiator !== "agent" &&
-      (!person || person.root !== root || person.agent !== agent || person.mode !== mode)
-    )
-      throw reject();
-    if (
-      req.op === "start" &&
-      (req.kind !== agent ||
-        req.cwd !== conv.project_path ||
-        localAgentModePolicy(req.kind, initiator, req.mode).mode !== mode)
-    )
-      throw reject();
+    const { b, person, scope, root, agent, mode, initiator } = await resolveLocalBindingContext(
+      this.db,
+      {
+        orgId,
+        deviceId,
+        accountId,
+        conversationId,
+        service,
+        placementId,
+        instanceId,
+        projectPath: conv.project_path,
+        projectName: conv.project_name,
+        req,
+      },
+      reject,
+    );
     const key: TreeKey = {
       orgId,
       accountId,
@@ -427,176 +374,15 @@ export class LocalAdmissions {
     };
     let initialMode: string | undefined;
     let action: ServiceAdmission["action"];
-    let id = randomUUID() as string;
+    let id: string;
     if (req.op === "answer") {
-      if (invocation?.call !== "answer" || !invocation.decisionId || !b) throw reject();
-      id = invocation.decisionId;
-      const r = await this.db
-        .updateTable("device_host_decisions")
-        .set({ dispatched_at: sql<Date>`clock_timestamp()` })
-        .where("org_id", "=", orgId)
-        .where("account_id", "=", accountId)
-        .where("device_id", "=", deviceId)
-        .where("conversation_id", "=", conversationId)
-        .where("id", "=", id)
-        .where("kind", "=", "request")
-        .where("tree_id", "=", key.treeId)
-        .where("placement_id", "=", placementId)
-        .where("request_id", "=", req.requestId)
-        .where("decision", "is not", null)
-        .where("closed_at", "is", null)
-        .where("dispatched_at", "is", null)
-        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-        .returningAll()
-        .executeTakeFirst();
-      if (!r?.turn_id || (await currentTurn(this.db, key, key.treeId, r.turn_id)) !== placementId)
-        throw closed();
-      const evidence = r.decision as {
-        actor: string;
-        optionId: string;
-        decision: string;
-        route: "web" | "im";
-      };
-      const decision = offeredDecision(r.scope as TargetOption[], req.optionId, evidence.route);
-      if (
-        evidence.actor !== accountId ||
-        evidence.optionId !== req.optionId ||
-        decision !== evidence.decision
-      )
-        throw closed();
-      action = {
-        kind: "answer",
-        decision,
-        route: evidence.route,
-        turnId: r.turn_id,
-        optionId: req.optionId,
-        requestId: req.requestId,
-      };
+      ({ id, action } = await prepareAnswerAction(this.db, { key, b, req, invocation }, reject));
     } else {
-      if (
-        !invocation ||
-        !["start", "send"].includes(invocation.call) ||
-        invocation.messageId !== req.messageId
-      )
-        throw reject();
-      // A queued message is bound to the exact decision at ingress, never a clock comparison.
-      const message = await this.db
-        .selectFrom("conversation_events")
-        .select("payload")
-        .where("conversation_id", "=", conversationId)
-        .where("org_id", "=", orgId)
-        .where("type", "=", "external_user_message")
-        .where(sql<string>`payload->>'messageId'`, "=", req.messageId)
-        .executeTakeFirst();
-      const payload = message?.payload as
-        | {
-            text: string;
-            interrupt: boolean;
-            localAuthority?: { bindingId?: string; revision?: number; modeId?: string };
-          }
-        | undefined;
-      const origin = payload?.localAuthority;
-      if (
-        !origin ||
-        payload?.text !== req.text ||
-        (req.op === "send" && payload.interrupt !== req.interrupt) ||
-        (b && scope?.initiator === "agent"
-          ? origin.bindingId !== b.id || origin.revision !== b.revision
-          : !person || origin.modeId !== person.id)
-      )
-        throw reject();
-      action = { kind: b ? "turn" : "launch", messageId: req.messageId };
-      const inserted = await this.db
-        .insertInto("device_host_decisions")
-        .values({
-          id,
-          kind: "message",
-          org_id: orgId,
-          device_id: deviceId,
-          account_id: accountId,
-          conversation_id: conversationId,
-          tree_id: key.treeId,
-          placement_id: placementId,
-          turn_id: req.messageId,
-          scope: JSON.stringify({ agent, mode, root, initiator }),
-          dispatched_at: sql<Date>`clock_timestamp()`,
-        })
-        .onConflict((oc) => oc.doNothing())
-        .returning("id")
-        .executeTakeFirst();
-      // Check at the claim, after any waits. A stale fresh insert rolls back with
-      // this transaction. A duplicate still needs the exact recovery proof below.
-      if (invocation.call === "start") {
-        const consent = await firstConsent(this.db, orgId, conversationId, req.messageId);
-        if (
-          consent &&
-          ((inserted && !consent.live) ||
-            consent.state !== "approved" ||
-            consent.accountId !== accountId ||
-            consent.deviceId !== deviceId ||
-            consent.digest !== placement.digest ||
-            consent.machineId !== placement.machine_id ||
-            consent.epoch !== placement.epoch)
-        )
-          throw reject();
-        if (inserted && req.op === "start") initialMode = person?.id;
-      }
-      if (!inserted) {
-        // An immutable claim survives arbitrary redelivery. Only the exact prior refusal can be reclaimed.
-        const old = await this.db
-          .selectFrom("device_host_decisions")
-          .selectAll()
-          .where("org_id", "=", orgId)
-          .where("account_id", "=", accountId)
-          .where("device_id", "=", deviceId)
-          .where("conversation_id", "=", conversationId)
-          .where("kind", "=", "message")
-          .where("turn_id", "=", req.messageId)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
-        const recovery = await recoverMessage(this.db, old);
-        if (
-          typeof recovery === "string" ||
-          recovery.placementId !== placementId ||
-          (recovery.relaunch ? !!b || old.tree_id === key.treeId : old.tree_id !== key.treeId)
-        )
-          throw reject();
-        const retry = await this.db
-          .updateTable("device_host_decisions")
-          .set({
-            id,
-            tree_id: key.treeId,
-            placement_id: placementId,
-            dispatched_at: sql<Date>`clock_timestamp()`,
-            closed_at: null,
-            decision: null,
-            scope: JSON.stringify({
-              agent,
-              mode,
-              root,
-              initiator,
-              retryReason: recovery.reason,
-              treeGoneRetried: recovery.treeGoneRetried,
-              previousTreeId: old.tree_id,
-            }),
-          })
-          .where("id", "=", old.id)
-          .where("org_id", "=", orgId)
-          .where("account_id", "=", accountId)
-          .where("device_id", "=", deviceId)
-          .where("conversation_id", "=", conversationId)
-          .where("kind", "=", "message")
-          .where("turn_id", "=", req.messageId)
-          .where(sql<string>`decision->>'outcome'`, "in", [
-            "tree_gone",
-            "placement_sealed",
-            "reconciliation_pending",
-            "unsent",
-          ])
-          .returning("id")
-          .executeTakeFirst();
-        if (!retry) throw reject();
-      }
+      ({ id, action, initialMode } = await prepareMessageAction(
+        this.db,
+        { key, b, person, scope, placement, req, agent, mode, root, initiator, invocation },
+        reject,
+      ));
     }
     if (!b) await invalidateReplacedLaunch(this.db, key, this.hints);
     const { bindingId } = b

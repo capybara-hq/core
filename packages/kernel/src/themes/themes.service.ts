@@ -63,9 +63,10 @@ export class ThemesService {
         swatches: themeSwatches(d.definition),
       });
     }
-    return out.sort((a, b) =>
-      a.name.en < b.name.en ? -1 : a.name.en > b.name.en ? 1 : a.id < b.id ? -1 : 1,
-    );
+    return out.sort((a, b) => {
+      if (a.name.en !== b.name.en) return a.name.en < b.name.en ? -1 : 1;
+      return a.id < b.id ? -1 : 1;
+    });
   }
 
   /**

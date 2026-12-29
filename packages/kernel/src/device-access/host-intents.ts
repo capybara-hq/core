@@ -7,9 +7,9 @@ import {
   deviceServiceId,
 } from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable } from "@nestjs/common";
-import { sql } from "kysely";
+import { type Selectable, sql } from "kysely";
 import { externalCallJob } from "../conversations/external/external-calls.js";
-import type { KernelSchemaDb } from "../db/kernel-schema.js";
+import type { KernelDatabase, KernelSchemaDb } from "../db/kernel-schema.js";
 import { changeAuthority, sealPlacement } from "../devices/grant-lifecycle.js";
 import {
   type DeviceOwner,
@@ -121,12 +121,12 @@ export async function firstConsent(
       .where("account_id", "=", row.account_id)
       .where("kind", "=", "message")
       .executeTakeFirst());
-  const state =
-    decision?.allow === true && decision.actor === row.account_id && (row.live || claimed)
-      ? "approved"
-      : !row.closed_at && row.live
-        ? "pending"
-        : "denied";
+  let state: "approved" | "pending" | "denied" = "denied";
+  if (decision?.allow === true && decision.actor === row.account_id && (row.live || claimed)) {
+    state = "approved";
+  } else if (!row.closed_at && row.live) {
+    state = "pending";
+  }
   return {
     state,
     id: row.id,
@@ -166,6 +166,166 @@ export class HostIntents {
       rows.find((r) => r.kind === "service" && r.service === service),
     ];
   }
+  private async requestStartConsent(
+    w: DeviceOwner,
+    plan: HostPlan,
+    machineId: string,
+    epoch: string,
+    ceilingRevision: number,
+    first: { conversationId: string; messageId: string } | undefined,
+  ): Promise<null> {
+    const revisions = (await this.latest(w, machineId, epoch, plan.service)).map(
+      (r) => r?.revision ?? 0,
+    );
+    const scope: Start = { ...plan, machineId, epoch, ceilingRevision, revisions };
+    const serialized = JSON.stringify(scope);
+    // Refreshing a page must not invalidate the owner's open review or renew its deadline.
+    // Conversation starts keep their own message binding and expiry job.
+    if (!first) {
+      const pending = await this.db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("device_id", "=", w.deviceId)
+        .where("account_id", "=", w.accountId)
+        .where("kind", "=", "start")
+        .where("conversation_id", "is", null)
+        .where("turn_id", "is", null)
+        .where("closed_at", "is", null)
+        .where("decision", "is", null)
+        .where("expires_at", ">", sql<Date>`clock_timestamp()`)
+        .where(sql<boolean>`scope = ${serialized}::jsonb`)
+        .executeTakeFirst();
+      if (pending) return null;
+    }
+    const id = randomUUID();
+    await this.db
+      .updateTable("device_host_decisions")
+      .set({ closed_at: sql<Date>`clock_timestamp()` })
+      .where("org_id", "=", w.orgId)
+      .where("device_id", "=", w.deviceId)
+      .where("kind", "=", "start")
+      .where(sql<string>`scope->>'service'`, "=", plan.service)
+      .where("conversation_id", "is", null)
+      .where("closed_at", "is", null)
+      .execute();
+    const created = await this.db
+      .insertInto("device_host_decisions")
+      .values({
+        id,
+        ...(first && { conversation_id: first.conversationId, turn_id: first.messageId }),
+        org_id: w.orgId,
+        device_id: w.deviceId,
+        account_id: w.accountId,
+        scope: serialized,
+        kind: "start",
+        expires_at: sql<Date>`clock_timestamp()+interval '10 minutes'`,
+      })
+      .returning("expires_at")
+      .executeTakeFirstOrThrow();
+    if (!created.expires_at) throw staleDecision();
+    if (first)
+      await this.outbox.add({
+        ...externalCallJob(
+          { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
+          `consent-${id}-expiry`,
+        ),
+        runAt: created.expires_at,
+      });
+    return null;
+  }
+
+  private async prepareExistingPlacement(
+    w: DeviceOwner,
+    old: Selectable<KernelDatabase["device_service_placements"]>,
+    plan: HostPlan,
+    enrollment: { machineId: string; epoch: string; ceilingRevision: number },
+    rotation: string | undefined,
+    first: { conversationId: string; messageId: string } | undefined,
+    prior: Awaited<ReturnType<typeof firstConsent>>,
+    invocation: HostInvocation | undefined,
+  ): Promise<
+    "installing" | "rotating" | { placementId: string; generation: number; sealed: boolean }
+  > {
+    const { machineId, epoch, ceilingRevision } = enrollment;
+    if (
+      ["sealed", "retiring", "retired"].includes(old.status) &&
+      !rotation &&
+      old.account_id === w.accountId &&
+      old.next_spec
+    ) {
+      const next = old.next_spec as HostPlan & {
+        machineId: string;
+        epoch: string;
+        ceilingRevision: number;
+      };
+      // Compare the persisted JSON plan, including argument order and revision.
+      const expected = JSON.parse(JSON.stringify(plan)) as HostPlan;
+      if (
+        next.machineId === machineId &&
+        next.epoch === epoch &&
+        next.ceilingRevision === ceilingRevision &&
+        isDeepStrictEqual(
+          { service: next.service, digest: next.digest, caller: next.caller, spec: next.spec },
+          expected,
+        )
+      ) {
+        if (first && invocation && prior?.state === "approved")
+          invocation.onSkippedStart?.({
+            predecessor: old.placement_id,
+            generation: old.generation,
+            machineId,
+            epoch,
+            digest: plan.digest,
+            plan: JSON.stringify(expected),
+          });
+        throw restarting();
+      }
+    }
+    if (old.status === "retired" && !rotation) throw restarting();
+    if (old.status === "stopped" || old.status === "retired") return "installing";
+    if (old.status === "retiring") throw restarting();
+    const priorPlan = old.spec as HostPlan;
+    const changed =
+      old.machine_id !== machineId ||
+      old.epoch !== epoch ||
+      old.account_id !== w.accountId ||
+      old.digest !== plan.digest ||
+      priorPlan.caller.sha256 !== plan.caller.sha256 ||
+      priorPlan.caller.revision?.sha512 !== plan.caller.revision?.sha512 ||
+      priorPlan.spec.entry !== plan.spec.entry ||
+      JSON.stringify(priorPlan.spec.args) !== JSON.stringify(plan.spec.args);
+    if (changed) {
+      if (old.status !== "ready") throw staleDecision();
+      await this.db
+        .updateTable("device_service_placements")
+        .set({ next_spec: JSON.stringify({ ...plan, machineId, epoch, ceilingRevision }) })
+        .where("org_id", "=", w.orgId)
+        .where("placement_id", "=", old.placement_id)
+        .execute();
+      await sealPlacement(
+        this.db.db,
+        this.outbox,
+        {
+          orgId: w.orgId,
+          deviceId: w.deviceId,
+          extension: plan.caller.extension,
+          service: plan.spec.name,
+          placementId: old.placement_id,
+        },
+        old.machine_id !== machineId || old.epoch !== epoch
+          ? "enrollment_changed"
+          : "digest_changed",
+      );
+      return "rotating";
+    }
+    return {
+      placementId: old.placement_id,
+      generation: old.generation,
+      sealed: old.status === "sealed",
+    };
+  }
+
   @Transactional()
   async prepare(
     w: DeviceOwner,
@@ -204,67 +364,8 @@ export class HostIntents {
     )
       throw missing();
     if (!(await serverAllows(this.db.db, w, "service", service, digest))) {
-      if (prior) throw missing();
-      if (!interactive) throw missing();
-      const revisions = (await this.latest(w, machineId, epoch, service)).map(
-        (r) => r?.revision ?? 0,
-      );
-      const scope: Start = { ...plan, machineId, epoch, ceilingRevision, revisions };
-      const serialized = JSON.stringify(scope);
-      // Refreshing a page must not invalidate the owner's open review or renew its deadline.
-      // Conversation starts keep their own message binding and expiry job.
-      if (!first) {
-        const pending = await this.db
-          .selectFrom("device_host_decisions")
-          .select("id")
-          .where("org_id", "=", w.orgId)
-          .where("device_id", "=", w.deviceId)
-          .where("account_id", "=", w.accountId)
-          .where("kind", "=", "start")
-          .where("conversation_id", "is", null)
-          .where("turn_id", "is", null)
-          .where("closed_at", "is", null)
-          .where("decision", "is", null)
-          .where("expires_at", ">", sql<Date>`clock_timestamp()`)
-          .where(sql<boolean>`scope = ${serialized}::jsonb`)
-          .executeTakeFirst();
-        if (pending) return null;
-      }
-      const id = randomUUID();
-      await this.db
-        .updateTable("device_host_decisions")
-        .set({ closed_at: sql<Date>`clock_timestamp()` })
-        .where("org_id", "=", w.orgId)
-        .where("device_id", "=", w.deviceId)
-        .where("kind", "=", "start")
-        .where(sql<string>`scope->>'service'`, "=", service)
-        .where("conversation_id", "is", null)
-        .where("closed_at", "is", null)
-        .execute();
-      const created = await this.db
-        .insertInto("device_host_decisions")
-        .values({
-          id,
-          ...(first && { conversation_id: first.conversationId, turn_id: first.messageId }),
-          org_id: w.orgId,
-          device_id: w.deviceId,
-          account_id: w.accountId,
-          scope: serialized,
-          kind: "start",
-          expires_at: sql<Date>`clock_timestamp()+interval '10 minutes'`,
-        })
-        .returning("expires_at")
-        .executeTakeFirstOrThrow();
-      if (!created.expires_at) throw staleDecision();
-      if (first)
-        await this.outbox.add({
-          ...externalCallJob(
-            { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
-            `consent-${id}-expiry`,
-          ),
-          runAt: created.expires_at,
-        });
-      return null;
+      if (prior || !interactive) throw missing();
+      return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
     }
     const old = await this.db
       .selectFrom("device_service_placements")
@@ -283,83 +384,18 @@ export class HostIntents {
       )
     )
       throw staleDecision();
-    if (
-      old &&
-      ["sealed", "retiring", "retired"].includes(old.status) &&
-      !rotation &&
-      old.account_id === w.accountId &&
-      old.next_spec
-    ) {
-      const next = old.next_spec as HostPlan & {
-        machineId: string;
-        epoch: string;
-        ceilingRevision: number;
-      };
-      // Compare the persisted JSON plan, including argument order and revision.
-      const expected = JSON.parse(JSON.stringify(plan)) as HostPlan;
-      if (
-        next.machineId === machineId &&
-        next.epoch === epoch &&
-        next.ceilingRevision === ceilingRevision &&
-        isDeepStrictEqual(
-          { service: next.service, digest: next.digest, caller: next.caller, spec: next.spec },
-          expected,
-        )
-      ) {
-        if (first && invocation && prior?.state === "approved")
-          invocation.onSkippedStart?.({
-            predecessor: old.placement_id,
-            generation: old.generation,
-            machineId,
-            epoch,
-            digest,
-            plan: JSON.stringify(expected),
-          });
-        throw restarting();
-      }
-    }
-    if (old?.status === "retired" && !rotation) throw restarting();
-    if (old && old.status !== "stopped" && old.status !== "retired") {
-      if (old.status === "retiring") throw restarting();
-      const prior = old.spec as HostPlan;
-      if (
-        old.machine_id !== machineId ||
-        old.epoch !== epoch ||
-        old.account_id !== w.accountId ||
-        old.digest !== digest ||
-        prior.caller.sha256 !== plan.caller.sha256 ||
-        prior.caller.revision?.sha512 !== plan.caller.revision?.sha512 ||
-        prior.spec.entry !== spec.entry ||
-        JSON.stringify(prior.spec.args) !== JSON.stringify(spec.args)
-      ) {
-        if (old.status !== "ready") throw staleDecision();
-        await this.db
-          .updateTable("device_service_placements")
-          .set({ next_spec: JSON.stringify({ ...plan, machineId, epoch, ceilingRevision }) })
-          .where("org_id", "=", w.orgId)
-          .where("placement_id", "=", old.placement_id)
-          .execute();
-        await sealPlacement(
-          this.db.db,
-          this.outbox,
-          {
-            orgId: w.orgId,
-            deviceId: w.deviceId,
-            extension,
-            service: spec.name,
-            placementId: old.placement_id,
-          },
-          old.machine_id !== machineId || old.epoch !== epoch
-            ? "enrollment_changed"
-            : "digest_changed",
-        );
-        return "rotating" as const;
-      }
-      return {
-        placementId: old.placement_id,
-        generation: old.generation,
-        sealed: old.status === "sealed",
-      };
+    if (old) {
+      const result = await this.prepareExistingPlacement(
+        w,
+        old,
+        plan,
+        { machineId, epoch, ceilingRevision },
+        rotation,
+        first,
+        prior,
+        invocation,
+      );
+      if (result !== "installing") return result;
     }
     if (rotation && old?.placement_id !== rotation) throw staleDecision();
     const placementId = randomUUID(),
@@ -433,6 +469,96 @@ export class HostIntents {
       }),
     };
   }
+  private async applyAllowedDecision(
+    w: DeviceOwner,
+    intentId: string,
+    scope: Start,
+    evidence: Record<string, unknown>,
+  ): Promise<void> {
+    const { machineId, epoch, service, digest } = scope;
+    const prior = await this.latest(w, machineId, epoch, service);
+    for (const [index, kind] of (["hostServices", "service"] as const).entries()) {
+      const prev = prior[index];
+      if ((prev?.revision ?? 0) !== scope.revisions[index]) throw staleDecision();
+      if (prev && !prev.revoked_at) {
+        if (index === 0) continue;
+        await this.db
+          .updateTable("device_owner_consents")
+          .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: "replaced" })
+          .where("org_id", "=", w.orgId)
+          .where("id", "=", prev.id)
+          .execute();
+        await changeAuthority(
+          this.db.db,
+          this.outbox,
+          w.orgId,
+          "service-consent",
+          prev.id,
+          "consent_superseded",
+        );
+      }
+      await this.db
+        .insertInto("device_owner_consents")
+        .values({
+          id: randomUUID(),
+          org_id: w.orgId,
+          account_id: w.accountId,
+          device_id: w.deviceId,
+          kind,
+          machine_id: machineId,
+          epoch,
+          revision: (prev?.revision ?? 0) + 1,
+          decision: JSON.stringify(evidence),
+          ...(index === 1 && { service, files_digest: digest }),
+        })
+        .execute();
+    }
+    // Rotation must remain owed even if the one-shot start job never reaches prepare.
+    const extension = scope.caller.extension;
+    const old = await this.db
+      .selectFrom("device_service_placements")
+      .selectAll()
+      .where("org_id", "=", w.orgId)
+      .where("device_id", "=", w.deviceId)
+      .where("extension", "=", extension)
+      .where("service", "=", scope.spec.name)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      old &&
+      old.status !== "stopped" &&
+      (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
+    ) {
+      await this.db
+        .updateTable("device_service_placements")
+        .set({ next_spec: JSON.stringify(scope) })
+        .where("org_id", "=", w.orgId)
+        .where("placement_id", "=", old.placement_id)
+        .execute();
+      await sealPlacement(
+        this.db.db,
+        this.outbox,
+        {
+          orgId: w.orgId,
+          deviceId: w.deviceId,
+          extension,
+          service: scope.spec.name,
+          placementId: old.placement_id,
+        },
+        old.machine_id !== machineId || old.epoch !== epoch
+          ? "enrollment_changed"
+          : "digest_changed",
+      );
+    }
+    await this.outbox.add({
+      queue: MAINTENANCE_QUEUE_NAME,
+      name: "device-host-intent",
+      orgId: w.orgId,
+      jobId: `device-host-intent-${intentId}`,
+      data: { orgId: w.orgId, intentId },
+    });
+  }
+
   @Transactional()
   async decide(w: DeviceOwner, intentId: string, allow: boolean) {
     await this.owners.lock(w);
@@ -458,89 +584,7 @@ export class HostIntents {
     const current = await requireEnrollment(this.db.db, w, scope, allow ? "grant" : "reduce");
     if (allow && !current.ceiling.hostServices) throw staleDecision();
     const evidence = { intentId, service, digest, allow, accountId: w.accountId, machineId, epoch };
-    if (allow) {
-      const prior = await this.latest(w, machineId, epoch, service);
-      for (const [index, kind] of (["hostServices", "service"] as const).entries()) {
-        const prev = prior[index];
-        if ((prev?.revision ?? 0) !== scope.revisions[index]) throw staleDecision();
-        if (prev && !prev.revoked_at) {
-          if (index === 0) continue;
-          await this.db
-            .updateTable("device_owner_consents")
-            .set({ revoked_at: sql<Date>`clock_timestamp()`, revoked_reason: "replaced" })
-            .where("org_id", "=", w.orgId)
-            .where("id", "=", prev.id)
-            .execute();
-          await changeAuthority(
-            this.db.db,
-            this.outbox,
-            w.orgId,
-            "service-consent",
-            prev.id,
-            "consent_superseded",
-          );
-        }
-        await this.db
-          .insertInto("device_owner_consents")
-          .values({
-            id: randomUUID(),
-            org_id: w.orgId,
-            account_id: w.accountId,
-            device_id: w.deviceId,
-            kind,
-            machine_id: machineId,
-            epoch,
-            revision: (prev?.revision ?? 0) + 1,
-            decision: JSON.stringify(evidence),
-            ...(index === 1 && { service, files_digest: digest }),
-          })
-          .execute();
-      }
-      // Rotation must remain owed even if the one-shot start job never reaches prepare.
-      const extension = scope.caller.extension;
-      const old = await this.db
-        .selectFrom("device_service_placements")
-        .selectAll()
-        .where("org_id", "=", w.orgId)
-        .where("device_id", "=", w.deviceId)
-        .where("extension", "=", extension)
-        .where("service", "=", scope.spec.name)
-        .forUpdate()
-        .executeTakeFirst();
-      if (
-        old &&
-        old.status !== "stopped" &&
-        (old.digest !== digest || old.machine_id !== machineId || old.epoch !== epoch)
-      ) {
-        await this.db
-          .updateTable("device_service_placements")
-          .set({ next_spec: JSON.stringify(scope) })
-          .where("org_id", "=", w.orgId)
-          .where("placement_id", "=", old.placement_id)
-          .execute();
-        await sealPlacement(
-          this.db.db,
-          this.outbox,
-          {
-            orgId: w.orgId,
-            deviceId: w.deviceId,
-            extension,
-            service: scope.spec.name,
-            placementId: old.placement_id,
-          },
-          old.machine_id !== machineId || old.epoch !== epoch
-            ? "enrollment_changed"
-            : "digest_changed",
-        );
-      }
-      await this.outbox.add({
-        queue: MAINTENANCE_QUEUE_NAME,
-        name: "device-host-intent",
-        orgId: w.orgId,
-        jobId: `device-host-intent-${intentId}`,
-        data: { orgId: w.orgId, intentId },
-      });
-    }
+    if (allow) await this.applyAllowedDecision(w, intentId, scope, evidence);
     if (r.conversation_id && r.turn_id)
       await this.outbox.add(
         externalCallJob(

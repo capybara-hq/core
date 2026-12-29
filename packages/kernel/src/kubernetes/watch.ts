@@ -96,6 +96,205 @@ async function* lines(chunks: AsyncIterable<Buffer>, max: number, what: string) 
   // A partial last line means the stream was cut mid-event: dropped, the resume replays it.
 }
 
+type ParsedStreamItem<T> =
+  | { kind: "gone" }
+  | { kind: "event"; event: WatchEvent<T>; resourceVersion: string };
+
+function decodeWatchLine<T extends { metadata: { resourceVersion: string } }>(
+  line: Buffer,
+  source: WatchSource<T>,
+): ParsedStreamItem<T> {
+  const event = parseEvent(line, source.what);
+  if (event.type === "ERROR") {
+    const status = parseStatus(event.object);
+    if (status?.code === 410) return { kind: "gone" };
+    throw status
+      ? errorFromStatus(`watch ${source.what}`, status)
+      : new KubernetesError("malformed", `watch ${source.what}: an ERROR event without a Status`);
+  }
+  if (event.type === "BOOKMARK") {
+    const version = bookmarkVersion(event.object);
+    if (version === undefined) {
+      throw new KubernetesError("malformed", `watch ${source.what}: a malformed bookmark`);
+    }
+    return {
+      kind: "event",
+      event: { type: "BOOKMARK", resourceVersion: version },
+      resourceVersion: version,
+    };
+  }
+  const parsed = source.schema.safeParse(event.object);
+  if (!parsed.success) {
+    throw new KubernetesError("malformed", `watch ${source.what}: a malformed ${event.type} event`);
+  }
+  return {
+    kind: "event",
+    event: { type: event.type, object: parsed.data },
+    resourceVersion: parsed.data.metadata.resourceVersion,
+  };
+}
+
+interface StreamOutcome {
+  aborted: boolean;
+  gone: boolean;
+  delivered: boolean;
+  dropped: unknown;
+  resourceVersion: string;
+}
+
+async function* consumeWatchStream<T extends { metadata: { resourceVersion: string } }>(
+  stream: WatchStream,
+  source: WatchSource<T>,
+  initialVersion: string,
+  signal: AbortSignal,
+  onDelivered: () => void,
+): AsyncGenerator<WatchEvent<T>, StreamOutcome, undefined> {
+  let resourceVersion = initialVersion;
+  let delivered = false;
+  let dropped: unknown;
+  let gone = false;
+  try {
+    for await (const line of lines(stream.chunks, source.maxLineBytes, source.what)) {
+      const item = decodeWatchLine(line, source);
+      if (item.kind === "gone") {
+        gone = true;
+        break;
+      }
+      resourceVersion = item.resourceVersion;
+      delivered = true;
+      onDelivered();
+      yield item.event;
+    }
+  } catch (error) {
+    if (signal.aborted) {
+      return { aborted: true, gone: false, delivered, dropped: undefined, resourceVersion };
+    }
+    if (!retryable(error)) throw error;
+    dropped = error;
+  } finally {
+    stream.close();
+  }
+  return { aborted: false, gone, delivered, dropped, resourceVersion };
+}
+
+async function tryList<T extends { metadata: { resourceVersion: string } }>(
+  source: WatchSource<T>,
+  signal: AbortSignal,
+  fail: (error: unknown) => void,
+): Promise<ObjectList<T> | "aborted" | "retry"> {
+  try {
+    return await source.list(signal);
+  } catch (error) {
+    if (signal.aborted) return "aborted";
+    if (!retryable(error)) throw error;
+    fail(error);
+    return "retry";
+  }
+}
+
+async function tryOpen<T extends { metadata: { resourceVersion: string } }>(
+  source: WatchSource<T>,
+  resourceVersion: string,
+  signal: AbortSignal,
+  fail: (error: unknown) => void,
+): Promise<WatchStream | "aborted" | "gone" | "retry"> {
+  try {
+    return await source.open(resourceVersion, signal);
+  } catch (error) {
+    if (signal.aborted) return "aborted";
+    if (error instanceof KubernetesError && error.kind === "gone") return "gone";
+    if (!retryable(error)) throw error;
+    fail(error);
+    return "retry";
+  }
+}
+
+async function waitBackoff(
+  churn: number,
+  retryDelay: (attempt: number) => number,
+  sleep: (ms: number, signal: AbortSignal) => Promise<void>,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const ms = churn > 0 ? retryDelay(churn) : 0;
+  if (ms <= 0) return !signal.aborted;
+  try {
+    await sleep(ms, signal);
+  } catch {
+    return false;
+  }
+  return !signal.aborted;
+}
+
+function throwIfMaxFailures(
+  failures: number,
+  maxFailures: number,
+  what: string,
+  error: unknown,
+): void {
+  if (failures <= maxFailures) return;
+  if (error instanceof KubernetesError) throw error;
+  throw new KubernetesError("transport", `watch ${what}: the stream keeps failing`, {
+    cause: error,
+  });
+}
+
+function nextChurn(churn: number, delivered: boolean, stable: boolean): number {
+  if (delivered && stable) return 0;
+  // Short-lived, with or without events: a server that drops streams at once backs off.
+  if (!stable) return churn + 1;
+  // A quiet stream that stayed up (the server's timeoutSeconds) reopens without a change.
+  return churn;
+}
+
+interface WatchState {
+  resourceVersion: string | undefined;
+  failures: number;
+  churn: number;
+  listed: boolean;
+}
+
+async function* watchOneStream<T extends { metadata: { resourceVersion: string } }>(
+  source: WatchSource<T>,
+  state: WatchState,
+  signal: AbortSignal,
+  now: () => number,
+  fail: (error: unknown) => void,
+): AsyncGenerator<WatchEvent<T>, boolean, undefined> {
+  const stream = await tryOpen(source, state.resourceVersion as string, signal, fail);
+  if (stream === "aborted") return false;
+  if (stream === "gone") {
+    state.resourceVersion = undefined;
+    state.churn += 1;
+    return true;
+  }
+  if (stream === "retry") return true;
+
+  const opened = now();
+  const outcome = yield* consumeWatchStream(
+    stream,
+    source,
+    state.resourceVersion as string,
+    signal,
+    () => {
+      state.failures = 0;
+    },
+  );
+  if (outcome.aborted) return false;
+  state.resourceVersion = outcome.resourceVersion;
+  if (outcome.gone) {
+    state.resourceVersion = undefined;
+    state.churn += 1;
+    return true;
+  }
+  const stable = now() - opened >= STABLE_STREAM_MS;
+  if (outcome.dropped !== undefined && !outcome.delivered) {
+    fail(outcome.dropped);
+  } else {
+    state.churn = nextChurn(state.churn, outcome.delivered, stable);
+  }
+  return true;
+}
+
 export async function* watchResource<T extends { metadata: { resourceVersion: string } }>(
   source: WatchSource<T>,
   options: WatchOptions,
@@ -106,137 +305,34 @@ export async function* watchResource<T extends { metadata: { resourceVersion: st
   const sleep =
     options.sleep ?? ((ms: number, s: AbortSignal) => delay(ms, undefined, { signal: s }));
   const now = options.now ?? Date.now;
-  let resourceVersion: string | undefined;
-  /** Consecutive retryable errors: past `maxFailures` the generator gives up. */
-  let failures = 0;
-  /** Consecutive relists and short-lived streams: the backoff before the next list or watch. */
-  let churn = 0;
-  /** A watch right after its list does not wait again: one pause per list / watch cycle. */
-  let listed = false;
-
-  /** Waits the backoff for the current churn; false when the watch should end (aborted). */
-  const pause = async (): Promise<boolean> => {
-    const ms = churn > 0 ? retryDelay(churn) : 0;
-    if (ms <= 0) return !signal.aborted;
-    try {
-      await sleep(ms, signal);
-    } catch {
-      return false;
-    }
-    return !signal.aborted;
+  const state: WatchState = {
+    resourceVersion: undefined,
+    failures: 0,
+    churn: 0,
+    listed: false,
   };
+
   /** Counts a retryable error; throws past `maxFailures`. */
   const fail = (error: unknown) => {
-    failures += 1;
-    churn += 1;
-    if (failures > maxFailures) {
-      if (error instanceof KubernetesError) throw error;
-      throw new KubernetesError("transport", `watch ${source.what}: the stream keeps failing`, {
-        cause: error,
-      });
-    }
+    state.failures += 1;
+    state.churn += 1;
+    throwIfMaxFailures(state.failures, maxFailures, source.what, error);
   };
 
   while (!signal.aborted) {
-    if (!listed && !(await pause())) return;
-    listed = false;
-    if (resourceVersion === undefined) {
-      let list: ObjectList<T>;
-      try {
-        list = await source.list(signal);
-      } catch (error) {
-        if (signal.aborted) return;
-        if (!retryable(error)) throw error;
-        fail(error);
-        continue;
-      }
-      resourceVersion = list.metadata.resourceVersion;
-      failures = 0;
-      listed = true;
-      yield { type: "RESET", items: list.items, resourceVersion };
+    if (!state.listed && !(await waitBackoff(state.churn, retryDelay, sleep, signal))) return;
+    state.listed = false;
+    if (state.resourceVersion === undefined) {
+      const list = await tryList(source, signal, fail);
+      if (list === "aborted") return;
+      if (list === "retry") continue;
+      state.resourceVersion = list.metadata.resourceVersion;
+      state.failures = 0;
+      state.listed = true;
+      yield { type: "RESET", items: list.items, resourceVersion: state.resourceVersion };
       continue;
     }
-
-    let stream: WatchStream;
-    try {
-      stream = await source.open(resourceVersion, signal);
-    } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof KubernetesError && error.kind === "gone") {
-        resourceVersion = undefined;
-        churn += 1;
-        continue;
-      }
-      if (!retryable(error)) throw error;
-      fail(error);
-      continue;
-    }
-
-    const opened = now();
-    let delivered = false;
-    let dropped: unknown;
-    let gone = false;
-    try {
-      for await (const line of lines(stream.chunks, source.maxLineBytes, source.what)) {
-        const event = parseEvent(line, source.what);
-        if (event.type === "ERROR") {
-          const status = parseStatus(event.object);
-          if (status?.code === 410) {
-            gone = true;
-            break;
-          }
-          throw status
-            ? errorFromStatus(`watch ${source.what}`, status)
-            : new KubernetesError(
-                "malformed",
-                `watch ${source.what}: an ERROR event without a Status`,
-              );
-        }
-        if (event.type === "BOOKMARK") {
-          const version = bookmarkVersion(event.object);
-          if (version === undefined) {
-            throw new KubernetesError("malformed", `watch ${source.what}: a malformed bookmark`);
-          }
-          resourceVersion = version;
-          delivered = true;
-          failures = 0;
-          yield { type: "BOOKMARK", resourceVersion: version };
-          continue;
-        }
-        const parsed = source.schema.safeParse(event.object);
-        if (!parsed.success) {
-          throw new KubernetesError(
-            "malformed",
-            `watch ${source.what}: a malformed ${event.type} event`,
-          );
-        }
-        resourceVersion = parsed.data.metadata.resourceVersion;
-        delivered = true;
-        failures = 0;
-        yield { type: event.type, object: parsed.data };
-      }
-    } catch (error) {
-      if (signal.aborted) return;
-      if (!retryable(error)) throw error;
-      dropped = error;
-    } finally {
-      stream.close();
-    }
-    if (gone) {
-      resourceVersion = undefined;
-      churn += 1;
-      continue;
-    }
-    const stable = now() - opened >= STABLE_STREAM_MS;
-    if (dropped !== undefined && !delivered) {
-      fail(dropped);
-    } else if (delivered && stable) {
-      churn = 0;
-    } else if (!stable) {
-      // Short-lived, with or without events: a server that drops streams at once backs off.
-      churn += 1;
-    }
-    // A quiet stream that stayed up (the server's timeoutSeconds) reopens without a change.
+    if (!(yield* watchOneStream(source, state, signal, now, fail))) return;
   }
 }
 

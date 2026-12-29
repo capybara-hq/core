@@ -48,7 +48,8 @@ export function compareBudgetAmounts(a: string, b: string): number {
   const scale = Math.max(aFraction.length, bFraction.length);
   const left = BigInt(aWhole + aFraction.padEnd(scale, "0"));
   const right = BigInt(bWhole + bFraction.padEnd(scale, "0"));
-  return left < right ? -1 : left > right ? 1 : 0;
+  if (left < right) return -1;
+  return left > right ? 1 : 0;
 }
 
 function constrain(budget: ModelBudget, ceiling: ModelBudget = {}): ModelBudget {
