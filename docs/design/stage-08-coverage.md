@@ -32,7 +32,7 @@ A page can have several query states. Inventory counts establish scope only.
 
 The original sweep used core `c8983ee03` and plugins `7c71c1f2`. Its local evidence
 paths are relative to `08-D-dev`. The tables retain historical results and mark
-unverified cases as pending. The local agent setup row tracks the current entry.
+unverified cases as pending. The plugin table below identifies later checks separately.
 
 - **Browser**. Chromium against an isolated Web development server and test kernel.
   The static sweep exercised 66 routes at four locale and size combinations, with
@@ -183,6 +183,41 @@ unverified cases as pending. The local agent setup row tracks the current entry.
 
 ## Plugin surfaces
 
+The December 30 plugin checks used an isolated production build of core
+`34300db08` with #2909 (`84b06b7ca`), #2910 (`409679d18`), #2913 (`22a9848f1`)
+and #2916 (`7cfb8a5ff`). These observations apply to that combination before merge.
+The host loaded the published packages for collab rc.21, local-agents rc.34 and
+theme-cyberpunk rc.24 after checking their SHA-512 digests against the marketplace.
+The private example-board rc.7 was packed locally from plugins `fbcbe612`.
+The local evidence directories below are relative to `08-data280/keys`.
+
+- **Matrix** means Chromium and WebKit at 320px (English, light), 390px (Chinese,
+  dark), 840px (English, dark) and 1440px (Chinese, light). The two narrow widths
+  used touch emulation. Heights were 800px for plugin components and 810px for
+  the board. The separate brand switch check used 780px. Earlier results retain
+  their own fixture and evidence paths.
+- **Local agent limits.** The [single-device tests](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/test/client.test.ts#L1143)
+  cover explicit choices and invalid IDs. The browser runs used the test device provider.
+  The [detail fallback](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/src/client/page.tsx#L149-L163)
+  displays “Looking for installed agents…” even for an unknown device. The 320px
+  English capture also shows “Local agents / Local agents” in the path. The local
+  agents plugin owner should distinguish a missing target from active detection
+  so the user knows whether waiting can help. See
+  `docs51/super-chromium-320-en-light-unavailable.png`.
+- **Assignment timing.** Six initial assignments each produced one matching conversation.
+  With the [default window](../../packages/kernel/src/orgs/settings-service/schemas.ts#L116),
+  delivery to automation run creation took 30.01–30.02 seconds. The first 18-second
+  observation ended early. Six more assignments with a one-second window took
+  1.29–1.53 seconds. All twelve runs completed with the test model. See
+  `board50/two-windows-final.log`, `board50/tworuns.log`, `board50/read.log` and `board50/one.log`.
+- **Embedded board keyboard gap.** Starting at the first card action, the test visited
+  24 buttons, the title field and the add button, then tabbed out. Chromium kept all
+  104 target centers in view. With Option+Tab on macOS WebKit, 10, 12, 10 and 4 centers
+  respectively fell outside the visible frame at the four widths above. The first miss
+  at each width persisted after allowing 2.8 seconds for scrolling. The Web design
+  owner still needs to address this for long embeds. A local height cap kept targets
+  visible but added an inner scroll area. See `board50/{walk,steady,pair}*-path.json`.
+
 | Route or registration | Template | Role | Fixture and interaction | Locale and width | Theme | Observation | Evidence |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `collab · org.page index` | ListPage | Test admin, owner fixture | project cards | en 390/1440 | System default | Opened via project card | `../08-D-plugins/collab-green.log` |
@@ -190,17 +225,17 @@ unverified cases as pending. The local agent setup row tracks the current entry.
 | `collab · org.page ?project=KEY&view=list` | ListPage | Test admin, owner fixture | filters, sort, URL page, Back and reload | en 390/1440 | System default | Page, filter and sort retained. Anchor restored on Back | `../08-D-plugins/collab-green.log` |
 | `collab · org.page ?project=KEY&settings=1` | SettingsPage | Test admin, owner and member fixtures | Keyboard section changes and workflow rows | zh/en 320/390/1440 | Both | Current section visible on 108 visits, no page overflow | `settings2/observed.json` |
 | `collab · org.page ?item=KEY-n` | DetailPage | Test admin, owner fixture | summary and history | en 390/1440 | System default | Page, filter and sort retained. Anchor restored on Back | `../08-D-plugins/collab-green.log` |
-| `collab · conversation.panel ItemPanel` | slot | — | slot | — | — | Pending | — |
-| `collab · conversation.properties.section ItemProperties` | slot | — | slot | — | — | Pending | — |
-| `collab · agent.detail.section AgentItems` | slot | — | slot | — | — | Pending | — |
-| `local-agents · org.page index` | ListPage | — | device grouping, name, version, actions | — | — | Pending | — |
-| `local-agents · org.page ?view=settings` | DetailPage | — | settings | — | — | Pending | — |
-| `local-agents · org.page ?view=detail` | FormPage or DetailPage | — | deviceId, kind, unavailable fallback | — | — | Pending | — |
-| `local-agents · org.page ?view=setup&deviceId=ID` | DetailPage | Test fixture | [Single device setup](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/src/client/page.tsx#L79-L80) | zh/en | — | Explicit selection and invalid IDs tested. Browser review pending | [Client tests](https://github.com/capybara-hq/plugins/blob/fbcbe612d8a288efc23cf07d401cff92c06813e6/plugins/local-agents/test/client.test.ts#L1142) |
+| `collab · conversation.panel ItemPanel` | slot | Super admin | Open the assigned conversation panel and follow the item action | Matrix | Both | Reached the linked item URL | `host49/second.log` |
+| `collab · conversation.properties.section ItemProperties` | slot | Super admin | Open properties and follow the assigned item | Matrix | Both | Reached the linked item URL | `host49/second.log` |
+| `collab · agent.detail.section AgentItems` | slot | Super admin | Open the agent’s items and select the assigned task | Matrix | Both | Reached the linked item URL | `host49/second.log` |
+| `local-agents · org.page index` | ListPage | Member, super admin | Return from setup | Matrix | Both | Both roles saw the offline device. The member also saw an empty list with the test provider off. Online tools pending | `host49/{member3,local2,none}.log` |
+| `local-agents · org.page ?view=settings` | DetailPage | Member, org admin, super admin | Select Settings, follow the offline device link, use browser Back | Matrix | Both | Device URL opened and Back restored settings | `docs51/observations.csv` |
+| `local-agents · org.page ?view=detail` | DetailPage fallback | Member, org admin, super admin | Open an unknown device with kind claude, then return | Matrix | Both | List restored. Misleading scan message. Live detail pending | `docs51/observations.csv` |
+| `local-agents · org.page ?view=setup&deviceId=ID` | DetailPage | Member, super admin | Omit the device, return by touch or Enter, then open an unknown device | Matrix | Both | Both unavailable states offered a return action. Online setup pending | `host49/{member3,local2,none}.log` |
 | `memory · org.page overview` | host DetailPage | Test admin, member fixture | legend and actions, selected node, zoom, touch | zh 320/390/840/1440 | Light | Identical selected canvas before and after toggling controls | `../08-D-plugins/focus.log` |
-| `theme-cyberpunk · conversation.properties.section RunHud` | slot | — | slot | — | — | Pending | — |
-| `theme-cyberpunk · shell.overlay Scanlines` | slot | — | slot | — | — | Pending | — |
-| `theme-cyberpunk · shell.overlay Boot` | slot | — | slot | — | — | Pending | — |
-| `theme-cyberpunk · shell.brand Brand` | slot | — | slot | — | — | Pending | — |
-| `theme-cyberpunk · conversation.empty Hero` | slot | — | slot | — | — | Pending | — |
-| `example-board · org.page board` | host DetailPage + embed | — | check host boundary only | — | — | Pending | — |
+| `theme-cyberpunk · conversation.properties.section RunHud` | slot | Super admin | Open properties on an assigned conversation | Matrix | Both | Run HUD visible | `host49/second.log` |
+| `theme-cyberpunk · shell.overlay Scanlines` | slot | Super admin | Open the themed workspace | Matrix | Both | Overlay visible | `host49/second.log` |
+| `theme-cyberpunk · shell.overlay Boot` | slot | Super admin | Escape during startup at 390/840, reduced motion at 320/1440 | Matrix | Both | Reached the post-animation state | `host49/second.log` |
+| `theme-cyberpunk · shell.brand Brand` | slot | Super admin | Open the menu with the replacement selected and again after restoring defaults | zh 320/390 | System default | Theme mark appeared and cleared | `host49/reset.log` |
+| `theme-cyberpunk · conversation.empty Hero` | slot | Super admin | Select the theme and welcome replacement, then open a new chat | Matrix | Both | Themed greeting visible | `host49/second.log` |
+| `example-board · org.page board` | host DetailPage + embed | Super admin | Add a card, move it and reload | Matrix | Both | Move persisted. WebKit keyboard gap above | `board50/verify.log` |
