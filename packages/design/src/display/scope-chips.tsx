@@ -40,7 +40,12 @@ export function ScopeChips({ label, value, options, onChange }: ScopeChipsProps)
     if (!next) return;
     e.preventDefault();
     change(next.value);
-    ref.current?.querySelector<HTMLElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus();
+    const target = ref.current?.querySelector<HTMLElement>(
+      `[data-value="${CSS.escape(next.value)}"]`,
+    );
+    target?.focus();
+    // Focus alone can leave a partially visible chip clipped at the scroll edge.
+    target?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   };
   const selectedShown = options.some((o) => o.value === value);
   return (
