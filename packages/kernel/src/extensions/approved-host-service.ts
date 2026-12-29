@@ -8,7 +8,6 @@ import { type RawBuilder, sql } from "kysely";
 import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { freshReplica, grantReachesOrg, liveGrant, servesKey } from "./approved-permissions.js";
-import { HOST_NO_ISOLATION_KEY } from "./execution-realm.js";
 import { effectiveRealms, grantHostServices, type RevisionGrant } from "./revision-grants.js";
 
 type Revision = {
@@ -130,7 +129,7 @@ function hostPlacements(
   `;
 }
 
-const keys = z.array(z.string());
+const keys = z.array(z.string().regex(/\S/));
 const forcing = z.strictObject({ server: keys, browser: keys, device: keys }).partial();
 const hostApproval = z.object({
   keys,
@@ -186,10 +185,8 @@ export async function approvedLocalSessionPlacement<T extends Revision>(
   if (rows.length !== 1 || !row?.matches || !hostApproval.safeParse(row.approval).success) return;
   const grant = localGrant.safeParse(row.grant_identity);
   if (!grant.success || !grantHostServices(row.approval).includes("agents")) return;
-  if (
-    grant.data.realm === "in-process" &&
-    !effectiveRealms(row.approval).server?.includes(HOST_NO_ISOLATION_KEY)
-  )
-    return;
+  // Match server placement: effectiveRealms requires the live full-access key and
+  // at least one reviewed reason left after retirement. Host isolation is only one reason.
+  if (grant.data.realm === "in-process" && !effectiveRealms(row.approval).server) return;
   return { placement: row.placement, grant: grant.data };
 }
