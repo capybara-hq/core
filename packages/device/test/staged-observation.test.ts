@@ -138,7 +138,9 @@ function open(
 }
 
 it("never inherits a session read offer from a report", () => {
-  const hello = { ...body, features: ["hostServices", "localSessionReadV1"] };
+  const hello: DeviceHello = { ...body };
+  // Simulate a runtime report carrying a transport flag outside the DeviceFeature union.
+  Reflect.set(hello, "features", ["hostServices", "localSessionReadV1"]);
   const opened = open({ hello });
   expect(offersLocalSessionReadV1("device-local", opened.hello)).toBe(false);
   expect(offersLocalObservationV1("device-local", opened.hello)).toBe(true);
