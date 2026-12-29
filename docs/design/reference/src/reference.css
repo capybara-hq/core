@@ -5549,7 +5549,7 @@ div.r-textarea textarea {
 
 .r-wf-fields {
   display: grid;
-  grid-template-columns: 4em 1fr;
+  grid-template-columns: 8ch 1fr;
   column-gap: var(--cb-space-3);
   margin: 0;
 }
@@ -6762,6 +6762,19 @@ div.r-textarea textarea {
   padding-left: var(--cb-space-2);
   gap: calc(var(--cb-space-2) + 2px);
   border-radius: var(--cb-radius-control-dense);
+}
+.r-tool-policy .r-tp-search input {
+  flex: 1;
+  min-width: 0;
+  height: calc(var(--cb-control-dense) - 2px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.r-tool-policy .r-tp-search input::placeholder {
+  color: var(--cb-faint);
 }
 .r-tool-policy .r-tp-box[data-state="unchecked"] {
   background: var(--cb-field);
