@@ -1,7 +1,13 @@
+import {
+  CONVERSATION_TARGET_EXTENSION_POINT,
+  type ConversationTarget,
+} from "@capybara-hq/plugin-sdk";
 import { Inject, Injectable, Module } from "@nestjs/common";
 import { KernelDb } from "../infra/database/kernel-db.js";
+import { currentScope } from "../infra/database/org-scope.js";
 import { KERNEL_LOGGER } from "../infra/tokens.js";
 import type { KernelLogger } from "../log.js";
+import type { LocalSessionGrant } from "./approved-host-service.js";
 import { EffectiveConfigs } from "./effective-config.js";
 import { isExtensionEnabled } from "./enabled.js";
 import type { ProviderConfigured } from "./isolated/codecs/provider-config.js";
@@ -40,10 +46,51 @@ export interface Candidate {
 export class ExtensionPointServing {
   constructor(
     @Inject(KernelDb) private readonly kdb: KernelDb,
-    @Inject(ExtensionRegistry) private readonly registry: Pick<ExtensionRegistry, "list">,
+    @Inject(ExtensionRegistry)
+    private readonly registry: Pick<ExtensionRegistry, "list" | "servingLocalReadInstance">,
     @Inject(EffectiveConfigs) private readonly effective: Pick<EffectiveConfigs, "get">,
     @Inject(KERNEL_LOGGER) private readonly log: KernelLogger,
   ) {}
+
+  /** Pin the registration before the first wait. Only prepareServingLocalRead consumes
+   * this internal binding. It still needs the caller's durable config and owner fences. */
+  pinLocalRead(orgId: string, grant: LocalSessionGrant, signal: AbortSignal) {
+    const inOrg = () => {
+      const scope = currentScope();
+      return scope?.kind === "org" && scope.orgId === orgId;
+    };
+    if (!inOrg() || !orgId.trim() || signal.aborted) return;
+    const entries = this.registry
+      .list("conversation-target")
+      .filter((e) => e.plugin === "local-agents");
+    const [entry] = entries;
+    if (entries.length !== 1 || entry?.capability !== CONVERSATION_TARGET_EXTENSION_POINT) return;
+    const instance = this.registry.servingLocalReadInstance(entry);
+    const lease = instance?.pinLocalReadGrant(grant);
+    if (!instance || !lease) return;
+    const impl = entry.impl as ConversationTarget;
+    // Conversation targets declare no configured hook. Never invoke one here.
+    const registered = () =>
+      !signal.aborted &&
+      !("configured" in impl) &&
+      this.registry.servingLocalReadInstance(entry) === instance;
+    if (!registered()) return;
+    const check = () => registered() && lease.check();
+    const refresh = async (request: AbortSignal) => {
+      if (!inOrg() || request.aborted || !registered() || (await lease.confirm(request)) !== true)
+        return;
+      return this.localReadConfig(orgId, () => !request.aborted && check());
+    };
+    return { impl, check, refresh };
+  }
+
+  private async localReadConfig(orgId: string, current: () => boolean) {
+    if (!current() || (await isExtensionEnabled(this.kdb.db, orgId, "local-agents")) !== true)
+      return;
+    if (!current()) return;
+    const effective = await this.effective.get(orgId, "local-agents");
+    return effective.ok && current() ? effective : undefined;
+  }
 
   /**
    * Whether the one provider `extension` of `point` (the name without the major) serves `orgId`
