@@ -24,6 +24,8 @@ import { KernelDb } from "../infra/database/kernel-db.js";
 import { TransactionHost } from "../infra/database/transaction-host.js";
 import { Transactional } from "../infra/database/transactional.decorator.js";
 import { OutboxService } from "../infra/outbox/outbox.service.js";
+import { publishConversationState } from "../invalidation/audiences.js";
+import { InvalidationHints } from "../invalidation/invalidation-hints.js";
 import { MAINTENANCE_QUEUE_NAME } from "../runtime/maintenance-queue.js";
 import { PermissionAuthorityLock } from "../sandbox/permission-authority-lock.js";
 import type { DeviceAccessCaller } from "./device-access.service.js";
@@ -157,6 +159,7 @@ export class HostIntents {
     @Inject(PermissionAuthorityLock) private readonly authority: PermissionAuthorityLock,
     @Inject(OwnerLock) private readonly owners: OwnerLock,
     @Inject(OutboxService) private readonly outbox: OutboxService,
+    @Inject(InvalidationHints) private readonly hints: InvalidationHints,
   ) {}
   private rows(w: DeviceOwner, m: string, e: string) {
     return this.db
@@ -235,6 +238,7 @@ export class HostIntents {
       .executeTakeFirstOrThrow();
     if (!created.expires_at) throw staleDecision();
     if (!first) return null;
+    publishConversationState(this.hints, w.accountId);
     await this.outbox.add({
       ...externalCallJob(
         { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
@@ -630,13 +634,15 @@ export class HostIntents {
     if (allow && !current.ceiling.hostServices) throw staleDecision();
     const evidence = { intentId, service, digest, allow, accountId: w.accountId, machineId, epoch };
     if (allow) await this.applyAllowedDecision(w, intentId, scope, evidence);
-    if (r.conversation_id && r.turn_id)
+    if (r.conversation_id && r.turn_id) {
+      if (service === LOCAL_SERVICE) publishConversationState(this.hints, w.accountId);
       await this.outbox.add(
         externalCallJob(
           { orgId: w.orgId, conversationId: r.conversation_id, call: "start", seq: 1 },
           `consent-${intentId}`,
         ),
       );
+    }
     await audit(this.db.db, {
       orgId: w.orgId,
       actorAccountId: w.accountId,

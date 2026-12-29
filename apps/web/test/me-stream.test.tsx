@@ -11,6 +11,7 @@ import {
 } from "../src/components/shell/use-invalidation-stream";
 import { type HintKind, openMeStream, parseHint } from "../src/lib/me-stream";
 import { ObservationClock } from "../src/lib/observation-clock";
+import { conversationQuery } from "../src/lib/query/conversation";
 import { keys } from "../src/lib/query/keys";
 import { isReceiptPage } from "../src/lib/query/read-refresh";
 import { conversationGroupsQuery, moreGroupsQuery } from "../src/lib/query/shell";
@@ -397,6 +398,76 @@ describe("useInvalidationStream", () => {
     const data = qc.getQueryData<object>(query.queryKey);
     expect(data && isReceiptPage(data)).toBe(false);
   });
+
+  it("coalesces state hints for active local detail only and catches up on reconnect", async () => {
+    const calls = stubApi({
+      "GET /api/v1/orgs/o1/conversations/c1": () =>
+        json(200, { conversation: { kind: "external", external: { extension: "local-agents" } } }),
+      "GET /api/v1/orgs/o1/conversations/c2": () => json(200, { conversation: { kind: "chat" } }),
+      "GET /api/v1/orgs/o2/conversations/c3": () =>
+        json(200, { conversation: { kind: "external", external: { extension: "local-agents" } } }),
+    });
+    const { qc } = mount(() => {
+      useInvalidationStream("o1");
+      useQuery(conversationQuery("o1", "c1"));
+      useQuery(conversationQuery("o1", "c2"));
+      useQuery(conversationQuery("o2", "c3"));
+    });
+    act(() => last().emit("open"));
+    await vi.waitFor(() => expect(qc.isFetching()).toBe(0));
+    calls.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      last().emit("hint", { kind: "conversation-state" });
+      last().emit("hint", { kind: "conversation-state" });
+      await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+    });
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/orgs/o1/conversations/c1"]);
+    calls.length = 0;
+    await act(async () => {
+      last().drop();
+      last().emit("open");
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(calls.map((c) => c.url)).toEqual(["/api/v1/orgs/o1/conversations/c1"]);
+  });
+
+  it.each(["chat", "external"])(
+    "handles a hint overtaking a first %s read without reloading native detail",
+    async (kind) => {
+      let resolve!: (response: Response) => void;
+      const pending = new Promise<Response>((done) => {
+        resolve = done;
+      });
+      const read = vi
+        .fn()
+        .mockReturnValueOnce(pending)
+        .mockImplementation(() => json(200, { conversation: { kind } }));
+      stubApi({ "GET /api/v1/orgs/o1/conversations/c1": read });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const { result } = mount(() => {
+        useInvalidationStream("o1");
+        return useQuery(conversationQuery("o1", "c1"));
+      });
+      await act(async () => {
+        last().emit("open");
+        last().emit("hint", { kind: "conversation-state" });
+        await vi.advanceTimersByTimeAsync(HINT_COALESCE_MS);
+        resolve(
+          json(200, {
+            conversation: {
+              kind,
+              external: { extension: "local-agents" },
+              localStartReview: { remainingMs: 500 },
+            },
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(read).toHaveBeenCalledTimes(kind === "external" ? 2 : 1);
+      if (kind === "external") expect(result.current.data?.localStartReview).toBeUndefined();
+    },
+  );
 
   it("a conversation hint refreshes only the stream org's groups", async () => {
     const calls = stubApi({

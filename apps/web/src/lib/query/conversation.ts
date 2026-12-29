@@ -1,4 +1,4 @@
-import type { QueryClient, UseQueryOptions } from "@tanstack/react-query";
+import { type QueryClient, replaceEqualDeep, type UseQueryOptions } from "@tanstack/react-query";
 import { ApiClientError } from "../api";
 import { getConversationDevice } from "../artifacts";
 import {
@@ -30,6 +30,7 @@ import { approvalQuery, invocableSkillsQuery, questionQuery } from "./conversati
 import { defineQuery } from "./define";
 import { keys } from "./keys";
 import { membersQuery } from "./members";
+import { mountedClock } from "./observations";
 import { permissionsQuery } from "./permissions";
 
 export * from "./conversation-events";
@@ -45,7 +46,19 @@ export * from "./conversation-org";
 export const conversationQuery = (orgId: string, id: string) =>
   defineQuery({
     key: keys.org(orgId).conversation(id).row(),
-    fn: ({ signal }) => getConversation(orgId, id, signal).then((r) => r.conversation),
+    fn: async ({ client, signal }) => {
+      const load = () => getConversation(orgId, id, signal).then((r) => r.conversation);
+      const clock = mountedClock(client, keys.org(orgId).conversation(id).row());
+      if (!clock) return load();
+      const page = await clock.read(
+        async () => ({ conversations: [await load()] as const }),
+        signal,
+      );
+      return page.conversations[0];
+    },
+    // An equal lifetime on a new reply is a different sample, stamped at request start.
+    keep: (old, next) =>
+      (next as Conversation)?.localStartReview ? next : replaceEqualDeep(old, next),
     freshness: "live",
   });
 

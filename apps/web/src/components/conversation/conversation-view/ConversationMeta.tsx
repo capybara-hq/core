@@ -45,6 +45,16 @@ export function ExternalMeta({
   );
 }
 
+export function LocalStartReview({ deviceId }: { deviceId: string }) {
+  const t = useTranslations("chat");
+  return (
+    <Text variant="prose" tone="muted">
+      {t("external.startReview")}{" "}
+      <Link href={`/devices/${encodeURIComponent(deviceId)}`}>{t("project.viewDevice")}</Link>
+    </Text>
+  );
+}
+
 function projectStatusText(
   state: Exclude<ProjectState, { unavailable: string }> | null,
   vars: { name: string; path: string; file: string },

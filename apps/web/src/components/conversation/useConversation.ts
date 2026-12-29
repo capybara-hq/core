@@ -54,6 +54,7 @@ import {
   visibleSuggestion,
 } from "../../lib/stream";
 import { useErrorMessage } from "../../lib/use-error-message";
+import { useDetailReview } from "./use-detail-review";
 
 /** Consecutive reopen attempts after the browser gave up the stream (reset by any open). */
 const MAX_REOPEN = 3;
@@ -212,6 +213,7 @@ export type SendResult =
   | { ok: false; error: unknown; unconfirmed?: boolean; reason?: string };
 
 export type ConversationState = {
+  localStartReview?: boolean;
   state: ChatState;
   /** The cached window of the log (its latest part; earlier pages once loaded). */
   events: ConversationEvent[];
@@ -269,12 +271,13 @@ const reduceProgress = (
  * stay here.
  *
  * `event: changed` invalidates the matching query (the row, the queue, the files) instead of
- * reading it here; a title change and the run's phase also invalidate the sidebar's groups. When
- * an open's catch-up delivers events, what lives outside the log (`CONVERSATION_SIDE_KEYS`) is
- * invalidated; without one it follows its freshness class. Reconnects (the browser's own, or a
- * reopen after the browser gave up) resume from the last seq the cache holds.
+ * reading it here. Reconnects resume from the last seq held in the cache.
  */
-export function useConversation(orgId: string, conversationId: string): ConversationState {
+export function useConversation(
+  orgId: string,
+  conversationId: string,
+  accountId?: string,
+): ConversationState {
   const t = useTranslations("chat");
   const owner = useTranslations("owner");
   const router = useRouter();
@@ -284,6 +287,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
   const rowQ = conversationQuery(orgId, conversationId);
   const log = useQuery({ ...eventsQ, retryOnMount: retryOnMountOf(eventsQ.queryKey) });
   const row = useQuery({ ...rowQ, retryOnMount: retryOnMountOf(rowQ.queryKey) });
+  const [archiveChange, setArchiveChange] = useState<string>();
   const events = log.data?.events;
   const peopleOfWindow = log.data?.people ?? NO_PEOPLE;
   /** The deltas since the log last changed in a way that drops them (applied per frame). */
@@ -382,9 +386,8 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (!disposed) setFailure(errorMessage(e));
     };
     const onChanged = (what: ConversationChange) => {
-      // Archived or deleted elsewhere (another tab, the CLI): the sidebar's lists change; a deleted
-      // conversation is gone, so the page goes to a new one (an archived one stays open).
       if (what === "archived" || what === "deleted") {
+        setArchiveChange(conversationId);
         invalidate(groups);
         if (what === "deleted") router.push(HOME_PATH);
         // Both archive transitions change the local mode available to the open composer.
@@ -438,7 +441,9 @@ export function useConversation(orgId: string, conversationId: string): Conversa
       if (
         !disposed &&
         after &&
-        (after.title !== before.title || after.external?.state !== before.external?.state)
+        (!!after.localStartReview !== !!before.localStartReview ||
+          after.title !== before.title ||
+          after.external?.state !== before.external?.state)
       ) {
         invalidate(groups);
       }
@@ -644,9 +649,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     ],
   );
 
-  // A stop under way ends when the run's end reaches the log (not at the HTTP answer), when the
-  // request fails, or after the bounded fallback: a re-read of the log from its cached end (a
-  // merge, never a wholesale refetch) lets Stop be pressed again (AC5 fix round 1).
+  // Catch up from the cached end after a stop so a missed terminal releases the button.
   const catchUp = useCallback(
     () =>
       catchUpEvents(qc, orgId, conversationId, (e) =>
@@ -655,6 +658,9 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     [qc, orgId, conversationId],
   );
   const stopState = useStopUnderWay(conversationId, state.events, catchUp);
+  const interrupted = archiveChange === conversationId || stopState.requested || log.isError;
+  const input = interrupted || Object.keys(externalFrames).length ? undefined : events;
+  const localStartReview = useDetailReview(orgId, conversationId, accountId, row, input);
   const { begin: beginStop, release: releaseStop } = stopState;
   // The run's terminal event arrives through the stream: nothing to invalidate.
   const abort = useAppMutation({
@@ -774,6 +780,7 @@ export function useConversation(orgId: string, conversationId: string): Conversa
     readsSettled:
       row.isSuccess && log.isSuccess && row.fetchStatus === "idle" && log.fetchStatus === "idle",
     conversation: row.data,
+    localStartReview,
     compaction,
     suggestion,
     running: state.running,

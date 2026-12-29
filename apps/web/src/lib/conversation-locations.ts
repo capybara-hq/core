@@ -37,6 +37,11 @@ export type LocationDevice = {
 export interface ConversationGroup {
   /** All matching rows, including those outside the current page. */
   pendingActions?: ConversationListRow["pendingActions"];
+  /**
+   * Earliest expiry among the owner's live local start reviews across all matching rows.
+   * Independent of pendingActions. This display hint grants no authority.
+   */
+  localStartReview?: ConversationListRow["localStartReview"];
   key: string;
   location:
     | { kind: "unbound" }

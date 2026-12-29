@@ -30,6 +30,7 @@ import {
   externalCallJob,
 } from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import { localStartReviews } from "../../src/conversations/external/local-start-reviews.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
@@ -79,6 +80,7 @@ import { publishConversationState } from "../../src/invalidation/audiences.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import type { KernelOverride } from "../../src/overrides.js";
+import { PlatformOperations } from "../../src/platform/registry.js";
 import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
@@ -86,7 +88,7 @@ import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { installObservationProvider } from "../dial-in/observation-plugin.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
 import { legacyDbFor } from "../helpers/conversations.js";
-import { accountsFor } from "../helpers/identity.js";
+import { accountsFor, apiTokensFor } from "../helpers/identity.js";
 import { testMembers } from "../helpers/members.js";
 import { MODEL_FAKE } from "../helpers/model-plugins.js";
 import { bootstrapFixture, fakeDialInPkg } from "../helpers/plugin-packages.js";
@@ -688,12 +690,14 @@ async function beginLocalStart(
   reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
   beforeEnsure?: () => Promise<void>,
   choices: { model?: string; effort?: string } = {},
+  prior?: "approved",
 ) {
   const programRunId = randomUUID();
   const m = await placed({ via: a, programRunId });
   const service = "local-agents.agents";
   const { deviceId, accountId, machineId } = m;
   setFakeHostConsent(deviceId, service, true);
+  if (prior === "approved") await seedPredecessor(m, "ready", true);
   const handle = hostMachine(deviceId, machineId, EXT);
   const received: ServiceAdmission[] = [];
   const respond = async (raw: unknown) => {
@@ -1099,8 +1103,13 @@ it("holds the first start across a delayed placement_sealed rotation and binding
 });
 
 async function seedPredecessor(
-  { deviceId, accountId, machineId }: Awaited<ReturnType<typeof localStart>>,
+  {
+    deviceId,
+    accountId,
+    machineId,
+  }: Pick<Awaited<ReturnType<typeof placed>>, "deviceId" | "accountId" | "machineId">,
   status: "installing" | "ready",
+  approved = false,
 ) {
   const key = { orgId, deviceId, extension: "local-agents", service: "agents" };
   const predecessor = randomUUID();
@@ -1113,6 +1122,24 @@ async function seedPredecessor(
     { ...CALLER, extension: key.extension, services: ["agents"], hostServices: ["agents"] },
     spec,
   );
+  if (approved) {
+    // placed() already granted hostServices on this enrollment.
+    await db
+      .insertInto("device_owner_consents")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: accountId,
+        device_id: deviceId,
+        machine_id: machineId,
+        epoch: hostCeiling.epoch,
+        kind: "service",
+        service: old.service,
+        files_digest: old.digest,
+        decision: JSON.stringify({ accountId, allow: true, digest: old.digest }),
+      })
+      .execute();
+  }
   await db
     .insertInto("device_service_placements")
     .values({
@@ -1146,6 +1173,46 @@ async function seedPredecessor(
   return predecessor;
 }
 
+it("shows a replacement review when the previous digest was approved before first send", async () => {
+  const { first, second, conversationId, url, pending, decisions, deviceId, received, delivered } =
+    await localStart(undefined, undefined, {}, "approved");
+  const review = await db
+    .selectFrom("device_host_decisions as r")
+    .innerJoin("device_owner_consents as o", "o.device_id", "r.device_id")
+    .select(
+      sql<boolean>`o.files_digest <> r.scope->>'digest' AND r.scope->'revisions'='[1,1]'::jsonb`.as(
+        "replacement",
+      ),
+    )
+    .where("r.org_id", "=", orgId)
+    .where("o.org_id", "=", orgId)
+    .where("r.id", "=", pending.id)
+    .where("o.device_id", "=", deviceId)
+    .where("o.service", "=", "local-agents.agents")
+    .where("o.revoked_at", "is", null)
+    .executeTakeFirstOrThrow();
+  expect(review.replacement).toBe(true);
+  const detail = async (via: typeof first) => {
+    const response = await via({ method: "GET", url: `${url}/${conversationId}` });
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().conversation;
+  };
+  for (const via of [first, second]) {
+    const row = await detail(via);
+    expect(row.localStartReview.remainingMs).toBeGreaterThan(0);
+    expect(row).not.toHaveProperty("localProcess");
+  }
+  expect(await delivered(0)).toBe(true);
+  const denied = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: false },
+  });
+  expect(denied.statusCode, denied.body).toBe(201);
+  expect(await detail(first)).not.toHaveProperty("localStartReview");
+  expect(received).toEqual([]);
+});
+
 it.each(["ready", "expired", "during ensure", "during claim"])(
   "holds an approved start before calling the target while the old digest rotates (%s)",
   async (outcome) => {
@@ -1153,6 +1220,12 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
     const { deviceId, conversationId, messageId, second, pending, decisions, received, delivered } =
       start;
     const predecessor = await seedPredecessor(start, "ready");
+    const detail = async () => {
+      const read = await start.first({ method: "GET", url: `${start.url}/${conversationId}` });
+      expect(read.statusCode, read.body).toBe(200);
+      return read.json().conversation;
+    };
+    expect(await detail()).toHaveProperty("localStartReview.remainingMs");
     const provider = await withOrgScope(orgId, () =>
       b.app
         .get(ExtensionPointDefaults)
@@ -1170,6 +1243,7 @@ it.each(["ready", "expired", "during ensure", "during claim"])(
         payload: { intentId: pending.id, allow: true },
       });
       expect(approved.statusCode, approved.body).toBe(201);
+      expect(await detail()).not.toHaveProperty("localStartReview");
       await waitFor(
         async () =>
           target.mock.calls.length > 0 ||
@@ -1691,9 +1765,12 @@ it("keeps death before acceptance and ignores a late death during a replacement 
         placementId: launch.placementId,
       },
     });
+    // Approval already notified the owner. Early death reports must add nothing.
+    const owner = [acctTopic(launch.accountId)];
+    expect(hints()).toEqual([owner]);
     await reportDeath(launch);
     await reportDeath(launch, "attempt");
-    expect(hints()).toEqual([]);
+    expect(hints()).toEqual([owner]);
     expect(await latestLaunch(conversationId)).toMatchObject({
       tree_id: launch.treeId,
       outcome: null,
@@ -1711,8 +1788,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       outcome: "accepted",
       death_reported: true,
     });
-    const owner = [acctTopic(launch.accountId)];
-    expect(hints()).toEqual([owner]);
+    expect(hints()).toEqual([owner, owner]);
     const sent = await first({
       method: "POST",
       url: `${url}/${conversationId}/messages`,
@@ -1740,14 +1816,14 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       ...pendingLaunch,
       outcome: "accepted",
     });
-    expect(hints()).toEqual([owner, owner]);
+    expect(hints()).toEqual([owner, owner, owner]);
     await reportDeath(next, "attempt");
     await reportDeath(next, "new_conversation");
     expect(await latestLaunch(conversationId)).toMatchObject({
       resume: "attempt",
       death_reported: true,
     });
-    expect(hints()).toEqual([owner, owner, owner]);
+    expect(hints()).toEqual([owner, owner, owner, owner]);
   } finally {
     for (const g of gates) g.open();
   }
@@ -3797,4 +3873,189 @@ it("does not offer a retained mode when archive dropped the initial launch", asy
     payload: { text: "resume", expectedLocalModeRevision: 2 },
   });
   expect(refused.json()).toMatchObject({ error: { code: "conversation.external_ended" } });
+});
+
+it("projects local start reviews to the owner including the earliest unloaded review", async () => {
+  const { first, second, url, conversationId, pending, deviceId, decisions, accountId } =
+    await localStart();
+  const read = async () =>
+    (await second({ method: "GET", url: `${url}/${conversationId}` })).json().conversation;
+  const detail = await read();
+  expect(detail.localStartReview).toStrictEqual({ remainingMs: expect.any(Number) });
+  expect(detail.localStartReview.remainingMs).toBeGreaterThan(0);
+  expect(detail.localStartReview.remainingMs).toBeLessThanOrEqual(30000);
+  const viewer = await session(a, "owner");
+  expect((await viewer({ method: "GET", url: `${url}/${conversationId}` })).statusCode).toBe(404);
+  const { token } = await apiTokensFor(db).createPersonal(accountId, { name: "cli" });
+  const tokenRead = await a.http.inject({
+    method: "GET",
+    url: `${url}/${conversationId}`,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(tokenRead.statusCode, tokenRead.body).toBe(200);
+  expect.soft(tokenRead.json().conversation).not.toHaveProperty("localStartReview");
+  const op = a.app.get(PlatformOperations).get("conversations.get");
+  if (!op) throw new Error("Expected conversations.get");
+  const result = await withOrgScope(orgId, () =>
+    op.run(op.input.parse({ conversationId }), {
+      orgId,
+      actorAccountId: accountId,
+      agentId: randomUUID(),
+      conversationId: randomUUID(),
+      runId: randomUUID(),
+      signal: new AbortController().signal,
+    }),
+  );
+  expect(result).toMatchObject({ conversation: { id: conversationId } });
+  expect(result).not.toHaveProperty("conversation.localStartReview");
+  await db
+    .updateTable("device_host_decisions")
+    .set({ expires_at: sql<Date>`clock_timestamp()+interval '20 seconds'` })
+    .where("id", "=", pending.id)
+    .execute();
+  const created = await first({
+    method: "POST",
+    url: `${url}/first-message`,
+    payload: {
+      deviceId,
+      target: { extension: "local-agents", targetKey: "claude" },
+      message: { text: "second conversation", clientMessageId: randomUUID(), locale: "en" },
+    },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const nextId = created.json().conversation.id as string;
+  await waitFor(
+    async () =>
+      (await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("conversation_id", "=", nextId)
+        .where("kind", "=", "start")
+        .executeTakeFirst()) ?? null,
+  );
+  const groups = async () =>
+    (await second({ method: "GET", url: `${url}/groups?perGroup=1` })).json().groups[0];
+  await withOrgScope(orgId, async () => {
+    let queries = 0;
+    const observed = a.app.get(KernelDb).db.withPlugin({
+      transformQuery: ({ node }) => node,
+      async transformResult({ result }) {
+        queries++;
+        return result;
+      },
+    });
+    const candidates = sql`select id, id as display_id, '' as group_key from capybara.conversations
+      where org_id=${orgId} and account_id=${accountId}`;
+    const hints = await localStartReviews(observed, orgId, accountId, candidates);
+    expect(queries).toBe(1);
+    expect(hints.byId.size).toBe(2);
+  });
+  const group = await groups();
+  expect(group.more).toBe(true);
+  expect(group.localStartReview.remainingMs).toBeLessThanOrEqual(20000);
+  const [row] = group.conversations;
+  expect(row.id).toBe(nextId);
+  expect(row.localStartReview.remainingMs).toBeGreaterThan(20000);
+  for (const item of [row, group]) {
+    expect(item).not.toHaveProperty("pendingActions");
+    expect(item).not.toHaveProperty("localProcess");
+  }
+  const overflow = await first({
+    method: "GET",
+    url: `${url}?locationKey=${group.key}&after=${group.next}`,
+  });
+  expect(overflow.json().conversations).toMatchObject([
+    { id: conversationId, localStartReview: { remainingMs: expect.any(Number) } },
+  ]);
+  const answer = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: false },
+  });
+  expect(answer.statusCode, answer.body).toBeLessThan(300);
+  expect(await read()).not.toHaveProperty("localStartReview");
+  expect((await groups()).localStartReview.remainingMs).toBeGreaterThan(20000);
+});
+
+it("withdraws local start reviews when the first input or its authority changes", async () => {
+  const { accountId, conversationId, pending, machineId } = await localStart();
+  const reader = a.app.get(KernelDb);
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(async () => {
+      const read = async () =>
+        (
+          await localStartReviews(
+            reader.db,
+            orgId,
+            accountId,
+            sql`
+      SELECT ${conversationId}::text AS id,${conversationId}::text AS display_id,''::text AS group_key`,
+          )
+        ).byId.get(conversationId);
+      expect(await read()).toBeGreaterThan(0);
+      const start = sql`UPDATE capybara.device_host_decisions`;
+      const review = sql`org_id=${orgId} AND id=${pending.id}`;
+      const c = sql`UPDATE capybara.conversations`;
+      const id = sql`org_id=${orgId} AND id=${conversationId}`;
+      const duplicate = sql`INSERT INTO capybara.device_host_decisions
+      (id,org_id,device_id,account_id,conversation_id,turn_id,kind,scope,expires_at)
+      SELECT ${randomUUID()},org_id,device_id,account_id,conversation_id,turn_id`;
+      for (const [label, change] of [
+        ["setup", sql`${start} SET conversation_id=NULL,turn_id=NULL WHERE ${review}`],
+        ["different owner", sql`${start} SET account_id=${ownerId} WHERE ${review}`],
+        ["different message", sql`${start} SET turn_id=${randomUUID()} WHERE ${review}`],
+        ["decided", sql`${start} SET decision='{"allow":true}' WHERE ${review}`],
+        ["closed", sql`${start} SET closed_at=now() WHERE ${review}`],
+        ["expired", sql`${start} SET expires_at=now() WHERE ${review}`],
+        [
+          "ambiguous",
+          sql`${duplicate},kind,scope,expires_at FROM capybara.device_host_decisions WHERE ${review}`,
+        ],
+        [
+          "claimed",
+          sql`${duplicate},'message','{}',NULL FROM capybara.device_host_decisions WHERE ${review}`,
+        ],
+        ["archived", sql`${c} SET archived_at=now() WHERE ${id}`],
+        ["dropped", sql`${c} SET external_delivered_seq=-1 WHERE ${id}`],
+        ["delivered", sql`${c} SET external_delivered_seq=1 WHERE ${id}`],
+        [
+          "terminal",
+          sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
+        VALUES(${orgId},${conversationId},2,'external_turn','{"state":"failed"}')`,
+        ],
+        [
+          "mode",
+          sql`UPDATE capybara.device_person_modes SET revision=revision+1 WHERE org_id=${orgId} AND conversation_id=${conversationId}`,
+        ],
+        [
+          "ceiling",
+          sql`UPDATE capybara.device_machines SET consent_revision=consent_revision+1 WHERE org_id=${orgId} AND id=${machineId}`,
+        ],
+        [
+          "withdrawal",
+          sql`INSERT INTO capybara.device_withdrawals(org_id,id,scope) VALUES(${orgId},${randomUUID()},'org')`,
+        ],
+        ["epoch", sql`${start} SET scope=jsonb_set(scope,'{epoch}','"stale"') WHERE ${review}`],
+        ["service", sql`${start} SET scope=jsonb_set(scope,'{service}','"other"') WHERE ${review}`],
+        [
+          "consents",
+          sql`${start} SET scope=jsonb_set(scope,'{revisions}','[0,0]') WHERE ${review}`,
+        ],
+        [
+          "grant",
+          sql`${start} SET scope=jsonb_set(scope,'{caller,localReadGrant,generation}','999') WHERE ${review}`,
+        ],
+        [
+          "package",
+          sql`${start} SET scope=jsonb_set(scope,'{caller,revision,sha512}','"other"') WHERE ${review}`,
+        ],
+      ] as const) {
+        await sql`SAVEPOINT change`.execute(reader.db);
+        await change.execute(reader.db);
+        expect(await read(), label).toBeUndefined();
+        await sql`ROLLBACK TO SAVEPOINT change`.execute(reader.db);
+      }
+      expect(await read()).toBeGreaterThan(0);
+    }),
+  );
 });

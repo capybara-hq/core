@@ -41,7 +41,13 @@ import {
   useSelection,
 } from "../useSelection";
 import { ConversationComposer } from "./ConversationComposer";
-import { ExternalMeta, ProjectLine, RunStatsText, StartedBy } from "./ConversationMeta";
+import {
+  ExternalMeta,
+  LocalStartReview,
+  ProjectLine,
+  RunStatsText,
+  StartedBy,
+} from "./ConversationMeta";
 import type { RightAreaSlot } from "./types";
 import {
   resolveRunState,
@@ -115,6 +121,22 @@ function buildPageLoading(
   return Object.keys(loading).length > 0 ? loading : undefined;
 }
 
+// The log can advance before the refreshed detail arrives. A legacy failure
+// already carries its own device link, and a reply ends the first-start wait.
+function waitingForLocalStart(conv: ReturnType<typeof useConversation>) {
+  if (!conv.localStartReview) return false;
+  if (Object.values(conv.state.externalDrafts).some((text) => text !== "")) return false;
+  const first = conv.events[0];
+  return (
+    first?.type === "external_user_message" &&
+    first.seq === 1 &&
+    first.payload.deliverySeq === 1 &&
+    conv.events.every(
+      (event) => event.type === "external_user_message" || event.type === "external_notice",
+    )
+  );
+}
+
 function ConversationThread({
   orgId,
   conversationId,
@@ -124,6 +146,7 @@ function ConversationThread({
   externalState,
   isExternal,
   ownerDevice,
+  reviewing,
   deviceDataId,
   deviceLabel,
   projectOpen,
@@ -142,6 +165,7 @@ function ConversationThread({
   externalState: "idle" | "running" | "waiting" | "ended";
   isExternal: boolean;
   ownerDevice: string | null;
+  reviewing: boolean;
   deviceDataId: string | undefined;
   deviceLabel: string | undefined;
   projectOpen: boolean;
@@ -192,6 +216,7 @@ function ConversationThread({
         {...(tl.active ? {} : { onRetry })}
         {...(slotThread ?? {})}
       />
+      {reviewing && ownerDevice ? <LocalStartReview deviceId={ownerDevice} /> : null}
       <PendingBubbles items={tl.pending.shown} />
       {tl.planningAfterPending ? <PlanningBlock /> : null}
     </>
@@ -290,7 +315,8 @@ export function useConversationPage(
   const ts = useTranslations("subagents");
   const locale = useLocale() === "zh" ? "zh" : "en";
   const session = useSession();
-  const conv = useConversation(orgId, conversationId);
+  const viewerId = session.me.account.id;
+  const conv = useConversation(orgId, conversationId, viewerId);
   const agentsQ = agentsQuery(orgId);
   const agents = useQuery({ ...agentsQ, retryOnMount: retryOnMountOf(agentsQ.queryKey) }).data
     ?.agents;
@@ -301,7 +327,8 @@ export function useConversationPage(
   // A local agent's conversation (external, no agent) names its target instead.
   const isExternal = conv.conversation?.kind === "external";
   const external = conv.conversation?.external ?? null;
-  const externalState = external?.state ?? "idle";
+  const reviewing = waitingForLocalStart(conv);
+  const externalState = reviewing ? "waiting" : (external?.state ?? "idle");
   const path = usePagePath("org", ...titlePathTail(agent, external));
   // The agent's segment leads with its avatar (16, spec §6.30), from the cached agents.
   const avatar = titleAvatar(agent, external, orgId);
@@ -324,7 +351,6 @@ export function useConversationPage(
   const device = useQuery({ ...deviceQ, retryOnMount: retryOnMountOf(deviceQ.queryKey) });
   const deviceName = useDeviceName();
   const deviceLabel = device.data ? deviceName(device.data) : undefined;
-  const viewerId = session.me.account.id;
   const local = useLocalMode(orgId, conversationId, conv.conversation, viewerId, deviceLabel);
   const recorded = useRecordedSelection(local.scopeKey, external, local.device);
   const { projectOpen, setProjectOpen, projectNotice, inspectProject } = useProjectInspect();
@@ -462,6 +488,7 @@ export function useConversationPage(
         externalState={externalState}
         isExternal={isExternal}
         ownerDevice={ownerDevice}
+        reviewing={reviewing}
         deviceDataId={device.data?.id}
         deviceLabel={deviceLabel}
         projectOpen={projectOpen}
@@ -484,7 +511,7 @@ export function useConversationPage(
         isExternal={isExternal}
         isRoot={tl.isRoot}
         active={tl.active}
-        waitHint={tl.waitHint}
+        waitHint={reviewing ? "hold" : tl.waitHint}
         error={conv.error}
         permissionNotice={permission.notice}
         stop={conv.stop}

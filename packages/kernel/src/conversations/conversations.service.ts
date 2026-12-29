@@ -404,8 +404,9 @@ export class ConversationsService {
     orgId: string,
     conversationId: string,
     viewerAccountId: string,
+    interactive = false,
   ): Promise<ConversationView & { owner: PersonRef | null }> {
-    return getWithOwnerTx(this.host(), orgId, conversationId, viewerAccountId);
+    return getWithOwnerTx(this.host(), orgId, conversationId, viewerAccountId, interactive);
   }
 
   /** {@link owned} for Capybara-run changes; refuses external conversations. */

@@ -8,6 +8,7 @@ import { type AgentTreeNode, readAgentTree } from "../agent-tree.js";
 import { agentIdOf } from "../conversation-agent.js";
 import type { ConversationEvent } from "../events.js";
 import { TARGET_POINT } from "../external/external-calls.js";
+import { localStartReviews } from "../external/local-start-reviews.js";
 import { conversationTree } from "../tree.js";
 import { toTargetView, toUsage, usageSums, viewColumns } from "./sql-helpers.js";
 import {
@@ -156,9 +157,25 @@ export async function getWithOwnerTx(
   orgId: string,
   conversationId: string,
   viewerAccountId: string,
+  interactive: boolean,
 ): Promise<ConversationView & { owner: PersonRef | null }> {
   const conversation = await host.get(orgId, conversationId, viewerAccountId);
-  return { ...conversation, owner: await host.person(conversation.accountId) };
+  const owner = await host.person(conversation.accountId);
+  if (
+    interactive &&
+    conversation.external?.extension === "local-agents" &&
+    conversation.archivedAt === null
+  ) {
+    const { byId } = await localStartReviews(
+      host.db.db,
+      orgId,
+      viewerAccountId,
+      sql`SELECT ${conversationId}::text AS id, ${conversationId}::text AS display_id, ''::text AS group_key`,
+    );
+    const remainingMs = byId.get(conversationId);
+    if (remainingMs) conversation.localStartReview = { remainingMs };
+  }
+  return { ...conversation, owner };
 }
 
 export async function writableConversation(

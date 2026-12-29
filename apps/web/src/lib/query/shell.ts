@@ -1,4 +1,3 @@
-import { hashKey, type QueryClient } from "@tanstack/react-query";
 import { getReadiness } from "../agents";
 import { ApiClientError } from "../api";
 import {
@@ -13,6 +12,7 @@ import { getMe, type Me } from "../session";
 import { listUiContributions } from "../ui";
 import { defineQuery } from "./define";
 import { keys } from "./keys";
+import { mountedClock } from "./observations";
 import { readGroupPage } from "./read-refresh";
 
 /** The pending count the sidebar's inbox entry shows. */
@@ -63,29 +63,7 @@ export function groupsViewKey(s: ConversationSearch = {}): string {
     : JSON.stringify([archived, q, state]);
 }
 
-// A disabled observer (e.g. the native drawer) can supply the query function
-// when a hint refetches this shared key. Resolve the mounted clock at read time.
-// Server/prefetch reads without that view have no clock, even on cache reuse.
-const mounted = new WeakMap<QueryClient, Map<string, ObservationClock>>();
-
-export function observeGroups(client: QueryClient, hash: string, clock: ObservationClock) {
-  const views = mounted.get(client) ?? new Map<string, ObservationClock>();
-  mounted.set(client, views);
-  views.set(hash, clock);
-  const unsubscribe = client.getQueryCache().subscribe((event) => {
-    if (
-      event.type === "updated" &&
-      event.query.queryHash === hash &&
-      event.action.type === "invalidate"
-    )
-      clock.invalidate();
-  });
-  return () => {
-    unsubscribe();
-    if (views.get(hash) === clock) views.delete(hash);
-    if (!views.size) mounted.delete(client);
-  };
-}
+export { observeQuery as observeGroups } from "./observations";
 
 /** The sidebar's conversation groups (first page) of one view, `search` as the kernel takes it. */
 export const conversationGroupsQuery = (orgId: string, search: ConversationSearch = {}) => {
@@ -93,7 +71,7 @@ export const conversationGroupsQuery = (orgId: string, search: ConversationSearc
   return defineQuery({
     key,
     fn: ({ client, signal }) => {
-      const clock = mounted.get(client)?.get(hashKey(key));
+      const clock = mountedClock(client, key);
       const load = () => listConversationGroups(orgId, search, signal);
       return readGroupPage(client, key, signal, (kind) =>
         clock ? clock.read(load, signal, kind) : load(),

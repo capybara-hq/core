@@ -45,11 +45,11 @@ const generic = sql`
 
 // Mirror readEnrollment and serverAllows for every candidate in one snapshot. Check
 // the ceiling again with the SDK below, including its revision and strict shape.
-export const enrolled = sql`
+export const personalEnrollment = sql`
   JOIN capybara.devices dev ON dev.id=c.device_id AND dev.org_id=c.org_id
     AND dev.owner_account_id=c.account_id AND dev.owner_kind='personal'
     AND dev.deleted_at IS NULL AND dev.logged_out_at IS NULL
-  JOIN capybara.device_machines m ON m.id=p.machine_id AND m.org_id=c.org_id
+  JOIN capybara.device_machines m ON m.org_id=c.org_id
     AND m.account_id=c.account_id AND m.device_id=c.device_id AND m.revoked_at IS NULL
     AND m.pending_ceiling_reductions='[]'::jsonb
     AND NOT EXISTS (
@@ -57,6 +57,10 @@ export const enrolled = sql`
       WHERE fenced.org_id=c.org_id AND fenced.device_id=c.device_id
         AND fenced.legacy_settlement_fence IS NOT NULL
     )
+`;
+
+export const enrolled = sql`
+  ${personalEnrollment} AND m.id=p.machine_id
   JOIN capybara.device_owner_consents enabled ON enabled.org_id=c.org_id
     AND enabled.device_id=c.device_id AND enabled.account_id=c.account_id
     AND enabled.machine_id=m.id AND enabled.epoch=p.epoch

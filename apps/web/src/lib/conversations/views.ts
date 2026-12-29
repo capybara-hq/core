@@ -37,6 +37,11 @@ export interface Conversation {
   agentId: string | null;
   /** The local agent a conversation is held with; null for every other kind. */
   external: ExternalConversationView | null;
+  /**
+   * Owner-only hint for a live local start review, separate from pendingActions.
+   * The remaining lifetime is a positive integer up to 600000 ms. It grants no authority.
+   */
+  localStartReview?: { remainingMs: number };
   title: string | null;
   /** Who wrote `title`. */
   titleSource: "generated" | "manual" | null;

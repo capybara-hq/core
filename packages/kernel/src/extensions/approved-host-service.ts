@@ -4,7 +4,7 @@ import {
   DIAL_IN_KEY_PREFIX,
 } from "@capybara-hq/plugin-sdk";
 import { DEVICE_DIAL_IN_PROTOCOL } from "@capybara-hq/plugin-sdk/device-protocol";
-import { type RawBuilder, sql } from "kysely";
+import { type Expression, type RawBuilder, sql } from "kysely";
 import { z } from "zod";
 import type { KernelSchemaDb } from "../db/kernel-schema.js";
 import { freshReplica, grantReachesOrg, liveGrant, servesKey } from "./approved-permissions.js";
@@ -26,7 +26,7 @@ type HostGrant = Pick<
 function currentGrants(
   db: KernelSchemaDb,
   orgId: string,
-  plugin: string,
+  plugin: string | Expression<string>,
   keys: string[],
   configArchive?: RawBuilder<unknown>,
 ) {
@@ -70,6 +70,19 @@ function currentGrants(
       AND inst.approved_generation=g.generation)
       OR (inst.name IS NULL AND EXISTS (${config}))
   `;
+}
+
+/** Personal start reviews also apply to providers with their own dial-in
+ * protocol. An observation still requires the exact device protocol below. */
+export function approvedPersonalProvider(
+  db: KernelSchemaDb,
+  orgId: string,
+  plugin: Expression<string>,
+) {
+  const active = currentGrants(db, orgId, plugin, ["provides:device-provider@2"]);
+  return sql<boolean>`EXISTS (SELECT 1 FROM (${active}) g
+    CROSS JOIN LATERAL jsonb_array_elements_text(g.keys) k(key)
+    WHERE starts_with(k.key,${DIAL_IN_KEY_PREFIX}) AND ${servesKey(sql`k.key`)})`;
 }
 
 export function approvedDialInProvider(db: KernelSchemaDb, orgId: string, plugin: string) {
@@ -168,22 +181,48 @@ export async function approvedLocalSessionPlacement<T extends Revision>(
   orgId: string,
   placement: RawBuilder<T>,
 ): Promise<{ placement: T; grant: LocalSessionGrant } | undefined> {
+  const rows = await approvedLocalPlans(db, orgId, placement, 2);
+  return rows.length === 1 ? validatedLocalPlan(rows[0]) : undefined;
+}
+
+/** The input folds unloaded matches by location and authority before checking
+ * the exact same host grant as a single session, with no placement required. */
+export async function approvedLocalStartPlans<T extends Revision>(
+  db: KernelSchemaDb,
+  orgId: string,
+  plans: RawBuilder<T>,
+): Promise<T[]> {
+  const rows = await approvedLocalPlans(db, orgId, plans);
+  return rows.flatMap((row) => validatedLocalPlan(row)?.placement ?? []);
+}
+
+type LocalPlan<T> = {
+  placement: T;
+  approval: HostGrant;
+  grant_identity: unknown;
+  matches: boolean;
+};
+
+async function approvedLocalPlans<T extends Revision>(
+  db: KernelSchemaDb,
+  orgId: string,
+  placement: RawBuilder<T>,
+  limit?: number,
+) {
   const columns = sql`,jsonb_build_object(
     'generation',g.generation,'realm',target.local_read_grant->'realm',
     'sha256',g.package_sha,'version',g.version,'sha512',g.sha512) AS grant_identity,
     target.local_read_grant=jsonb_build_object(
       'generation',g.generation,'realm',target.local_read_grant->'realm') AS matches`;
-  const { rows } = await sql<{
-    placement: T;
-    approval: HostGrant;
-    grant_identity: unknown;
-    matches: boolean;
-  }>`
+  const { rows } = await sql<LocalPlan<T>>`
     ${hostPlacements(db, orgId, "local-agents", "agents", placement, columns)}
-    LIMIT 2
+    ${limit ? sql`LIMIT ${limit}` : sql``}
   `.execute(db);
-  const [row] = rows;
-  if (rows.length !== 1 || !row?.matches || !hostApproval.safeParse(row.approval).success) return;
+  return rows;
+}
+
+function validatedLocalPlan<T>(row: LocalPlan<T> | undefined) {
+  if (!row?.matches || !hostApproval.safeParse(row.approval).success) return;
   const grant = localGrant.safeParse(row.grant_identity);
   if (!grant.success || !grantHostServices(row.approval).includes("agents")) return;
   // Match server placement: effectiveRealms requires the live full-access key and

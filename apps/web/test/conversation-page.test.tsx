@@ -3336,6 +3336,85 @@ describe("an external conversation (a local agent's, local agents spec Part 2)",
     expect(container.textContent).toContain(expected);
   });
   it.each([
+    ["en", "Waiting for your approval to start the local agent service.", en],
+    ["zh", "启动本地智能体服务需你批准。", zh],
+  ] as const)(
+    "shows a local start review after the first input in %s and preserves the draft",
+    async (locale, message, copy) => {
+      const data = external();
+      let pending = true;
+      apiExternal("running", log.slice(0, 1), {
+        [`GET ${BASE}`]: () =>
+          json(200, {
+            conversation: {
+              ...data.conversation,
+              lastSeq: 1,
+              localStartReview: pending ? { remainingMs: 60000 } : undefined,
+            },
+          }),
+      });
+      const { container } = await renderChat(locale);
+      const device = { name: copy.chat.project.viewDevice };
+      const link = await screen.findByRole("link", device);
+      expect(link.getAttribute("href")).toContain("/devices/d1");
+      const user = screen.getByText("fix the bug");
+      expect(user.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(container.textContent).not.toContain(copy.chat.status.running);
+      expect(screen.queryByText(copy.chat.runningHint)).toBeNull();
+      typeComposer("next");
+      pending = false;
+      fireEvent.focus(window);
+      await waitFor(() => expect(screen.queryByRole("link", device)).toBeNull());
+      await waitFor(() => expect(container.textContent).toContain(copy.chat.status.running));
+      expect(screen.queryByText(message)).toBeNull();
+      expect(screen.getByText("fix the bug")).toBe(user);
+      expect(draftText()).toBe("next");
+    },
+  );
+
+  async function renderIdleStartReview() {
+    const data = external("idle");
+    apiExternal("idle", log.slice(0, 1), {
+      [`GET ${BASE}`]: () =>
+        json(200, {
+          conversation: {
+            ...data.conversation,
+            lastSeq: 1,
+            localStartReview: { remainingMs: 30000 },
+          },
+        }),
+    });
+    const { container } = await renderChat();
+    await screen.findByText(en.chat.external.startReview);
+    return { container, es: FakeEventSource.instances[0] as FakeEventSource };
+  }
+
+  it("hides the local start review as soon as the first reply streams", async () => {
+    const { es } = await renderIdleStartReview();
+    const device = { name: en.chat.project.viewDevice };
+    act(() => es.emit("external_draft", { messageId: "m1", text: "" }));
+    expect(screen.getByRole("link", device)).toBeTruthy();
+    act(() => es.emit("external_draft", { messageId: "m1", text: "Streaming" }));
+    expect(screen.getByText("Streaming")).toBeTruthy();
+    expect(screen.queryByText(en.chat.external.startReview)).toBeNull();
+    expect(screen.queryByRole("link", device)).toBeNull();
+    expect(screen.getByText("fix the bug")).toBeTruthy();
+  });
+
+  it("keeps one device link when a legacy failure overtakes a local start review", async () => {
+    const { container, es } = await renderIdleStartReview();
+    act(() =>
+      es.emit("event", x(2, "external_turn", { state: "failed", code: "host_consent_missing" })),
+    );
+    expect(container.textContent).toContain(en.chat.external.failures.host_consent_missing);
+    expect(screen.queryByText(en.chat.external.startReview)).toBeNull();
+    expect(screen.getByRole("link", { name: "View device" }).getAttribute("href")).toContain(
+      "/devices/d1",
+    );
+  });
+
+  it.each([
     ["host_consent_missing", "a1", true],
     ["host_consent_missing", "other", false],
     ["policy", "a1", false],
