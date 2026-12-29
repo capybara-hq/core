@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   cmdNew,
   cmdPrune,
@@ -108,22 +108,28 @@ describe("wt:new / wt:rm", () => {
     expect(git(repo.main, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
   });
 
-  it("in a fork clone, new branches start from upstream/main", () => {
-    repo = makeRepo();
-    const url = "https://github.com/capybara-hq/core.git";
-    const upstream = join(repo.base, "upstream.git");
-    const work = join(repo.base, "work");
-    git(repo.base, "clone", "-q", "--bare", repo.origin, upstream);
-    git(repo.base, "clone", "-q", upstream, work);
-    writeFileSync(join(work, "ahead.txt"), "ahead\n");
-    git(work, "add", ".");
-    git(work, "commit", "-q", "-m", "upstream ahead");
-    git(work, "push", "-q", "origin", "main");
-    git(repo.main, "config", `url.${upstream}.insteadOf`, url);
-    git(repo.main, "remote", "add", "upstream", url);
-    const target = cmdNew(["feat/fork", "--no-install"], { cwd: repo.main, log });
-    expect(git(target, "rev-parse", "HEAD")).toBe(git(upstream, "rev-parse", "main"));
-    expect(git(repo.main, "rev-parse", "origin/main")).not.toBe(git(upstream, "rev-parse", "main"));
+  describe("in a fork clone", () => {
+    let cwd: string;
+    let upstream: string;
+
+    beforeEach(() => {
+      repo = makeRepo();
+      cwd = repo.main;
+      const url = "https://github.com/capybara-hq/core.git";
+      upstream = join(repo.base, "upstream.git");
+      git(repo.base, "clone", "-q", "--bare", repo.origin, upstream);
+      // The seed's feat/remote already has one commit ahead of origin/main.
+      git(upstream, "update-ref", "refs/heads/main", "refs/heads/feat/remote");
+      git(cwd, "config", `url.${upstream}.insteadOf`, url);
+      git(cwd, "remote", "add", "upstream", url);
+    });
+
+    it("new branches start from upstream/main", () => {
+      const target = cmdNew(["feat/fork", "--no-install"], { cwd, log });
+      const upstreamHead = git(upstream, "rev-parse", "main");
+      expect(git(target, "rev-parse", "HEAD")).toBe(upstreamHead);
+      expect(git(cwd, "rev-parse", "origin/main")).not.toBe(upstreamHead);
+    });
   });
 
   it("checks out and tracks an existing remote branch", () => {
