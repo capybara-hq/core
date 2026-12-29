@@ -336,13 +336,14 @@ export class HostIntents {
     };
   }
 
-  // Stop locks the device row before dropping an unclaimed start. Recheck
-  // after lockHostDevice so a late invocation cannot create a new review.
+  // After lockHostDevice, serialize new reviews with admission and ordinary
+  // delivery drops. Existing grants still allow recovery of a claimed message.
   private async liveFirstConsent(
     w: DeviceOwner,
     first: { conversationId: string; messageId: string },
+    allowed: boolean,
   ) {
-    const live = await this.db
+    const conversation = this.db
       .selectFrom("conversations")
       .select("id")
       .where("org_id", "=", w.orgId)
@@ -351,9 +352,22 @@ export class HostIntents {
       .where("device_id", "=", w.deviceId)
       .where("deleted_at", "is", null)
       .where("archived_at", "is", null)
-      .where("external_delivered_seq", ">=", "0")
-      .executeTakeFirst();
+      .where("external_delivered_seq", allowed ? ">=" : "=", "0");
+    const live = await (allowed ? conversation : conversation.forUpdate()).executeTakeFirst();
     if (!live) throw missing();
+    if (!allowed) {
+      // Read after taking the lock so a concurrent admission's claim is visible.
+      // Delivery checks this identity before consulting any start review.
+      const claim = await this.db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", w.orgId)
+        .where("conversation_id", "=", first.conversationId)
+        .where("turn_id", "=", first.messageId)
+        .where("kind", "=", "message")
+        .executeTakeFirst();
+      if (claim) throw missing();
+    }
     return firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId);
   }
 
@@ -382,7 +396,8 @@ export class HostIntents {
       service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
         ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
         : undefined;
-    const prior = first && (await this.liveFirstConsent(w, first));
+    const allowed = await serverAllows(this.db.db, w, "service", service, digest);
+    const prior = first && (await this.liveFirstConsent(w, first, allowed));
     if (
       prior &&
       (prior.state !== "approved" ||
@@ -393,7 +408,7 @@ export class HostIntents {
         prior.epoch !== epoch)
     )
       throw missing();
-    if (!(await serverAllows(this.db.db, w, "service", service, digest))) {
+    if (!allowed) {
       if (prior || !interactive) throw missing();
       return this.requestStartConsent(w, plan, machineId, epoch, ceilingRevision, first);
     }

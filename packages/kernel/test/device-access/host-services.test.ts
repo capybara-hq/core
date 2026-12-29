@@ -22,7 +22,9 @@ import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
+import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import {
@@ -62,7 +64,10 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
-import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import {
+  runOutsideTransaction,
+  TransactionHost,
+} from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
@@ -964,6 +969,7 @@ describe("host device services", () => {
       },
     ]);
     const [row] = rows;
+    if (!row) throw Error("Missing start review");
     expect(outbox).toHaveBeenCalledWith(
       expect.objectContaining({
         jobId: `ext-start-${conversationId}-1-consent-${row.id}-expiry`,
@@ -991,6 +997,85 @@ describe("host device services", () => {
     expect((await refusal(ensure())).code).toBe("host_consent_missing");
     expect(await reviews()).toHaveLength(1);
     expect(await placements(deviceId)).toEqual([]);
+  });
+
+  it("refuses a new review after the first message was delivered", async () => {
+    const { conversationId, ensure, reviews } = await localStart();
+    await db
+      .updateTable("conversations")
+      .set({ external_delivered_seq: "1" })
+      .where("org_id", "=", orgId)
+      .where("id", "=", conversationId)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("refuses a new review for changed files after an unsent message claim", async () => {
+    const { conversationId, messageId, deviceId, me, ensure, reviews } = await localStart();
+    await approveFixture(db, orgId, deviceId, me.accountId, LOCAL_SERVICE, echoHostServiceSpec());
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: me.accountId,
+        device_id: deviceId,
+        conversation_id: conversationId,
+        turn_id: messageId,
+        kind: "message",
+        placement_id: randomUUID(),
+        tree_id: randomUUID(),
+        scope: "{}",
+        dispatched_at: new Date(),
+        closed_at: new Date(),
+        decision: JSON.stringify({ outcome: "unsent", launch: true }),
+      })
+      .execute();
+    expect((await refusal(ensure(undefined, v2()))).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("serializes new review creation with an ordinary last-attempt drop", async () => {
+    const { conversationId, ensure, reviews } = await localStart();
+    const reader = k.app.get(KernelDb);
+    const { attempt } = await inOrg(() =>
+      k.app.get(TransactionHost).run(async () => {
+        const dropped = await dropDeliveryTx(
+          reader,
+          k.app.get(EventLog),
+          k.app.get(OutboxService),
+          { orgId, conversationId, call: "start", seq: 1 },
+          1,
+        );
+        expect(dropped).not.toBeNull();
+        // Hold the drop open until the independent ensure either finishes or waits on it.
+        const { rows } = await sql<{ pid: number }>`SELECT pg_backend_pid() pid`.execute(reader.db);
+        const [holder] = rows;
+        if (!holder) throw Error("Missing drop transaction");
+        let settled = false;
+        const done = () => {
+          settled = true;
+        };
+        const attempt = runOutsideTransaction(() => ensure());
+        void attempt.then(done, done);
+        await waitFor(
+          async () => {
+            if (settled) return true;
+            const blocked = await sql`
+              SELECT 1 FROM pg_stat_activity
+              WHERE ${holder.pid}::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%conversations%'
+            `.execute(raw);
+            return blocked.rows.length > 0;
+          },
+          10000,
+          "ensure waiting on drop",
+        );
+        return { attempt };
+      }),
+    );
+    expect((await refusal(attempt)).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
   });
 
   it("does not signal a start review when the machine ceiling is disabled", async () => {
