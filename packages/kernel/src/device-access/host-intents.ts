@@ -78,10 +78,11 @@ type Start = HostPlan & {
   ceilingRevision: number;
   revisions: number[];
 };
-export const missing = () =>
+export const missing = (review?: "startReviewRequested") =>
   new DeviceAccessError(
     "host_consent_missing",
     "Review this service and its files in your device settings before starting it.",
+    review === "startReviewRequested" ? { startReviewRequested: true } : undefined,
   );
 export const restarting = () =>
   new DeviceAccessError(
@@ -182,7 +183,7 @@ export class HostIntents {
     epoch: string,
     ceilingRevision: number,
     first: { conversationId: string; messageId: string } | undefined,
-  ): Promise<null> {
+  ): Promise<"startReviewRequested" | null> {
     const revisions = (await this.latest(w, machineId, epoch, plan.service)).map(
       (r) => r?.revision ?? 0,
     );
@@ -233,15 +234,15 @@ export class HostIntents {
       .returning("expires_at")
       .executeTakeFirstOrThrow();
     if (!created.expires_at) throw staleDecision();
-    if (first)
-      await this.outbox.add({
-        ...externalCallJob(
-          { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
-          `consent-${id}-expiry`,
-        ),
-        runAt: created.expires_at,
-      });
-    return null;
+    if (!first) return null;
+    await this.outbox.add({
+      ...externalCallJob(
+        { orgId: w.orgId, conversationId: first.conversationId, call: "start", seq: 1 },
+        `consent-${id}-expiry`,
+      ),
+      runAt: created.expires_at,
+    });
+    return "startReviewRequested";
   }
 
   private async prepareExistingPlacement(

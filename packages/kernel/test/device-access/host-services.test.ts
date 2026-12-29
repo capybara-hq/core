@@ -360,6 +360,7 @@ const refusal = async (p: Promise<unknown>) => {
     await p;
   } catch (e) {
     expect(e).toBeInstanceOf(DeviceAccessError);
+    expect(e).not.toHaveProperty("startReviewRequested");
     return { code: (e as DeviceAccessError).code, message: (e as DeviceAccessError).message };
   }
   throw new Error("expected a DeviceAccessError");
@@ -893,6 +894,153 @@ describe("host device services", () => {
         .execute();
     }
   });
+
+  async function localStart(hostServices = true) {
+    await enableExtensions(raw, orgId, "local-agents");
+    const me = await newMember();
+    const { deviceId, machineId } = await machineOf(me, {
+      approve: false,
+      hello: { consent: consentOf({ hostServices }) },
+    });
+    const { conversationId } = await conversationOn(me, deviceId);
+    const messageId = randomUUID();
+    const caller = {
+      ...CALLER,
+      extension: "local-agents",
+      services: ["agents"],
+      hostServices: ["agents"],
+    };
+    const scope = (member: Member) => ({
+      deviceId,
+      person: issuePersonHandle(
+        orgId,
+        member.accountId,
+        deviceId,
+        { call: "start", conversationId, messageId },
+        accountAuthority({ accountId: member.accountId, conversationId }),
+      ),
+    });
+    const ensure = (at = scope(me), files = echoHostServiceSpec()) =>
+      access.ensureHostService(caller, at, { ...files, name: "agents" });
+    const reviews = () =>
+      db
+        .selectFrom("device_host_decisions")
+        .selectAll()
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("kind", "=", "start")
+        .execute();
+    return { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews };
+  }
+
+  it("signals only creation of the exact first start review, even with an unrelated setup review", async () => {
+    const { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews } =
+      await localStart();
+    expect((await refusal(ensure(person(me, deviceId)))).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+    const outbox = vi.spyOn(k.app.get(OutboxService), "add");
+    const first = ensure();
+    await expect(first).rejects.toMatchObject({
+      code: "host_consent_missing",
+      startReviewRequested: true,
+    });
+    await expect(first).rejects.not.toMatchObject({ details: expect.anything() });
+    const rows = await reviews();
+    expect(rows).toMatchObject([
+      {
+        device_id: deviceId,
+        account_id: me.accountId,
+        turn_id: messageId,
+        decision: null,
+        closed_at: null,
+        scope: {
+          service: LOCAL_SERVICE,
+          machineId,
+          epoch: hostCeiling.epoch,
+          ceilingRevision: 1,
+          digest: deviceServiceFilesDigest(echoHostServiceSpec().files),
+          revisions: [0, 0],
+        },
+      },
+    ]);
+    const [row] = rows;
+    expect(outbox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: `ext-start-${conversationId}-1-consent-${row.id}-expiry`,
+        runAt: row.expires_at,
+      }),
+    );
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect((await refusal(ensure(scope(await newMember())))).code).toBe("not_personal_device");
+    // Simulate an earlier approval without a surviving device grant.
+    await db
+      .updateTable("device_host_decisions")
+      .set({
+        closed_at: new Date(),
+        decision: JSON.stringify({ actor: me.accountId, allow: true }),
+      })
+      .where("id", "=", row.id)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect((await refusal(ensure(scope(me), v2()))).code).toBe("host_consent_missing");
+    await db
+      .updateTable("device_host_decisions")
+      .set({ scope: JSON.stringify({ ...(row.scope as object), machineId: randomUUID() }) })
+      .where("id", "=", row.id)
+      .execute();
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toHaveLength(1);
+    expect(await placements(deviceId)).toEqual([]);
+  });
+
+  it("does not signal a start review when the machine ceiling is disabled", async () => {
+    const { ensure, reviews } = await localStart(false);
+    expect((await refusal(ensure())).code).toBe("host_consent_missing");
+    expect(await reviews()).toEqual([]);
+  });
+
+  it("rolls back the start review without signalling when its expiry job cannot commit", async () => {
+    const { ensure, reviews, conversationId } = await localStart();
+    const outbox = k.app.get(OutboxService);
+    const add = outbox.add.bind(outbox);
+    const rollback = Error("expiry failed");
+    vi.spyOn(outbox, "add").mockImplementation(async (job) => {
+      const added = await add(job);
+      if (job.jobId.startsWith(`ext-start-${conversationId}-1-consent-`)) throw rollback;
+      return added;
+    });
+    await expect(ensure()).rejects.toBe(rollback);
+    expect(await reviews()).toEqual([]);
+  });
+
+  it.each(["sdk", "malformed"])(
+    "strips a start review flag supplied by an in-process device provider (%s)",
+    async (kind) => {
+      const me = await newMember();
+      const { deviceId } = await machineOf(me);
+      const fake = vi.fn(async () => {
+        const refusal = new DeviceAccessError("host_consent_missing", "provider refusal", {
+          startReviewRequested: true,
+        });
+        if (kind === "malformed") refusal.name = "ProviderError";
+        throw refusal;
+      });
+      const sandbox = k.app.get(SandboxService);
+      const dispatch = sandbox.withDeviceServices.bind(sandbox);
+      vi.spyOn(sandbox, "withDeviceServices").mockImplementationOnce((ctx, admit, fn, signal) =>
+        dispatch(
+          ctx,
+          admit,
+          (h, p, sig, receipt) => fn(h, { ...p, ensureService: fake }, sig, receipt),
+          signal,
+        ),
+      );
+      const failed = access.ensureHostService(CALLER, person(me, deviceId), echoHostServiceSpec());
+      expect((await refusal(failed)).code).toBe("host_consent_missing");
+      expect(fake).toHaveBeenCalledOnce();
+      await expect(failed).rejects.not.toHaveProperty("cause.startReviewRequested");
+    },
+  );
 
   it("keeps an open file review stable across page refreshes without extending it", async () => {
     const me = await newMember();

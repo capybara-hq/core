@@ -76,6 +76,8 @@ export async function ensureHostService(
           r.invocation,
         ),
       );
+      // Only the committed prepare result can report a new first-message review.
+      if (placement === "startReviewRequested") throw missing(placement);
       if (!placement) throw missing();
       if (placement === "rotating") throw restarting();
       a.validate = async () => {
