@@ -133,8 +133,32 @@ export function parseLoopbackPortsResult(
   return codecValue(grants, value);
 }
 
-export function decodeDeviceAccessError(value: unknown): DeviceAccessError {
+// Only a kernel reply to a conversation target can carry this exact refusal.
+// Keep the shared provider error codec closed in both directions.
+export const START_REVIEW_FAILURE = Object.freeze({
+  kind: "access",
+  code: "host_consent_missing",
+  message: "Device access was refused",
+  startReviewRequested: true,
+} as const);
+
+export function decodeDeviceAccessError(value: unknown, targetEnsure = false): DeviceAccessError {
   checkFields(value);
+  if (
+    targetEnsure &&
+    value !== null &&
+    typeof value === "object" &&
+    Object.hasOwn(value, "startReviewRequested")
+  ) {
+    const review = START_REVIEW_FAILURE;
+    const fields = Object.entries(review);
+    if (Object.keys(value).length !== fields.length) throw new IsolatedRpcError("invalid");
+    for (const [key, expected] of fields) {
+      if (Object.getOwnPropertyDescriptor(value, key)?.value !== expected)
+        throw new IsolatedRpcError("invalid");
+    }
+    return new DeviceAccessError(review.code, review.message, { startReviewRequested: true });
+  }
   const failure = parseDeviceError(value);
   if (failure.kind !== "access") throw new IsolatedRpcError("invalid");
   return new DeviceAccessError(
@@ -309,10 +333,16 @@ export function parseSiteGrantsResult(
  */
 export type DeviceAccessReply =
   | { ok: true; value?: unknown }
-  | { ok: false; error: Extract<DeviceFailure, { kind: "access" }> | DeviceRouteApiFailure };
+  | {
+      ok: false;
+      error:
+        | Extract<DeviceFailure, { kind: "access" }>
+        | typeof START_REVIEW_FAILURE
+        | DeviceRouteApiFailure;
+    };
 
 /** Child side: the value of a reply, or the `DeviceAccessError` it carries. */
-export function deviceAccessReplyValue(reply: unknown): unknown {
+export function deviceAccessReplyValue(reply: unknown, targetEnsure = false): unknown {
   if (reply === null || typeof reply !== "object" || types.isProxy(reply))
     throw new IsolatedRpcError("invalid");
   const { ok } = reply as { ok?: unknown };
@@ -322,7 +352,7 @@ export function deviceAccessReplyValue(reply: unknown): unknown {
     return (reply as { value?: unknown }).value;
   }
   if (ok !== false || Object.keys(reply).length !== 2) throw new IsolatedRpcError("invalid");
-  throw decodeDeviceAccessError((reply as { error?: unknown }).error);
+  throw decodeDeviceAccessError((reply as { error?: unknown }).error, targetEnsure);
 }
 
 // Requests and answers use the message limit. Service files share a separate aggregate limit.

@@ -50,8 +50,11 @@ export function personMethods(
           files[path] = (upload?.data ?? new Uint8Array(0)).subarray(offset, offset + size);
           offset += size;
         }
-        const reply = await answer(scope, signal, () =>
-          api().ensureHostService(at, { ...frame.spec, files }),
+        const reply = await answer(
+          scope,
+          signal,
+          () => api().ensureHostService(at, { ...frame.spec, files }),
+          "ensureHostService",
         );
         if (!reply.ok) return reply;
         return { ok: true, value: parseServiceStatus(reply.value) } satisfies DeviceAccessReply;

@@ -13,6 +13,7 @@ import {
   type DeviceRouteMethod,
   INVOCATION_PERSON,
   routeApiFailure,
+  START_REVIEW_FAILURE,
 } from "../codecs/device-access.js";
 import { encodeDeviceBrokerError } from "../codecs/device-provider-errors.js";
 import type { CodecScope } from "../codecs/index.js";
@@ -144,8 +145,7 @@ export async function answer(
   scope: Invocation,
   signal: AbortSignal,
   run: () => Promise<unknown> | unknown,
-  /** A route method: its allowlisted `ApiError` codes cross with their status (5.1e PR 3b). */
-  method?: DeviceRouteMethod,
+  method?: DeviceRouteMethod | "ensureHostService",
 ): Promise<DeviceAccessReply> {
   const ms = remainingMs(scope);
   signal.throwIfAborted();
@@ -162,10 +162,18 @@ export async function answer(
     return value === undefined ? { ok: true } : { ok: true, value };
   } catch (error) {
     if (error instanceof DeviceAccessError) {
+      if (
+        method === "ensureHostService" &&
+        scope.target !== undefined &&
+        error.code === "host_consent_missing" &&
+        error.details === undefined &&
+        error.startReviewRequested === true
+      )
+        return { ok: false, error: START_REVIEW_FAILURE };
       const failure = encodeDeviceBrokerError(error);
       if (failure.kind === "access") return { ok: false, error: failure };
     }
-    if (method !== undefined && error instanceof ApiError) {
+    if (method !== undefined && method !== "ensureHostService" && error instanceof ApiError) {
       const failure = routeApiFailure(method, error.code);
       if (failure) return { ok: false, error: failure };
     }

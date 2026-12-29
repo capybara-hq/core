@@ -31,7 +31,7 @@ import {
 import { ChildTarget } from "../../src/extensions/isolated/codecs/target-wire.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { IsolationObserver } from "../../src/extensions/isolated/metrics.js";
-import { RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
+import { IsolatedRpcError, RpcByteChunk } from "../../src/extensions/isolated/rpc.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
 import { createLogger } from "../../src/log.js";
 
@@ -453,6 +453,76 @@ describe("a conversation target call's host service calls (5.1e PR 4p)", () => {
     return { lane, codec, person, ref, scope };
   }
 
+  it("round trips a committed review only on the target's host ensure", async () => {
+    const { lane, ref, scope, codec, person } = target();
+    const review = new DeviceAccessError("host_consent_missing", "private details", {
+      startReviewRequested: true,
+    });
+    const access = childDeviceAccess(
+      async (domain, method, args) => {
+        const reply = await broker(`broker.${domain}.${method}`, args, scope, signal, lane);
+        return JSON.parse(JSON.stringify(reply));
+      },
+      () => ({ reports: [], person: () => ref }),
+    );
+    const destination = { person, deviceId: "dev-1" };
+    const ensure = () =>
+      access.ensureHostService(destination, {
+        ...spec,
+        runtime: "node",
+        host: true,
+        files: { "main.js": new Uint8Array() },
+      });
+    try {
+      ensureHostService.mockRejectedValueOnce(review);
+      const error = await ensure().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(DeviceAccessError);
+      expect(error).toMatchObject({
+        code: "host_consent_missing",
+        message: "Device access was refused",
+        startReviewRequested: true,
+      });
+      expect((error as DeviceAccessError).details).toBeUndefined();
+      // A target reading only the original code still handles the refusal.
+      ensureHostService.mockRejectedValueOnce(review);
+      const legacyTarget = () =>
+        ensure().catch((e: unknown) => {
+          if (e instanceof DeviceAccessError && e.code === "host_consent_missing") return "setup";
+          throw e;
+        });
+      await expect(legacyTarget()).resolves.toBe("setup");
+      ensureHostService.mockRejectedValueOnce(
+        new DeviceAccessError("host_consent_missing", "setup"),
+      );
+      await expect(ensure()).rejects.not.toHaveProperty("startReviewRequested");
+      hostRequest.mockRejectedValueOnce(review);
+      await expect(
+        access.hostRequest(destination, {
+          service: "agents",
+          body: new Uint8Array(),
+          timeoutMs: 1000,
+        }),
+      ).rejects.toBeInstanceOf(DeviceAccessError);
+      ensureHostService.mockRejectedValueOnce(review);
+      const ui = await broker(
+        "broker.deviceAccess.ensureHostService",
+        [{ at: at(), spec }],
+        uiInvocation(person),
+        signal,
+      );
+      expect(ui).toStrictEqual({
+        ok: false,
+        error: {
+          kind: "access",
+          code: "host_consent_missing",
+          message: "Device access was refused",
+        },
+      });
+    } finally {
+      codec.close();
+    }
+  });
+
   it("resolves the call's own reference to the kernel's handle on the call's device", async () => {
     const { lane, person, ref, scope, codec } = target();
     await broker(
@@ -582,6 +652,38 @@ describe("the child's host service methods (5.1e PR 4p)", () => {
     args: [],
     host: true,
     files,
+  });
+
+  it("rejects malformed review evidence and review replies outside target ensure", async () => {
+    const review = {
+      kind: "access",
+      code: "host_consent_missing",
+      message: "Device access was refused",
+      startReviewRequested: true,
+    };
+    const destination = { person: facade, deviceId: "dev-1" };
+    const ensure = () => access.ensureHostService(destination, fileSpec({}));
+    answerOf = () => ({ ok: false, error: review });
+    await expect(ensure()).rejects.toBeInstanceOf(IsolatedRpcError);
+    state = { reports: [], person: () => "a".repeat(32) };
+    await expect(
+      access.hostRequest(destination, {
+        service: "agents",
+        body: new Uint8Array(),
+        timeoutMs: 1000,
+      }),
+    ).rejects.toBeInstanceOf(IsolatedRpcError);
+    for (const fields of [
+      { code: "not_owner" },
+      { details: { reason: "disabled" } },
+      { startReviewRequested: false },
+      { startReviewRequested: "true" },
+      { decisionId: "private" },
+      { message: "private" },
+    ]) {
+      answerOf = () => ({ ok: false, error: { ...review, ...fields } });
+      await expect(ensure()).rejects.toBeInstanceOf(IsolatedRpcError);
+    }
   });
 
   it("rejects oversized service file totals before opening a host upload", async () => {

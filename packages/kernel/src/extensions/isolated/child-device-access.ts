@@ -12,6 +12,7 @@ import {
   deviceAccessReplyValue,
   deviceRouteReplyValue,
   HOST_SCOPE_TEXT,
+  INVOCATION_PERSON,
   isToolCallShape,
   parseAnswerRef,
 } from "./codecs/device-access.js";
@@ -282,7 +283,12 @@ export function childDeviceAccess(
     try {
       const frame: Record<string, unknown> = { ...owner, spec };
       if (all.byteLength) frame.upload = await upload({ ...owner, files: true }, all);
-      return (await ask(method, frame)) as Awaited<ReturnType<DeviceAccessCtx["ensureService"]>>;
+      const targetEnsure =
+        method === "ensureHostService" && "at" in owner && owner.at.person !== INVOCATION_PERSON;
+      const reply = await broker("deviceAccess", method, [frame]);
+      return deviceAccessReplyValue(reply, targetEnsure) as Awaited<
+        ReturnType<DeviceAccessCtx["ensureService"]>
+      >;
     } catch (error) {
       if (all.byteLength && error instanceof IsolatedRpcError && error.code === "overloaded")
         throw new DeviceAccessError(
