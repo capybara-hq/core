@@ -54,8 +54,10 @@ import { HostPlacements } from "../../src/device-access/host-placements.js";
 import { HostServiceAccess } from "../../src/device-access/host-services.js";
 import { endLocalTree, LocalAdmissions } from "../../src/device-access/local-admissions.js";
 import { issuePersonHandle } from "../../src/device-access/person-handles.js";
+import { readLockedRestartProjection } from "../../src/device-access/restart/locked.js";
 import { DevicesService } from "../../src/devices/devices.service.js";
 import { GrantRepair } from "../../src/devices/grant-repair.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
 import { deviceLeaseKey, deviceResKey } from "../../src/dial-in/keys.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
@@ -79,11 +81,14 @@ import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
 import { publishConversationState } from "../../src/invalidation/audiences.js";
 import { acctTopic } from "../../src/invalidation/hints.js";
 import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
+import { OrgLock } from "../../src/orgs/org-lock.js";
 import type { KernelOverride } from "../../src/overrides.js";
 import { PlatformOperations } from "../../src/platform/registry.js";
 import { TitleProcessor } from "../../src/runtime/run-processors.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
+import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
 import { PermissionAuthorityLock } from "../../src/sandbox/permission-authority-lock.js";
+import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
 import { DeviceProviders } from "../../src/sandbox/providers.js";
 import { installObservationProvider } from "../dial-in/observation-plugin.js";
 import { echoHostServiceSpec } from "../fixtures/extensions/fake-device-access/index.js";
@@ -4058,4 +4063,101 @@ it("withdraws local start reviews when the first input or its authority changes"
       expect(await read()).toBeGreaterThan(0);
     }),
   );
+});
+
+it("matches an admitted local launch after a replacement seals it", async () => {
+  const { launch, conversationId, append, message, terminal } = await firstExchange();
+  await append([message("done"), terminal]);
+  const { deviceId, accountId, placementId, treeId } = launch;
+  const who = { orgId, deviceId, accountId };
+  const intents = a.app.get(HostIntents);
+  const { caller } = await db
+    .selectFrom("device_service_placements")
+    .select(sql<DeviceAccessCaller>`spec->'caller'`.as("caller"))
+    .where("org_id", "=", orgId)
+    .where("placement_id", "=", placementId)
+    .executeTakeFirstOrThrow();
+  const next = hostPlan(caller, {
+    ...echoHostServiceSpec(),
+    name: "agents",
+    files: { "echo.mjs": Buffer.from("// replacement") },
+  });
+  const request = await withOrgScope(orgId, () => intents.prepare(who, next, true));
+  if (typeof request !== "object" || !("intentId" in request))
+    throw new Error("Missing replacement");
+  const rollback = new Error("discard test approval");
+  await expect(
+    withOrgScope(orgId, () =>
+      a.app.get(TransactionHost).run(async () => {
+        // Use the actual approval path, but never let workers deliver these stop jobs.
+        await intents.decide(who, request.intentId, true);
+        const reader = a.app.get(KernelDb).db;
+        const row = await reader
+          .selectFrom("device_service_placements")
+          .select(["machine_id", "epoch", "digest", "status"])
+          .where("org_id", "=", orgId)
+          .where("placement_id", "=", placementId)
+          .executeTakeFirstOrThrow();
+        expect(row.status).toBe("sealed");
+        // Only substitute fake-dial-in metadata inside this rolled-back transaction.
+        await reader
+          .updateTable("devices")
+          .set({ provider: "device-local" })
+          .where("org_id", "=", orgId)
+          .where("id", "=", deviceId)
+          .execute();
+        await reader
+          .updateTable("device_instances")
+          .set({ provider: "device-local" })
+          .where("org_id", "=", orgId)
+          .where("device_id", "=", deviceId)
+          .execute();
+        await reader
+          .updateTable("device_machines")
+          .set({
+            os: "darwin",
+            boot_id: randomUUID(),
+            debt_commitment: "a".repeat(64),
+            debt_key_unavailable: false,
+          })
+          .where("org_id", "=", orgId)
+          .where("id", "=", row.machine_id)
+          .execute();
+        await reader
+          .insertInto("device_restart_cursors")
+          .values({
+            org_id: orgId,
+            device_id: deviceId,
+            account_id: accountId,
+            machine_id: row.machine_id,
+            service: "local-agents.agents",
+          })
+          .execute();
+        const project = () =>
+          readLockedRestartProjection(
+            {
+              db: a.app.get(KernelDb),
+              orgs: a.app.get(OrgLock),
+              owners: a.app.get(OwnerLock),
+              epochs: a.app.get(PermissionAuthorityEpochStore),
+              publication: a.app.get(PermissionConfigPublication),
+            },
+            who,
+          );
+        expect(await project()).toMatchObject({
+          enrollment: { placementId, digest: row.digest, nextDigest: next.digest },
+          work: [{ treeId, conversationId }],
+        });
+        await reader
+          .deleteFrom("device_host_decisions")
+          .where("org_id", "=", orgId)
+          .where("conversation_id", "=", conversationId)
+          .where("tree_id", "=", treeId)
+          .where("kind", "=", "message")
+          .execute();
+        expect(await project()).toBeUndefined();
+        throw rollback;
+      }),
+    ),
+  ).rejects.toBe(rollback);
 });
