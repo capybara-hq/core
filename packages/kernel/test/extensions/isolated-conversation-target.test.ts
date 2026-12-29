@@ -515,13 +515,14 @@ const goal = {
   timeUsedSeconds: 3,
 } as const;
 
-function readInput(method: LocalReadMethod) {
-  if (method === "readLocalCommands") return { ...fields, method, observation: catalog } as const;
-  return { ...fields, method, observation: goal } as const;
-}
-function localCall<M extends LocalReadMethod = "readLocalCommands">(
-  method: M = "readLocalCommands" as M,
-) {
+const readInputs = {
+  readLocalCommands: { ...fields, method: "readLocalCommands", observation: catalog },
+  readLocalGoal: { ...fields, method: "readLocalGoal", observation: goal },
+} as const satisfies {
+  [M in LocalReadMethod]: Omit<LocalTargetReadCall<M>, "person" | "signal" | "config">;
+};
+
+function localCall<M extends LocalReadMethod>(method: M) {
   const controller = new AbortController();
   const signal = controller.signal;
   const check = vi.fn(() => true);
@@ -537,11 +538,11 @@ function localCall<M extends LocalReadMethod = "readLocalCommands">(
     controller,
     check,
     args: {
-      ...readInput(method),
+      ...readInputs[method],
       person,
       signal,
       config: { setting: 1 },
-    } as LocalTargetReadCall<M>,
+    },
   };
 }
 
@@ -732,7 +733,7 @@ it("rejects foreign, ordinary, forged, revoked and wrong-method handles before a
     localReadInputV1: { readLocalCommands: true, readLocalGoal: true },
   } as const;
   const point = bindLocalReads(descriptor, send, "ext");
-  const { args } = localCall();
+  const { args } = localCall("readLocalCommands");
   const ordinary = setup("api");
   for (const wrong of [
     { orgId: "other" },
@@ -768,7 +769,7 @@ it("rechecks the exact binding before dispatch and after return, including the A
       "role",
       "org",
     ]) {
-      const { args, controller, check } = localCall();
+      const { args, controller, check } = localCall("readLocalCommands");
       const { codec } = readCodec(
         reason === "role" ? "worker" : "api",
         reason === "org" ? "other" : "org",
@@ -782,7 +783,7 @@ it("rechecks the exact binding before dispatch and after return, including the A
           });
         if (reason === "signal") args.signal = new AbortController().signal;
         if (reason === "conversation") Object.assign(args, { conversationId: "other" });
-        if (reason === "person") args.person = localCall().args.person;
+        if (reason === "person") args.person = localCall("readLocalCommands").args.person;
       };
       const send: SendFn = async (_id, build, _meta, options) => {
         if (typeof build !== "function" || !options?.finish) throw Error("missing read");
@@ -821,7 +822,7 @@ it("validates the closed child request and observation before serialization", as
   );
   const invoke = async (...args: unknown[]) =>
     ledger.handler("conversation-target.readLocalGoal")(args, new AbortController().signal, {});
-  const valid = readInput("readLocalGoal");
+  const valid = readInputs.readLocalGoal;
   for (const request of [
     [valid, valid],
     [fields],
@@ -895,7 +896,7 @@ it("rejects malformed, oversized, wrong-method and incomplete replies at the hos
 });
 
 it("rejects invalid catalog observations on either side of the wire", async () => {
-  const { args } = localCall();
+  const { args } = localCall("readLocalCommands");
   const broker = vi.fn();
   const child = new ChildTarget(broker);
   const readLocalCommands = vi.fn();
@@ -923,7 +924,7 @@ it("rejects invalid catalog observations on either side of the wire", async () =
     expect(sendInvalid).not.toHaveBeenCalled();
     await expect(
       ledger.handler("conversation-target.readLocalCommands")(
-        [{ ...readInput("readLocalCommands"), observation: invalid }],
+        [{ ...readInputs.readLocalCommands, observation: invalid }],
         args.signal,
         {},
       ),
@@ -932,7 +933,7 @@ it("rejects invalid catalog observations on either side of the wire", async () =
     readLocalCommands.mockResolvedValueOnce(invalid);
     await expect(
       ledger.handler("conversation-target.readLocalCommands")(
-        [readInput("readLocalCommands")],
+        [readInputs.readLocalCommands],
         args.signal,
         {},
       ),
@@ -969,7 +970,7 @@ it.each(["readLocalCommands", "readLocalGoal"] as const)(
       child,
     );
     const invoke = async () =>
-      ledger.handler(`conversation-target.${method}`)([readInput(method)], controller.signal, {});
+      ledger.handler(`conversation-target.${method}`)([readInputs[method]], controller.signal, {});
     const failure = await invoke().catch((error: unknown) => error);
     expect(childFailureDetail(failure)).toBeUndefined();
     expect(failure).toBeInstanceOf(IsolatedRpcError);
@@ -1044,7 +1045,7 @@ it("requires an own true V1 flag and callable reader at registration and handoff
     Object.assign(provider, change);
     await expect(
       ledger.handler("conversation-target.readLocalGoal")(
-        [readInput("readLocalGoal")],
+        [readInputs.readLocalGoal],
         new AbortController().signal,
         {},
       ),
@@ -1058,7 +1059,10 @@ it.each(["owner-revoked", "owner-error", "revoked", "replaced", "missing", "curr
   "confirms the same grant epoch after the configuration wait (%s)",
   async (state) => {
     const call = linkSignals([]);
-    const gate = Promise.withResolvers<void>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const refresh = vi.fn(async (_signal: AbortSignal) => {
       if (state === "owner-error") throw Error(privateObjective);
       return state !== "owner-revoked";
@@ -1077,7 +1081,7 @@ it.each(["owner-revoked", "owner-error", "revoked", "replaced", "missing", "curr
       orgId: "org",
       role: "api",
     } as never);
-    const build = vi.fn(() => [readInput("readLocalGoal")]);
+    const build = vi.fn(() => [readInputs.readLocalGoal]);
     const invoke = vi.fn(async () => null);
     const lane = {
       invocations: new Map([["inv", scope]]),
@@ -1088,7 +1092,7 @@ it.each(["owner-revoked", "owner-error", "revoked", "replaced", "missing", "curr
           _signal: unknown,
           dispatch: () => Promise<unknown>,
         ) => {
-          await gate.promise;
+          await gate;
           return dispatch();
         },
       },
@@ -1118,7 +1122,7 @@ it.each(["owner-revoked", "owner-error", "revoked", "replaced", "missing", "curr
       );
       expect(confirm).not.toHaveBeenCalled();
       expect(refresh).not.toHaveBeenCalled();
-      gate.resolve();
+      release();
       if (state === "current") {
         await expect(pending).resolves.toBeNull();
         expect(confirm).toHaveBeenCalledExactlyOnceWith("sameEpoch");
