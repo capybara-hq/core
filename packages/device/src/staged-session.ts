@@ -256,6 +256,7 @@ export function serveStagedSession(
   const onReady = (
     envelope: Extract<ReturnType<typeof parseDialInKernelFrame>, { type: "ready" }>,
   ) => {
+    if (envelope.localSessionReadV1) throw Error("Session reads not negotiated");
     if (state.settling || (handshake.challenged && !handshake.verified))
       throw Error("Settlement incomplete");
     state.admitted = true;
@@ -287,6 +288,7 @@ export function serveStagedSession(
     observation.ready(envelope.localObservationV1 === true, handshake.ready.maxFrameBytes);
   };
   const onEnvelope = (envelope: ReturnType<typeof parseDialInKernelFrame>) => {
+    if (envelope.type === "local-session-read") throw Error("Session reads not negotiated");
     if (envelope.type === "debt.settle") {
       handleDebtSettle(envelope, dispatchCtx);
       return;

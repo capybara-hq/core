@@ -18,6 +18,8 @@ export interface StagedObservationBroker {
 }
 
 const FEATURE = "localObservationV1";
+const isTransportOffer = (feature: string) =>
+  feature === FEATURE || feature === "localSessionReadV1";
 const MAX_BYTES = 8192;
 // A heartbeat and an early challenge can each carry up to eight fragments.
 // Charge malformed input before decoding, independently of the broker's per-challenge limits.
@@ -45,10 +47,10 @@ export class StagedObservation {
     const cap = frame.transport.maxFrameBytes;
     // Transport offers cannot be inherited from a report or displace enrollment evidence.
     const features = frame.body.features;
-    if (Array.isArray(features) && features.some((f: string) => f === FEATURE))
+    if (Array.isArray(features) && features.some(isTransportOffer))
       frame.body = {
         ...frame.body,
-        features: features.filter((f: string) => f !== FEATURE),
+        features: features.filter((f: string) => !isTransportOffer(f)),
       };
     const origins = frame.program.debtOrigins;
     while (origins?.length && Buffer.byteLength(JSON.stringify(frame)) > cap) origins.pop();
