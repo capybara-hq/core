@@ -167,3 +167,56 @@ it("reads the preparation committed while the first boot report waits on the cur
   await update().set({ observed_boot_id: observed }).execute();
   await verify("observe", 1);
 });
+
+async function changedThrough() {
+  const result = await sql<{
+    n: string;
+  }>`SELECT boot_changed_through AS n FROM capybara.device_restart_cursors WHERE org_id='one'`.execute(
+    db,
+  );
+  return result.rows[0]?.n;
+}
+
+it.each(["abandoned", "expired"] as const)(
+  "retains an unobserved first boot change after the attempt is %s",
+  async (phase) => {
+    await prepare();
+    await hello(observed).execute(db);
+    expect(await changedThrough()).toBe("1");
+    expect(await generation()).toBe("1");
+    await update().set({ phase }).execute();
+    await hello(scope.boot_id).execute(db);
+    expect(await changedThrough()).toBe("1");
+    expect(await generation()).toBe("1");
+  },
+);
+
+it("distinguishes same-boot cancellation from a later change after cancellation", async () => {
+  await prepare();
+  await update().set({ phase: "abandoned" }).execute();
+  await hello(scope.boot_id).execute(db);
+  expect(await changedThrough()).toBe("0");
+  await begin(2, randomUUID());
+  await sql`UPDATE capybara.device_restart_attempts SET phase='expired' WHERE sequence=2`.execute(
+    db,
+  );
+  await hello(observed).execute(db);
+  expect(await changedThrough()).toBe("2");
+  await hello(scope.boot_id).execute(db);
+  expect(await changedThrough()).toBe("2");
+  expect(await generation()).toBe("1");
+});
+
+it("never rewinds the recorded change or advances it beyond allocated history", async () => {
+  await prepare();
+  for (const n of [-1, 2]) {
+    await expect(
+      sql`UPDATE capybara.device_restart_cursors SET boot_changed_through=${n}`.execute(db),
+    ).rejects.toMatchObject({ code: "23514" });
+  }
+  await hello(observed).execute(db);
+  await expect(
+    sql`UPDATE capybara.device_restart_cursors SET boot_changed_through=0`.execute(db),
+  ).rejects.toMatchObject({ code: "23514" });
+  expect(await changedThrough()).toBe("1");
+});
