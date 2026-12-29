@@ -41,6 +41,20 @@ for (const [locale, messages] of [
         await page.setViewportSize({ width, height: 950 });
         await openInteractive(page, `/dev/ui/pages/${surface}`);
         for (const [tool, state] of states) {
+          if (surface === "org-security" && width === 390) {
+            const compact = page.locator('[data-part="compact-row"]').filter({
+              has: page.getByText(tool, { exact: true }),
+            });
+            const origin = messages.orgSecurity.extension;
+            await expect(compact.getByText(`${origin} · ${state}`, { exact: true })).toBeVisible();
+            for (const label of [
+              messages.orgSecurity.policy,
+              messages.orgSecurity.unattendedPolicy,
+            ]) {
+              await expect(compact.getByText(label, { exact: true })).toBeVisible();
+            }
+            continue;
+          }
           const row = page
             .getByText(tool, { exact: true })
             .locator("..")
@@ -114,3 +128,44 @@ for (const [locale, messages] of [
     }
   }
 }
+
+test.describe("narrow policy labels", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 800 } });
+
+  test("both English policies keep their selected values inside the tool row", async ({
+    page,
+    baseURL,
+  }) => {
+    await page
+      .context()
+      .addCookies([{ name: "NEXT_LOCALE", value: "en", url: baseURL ?? "http://localhost:3100" }]);
+    await openInteractive(page, "/dev/ui/pages/org-security");
+    const row = page.locator('[data-part="compact-row"]').filter({
+      has: page.getByText("plugin__lark__send_message", { exact: true }),
+    });
+    await expect(row).toBeVisible();
+    const bounds = await row.boundingBox();
+    if (!bounds) throw new Error("Missing policy row");
+    let bottom = bounds.y;
+    for (const policy of [en.orgSecurity.policy, en.orgSecurity.unattendedPolicy]) {
+      await expect(row.getByText(policy, { exact: true })).toBeVisible();
+      const control = row.getByRole("combobox", {
+        name: en.orgSecurity.toolPolicy
+          .replace("{tool}", "plugin__lark__send_message")
+          .replace("{policy}", policy),
+        exact: true,
+      });
+      const value = control.locator('[data-part="select-label"][data-current="true"]');
+      await expect(value).toBeVisible();
+      await expect(value).toHaveText(en.orgSecurity.ask);
+      expect(await value.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      const box = await control.boundingBox();
+      if (!box) throw new Error("Missing policy selector");
+      expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+      expect(box.y).toBeGreaterThanOrEqual(bottom);
+      bottom = box.y + box.height;
+      expect(bottom).toBeLessThanOrEqual(bounds.y + bounds.height);
+    }
+  });
+});

@@ -9,6 +9,7 @@ import {
   Dialog,
   Field,
   FormSection,
+  Grid,
   Select,
   SettingsPage,
   Stack,
@@ -199,11 +200,21 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
     );
   }
 
+  const defaultLabel = (policy: NonNullable<SecurityTool["defaultPolicy"]>) =>
+    t(policy === "allow" ? "toolDefaultAllow" : "toolDefaultAsk");
+
   const columns: Column<SecurityTool>[] = [
+    {
+      key: "toolKey",
+      header: t("tools"),
+      compact: "title",
+      compactOnly: true,
+      cell: (row) => <Text pre>{row.toolKey}</Text>,
+    },
     {
       key: "tool",
       header: t("tools"),
-      compact: "title",
+      compact: "hidden",
       wrap: true,
       cell: (row) =>
         row.defaultPolicy === undefined ? (
@@ -212,7 +223,7 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
           <Stack gap={4}>
             <Text pre>{row.toolKey}</Text>
             <Text variant="small" tone="muted">
-              {t(row.defaultPolicy === "allow" ? "toolDefaultAllow" : "toolDefaultAsk")}
+              {defaultLabel(row.defaultPolicy)}
             </Text>
           </Stack>
         ),
@@ -221,21 +232,43 @@ function SecuritySettings({ orgId, initial }: { orgId: string; initial: PagedUrl
       key: "source",
       header: t("source"),
       fit: true,
-      compact: "meta",
+      compact: "hidden",
       cell: (row) => t(row.source),
+    },
+    {
+      key: "origin",
+      header: t("source"),
+      compact: "subtitle",
+      compactOnly: true,
+      cell: (row) =>
+        row.defaultPolicy === undefined
+          ? t(row.source)
+          : `${t(row.source)} · ${defaultLabel(row.defaultPolicy)}`,
+    },
+    {
+      key: "policies",
+      header: `${t("policy")} · ${t("unattendedPolicy")}`,
+      compact: "meta",
+      compactOnly: true,
+      cell: (row) => (
+        <Grid columns={2} gap={8}>
+          <Field label={t("policy")}>{policyCell(row, "policy")}</Field>
+          <Field label={t("unattendedPolicy")}>{policyCell(row, "unattendedPolicy")}</Field>
+        </Grid>
+      ),
     },
     {
       key: "policy",
       header: t("policy"),
       width: 160,
-      compact: "meta",
+      compact: "hidden",
       cell: (row) => policyCell(row, "policy"),
     },
     {
       key: "unattendedPolicy",
       header: t("unattendedPolicy"),
       width: 160,
-      compact: "meta",
+      compact: "hidden",
       cell: (row) => policyCell(row, "unattendedPolicy"),
     },
   ];

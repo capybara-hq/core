@@ -242,6 +242,41 @@ test.describe("compact plugin summaries", () => {
   });
 });
 
+test.describe("mouse list controls on the web", () => {
+  for (const width of [320, 390]) {
+    test(`search and filters use the available row at ${width}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await open(page, memberRoute("agents"), "light");
+      const bar = page.locator("main .cb-list-compact-bar");
+      const search = bar.locator(".cb-list-compact-search");
+      const group = bar.locator(".cb-segmented");
+      const field = await search.boundingBox();
+      const filter = await group.boundingBox();
+      const tabs = await bar.locator(".cb-tabs").boundingBox();
+      if (!field || !filter || !tabs) throw new Error("Missing list controls");
+      expect(field.x).toBe(tabs.x);
+      if (width === 320) {
+        expect(field.width).toBe(tabs.width);
+        expect(filter.y).toBeGreaterThanOrEqual(field.y + field.height);
+      } else {
+        expect(filter.y).toBe(field.y);
+        expect(filter.x).toBeGreaterThan(field.x + field.width);
+        expect(filter.x + filter.width).toBe(tabs.x + tabs.width);
+      }
+      const segment = group.locator(".cb-seg").nth(1);
+      await segment.click();
+      await expect(segment).toHaveAttribute("data-state", "selected");
+    });
+  }
+
+  test("search alone fills the compact row", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await open(page, memberRoute("plugins"), "dark");
+    const search = page.locator("main .cb-list-compact-search");
+    await expect(search).toHaveCSS("width", "358px");
+  });
+});
+
 test.describe("touch list controls on the web", () => {
   test.use({ isMobile: true, hasTouch: true });
 
