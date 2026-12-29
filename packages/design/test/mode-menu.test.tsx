@@ -64,6 +64,7 @@ describe("ModeMenu", () => {
     touch("pointerdown");
     expect(screen.queryByRole("menu")).toBeNull();
     touch("pointercancel");
+    fireEvent.click(trigger, { detail: 1 });
     expect(screen.queryByRole("menu")).toBeNull();
     touch("pointerdown");
     touch("pointerup");
