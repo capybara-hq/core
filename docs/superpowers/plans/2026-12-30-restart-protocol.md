@@ -15,6 +15,8 @@ Negotiate support in both directions before sending any restart controls.
 Use localRestartV1 in the raw hello body features list. The device
 protocol parser drops unknown features. Validate the complete raw list
 before projecting it, then require parsed host consent and hostServices.
+Strip localRestartV1 from the incoming staged report alongside other
+reserved offers in staged-observation.ts before constructing the hello.
 Only device-local may negotiate it. Advertise only from a capable device,
 and only within the hello byte limit without displacing another feature.
 The gateway echoes an optional literal true on ready only after the offer.
@@ -43,7 +45,15 @@ arbitrary payload, path supplied by a browser or automatic retry of a turn.
   connection and exact acknowledged work IDs. A final receipt additionally
   attests durable completion. Use a fresh server nonce for each delivery
   and authenticate responses against the original pin. No receipt can
-  create a decision.
+  create a decision. Bind each delivery and acknowledgment to its
+  direction, exact subset, decision, phase, pin, snapshot, scope digest,
+  current boot, connection, nonce and deadline. Never union subsets
+  across decisions. Empty or extra rows invalidate the whole packet.
+- Gateway to device after all acknowledgments commit. A fresh finish
+  challenge carries the same decision and full work projection. The
+  device returns a separately authenticated finished acknowledgment only
+  after durably releasing that precise fence. A repeated finish uses
+  the journal tombstone and never modifies a successor.
 
 Reuse the private journal fields. A scope has a unique snapshot UUID,
 positive safe-integer sequence per enrollment, org, device, owner, consent
@@ -62,7 +72,7 @@ Limit all lists to 1 through 4096 entries and refuse duplicate or unsorted
 identities. Check UTF-8 bytes of the complete encoded frame against both
 the negotiated limit and a 512 KiB protocol ceiling. Check every required
 message fits before preparation. Never truncate or partially prepare.
-Reject a repeated nonce even on a different replica. Use a 30-minute
+Reject a repeated nonce even on a different replica. Use a 24-hour
 preflight lifetime and a five-minute review capped by remaining preflight
 time. Expiry ends eligibility before commitment. After commitment use
 fresh delivery challenges independent of the original review deadline.
@@ -127,17 +137,38 @@ incomplete, refuse. Do not infer dispatch from a pending tree.
    phase-one journal before responding. Require a verified response and
    committed platform preparation before displaying reboot readiness.
    Refuse on timeout. A retry uses a fresh nonce for the same live scope.
+   Show the absolute eligibility deadline and the risk of losing the
+   recovery path if it elapses after reboot. Require a fresh preparation
+   on the original boot when less than an hour remains before reboot.
+   Do not extend a snapshot. After a boot change, expired or lost evidence
+   leaves an explicit unresolved stop requiring separate support review.
+   Never suggest another reboot as a way to recreate that evidence.
 3. On reconnect, require the same enrollment and a captured journal,
    current observed boot, no active occupant, no new launcher and unchanged
-   work. Check interrupted cleanup explicitly. Reconcile the original
-   launcher with the captured observation or its exact exited successor.
+   work. Before enabling preparation, extend the private journal to bind
+   the original launcher identity, original placement and the exact
+   expected placement bytes after confirmExit changes only launch to
+   exited. Keep hashes and any token references private. Persist this
+   association before cleanup. Preserve an immutable placement generation
+   and a monotonic mutation fence through the expected exit transition.
+   Cover a crash before confirmExit, after placement replacement with
+   the original launcher still present, and after launcher deletion.
+   In the first two cases finish ordinary cleanup and verify the last
+   state before proving anything. Require the saved successor projection
+   and no intervening mutation. Never accept a same-name replacement.
    Never reconstruct a missing preparation from an exit. Refuse another
    boot. A connection change invalidates uncommitted reviews and challenges.
 4. The owner opens a review showing the device, service, conversations
    and the full-state-copy limitation. No preselected confirmation.
    POST only the opaque review ID for confirmation. Consume it atomically
-   and issue a fresh confirm challenge. Cancel before commit invalidates
-   the review and attempt and owes exact cancellation. No user action can supply evidence.
+   and issue a fresh confirm challenge. Closing or cancelling a review,
+   expiry of that review or losing a session invalidates the review and
+   its challenge only. A fresh observation and a new owner review are
+   required within the original snapshot lifetime. Only an explicit
+   abandonment of the entire preparation before commit owes exact device
+   cancellation. Explain before abandonment that it can permanently
+   prevent recovery after reboot. Serialize abandonment against commit.
+   No user action can supply evidence.
 5. Revalidate the full set, authority, clock, session and proof in one
    transaction. Write an audited restart decision, consume the attempt
    and owe delivery through the outbox. Use deterministic job IDs. A
@@ -146,8 +177,20 @@ incomplete, refuse. Do not infer dispatch from a pending tree.
 6. Persist the exact committed mapping locally before acknowledging work.
    Keep a durable fence during partial progress. Resume only that mapping
    on a fresh authenticated lease after revalidation. Neither a stale
-   cancellation nor an expired preflight may replace it. Verify all rows
-   and journal completion before releasing the retirement fence. Recheck
+   cancellation nor an expired preflight may replace it. Store per-row
+   progress in the journal without removing any pending trees. The final
+   receipt attests all journal rows are durable, not that work is released.
+   In one platform transaction verify every receipt and journal completion
+   and owe the finish challenge. Only this finish permits one atomic
+   placement rewrite removing the exact pending and stopping sets, with
+   a distinct restart decision marker, never an ordinary stopped receipt.
+   Journal the intended before and after projections first. Recover an
+   interrupted rewrite only against those projections and the marker.
+   Preserve the terminal tombstone. The platform keeps retirement blocked
+   until finished is verified and recorded. Reconnect must resend finish
+   for the committed work even if the local pending set is now empty.
+   Test loss and duplication of each acknowledgment and interruption on
+   both sides of the last row, finish rewrite and terminal tombstone. Recheck
    replacement permission separately. Never launch or resend a message
    as an effect of accepting the proof.
 
