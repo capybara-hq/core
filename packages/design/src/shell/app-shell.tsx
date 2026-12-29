@@ -523,6 +523,7 @@ function AppShellOverlays({
           open={palette !== null}
           onOpenChange={(open) => setPalette(open ? "shortcut" : null)}
           groups={commands}
+          {...(palette === "shortcut" && { draftShell: shellRef })}
           {...(!nativeDrawer &&
             palette === "search" && {
               escapeFallback: () => focusShellSearch(shellRef.current),

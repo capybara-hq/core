@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { createPortal } from "react-dom";
@@ -81,6 +81,27 @@ const shell = (children: React.ReactNode = <div>内容区</div>) => (
     {children}
   </AppShell>
 );
+
+async function openDraftSearch(anchor: number, focus: number) {
+  zh(
+    shell(
+      <div data-part="composer-input" contentEditable suppressContentEditableWarning>
+        Keep draft
+      </div>,
+    ),
+  );
+  const editor = screen.getByText("Keep draft");
+  const text = editor.firstChild;
+  const selection = document.getSelection();
+  if (!text || !selection) throw new Error("Missing draft selection");
+  editor.focus();
+  selection.setBaseAndExtent(text, anchor, text, focus);
+  fireEvent.keyDown(editor, { ctrlKey: true, key: "k" });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  // The search field takes over the browser's live selection.
+  selection.removeAllRanges();
+  return { editor, text, selection };
+}
 
 describe("AppShell", () => {
   it("sidebar | content column; no status bar", () => {
@@ -211,6 +232,77 @@ describe("AppShell", () => {
     expect(editor.textContent).toBe("Keep draft");
     expect(changed).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [3, 3],
+    [10, 10],
+    [2, 8],
+    [8, 2],
+  ])("returns the draft selection from %i to %i after escaping search", async (anchor, focus) => {
+    const { editor, selection, text } = await openDraftSearch(anchor, focus);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(anchor);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(focus);
+  });
+
+  it("preserves both DOM endpoints around an inline token on Escape", async () => {
+    zh(
+      shell(
+        <div
+          data-part="composer-input"
+          contentEditable
+          suppressContentEditableWarning
+          data-testid="inline-editor"
+        >
+          Keep<span contentEditable={false}>file.txt</span>draft
+        </div>,
+      ),
+    );
+    const editor = screen.getByTestId("inline-editor");
+    const selection = document.getSelection();
+    const first = editor.firstChild,
+      last = editor.lastChild;
+    if (!first || !last || !selection) throw new Error("Missing token range");
+    editor.focus();
+    selection.setBaseAndExtent(last, 2, first, 1);
+    fireEvent.keyDown(editor, { metaKey: true, key: "k" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    selection.removeAllRanges();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(selection.anchorNode).toBe(last);
+    expect(selection.anchorOffset).toBe(2);
+    expect(selection.focusNode).toBe(first);
+    expect(selection.focusOffset).toBe(1);
+  });
+
+  it("does not replay a selection on a different route", async () => {
+    const { editor, selection } = await openDraftSearch(8, 2);
+    const url = location.href;
+    try {
+      history.replaceState(null, "", "/chat/other");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(selection.anchorOffset).not.toBe(8);
+    } finally {
+      history.replaceState(null, "", url);
+    }
+  });
+
+  it.each(["edited", "replaced", "command"])(
+    "does not replay a draft selection after %s",
+    async (kind) => {
+      const { editor, selection, text } = await openDraftSearch(8, 2);
+      if (kind === "edited") text.textContent = "Other text";
+      if (kind === "replaced") editor.textContent = "Keep draft";
+      await userEvent.keyboard(kind === "command" ? "{Enter}" : "{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(selection.anchorOffset).not.toBe(8);
+    },
+  );
 
   it.each([{ isComposing: true }, { keyCode: 229 }])(
     "leaves Ctrl+K with the composing editor for %o",

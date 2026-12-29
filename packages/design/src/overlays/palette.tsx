@@ -1,6 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
-import { useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { Kbd } from "../display/index";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
@@ -93,6 +93,31 @@ export function CommandPalette(props: PaletteProps) {
   return <Palette {...props} />;
 }
 
+// Focus alone puts a contenteditable caret at the start. Keep the original DOM
+// endpoints (including backward selections and positions on either side of tokens).
+function rememberDraftSelection(shell: HTMLElement | null | undefined) {
+  const editor = document.activeElement;
+  if (!shell || !editor?.matches('[data-part="composer-input"]') || !shell.contains(editor)) return;
+  const selection = document.getSelection();
+  if (selection?.rangeCount !== 1) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!anchorNode || !focusNode || !editor.contains(anchorNode) || !editor.contains(focusNode))
+    return;
+  const route = location.href;
+  let changed = false;
+  const observer = new MutationObserver(() => {
+    changed = true;
+  });
+  observer.observe(editor, { subtree: true, childList: true, characterData: true });
+  return (escaped: boolean) => {
+    const pending = observer.takeRecords().length;
+    observer.disconnect();
+    if (!escaped || changed || pending || location.href !== route) return;
+    if (editor !== document.activeElement || !shell.contains(editor)) return;
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  };
+}
+
 /** Only the app shell supplies a replacement for a search trigger lost on resize. */
 export function Palette({
   open,
@@ -104,7 +129,9 @@ export function Palette({
   emptyAction,
   notice,
   escapeFallback,
-}: PaletteProps & { escapeFallback?: () => void }) {
+  draftShell,
+}: PaletteProps & { escapeFallback?: () => void; draftShell?: RefObject<HTMLDivElement | null> }) {
+  const restoreDraft = useRef<ReturnType<typeof rememberDraftSelection>>(undefined);
   const fallback = useRef<(() => void) | undefined>(undefined);
   const escaped = useRef(false);
   const t = useDesignT();
@@ -136,6 +163,8 @@ export function Palette({
           aria-describedby={undefined}
           onOpenAutoFocus={() => {
             focusReturn.capture();
+            restoreDraft.current?.(false);
+            restoreDraft.current = rememberDraftSelection(draftShell?.current);
             escaped.current = false;
             fallback.current = escapeFallback;
           }}
@@ -144,6 +173,8 @@ export function Palette({
           }}
           onCloseAutoFocus={(event) => {
             focusReturn.restore(event);
+            restoreDraft.current?.(escaped.current);
+            restoreDraft.current = undefined;
             if (escaped.current && fallback.current && document.activeElement === document.body) {
               event.preventDefault();
               fallback.current();
