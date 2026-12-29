@@ -224,9 +224,6 @@ function SidebarBody({
         <OnboardingChecklistPopover data={p.onboardingChecklist} rail={rail} />
       ) : null}
       {compactDrawer?.checklist}
-      {ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
-        <AdminEntry href={ctx.adminHref} rail={rail} />
-      ) : null}
     </>
   );
 }
@@ -265,6 +262,10 @@ export function SidebarPanel({
       compactDrawer={compactDrawer}
     />
   );
+  const adminEntry =
+    ctx.kind !== "admin" && ctx.adminHref !== undefined ? (
+      <AdminEntry href={ctx.adminHref} rail={rail} />
+    ) : null;
   const account = withNativeMore(rail ? withTheme(p.account, p.theme) : p.account, p, t);
   return (
     <aside
@@ -291,17 +292,25 @@ export function SidebarPanel({
         <RailTools p={p} responsive={responsive} mediumRail={mediumRail} drawer={drawer} />
       ) : null}
       {compactDrawer ? <div className="cb-sidebar-scroll">{body}</div> : body}
+      {rail ? adminEntry : null}
       <Account
         account={account}
         rail={rail}
-        trailing={p.theme && !rail ? <ThemeToggle {...p.theme} /> : null}
+        trailing={
+          rail ? null : (
+            <>
+              {adminEntry}
+              {p.theme && <ThemeToggle {...p.theme} />}
+            </>
+          )
+        }
       />
     </aside>
   );
 }
 
 /**
- * The org switcher: a 40 row on the sidebar's ground with no frame, the initial on `ink` and the
+ * The org switcher sits on the sidebar's ground with no frame, showing the initial on `ink` and the
  * org's name (layered shell spec §4); hover shows `hover`.
  */
 export function OrgSwitcher({

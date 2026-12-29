@@ -135,12 +135,19 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
       "min-width": "var(--cb-row-default)",
       height: "var(--cb-control-default)",
     });
+    expect(declsOf(".cb-sidebar-row-menu", mouse).position).toBe("relative");
+    expect(declsOf(".cb-sidebar-row-menu .cb-icon", mouse)).toMatchObject({
+      position: "absolute",
+      "grid-area": "auto",
+      "inset-inline-end": "0",
+      width: "var(--cb-control-dense)",
+      height: "var(--cb-control-dense)",
+      "border-radius": "var(--cb-radius-control-dense)",
+    });
     for (const state of [":hover", '[data-state="open"]']) {
-      expect(declsOf(`.cb-sidebar-row-menu${state}::before`, mouse)).toMatchObject({
-        width: "22px",
-        height: "22px",
-        position: "absolute",
-      });
+      expect(declsOf(`.cb-sidebar-row-menu${state} .cb-icon`, mouse).background).toBe(
+        "var(--cb-hover)",
+      );
     }
   });
 
@@ -160,9 +167,21 @@ describe("the sidebar on the ground (layered shell spec §4)", () => {
     expect(declsOf('.cb-sidebar-archived[data-part="archived-back"]').color).toBe("var(--cb-ink)");
   });
 
-  it(".cb-sidebar-foot draws no line above the account row", () => {
-    for (const r of rules.filter((x) => x.selector.includes(".cb-sidebar-foot")))
-      expect(r.decls["border-top"]).toBeUndefined();
+  it("insets a soft divider above the full footer", () => {
+    expect(declsOf('.cb-sidebar[data-mode="full"] .cb-sidebar-foot::before')).toMatchObject({
+      height: "1px",
+      "inset-inline": "var(--cb-space-2)",
+      background: "var(--cb-line-soft)",
+    });
+  });
+
+  it("compacts the full org switcher without resizing the rail or admin context", () => {
+    const org = '.cb-sidebar[data-mode="full"] [data-part="org-switcher"]';
+    expect(declsOf(org)).toMatchObject({ height: "34px", "border-radius": "var(--cb-radius-sm)" });
+    expect(declsOf(`${org} .cb-sidebar-org-initial`)).toMatchObject({
+      width: "var(--cb-space-5)",
+      height: "var(--cb-space-5)",
+    });
   });
 
   it("from 600 up the sidebar keeps the ground's colour and draws no end line", () => {

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Tooltip } from "../../display/tooltip";
 import { Icon } from "../../icons/icon";
 import { LinkPendingMark, useDesignLink, useDesignT } from "../../provider";
 import { RailTip } from "./rail-tip";
@@ -110,7 +111,7 @@ export function AdminBlock({
   );
 }
 
-/** The work context's way into the admin console, above the account row. */
+/** The workspace and setup link to the admin console. */
 export function AdminEntry({ href, rail }: { href: string; rail: boolean }) {
   const t = useDesignT();
   const Link = useDesignLink();
@@ -121,19 +122,22 @@ export function AdminEntry({ href, rail }: { href: string; rail: boolean }) {
       className="cb-sidebar-item"
       data-part="admin-entry"
       data-desktop-only=""
-      {...(rail ? { "aria-label": label } : {})}
+      aria-label={label}
     >
       <Icon name="admin" />
-      {rail ? null : (
-        <>
-          <span className="cb-sidebar-label">{label}</span>
-          <Icon name="arrow-up-right" size={14} />
-        </>
-      )}
       <LinkPendingMark />
     </Link>
   );
+  if (rail) {
+    return (
+      <div className="cb-sidebar-admin">
+        <RailTip label={label}>{link}</RailTip>
+      </div>
+    );
+  }
   return (
-    <div className="cb-sidebar-admin">{rail ? <RailTip label={label}>{link}</RailTip> : link}</div>
+    <Tooltip content={label} side="top" sideOffset={5}>
+      {link}
+    </Tooltip>
   );
 }
