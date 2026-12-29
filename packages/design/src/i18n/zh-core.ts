@@ -108,6 +108,7 @@ export const zhCore = {
   "toolPolicy.selectAll": "全选",
   "toolPolicy.noMatch": "没有匹配的工具",
   "toolPolicy.policyOf": "{tool} 的策略",
+  "toolPolicy.fullName": "完整工具名",
   "toolPolicy.enableOf": "启用 {tool}",
   "keyValue.add": "添加",
   "keyValue.remove": "移除 {name}",

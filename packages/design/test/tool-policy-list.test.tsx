@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -214,6 +214,67 @@ describe("ToolPolicyList with control: switch", () => {
       note: { text: "待复核", tone: "warn", action: { label: "去复核", onClick: () => {} } },
     },
   ];
+
+  it("opens details from the name and returns focus without changing the tool", async () => {
+    const user = userEvent.setup();
+    const onCheck = vi.fn();
+    render(
+      <DesignProvider locale="zh">
+        <ToolPolicyList label="Slack" rows={SWITCH_ROWS} control="switch" onCheck={onCheck} />
+      </DesignProvider>,
+    );
+    const name = screen.getByRole("button", { name: "Send message" });
+    expect(screen.queryByRole("button", { name: "draft_message" })).toBeNull();
+    await user.tab();
+    expect(document.activeElement).toBe(name);
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "完整工具名" });
+    expect(dialog.querySelector("code")?.textContent).toBe("mcp__slack__send_message");
+    expect(within(dialog).getByText("Send a message")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(name));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onCheck).not.toHaveBeenCalled();
+  });
+
+  it("shows read-only details on tap and keeps every description line", async () => {
+    const user = userEvent.setup();
+    const label = "listArchivedPetsWithAdoptionHistory";
+    const key = `mcp__pets__${label}`;
+    render(
+      <DesignProvider locale="en">
+        <ToolPolicyList
+          label="Pets"
+          control="switch"
+          readOnly
+          rows={[
+            {
+              id: key,
+              label,
+              checked: true,
+              tooltip: `${key}\nArchived pets.\nIncludes adoption history.`,
+            },
+          ]}
+        />
+      </DesignProvider>,
+    );
+    await user.pointer({ target: screen.getByRole("button", { name: label }), keys: "[TouchA]" });
+    const dialog = await screen.findByRole("dialog", { name: "Full tool name" });
+    expect(dialog.querySelector("code")?.textContent).toBe(key);
+    expect(within(dialog).getByText("Archived pets. Includes adoption history.")).toBeTruthy();
+  });
+
+  it("keeps checkbox titles as labels even with a tooltip", async () => {
+    const onCheck = vi.fn();
+    render(
+      <DesignProvider locale="zh">
+        <ToolPolicyList label="Slack" rows={SWITCH_ROWS} onCheck={onCheck} />
+      </DesignProvider>,
+    );
+    await userEvent.click(screen.getByText("Send message"));
+    expect(onCheck).toHaveBeenCalledWith("send", false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 
   it("draws a switch after the select; the select stays on while the tool is off", async () => {
     const onCheck = vi.fn();

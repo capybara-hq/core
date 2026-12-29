@@ -1,6 +1,7 @@
-import { useId, useState } from "react";
+import { Fragment, useId, useState } from "react";
 import { EmptyState } from "../display/empty-state";
 import { Icon } from "../icons/icon";
+import { Popover } from "../overlays/menus";
 import { useDesignT } from "../provider";
 import { Input } from "./inputs";
 import { Select, type SelectOption } from "./select";
@@ -11,7 +12,7 @@ export type ToolPolicyRow = {
   id: string;
   /** The tool's display title (its declared title, else its bare name; never a model-facing key). */
   label: string;
-  /** Hover text on the title: the full key and the description, for whoever needs them. */
+  /** The full key on the first line and optional description below. Switch rows also show these in a popover. */
   tooltip?: string;
   /**
    * One line under the title: why the tool cannot be used now (`warn`), a muted remark; `action`
@@ -63,6 +64,54 @@ export type ToolPolicyListProps = {
   /** `card` (default) inside a padded box (a Sheet, a form card); `flush` alone in a flush card. */
   inset?: "card" | "flush";
 };
+
+function ToolTitle({
+  row,
+  control,
+}: {
+  row: ToolPolicyRow;
+  control: ToolPolicyListProps["control"];
+}) {
+  const t = useDesignT();
+  const id = useId();
+  const title = {
+    className: "cb-tool-policy-title",
+    "data-part": "tool-policy-title",
+    title: row.tooltip,
+  };
+  if (control !== "switch" || !row.tooltip?.trim()) {
+    return <span {...title}>{row.label}</span>;
+  }
+  const [key = "", ...lines] = row.tooltip.split(/\r?\n/);
+  const description = lines.join("\n").trim();
+  return (
+    <Popover
+      part="tool-policy-info"
+      labelledBy={id}
+      describedBy={`${id}-details`}
+      trigger={
+        <button type="button" {...title}>
+          {row.label}
+        </button>
+      }
+    >
+      <div className="cb-tool-policy-info">
+        <strong id={id}>{t("toolPolicy.fullName")}</strong>
+        <div id={`${id}-details`}>
+          <code>
+            {Array.from(key.matchAll(/.+?(?:__|(?<=[a-z])(?=[A-Z])|$)/g), (word) => (
+              <Fragment key={word.index}>
+                {word[0]}
+                <wbr />
+              </Fragment>
+            ))}
+          </code>
+          {description ? <p>{description}</p> : null}
+        </div>
+      </div>
+    </Popover>
+  );
+}
 
 /**
  * Tools with their policy (spec §6.36): one row per tool, the checkbox and its title on the left
@@ -161,25 +210,11 @@ export function ToolPolicyList({
                 <Checkbox
                   checked={r.checked}
                   disabled={disabled || r.checkLocked === true}
-                  label={
-                    <span
-                      className="cb-tool-policy-title"
-                      data-part="tool-policy-title"
-                      title={r.tooltip}
-                    >
-                      {r.label}
-                    </span>
-                  }
+                  label={<ToolTitle row={r} control={control} />}
                   onChange={(next) => onCheck(r.id, next)}
                 />
               ) : (
-                <span
-                  className="cb-tool-policy-title"
-                  data-part="tool-policy-title"
-                  title={r.tooltip}
-                >
-                  {r.label}
-                </span>
+                <ToolTitle row={r} control={control} />
               )}
               {r.note ? (
                 <span
