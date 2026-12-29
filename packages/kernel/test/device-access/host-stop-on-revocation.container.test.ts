@@ -23,12 +23,14 @@ import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conversationTopic } from "../../src/conversations/event-log.js";
+import { externalCallJob } from "../../src/conversations/external/external-calls.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
 import {
   callLocalReadProvider,
   prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
+import { stopInTx } from "../../src/conversations/external/service/writes.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -1575,39 +1577,39 @@ async function checkLocalRead(
   const who = { orgId, accountId, deviceId, conversationId };
   const reader = via.app.get(KernelDb);
   const rollback = new Error("discard test provider");
-  await expect(
-    withOrgScope(orgId, () =>
-      via.app.get(TransactionHost).run(async () => {
-        await lockHostDevice(reader.db, via.app.get(PermissionAuthorityLock), who);
-        await reader
-          .selectFrom("conversations")
-          .select("id")
-          .where("org_id", "=", orgId)
-          .where("id", "=", conversationId)
-          .forUpdate()
-          .executeTakeFirstOrThrow();
-        const read = () => currentLocalReadBinding(reader, who);
-        expect(await read()).toBeNull();
-        await installObservationProvider(reader);
-        await enableExtensions(reader.db, orgId, "device-local");
-        await reader
-          .updateTable("devices")
-          .set({ provider: "device-local" })
-          .where("org_id", "=", orgId)
-          .where("id", "=", deviceId)
-          .execute();
-        await reader
-          .updateTable("device_instances")
-          .set({ provider: "device-local" })
-          .where("org_id", "=", orgId)
-          .where("device_id", "=", deviceId)
-          .execute();
-        expect(await currentLocalReadBinding(reader, { ...who, accountId: ownerId })).toBeNull();
-        await check(reader, read);
-        throw rollback;
-      }),
-    ),
-  ).rejects.toBe(rollback);
+  await withOrgScope(orgId, () =>
+    via.app.get(TransactionHost).run(async () => {
+      await lockHostDevice(reader.db, via.app.get(PermissionAuthorityLock), who);
+      await reader
+        .selectFrom("conversations")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", conversationId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      const read = () => currentLocalReadBinding(reader, who);
+      expect(await read()).toBeNull();
+      await installObservationProvider(reader);
+      await enableExtensions(reader.db, orgId, "device-local");
+      await reader
+        .updateTable("devices")
+        .set({ provider: "device-local" })
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .execute();
+      await reader
+        .updateTable("device_instances")
+        .set({ provider: "device-local" })
+        .where("org_id", "=", orgId)
+        .where("device_id", "=", deviceId)
+        .execute();
+      expect(await currentLocalReadBinding(reader, { ...who, accountId: ownerId })).toBeNull();
+      await check(reader, read);
+      throw rollback;
+    }),
+  ).catch((error: unknown) => {
+    if (error !== rollback) throw error;
+  });
 }
 
 it("pins the admitted authority and refuses stale or interrupted local reads", async () => {
@@ -1645,6 +1647,14 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
     });
     const conv = sql`org_id=${orgId} AND conversation_id=${conversationId}`;
     const message = sql`${conv} AND kind='message' AND closed_at IS NULL`;
+    const question = {
+      treeId,
+      turnId: terminal.payload.turnId,
+      requestId: randomUUID(),
+      purpose: "question",
+      title: "Continue?",
+      options: [{ id: "yes", label: { en: "Yes", zh: "是" }, answer: { decision: "choice" } }],
+    };
     const launchRow = sql`UPDATE capybara.device_local_launches`;
     const decision = sql`UPDATE capybara.device_host_decisions`;
     const conversation = sql`UPDATE capybara.conversations`;
@@ -1689,6 +1699,12 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
  SELECT ${randomUUID()},org_id,device_id,account_id,conversation_id,'request',placement_id,tree_id,turn_id,${randomUUID()},'[]',now()+interval '1 minute' FROM capybara.device_host_decisions WHERE ${message}`,
       ],
       [
+        "unresolved question without a host permission",
+        sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,idem_key,payload)
+            SELECT ${orgId},${conversationId},max(seq)+1,'external_request',${`external-request:${question.requestId}`},${JSON.stringify(question)}::jsonb
+            FROM capybara.conversation_events WHERE ${conv}`,
+      ],
+      [
         "queued interrupt",
         sql`INSERT INTO capybara.conversation_events (org_id,conversation_id,seq,type,payload)
  SELECT ${orgId},${conversationId},max(seq)+1,'external_user_message',${JSON.stringify({ messageId: randomUUID(), text: "stop", interrupt: true, deliverySeq: 2 })}::jsonb FROM capybara.conversation_events WHERE ${conv}`,
@@ -1700,6 +1716,8 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
       await sql`ROLLBACK TO SAVEPOINT before_change`.execute(reader.db);
     }
     expect(await read()).toEqual(expected);
+    await stopInTx(reader, a.app.get(OutboxService), orgId, conversationId);
+    expect(await read(), "Stop targets the open turn").toBeNull();
   });
   expect(await latestLaunch(conversationId)).toEqual(evidence);
   expect(received).toHaveLength(1);
@@ -1709,6 +1727,13 @@ it("reads verified idle and pins the next turn across replicas despite a late co
   const { launch, conversationId, terminal, append, first, url, received, delivered } =
     await firstExchange();
   const { treeId, placementId } = launch;
+  const { last_seq } = await db
+    .selectFrom("conversations")
+    .select("last_seq")
+    .where("org_id", "=", orgId)
+    .where("id", "=", conversationId)
+    .executeTakeFirstOrThrow();
+  const priorStop = externalCallJob({ orgId, conversationId, call: "stop", seq: Number(last_seq) });
   await append([terminal], b);
   const expected = { treeId, placementId, model: null, effort: null };
   await checkLocalRead(a, launch, async (_, read) => {
@@ -1733,6 +1758,19 @@ it("reads verified idle and pins the next turn across replicas despite a late co
   );
   await checkLocalRead(b, launch, async (reader, read) => {
     expect(await read()).toMatchObject({ ...expected, turnId });
+    expect(await b.app.get(OutboxService).add(priorStop)).toBe(true);
+    expect(await read(), "Stop targets the completed turn").toMatchObject({ ...expected, turnId });
+    // The event display limit can hide the terminal, leaving only the closed admission.
+    await reader
+      .deleteFrom("conversation_events")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("type", "=", "external_turn")
+      .execute();
+    expect(await read(), "closed accepted turn without a terminal event").toMatchObject({
+      ...expected,
+      turnId,
+    });
     await reader
       .updateTable("conversations")
       .set({ external_delivered_seq: 1 })
