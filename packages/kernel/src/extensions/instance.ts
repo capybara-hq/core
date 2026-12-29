@@ -29,9 +29,11 @@ import type { ServiceEventHandler } from "../device-access/service-events.js";
 import { asPlatform } from "../infra/database/org-scope.js";
 import { hiddenConfigPaths, withoutPaths } from "../push/credential-mask.js";
 import type { UiActionHandler, UiQueryHandler, UiRender } from "../ui/registry.js";
+import type { LocalSessionGrant } from "./approved-host-service.js";
 import type { RegisteredHook } from "./hooks.js";
 import { InflightTracker } from "./inflight.js";
 import type { Registration } from "./ledger.js";
+import { pinLocalReadGrant } from "./local-read-grant.js";
 import type { PermissionSet } from "./permission-set.js";
 import type { AdmissionLeaseState, PermissionLease } from "./revocation-leases.js";
 import type { RouteLimitsConfig } from "./routes/rate-limits.js";
@@ -285,6 +287,10 @@ export class ExtensionInstance {
     return lease.refusalOf(`${SILENT_TOOL_KEY_PREFIX}${name}`) === "revoked"
       ? "revoked"
       : "unconfirmed";
+  }
+
+  pinLocalReadGrant(grant: LocalSessionGrant) {
+    return pinLocalReadGrant(this, this.permissionLease, grant);
   }
 
   async confirmE2bProvider() {

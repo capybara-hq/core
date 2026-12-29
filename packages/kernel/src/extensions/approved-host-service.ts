@@ -23,7 +23,13 @@ type HostGrant = Pick<
 
 // A draining package cannot borrow a successor's approval. A config
 // revision has no install pointer and must still have a serving replica.
-function currentGrants(db: KernelSchemaDb, orgId: string, plugin: string, keys: string[]) {
+function currentGrants(
+  db: KernelSchemaDb,
+  orgId: string,
+  plugin: string,
+  keys: string[],
+  configArchive?: RawBuilder<unknown>,
+) {
   const eligible = db
     .selectFrom("extension_revision_grants as g")
     .select([
@@ -42,7 +48,7 @@ function currentGrants(db: KernelSchemaDb, orgId: string, plugin: string, keys: 
     .where(liveGrant)
     .where((eb) => grantReachesOrg(eb, orgId))
     .where((eb) => eb.and(keys.map((key) => servesKey(key))));
-  const config = db
+  let config = db
     .selectFrom("extension_replica_status as r")
     .select("r.plugin")
     .where("r.plugin", "=", plugin)
@@ -50,6 +56,9 @@ function currentGrants(db: KernelSchemaDb, orgId: string, plugin: string, keys: 
     .where("r.state", "!=", "unloaded")
     .where((eb) => freshReplica(eb, "r"))
     .where(sql<boolean>`r.serving_sha512=g.sha512`);
+  // A config archive has both digests. One fresh replica must serve the pair.
+  if (configArchive)
+    config = config.where(sql<boolean>`r.serving_sha256 IS NOT DISTINCT FROM ${configArchive}`);
   return sql`
     SELECT g.*,inst.sha256 AS package_sha
     FROM (${eligible}) g
@@ -108,23 +117,21 @@ function hostPlacements(
   plugin: string,
   service: string,
   placement: RawBuilder<Revision>,
-  extraKeys: string[] = [],
-  extraColumns = sql``,
+  localReadColumns?: RawBuilder<unknown>,
 ) {
-  const active = currentGrants(db, orgId, plugin, [
-    DEVICE_ACCESS_KEY_PREFIX + service,
-    DEVICE_HOST_KEY_PREFIX + service,
-    ...extraKeys,
-  ]);
+  const keys = [DEVICE_ACCESS_KEY_PREFIX + service, DEVICE_HOST_KEY_PREFIX + service];
+  if (localReadColumns) keys.push("provides:conversation-target@1");
+  const archive = localReadColumns ? sql`target.package_sha` : undefined;
+  const active = currentGrants(db, orgId, plugin, keys, archive);
   return sql`
     SELECT to_jsonb(target) AS placement,jsonb_build_object(
       'state',g.state,'keys',g.keys,'disabledKeys',g.disabled_keys,'retiredKeys',g.retired_keys,
       'realms',g.realms,'retiredForcing',g.retired_forcing) AS approval
-    ${extraColumns}
+    ${localReadColumns ?? sql``}
     FROM (${placement}) target
-    JOIN (${active}) g ON (
+    JOIN ${archive ? sql`LATERAL` : sql``} (${active}) g ON (
       (target.package_sha=g.package_sha AND target.config_version IS NULL AND target.config_digest IS NULL)
-      OR (target.package_sha IS NULL AND g.package_sha IS NULL
+      OR (${archive ? sql`` : sql`target.package_sha IS NULL AND`} g.package_sha IS NULL
         AND target.config_version=g.version AND target.config_digest=g.sha512))
   `;
 }
@@ -152,13 +159,15 @@ const localGrant = z.strictObject({
   sha512: z.string().regex(/^[0-9a-f]{128}$/),
 });
 
+export type LocalSessionGrant = z.infer<typeof localGrant>;
+
 /** An active read needs the target and host permissions of the very same review.
  * Compare JSONB directly so a malformed stamp cannot be coerced into a generation. */
 export async function approvedLocalSessionPlacement<T extends Revision>(
   db: KernelSchemaDb,
   orgId: string,
   placement: RawBuilder<T>,
-): Promise<{ placement: T; grant: z.infer<typeof localGrant> } | undefined> {
+): Promise<{ placement: T; grant: LocalSessionGrant } | undefined> {
   const columns = sql`,jsonb_build_object(
     'generation',g.generation,'realm',target.local_read_grant->'realm',
     'sha256',g.package_sha,'version',g.version,'sha512',g.sha512) AS grant_identity,
@@ -170,15 +179,7 @@ export async function approvedLocalSessionPlacement<T extends Revision>(
     grant_identity: unknown;
     matches: boolean;
   }>`
-    ${hostPlacements(
-      db,
-      orgId,
-      "local-agents",
-      "agents",
-      placement,
-      ["provides:conversation-target@1"],
-      columns,
-    )}
+    ${hostPlacements(db, orgId, "local-agents", "agents", placement, columns)}
     LIMIT 2
   `.execute(db);
   const [row] = rows;

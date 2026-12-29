@@ -1,6 +1,8 @@
 import { PRIVATE_ENDPOINT_KEY_PREFIX } from "@capybara-hq/plugin-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LocalSessionGrant } from "../../src/extensions/approved-host-service.js";
 import { GrantEpoch, REVOCATION_BOUND_MS } from "../../src/extensions/grant-epoch.js";
+import { ExtensionInstance, type ExtensionInstanceInit } from "../../src/extensions/instance.js";
 import {
   GRANT_FULL_REVALIDATION_MS,
   type GrantEpochView,
@@ -951,5 +953,158 @@ describe("unchanged grant-epoch polls and synchronous dispatch confirmation", ()
     owner.epochUnchanged("1", expiredAt);
     vi.advanceTimersByTime(SYNC_CONFIRMATION_MS - 1_000);
     expect(aged.recentlyConfirmed()).toBe(false);
+  });
+});
+
+describe("existing local session read grant", () => {
+  const plugin = "local-agents";
+  const target = "provides:conversation-target@1";
+  const host = "permissions.deviceaccess.host:agents";
+  const device = "execution.full-access:device";
+  const server = "execution.full-access:server";
+  const keys = [target, "permissions.deviceaccess:agents", host, device, server];
+
+  async function setup(isolated = false, config = false) {
+    const reviewed: LocalSessionGrant = {
+      version: "1.0.0",
+      sha256: config ? null : "a".repeat(64),
+      sha512: "b".repeat(128),
+      generation: 3,
+      realm: isolated ? "isolated" : "in-process",
+    };
+    const surface = grant({
+      generation: reviewed.generation,
+      keys: isolated ? keys.slice(0, -1) : keys,
+      realms: isolated ? { device: [host] } : { device: [host], server: [target] },
+    });
+    const fixture = leases(leaseStateOf(surface));
+    const lease = fixture.owner.open({
+      plugin,
+      sha256: reviewed.sha256,
+      revision: config ? reviewed : undefined,
+      inProcess: !isolated,
+    });
+    if (!lease) throw new Error("Expected a revision lease");
+    await lease.revalidate();
+    const lifetime = new AbortController();
+    const init = {
+      manifest: { name: plugin, version: reviewed.version },
+      permissionLease: lease,
+      permissions: { permissions: {} },
+      ctx: { uiResolution: {}, signal: lifetime.signal },
+      generation: 7,
+      source: config ? "config" : "install",
+      sha256: "a".repeat(64), // A config archive can have its own digest.
+      isolated,
+    } as unknown as ExtensionInstanceInit;
+    const instance = new ExtensionInstance(init);
+    const pin = instance.pinLocalReadGrant(reviewed);
+    if (!pin) throw new Error("Expected a matching pin");
+    return { ...fixture, lease, instance, init, lifetime, reviewed, surface, pin };
+  }
+
+  it.each([
+    [true, true],
+    [false, false],
+    [true, false],
+    [false, true],
+  ])(
+    "matches the reviewed revision and refreshes the lease (isolated %s, config %s)",
+    async (isolated, config) => {
+      const { pin, reviewed, instance, state, read } = await setup(isolated, config);
+      expect(pin.check()).toBe(false);
+      state.epoch = "2";
+      const request = new AbortController();
+      expect(await pin.confirm(request.signal)).toBe(true);
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(pin.check()).toBe(true);
+      for (const mismatch of [
+        { version: "2.0.0" },
+        { generation: instance.generation },
+        { realm: isolated ? ("in-process" as const) : ("isolated" as const) },
+        { sha256: config ? instance.sha256 : null },
+        config ? { sha512: "c".repeat(128) } : { sha256: "c".repeat(64) },
+      ])
+        expect(instance.pinLocalReadGrant({ ...reviewed, ...mismatch })).toBeUndefined();
+      expect(await pin.confirm(new AbortController().signal)).toBe(true);
+      request.abort();
+      expect(pin.check()).toBe(false);
+      expect(await pin.confirm(new AbortController().signal)).toBe(false);
+    },
+  );
+
+  it("requires a matching source, owner and lease on the loaded instance", async () => {
+    const { init, reviewed } = await setup();
+    for (const override of [
+      { source: "config" as const },
+      { permissionLease: undefined },
+      { isolated: true },
+      { manifest: { ...init.manifest, name: "other-plugin" } },
+      { sha256: "c".repeat(64) },
+    ]) {
+      const instance = new ExtensionInstance({ ...init, ...override });
+      expect(instance.pinLocalReadGrant(reviewed)).toBeUndefined();
+    }
+  });
+
+  it("permits unrelated revocation but refuses a changed generation during refresh", async () => {
+    const { pin, surface, state } = await setup();
+    const signal = new AbortController().signal;
+    state.epoch = "2";
+    state.grant = leaseStateOf({
+      ...surface,
+      keys: [...surface.keys, "permissions.kv"],
+      state: "partially_revoked",
+      disabledKeys: ["permissions.kv"],
+    });
+    expect(await pin.confirm(signal)).toBe(true);
+    state.epoch = "3";
+    state.grant = leaseStateOf({ ...surface, generation: 4 });
+    expect(await pin.confirm(signal)).toBe(false);
+    expect(pin.check()).toBe(false);
+  });
+
+  it.each(keys)("withdraws an existing pin on loss of %s even after restoration", async (key) => {
+    const { pin, surface, state, owner } = await setup();
+    const signal = new AbortController().signal;
+    expect(await pin.confirm(signal)).toBe(true);
+    state.grant = leaseStateOf({ ...surface, state: "partially_revoked", disabledKeys: [key] });
+    await owner.fence(plugin);
+    state.grant = leaseStateOf(surface);
+    await owner.fence(plugin);
+    expect(pin.check()).toBe(false);
+    expect(await pin.confirm(signal)).toBe(false);
+  });
+
+  it.each(["retired", "revoked", "expired", "closed", "disposed", "replaced"])(
+    "fails closed when %s",
+    async (reason) => {
+      const { pin, surface, state, owner, lifetime, lease } = await setup(true, true);
+      const signal = new AbortController().signal;
+      expect(await pin.confirm(signal)).toBe(true);
+      if (reason === "expired") state.epoch = undefined;
+      else if (reason === "closed") lease.close();
+      else if (reason === "disposed") lifetime.abort();
+      else {
+        state.grant = leaseStateOf(
+          reason === "replaced"
+            ? { ...surface, generation: 4 }
+            : { ...surface, state: reason as "retired" | "revoked" },
+        );
+        await owner.fence(plugin);
+      }
+      expect(pin.check()).toBe(false);
+      expect(await pin.confirm(signal)).toBe(false);
+    },
+  );
+
+  it("refuses cancellation during a refresh", async () => {
+    const { pin, state } = await setup();
+    const request = new AbortController();
+    state.epoch = "2";
+    const pending = pin.confirm(request.signal);
+    request.abort();
+    expect(await pending).toBe(false);
+    expect(pin.check()).toBe(false);
   });
 });

@@ -95,9 +95,12 @@ function registeredPlacement(
     sql`
     ${registered} AND p.status='ready' AND p.rotation_from IS NULL AND p.next_spec IS NULL
     AND p.spec->'digest'=to_jsonb(p.digest) AND p.spec->>'service'='local-agents.agents'
+    AND (plan.caller->>'sha256' IS NULL OR (
+      jsonb_typeof(plan.caller->'sha256')='string' AND plan.caller->>'sha256' ~ '^[0-9a-f]{64}$'))
     AND (
-      (jsonb_typeof(plan.caller->'sha256')='string' AND NOT (plan.caller ? 'revision'))
-      OR (plan.caller->>'sha256' IS NULL
+      (plan.caller->>'sha256' IS NOT NULL AND NOT (plan.caller ? 'revision'))
+      OR (plan.caller #>> '{revision,version}' IS NOT NULL
+        AND plan.caller #>> '{revision,sha512}' IS NOT NULL
         AND plan.caller->'revision'=jsonb_build_object(
           'version',plan.caller #>> '{revision,version}',
           'sha512',plan.caller #>> '{revision,sha512}'))

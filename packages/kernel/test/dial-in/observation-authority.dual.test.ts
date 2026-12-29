@@ -675,10 +675,12 @@ it("keeps passive observation available without exact persisted local read autho
       expect(await recheck()).toEqual(service);
       expect(await active(), JSON.stringify(localReadGrant)).toBeUndefined();
     }
-    await placement()
-      .set({ spec: plan({ sha256, revision: {}, localReadGrant: isolated }) })
-      .execute();
-    expect(await active()).toBeUndefined();
+    for (const revision of [{}, { version: null, sha512: null }, { version, sha512 }]) {
+      await placement()
+        .set({ spec: plan({ sha256, revision, localReadGrant: isolated }) })
+        .execute();
+      expect(await active()).toBeUndefined();
+    }
     await placement()
       .set({ spec: plan({ sha256, localReadGrant: isolated }) })
       .execute();
@@ -736,6 +738,80 @@ it("requires the config-declared revision's exact live serving digest", () =>
       expect(await active()).toBeUndefined();
     } finally {
       await db.deleteFrom("extension_replica_status").where("replica_id", "=", replicaId).execute();
+      await db.insertInto("extension_installs").values(installed).execute();
+    }
+  }));
+
+it("binds a config archive to both served digests on one fresh replica without an install", () =>
+  withOrgScope(orgId, async () => {
+    const { placement, plan, active, service, recheck } = await fixture();
+    const revision = { version, sha512 };
+    const archive = { revision, sha256, localReadGrant: isolated };
+    const setCaller = (overrides: object = {}) =>
+      placement()
+        .set({ spec: plan({ ...archive, ...overrides }) })
+        .execute();
+    const first = randomUUID();
+    const second = randomUUID();
+    const write = (id: string, servingSha256: string, servingSha512: string) =>
+      replicaStatusFor(db.pool, id).write({
+        plugin,
+        version,
+        sha256,
+        source: "config",
+        state: "loaded",
+        reason: null,
+        detail: null,
+        servingSha256,
+        servingSha512,
+      });
+    await setCaller();
+    await write(first, sha256, sha512);
+    expect(await active()).toBeUndefined();
+    const installed = await db
+      .deleteFrom("extension_installs")
+      .where("name", "=", plugin)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    try {
+      const expected = { service, grant: { ...installedGrant, sha256: null } };
+      expect(await active()).toEqual(expected);
+      expect(await recheck()).toBeUndefined();
+      for (const overrides of [
+        { revision: { ...revision, extra: true } },
+        { revision: { ...revision, version: "2.0.0" } },
+        { revision: null },
+        { sha256: null },
+        { sha256: "e".repeat(64) },
+        { localReadGrant: { ...isolated, generation: 2 } },
+      ]) {
+        await setCaller(overrides);
+        expect(await active(), JSON.stringify(overrides)).toBeUndefined();
+      }
+      // JSONB text extraction expands 1e63 into a valid-looking 64-digit digest.
+      const numeric = `1${"0".repeat(63)}`;
+      await write(first, numeric, sha512);
+      await setCaller({ sha256: numeric });
+      expect(await active()).toEqual(expected);
+      await setCaller({ sha256: 1e63 });
+      expect(await active()).toBeUndefined();
+      await setCaller();
+      await write(first, sha256, "e".repeat(128));
+      await write(second, "f".repeat(64), sha512);
+      expect(await active()).toBeUndefined();
+      await write(first, sha256, sha512);
+      expect(await active()).toEqual(expected);
+      await db
+        .updateTable("extension_replica_status")
+        .where("replica_id", "=", first)
+        .set({ heartbeat_at: new Date(0) })
+        .execute();
+      expect(await active()).toBeUndefined();
+    } finally {
+      await db
+        .deleteFrom("extension_replica_status")
+        .where("replica_id", "in", [first, second])
+        .execute();
       await db.insertInto("extension_installs").values(installed).execute();
     }
   }));

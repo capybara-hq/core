@@ -38,6 +38,12 @@ export interface ExtensionPointEntry {
   inflight: KeyedInflight;
 }
 
+interface LocalReadPublication {
+  owner: ExtensionInstance;
+  raw: object;
+  signal: AbortSignal;
+}
+
 /** 内核消费的提供方能力：调用计入提供方实例的在途计数（撤销 / 升级时排空，C17）。 */
 const TRACKED_EXTENSION_POINTS: Record<string, TrackOptions> = {
   connector: { sessions: ["open"] },
@@ -60,6 +66,8 @@ const TRACKED_EXTENSION_POINTS: Record<string, TrackOptions> = {
 export class ExtensionRegistry {
   private readonly instances = new Map<string, ExtensionInstance>();
   private readonly deviceInstances = new WeakMap<ExtensionPointEntry, ExtensionInstance>();
+  private readonly localReadEntries = new WeakMap<ExtensionPointEntry, LocalReadPublication>();
+  private localReadPublication: LocalReadPublication | undefined;
   private readonly connectorInstances = new WeakMap<object, ExtensionInstance>();
   private readonly listeners = new Set<(name: string, change: ExtensionChange) => void>();
   private rev = 0;
@@ -84,6 +92,7 @@ export class ExtensionRegistry {
   activate(inst: ExtensionInstance, beforeNotify?: () => void): ExtensionInstance | undefined {
     const old = this.instances.get(inst.name);
     this.instances.set(inst.name, inst);
+    if (inst.name === "local-agents") this.localReadPublication = undefined;
     // Publish before waking frozen arrivals. Fence the predecessor before listeners run.
     beforeNotify?.();
     this.changed(inst.name, "instance");
@@ -95,6 +104,7 @@ export class ExtensionRegistry {
     const old = this.instances.get(name);
     if (!old) return undefined;
     this.instances.delete(name);
+    if (name === "local-agents") this.localReadPublication = undefined;
     this.changed(name, "instance");
     return old;
   }
@@ -107,6 +117,34 @@ export class ExtensionRegistry {
   servingDeviceInstance(entry: ExtensionPointEntry): ExtensionInstance | undefined {
     const owner = this.deviceInstances.get(entry);
     return owner && this.current(entry.plugin) === owner ? owner : undefined;
+  }
+
+  /** A list entry pins one publication, even when setup reuses the same implementation. */
+  servingLocalReadInstance(entry: ExtensionPointEntry): ExtensionInstance | undefined {
+    const publication = this.localReadEntries.get(entry);
+    if (!publication || !this.servesLocalRead(publication)) return undefined;
+    const { owner } = publication;
+    return owner.version === entry.version && owner.configHash === entry.configHash
+      ? owner
+      : undefined;
+  }
+
+  private servesLocalRead(publication: LocalReadPublication): boolean {
+    if (publication !== this.localReadPublication) return false;
+    const { owner, raw, signal } = publication;
+    if (
+      owner.name !== "local-agents" ||
+      this.current(owner.name) !== owner ||
+      owner.isolated !== isIsolatedPoint(raw) ||
+      owner.provided.get(CONVERSATION_TARGET_EXTENSION_POINT) !== raw ||
+      owner.disposed ||
+      owner.signal.aborted ||
+      signal.aborted
+    ) {
+      this.localReadPublication = undefined;
+      return false;
+    }
+    return true;
   }
 
   /** Resolves the instance behind a kernel-held connector implementation while it still serves. */
@@ -171,13 +209,27 @@ export class ExtensionRegistry {
     impl: unknown,
     tracked: TrackOptions | undefined,
   ): ExtensionPointEntry {
+    const inflight = i.inflight.keyed(registrationKeys.provider(cap));
+    let publication: LocalReadPublication | undefined;
+    if (
+      i.name === "local-agents" &&
+      cap === CONVERSATION_TARGET_EXTENSION_POINT &&
+      typeof impl === "object" &&
+      impl !== null
+    ) {
+      publication = this.localReadPublication;
+      if (!publication || publication.owner !== i || publication.raw !== impl) {
+        publication = { owner: i, raw: impl, signal: inflight.signal };
+        this.localReadPublication = publication;
+      }
+    }
     const registered =
       tracked && typeof impl === "object" && impl !== null
         ? trackCalls(impl, i.inflight, { ...tracked, keys: registrationKeys.provider(cap) })
         : impl;
     const bound =
       typeof registered === "object" && registered && isIsolatedPoint(registered)
-        ? this.servingPoint(i, cap, registered, tracked)
+        ? this.servingPoint(i, cap, registered, tracked, publication)
         : registered;
     if (extensionPointName === "connector" && typeof bound === "object" && bound !== null) {
       this.connectorInstances.set(bound, i);
@@ -191,9 +243,10 @@ export class ExtensionRegistry {
       impl: bound,
       version: i.version,
       configHash: i.configHash,
-      inflight: i.inflight.keyed(registrationKeys.provider(cap)),
+      inflight,
     };
     if (extensionPointName === "device-provider") this.deviceInstances.set(entry, i);
+    if (publication) this.localReadEntries.set(Object.freeze(entry), publication);
     return entry;
   }
 
@@ -206,8 +259,11 @@ export class ExtensionRegistry {
     cap: ExtensionPointRef,
     point: object,
     tracked: TrackOptions | undefined,
+    publication: LocalReadPublication | undefined,
   ) {
-    const cached = this.servingPoints.get(point);
+    // An isolated local target wrapper captures the owner and must expire with its publication.
+    const cacheKey = publication ?? point;
+    const cached = this.servingPoints.get(cacheKey);
     if (cached) return cached;
     const proxy = new Proxy(point, {
       get: (obj, key, receiver) => {
@@ -244,6 +300,7 @@ export class ExtensionRegistry {
               await prior.installGate.wait(signal);
             if (pinnedRead) {
               signal?.throwIfAborted();
+              if (publication && !this.servesLocalRead(publication)) throw new LocalLaneDrain();
               if (this.current(i.name) !== i || i.provided.get(cap) !== point)
                 throw new LocalLaneDrain();
             }
@@ -256,7 +313,7 @@ export class ExtensionRegistry {
       },
     });
     inheritIsolatedPoint(point, proxy);
-    this.servingPoints.set(point, proxy);
+    this.servingPoints.set(cacheKey, proxy);
     return proxy;
   }
 
@@ -324,6 +381,10 @@ export class ExtensionRegistry {
    * through the instance's in-flight tracker.
    */
   registrationsChanged(name: string): void {
+    // Withdrawal deletes the point before notifying. Forget it even if the same raw object
+    // is restored before the next read, but keep an unrelated registration change harmless.
+    if (name === "local-agents" && this.localReadPublication)
+      this.servesLocalRead(this.localReadPublication);
     this.changed(name, "registrations");
   }
 

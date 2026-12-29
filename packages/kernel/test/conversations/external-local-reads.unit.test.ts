@@ -9,6 +9,7 @@ import { mirrorScope, withMirrorScope } from "../../src/conversations/external/m
 import {
   callLocalReadProvider,
   prepareLocalRead,
+  prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
 import { createExtensionAuthority } from "../../src/ctx/create-ctx/authority.js";
 import { createProviderGate } from "../../src/ctx/create-ctx/provider-gate.js";
@@ -18,6 +19,14 @@ import {
   revokeLocalReadPerson,
 } from "../../src/device-access/local-read-person.js";
 import { issuePersonHandle, personOf } from "../../src/device-access/person-handles.js";
+import type { EffectiveConfigs } from "../../src/extensions/effective-config.js";
+import { isExtensionEnabled } from "../../src/extensions/enabled.js";
+import { createIsolatedBroker } from "../../src/extensions/isolated/broker.js";
+import { CodecInvocation } from "../../src/extensions/isolated/codecs/index.js";
+import { bindLocalReads } from "../../src/extensions/isolated/revision/bind-local-reads.js";
+import type { SendFn } from "../../src/extensions/isolated/revision/types.js";
+import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
+import { withOrgScope, withoutOrgScope } from "../../src/infra/database/org-scope.js";
 
 function binding() {
   return {
@@ -664,3 +673,222 @@ it.each(["method", "flags", "opt-in", "lease", "confirmation"])(
     expect(replacement).not.toHaveBeenCalled();
   },
 );
+
+vi.mock("../../src/extensions/enabled.js", async (original) => ({
+  ...(await original<typeof import("../../src/extensions/enabled.js")>()),
+  isExtensionEnabled: vi.fn(),
+}));
+
+function servingFixture(impl: object) {
+  const input = { ...scope(), extension: "local-agents", confirm: vi.fn(async () => true) };
+  const grant = {
+    generation: 42,
+    realm: "in-process",
+    sha256: null,
+    version: "1",
+    sha512: "a".repeat(128),
+  } as const;
+  const entry = { plugin: input.extension, capability: CONVERSATION_TARGET_EXTENSION_POINT, impl };
+  const entries = [entry];
+  let confirmed = false;
+  const check = vi.fn(() => confirmed);
+  const confirm = vi.fn(async () => {
+    confirmed = true;
+    return true;
+  });
+  const instance = { pinLocalReadGrant: vi.fn(() => ({ check, confirm })) };
+  const owner = vi.fn((candidate: unknown) => (candidate === entry ? instance : undefined));
+  const enabled = vi.mocked(isExtensionEnabled).mockReset().mockResolvedValue(true);
+  const get = vi.fn<EffectiveConfigs["get"]>(
+    async () => ({ ok: true, config: { key: 7 }, source: "copy" }) as const,
+  );
+  const serving = new ExtensionPointServing(
+    { db: {} } as never,
+    { list: () => entries, servingLocalReadInstance: owner } as never,
+    { get },
+    {} as never,
+  );
+  const prepare = () =>
+    prepareServingLocalRead(serving, input.orgId, grant, input.method, input.signal);
+  const ready = async () => {
+    const ticket = await prepare();
+    if (!ticket) throw Error("No serving ticket");
+    return ticket;
+  };
+  return { input, entries, grant, check, confirm, instance, owner, enabled, get, prepare, ready };
+}
+
+it("reconfirms the same serving registration and owner after the direct gate wait", () =>
+  withOrgScope("org", async () => {
+    const readLocalGoal = vi.fn(async ({ config }: LocalTargetReadCall) => {
+      expect(config).toEqual({ key: 7 });
+      return { state: "absent" };
+    });
+    const f = servingFixture(throughGate({ readLocalGoal, localReadInputV1: v1 }).impl);
+    const ticket = await f.ready();
+    expect(Reflect.ownKeys(ticket)).toEqual([]);
+    expect(f.instance.pinLocalReadGrant).toHaveBeenCalledWith(f.grant);
+    expect(readLocalGoal).not.toHaveBeenCalled();
+    await expect(callLocalReadProvider(ticket, f.input, 1000)).resolves.toEqual(
+      f.input.observation,
+    );
+    expect(f.enabled).toHaveBeenCalledWith({}, "org", "local-agents");
+    expect(f.get).toHaveBeenCalledWith("org", "local-agents");
+    expect(f.get).toHaveBeenCalledTimes(3);
+    expect(f.confirm).toHaveBeenCalledTimes(3);
+    expect(f.input.confirm).toHaveBeenCalledTimes(2);
+    await expect(callLocalReadProvider(ticket, f.input, 1000)).rejects.toThrow();
+    expect(readLocalGoal).toHaveBeenCalledOnce();
+  }));
+
+it("refuses missing support, undeclared hooks, ambiguity and mismatched orgs before config", async () => {
+  const configured = vi.fn();
+  const impl = { readLocalGoal: vi.fn(), localReadInputV1: v1 };
+  const f = servingFixture(impl);
+  await expect(withOrgScope("other", f.prepare)).resolves.toBeUndefined();
+  await withOrgScope("org", async () => {
+    f.entries.push(...f.entries);
+    await expect(f.prepare()).resolves.toBeUndefined();
+    f.entries.pop();
+    Reflect.deleteProperty(impl, "localReadInputV1");
+    await expect(f.prepare()).resolves.toBeUndefined();
+    Object.assign(impl, { localReadInputV1: v1 });
+    Object.defineProperty(impl, "configured", { get: configured });
+    await expect(f.prepare()).resolves.toBeUndefined();
+  });
+  expect(configured).not.toHaveBeenCalled();
+  expect(f.get).not.toHaveBeenCalled();
+});
+
+it.each(["abort", "withdraw", "method", "disabled", "invalid", "lease"])(
+  "discards the local read during preparation on %s",
+  (reason) =>
+    withOrgScope("org", async () => {
+      const impl = { readLocalGoal: vi.fn(), localReadInputV1: v1 };
+      const f = servingFixture(impl);
+      const controller = new AbortController();
+      f.input.signal = controller.signal;
+      if (reason === "disabled") f.enabled.mockResolvedValue(false);
+      f.get.mockImplementation(async () => {
+        if (reason === "abort") controller.abort();
+        if (reason === "withdraw") f.owner.mockReturnValue(undefined);
+        if (reason === "method") impl.readLocalGoal = vi.fn();
+        if (reason === "invalid") return { ok: false, issues: [] };
+        if (reason === "lease") f.check.mockReturnValue(false);
+        return { ok: true, config: {}, source: "copy" };
+      });
+      await expect(f.prepare()).resolves.toBeUndefined();
+      expect(impl.readLocalGoal).not.toHaveBeenCalled();
+    }),
+);
+
+it.each(["org", "context", "signal", "withdraw", "config", "lease", "owner", "epoch"])(
+  "drops a prepared read after a change in %s",
+  (change) =>
+    withOrgScope("org", async () => {
+      const readLocalGoal = vi.fn();
+      const f = servingFixture({ readLocalGoal, localReadInputV1: v1 });
+      const ticket = await f.ready();
+      if (change === "org") f.input.orgId = "another";
+      if (change === "signal") f.input.signal = new AbortController().signal;
+      if (change === "config")
+        f.get.mockResolvedValue({ ok: true, config: { key: 8 }, source: "copy" });
+      if (change === "lease") f.confirm.mockResolvedValue(false);
+      f.input.confirm.mockImplementation(async () => {
+        if (change === "withdraw") f.owner.mockReturnValue(undefined);
+        if (change === "epoch") f.check.mockReturnValue(false);
+        return change !== "owner";
+      });
+      await expect(
+        withOrgScope(change === "context" ? "other" : "org", () =>
+          callLocalReadProvider(ticket, f.input, 1000),
+        ),
+      ).rejects.toThrow();
+      expect(readLocalGoal).not.toHaveBeenCalled();
+    }),
+);
+
+it("checks the same grant and caller again inside isolated dispatch", () =>
+  withOrgScope("org", async () => {
+    const dispatch = vi.fn();
+    const send: SendFn = async (_id, _build, meta, options) => {
+      const read = options?.exchange?.localRead?.();
+      if (!read || !meta?.signal) throw Error();
+      if (await read.confirm(meta.signal)) dispatch();
+      throw Error("refused");
+    };
+    const f = servingFixture(
+      bindLocalReads(
+        { kind: "conversation-target", id: "conversation-target", localReadInputV1: v1 },
+        send,
+        "local-agents",
+      ),
+    );
+    const ticket = await f.ready();
+    f.input.confirm.mockResolvedValueOnce(true).mockResolvedValue(false);
+    await expect(callLocalReadProvider(ticket, f.input, 1000)).rejects.toThrow("Local read failed");
+    expect(f.input.confirm).toHaveBeenCalledTimes(2);
+    expect(f.confirm).toHaveBeenCalledTimes(3);
+    expect(dispatch).not.toHaveBeenCalled();
+  }));
+
+it("accepts a bound isolated broker reply outside the request context", () =>
+  withOrgScope("org", async () => {
+    const broker = createIsolatedBroker({
+      ctx: {} as never,
+      plugin: "local-agents",
+      current: () => true,
+      network: async () => false,
+      effects: vi.fn(),
+      keys: vi.fn(),
+    });
+    const lane = {
+      mode: "org",
+      role: "api",
+      orgId: "org",
+      invocation: "inv",
+      lane: "lane",
+      revision: "rev",
+    } as const;
+    const codec = new CodecInvocation<unknown, unknown>(lane, {
+      maxReferences: 0,
+      maxTimeoutMs: 10000,
+      parentDeadline: performance.now() + 10000,
+      sinkBytes: 32768,
+    });
+    const send: SendFn = async (_id, build, meta, options) => {
+      const read = options?.exchange?.localRead?.();
+      if (
+        !read ||
+        !meta?.signal ||
+        typeof build !== "function" ||
+        !options?.finish ||
+        !(await read.confirm(meta.signal))
+      )
+        throw Error();
+      build(codec, meta.config);
+      const bytes = Buffer.from('{"state":"absent"}');
+      const invocation = { ...lane, codec, signal: codec.signal, ...options.exchange };
+      await withoutOrgScope(() =>
+        broker("broker.codec.write", [bytes], invocation, codec.signal, lane),
+      );
+      return options.finish(bytes.length, codec);
+    };
+    try {
+      const f = servingFixture(
+        bindLocalReads(
+          { kind: "conversation-target", id: "conversation-target", localReadInputV1: v1 },
+          send,
+          "local-agents",
+        ),
+      );
+      const ticket = await f.ready();
+      await expect(callLocalReadProvider(ticket, f.input, 1000)).resolves.toEqual(
+        f.input.observation,
+      );
+      expect(f.input.confirm).toHaveBeenCalledTimes(2);
+      expect(f.confirm).toHaveBeenCalledTimes(3);
+    } finally {
+      codec.close();
+    }
+  }));

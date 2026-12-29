@@ -16,8 +16,11 @@ import {
   localReadOf,
   revokeLocalReadPerson,
 } from "../../../device-access/local-read-person.js";
+import type { LocalSessionGrant } from "../../../extensions/approved-host-service.js";
 import { deepFreeze } from "../../../extensions/deep-freeze.js";
 import type { PointProvider } from "../../../extensions/point-defaults.js";
+import type { ExtensionPointServing } from "../../../extensions/point-serving.js";
+import { currentScope } from "../../../infra/database/org-scope.js";
 import { linkSignals } from "../../../linked-signal.js";
 import { untilAborted } from "../../../until-aborted.js";
 import { withoutMirrorWrites } from "../mirror-scope.js";
@@ -67,7 +70,10 @@ function readDescriptor(impl: ConversationTarget, method: LocalReadMethod) {
 declare const preparedMethod: unique symbol;
 export type PreparedLocalRead<M extends LocalReadMethod> = { readonly [preparedMethod]: M };
 
+type Serving = Pick<LocalReadScope, "orgId" | "signal" | "check" | "confirm">;
+
 interface Pin {
+  readonly serving?: Serving;
   readonly method: LocalReadMethod;
   readonly extension: string;
   readonly impl: ConversationTarget;
@@ -107,6 +113,71 @@ export function prepareLocalRead<M extends LocalReadMethod>(
   });
 }
 
+/** Capture the method before config or lease waits. Only the finished ticket escapes. */
+export async function prepareServingLocalRead<M extends LocalReadMethod>(
+  points: Pick<ExtensionPointServing, "pinLocalRead">,
+  orgId: string,
+  grant: LocalSessionGrant,
+  method: M,
+  signal: AbortSignal,
+): Promise<PreparedLocalRead<M> | undefined> {
+  return withoutMirrorWrites(async () => {
+    try {
+      const target = points.pinLocalRead(orgId, grant, signal);
+      if (!target) return;
+      const ticket = prepareLocalRead(
+        { extension: "local-agents", impl: target.impl, config: undefined },
+        method,
+      );
+      if (!ticket) return;
+      const pin = pins.get(ticket);
+      if (!pin) return;
+      const effective = await untilAborted(target.refresh(signal), signal);
+      if (!effective) return;
+      const snapshot = deepFreeze(structuredClone(effective));
+      if (!pin.current() || !target.check()) return;
+      const serving = {
+        orgId,
+        signal,
+        check: target.check,
+        async confirm(request: AbortSignal) {
+          const fresh = await target.refresh(request);
+          return isDeepStrictEqual(fresh, snapshot) && pin.current() && target.check();
+        },
+      };
+      pins.set(ticket, { ...pin, config: snapshot.config, serving });
+      return ticket;
+    } catch {
+      // Provider and effective config diagnostics may contain private data.
+      return;
+    }
+  });
+}
+
+function matchesOrg(orgId: string) {
+  const scope = currentScope();
+  return scope?.kind === "org" && scope.orgId === orgId;
+}
+
+function combinedConfirm(
+  serving: Serving,
+  caller: LocalReadScope["confirm"],
+  person: () => ReturnType<typeof issueLocalReadPerson>,
+): LocalReadScope["confirm"] {
+  return async (signal) => {
+    let valid = false;
+    const live = () => !signal.aborted && localReadOf(person()) !== null;
+    try {
+      if (!live() || !(await serving.confirm(signal)) || !live()) return false;
+      const result = caller(signal);
+      valid = isPromise(result) && (await result) === true && live();
+      return valid;
+    } finally {
+      if (!valid) revokeLocalReadPerson(person());
+    }
+  };
+}
+
 /** The caller must already have authorized this owner and resolved the org's effective provider. */
 export function callLocalReadProvider<M extends LocalReadMethod>(
   ticket: PreparedLocalRead<M>,
@@ -122,7 +193,7 @@ export async function callLocalReadProvider(
     const pin = pins.get(ticket);
     pins.delete(ticket);
     if (!pin) throw new TypeError("Invalid local read binding");
-    const { extension, impl, config, read, current } = pin;
+    const { extension, impl, config, read, current, serving } = pin;
     const {
       method,
       orgId,
@@ -131,11 +202,12 @@ export async function callLocalReadProvider(
       conversationId,
       signal: outer,
       check,
-      confirm,
+      confirm: callerConfirm,
     } = scope;
     if (
       method !== pin.method ||
       extension !== scope.extension ||
+      (serving && (orgId !== serving.orgId || outer !== serving.signal || !matchesOrg(orgId))) ||
       !Number.isSafeInteger(timeoutMs) ||
       timeoutMs <= 0
     )
@@ -151,6 +223,9 @@ export async function callLocalReadProvider(
     const original = parseObservation(method, scope.observation);
     const controller = new AbortController();
     const { signal } = controller;
+    const confirm: LocalReadScope["confirm"] = serving
+      ? combinedConfirm(serving, callerConfirm, () => person)
+      : callerConfirm;
     const person = issueLocalReadPerson({
       method,
       extension,
@@ -164,7 +239,7 @@ export async function callLocalReadProvider(
         outer.throwIfAborted();
         const allowed = check();
         if (allowed !== true) return allowed;
-        const valid = current();
+        const valid = current() && (!serving || serving.check());
         checkDeadline();
         return valid;
       },

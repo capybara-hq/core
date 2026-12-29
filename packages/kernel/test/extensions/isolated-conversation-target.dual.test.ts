@@ -22,6 +22,7 @@ import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.j
 import {
   callLocalReadProvider,
   prepareLocalRead,
+  prepareServingLocalRead,
 } from "../../src/conversations/external/service/local-reads.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
@@ -34,8 +35,10 @@ import { NodeBudgetReader } from "../../src/extensions/isolated/node-budget.js";
 import { resolveUpstreamTarget } from "../../src/extensions/isolated/pg-upstream-target.js";
 import { startExtensionSandbox } from "../../src/extensions/isolated/sandbox.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
 import { ExtensionRegistry } from "../../src/extensions/registry.js";
 import { ExtensionRevocations } from "../../src/extensions/revocation.js";
+import { revisionLeaseKey } from "../../src/extensions/revocation-leases.js";
 import { asPlatform, withOrgScope } from "../../src/infra/database/org-scope.js";
 import { createLogger } from "../../src/log.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
@@ -80,7 +83,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
   const root = await mkdtemp(join(tmpdir(), "capybara-target-"));
   const raw = createDb(postgres.url, 2);
   const db = kernelDb(raw);
-  const name = "target-fixture";
+  const name = "local-agents";
   const orgId = randomUUID();
   const log = createLogger("error");
   const config = runConfig(
@@ -170,12 +173,17 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
   });
   const probeDevice = randomUUID();
   const substituteDevice = randomUUID();
+  const manifest = {
+    provides: ["conversation-target@1"],
+    permissions: { deviceAccess: { services: ["agents"], hostServices: ["agents"] } },
+  };
   const bytes = await pluginTgz({
     manifest: { name, version: "1.0.0" },
     extension: {
-      manifest: { provides: ["conversation-target@1"] },
+      manifest,
       entry: `
-      export default {name:"target-fixture",version:"1.0.0",sdk:"^0.1.0-rc.0",provides:["conversation-target@1"],permissions:{},
+      const defineExtension = def => def;
+      export default defineExtension({name:"${name}",version:"1.0.0",sdk:"^0.1.0-rc.0",...${JSON.stringify(manifest)},
         setup(ctx){
           const base=a=>({orgId:a.orgId,conversationId:a.conversationId});
           const draft=(a,text)=>ctx.conversations.streamExternalText({...base(a),messageId:a.messageId,text});
@@ -231,7 +239,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
             }
           });
         }
-      }`,
+      });`,
     },
   });
   await writeFile(join(root, "fixture.tgz"), bytes);
@@ -251,7 +259,6 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     await db.insertInto("orgs").values({ id: orgId, name: "Targets", slug: "targets" }).execute();
     const grant = await grantPackageRevision(cli.app as never, bytes, {
       host: "available",
-      purposes: [{ key: "provides:conversation-target@1", zh: "会话", en: "Conversations" }],
     });
     const conversationId = randomUUID();
     await withOrgScope(orgId, async () => {
@@ -353,6 +360,61 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     const poll = a.app.get(ExtensionHost)["grantEpoch"];
     expect(a.pid).not.toBe(b.pid);
     expect([...children].map((child) => child.pid)).toEqual(expect.arrayContaining([a.pid, b.pid]));
+    expect(grant.generation).toBeGreaterThan(0);
+    expect(grant.realms.device).toBeDefined();
+    expect(grant.realms.server).toBeUndefined();
+    // A configured archive uses the revision lease key, with no installed package pointer.
+    const identity = {
+      ...grant.revision,
+      generation: grant.generation,
+      realm: "isolated" as const,
+      sha256: null,
+    };
+    await withOrgScope(orgId, async () => {
+      for (const { app } of [a, b]) {
+        const instance = app.get(ExtensionRegistry).current(name);
+        expect(instance?.source).toBe("config");
+        expect(instance?.sha256).toBeTruthy();
+        expect(instance?.revisionKey).toBe(revisionLeaseKey(name, grant.revision));
+        const points = app.get(ExtensionPointServing);
+        for (const input of [
+          {
+            method: "readLocalCommands",
+            observation: { state: "reported", source: "claude", commands: [{ name: "help" }] },
+          },
+          { method: "readLocalGoal", observation: { state: "absent" } },
+        ] as const) {
+          const signal = AbortSignal.timeout(30000);
+          const stale = { ...identity, generation: identity.generation + 1 };
+          expect(
+            await prepareServingLocalRead(points, orgId, stale, input.method, signal),
+          ).toBeUndefined();
+          const ticket = await prepareServingLocalRead(
+            points,
+            orgId,
+            identity,
+            input.method,
+            signal,
+          );
+          if (!ticket) throw Error(`Missing isolated serving ticket for ${input.method}`);
+          const scope = {
+            ...input,
+            orgId,
+            accountId,
+            conversationId,
+            deviceId: randomUUID(),
+            extension: name,
+            signal,
+            check: () => !signal.aborted,
+            confirm: vi.fn(async (request: AbortSignal) => !request.aborted && !signal.aborted),
+          };
+          await expect(callLocalReadProvider(ticket, scope, 30000)).resolves.toEqual(
+            input.observation,
+          );
+          expect(scope.confirm).toHaveBeenCalled();
+        }
+      }
+    });
     const seen: string[] = [];
     sub.on("message", (_, body) => {
       const m = JSON.parse(body);
