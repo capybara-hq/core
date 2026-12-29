@@ -52,13 +52,7 @@ async function lockRestartOwner(host: RestartProjectionHost, owner: DeviceOwner)
   return machine.id;
 }
 
-/**
- * Internal material only, never a proof or a start permission. The caller owns
- * the transaction and checks the session, extension grants, lease, saved scope,
- * exact work and database clock before acting. No passive page reads: readLocked
- * may initialize missing permission epochs, but never creates a restart cursor.
- */
-export async function readLockedRestartProjection(
+async function lockEnrollment(
   host: RestartProjectionHost,
   { orgId, accountId, deviceId }: DeviceOwner,
 ) {
@@ -71,6 +65,48 @@ export async function readLockedRestartProjection(
   if (!machineId) return;
   const { device: deviceEpoch } = await host.epochs.readLocked({ orgId, deviceId });
   if (deviceEpoch === null) return;
+
+  return { owner, machineId, deviceEpoch };
+}
+
+/** Explicit preparation only. Commit this transaction before attempting
+ * reservation. This does not capture material or authorize any control. */
+export async function provisionRestartCursor(host: RestartProjectionHost, target: DeviceOwner) {
+  const locked = await lockEnrollment(host, target);
+  if (!locked) return;
+  const {
+    owner: { orgId, deviceId, accountId },
+    machineId,
+  } = locked;
+  await host.publication.assertCurrent();
+  await host.db.db
+    .insertInto("device_restart_cursors")
+    .values({
+      org_id: orgId,
+      device_id: deviceId,
+      account_id: accountId,
+      machine_id: machineId,
+      service: LOCAL_SERVICE,
+    })
+    .onConflict((oc) => oc.columns(["org_id", "machine_id", "service"]).doNothing())
+    .execute();
+}
+
+/**
+ * Internal material only, never a proof or a start permission. The caller owns
+ * the transaction and checks the session, extension grants, lease, saved scope,
+ * exact work and database clock before acting. No passive page reads: readLocked
+ * may initialize missing permission epochs, but never creates a restart cursor.
+ */
+export async function readLockedRestartProjection(
+  host: RestartProjectionHost,
+  target: DeviceOwner,
+) {
+  const locked = await lockEnrollment(host, target);
+  if (!locked) return;
+  const { owner, machineId, deviceEpoch } = locked;
+  const { orgId, deviceId, accountId } = owner;
+  const db = host.db.db;
   const cursor = await db
     .selectFrom("device_restart_cursors")
     .select(["high_water", "authority_generation"])
