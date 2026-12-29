@@ -19,7 +19,7 @@ export interface StagedObservationBroker {
 
 const FEATURE = "localObservationV1";
 const isTransportOffer = (feature: string) =>
-  feature === FEATURE || feature === "localSessionReadV1";
+  feature === FEATURE || feature === "localSessionReadV1" || feature === "localRestartV1";
 const MAX_BYTES = 8192;
 // A heartbeat and an early challenge can each carry up to eight fragments.
 // Charge malformed input before decoding, independently of the broker's per-challenge limits.

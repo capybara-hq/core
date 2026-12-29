@@ -7,6 +7,7 @@ import {
   encodeLocalObservationKernelFrame,
   encodeLocalObservationMachineFrame,
   offersLocalObservationV1,
+  offersLocalRestartV1,
   offersLocalSessionReadV1,
   parseDialInKernelFrame,
   parseDialInMachineFrame,
@@ -136,6 +137,40 @@ function open(
     send: (bytes: Uint8Array) => connect.mock.calls[0]?.[0].trySend(bytes),
   };
 }
+
+it.each([true, false])(
+  "strips stale restart offers before negotiation (broker disabled %s)",
+  (disabled) => {
+    const report: DeviceHello = { ...body };
+    const features = ["hostServices", "localRestartV1", "localSessionReadV1", "localObservationV1"];
+    Reflect.set(report, "features", [...features]);
+    const { hello } = open({ hello: report, disabled });
+    expect(offersLocalRestartV1("device-local", hello)).toBe(false);
+    expect(hello.body).toMatchObject({
+      features: disabled ? ["hostServices"] : ["hostServices", "localObservationV1"],
+    });
+    expect(report.features).toEqual(features);
+  },
+);
+
+it("removes repeated reserved restart flags before fitting a legacy hello", () => {
+  const legacy = open({ disabled: true });
+  const home = `/${"d".repeat(1024 - Buffer.byteLength(String(legacy.wire.sent[0])) - 11)}`;
+  const report: DeviceHello = { ...body, home };
+  Reflect.set(report, "features", ["localRestartV1", "hostServices", "localRestartV1"]);
+  const { wire, hello } = open({ hello: report, maxFrameBytes: 1024 });
+  expect(Buffer.byteLength(String(wire.sent[0]))).toBe(1024);
+  expect(hello.body).toMatchObject({ features: ["hostServices"] });
+});
+
+it("rejects unsolicited restart acceptance before admitting any broker", () => {
+  const { wire, served, session, connect } = open();
+  wire.ready({ localRestartV1: true, localObservationV1: true });
+  expect(wire.close).toHaveBeenCalledWith(4400, expect.any(String));
+  expect(served.ready()).toBeUndefined();
+  expect(session.admitted).toBeFalsy();
+  expect(connect).not.toHaveBeenCalled();
+});
 
 it("never inherits a session read offer from a report", () => {
   const hello: DeviceHello = { ...body };
