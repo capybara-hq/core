@@ -24,6 +24,10 @@ import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { conversationTopic } from "../../src/conversations/event-log.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
+import {
+  callLocalReadProvider,
+  prepareServingLocalRead,
+} from "../../src/conversations/external/service/local-reads.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { busChannel } from "../../src/ctx/bus.js";
 import type { KernelSchemaDb } from "../../src/db/kernel-schema.js";
@@ -44,6 +48,7 @@ import { DialInMachines } from "../../src/dial-in/machines.js";
 import { DialInRelay } from "../../src/dial-in/relay.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { ExtensionPointDefaults } from "../../src/extensions/point-defaults.js";
+import { ExtensionPointServing } from "../../src/extensions/point-serving.js";
 import {
   ExtensionRevisionGrants,
   fullAccessKey,
@@ -756,6 +761,7 @@ async function localStart(
         ),
     );
   return {
+    machine: m.machine,
     reconnect,
     machineId,
     deviceId,
@@ -773,6 +779,97 @@ async function localStart(
     redeliver,
   };
 }
+
+it("pins the configured local target to the approved placement on both replicas", async () => {
+  const {
+    first,
+    decisions,
+    pending,
+    delivered,
+    received,
+    machine,
+    deviceId,
+    accountId,
+    conversationId,
+  } = await localStart();
+  const approved = await first({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(() => delivered(1), 30000, "admitted start");
+  expect(received).toHaveLength(1);
+  const serviceWork = () =>
+    machine.requests.filter((r) => (r as { op?: string }).op?.startsWith("service."));
+  const before = serviceWork();
+  const extension = "local-agents";
+  // The fixture uses fake-dial-in, so verify the stored caller directly. The gateway
+  // placement reader requires device-local and is outside this serving test.
+  const { caller } = await db
+    .selectFrom("device_service_placements")
+    .select(sql<DeviceAccessCaller>`spec->'caller'`.as("caller"))
+    .where("org_id", "=", orgId)
+    .where("account_id", "=", accountId)
+    .where("device_id", "=", deviceId)
+    .where("extension", "=", extension)
+    .where("service", "=", "agents")
+    .where("status", "=", "ready")
+    .executeTakeFirstOrThrow();
+  const revision = await db
+    .selectFrom("extension_revision_grants")
+    .select(["generation", "version", "sha512"])
+    .where("plugin", "=", extension)
+    .where("state", "=", "approved")
+    .executeTakeFirstOrThrow();
+  expect(caller).toMatchObject({
+    extension,
+    revision: { version: revision.version, sha512: revision.sha512 },
+    localReadGrant: { generation: revision.generation, realm: "in-process" },
+  });
+  if (!caller.localReadGrant) throw Error("Missing local grant");
+  const grant = { ...revision, ...caller.localReadGrant, sha256: null };
+  await withOrgScope(orgId, async () => {
+    for (const via of [a, b]) {
+      const points = via.app.get(ExtensionPointServing);
+      for (const input of [
+        {
+          method: "readLocalCommands",
+          observation: { state: "reported", source: "claude", commands: [{ name: "help" }] },
+        },
+        { method: "readLocalGoal", observation: { state: "absent" } },
+      ] as const) {
+        const signal = AbortSignal.timeout(10000);
+        const stale = { ...grant, generation: grant.generation + 1 };
+        expect(
+          await prepareServingLocalRead(points, orgId, stale, input.method, signal),
+        ).toBeUndefined();
+        const ticket = await prepareServingLocalRead(points, orgId, grant, input.method, signal);
+        if (!ticket) throw Error(`Missing serving ticket for ${input.method}`);
+        const check = vi.fn(() => !signal.aborted);
+        const confirm = vi.fn(async (request: AbortSignal) => !request.aborted && !signal.aborted);
+        const scope = {
+          ...input,
+          orgId,
+          accountId,
+          conversationId,
+          deviceId,
+          extension,
+          signal,
+          check,
+          confirm,
+        };
+        await expect(callLocalReadProvider(ticket, scope, 5000)).resolves.toEqual(
+          input.observation,
+        );
+        expect(check).toHaveBeenCalled();
+        expect(confirm).toHaveBeenCalled();
+      }
+    }
+  });
+  expect(serviceWork()).toEqual(before);
+  expect(received).toHaveLength(1);
+});
 
 it("holds the first start across a delayed placement_sealed rotation and binding repair", async () => {
   let refused = false;

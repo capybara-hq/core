@@ -39,6 +39,13 @@ export default defineExtension({
       if (!JSON.parse(new TextDecoder().decode(raw)).ok) throw Error("Refused");
     };
     const target: ConversationTarget = {
+      localReadInputV1: { readLocalCommands: true, readLocalGoal: true },
+      async readLocalCommands({ observation }) {
+        return observation;
+      },
+      async readLocalGoal({ observation }) {
+        return observation;
+      },
       async targets({ orgId, accountId }) {
         const devices = await ctx.deviceAccess.personalDevices({ orgId, accountId });
         return (["claude", "codex", "agy"] as const).map((key) => {
