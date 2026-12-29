@@ -1,0 +1,330 @@
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
+import {
+  type Credential,
+  deviceDir,
+  isCurrentCredential,
+  selectPinned,
+  syncDir,
+  withStateLock,
+  writePrivate,
+} from "../state.js";
+import { BOOT_UUID_RE } from "./host-launcher/records.js";
+import { inspectRestartEvidence, type RestartCandidate } from "./restart-evidence.js";
+
+const fileName = "restart-journal.json";
+const format = "local-restart-journal-v1";
+const limit = 600_000;
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const digest = /^[0-9a-f]{64}$/;
+
+interface Connection {
+  stateDir: string;
+  cred: Credential;
+  platform: NodeJS.Platform;
+  now?: () => number;
+}
+
+interface Source extends Connection {
+  currentBootId: string | undefined;
+}
+
+/** Trusted platform projection. Sequence increases over this connection's lifetime.
+ * scopeDigest commits to the sealed work, authority revisions and original verifier.
+ * The authenticated caller validates those independently of this local observation.
+ */
+export interface RestartScope {
+  sequence: number;
+  snapshotId: string;
+  orgId: string;
+  deviceId: string;
+  ownerId: string;
+  epoch: string;
+  scopeDigest: string;
+  expiresAt: number;
+}
+
+interface Base {
+  scope: RestartScope;
+  enrollment: string;
+}
+type Journal = Base &
+  (
+    | { phase: "cancelled" }
+    | { phase: "prepared"; candidate: RestartCandidate; preparedAt: number }
+    | {
+        phase: "captured";
+        candidate: RestartCandidate;
+        preparedAt: number;
+        capturedAt: number;
+        observedBootId: string;
+      }
+  );
+
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error("Unavailable restart journal");
+}
+
+function positive(n: number) {
+  return Number.isSafeInteger(n) && n > 0;
+}
+
+function scopeOf(s: RestartScope, cred: Credential): RestartScope {
+  const { sequence, snapshotId, orgId, deviceId, ownerId, epoch, scopeDigest, expiresAt } = s;
+  check(positive(sequence) && positive(expiresAt));
+  for (const id of [snapshotId, orgId, deviceId, ownerId, epoch])
+    check(typeof id === "string" && DEVICE_ID_PATTERN.test(id));
+  check(
+    orgId === cred.orgId &&
+      deviceId === cred.deviceId &&
+      typeof scopeDigest === "string" &&
+      digest.test(scopeDigest),
+  );
+  return { sequence, snapshotId, orgId, deviceId, ownerId, epoch, scopeDigest, expiresAt };
+}
+
+function login({ stateDir, cred }: Connection) {
+  const selected = selectPinned(stateDir);
+  check("pin" in selected);
+  const stored = selected.cred;
+  check(
+    isCurrentCredential(stored) &&
+      isCurrentCredential(cred) &&
+      stored.deviceId === cred.deviceId &&
+      stored.orgId === cred.orgId,
+  );
+  check(
+    stored.credential &&
+      stored.credential === cred.credential &&
+      stored.dir === cred.dir &&
+      stored.url === cred.url &&
+      stored.connectUrl === cred.connectUrl,
+  );
+  return hash([format, selected.pin]);
+}
+
+function encode(row: Journal) {
+  // Canonical encoding catches duplicate members and accidental corruption.
+  // The checksum provides no authority. The kernel must revalidate all projections.
+  const text = JSON.stringify({ format, row, checksum: hash([format, row]) });
+  check(Buffer.byteLength(text) <= limit);
+  return text;
+}
+
+function decode(bytes: Buffer, cred: Credential): Journal {
+  const text = bytes.toString("utf8");
+  const { row } = JSON.parse(text) as { row: Journal };
+  const base = { scope: scopeOf(row.scope, cred), enrollment: row.enrollment };
+  check(typeof row.enrollment === "string" && digest.test(row.enrollment));
+  let canonical: Journal;
+  if (row.phase === "cancelled") canonical = { ...base, phase: "cancelled" };
+  else {
+    const { candidate, preparedAt } = row;
+    check(positive(preparedAt) && preparedAt < base.scope.expiresAt);
+    // inspectRestartEvidence validates every candidate field again before use.
+    check(typeof candidate.fingerprint === "string" && digest.test(candidate.fingerprint));
+    const prepared = { ...base, candidate, preparedAt };
+    if (row.phase === "prepared") canonical = { ...prepared, phase: "prepared" };
+    else {
+      check(row.phase === "captured");
+      const { observedBootId, capturedAt } = row;
+      check(positive(capturedAt) && capturedAt >= preparedAt && capturedAt < base.scope.expiresAt);
+      check(
+        typeof observedBootId === "string" &&
+          BOOT_UUID_RE.test(observedBootId) &&
+          observedBootId === observedBootId.toLowerCase() &&
+          observedBootId !== candidate.bootId,
+      );
+      canonical = { ...prepared, phase: "captured", observedBootId, capturedAt };
+    }
+  }
+  check(bytes.equals(Buffer.from(encode(canonical))));
+  return canonical;
+}
+
+function read(file: string, cred: Credential): Journal | undefined {
+  const st = lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  if (!st) return;
+  check(
+    st.isFile() &&
+      st.nlink === 1n &&
+      Number(st.uid) === process.getuid?.() &&
+      (st.mode & 0o7777n) === 0o600n,
+  );
+  const size = Number(st.size);
+  check(size > 0 && size <= limit);
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const verify = () => {
+      const now = fstatSync(fd, { bigint: true });
+      check(
+        now.dev === st.dev &&
+          now.ino === st.ino &&
+          now.ctimeNs === st.ctimeNs &&
+          now.size === st.size,
+      );
+    };
+    verify();
+    const bytes = Buffer.alloc(size + 1);
+    check(readSync(fd, bytes, 0, size + 1, 0) === size);
+    verify();
+    return decode(bytes.subarray(0, size), cred);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function checkRoot({ stateDir, cred, platform }: Connection) {
+  check(
+    platform === "darwin" &&
+      basename(stateDir) === cred.deviceId &&
+      realpathSync.native(stateDir) === stateDir,
+  );
+  check(cred.dir === deviceDir(machineDirOfConnection(stateDir), cred.deviceId));
+  for (const path of [dirname(stateDir), stateDir]) {
+    const st = lstatSync(path);
+    check(st.isDirectory() && st.uid === process.getuid?.() && !(st.mode & 0o022));
+    if (path === stateDir) check((st.mode & 0o7777) === 0o700);
+  }
+}
+
+interface Update {
+  existing: Journal | undefined;
+  enrollment: string;
+  time: number;
+}
+
+function update(c: Connection, change: (u: Update) => Journal, passive = false): boolean {
+  try {
+    checkRoot(c);
+    const file = join(c.stateDir, fileName);
+    if (passive && !lstatSync(file, { throwIfNoEntry: false })) return false;
+    return withStateLock(
+      c.stateDir,
+      () => {
+        checkRoot(c);
+        const existing = read(file, c.cred);
+        if (passive && existing?.phase !== "prepared" && existing?.phase !== "captured")
+          return false;
+        const enrollment = login(c);
+        const now = c.now ?? Date.now;
+        const time = now();
+        check(positive(time));
+        const next = change({ existing, enrollment, time });
+        const valid = () => {
+          if (next.phase === "cancelled") return;
+          const at = now();
+          check(positive(at) && at >= time && at < next.scope.expiresAt);
+        };
+        valid();
+        // Also sync on retry. A failed directory fsync can leave the rename visible.
+        if (next === existing) syncDir(c.stateDir);
+        else writePrivate(file, encode(next));
+        valid();
+        return true;
+      },
+      passive ? { waitMs: 0 } : {},
+    );
+  } catch {
+    // Never convey private file contents or obstruct ordinary launcher cleanup.
+    return false;
+  }
+}
+
+function same(a: Base, b: Base) {
+  return a.enrollment === b.enrollment && JSON.stringify(a.scope) === JSON.stringify(b.scope);
+}
+
+function successor(old: Journal, next: Base, time: number) {
+  check(old.phase === "cancelled" || old.scope.expiresAt <= time);
+  check(old.scope.sequence < next.scope.sequence && old.scope.snapshotId !== next.scope.snapshotId);
+}
+
+/** Call only after checking the enrollment, launch history and closed admission
+ * under service serialization. No control frame can prepare a journal yet.
+ */
+export function prepareRestartEvidence(
+  input: Source & { scope: RestartScope; expected: Omit<RestartCandidate, "fingerprint"> },
+) {
+  return update(input, ({ existing, enrollment, time }) => {
+    const base = { scope: scopeOf(input.scope, input.cred), enrollment };
+    check(time < base.scope.expiresAt);
+    const candidate = inspectRestartEvidence({
+      ...input,
+      deviceDir: input.cred.dir,
+      phase: "prepare",
+    });
+    check(candidate);
+    if (existing && same(existing, base)) {
+      check(
+        existing.phase === "prepared" &&
+          time >= existing.preparedAt &&
+          JSON.stringify(candidate) === JSON.stringify(existing.candidate),
+      );
+      return existing;
+    }
+    if (existing) successor(existing, base, time);
+    return { ...base, candidate, preparedAt: time, phase: "prepared" };
+  });
+}
+
+/** Preserve the sequence fence even when cancellation beats preparation. */
+export function cancelRestartEvidence(input: Connection & { scope: RestartScope }) {
+  return update(input, ({ existing, enrollment, time }) => {
+    const base = { scope: scopeOf(input.scope, input.cred), enrollment };
+    if (existing && !same(existing, base)) successor(existing, base, time);
+    return { ...base, phase: "cancelled" };
+  });
+}
+
+/** Passive, immediately before ordinary reboot cleanup. No exit or stop decision. */
+export function captureRestartEvidence(
+  input: Source & { service: string; originalBootId: string | undefined },
+) {
+  return update(
+    input,
+    ({ existing, enrollment, time }) => {
+      check(existing && existing.phase !== "cancelled" && enrollment === existing.enrollment);
+      check(time >= existing.preparedAt && time < existing.scope.expiresAt);
+      const prepared = existing.candidate;
+      check(
+        input.service === prepared.service &&
+          input.originalBootId?.toLowerCase() === prepared.bootId,
+      );
+      const candidate = inspectRestartEvidence({
+        ...input,
+        deviceDir: input.cred.dir,
+        expected: prepared,
+        phase: "capture",
+        prepared,
+      });
+      check(candidate && JSON.stringify(candidate) === JSON.stringify(prepared));
+      const observedBootId = input.currentBootId?.toLowerCase();
+      check(observedBootId);
+      if (existing.phase === "captured") {
+        check(observedBootId === existing.observedBootId && time >= existing.capturedAt);
+        return existing;
+      }
+      return {
+        scope: existing.scope,
+        enrollment,
+        candidate,
+        preparedAt: existing.preparedAt,
+        phase: "captured",
+        observedBootId,
+        capturedAt: time,
+      };
+    },
+    true,
+  );
+}
