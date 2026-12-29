@@ -108,18 +108,24 @@ export class ExtensionPermissionOperations implements OnModuleInit {
         authz: { superAdmin: true },
         mirrors: ["POST /api/v1/admin/extension-permissions/:name/revoke"],
         confirm: "platform",
-        summary: (i) => ({
-          zh: i.cleanupOnly
-            ? `仅撤回扩展 ${i.name} 的分段上传清理权限`
-            : i.keys
-              ? `撤回扩展 ${i.name} ${i.revision.version} 的权限：${i.keys.join("、")}`
-              : `撤回扩展 ${i.name} ${i.revision.version} 的全部授权`,
-          en: i.cleanupOnly
-            ? `Withdraw only multipart cleanup permission for ${i.name}`
-            : i.keys
-              ? `Revoke ${i.keys.join(", ")} from extension ${i.name} ${i.revision.version}`
-              : `Revoke the whole grant of extension ${i.name} ${i.revision.version}`,
-        }),
+        summary: (i) => {
+          if (i.cleanupOnly) {
+            return {
+              zh: `仅撤回扩展 ${i.name} 的分段上传清理权限`,
+              en: `Withdraw only multipart cleanup permission for ${i.name}`,
+            };
+          }
+          if (i.keys) {
+            return {
+              zh: `撤回扩展 ${i.name} ${i.revision.version} 的权限：${i.keys.join("、")}`,
+              en: `Revoke ${i.keys.join(", ")} from extension ${i.name} ${i.revision.version}`,
+            };
+          }
+          return {
+            zh: `撤回扩展 ${i.name} ${i.revision.version} 的全部授权`,
+            en: `Revoke the whole grant of extension ${i.name} ${i.revision.version}`,
+          };
+        },
         errors: [
           {
             code: "extension.permission_review_stale",

@@ -53,15 +53,16 @@ export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** JSON with object keys sorted (code unit order) at every level. */
-const canonicalJson = (v: unknown): string =>
-  Array.isArray(v)
-    ? `[${v.map(canonicalJson).join(",")}]`
-    : isObj(v)
-      ? `{${Object.keys(v)
-          .sort()
-          .map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`)
-          .join(",")}}`
-      : (JSON.stringify(v) ?? "null");
+function canonicalJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(",")}]`;
+  if (isObj(v)) {
+    const entries = Object.keys(v)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(v[k])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
 
 /**
  * The content digest of a Claude Code plugin (Decision 5, Review Focus 5): {@link contentDigest}
@@ -158,5 +159,9 @@ export function componentPath(
 }
 
 /** A string or an array as a list (anything else is `null`). */
-export const asList = (v: unknown): unknown[] | null =>
-  Array.isArray(v) ? v : v === undefined ? [] : typeof v === "string" || isObj(v) ? [v] : null;
+export function asList(v: unknown): unknown[] | null {
+  if (Array.isArray(v)) return v;
+  if (v === undefined) return [];
+  if (typeof v === "string" || isObj(v)) return [v];
+  return null;
+}

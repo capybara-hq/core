@@ -70,6 +70,53 @@ function orgNoticeSummary(n: OrgNoticeView): string {
   }
 }
 
+function automationAttentionRow(
+  base: { id: string; type: "automation_attention"; createdAt: string },
+  a: Extract<InboxItem, { type: "automation_attention" }>["attention"],
+) {
+  let summary: string;
+  let next: string;
+  if (a.reason === "missing_grants") {
+    const roleNote =
+      a.needsRole.length > 0
+        ? ` Needing a higher role than the owner has (cannot be pre-approved): ${a.needsRole.join(", ")}.`
+        : "";
+    const adminNote =
+      a.needsAdmin.length > 0
+        ? ` Outside the organization's network allowlist (only an org admin can add them): ${a.needsAdmin.join(", ")}.`
+        : "";
+    summary = `Automation "${a.name}" ran without: ${a.missing.join(", ")}.${roleNote}${adminNote}`;
+    next =
+      "Add the missing tools to the task's approved tools and connect the missing connectors on the web; tools that need a higher role cannot be pre-approved; network domains (network:<host>) are approved only by the person on the task page.";
+  } else if (a.reason === "failed") {
+    summary = `Automation "${a.name}"'s latest run failed${a.error ? `: ${a.error}` : ""}.`;
+    next =
+      "Check the run's error and the task's settings; the next good run clears this, and repeated failures pause the task.";
+  } else {
+    const pausedBy = a.pausedBy ? ` by ${a.pausedBy.name || a.pausedBy.id}` : "";
+    summary = `Automation "${a.name}" is paused (${a.reason}${pausedBy}).`;
+    next = "Resume the task once the cause is fixed.";
+  }
+  return { ...base, name: a.name, state: a.reason, summary, next };
+}
+
+function inboxItemRow(
+  base: { id: string; type: "item"; createdAt: string },
+  it: Extract<InboxItem, { type: "item" }>["item"],
+) {
+  const body = textIn(it.body, "en");
+  return {
+    ...base,
+    name: it.pluginName?.en ?? "Capybara",
+    state: "open",
+    summary: `${textIn(it.title, "en")}${body !== "" ? `: ${body}` : ""}`,
+    next:
+      it.actions.length > 0
+        ? "Its buttons are pressed by you on the web, in the inbox; dismiss it with inbox.item-dismiss once read."
+        : "Dismiss it with inbox.item-dismiss once read.",
+  };
+}
+
 /**
  * An org inbox item as `inbox.list` shows it: a compact row with the summary the inbox shows.
  * Approvals carry their kernel-rendered summary, never the call's input (Review Focus 5); skill
@@ -122,40 +169,10 @@ function orgRow(i: InboxItem) {
         summary: `Your ${r.kind} request was ${r.status}${r.reason ? `: ${r.reason}` : ""}.`,
       };
     }
-    case "automation_attention": {
-      const a = i.attention;
-      const summary =
-        a.reason === "missing_grants"
-          ? `Automation "${a.name}" ran without: ${a.missing.join(", ")}.${a.needsRole.length > 0 ? ` Needing a higher role than the owner has (cannot be pre-approved): ${a.needsRole.join(", ")}.` : ""}${a.needsAdmin.length > 0 ? ` Outside the organization's network allowlist (only an org admin can add them): ${a.needsAdmin.join(", ")}.` : ""}`
-          : a.reason === "failed"
-            ? `Automation "${a.name}"'s latest run failed${a.error ? `: ${a.error}` : ""}.`
-            : `Automation "${a.name}" is paused (${a.reason}${a.pausedBy ? ` by ${a.pausedBy.name || a.pausedBy.id}` : ""}).`;
-      return {
-        ...base,
-        name: a.name,
-        state: a.reason,
-        summary,
-        next:
-          a.reason === "missing_grants"
-            ? "Add the missing tools to the task's approved tools and connect the missing connectors on the web; tools that need a higher role cannot be pre-approved; network domains (network:<host>) are approved only by the person on the task page."
-            : a.reason === "failed"
-              ? "Check the run's error and the task's settings; the next good run clears this, and repeated failures pause the task."
-              : "Resume the task once the cause is fixed.",
-      };
-    }
-    case "item": {
-      const it = i.item;
-      return {
-        ...base,
-        name: it.pluginName?.en ?? "Capybara",
-        state: "open",
-        summary: `${textIn(it.title, "en")}${textIn(it.body, "en") !== "" ? `: ${textIn(it.body, "en")}` : ""}`,
-        next:
-          it.actions.length > 0
-            ? "Its buttons are pressed by you on the web, in the inbox; dismiss it with inbox.item-dismiss once read."
-            : "Dismiss it with inbox.item-dismiss once read.",
-      };
-    }
+    case "automation_attention":
+      return automationAttentionRow({ ...base, type: i.type }, i.attention);
+    case "item":
+      return inboxItemRow({ ...base, type: i.type }, i.item);
     case "automation_offer": {
       const o = i.offer;
       return {
@@ -419,15 +436,12 @@ export class InboxOperations implements OnModuleInit {
         confirm: "read",
         run: async (input, ctx) => {
           const view = await this.platformInbox.list();
-          const itemIds = view.items.flatMap((i) =>
-            i.type === "permission_confirmation"
-              ? [i.item.id]
-              : i.type === "scope_sync_failed"
-                ? [i.failure.item.id]
-                : i.type === "extension_disabled"
-                  ? [i.disabled.item.id]
-                  : [],
-          );
+          const itemIds = view.items.flatMap((i) => {
+            if (i.type === "permission_confirmation") return [i.item.id];
+            if (i.type === "scope_sync_failed") return [i.failure.item.id];
+            if (i.type === "extension_disabled") return [i.disabled.item.id];
+            return [];
+          });
           const owners = await this.owners(itemIds);
           const theirs = (itemId: string) => {
             const o = owners.get(itemId);

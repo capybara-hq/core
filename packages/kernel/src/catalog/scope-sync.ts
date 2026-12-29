@@ -318,50 +318,77 @@ export class PluginScopeSync {
       .executeTakeFirst();
     const wanted = await pluginEffectsWanted(this.db, orgId, itemId);
     if (wanted) {
-      if (live?.version != null) {
-        // A platform update may have added dependencies: installed here (rule 9, Task 7)
-        try {
-          // a dependency just installed may provide the connector kind of a template the org
-          // never got a connector from (ruling R27); nothing installed, nothing new to provide
-          if ((await this.installer.addMissingDependencies(orgId, live.id)) > 0) {
-            await oweTemplateConnectors(this.outbox, this.db, orgId);
-          }
-        } catch (e) {
-          this.failed(orgId, itemId, "dependencies", e, attempt);
-        }
-        return "unchanged";
-      }
-      // A dependency-only install is owned and recorded by the enabling root's effects.
-      if (!isUsable(item) || !(await wantedByScope(this.db, orgId, itemId))) return "unchanged";
-      // The platform's version (one per deployment, Task 7); the latest import before the first sync
-      const version = item.platform_synced_version ?? item.latest_version;
-      try {
-        if (!(await this.extensionReady(itemId, orgId, version, generation))) return "deferred";
-        const install = await this.installer.install(
-          orgId,
-          null,
-          itemId,
-          version,
-          {},
-          { via: "scope" },
-        );
-        attempt.intentOnly = install === null;
-        return install === null ? "unchanged" : "installed";
-      } catch (e) {
-        // A person switched it off (or the scope changed) after this decision: the installer's
-        // re-check under the org row lock refused it, nothing written
-        if (e instanceof ScopeNoLongerWanted) return "unchanged";
-        // Another install of this item got there first (a person, or a dependency): converged
-        if (
-          e instanceof ApiError &&
-          (e.code === "plugin.already_installed" || e.code === "plugin.install_in_progress")
-        ) {
-          return "unchanged";
-        }
-        this.failed(orgId, itemId, "install", e, attempt);
-        return "unchanged";
-      }
+      return this.syncWanted(item, live, orgId, attempt, generation);
     }
+    return this.syncUnwanted(itemId, live, orgId, attempt);
+  }
+
+  private async syncWanted(
+    item: {
+      id: string;
+      scope: string;
+      builtin: boolean;
+      disabled: boolean;
+      deleted_at: Date | null;
+      latest_version: string;
+      platform_synced_version: string | null;
+    },
+    live: { id: string; version: string | null } | undefined,
+    orgId: string,
+    attempt: ScopeAttempt,
+    generation?: string,
+  ): Promise<ScopeSyncResult> {
+    if (live?.version != null) {
+      // A platform update may have added dependencies: installed here (rule 9, Task 7)
+      try {
+        // a dependency just installed may provide the connector kind of a template the org
+        // never got a connector from (ruling R27); nothing installed, nothing new to provide
+        if ((await this.installer.addMissingDependencies(orgId, live.id)) > 0) {
+          await oweTemplateConnectors(this.outbox, this.db, orgId);
+        }
+      } catch (e) {
+        this.failed(orgId, item.id, "dependencies", e, attempt);
+      }
+      return "unchanged";
+    }
+    // A dependency-only install is owned and recorded by the enabling root's effects.
+    if (!isUsable(item) || !(await wantedByScope(this.db, orgId, item.id))) return "unchanged";
+    // The platform's version (one per deployment, Task 7); the latest import before the first sync
+    const version = item.platform_synced_version ?? item.latest_version;
+    try {
+      if (!(await this.extensionReady(item.id, orgId, version, generation))) return "deferred";
+      const install = await this.installer.install(
+        orgId,
+        null,
+        item.id,
+        version,
+        {},
+        { via: "scope" },
+      );
+      attempt.intentOnly = install === null;
+      return install === null ? "unchanged" : "installed";
+    } catch (e) {
+      // A person switched it off (or the scope changed) after this decision: the installer's
+      // re-check under the org row lock refused it, nothing written
+      if (e instanceof ScopeNoLongerWanted) return "unchanged";
+      // Another install of this item got there first (a person, or a dependency): converged
+      if (
+        e instanceof ApiError &&
+        (e.code === "plugin.already_installed" || e.code === "plugin.install_in_progress")
+      ) {
+        return "unchanged";
+      }
+      this.failed(orgId, item.id, "install", e, attempt);
+      return "unchanged";
+    }
+  }
+
+  private async syncUnwanted(
+    itemId: string,
+    live: { id: string; version: string | null } | undefined,
+    orgId: string,
+    attempt: ScopeAttempt,
+  ): Promise<ScopeSyncResult> {
     // Off intent removes applied ownership or the journal of an interrupted legacy attempt.
     if (!live) return "unchanged";
     const deps = await this.createdDependencies(orgId, live.id);

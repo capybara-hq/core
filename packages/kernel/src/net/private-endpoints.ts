@@ -180,6 +180,35 @@ export class UndeclaredPrivateEndpointError extends NetDeniedError {
  * `fetch` among the alias's operations; a WebSocket needs `websocket`; an upgrade needs `upgrade`
  * and its token among `upgradeTokens`). A `ws:`/`wss:` URL is matched as its `http:`/`https:` form.
  */
+function admitsOperation(
+  e: PrivateEndpoint,
+  operation: PrivateEndpointOperation,
+  token: string | undefined,
+): boolean {
+  if (!(e.operations ?? ["fetch"]).includes(operation)) return false;
+  if (operation !== "upgrade") return true;
+  return token !== undefined && (e.upgradeTokens ?? []).some((t) => t.toLowerCase() === token);
+}
+
+function refusedOperationDetail(
+  operation: PrivateEndpointOperation,
+  token: string | undefined,
+): string {
+  if (operation === "fetch") return "plain requests (add fetch to its operations)";
+  if (operation === "websocket") return "WebSockets (add websocket to its operations)";
+  return `the upgrade token ${token ?? "(none)"} (add upgrade to its operations and the token to its upgradeTokens)`;
+}
+
+function hasMethodOverride(headers: RequestInit["headers"] | undefined, target: URL): boolean {
+  const h = new Headers(headers);
+  // a method override in a header or the `_method` query parameter (Rails, Laravel, Symfony); a
+  // `_method` form field in the body is not inspected (documented)
+  return (
+    METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
+    [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method")
+  );
+}
+
 export function matchPrivateEndpoints(
   endpoints: Readonly<Record<string, PrivateEndpoint>>,
   plugin: string,
@@ -210,12 +239,7 @@ export function matchPrivateEndpoints(
   }
   const m = method.toUpperCase();
   const ambiguous = ambiguousPath(target.pathname);
-  const h = new Headers(headers);
-  // a method override in a header or the `_method` query parameter (Rails, Laravel, Symfony); a
-  // `_method` form field in the body is not inspected (documented)
-  const overridden =
-    METHOD_OVERRIDE_HEADERS.some((name) => h.has(name)) ||
-    [...target.searchParams.keys()].some((k) => k.toLowerCase() === "_method");
+  const overridden = hasMethodOverride(headers, target);
   const operation: PrivateEndpointOperation = upgrade?.operation ?? "fetch";
   const token = upgrade?.token?.toLowerCase();
   const matches: PrivateEndpointMatch[] = [];
@@ -225,11 +249,7 @@ export function matchPrivateEndpoints(
     if (prefixed && ambiguous) continue;
     if (!underPrefix(target.pathname, e.pathPrefix)) continue;
     if (e.methods !== undefined && (!e.methods.includes(m) || overridden)) continue;
-    if (
-      !(e.operations ?? ["fetch"]).includes(operation) ||
-      (operation === "upgrade" &&
-        (token === undefined || !(e.upgradeTokens ?? []).some((t) => t.toLowerCase() === token)))
-    ) {
+    if (!admitsOperation(e, operation, token)) {
       operationRefused = true;
       continue;
     }
@@ -244,16 +264,10 @@ export function matchPrivateEndpoints(
   const host = normalizeHost(target.hostname);
   const names = granted.map(([alias]) => alias).join(", ");
   if (operationRefused) {
-    const what =
-      operation === "fetch"
-        ? "plain requests (add fetch to its operations)"
-        : operation === "websocket"
-          ? "WebSockets (add websocket to its operations)"
-          : `the upgrade token ${token ?? "(none)"} (add upgrade to its operations and the token to its upgradeTokens)`;
     throw new NetDeniedError(
       "net.private_address",
       host,
-      `Access to ${host} is refused: the private endpoint ${names} does not allow ${what}.`,
+      `Access to ${host} is refused: the private endpoint ${names} does not allow ${refusedOperationDetail(operation, token)}.`,
     );
   }
   throw new NetDeniedError(
@@ -358,6 +372,9 @@ export function privateEndpointReview(
     undeclared: Object.entries(endpoints)
       .filter(([alias, e]) => e.plugins.includes(plugin) && !declared.includes(alias))
       .map(([alias, e]) => ({ alias, origin: e.origin }))
-      .sort((a, b) => (a.alias < b.alias ? -1 : a.alias > b.alias ? 1 : 0)),
+      .sort((a, b) => {
+        if (a.alias < b.alias) return -1;
+        return a.alias > b.alias ? 1 : 0;
+      }),
   };
 }

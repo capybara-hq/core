@@ -23,15 +23,17 @@ async function bootstrapNames(): Promise<string[]> {
  * platform import of a public plugin needs, since the name would then belong to the org (P3-14).
  */
 export async function assertNameNotReserved(db: KernelSchemaDb, name: string): Promise<void> {
-  const where = (await bootstrapNames()).includes(name)
-    ? "a bootstrap plugin of this deployment"
-    : (await db
-          .selectFrom("marketplace_entries")
-          .select("name")
-          .where("name", "=", name)
-          .executeTakeFirst()) !== undefined
-      ? "a plugin listed by a marketplace of this deployment"
-      : undefined;
+  let where: string | undefined;
+  if ((await bootstrapNames()).includes(name)) {
+    where = "a bootstrap plugin of this deployment";
+  } else {
+    const listed = await db
+      .selectFrom("marketplace_entries")
+      .select("name")
+      .where("name", "=", name)
+      .executeTakeFirst();
+    if (listed !== undefined) where = "a plugin listed by a marketplace of this deployment";
+  }
   if (where === undefined) return;
   throw new ApiError(
     "plugin.name_reserved",

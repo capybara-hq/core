@@ -187,17 +187,19 @@ export class ExtensionsOperations implements OnModuleInit {
           return pageOf(
             views.filter(listedInOrg).map((v) => {
               const name = localized(names.get(v.plugin), v.plugin).en;
+              let availability: Record<string, unknown>;
+              if (v.available) {
+                availability = v.needsConfig ? { next: resolveNext(NEEDS_ORG_CONFIG, role) } : {};
+              } else if (manage) {
+                availability = unavailableFields(v.reason ?? "loading", name, role);
+              } else {
+                availability = { next: "Ask an org admin to check this extension." };
+              }
               return {
                 id: v.plugin,
                 name,
                 state: stateOf(v),
-                ...(v.available
-                  ? v.needsConfig
-                    ? { next: resolveNext(NEEDS_ORG_CONFIG, role) }
-                    : {}
-                  : manage
-                    ? unavailableFields(v.reason ?? "loading", name, role)
-                    : { next: "Ask an org admin to check this extension." }),
+                ...availability,
                 available: v.available,
                 provides: providesOf(v),
                 catalogItemId: v.catalogItem?.itemId ?? null,
