@@ -668,6 +668,7 @@ it("rejects an unconfirmed local project before target discovery and again at co
 async function localStart(
   reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
   beforeEnsure?: () => Promise<void>,
+  choices: { model?: string; effort?: string } = {},
 ) {
   const programRunId = randomUUID();
   const m = await placed({ via: a, programRunId });
@@ -704,6 +705,7 @@ async function localStart(
     payload: {
       deviceId,
       target: { extension: "local-agents", targetKey: "claude" },
+      ...choices,
       message: { text: "hello", clientMessageId: randomUUID(), locale: "en" },
     },
   });
@@ -1862,6 +1864,145 @@ it("serializes a first delayed death with a replacement on another replica", asy
   }
 });
 
+it("checks both explicit launch options before claiming the message on either replica", async () => {
+  const choices = { model: "opus", effort: "high" };
+  const { first, decisions, pending, messageId, conversationId, received, delivered } =
+    await localStart(undefined, undefined, choices);
+  const admissions = b.app.get(LocalAdmissions);
+  const prepare = admissions.prepare.bind(admissions);
+  const release = gate();
+  let held: Parameters<typeof prepare> | undefined;
+  const spy = vi.spyOn(admissions, "prepare").mockImplementation(async (...args) => {
+    if (args[5]?.messageId === messageId) {
+      held = args;
+      await release.promise;
+    }
+    return prepare(...args);
+  });
+  try {
+    const approved = await first({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: true },
+    });
+    expect(approved.statusCode, approved.body).toBe(201);
+    const [owner, service, placement, instance, body, invocation] = await waitFor(
+      async () => held,
+      30000,
+      "worker awaiting launch admission",
+    );
+    const start = JSON.parse(new TextDecoder().decode(body));
+    expect(start).toMatchObject({ op: "start", ...choices });
+    const before = await titleCandidate(conversationId);
+    const attempt = (options: object) =>
+      withOrgScope(orgId, () =>
+        a.app
+          .get(LocalAdmissions)
+          .prepare(
+            owner,
+            service,
+            placement,
+            instance,
+            Buffer.from(JSON.stringify({ ...start, ...options })),
+            invocation,
+          ),
+      );
+    for (const override of [
+      { model: "other" },
+      { model: undefined },
+      { effort: "low" },
+      { effort: undefined },
+    ]) {
+      await expect(attempt(override)).rejects.toMatchObject({ code: "invalid_request" });
+    }
+    await expect(
+      withOrgScope(orgId, () =>
+        a.app.get(TransactionHost).run(async () => {
+          await attempt({});
+          const reserved = await a.app
+            .get(KernelDb)
+            .db.selectFrom("device_local_launches")
+            .selectAll()
+            .where("org_id", "=", orgId)
+            .where("conversation_id", "=", conversationId)
+            .executeTakeFirstOrThrow();
+          expect(reserved).toMatchObject({ launch_options: choices });
+          throw Error("rollback admitted launch");
+        }),
+      ),
+    ).rejects.toThrow("rollback admitted launch");
+    expect(await latestLaunch(conversationId)).toBeUndefined();
+    expect(await titleCandidate(conversationId)).toEqual(before);
+    expect(
+      await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("kind", "=", "message")
+        .execute(),
+    ).toEqual([]);
+    expect(received).toHaveLength(0);
+  } finally {
+    release.open();
+    spy.mockRestore();
+  }
+  await waitFor(() => delivered(1), 30000, "valid start after rollback");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    tree_id: received[0]?.treeId,
+    launch_options: choices,
+  });
+  expect((await titleCandidate(conversationId))?.binding?.treeId).toBe(received[0]?.treeId);
+});
+
+it.each([
+  {
+    defaults: { model: "sonnet", effort: "medium" },
+    expected: { model: "sonnet", effort: "medium" },
+  },
+  { defaults: { model: "sonnet" }, expected: { model: "sonnet", effort: null } },
+  { defaults: { effort: "medium" }, expected: { model: null, effort: "medium" } },
+])(
+  "pins effective launch options $expected across preference changes and sends",
+  async ({ defaults, expected }) => {
+    const { first, second, decisions, pending, conversationId, url, delivered, received } =
+      await localStart();
+    const provider = await withOrgScope(orgId, () =>
+      b.app
+        .get(ExtensionPointDefaults)
+        .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+    );
+    if (!provider) throw Error("missing local target");
+    let preferences = defaults;
+    const start = provider.impl.start.bind(provider.impl);
+    const spy = vi
+      .spyOn(provider.impl, "start")
+      .mockImplementation((args) => start({ ...preferences, ...args }));
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const approved = await first({
+      method: "POST",
+      url: decisions,
+      payload: { intentId: pending.id, allow: true },
+    });
+    expect(approved.statusCode, approved.body).toBe(201);
+    await waitFor(() => delivered(1), 30000, "admitted defaults");
+    const before = await latestLaunch(conversationId);
+    expect(before).toMatchObject({ tree_id: received[0]?.treeId, launch_options: expected });
+    preferences = { model: "opus", effort: "high" };
+    const sent = await second({
+      method: "POST",
+      url: `${url}/${conversationId}/messages`,
+      payload: { text: "next", clientMessageId: randomUUID() },
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    await waitFor(() => delivered(2), 30000, "send on original launch");
+    expect(received[1]?.action.kind).toBe("turn");
+    expect(await latestLaunch(conversationId)).toEqual(before);
+  },
+);
+
 it("clears stale launch evidence atomically when an older writer replaces a tree", async () => {
   const { first, decisions, pending, conversationId, delivered } = await localStart();
   const approved = await first({
@@ -1943,6 +2084,9 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   });
   expect(approved.statusCode, approved.body).toBe(201);
   await waitFor(() => delivered(1), 30000, "initial launch");
+  expect(await latestLaunch(conversationId)).toMatchObject({
+    launch_options: { model: null, effort: null },
+  });
   const checkState = await watchDroppedTurn(conversationId);
   const sent = await second({
     method: "POST",
@@ -1965,6 +2109,7 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   expect(await latestLaunch(conversationId)).toMatchObject({
     tree_id: received[2]?.treeId,
     outcome: "tree_gone",
+    launch_options: null,
     death_reported: false,
   });
   const refused = received[1]?.action;
