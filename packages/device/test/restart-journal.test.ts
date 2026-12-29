@@ -22,7 +22,9 @@ import { Placements } from "../src/services/placements.js";
 import {
   cancelRestartEvidence,
   captureRestartEvidence,
+  checkpointRestartExit,
   prepareRestartEvidence,
+  verifyRestartExit,
 } from "../src/services/restart-journal.js";
 import { createStagedDevice } from "../src/staged-device.js";
 import { setFsForTest, writeCredential, writePrivate } from "../src/state.js";
@@ -457,4 +459,79 @@ it.each(["occupant", "observer"] as const)("keeps trees fenced on %s conflict", 
   expect(await startup(f, nextBoot, fault)).toEqual([]);
   expect(f.read().row.phase).toBe("prepared");
   expectFenced(f);
+});
+
+function exitedFixture() {
+  const f = fixture();
+  const { prep, capture } = f;
+  expect(prepareRestartEvidence(prep)).toBe(true);
+  expect(captureRestartEvidence(capture)).toBe(true);
+  new Placements(prep.cred.dir).confirmExit(capture.service, token);
+  const verify = { ...capture, scope: prep.scope, expected: prep.expected, unoccupied: true };
+  return { ...f, verify };
+}
+
+it("requires the checkpoint while the original launcher still exists and pins the exited inode", () => {
+  const { capture, verify, host, placement, text, read, prep } = exitedFixture();
+  expect(verifyRestartExit(verify)).toBe(false);
+  expect(checkpointRestartExit(capture)).toBe(true);
+  const saved = text();
+  expect(saved).not.toContain(token);
+  expect(read().row.exitIdentity).toMatch(/^[a-f0-9]{64}$/);
+  expect(checkpointRestartExit(capture)).toBe(true);
+  expect(text()).toBe(saved);
+  expect(verifyRestartExit(verify)).toBe(false);
+  rmSync(host);
+  expect(verifyRestartExit(verify)).toBe(true);
+  for (const change of [
+    { unoccupied: false },
+    { currentBootId: oldBoot },
+    { currentBootId: "28540ab2-3a16-436a-9d81-9d948df91748" },
+    { now: () => 2000 },
+    { now: () => 999 },
+    { scope: { ...prep.scope, ownerId: "other" } },
+    { expected: { ...prep.expected, treeIds: ["first"] } },
+    { cred: { ...prep.cred, credential: "changed" } },
+  ]) {
+    expect(verifyRestartExit({ ...verify, ...change })).toBe(false);
+  }
+  expect(text()).toBe(saved);
+  writePrivate(placement, readFileSync(placement, "utf8"));
+  expect(verifyRestartExit(verify)).toBe(false);
+  expect(text()).toBe(saved);
+});
+
+it.each(["removed launcher", "replaced launcher", "replaced exit", "expired", "cancelled"])(
+  "rejects incomplete exit capture with %s",
+  (fault) => {
+    const { capture, verify, host, placement, prep } = exitedFixture();
+    if (fault === "removed launcher") rmSync(host);
+    if (fault === "replaced launcher") writePrivate(host, readFileSync(host, "utf8"));
+    if (fault === "replaced exit") {
+      expect(checkpointRestartExit(capture)).toBe(true);
+      writePrivate(placement, readFileSync(placement, "utf8"));
+    }
+    if (fault === "cancelled") expect(cancelRestartEvidence(prep)).toBe(true);
+    expect(
+      checkpointRestartExit(fault === "expired" ? { ...capture, now: () => 2000 } : capture),
+    ).toBe(false);
+    rmSync(host, { force: true });
+    expect(verifyRestartExit(verify)).toBe(false);
+  },
+);
+
+it("rechecks an uncertain checkpoint without reconstructing an absent capture", () => {
+  const { capture, verify, host, read } = exitedFixture();
+  setFsForTest({
+    fsyncSync(fd) {
+      if (read().row.exitIdentity) throw Error("interrupted after rename");
+      fsyncSync(fd);
+    },
+  });
+  expect(checkpointRestartExit(capture)).toBe(false);
+  setFsForTest(undefined);
+  expect(read().row.exitIdentity).toBeDefined();
+  expect(checkpointRestartExit(capture)).toBe(true);
+  rmSync(host);
+  expect(verifyRestartExit(verify)).toBe(true);
 });

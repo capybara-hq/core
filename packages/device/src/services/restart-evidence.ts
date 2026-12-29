@@ -157,7 +157,7 @@ function sameIds(a: readonly string[], b: readonly string[]) {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-function validateWork(w: RestartWork): RestartWork {
+export function validateWork(w: RestartWork): RestartWork {
   requireEvidence(
     w.service === SERVICE && typeof w.machineId === "string" && MACHINE.test(w.machineId),
   );
