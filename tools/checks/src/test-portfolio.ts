@@ -256,70 +256,89 @@ export function bootingSymbols(root: string): Set<string> {
   return boots;
 }
 
+interface AnalyzeState {
+  tests: number;
+  boots: number;
+  secondBootLine?: number;
+  appEvidence?: number;
+}
+
+function recordAppEvidence(state: AnalyzeState, line: number): void {
+  state.appEvidence = state.appEvidence === undefined ? line : Math.min(state.appEvidence, line);
+}
+
+function checkTimeoutCall(
+  name: string,
+  args: unknown[],
+  n: Node,
+  add: (at: Node, rule: string, message: string) => void,
+): void {
+  const timeout = numeric(args[timeoutIndex(name)]);
+  if (timeout !== undefined) {
+    add(
+      n,
+      RULE.timeout,
+      `${name}(…) raises its timeout to ${timeout} ms; the project's timeout is the upper bound`,
+    );
+  }
+  const options = optionsObject(name, args);
+  const property = options === undefined ? undefined : timeoutProperty(options);
+  if (property !== undefined) {
+    add(
+      property,
+      RULE.timeout,
+      "a `timeout:` option overrides the project's timeout for this test",
+    );
+  }
+}
+
+function analyzeCall(
+  n: Node,
+  parsed: ParsedFile,
+  bootSymbols: Set<string>,
+  state: AnalyzeState,
+  add: (at: Node, rule: string, message: string) => void,
+): void {
+  const name = callName(n.callee);
+  const args = n.arguments as unknown[];
+  if (name === undefined) return;
+  if (name === "sleep" && numeric(args[0]) !== undefined) {
+    add(
+      n,
+      RULE.sleep,
+      `fixed sleep of ${numeric(args[0])} ms; wait for the condition (waitFor) instead`,
+    );
+  }
+  if (BOOT_CALL.has(name)) {
+    state.boots += 1;
+    const line = parsed.lineOf(n.start);
+    recordAppEvidence(state, line);
+    if (state.boots === 2) state.secondBootLine = line;
+  } else if (bootSymbols.has(name)) {
+    recordAppEvidence(state, parsed.lineOf(n.start));
+  }
+  if (TEST_CALL.has(name)) state.tests += 1;
+  if (TIMEOUT_CALL.has(name)) checkTimeoutCall(name, args, n, add);
+}
+
 /** Reports the problems of one parsed test file, per-file rules last. */
 function analyze(parsed: ParsedFile, file: string, bootSymbols: Set<string>): Finding[] {
   const out: Finding[] = [];
   const add = (at: Node, rule: string, message: string) =>
     out.push({ file, line: parsed.lineOf(at.start), rule, message });
-
-  let tests = 0;
-  let boots = 0;
-  let secondBootLine: number | undefined;
-  /** The first line where the file shows it uses the kernel app (an import or a boot call). */
-  let appEvidence: number | undefined;
+  const state: AnalyzeState = { tests: 0, boots: 0 };
 
   for (const ref of collectImports(parsed.program)) {
     if (!APP_IMPORT.test(ref.spec)) continue;
-    const line = parsed.lineOf(ref.start);
-    appEvidence = appEvidence === undefined ? line : Math.min(appEvidence, line);
+    recordAppEvidence(state, parsed.lineOf(ref.start));
   }
 
   walk(parsed.program, (n) => {
     if (n.type === "CallExpression") {
-      const name = callName(n.callee);
-      const args = n.arguments as unknown[];
-      if (name === undefined) return;
-      if (name === "sleep" && numeric(args[0]) !== undefined) {
-        add(
-          n,
-          RULE.sleep,
-          `fixed sleep of ${numeric(args[0])} ms; wait for the condition (waitFor) instead`,
-        );
-      }
-      if (BOOT_CALL.has(name)) {
-        boots += 1;
-        const line = parsed.lineOf(n.start);
-        appEvidence = appEvidence === undefined ? line : Math.min(appEvidence, line);
-        if (boots === 2) secondBootLine = line;
-      } else if (bootSymbols.has(name)) {
-        const line = parsed.lineOf(n.start);
-        appEvidence = appEvidence === undefined ? line : Math.min(appEvidence, line);
-      }
-      if (TEST_CALL.has(name)) tests += 1;
-      if (TIMEOUT_CALL.has(name)) {
-        const index = timeoutIndex(name);
-        const timeout = numeric(args[index]);
-        if (timeout !== undefined) {
-          add(
-            n,
-            RULE.timeout,
-            `${name}(…) raises its timeout to ${timeout} ms; the project's timeout is the upper bound`,
-          );
-        }
-        const options = optionsObject(name, args);
-        const property = options === undefined ? undefined : timeoutProperty(options);
-        if (property !== undefined) {
-          add(
-            property,
-            RULE.timeout,
-            "a `timeout:` option overrides the project's timeout for this test",
-          );
-        }
-      }
+      analyzeCall(n, parsed, bootSymbols, state, add);
       return;
     }
-    if (n.type === "NewExpression") {
-      if (callName(n.callee) !== "Promise") return;
+    if (n.type === "NewExpression" && callName(n.callee) === "Promise") {
       const delay = fixedSetTimeout((n.arguments as unknown[])[0]);
       if (delay !== undefined) {
         add(
@@ -328,24 +347,23 @@ function analyze(parsed: ParsedFile, file: string, bootSymbols: Set<string>): Fi
           `new Promise(…) waiting on a fixed setTimeout of ${delay} ms; wait for the condition instead`,
         );
       }
-      return;
     }
   });
 
-  if (appEvidence !== undefined && tests <= SMALL_APP_TESTS) {
+  if (state.appEvidence !== undefined && state.tests <= SMALL_APP_TESTS) {
     out.push({
       file,
-      line: appEvidence,
+      line: state.appEvidence,
       rule: RULE.smallApp,
-      message: `boots the kernel app with only ${tests} it/test call(s) (at most ${SMALL_APP_TESTS}); merge it into a larger test file`,
+      message: `boots the kernel app with only ${state.tests} it/test call(s) (at most ${SMALL_APP_TESTS}); merge it into a larger test file`,
     });
   }
-  if (secondBootLine !== undefined) {
+  if (state.secondBootLine !== undefined) {
     out.push({
       file,
-      line: secondBootLine,
+      line: state.secondBootLine,
       rule: RULE.doubleBoot,
-      message: `boots the kernel ${boots} times (buildKernel/startKernel); boot it once and share it`,
+      message: `boots the kernel ${state.boots} times (buildKernel/startKernel); boot it once and share it`,
     });
   }
   return out;
@@ -679,12 +697,14 @@ export function checkTestPortfolio(options: TestPortfolioOptions): Finding[] {
  * list. The small app-booting files come first. One `<repo-relative path>\t<rule>` line per
  * problem; for humans, so it never fails.
  */
+function resolveCandidateDir(root: string, area: string): string {
+  if (isAbsolute(area)) return area;
+  if (area === KERNEL_TEST_DIR || area.startsWith(`${KERNEL_TEST_DIR}/`)) return join(root, area);
+  return join(root, KERNEL_TEST_DIR, area);
+}
+
 export function listCandidates(root: string, area: string): string[] {
-  const dir = isAbsolute(area)
-    ? area
-    : area === KERNEL_TEST_DIR || area.startsWith(`${KERNEL_TEST_DIR}/`)
-      ? join(root, area)
-      : join(root, KERNEL_TEST_DIR, area);
+  const dir = resolveCandidateDir(root, area);
   const files = listSourceFiles(dir)
     .map((s) => repoPath(root, s.file))
     .filter((p) => TEST_FILE.test(p))

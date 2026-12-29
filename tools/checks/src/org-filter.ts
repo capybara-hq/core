@@ -226,11 +226,68 @@ function propName(m: Node): string | undefined {
 
 function callName(call: Node): string | undefined {
   const callee = call.callee as Node;
-  return callee.type === "Identifier"
-    ? (callee.name as string)
-    : callee.type === "MemberExpression"
-      ? propName(callee)
-      : undefined;
+  if (callee.type === "Identifier") return callee.name as string;
+  if (callee.type === "MemberExpression") return propName(callee);
+  return undefined;
+}
+
+function sqlQueryTable(n: Node, tables: Set<string>): string | undefined {
+  const tag = n.tag as Node;
+  if (tag.type !== "Identifier" || tag.name !== "sql") return undefined;
+  const raw = ((n.quasi as Node).quasis as Node[])
+    .map((q) => (q.value as { raw: string }).raw)
+    .join(" ");
+  for (const m of raw.matchAll(SQL_TABLE)) {
+    const t = m[1]?.toLowerCase() ?? "";
+    if (tables.has(t) && !/^\s*into\s/i.test(m[0])) return t;
+  }
+  return undefined;
+}
+
+function collectQueryNode(
+  n: Node,
+  tables: Set<string>,
+  platformCalls: Node[],
+  queries: { node: Node; table: string }[],
+): void {
+  if (n.type === "CallExpression") {
+    if (callName(n) === "asPlatform") platformCalls.push(n);
+    const callee = n.callee as Node;
+    if (callee.type !== "MemberExpression") return;
+    const name = propName(callee);
+    if (!name || !QUERY_METHODS.has(name)) return;
+    const hit = tableArg((n.arguments as Node[])[0]).find((t) => tables.has(t));
+    if (hit) queries.push({ node: n, table: hit });
+    return;
+  }
+  if (n.type === "TaggedTemplateExpression") {
+    const table = sqlQueryTable(n, tables);
+    if (table) queries.push({ node: n, table });
+  }
+}
+
+function hasOrgIdFilterArg(node: Node, text: (n: Node) => string): boolean {
+  if (node.type !== "CallExpression") return false;
+  const callee = node.callee as Node;
+  const name = callee.type === "MemberExpression" ? propName(callee) : undefined;
+  if (!name || !FILTER_METHODS.has(name)) return false;
+  return (node.arguments as Node[]).some((a) => ORG_ID.test(text(a)));
+}
+
+function assignedVariableId(parent: Node, cur: Node): Node | undefined {
+  if (parent.type === "VariableDeclarator" && parent.init === cur) return parent.id as Node;
+  if (parent.type === "AssignmentExpression" && parent.right === cur) return parent.left as Node;
+  return undefined;
+}
+
+function stepChainParent(cur: Node, parent: Node, parents: Map<Node, Node>): Node | undefined {
+  if (parent.type === "MemberExpression" && parent.object === cur) {
+    const gp = parents.get(parent);
+    if (gp?.type === "CallExpression" && gp.callee === parent) return gp;
+    return parent;
+  }
+  if (parent.type === "AwaitExpression" || parent.type === "TSAsExpression") return parent;
+  return undefined;
 }
 
 /** Checks one parsed kernel file. */
@@ -240,32 +297,7 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
   const queries: { node: Node; table: string }[] = [];
   walk(p.program, (n, parent) => {
     if (parent) parents.set(n, parent);
-    if (n.type === "CallExpression") {
-      if (callName(n) === "asPlatform") platformCalls.push(n);
-      const callee = n.callee as Node;
-      if (callee.type === "MemberExpression") {
-        const name = propName(callee);
-        if (name && QUERY_METHODS.has(name)) {
-          const hit = tableArg((n.arguments as Node[])[0]).find((t) => tables.has(t));
-          if (hit) queries.push({ node: n, table: hit });
-        }
-      }
-    }
-    if (n.type === "TaggedTemplateExpression") {
-      const tag = n.tag as Node;
-      if (tag.type === "Identifier" && tag.name === "sql") {
-        const text = ((n.quasi as Node).quasis as Node[])
-          .map((q) => (q.value as { raw: string }).raw)
-          .join(" ");
-        for (const m of text.matchAll(SQL_TABLE)) {
-          const t = m[1]?.toLowerCase() ?? "";
-          if (tables.has(t) && !/^\s*into\s/i.test(m[0])) {
-            queries.push({ node: n, table: t });
-            break;
-          }
-        }
-      }
-    }
+    collectQueryNode(n, tables, platformCalls, queries);
   });
 
   const text = (n: Node) => p.source.slice(n.start, n.end);
@@ -283,35 +315,16 @@ export function checkOrgFilterFile(p: ParsedFile, tables: Set<string>): Finding[
     if (q.type === "TaggedTemplateExpression") return ORG_ID.test(text(q));
     let cur = q;
     for (;;) {
-      if (cur.type === "CallExpression") {
-        const callee = cur.callee as Node;
-        const name = callee.type === "MemberExpression" ? propName(callee) : undefined;
-        if (name && FILTER_METHODS.has(name)) {
-          if ((cur.arguments as Node[]).some((a) => ORG_ID.test(text(a)))) return true;
-        }
-      }
+      if (hasOrgIdFilterArg(cur, text)) return true;
       const parent = parents.get(cur);
       if (!parent) break;
-      if (parent.type === "MemberExpression" && parent.object === cur) {
-        const gp = parents.get(parent);
-        if (gp?.type === "CallExpression" && gp.callee === parent) {
-          cur = gp;
-          continue;
-        }
-        cur = parent;
-        continue;
-      }
-      if (parent.type === "AwaitExpression" || parent.type === "TSAsExpression") {
-        cur = parent;
+      const next = stepChainParent(cur, parent, parents);
+      if (next) {
+        cur = next;
         continue;
       }
       // the query held in a variable and filtered later in the same function: `q = q.where(…)`
-      const variable =
-        parent.type === "VariableDeclarator" && parent.init === cur
-          ? (parent.id as Node)
-          : parent.type === "AssignmentExpression" && parent.right === cur
-            ? (parent.left as Node)
-            : undefined;
+      const variable = assignedVariableId(parent, cur);
       if (variable?.type === "Identifier") {
         return laterFilter(variable.name as string, cur);
       }

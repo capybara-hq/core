@@ -21,6 +21,64 @@ function mustBePrivate(dir: string): boolean {
   return dir === "packages/design" || dir.startsWith("apps/") || dir.startsWith("tools/");
 }
 
+function checkPublishedPackage(
+  file: string,
+  dir: string,
+  pkgDir: string,
+  pkg: Record<string, unknown>,
+  rootNotice: string | undefined,
+  out: Finding[],
+): void {
+  const finding = (rule: string, message: string) => out.push({ file, line: 1, rule, message });
+  if (pkg.private === true) return;
+  if (mustBePrivate(dir)) {
+    finding("release-private", `${dir} must not be published: add "private": true`);
+    return;
+  }
+  if (typeof pkg.description !== "string" || pkg.description.trim() === "") {
+    finding("release-description", `${dir} is published and needs a "description"`);
+  }
+  if (typeof pkg.license !== "string") {
+    finding("release-license", `${dir} is published and needs a "license"`);
+  }
+  if (typeof pkg.homepage !== "string" || !pkg.homepage.startsWith("https://")) {
+    finding("release-homepage", `${dir} is published and needs an https "homepage"`);
+  }
+  // Libraries go through pnpm pack, which without an allowlist would ship the whole directory
+  // (src, tests, configs).
+  const files = Array.isArray(pkg.files) ? pkg.files.map(String) : [];
+  if (files.length === 0) {
+    finding("release-files", `${dir} is published and needs a "files" allowlist`);
+  }
+  if (!existsSync(join(pkgDir, "README.md"))) {
+    finding("release-readme", `${dir} is published and needs a README.md (its npm page)`);
+  }
+  const notice = join(pkgDir, "NOTICE");
+  if (rootNotice !== undefined && files.length > 0) {
+    if (!existsSync(notice) || !files.includes("NOTICE")) {
+      finding(
+        "release-notice",
+        `${dir} is published and needs a copy of the repository NOTICE, listed in "files" (Apache-2.0 4(d))`,
+      );
+    } else if (readFileSync(notice, "utf8") !== rootNotice) {
+      finding("release-notice", `${dir}/NOTICE differs from the repository NOTICE: copy it again`);
+    }
+  }
+  const repo = pkg.repository as Record<string, unknown> | undefined;
+  const repoOk =
+    typeof repo === "object" &&
+    repo !== null &&
+    repo.type === "git" &&
+    repo.url === REPOSITORY_URL &&
+    repo.directory === dir;
+  if (!repoOk) {
+    finding(
+      "release-repository",
+      `${dir} is published and needs "repository": { "type": "git", "url": "${REPOSITORY_URL}", "directory": "${dir}" } (npm provenance requires it)`,
+    );
+  }
+}
+
 /**
  * Release metadata of the workspace packages under `root` other than the plugins: a package that
  * would be published (not `"private": true`) needs a `description`, a `license`, an https `homepage`
@@ -47,62 +105,11 @@ export function checkReleaseMetadata(root: string): Finding[] {
     for (const e of readdirSync(base, { withFileTypes: true }).sort((a, b) =>
       a.name.localeCompare(b.name),
     )) {
-      const file = join(base, e.name, "package.json");
-      if (!e.isDirectory() || !existsSync(file)) continue;
-      const dir = `${group}/${e.name}`;
-      const pkg = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-      const finding = (rule: string, message: string) => out.push({ file, line: 1, rule, message });
-      if (pkg.private === true) continue;
-      if (mustBePrivate(dir)) {
-        finding("release-private", `${dir} must not be published: add "private": true`);
-        continue;
-      }
-      if (typeof pkg.description !== "string" || pkg.description.trim() === "") {
-        finding("release-description", `${dir} is published and needs a "description"`);
-      }
-      if (typeof pkg.license !== "string") {
-        finding("release-license", `${dir} is published and needs a "license"`);
-      }
-      if (typeof pkg.homepage !== "string" || !pkg.homepage.startsWith("https://")) {
-        finding("release-homepage", `${dir} is published and needs an https "homepage"`);
-      }
-      // Libraries go through pnpm pack, which without an allowlist would ship the whole directory
-      // (src, tests, configs).
-      const files = Array.isArray(pkg.files) ? pkg.files.map(String) : [];
-      if (files.length === 0) {
-        finding("release-files", `${dir} is published and needs a "files" allowlist`);
-      }
       const pkgDir = join(base, e.name);
-      if (!existsSync(join(pkgDir, "README.md"))) {
-        finding("release-readme", `${dir} is published and needs a README.md (its npm page)`);
-      }
-      const notice = join(pkgDir, "NOTICE");
-      if (rootNotice !== undefined && files.length > 0) {
-        if (!existsSync(notice) || !files.includes("NOTICE")) {
-          finding(
-            "release-notice",
-            `${dir} is published and needs a copy of the repository NOTICE, listed in "files" (Apache-2.0 4(d))`,
-          );
-        } else if (readFileSync(notice, "utf8") !== rootNotice) {
-          finding(
-            "release-notice",
-            `${dir}/NOTICE differs from the repository NOTICE: copy it again`,
-          );
-        }
-      }
-      const repo = pkg.repository as Record<string, unknown> | undefined;
-      if (
-        typeof repo !== "object" ||
-        repo === null ||
-        repo.type !== "git" ||
-        repo.url !== REPOSITORY_URL ||
-        repo.directory !== dir
-      ) {
-        finding(
-          "release-repository",
-          `${dir} is published and needs "repository": { "type": "git", "url": "${REPOSITORY_URL}", "directory": "${dir}" } (npm provenance requires it)`,
-        );
-      }
+      const file = join(pkgDir, "package.json");
+      if (!e.isDirectory() || !existsSync(file)) continue;
+      const pkg = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+      checkPublishedPackage(file, `${group}/${e.name}`, pkgDir, pkg, rootNotice, out);
     }
   }
   return out;

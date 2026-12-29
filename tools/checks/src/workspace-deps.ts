@@ -288,39 +288,15 @@ function docFindings(
   ];
 }
 
-export function checkWorkspaceDeps(root: string, options: WorkspaceDepsOptions = {}): Finding[] {
-  const edges = options.edges ?? WORKSPACE_EDGES;
-  const exceptions = options.exceptions ?? PATH_EXCEPTIONS;
-  const self = join(root, "tools/checks/src/workspace-deps.ts");
-  const findings: Finding[] = [];
-  const packages = workspacePackages(root);
-  const dirOfName = new Map([...packages].map(([dir, m]) => [m.json.name, dir]));
-  const usedEdges = new Set<string>();
-  const usedExceptions = new Set<string>();
+type RefuseEdge = (from: string, to: string, dev: boolean) => string | undefined;
 
-  for (const [dir, m] of packages)
-    if (edges[dir] === undefined)
-      findings.push({
-        file: m.file,
-        line: 1,
-        rule: "workspace-deps-unlisted",
-        message: `${dir} has no entry in ${TABLE}: add one with the packages it may depend on`,
-      });
-
-  /** Why `from` may not reference `to` there, or undefined when the edge is allowed. */
-  const refuse = (from: string, to: string, dev: boolean): string | undefined => {
-    const entry = edges[from];
-    if (from === to || entry === undefined) return undefined;
-    if (entry.prod.includes(to) || (dev && entry.dev.includes(to))) return undefined;
-    return entry.dev.includes(to)
-      ? `${from} may use ${to} only in tests and development code`
-      : `${from} may not depend on ${to}; the allowed directions are ${TABLE}`;
-  };
-  const targetOf = (spec: string): string | undefined => {
-    const name = SCOPED.exec(spec)?.[0];
-    return name === undefined ? undefined : dirOfName.get(name);
-  };
-
+function checkPackageJsonEdges(
+  packages: Map<string, Manifest>,
+  targetOf: (spec: string) => string | undefined,
+  refuse: RefuseEdge,
+  usedEdges: Set<string>,
+  findings: Finding[],
+): void {
   for (const [dir, m] of packages) {
     for (const field of DEP_FIELDS) {
       for (const [name, value] of Object.entries((m.json[field] ?? {}) as Record<string, string>)) {
@@ -339,77 +315,157 @@ export function checkWorkspaceDeps(root: string, options: WorkspaceDepsOptions =
       }
     }
   }
+}
 
-  for (const path of sourceFiles(root, [...packages.keys()])) {
-    const file = join(root, path);
-    const text = readFileSync(file, "utf8");
-    const from = packageOf(path);
-    const dev = DEV_DIRS.has(path.split("/")[2] ?? "") || TEST_FILE.test(path);
-    // Parse only files whose text could hold a finding: most name allowed packages only. A bare
-    // scope is a concatenated specifier, which only the parser can read.
-    const suspect = [...text.matchAll(NAMES)].some(([name]) => {
-      const to = dirOfName.get(name);
-      return name === SCOPE || (to !== undefined && refuse(from, to, dev) !== undefined);
-    });
-    if (!suspect && !mayLeave(path, text)) continue;
-    const parsed = parseFile(file, text);
-    if (isParseError(parsed)) {
-      findings.push(parsed);
-      continue;
-    }
-    for (const { spec, start } of collectImports(parsed.program)) {
-      const line = parsed.lineOf(start);
-      if (spec.startsWith(SCOPE)) {
-        const to = targetOf(spec);
-        const message = to && refuse(from, to, dev);
-        if (message)
-          findings.push({
-            file,
-            line,
-            rule: "workspace-deps-edge",
-            message: `${spec}: ${message}`,
-          });
-        continue;
-      }
-      if (!spec.startsWith(".")) continue;
-      const target = relative(root, resolve(dirname(file), spec))
-        .split(sep)
-        .join("/");
-      const to = packageOf(target);
-      if (to === from || !packages.has(to)) continue;
-      if (exceptions.some((e) => e.to === to && e.files.includes(path)))
-        usedExceptions.add(`${path} ${to}`);
-      else
+function checkSourceFileImports(
+  root: string,
+  path: string,
+  packages: Map<string, Manifest>,
+  dirOfName: Map<string, string>,
+  targetOf: (spec: string) => string | undefined,
+  refuse: RefuseEdge,
+  exceptions: readonly PathException[],
+  usedExceptions: Set<string>,
+  findings: Finding[],
+): void {
+  const file = join(root, path);
+  const text = readFileSync(file, "utf8");
+  const from = packageOf(path);
+  const dev = DEV_DIRS.has(path.split("/")[2] ?? "") || TEST_FILE.test(path);
+  // Parse only files whose text could hold a finding: most name allowed packages only. A bare
+  // scope is a concatenated specifier, which only the parser can read.
+  const suspect = [...text.matchAll(NAMES)].some(([name]) => {
+    const to = dirOfName.get(name);
+    return name === SCOPE || (to !== undefined && refuse(from, to, dev) !== undefined);
+  });
+  if (!suspect && !mayLeave(path, text)) return;
+  const parsed = parseFile(file, text);
+  if (isParseError(parsed)) {
+    findings.push(parsed);
+    return;
+  }
+  for (const { spec, start } of collectImports(parsed.program)) {
+    const line = parsed.lineOf(start);
+    if (spec.startsWith(SCOPE)) {
+      const to = targetOf(spec);
+      const message = to && refuse(from, to, dev);
+      if (message) {
         findings.push({
           file,
           line,
-          rule: "workspace-deps-path",
-          message: `${spec} reaches into ${to} by path, past its exports: import the package by name`,
+          rule: "workspace-deps-edge",
+          message: `${spec}: ${message}`,
         });
+      }
+      continue;
+    }
+    if (!spec.startsWith(".")) continue;
+    const target = relative(root, resolve(dirname(file), spec))
+      .split(sep)
+      .join("/");
+    const to = packageOf(target);
+    if (to === from || !packages.has(to)) continue;
+    if (exceptions.some((e) => e.to === to && e.files.includes(path))) {
+      usedExceptions.add(`${path} ${to}`);
+    } else {
+      findings.push({
+        file,
+        line,
+        rule: "workspace-deps-path",
+        message: `${spec} reaches into ${to} by path, past its exports: import the package by name`,
+      });
     }
   }
+}
 
-  for (const { to, files } of exceptions)
-    for (const f of files)
-      if (!usedExceptions.has(`${f} ${to}`))
+function checkStaleWorkspaceConfig(
+  self: string,
+  edges: Readonly<Record<string, PackageEdges>>,
+  exceptions: readonly PathException[],
+  packages: Map<string, Manifest>,
+  usedEdges: Set<string>,
+  usedExceptions: Set<string>,
+  findings: Finding[],
+): void {
+  for (const { to, files } of exceptions) {
+    for (const f of files) {
+      if (!usedExceptions.has(`${f} ${to}`)) {
         findings.push({
           file: self,
           line: 1,
           rule: "workspace-deps-stale-exception",
           message: `${f} no longer reaches into ${to} by path: remove it from PATH_EXCEPTIONS`,
         });
+      }
+    }
+  }
   for (const [dir, e] of Object.entries(edges)) {
     const stale = packages.has(dir)
       ? [...e.prod, ...e.dev].filter((to) => !usedEdges.has(`${dir} ${to}`))
       : ["(the package does not exist)"];
-    for (const to of stale)
+    for (const to of stale) {
       findings.push({
         file: self,
         line: 1,
         rule: "workspace-deps-stale-edge",
         message: `${dir} -> ${to} is in no package.json entry: remove it from WORKSPACE_EDGES`,
       });
+    }
   }
+}
+
+export function checkWorkspaceDeps(root: string, options: WorkspaceDepsOptions = {}): Finding[] {
+  const edges = options.edges ?? WORKSPACE_EDGES;
+  const exceptions = options.exceptions ?? PATH_EXCEPTIONS;
+  const self = join(root, "tools/checks/src/workspace-deps.ts");
+  const findings: Finding[] = [];
+  const packages = workspacePackages(root);
+  const dirOfName = new Map([...packages].map(([dir, m]) => [m.json.name, dir]));
+  const usedEdges = new Set<string>();
+  const usedExceptions = new Set<string>();
+
+  for (const [dir, m] of packages) {
+    if (edges[dir] === undefined) {
+      findings.push({
+        file: m.file,
+        line: 1,
+        rule: "workspace-deps-unlisted",
+        message: `${dir} has no entry in ${TABLE}: add one with the packages it may depend on`,
+      });
+    }
+  }
+
+  /** Why `from` may not reference `to` there, or undefined when the edge is allowed. */
+  const refuse: RefuseEdge = (from, to, dev) => {
+    const entry = edges[from];
+    if (from === to || entry === undefined) return undefined;
+    if (entry.prod.includes(to) || (dev && entry.dev.includes(to))) return undefined;
+    return entry.dev.includes(to)
+      ? `${from} may use ${to} only in tests and development code`
+      : `${from} may not depend on ${to}; the allowed directions are ${TABLE}`;
+  };
+  const targetOf = (spec: string): string | undefined => {
+    const name = SCOPED.exec(spec)?.[0];
+    return name === undefined ? undefined : dirOfName.get(name);
+  };
+
+  checkPackageJsonEdges(packages, targetOf, refuse, usedEdges, findings);
+
+  for (const path of sourceFiles(root, [...packages.keys()])) {
+    checkSourceFileImports(
+      root,
+      path,
+      packages,
+      dirOfName,
+      targetOf,
+      refuse,
+      exceptions,
+      usedExceptions,
+      findings,
+    );
+  }
+
+  checkStaleWorkspaceConfig(self, edges, exceptions, packages, usedEdges, usedExceptions, findings);
   findings.push(...docFindings(root, edges, options.write ?? false));
   return findings;
 }

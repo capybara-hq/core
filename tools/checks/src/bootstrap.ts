@@ -77,18 +77,137 @@ function lineOf(text: string, name: string): number {
  * must exist at that commit, and with `haproxyFile` the plugin's test copy of the socket proxy
  * config there must equal core's file (`bootstrap-haproxy`).
  */
+type ParsedBootstrap = Exclude<ReturnType<typeof parseBootstrapManifest>, { errors: string[] }>;
+type MakeFinding = (line: number, rule: string, message: string) => Finding;
+
+function checkFixedSet(
+  parsed: ParsedBootstrap,
+  text: string,
+  at: MakeFinding,
+  findings: Finding[],
+) {
+  const actual = parsed.plugins.filter((e) => e.required || e.builtin).map((e) => e.name);
+  const extra = actual.filter((n) => !BOOTSTRAP_FIXED.includes(n));
+  const missing = BOOTSTRAP_FIXED.filter((n) => !actual.includes(n));
+  if (extra.length === 0 && missing.length === 0) return;
+  const parts = [
+    ...(extra.length > 0 ? [`extra required or builtin: ${extra.join(", ")}`] : []),
+    ...(missing.length > 0 ? [`missing required or builtin: ${missing.join(", ")}`] : []),
+  ];
+  findings.push(
+    at(
+      lineOf(text, extra[0] ?? missing[0] ?? ""),
+      "bootstrap-fixed-set",
+      `the required or builtin entries must be exactly ${BOOTSTRAP_FIXED.join(", ")} (${parts.join("; ")})`,
+    ),
+  );
+}
+
+async function checkWorkspacePluginEntry(
+  e: Extract<ParsedBootstrap["plugins"][number], { source: "workspace" }>,
+  rawEntry: Record<string, unknown> | undefined,
+  repoRoot: string,
+  outDir: string,
+  text: string,
+  write: boolean | undefined,
+  at: MakeFinding,
+  findings: Finding[],
+): Promise<boolean> {
+  const line = lineOf(text, e.name);
+  let packed: { name: string; version: string; integrity: string };
+  let hasClient = false;
+  try {
+    const r = await packPlugin(join(repoRoot, e.path), outDir);
+    packed = {
+      name: r.manifest.name,
+      version: r.manifest.version,
+      integrity: integrityOf(new Uint8Array(await readFile(r.file))),
+    };
+    hasClient = (r.manifest.client ?? r.manifest.extension?.client) !== undefined;
+    await rm(r.file, { force: true });
+  } catch (err) {
+    findings.push(
+      at(
+        line,
+        "bootstrap-pack",
+        `${e.name}: packing ${e.path} failed: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+    return false;
+  }
+  if (hasClient) {
+    findings.push(
+      at(
+        line,
+        "bootstrap-client-code",
+        `${e.name}: ${e.path} carries client files; a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it)`,
+      ),
+    );
+    return false;
+  }
+  if (packed.name !== e.name) {
+    findings.push(
+      at(
+        line,
+        "bootstrap-name",
+        `${e.name}: ${e.path} packs the plugin "${packed.name}"; the entry name must equal it`,
+      ),
+    );
+    return false;
+  }
+  let rewritten = false;
+  for (const field of ["version", "integrity"] as const) {
+    if (e[field] === packed[field]) continue;
+    if (write) {
+      if (rawEntry) rawEntry[field] = packed[field];
+      rewritten = true;
+      continue;
+    }
+    findings.push(
+      at(
+        line,
+        "bootstrap-stale",
+        `${e.name}: ${field} is ${e[field]} but ${e.path} packs ${packed[field]}; run pnpm check:bootstrap --write`,
+      ),
+    );
+  }
+  return rewritten;
+}
+
+async function checkBootstrapNetworkEntries(
+  parsed: ParsedBootstrap,
+  network: BootstrapNetworkOptions,
+  haproxyFile: string | undefined,
+  pinned: ReturnType<typeof checkComposeRefs>["pinned"],
+  text: string,
+  at: MakeFinding,
+  findings: Finding[],
+): Promise<void> {
+  const problems = await checkBootstrapNetwork(parsed, network, {
+    contexts: pinned,
+    ...(haproxyFile !== undefined && {
+      haproxy: {
+        file: haproxyFile,
+        bytes: new Uint8Array(await readFile(haproxyFile)),
+      },
+    }),
+  });
+  for (const p of problems) {
+    if (p.file !== undefined) {
+      findings.push({ file: p.file, line: p.line ?? 1, rule: p.rule, message: p.message });
+      continue;
+    }
+    findings.push(at(p.entry === undefined ? 1 : lineOf(text, p.entry), p.rule, p.message));
+  }
+}
+
 export async function checkBootstrap(
   manifestFile: string,
   repoRoot: string,
   opts: BootstrapCheckOptions = {},
 ): Promise<Finding[]> {
   const text = await readFile(manifestFile, "utf8");
-  const at = (line: number, rule: string, message: string): Finding => ({
-    file: manifestFile,
-    line,
-    rule,
-    message,
-  });
+  const at: MakeFinding = (line, rule, message) => ({ file: manifestFile, line, rule, message });
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -109,87 +228,26 @@ export async function checkBootstrap(
   }
 
   const findings: Finding[] = [];
-  if (opts.fixedSet) {
-    const actual = parsed.plugins.filter((e) => e.required || e.builtin).map((e) => e.name);
-    const extra = actual.filter((n) => !BOOTSTRAP_FIXED.includes(n));
-    const missing = BOOTSTRAP_FIXED.filter((n) => !actual.includes(n));
-    if (extra.length > 0 || missing.length > 0) {
-      const parts = [
-        ...(extra.length > 0 ? [`extra required or builtin: ${extra.join(", ")}`] : []),
-        ...(missing.length > 0 ? [`missing required or builtin: ${missing.join(", ")}`] : []),
-      ];
-      findings.push(
-        at(
-          lineOf(text, extra[0] ?? missing[0] ?? ""),
-          "bootstrap-fixed-set",
-          `the required or builtin entries must be exactly ${BOOTSTRAP_FIXED.join(", ")} (${parts.join("; ")})`,
-        ),
-      );
-    }
-  }
+  if (opts.fixedSet) checkFixedSet(parsed, text, at, findings);
   const rawPlugins = (raw as { plugins: Record<string, unknown>[] }).plugins;
   let rewritten = false;
   const out = await mkdtemp(join(tmpdir(), "check-bootstrap-"));
   try {
     for (const [i, e] of parsed.plugins.entries()) {
       if (e.source !== "workspace") continue;
-      const line = lineOf(text, e.name);
-      let packed: { name: string; version: string; integrity: string };
-      let hasClient = false;
-      try {
-        const r = await packPlugin(join(repoRoot, e.path), out);
-        packed = {
-          name: r.manifest.name,
-          version: r.manifest.version,
-          integrity: integrityOf(new Uint8Array(await readFile(r.file))),
-        };
-        hasClient = (r.manifest.client ?? r.manifest.extension?.client) !== undefined;
-        await rm(r.file, { force: true });
-      } catch (err) {
-        findings.push(
-          at(
-            line,
-            "bootstrap-pack",
-            `${e.name}: packing ${e.path} failed: ${err instanceof Error ? err.message : String(err)}`,
-          ),
-        );
-        continue;
-      }
-      if (hasClient) {
-        findings.push(
-          at(
-            line,
-            "bootstrap-client-code",
-            `${e.name}: ${e.path} carries client files; a bootstrap plugin may not (its client files are kept in object storage, which a bootstrap run may not have, and the kernel refuses it)`,
-          ),
-        );
-        continue;
-      }
-      if (packed.name !== e.name) {
-        findings.push(
-          at(
-            line,
-            "bootstrap-name",
-            `${e.name}: ${e.path} packs the plugin "${packed.name}"; the entry name must equal it`,
-          ),
-        );
-        continue;
-      }
-      for (const field of ["version", "integrity"] as const) {
-        if (e[field] === packed[field]) continue;
-        if (opts.write) {
-          const target = rawPlugins[i];
-          if (target) target[field] = packed[field];
-          rewritten = true;
-          continue;
-        }
-        findings.push(
-          at(
-            line,
-            "bootstrap-stale",
-            `${e.name}: ${field} is ${e[field]} but ${e.path} packs ${packed[field]}; run pnpm check:bootstrap --write`,
-          ),
-        );
+      if (
+        await checkWorkspacePluginEntry(
+          e,
+          rawPlugins[i],
+          repoRoot,
+          out,
+          text,
+          opts.write,
+          at,
+          findings,
+        )
+      ) {
+        rewritten = true;
       }
     }
   } finally {
@@ -201,23 +259,15 @@ export async function checkBootstrap(
   const refs = checkComposeRefs(remote, parsed, MARKETPLACE_OFFICIAL_URL_DEFAULT);
   findings.push(...refs.findings);
   if (opts.network !== undefined) {
-    const pinned = refs.pinned;
-    const problems = await checkBootstrapNetwork(parsed, opts.network, {
-      contexts: pinned,
-      ...(opts.haproxyFile !== undefined && {
-        haproxy: {
-          file: opts.haproxyFile,
-          bytes: new Uint8Array(await readFile(opts.haproxyFile)),
-        },
-      }),
-    });
-    for (const p of problems) {
-      if (p.file !== undefined) {
-        findings.push({ file: p.file, line: p.line ?? 1, rule: p.rule, message: p.message });
-        continue;
-      }
-      findings.push(at(p.entry === undefined ? 1 : lineOf(text, p.entry), p.rule, p.message));
-    }
+    await checkBootstrapNetworkEntries(
+      parsed,
+      opts.network,
+      opts.haproxyFile,
+      refs.pinned,
+      text,
+      at,
+      findings,
+    );
   }
   if (rewritten && findings.length === 0) {
     await writeFile(manifestFile, `${JSON.stringify(raw, null, 2)}\n`);

@@ -187,6 +187,61 @@ export function sizeBranchFindings(p: ParsedFile): Finding[] {
     go(root, true);
     return names;
   };
+  const checkDestructure = (n: Node) => {
+    const init = n.init as Node | null;
+    if (init?.type !== "Identifier") return;
+    const from = init.name as string;
+    let names: Set<string> | undefined;
+    if (WINDOW_GLOBALS.has(from)) names = WINDOW_READS;
+    else if (namespaces.has(from)) names = SIZE_NAMES;
+    if (!names) return;
+    for (const prop of (n.id as Node).properties as Node[]) {
+      const k = propKey(prop);
+      if (k && names.has(k)) flag(prop, `\`${from}.${k}\``);
+    }
+  };
+  const checkMember = (n: Node) => {
+    const obj = n.object as Node;
+    const prop = n.property as Node;
+    let name: string | undefined;
+    if (!n.computed) name = prop.name as string | undefined;
+    else if (prop.type === "Literal") name = prop.value as string;
+    if (!name || obj.type !== "Identifier") return;
+    const objName = obj.name as string;
+    if (
+      (WINDOW_READS.has(name) && WINDOW_GLOBALS.has(objName)) ||
+      (SIZE_NAMES.has(name) && namespaces.has(objName))
+    ) {
+      flag(n, `\`${objName}.${name}\``);
+    }
+  };
+  const checkWindowIdentifier = (
+    n: Node,
+    parent: Node | null,
+    key: string,
+    scopes: Set<string>[],
+  ) => {
+    const name = n.name as string;
+    if (!WINDOW_READS.has(name) || scopes.some((s) => s.has(name))) return;
+    // a property name or an object key is not a read of the global
+    if (parent?.type === "MemberExpression" && key === "property" && !parent.computed) return;
+    if (key === "key" && !parent?.computed && KEY_PARENTS.has(parent?.type ?? "")) return;
+    // a type position (`typeof innerWidth`, an interface member) reads nothing at runtime
+    if (parent?.type === "TSTypeQuery") return;
+    flag(n, `\`${name}\``);
+  };
+  const visitChildren = (n: Node, inner: Set<string>[]) => {
+    for (const [k, v] of Object.entries(n)) {
+      if (k === "type" || k === "start" || k === "end" || typeof v !== "object" || v === null) {
+        continue;
+      }
+      for (const c of Array.isArray(v) ? v : [v]) {
+        if (c && typeof c === "object" && typeof (c as Node).type === "string") {
+          visit(c as Node, n, k, inner);
+        }
+      }
+    }
+  };
   const visit = (n: Node, parent: Node | null, key: string, scopes: Set<string>[]): void => {
     if (n.type === "ImportSpecifier" || n.type === "ExportSpecifier") {
       const imported = (n.type === "ImportSpecifier" ? n.imported : n.local) as Node;
@@ -195,54 +250,15 @@ export function sizeBranchFindings(p: ParsedFile): Finding[] {
       return;
     }
     if (n.type === "Identifier") {
-      const name = n.name as string;
-      if (!WINDOW_READS.has(name) || scopes.some((s) => s.has(name))) return;
-      // a property name or an object key is not a read of the global
-      if (parent?.type === "MemberExpression" && key === "property" && !parent.computed) return;
-      if (key === "key" && !parent?.computed && KEY_PARENTS.has(parent?.type ?? "")) return;
-      // a type position (`typeof innerWidth`, an interface member) reads nothing at runtime
-      if (parent?.type === "TSTypeQuery") return;
-      flag(n, `\`${name}\``);
+      checkWindowIdentifier(n, parent, key, scopes);
       return;
     }
     if (n.type === "VariableDeclarator" && (n.id as Node).type === "ObjectPattern") {
-      const init = n.init as Node | null;
-      if (init?.type === "Identifier") {
-        const from = init.name as string;
-        const names = WINDOW_GLOBALS.has(from)
-          ? WINDOW_READS
-          : namespaces.has(from)
-            ? SIZE_NAMES
-            : undefined;
-        for (const prop of (n.id as Node).properties as Node[]) {
-          const k = propKey(prop);
-          if (names && k && names.has(k)) flag(prop, `\`${from}.${k}\``);
-        }
-      }
+      checkDestructure(n);
     }
-    if (n.type === "MemberExpression") {
-      const obj = n.object as Node;
-      const prop = n.property as Node;
-      const name = n.computed
-        ? prop.type === "Literal"
-          ? (prop.value as string)
-          : undefined
-        : (prop.name as string | undefined);
-      if (name && obj.type === "Identifier") {
-        if (WINDOW_READS.has(name) && WINDOW_GLOBALS.has(obj.name as string))
-          flag(n, `\`${obj.name as string}.${name}\``);
-        else if (SIZE_NAMES.has(name) && namespaces.has(obj.name as string))
-          flag(n, `\`${obj.name as string}.${name}\``);
-      }
-    }
+    if (n.type === "MemberExpression") checkMember(n);
     const inner = isFn(n) ? [...scopes, scopeOf(n)] : scopes;
-    for (const [k, v] of Object.entries(n)) {
-      if (k === "type" || k === "start" || k === "end" || typeof v !== "object" || v === null)
-        continue;
-      for (const c of Array.isArray(v) ? v : [v])
-        if (c && typeof c === "object" && typeof (c as Node).type === "string")
-          visit(c as Node, n, k, inner);
-    }
+    visitChildren(n, inner);
   };
   visit(p.program, null, "", [scopeOf(p.program)]);
   return out;
@@ -455,6 +471,27 @@ class FilterScan {
     return found;
   }
 
+  private holdsIdentifier(n: Node, fi: FileInfo, seen: Set<string>): boolean {
+    const b = fi.bindings.get(n.name as string);
+    const key = `${fi.p.file}#${n.name as string}`;
+    if (!b || seen.has(key)) return false;
+    seen.add(key);
+    if (b.pick === "filters" && b.init.type === "CallExpression") {
+      return this.hookFilters(b.init, fi, seen);
+    }
+    return b.pick ? false : this.holds(b.init, fi, seen);
+  }
+
+  private holdsMember(n: Node, fi: FileInfo, seen: Set<string>): boolean {
+    const obj = n.object as Node;
+    const prop = n.property as Node;
+    if (obj.type === "Identifier" && !n.computed && prop.name === "filters") {
+      const b = fi.bindings.get(obj.name as string);
+      if (b?.init.type === "CallExpression" && !b.pick) return this.hookFilters(b.init, fi, seen);
+    }
+    return this.holds(obj, fi, seen);
+  }
+
   /** Does the value hold a Segmented / Tabs, directly or through a const, a hook or JSX? */
   holds(node: unknown, fi: FileInfo, seen: Set<string> = new Set()): boolean {
     if (typeof node !== "object" || node === null) return false;
@@ -464,21 +501,9 @@ class FilterScan {
       const name = jsxName((n as Node).openingElement as Node);
       if (name && SCOPE_CONTROLS.has(name)) return true;
     } else if (n.type === "Identifier") {
-      const b = fi.bindings.get(n.name as string);
-      const key = `${fi.p.file}#${n.name as string}`;
-      if (!b || seen.has(key)) return false;
-      seen.add(key);
-      if (b.pick === "filters" && b.init.type === "CallExpression")
-        return this.hookFilters(b.init, fi, seen);
-      return b.pick ? false : this.holds(b.init, fi, seen);
+      return this.holdsIdentifier(n, fi, seen);
     } else if (n.type === "MemberExpression") {
-      const obj = n.object as Node;
-      const prop = n.property as Node;
-      if (obj.type === "Identifier" && !n.computed && prop.name === "filters") {
-        const b = fi.bindings.get(obj.name as string);
-        if (b?.init.type === "CallExpression" && !b.pick) return this.hookFilters(b.init, fi, seen);
-      }
-      return this.holds(obj, fi, seen);
+      return this.holdsMember(n, fi, seen);
     }
     for (const [k, v] of Object.entries(n)) {
       if (k === "type" || k === "start" || k === "end") continue;

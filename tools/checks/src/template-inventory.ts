@@ -145,6 +145,64 @@ function jsxName(n: Node): string | undefined {
   return name.type === "JSXIdentifier" ? (name.name as string) : undefined;
 }
 
+interface PageScanState {
+  templates: Set<string>;
+  tabs: number;
+  dataTables: number;
+  segmented: boolean;
+  hasFilters: boolean;
+  variant?: InventoryRow["variant"];
+}
+
+function scanListPageAttributes(attrs: Node[], state: PageScanState): void {
+  for (const a of attrs) {
+    const an = a.type === "JSXAttribute" ? (a.name as Node).name : undefined;
+    const v = a.value as Node | null;
+    if (an === "variant" && v?.type === "Literal" && VARIANTS.has(v.value as string)) {
+      state.variant ??= v.value as InventoryRow["variant"];
+    }
+    if (an === "filters") state.hasFilters = true;
+  }
+}
+
+function scanPageNode(n: Node, isOwnFile: boolean, state: PageScanState): void {
+  if (n.type === "JSXOpeningElement") {
+    const name = jsxName(n);
+    if (!name) return;
+    // StatusPage drawn by shared components (ErrorFrame, NoAccess, ...) is counted with
+    // the routes that use them (spec §6): only the page or its view draws it for the row.
+    if (TEMPLATES.has(name) && (name !== "StatusPage" || isOwnFile)) state.templates.add(name);
+    if (name === "Tabs") state.tabs++;
+    if (name === "Segmented") state.segmented = true;
+    if (name === "DataTable") state.dataTables++;
+    if (name === "ListPage") scanListPageAttributes(n.attributes as Node[], state);
+    return;
+  }
+  if (n.type !== "Property") return;
+  const keyName = (n.key as Node).name;
+  // `const common = { variant: "cards", filters }` spread onto ListPage
+  if (keyName === "variant") {
+    const v = n.value as Node;
+    const lit = v.type === "TSAsExpression" ? (v.expression as Node) : v;
+    if (lit.type === "Literal" && VARIANTS.has(lit.value as string)) {
+      state.variant ??= lit.value as InventoryRow["variant"];
+    }
+  }
+  if (keyName === "filters") state.hasFilters = true;
+}
+
+function filtersKindOf(segmented: boolean, tabs: number): NonNullable<InventoryRow["filtersKind"]> {
+  if (segmented) return "segmented";
+  if (tabs > 0) return "tabs";
+  return "fields";
+}
+
+function compareRoutes(a: InventoryRow, b: InventoryRow): number {
+  if (a.route < b.route) return -1;
+  if (a.route > b.route) return 1;
+  return 0;
+}
+
 export function inventoryTemplates(appDir: string): InventoryRow[] {
   const srcDir = appDir;
   const appRoot = join(appDir, "app");
@@ -152,60 +210,34 @@ export function inventoryTemplates(appDir: string): InventoryRow[] {
   const rows: InventoryRow[] = [];
   for (const page of listPages(appRoot)) {
     const { route, auth } = routeOf(appRoot, page);
-    const templates = new Set<string>();
-    let tabs = 0;
-    let dataTables = 0;
-    let segmented = false;
-    let hasFilters = false;
-    let variant: InventoryRow["variant"];
+    const state: PageScanState = {
+      templates: new Set<string>(),
+      tabs: 0,
+      dataTables: 0,
+      segmented: false,
+      hasFilters: false,
+    };
     const own = (f: string) => dirname(f) === dirname(page);
     for (const file of filesOf(page, srcDir)) {
       const p = parse(file);
       if (!p) continue;
-      walk(p.program, (n) => {
-        if (n.type === "JSXOpeningElement") {
-          const name = jsxName(n);
-          if (!name) return;
-          // StatusPage drawn by shared components (ErrorFrame, NoAccess, ...) is counted with
-          // the routes that use them (spec §6): only the page or its view draws it for the row.
-          if (TEMPLATES.has(name) && (name !== "StatusPage" || own(file))) templates.add(name);
-          if (name === "Tabs") tabs++;
-          if (name === "Segmented") segmented = true;
-          if (name === "DataTable") dataTables++;
-          if (name === "ListPage") {
-            for (const a of n.attributes as Node[]) {
-              const an = a.type === "JSXAttribute" ? (a.name as Node).name : undefined;
-              const v = a.value as Node | null;
-              if (an === "variant" && v?.type === "Literal" && VARIANTS.has(v.value as string))
-                variant ??= v.value as InventoryRow["variant"];
-              if (an === "filters") hasFilters = true;
-            }
-          }
-        }
-        // `const common = { variant: "cards", filters }` spread onto ListPage
-        if (n.type === "Property" && (n.key as Node).name === "variant") {
-          const v = n.value as Node;
-          const lit = v.type === "TSAsExpression" ? (v.expression as Node) : v;
-          if (lit.type === "Literal" && VARIANTS.has(lit.value as string))
-            variant ??= lit.value as InventoryRow["variant"];
-        }
-        if (n.type === "Property" && (n.key as Node).name === "filters") hasFilters = true;
-      });
+      const isOwnFile = own(file);
+      walk(p.program, (n) => scanPageNode(n, isOwnFile, state));
     }
     const row: InventoryRow = {
       route,
-      templates: [...templates].sort(),
-      tabs,
-      dataTables,
+      templates: [...state.templates].sort(),
+      tabs: state.tabs,
+      dataTables: state.dataTables,
       audience: audienceOf(route, auth, prefixes),
     };
-    if (templates.has("ListPage")) {
-      if (variant) row.variant = variant;
-      if (hasFilters) row.filtersKind = segmented ? "segmented" : tabs > 0 ? "tabs" : "fields";
+    if (state.templates.has("ListPage")) {
+      if (state.variant) row.variant = state.variant;
+      if (state.hasFilters) row.filtersKind = filtersKindOf(state.segmented, state.tabs);
     }
     rows.push(row);
   }
-  return rows.sort((a, b) => (a.route < b.route ? -1 : a.route > b.route ? 1 : 0));
+  return rows.sort(compareRoutes);
 }
 
 function audienceOf(route: string, auth: boolean, desktopOnly: string[]): InventoryRow["audience"] {

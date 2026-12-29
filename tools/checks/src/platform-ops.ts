@@ -177,14 +177,12 @@ function authzOf(decorators: Node[]): Authz | undefined {
   return undefined;
 }
 
-const describeAuthz = (a: Authz | undefined): string =>
-  a === undefined
-    ? "none"
-    : a.kind === "org"
-      ? `orgAction ${a.action}`
-      : a.kind === "super"
-        ? "superAdmin"
-        : "public";
+function describeAuthz(a: Authz | undefined): string {
+  if (a === undefined) return "none";
+  if (a.kind === "org") return `orgAction ${a.action}`;
+  if (a.kind === "super") return "superAdmin";
+  return "public";
+}
 
 /** The `@Controller` prefix; `null` when it is not a string literal, `undefined` for a non-controller. */
 function controllerPrefix(cls: Node): string | null | undefined {
@@ -267,6 +265,32 @@ function readMirrors(n: Node | undefined): string[] | undefined {
   return out;
 }
 
+function checkOpHandoff(
+  obj: Node,
+  id: string,
+  description: string | undefined,
+  add: (rule: string, message: string) => void,
+): void {
+  const sends = description !== undefined && sendsPersonToWeb(description);
+  const noHandoff = prop(obj, "noHandoff");
+  const noHandoffReason = stringValue(noHandoff?.value);
+  if (noHandoff !== undefined && (noHandoffReason === undefined || noHandoffReason.trim() === "")) {
+    add("platform-op-handoff", `${id}: \`noHandoff\` needs a non-empty string literal reason`);
+  } else if (noHandoff !== undefined && prop(obj, "handoff")) {
+    add("platform-op-handoff", `${id}: defines both \`handoff\` and \`noHandoff\`: keep one`);
+  } else if (noHandoff !== undefined && !sends) {
+    add(
+      "platform-op-handoff",
+      `${id}: stale \`noHandoff\`: the description no longer sends the person to the web, remove it`,
+    );
+  } else if (noHandoff === undefined && sends && !prop(obj, "handoff")) {
+    add(
+      "platform-op-handoff",
+      `${id}: the description sends the person to decide on the web, so the operation must define \`handoff\` (the link card), or \`noHandoff: "<reason>"\` when no web page shows it`,
+    );
+  }
+}
+
 function readOps(p: ParsedFile, out: Finding[]): Op[] {
   const ops: Op[] = [];
   walk(p.program, (n) => {
@@ -307,27 +331,7 @@ function readOps(p: ParsedFile, out: Finding[]): Op[] {
         `${id}: a write (confirm \`${confirm ?? "?"}\`) needs a \`summary\``,
       );
     }
-    const sends = description !== undefined && sendsPersonToWeb(description);
-    const noHandoff = prop(obj, "noHandoff");
-    const noHandoffReason = stringValue(noHandoff?.value);
-    if (
-      noHandoff !== undefined &&
-      (noHandoffReason === undefined || noHandoffReason.trim() === "")
-    ) {
-      add("platform-op-handoff", `${id}: \`noHandoff\` needs a non-empty string literal reason`);
-    } else if (noHandoff !== undefined && prop(obj, "handoff")) {
-      add("platform-op-handoff", `${id}: defines both \`handoff\` and \`noHandoff\`: keep one`);
-    } else if (noHandoff !== undefined && !sends) {
-      add(
-        "platform-op-handoff",
-        `${id}: stale \`noHandoff\`: the description no longer sends the person to the web, remove it`,
-      );
-    } else if (noHandoff === undefined && sends && !prop(obj, "handoff")) {
-      add(
-        "platform-op-handoff",
-        `${id}: the description sends the person to decide on the web, so the operation must define \`handoff\` (the link card), or \`noHandoff: "<reason>"\` when no web page shows it`,
-      );
-    }
+    checkOpHandoff(obj, id, description, add);
     const errors = prop(obj, "errors");
     if (errors) {
       for (const problem of errorProblems(errors.value as Node))
@@ -348,6 +352,23 @@ function readOps(p: ParsedFile, out: Finding[]): Op[] {
 const ROLE_KEYS = new Set(["superAdmin", "orgAdmin", "member"]);
 const nonEmpty = (n: Node | undefined): boolean => (stringValue(n)?.trim() ?? "") !== "";
 
+function checkRoleKeyedNext(next: Node, label: string, out: string[]): void {
+  const keys: string[] = [];
+  for (const q of next.properties as Node[]) {
+    const k = q.type === "Property" ? (nameOf(q.key) ?? stringValue(q.key)) : undefined;
+    if (k === undefined || !ROLE_KEYS.has(k) || !nonEmpty(q.value as Node)) {
+      out.push(
+        `${label}: a role-keyed \`next\` takes only superAdmin / orgAdmin / member, each a non-empty string literal`,
+      );
+      continue;
+    }
+    keys.push(k);
+  }
+  if (!keys.includes("orgAdmin") && !keys.includes("member")) {
+    out.push(`${label}: a role-keyed \`next\` needs an orgAdmin or member step`);
+  }
+}
+
 /** What is wrong with an operation's `errors` literal (rule `platform-op-errors`). */
 function errorProblems(n: Node): string[] {
   if (n.type !== "ArrayExpression") {
@@ -366,20 +387,7 @@ function errorProblems(n: Node): string[] {
     if (next === undefined) {
       out.push(`${label} has no \`next\`: say what to do next`);
     } else if (next.type === "ObjectExpression") {
-      const keys: string[] = [];
-      for (const q of next.properties as Node[]) {
-        const k = q.type === "Property" ? (nameOf(q.key) ?? stringValue(q.key)) : undefined;
-        if (k === undefined || !ROLE_KEYS.has(k) || !nonEmpty(q.value as Node)) {
-          out.push(
-            `${label}: a role-keyed \`next\` takes only superAdmin / orgAdmin / member, each a non-empty string literal`,
-          );
-          continue;
-        }
-        keys.push(k);
-      }
-      if (!keys.includes("orgAdmin") && !keys.includes("member")) {
-        out.push(`${label}: a role-keyed \`next\` needs an orgAdmin or member step`);
-      }
+      checkRoleKeyedNext(next, label, out);
     } else if (!nonEmpty(next)) {
       out.push(`${label}: \`next\` must be a non-empty string literal or a role-keyed object`);
     }
@@ -484,6 +492,131 @@ export function kernelRoutes(root: string): Set<string> {
   return keys;
 }
 
+function checkMirroredOp(
+  op: Op,
+  routes: Map<string, Route>,
+  rank: (a: Authz | undefined) => number | undefined,
+  mirrored: Map<string, string>,
+  out: Finding[],
+): void {
+  for (const m of op.mirrors ?? []) {
+    if (!mirrored.has(m)) mirrored.set(m, op.id);
+    const route = routes.get(m);
+    if (!route) {
+      out.push({
+        file: op.file,
+        line: op.line,
+        rule: "platform-op-orphan",
+        message: `${op.id}: operation mirrors a route that does not exist: \`${m}\``,
+      });
+      continue;
+    }
+    if (route.sessionOnly) {
+      out.push({
+        file: op.file,
+        line: op.line,
+        rule: "platform-op-session-only",
+        message: `${op.id}: \`${m}\` is @SessionOnly (a web session only): exclude it as human-only or secret, never mirror it`,
+      });
+    }
+    if (!op.authz || describeAuthz(op.authz) === describeAuthz(route.authz)) continue;
+    // a route for any signed-in person (`/me/…`, no decorator): the operation may ask more, since
+    // every run's actor is a member of the conversation's org
+    if (route.authz === undefined) continue;
+    let ok = false;
+    if (op.serviceEnforced) {
+      const a = rank(op.authz);
+      const b = rank(route.authz);
+      ok = a !== undefined && b !== undefined && a >= b;
+    }
+    if (!ok) {
+      out.push({
+        file: op.file,
+        line: op.line,
+        rule: "platform-op-authz",
+        message: `${op.id}: authz is ${describeAuthz(op.authz)} but \`${m}\` requires ${describeAuthz(route.authz)}${
+          op.serviceEnforced
+            ? " (service-enforced needs a role at least the route's)"
+            : ' (use `authzNote: "service-enforced"` only when the service enforces a higher role)'
+        }`,
+      });
+    }
+  }
+}
+
+function checkExclusionEntry(
+  e: Exclusion,
+  routes: Map<string, Route>,
+  mirrored: Map<string, string>,
+  out: Finding[],
+): void {
+  const at = { file: e.file, line: e.line };
+  const by = mirrored.get(e.route);
+  if (by !== undefined) {
+    out.push({
+      ...at,
+      rule: "platform-op-double",
+      message: `\`${e.route}\` is mirrored by ${by} and excluded too: remove the exclusion`,
+    });
+  }
+  const route = routes.get(e.route);
+  if (!route) {
+    out.push({
+      ...at,
+      rule: "platform-op-orphan",
+      message: `exclusion names a route that does not exist: \`${e.route}\``,
+    });
+  }
+  if (
+    e.category === "human-only" &&
+    route &&
+    (!route.sessionOnly || route.authz?.kind === "public")
+  ) {
+    out.push({
+      ...at,
+      rule: "platform-op-human-only",
+      message: `\`${e.route}\` is human-only and requires @SessionOnly()`,
+    });
+  }
+  if (route?.sessionOnly && !SESSION_ONLY_CATEGORIES.has(e.category ?? "")) {
+    out.push({
+      ...at,
+      rule: "platform-op-session-only",
+      message: `\`${e.route}\` is @SessionOnly (a web session only): its category must be human-only or secret, not \`${e.category ?? "none"}\``,
+    });
+  }
+  if (e.reason === undefined || e.reason.trim() === "") {
+    out.push({
+      ...at,
+      rule: "platform-op-exclusion-reason",
+      message: `\`${e.route}\` has no reason`,
+    });
+  }
+  const uploadish = UPLOAD_WORDS.test(`${e.category ?? ""} ${e.reason ?? ""}`);
+  if (FILE_UPLOAD_ROUTES.has(e.route)) {
+    if (e.category !== "internal" || !(e.reason ?? "").toLowerCase().includes(ATTACHMENT_REASON)) {
+      out.push({
+        ...at,
+        rule: "platform-op-upload",
+        message: `\`${e.route}\` is a file upload route: it must be \`internal\` with a reason naming "${ATTACHMENT_REASON}"`,
+      });
+    }
+  } else if (uploadish || (e.category === "transport" && UPLOAD_PATH.test(e.route))) {
+    out.push({
+      ...at,
+      rule: "platform-op-upload",
+      message: `\`${e.route}\`: "upload" is no reason to exclude a route (files reach operations as file references): add its operation, or state the real reason (the person must be the actor, or nothing an agent acts on)`,
+    });
+  }
+  if (e.category === "later") {
+    out.push({
+      ...at,
+      rule: "platform-op-later",
+      message: `\`${e.route}\` is excluded as \`later\`: add its operation, or exclude it for good (human-only / secret / transport / internal) with the reason`,
+    });
+  }
+}
+
 export function checkPlatformOps(root: string): Finding[] {
   const out: Finding[] = [];
   const src = join(root, KERNEL_SRC);
@@ -519,124 +652,12 @@ export function checkPlatformOps(root: string): Finding[] {
   };
 
   const mirrored = new Map<string, string>();
-  for (const op of ops) {
-    for (const m of op.mirrors ?? []) {
-      if (!mirrored.has(m)) mirrored.set(m, op.id);
-      const route = routes.get(m);
-      if (!route) {
-        out.push({
-          file: op.file,
-          line: op.line,
-          rule: "platform-op-orphan",
-          message: `${op.id}: operation mirrors a route that does not exist: \`${m}\``,
-        });
-        continue;
-      }
-      if (route.sessionOnly) {
-        out.push({
-          file: op.file,
-          line: op.line,
-          rule: "platform-op-session-only",
-          message: `${op.id}: \`${m}\` is @SessionOnly (a web session only): exclude it as human-only or secret, never mirror it`,
-        });
-      }
-      if (!op.authz) continue;
-      const same = describeAuthz(op.authz) === describeAuthz(route.authz);
-      if (same) continue;
-      // a route for any signed-in person (`/me/…`, no decorator): the operation may ask more, since
-      // every run's actor is a member of the conversation's org
-      if (route.authz === undefined) continue;
-      let ok = false;
-      if (op.serviceEnforced) {
-        const a = rank(op.authz);
-        const b = rank(route.authz);
-        ok = a !== undefined && b !== undefined && a >= b;
-      }
-      if (!ok) {
-        out.push({
-          file: op.file,
-          line: op.line,
-          rule: "platform-op-authz",
-          message: `${op.id}: authz is ${describeAuthz(op.authz)} but \`${m}\` requires ${describeAuthz(route.authz)}${
-            op.serviceEnforced
-              ? " (service-enforced needs a role at least the route's)"
-              : ' (use `authzNote: "service-enforced"` only when the service enforces a higher role)'
-          }`,
-        });
-      }
-    }
-  }
+  for (const op of ops) checkMirroredOp(op, routes, rank, mirrored, out);
 
   const excluded = new Set<string>();
   for (const e of exclusions) {
     excluded.add(e.route);
-    const at = { file: e.file, line: e.line };
-    const by = mirrored.get(e.route);
-    if (by !== undefined) {
-      out.push({
-        ...at,
-        rule: "platform-op-double",
-        message: `\`${e.route}\` is mirrored by ${by} and excluded too: remove the exclusion`,
-      });
-    }
-    if (!routes.has(e.route)) {
-      out.push({
-        ...at,
-        rule: "platform-op-orphan",
-        message: `exclusion names a route that does not exist: \`${e.route}\``,
-      });
-    }
-    if (
-      e.category === "human-only" &&
-      routes.has(e.route) &&
-      (!routes.get(e.route)?.sessionOnly || routes.get(e.route)?.authz?.kind === "public")
-    ) {
-      out.push({
-        ...at,
-        rule: "platform-op-human-only",
-        message: `\`${e.route}\` is human-only and requires @SessionOnly()`,
-      });
-    }
-    if (routes.get(e.route)?.sessionOnly && !SESSION_ONLY_CATEGORIES.has(e.category ?? "")) {
-      out.push({
-        ...at,
-        rule: "platform-op-session-only",
-        message: `\`${e.route}\` is @SessionOnly (a web session only): its category must be human-only or secret, not \`${e.category ?? "none"}\``,
-      });
-    }
-    if (e.reason === undefined || e.reason.trim() === "") {
-      out.push({
-        ...at,
-        rule: "platform-op-exclusion-reason",
-        message: `\`${e.route}\` has no reason`,
-      });
-    }
-    const uploadish = UPLOAD_WORDS.test(`${e.category ?? ""} ${e.reason ?? ""}`);
-    if (FILE_UPLOAD_ROUTES.has(e.route)) {
-      if (
-        e.category !== "internal" ||
-        !(e.reason ?? "").toLowerCase().includes(ATTACHMENT_REASON)
-      ) {
-        out.push({
-          ...at,
-          rule: "platform-op-upload",
-          message: `\`${e.route}\` is a file upload route: it must be \`internal\` with a reason naming "${ATTACHMENT_REASON}"`,
-        });
-      }
-    } else if (uploadish || (e.category === "transport" && UPLOAD_PATH.test(e.route))) {
-      out.push({
-        ...at,
-        rule: "platform-op-upload",
-        message: `\`${e.route}\`: "upload" is no reason to exclude a route (files reach operations as file references): add its operation, or state the real reason (the person must be the actor, or nothing an agent acts on)`,
-      });
-    }
-    if (e.category === "later") {
-      out.push({
-        ...at,
-        rule: "platform-op-later",
-        message: `\`${e.route}\` is excluded as \`later\`: add its operation, or exclude it for good (human-only / secret / transport / internal) with the reason`,
-      });
-    }
+    checkExclusionEntry(e, routes, mirrored, out);
   }
 
   for (const r of routes.values()) {
