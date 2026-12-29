@@ -40,7 +40,7 @@ import {
   requireTakeover,
 } from "../../src/device-access/host-decisions.js";
 import { HostServiceGate } from "../../src/device-access/host-gate.js";
-import { hostPlan } from "../../src/device-access/host-intents.js";
+import { HostIntents, hostPlan } from "../../src/device-access/host-intents.js";
 import { HostPlacements } from "../../src/device-access/host-placements.js";
 import {
   hostServicesStopJobId,
@@ -69,6 +69,8 @@ import {
   TransactionHost,
 } from "../../src/infra/database/transaction-host.js";
 import { OutboxService } from "../../src/infra/outbox/outbox.service.js";
+import { acctTopic } from "../../src/invalidation/hints.js";
+import { InvalidationHints } from "../../src/invalidation/invalidation-hints.js";
 import { createLogger } from "../../src/log.js";
 import { MAINTENANCE_QUEUE_NAME } from "../../src/runtime/maintenance-queue.js";
 import { accountAuthority, WORKER_AUTHORITY } from "../../src/sandbox/device-call-authority.js";
@@ -938,6 +940,48 @@ describe("host device services", () => {
     return { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews };
   }
 
+  it.each([true, false])(
+    "refreshes only the owner's conversations on committed first review and decision (allow=%s)",
+    async (allow) => {
+      const { me, deviceId, ensure, reviews } = await localStart();
+      const who = { orgId, accountId: me.accountId, deviceId };
+      const intents = scoped(k.app.get(HostIntents));
+      const publish = vi.spyOn(k.app.get(InvalidationHints), "publish");
+      const changes = () =>
+        publish.mock.calls.filter(([, hint]) => hint.kind === "conversation-state");
+      const expected = [[acctTopic(me.accountId)], { kind: "conversation-state" }];
+
+      await expect(ensure(person(me, deviceId))).rejects.toMatchObject({
+        code: "host_consent_missing",
+      });
+      const [setup] = (await intents.list(who)).pending;
+      if (!setup) throw Error("Missing setup review");
+      await intents.decide(who, setup.intentId, false);
+      expect(changes()).toEqual([]);
+
+      await expect(ensure()).rejects.toMatchObject({ startReviewRequested: true });
+      expect(changes()).toEqual([expected]);
+      const [review] = await reviews();
+      if (!review) throw Error("Missing first review");
+      await expect(ensure()).rejects.toMatchObject({ code: "host_consent_missing" });
+      expect(changes()).toEqual([expected]);
+
+      const rollback = Error("rollback decision");
+      await expect(
+        inOrg(() =>
+          k.app.get(TransactionHost).run(async () => {
+            await intents.decide(who, review.id, allow);
+            expect(changes()).toEqual([expected]);
+            throw rollback;
+          }),
+        ),
+      ).rejects.toBe(rollback);
+      expect(changes()).toEqual([expected]);
+      await intents.decide(who, review.id, allow);
+      expect(changes()).toEqual([expected, expected]);
+    },
+  );
+
   it("signals only creation of the exact first start review, even with an unrelated setup review", async () => {
     const { me, deviceId, machineId, conversationId, messageId, scope, ensure, reviews } =
       await localStart();
@@ -1088,6 +1132,7 @@ describe("host device services", () => {
     const { ensure, reviews, conversationId } = await localStart();
     const outbox = k.app.get(OutboxService);
     const add = outbox.add.bind(outbox);
+    const publish = vi.spyOn(k.app.get(InvalidationHints), "publish");
     const rollback = Error("expiry failed");
     vi.spyOn(outbox, "add").mockImplementation(async (job) => {
       const added = await add(job);
@@ -1095,6 +1140,7 @@ describe("host device services", () => {
       return added;
     });
     await expect(ensure()).rejects.toBe(rollback);
+    expect(publish).not.toHaveBeenCalledWith(expect.anything(), { kind: "conversation-state" });
     expect(await reviews()).toEqual([]);
   });
 
