@@ -92,15 +92,16 @@ function useRecordedCost(): (cost: UsageCost | null) => string {
 }
 
 /** Only opened spans create history entries. Browsing or closing keeps the active row. */
-export function useTrajectorySpan() {
+export function useTrajectorySpan(sources: ReadonlyMap<string, SpanSource>) {
   const hash = useHashItem("span");
+  const id = hash.id !== null && sources.has(hash.id) ? hash.id : null;
   const [cursor, navigate] = useState<string | null>(null);
   const close = () => {
     // A deep link can open a span before the user has moved through the tree.
-    if (hash.id !== null) navigate(hash.id);
+    if (id !== null) navigate(id);
     hash.close();
   };
-  return { ...hash, close, navigate, selected: hash.id ?? cursor };
+  return { open: hash.open, isOpen: id !== null, close, navigate, selected: id ?? cursor };
 }
 
 /** Header metrics cover the loaded runs. */

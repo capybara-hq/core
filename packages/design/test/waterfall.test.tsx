@@ -137,6 +137,37 @@ it("navigates without opening compact details, restores focus on return and sele
   expect(detail.textContent).toBe("s");
 });
 
+it("moves focus with the selected span across widths without stealing unrelated focus", async () => {
+  const user = userEvent.setup();
+  const { resize } = renderAtClass(
+    600,
+    <>
+      <button type="button">Other</button>
+      <Trace />
+    </>,
+  );
+  const tree = screen.getByRole("tree");
+  const detail = screen.getByRole("region", { name: "Details" });
+  tree.focus();
+  await user.keyboard("{ArrowDown}");
+  resize(599);
+  expect(document.activeElement).toBe(detail.closest(".cb-trace-detail"));
+  resize(600);
+  expect(document.activeElement).toBe(tree);
+  resize(599);
+  await user.keyboard("{Escape}");
+  expect(detail.textContent).toBe("");
+  expect(document.activeElement).toBe(tree);
+  resize(600);
+  await user.keyboard("{End}");
+  const other = screen.getByRole("button", { name: "Other" });
+  other.focus();
+  resize(599);
+  expect(document.activeElement).toBe(other);
+  resize(600);
+  expect(document.activeElement).toBe(other);
+});
+
 describe("SpanWaterfall", () => {
   it("tree 语义：每个 span 一行，层级、选中、状态与耗时", () => {
     const { container } = wrap(<Controlled />);

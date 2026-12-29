@@ -527,6 +527,30 @@ describe("轨迹详情（TracePage）", () => {
     },
   );
 
+  it("keeps compact keyboard navigation usable for an unknown span hash", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      matches: query === "not all and (min-width: 600px)",
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    window.history.replaceState(null, "", "/trajectories/c1#span=missing");
+    stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run()])) });
+    await renderRouteWithCache("/trajectories/c1", { ...NO_MEMBERS, ...lastStubRoutes() });
+    const tree = await screen.findByRole("tree");
+    const step = within(tree).getAllByRole("treeitem")[1];
+    tree.focus();
+    const user = userEvent.setup();
+    await user.keyboard("{ArrowDown}");
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
+    expect(window.location.hash).toBe("#span=missing");
+    await user.keyboard("{Enter}");
+    expect(decodeURIComponent(window.location.hash)).toBe(`#span=${step?.dataset.span}`);
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(tree);
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
+  });
+
   it("labels historical usage without a price", async () => {
     stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run({}, null)])) });
     const { container } = await renderRouteWithCache("/trajectories/c1", {

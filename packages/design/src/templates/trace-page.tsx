@@ -66,14 +66,25 @@ export function TracePage({
   const compact = useSizeClass() === "compact";
   const list = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLElement>(null);
-  const wasOpen = useRef(isOpen);
+  const previous = useRef({ compact, isOpen });
+  const hiddenFocus = useRef(false);
   useLayoutEffect(() => {
-    const changed = isOpen !== wasOpen.current;
-    wasOpen.current = isOpen;
-    if (!compact || !changed) return;
-    if (isOpen) {
+    const before = previous.current;
+    previous.current = { compact, isOpen };
+    const active = document.activeElement;
+    const lostFocus = hiddenFocus.current && active === document.body;
+    hiddenFocus.current = false;
+    const resized = before.compact !== compact && isOpen;
+    const listFocused = list.current?.contains(active) || lostFocus;
+    const detailFocused =
+      active === panel.current ||
+      panel.current?.querySelector(".cb-trace-back")?.contains(active) ||
+      lostFocus;
+    const opened = compact && isOpen && !before.isOpen;
+    const closed = compact && !isOpen && before.isOpen;
+    if (opened || (resized && compact && listFocused)) {
       panel.current?.focus();
-    } else {
+    } else if (closed || (resized && !compact && detailFocused)) {
       const tree = list.current?.querySelector<HTMLElement>('[role="tree"]');
       tree?.focus({ preventScroll: true });
       tree?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
@@ -90,7 +101,16 @@ export function TracePage({
         {loading && !known ? <LoadingStats count={loading.stats ?? LOADING_STATS} /> : null}
       </TemplateHead>
       <Body layout="single" width="content">
-        <div className="cb-trace" data-open={isOpen ? "true" : "false"}>
+        <div
+          className="cb-trace"
+          data-open={isOpen ? "true" : "false"}
+          onBlurCapture={(event) => {
+            // CSS may hide the focused pane before the media query subscription runs.
+            const pane = event.target.closest(".cb-trace-waterfall, .cb-trace-back");
+            hiddenFocus.current =
+              !event.relatedTarget && !!pane && getComputedStyle(pane).display === "none";
+          }}
+        >
           <div ref={list} className="cb-trace-waterfall">
             {loading ? <LoadingWaterfall rows={loading.spans ?? LOADING_SPANS} /> : waterfall}
           </div>
@@ -98,7 +118,7 @@ export function TracePage({
             ref={panel}
             className="cb-trace-detail"
             aria-label={compact && isOpen && onBack ? t("waterfall.detail") : undefined}
-            tabIndex={compact && isOpen ? -1 : undefined}
+            tabIndex={isOpen ? -1 : undefined}
             onKeyDown={(e) => {
               if (compact && isOpen && onBack && e.key === "Escape" && !e.defaultPrevented) {
                 e.preventDefault();

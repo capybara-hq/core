@@ -100,15 +100,15 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
   );
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState<string | null>(null);
-  // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
-  const hashSpan = useTrajectorySpan();
-  const selected = hashSpan.selected;
   const [adding, setAdding] = useState(false);
   const qc = useQueryClient();
 
   const runs = [...(earlier?.runs ?? []), ...first.runs];
   const next = earlier !== null ? earlier.next : (first.next ?? null);
   const { spans, sources } = indexTrajectory(runs, useSpanLabels());
+  // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
+  const hashSpan = useTrajectorySpan(sources);
+  const selected = hashSpan.selected;
   const lastRun = runs.at(-1);
   // Default to the latest run
   let selectedId: string | null = null;
@@ -154,7 +154,7 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
             ],
           }),
         }}
-        open={hashSpan.id !== null && sources.has(hashSpan.id)}
+        open={hashSpan.isOpen}
         onBack={hashSpan.close}
         waterfall={
           <Stack gap={0}>

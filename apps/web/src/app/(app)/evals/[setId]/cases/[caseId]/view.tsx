@@ -78,10 +78,10 @@ function CaseTrajectory({
   const tt = useTranslations("trajectories.detail");
   const runs = detail.trajectory;
   const { spans, sources } = indexTrajectory(runs, useSpanLabels());
-  const metrics = useTrajectoryMetrics(runs);
   // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
-  const hashSpan = useTrajectorySpan();
+  const hashSpan = useTrajectorySpan(sources);
   const selected = hashSpan.selected;
+  const metrics = useTrajectoryMetrics(runs);
   const own = `run:${detail.case.sourceRunId}`;
   let selectedId: string | null;
   if (selected !== null && sources.has(selected)) {
@@ -101,7 +101,7 @@ function CaseTrajectory({
         title: t("case.title", { title: detail.case.title }),
         metrics,
       }}
-      open={hashSpan.id !== null && sources.has(hashSpan.id)}
+      open={hashSpan.isOpen}
       onBack={hashSpan.close}
       waterfall={
         <Stack gap={0}>
