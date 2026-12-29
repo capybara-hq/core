@@ -2,6 +2,7 @@ import { useCallback, useRef } from "react";
 
 /** Within this many px of the bottom counts as "at the bottom": new content is followed. */
 const FOLLOW_SLACK = 48;
+const PROCESS_TRIGGER = '[data-part="process-head"] button[aria-expanded]';
 
 /** Whether the browser keeps the visible content still when content outside the viewport grows. */
 function nativeAnchoring(): boolean {
@@ -192,7 +193,15 @@ export function useFollowBottom<T extends HTMLElement>(
       following = gap() <= (reading ? 0 : FOLLOW_SLACK);
       if (following) setUnseen(false);
       fromTop = range() - gap();
-      if (reversed && !anchoring && !following) {
+      // WebKit can keep the focused summary as its native anchor even after the reader
+      // scrolls back to older messages. Track the visible row until focus moves on.
+      const readingAboveSummary =
+        reversed &&
+        !following &&
+        active?.matches(PROCESS_TRIGGER) &&
+        el.contains(active) &&
+        active.getBoundingClientRect().top >= el.getBoundingClientRect().bottom;
+      if (reversed && !following && (!anchoring || readingAboveSummary)) {
         anchor = topVisible(el);
         anchorAt = anchor === null ? 0 : offsetOf(anchor);
       } else anchor = null;
@@ -200,7 +209,7 @@ export function useFollowBottom<T extends HTMLElement>(
     const onGrow = () => {
       if (following) {
         el.scrollTop = reversed ? 0 : el.scrollHeight;
-      } else if (reversed && !anchoring) {
+      } else if (reversed && (!anchoring || anchor?.isConnected)) {
         // No scroll anchoring: a reversed container keeps the distance from the bottom, so growth
         // below would push what the reader looks at up while history prepended above leaves it
         // still. Keep the topmost visible item where it was; without layout, the distance from
@@ -225,6 +234,36 @@ export function useFollowBottom<T extends HTMLElement>(
       }
     };
     el.addEventListener("focusin", onOutputFocus);
+    const reveal = (action: Element) => {
+      const viewport = el.getBoundingClientRect();
+      const bounds = action.getBoundingClientRect();
+      const style = getComputedStyle(el);
+      const top = viewport.top + (Number.parseFloat(style.scrollPaddingTop) || 0);
+      const bottom = viewport.bottom - (Number.parseFloat(style.scrollPaddingBottom) || 0);
+      if (bounds.top < top || bounds.bottom > bottom) {
+        el.scrollTop += (bounds.top + bounds.bottom - top - bottom) / 2;
+        remember();
+      }
+    };
+    // A reversed thread grows upwards. Reveal the keyboard trigger after its own toggle
+    // settles, without pinning it during later streaming updates or pointer interaction.
+    let frame = 0;
+    const onToggle = (event: MouseEvent) => {
+      if (event.detail !== 0 || !(event.target instanceof Element)) return;
+      const trigger = event.target.closest(PROCESS_TRIGGER);
+      if (!trigger || trigger !== el.ownerDocument.activeElement) return;
+      const before = trigger.getAttribute("aria-expanded");
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (
+          el.contains(trigger) &&
+          trigger === el.ownerDocument.activeElement &&
+          trigger.getAttribute("aria-expanded") !== before
+        )
+          reveal(trigger);
+      });
+    };
+    el.addEventListener("click", onToggle, true);
     const mutations = new MutationObserver(onGrow);
     mutations.observe(el, { childList: true, subtree: true, characterData: true });
     // The viewport getting shorter (window resize, a taller composer) and the content growing
@@ -243,15 +282,7 @@ export function useFollowBottom<T extends HTMLElement>(
               !entries.some((entry) => entry.target === el)
             )
               return;
-            const viewport = el.getBoundingClientRect();
-            const bounds = action.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            const top = viewport.top + (Number.parseFloat(style.scrollPaddingTop) || 0);
-            const bottom = viewport.bottom - (Number.parseFloat(style.scrollPaddingBottom) || 0);
-            if (bounds.top < top || bounds.bottom > bottom) {
-              el.scrollTop += (bounds.top + bounds.bottom - top - bottom) / 2;
-              remember();
-            }
+            reveal(action);
           });
     resize?.observe(el);
     if (el.firstElementChild) resize?.observe(el.firstElementChild);
@@ -265,6 +296,8 @@ export function useFollowBottom<T extends HTMLElement>(
       setUnseen(false);
       el.removeEventListener("scroll", remember);
       el.removeEventListener("focusin", onOutputFocus);
+      el.removeEventListener("click", onToggle, true);
+      if (frame) cancelAnimationFrame(frame);
       mutations.disconnect();
       resize?.disconnect();
       lighten();

@@ -185,7 +185,7 @@ describe("useFollowBottom in a reversed scroller", () => {
   });
 });
 
-describe("useFollowBottom keeps the topmost visible item still without scroll anchoring", () => {
+describe("useFollowBottom keeps the topmost visible item still when native anchoring is insufficient", () => {
   /**
    * A laid-out reversed scroller (history paging spec §6): 40 px per <p> in one wrapper, a 100 px
    * viewport at y 0; the content's top sits at -(range + scrollTop), so every <p> measures.
@@ -238,6 +238,27 @@ describe("useFollowBottom keeps the topmost visible item still without scroll an
     el.dispatchEvent(new Event("scroll"));
   };
   const tick = () => new Promise((res) => setTimeout(res, 0));
+
+  it("keeps the reader in place when native anchoring follows an offscreen summary", async () => {
+    mockMeasuredLayout();
+    vi.stubGlobal("CSS", { supports: () => true });
+    try {
+      const r = render(<Thread before={0} n={10} />);
+      const el = r.getByTestId("s");
+      const head = r.getByText("m 9");
+      head.dataset.part = "process-head";
+      const button = document.createElement("button");
+      button.setAttribute("aria-expanded", "true");
+      button.getBoundingClientRect = () => head.getBoundingClientRect();
+      head.append(button);
+      button.focus();
+      scrollTo(el, -200);
+      r.rerender(<Thread before={0} n={12} />);
+      await vi.waitFor(() => expect(el.scrollTop).toBe(-280));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("history prepended above leaves the view where it was", async () => {
     mockMeasuredLayout();

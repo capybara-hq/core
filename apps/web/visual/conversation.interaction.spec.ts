@@ -529,6 +529,57 @@ for (const width of [390, 768, 1280]) {
         }
       });
 
+      test("keyboard toggles keep the process summary in view", async ({ page }) => {
+        await page.keyboard.press("Control+Alt+f");
+        await expect(page.locator('[data-flow="finish"]')).toHaveCount(1);
+        const summary = page.locator('[data-part="process-head"] button[data-part="tool-line"]');
+        await expect(summary).toHaveAttribute("aria-expanded", "false");
+        for (const key of ["Enter", "Space"]) {
+          await summary.press(key);
+          await expect(summary).toHaveAttribute("aria-expanded", String(key === "Enter"));
+          await expect(summary).toBeFocused();
+          await expect(summary).toBeInViewport({ ratio: 1 });
+          const visible = await summary.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return el.contains(
+              document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2),
+            );
+          });
+          expect(visible).toBe(true);
+        }
+      });
+
+      test("keyboard toggles keep older messages steady during later output", async ({ page }) => {
+        await page.keyboard.press("Control+Alt+f");
+        await expect(page.locator('[data-flow="finish"]')).toHaveCount(1);
+        const summary = page.locator('[data-part="process-head"] button[data-part="tool-line"]');
+        await summary.press("Enter");
+        await expect(summary).toBeInViewport({ ratio: 1 });
+        await page.locator(".cb-conv-scroll").evaluate(async (view) => {
+          view.scrollTop = -view.scrollHeight;
+          await new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          );
+        });
+        await expect(summary).toBeFocused();
+        await expect(summary).not.toBeInViewport();
+        const first = page
+          .getByRole("log")
+          .locator(".cb-stack")
+          .first()
+          .locator(":scope > *")
+          .first();
+        const top = () => first.evaluate((row) => row.getBoundingClientRect().top);
+        const before = await top();
+        await summary.evaluate((el) => {
+          const output = document.createElement("p");
+          output.textContent = "Output fragment ".repeat(200);
+          el.closest('[data-part="process-head"]')?.parentElement?.after(output);
+        });
+        await expect(page.getByText(/^Output fragment/)).toHaveCount(1);
+        await expect.poll(top).toBeCloseTo(before, 0);
+      });
+
       test("keeps a focused step until blur and reverses history in place", async ({ page }) => {
         const log = page.getByRole("log");
         const steps = log.locator('[data-part="rail-step"]');
