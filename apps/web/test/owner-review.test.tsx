@@ -208,7 +208,7 @@ it.each(["untrusted", "different-device", "unmounted", "navigated"])(
   },
 );
 
-it.each(["cancel", "back", "approve"])(
+it.each(["cancel", "back", "approve", "rewritten"])(
   "returns after the touch dialog's entry is popped by %s",
   async (mode) => {
     vi.stubGlobal("matchMedia", (q: string) => ({
@@ -222,15 +222,23 @@ it.each(["cancel", "back", "approve"])(
     await page.enter();
     const dialog = await screen.findByRole("dialog");
     await waitFor(() => expect(window.history.state?.cbOverlay).toBeTruthy());
+    let duringPop = false;
+    if (mode === "rewritten") {
+      window.history.replaceState({ router: true }, "");
+      router.replace.mockImplementationOnce(() => {
+        duringPop = window.history.state?.router === true;
+      });
+    }
     if (mode === "back") act(() => window.history.back());
     else
       fireEvent.click(
         within(dialog).getByRole("button", {
-          name: mode === "cancel" ? en.owner.cancel : en.owner.allow,
+          name: mode === "approve" ? en.owner.allow : en.owner.cancel,
         }),
       );
     await waitFor(() => expect(router.replace).toHaveBeenLastCalledWith(setup));
     expect(window.history.state?.cbOverlay).toBeFalsy();
+    expect(duringPop).toBe(false);
     expect(page.posts()).toHaveLength(mode === "approve" ? 1 : 0);
   },
 );
@@ -268,4 +276,43 @@ it.each([
   });
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(page.posts()).toHaveLength(mode === "rapid approval" ? 1 : 0);
+});
+
+it.each(["sign-in", "machine", "unavailable", "provider"])(
+  "withdraws the setup dialog without another click on a change to %s",
+  async (mode) => {
+    const page = run();
+    click();
+    await page.enter();
+    await screen.findByRole("dialog");
+    act(() => {
+      if (mode === "sign-in")
+        page.client.setQueryData(meQuery().queryKey, {
+          ...ME,
+          account: { ...ME.account, id: "other" },
+        });
+      else
+        page.client.setQueryData(deviceQuery("o1", "e1").queryKey, {
+          device: {
+            ...device,
+            ...(mode === "machine" && { machine: { id: "m2" } }),
+            ...(mode === "unavailable" && { available: false }),
+            ...(mode === "provider" && { provider: null }),
+          },
+        });
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(page.posts()).toHaveLength(0);
+    expect(router.replace).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("returns immediately when a stale overlay marker has no actual entry", async () => {
+  const page = run();
+  click();
+  await page.enter();
+  const dialog = await screen.findByRole("dialog");
+  window.history.replaceState({ cbOverlay: "stale" }, "");
+  fireEvent.click(within(dialog).getByRole("button", { name: en.owner.cancel }));
+  expect(router.replace).toHaveBeenLastCalledWith(setup);
 });

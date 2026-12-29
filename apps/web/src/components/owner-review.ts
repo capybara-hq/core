@@ -1,5 +1,5 @@
 "use client";
-import { OVERLAY_HISTORY_MARKER } from "@capybara-hq/design";
+import { popOverlaysThen } from "@capybara-hq/design";
 import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { useRouter } from "../i18n/navigation";
@@ -160,6 +160,7 @@ async function refresh(qc: QueryClient, h: Handoff) {
       owner?.status === "success" &&
       owner.data?.device.machine?.id === m.machineId &&
       owner.data.device.id === id &&
+      owner.data.device.name === d.name &&
       owner.data.device.available &&
       deviceHasOwner(owner.data.device) &&
       owner.data.device.provider?.declarations?.hostServices === true &&
@@ -191,7 +192,6 @@ export function useIncomingReview(orgId: string, id: string, offer: (value: Offe
       live = false;
     };
     const initial = address();
-    let finishPop: (() => void) | undefined;
     const onPop = () => {
       if (address() !== initial) leave();
     };
@@ -209,11 +209,9 @@ export function useIncomingReview(orgId: string, id: string, offer: (value: Offe
           const finish = () => {
             if (live && active(qc, h)) latest.current.router.replace(h.source);
           };
-          // The compact touch dialog releases its own history entry on close.
-          if (window.history.state?.[OVERLAY_HISTORY_MARKER]) {
-            finishPop = finish;
-            window.addEventListener("popstate", finish, { once: true });
-          } else finish();
+          // The router can replace the entry marker. Only the overlay stack knows
+          // whether the device page is waiting for a history traversal.
+          if (live && active(qc, h) && !popOverlaysThen(finish)) finish();
         },
       });
     });
@@ -221,7 +219,6 @@ export function useIncomingReview(orgId: string, id: string, offer: (value: Offe
     window.addEventListener("pagehide", leave);
     return () => {
       leave();
-      if (finishPop) window.removeEventListener("popstate", finishPop);
       window.removeEventListener("popstate", onPop);
       window.removeEventListener("pagehide", leave);
     };

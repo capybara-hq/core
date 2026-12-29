@@ -368,20 +368,30 @@ export const postUiAction = (
   plugin: string,
   id: string,
   body: UiActionRequest & { conversationId?: string; agentId?: string; locale: UiLocale },
-) =>
-  fencedPlugins.has(plugin)
-    ? Promise.reject(fenced())
-    : bridged(
-        plugin,
-        apiFetch<UiActionResult & { hostReview?: HostReview }>(
-          `${base(orgId)}/actions/${target(plugin, id)}`,
-          {
-            method: "POST",
-            body: JSON.stringify(body),
-            headers: buildHeaders(plugin),
-          },
-        ),
-      );
+): Promise<UiActionResult & { hostReview?: HostReview }> => {
+  if (fencedPlugins.has(plugin)) return Promise.reject(fenced());
+  if (orgId === null) {
+    return bridged(
+      plugin,
+      apiFetch<UiActionResult>(`/api/v1/admin/ui/actions/${target(plugin, id)}`, {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: buildHeaders(plugin),
+      }),
+    );
+  }
+  return bridged(
+    plugin,
+    apiFetch<UiActionResult & { hostReview?: HostReview }>(
+      `/api/v1/orgs/${encodeURIComponent(orgId)}/ui/actions/${target(plugin, id)}`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: buildHeaders(plugin),
+      },
+    ),
+  );
+};
 
 /**
  * Runs a component's named query (`POST .../ui/query/:plugin/:id`, plugin full pages spec §4.1;

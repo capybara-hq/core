@@ -49,4 +49,4 @@ export { type CommandGroup, type CommandItem, CommandPalette, commandScore } fro
 export { Sheet, type SheetProps } from "./sheet";
 export { SheetFootnote, SheetGroup, SheetRow } from "./sheet-parts";
 export { type ToastApi, ToastProvider, useToast } from "./toast";
-export { OVERLAY_HISTORY_MARKER, useOverlayHistory } from "./use-overlay-history";
+export { OVERLAY_HISTORY_MARKER, popOverlaysThen, useOverlayHistory } from "./use-overlay-history";

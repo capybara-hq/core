@@ -17,7 +17,7 @@ import {
 } from "@capybara-hq/design";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslations } from "next-intl";
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { type Device, deviceHasOwner } from "../lib/devices";
 
 import { retryOnMountOf } from "../lib/query/client";
@@ -447,6 +447,19 @@ export function OwnerSections({ orgId, device }: { orgId: string; device: Device
       valid,
     });
   });
+  // The account and device belong to the outer page. A cache update can invalidate
+  // the review before that page renders again, including between the offer and mount.
+  useLayoutEffect(() => {
+    const valid = decision?.valid;
+    if (!valid || write.isPending) return;
+    const check = () => {
+      if (!valid()) setDecision((current) => (current === decision ? undefined : current));
+    };
+    check();
+    return qc.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" || event.type === "removed") check();
+    });
+  }, [decision, qc, write.isPending]);
   const cancel = () => {
     if (write.isPending) return;
     setDecision(undefined);
