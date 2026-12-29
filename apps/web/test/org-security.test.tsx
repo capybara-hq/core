@@ -2,6 +2,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
+import zh from "../messages/zh.json";
 import SecuritySettingsView from "../src/app/(app)/settings/security/view";
 import type { OrgSecurityView, SecurityTool } from "../src/lib/org-security";
 import { NO_FILTERS, pagedUrlOf } from "../src/lib/paged-url";
@@ -10,6 +11,7 @@ import { bodyOf, type Call, json, lastStubRoutes, stubApi } from "./support/api"
 import { renderRouteWithCache } from "./support/query";
 import { READY } from "./support/readiness";
 import { ME, renderPage, testQueryClient } from "./support/render";
+import { stubWindowWidth } from "./support/width";
 
 vi.mock("../src/i18n/navigation", () => import("./support/navigation"));
 
@@ -42,35 +44,79 @@ function show(locale: "en" | "zh") {
   renderPage(<SecuritySettingsView initial={pagedUrlOf({}, NO_FILTERS)} />, { locale, client });
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("organization security controls", () => {
-  it("saves a fixed ask with the displayed revision and preserves the unattended rule", async () => {
-    const calls = stubApi({
-      [`GET ${PATH}`]: () => json(200, response),
-      [`PATCH ${PATH}`]: () => json(200, { revision: "b".repeat(64) }),
+  it.each(["en", "zh"] as const)("labels both compact controls in %s", async (locale) => {
+    stubWindowWidth(320);
+    const t = (locale === "en" ? en : zh).orgSecurity;
+    stubApi({
+      [`GET ${PATH}`]: () =>
+        json(200, {
+          ...response,
+          items: [
+            {
+              toolKey: "lookup",
+              source: "extension",
+              defaultPolicy: "ask",
+              policy: "allow",
+              unattendedPolicy: "ask",
+            },
+            response.items[0],
+          ],
+        }),
     });
-    show("en");
-    expect(await screen.findByRole("heading", { name: "Organization security" })).toBeTruthy();
-    // a settings page among its siblings: the settings menu stays, with Security current (#1725)
-    expect(document.querySelector('.cb-settings-nav [aria-current="page"]')?.textContent).toBe(
-      "Security",
-    );
-    expect(screen.getByText("retired")).toBeTruthy();
-    expect(screen.getByText("Unavailable")).toBeTruthy();
-    expect(screen.queryByText("Approve for me")).toBeNull();
-
-    fireEvent.keyDown(screen.getByRole("combobox", { name: "Bash — Policy" }), { key: "ArrowUp" });
-    fireEvent.click(screen.getByRole("option", { name: "Ask each time" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    await waitFor(() => {
-      const patch = calls.find((call) => call.method === "PATCH");
-      expect(patch && bodyOf(patch)).toEqual({
-        expectedRevision: REVISION,
-        tools: [{ toolKey: "Bash", policy: "ask", unattendedPolicy: "deny" }],
-      });
-    });
+    show(locale);
+    const row = await screen.findByRole("row", { name: /lookup/ });
+    expect(within(row).getByText(`${t.extension} · ${t.toolDefaultAsk}`)).toBeTruthy();
+    for (const label of [t.policy, t.unattendedPolicy]) {
+      const control = within(row).getByLabelText(label);
+      expect(control).toBe(within(row).getByRole("combobox", { name: `lookup — ${label}` }));
+    }
+    const builtin = screen.getByRole("row", { name: /Bash/ });
+    expect(within(builtin).getByText(t.builtin)).toBeTruthy();
+    expect(builtin.textContent).not.toContain("·");
   });
+
+  it.each([
+    { width: 1440, label: "Policy", policy: "ask", unattendedPolicy: "deny" },
+    { width: 320, label: "Policy", policy: "ask", unattendedPolicy: "deny" },
+    { width: 320, label: "Unattended", policy: "allow", unattendedPolicy: "ask" },
+  ])(
+    "saves only the changed $label at $width px",
+    async ({ width, label, policy, unattendedPolicy }) => {
+      stubWindowWidth(width);
+      const calls = stubApi({
+        [`GET ${PATH}`]: () => json(200, response),
+        [`PATCH ${PATH}`]: () => json(200, { revision: "b".repeat(64) }),
+      });
+      show("en");
+      expect(await screen.findByRole("heading", { name: "Organization security" })).toBeTruthy();
+      // a settings page among its siblings: the settings menu stays, with Security current (#1725)
+      expect(document.querySelector('.cb-settings-nav [aria-current="page"]')?.textContent).toBe(
+        "Security",
+      );
+      expect(screen.getByText("retired")).toBeTruthy();
+      expect(screen.getByText("Unavailable")).toBeTruthy();
+      expect(screen.queryByText("Approve for me")).toBeNull();
+
+      fireEvent.keyDown(screen.getByRole("combobox", { name: `Bash — ${label}` }), {
+        key: "ArrowUp",
+      });
+      fireEvent.click(screen.getByRole("option", { name: "Ask each time" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => {
+        const patch = calls.find((call) => call.method === "PATCH");
+        expect(patch && bodyOf(patch)).toEqual({
+          expectedRevision: REVISION,
+          tools: [{ toolKey: "Bash", policy, unattendedPolicy }],
+        });
+      });
+    },
+  );
 
   it("shows the extension default beside the organization's policy without editing it", async () => {
     stubApi({

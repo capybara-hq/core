@@ -672,6 +672,49 @@
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
+/* Paired fields need both visible labels and room for the longest option. */
+.cb-table-compact-meta:where(:has(> .cb-grid[data-columns="2"] > .cb-field > .cb-select-root)) {
+  container: cb-table-fields / inline-size;
+  overflow: visible;
+  margin-top: 6px;
+  white-space: normal;
+
+  & .cb-field {
+    min-width: 0;
+    gap: 0;
+  }
+
+  & .cb-field-label {
+    color: var(--cb-muted);
+    font: inherit;
+  }
+
+  & .cb-select {
+    padding-inline: var(--cb-space-2);
+    gap: var(--cb-space-1);
+  }
+}
+
+/* Reserve 144px per English selector. Trim the extra inset before stacking. */
+@container cb-table-fields (296px <= width < 326px) {
+  .cb-table-compact-meta:lang(en) .cb-select {
+    padding-inline: 0;
+  }
+}
+
+@container cb-table-fields (width < 296px) {
+  .cb-table-compact-meta:lang(en) > .cb-grid {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+
+    & .cb-field {
+      display: grid;
+      align-items: center;
+      grid-template-columns: 92px minmax(0, 1fr);
+    }
+  }
+}
+
 .cb-table-compact-trailing {
   flex: none;
   max-width: 40%;
