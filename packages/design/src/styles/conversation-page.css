@@ -2849,6 +2849,10 @@ button.cb-property-row {
     line-height: 24px;
     min-height: 26px;
     max-height: min(20dvh, 140px);
+    /* Keep the top line intact when a long draft follows its end caret. */
+    @supports (max-height: round(down, 140px, 1lh)) {
+      max-height: round(down, min(20dvh, 140px), 1lh);
+    }
   }
   .cb-composer-box > .cb-composer-editor {
     margin-bottom: 2px;
