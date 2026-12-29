@@ -8,7 +8,7 @@
  */
 
 import { z } from "zod";
-import { memberCount } from "./device-control-fields.js";
+import { countObjectMembers, memberCount } from "./device-control-fields.js";
 import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js";
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import { DialInProtocolError } from "./dial-in-error.js";
@@ -465,19 +465,6 @@ function selectFrameSchema(schema: z.ZodType, kind: unknown): z.ZodType {
   if (schema === machineFrame && kind === "settled") return settledFrame;
   if (schema === machineFrame && kind === "debt.settled") return debtReceipt;
   return schema;
-}
-
-function countObjectMembers(root: unknown): number {
-  const stack: unknown[] = [root];
-  let members = 0;
-  while (stack.length) {
-    const value = stack.pop();
-    if (value === null || typeof value !== "object") continue;
-    if (!Array.isArray(value)) members += Object.keys(value).length;
-    for (const child of Object.values(value))
-      if (child !== null && typeof child === "object") stack.push(child);
-  }
-  return members;
 }
 
 function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown {

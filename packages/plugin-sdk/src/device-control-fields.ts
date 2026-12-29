@@ -57,3 +57,16 @@ export function memberCount(text: string): number {
   }
   return count;
 }
+
+export function countObjectMembers(root: unknown): number {
+  const stack: unknown[] = [root];
+  let members = 0;
+  while (stack.length) {
+    const value = stack.pop();
+    if (value === null || typeof value !== "object") continue;
+    if (!Array.isArray(value)) members += Object.keys(value).length;
+    for (const child of Object.values(value))
+      if (child !== null && typeof child === "object") stack.push(child);
+  }
+  return members;
+}

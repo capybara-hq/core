@@ -1571,6 +1571,12 @@ export function decodeLocalObservationKernelFrame(message: Uint8Array, maxBytes:
 export function decodeLocalObservationMachineFrame(message: Uint8Array, maxBytes: number): LocalObservationMachineFrame;
 
 // @public
+export function decodeLocalSessionReadReplyFrame(bytes: Uint8Array, maxBytes: number): LocalSessionReadReply | undefined;
+
+// @public
+export function decodeLocalSessionReadRequestFrame(bytes: Uint8Array, maxBytes: number): LocalSessionReadRequest | LocalSessionReadReady | undefined;
+
+// @public
 export function decodeServiceNetworkAck(body: Uint8Array, expected: ServiceNetworkAck): ServiceNetworkAck | null;
 
 // @public
@@ -2584,6 +2590,12 @@ export function encodeLocalObservationKernelFrame(frame: LocalObservationKernelF
 
 // @public
 export function encodeLocalObservationMachineFrame(frame: LocalObservationMachineFrame, maxBytes: number): Uint8Array;
+
+// @public
+export function encodeLocalSessionReadReplyFrame(value: unknown, maxBytes: number): Uint8Array | undefined;
+
+// @public
+export function encodeLocalSessionReadRequestFrame(value: unknown, maxBytes: number): Uint8Array | undefined;
 
 // @public
 export function encodeServiceControlEnvelope(envelope: ServiceControlEnvelope): Uint8Array;
@@ -6484,6 +6496,9 @@ export type ReadabilityIssue = {
     floor: number;
     detail?: string;
 };
+
+// @public
+export function readLocalSessionReadBodyLength(header: Uint8Array, maxBytes: number): number | undefined;
 
 // @public
 export type ReadonlyLocalObservation<T> = {
