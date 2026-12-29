@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -9,7 +10,9 @@ import {
   realpathSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { currentBootId } from "../boot-id.js";
 import { DEVICE_ID_PATTERN, machineDirOfConnection } from "../connections.js";
+import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import {
   type Credential,
   deviceDir,
@@ -20,7 +23,16 @@ import {
   writePrivate,
 } from "../state.js";
 import { BOOT_UUID_RE } from "./host-launcher/records.js";
-import { inspectRestartEvidence, type RestartCandidate } from "./restart-evidence.js";
+import type { Placements } from "./placements.js";
+import {
+  inspectRestartEvidence,
+  inspectRestartExit,
+  type RestartCandidate,
+  type RestartWork,
+  stagedIdentity,
+  validateRestartCandidate,
+  validateWork,
+} from "./restart-evidence.js";
 
 const fileName = "restart-journal.json";
 const format = "local-restart-journal-v1";
@@ -68,6 +80,9 @@ type Journal = Base &
         preparedAt: number;
         capturedAt: number;
         observedBootId: string;
+        staged?: string;
+        exitIdentity?: string;
+        exitedAt?: number;
       }
   );
 
@@ -131,8 +146,7 @@ function decode(bytes: Buffer, cred: Credential): Journal {
   else {
     const { candidate, preparedAt } = row;
     check(positive(preparedAt) && preparedAt < base.scope.expiresAt);
-    // inspectRestartEvidence validates every candidate field again before use.
-    check(typeof candidate.fingerprint === "string" && digest.test(candidate.fingerprint));
+    validateRestartCandidate(candidate);
     const prepared = { ...base, candidate, preparedAt };
     if (row.phase === "prepared") canonical = { ...prepared, phase: "prepared" };
     else {
@@ -146,6 +160,22 @@ function decode(bytes: Buffer, cred: Credential): Journal {
           observedBootId !== candidate.bootId,
       );
       canonical = { ...prepared, phase: "captured", observedBootId, capturedAt };
+      if (row.staged !== undefined) {
+        check(typeof row.staged === "string" && digest.test(row.staged));
+        canonical = { ...canonical, staged: row.staged };
+      }
+      if (row.exitIdentity !== undefined) {
+        check(row.staged);
+        const { exitIdentity, exitedAt } = row;
+        check(typeof exitIdentity === "string" && digest.test(exitIdentity));
+        check(
+          typeof exitedAt === "number" &&
+            positive(exitedAt) &&
+            exitedAt >= capturedAt &&
+            exitedAt < base.scope.expiresAt,
+        );
+        canonical = { ...canonical, exitIdentity, exitedAt };
+      }
     }
   }
   check(bytes.equals(Buffer.from(encode(canonical))));
@@ -254,7 +284,7 @@ function successor(old: Journal, next: Base, time: number) {
  * under service serialization. No control frame can prepare a journal yet.
  */
 export function prepareRestartEvidence(
-  input: Source & { scope: RestartScope; expected: Omit<RestartCandidate, "fingerprint"> },
+  input: Source & { scope: RestartScope; expected: RestartWork },
 ) {
   return update(input, ({ existing, enrollment, time }) => {
     const base = { scope: scopeOf(input.scope, input.cred), enrollment };
@@ -312,6 +342,7 @@ export function captureRestartEvidence(
       const observedBootId = input.currentBootId?.toLowerCase();
       check(observedBootId);
       if (existing.phase === "captured") {
+        check(existing.exitIdentity === undefined);
         check(observedBootId === existing.observedBootId && time >= existing.capturedAt);
         return existing;
       }
@@ -327,4 +358,152 @@ export function captureRestartEvidence(
     },
     true,
   );
+}
+
+function captured({ existing, enrollment, time }: Update) {
+  check(existing?.phase === "captured" && existing.enrollment === enrollment);
+  check(time >= (existing.exitedAt ?? existing.capturedAt) && time < existing.scope.expiresAt);
+  return existing;
+}
+
+/** Record the future inode while the original placement and launcher still match.
+ * An interrupted attempt may restage only while both originals are intact.
+ */
+export function stageRestartExit(
+  input: Source & { service: string; originalBootId: string | undefined },
+  st: BigIntStats,
+) {
+  return update(
+    input,
+    (u) => {
+      const existing = captured(u);
+      const { candidate, observedBootId } = existing;
+      check(
+        !existing.exitIdentity &&
+          input.service === candidate.service &&
+          input.originalBootId?.toLowerCase() === candidate.bootId &&
+          input.currentBootId?.toLowerCase() === observedBootId,
+      );
+      check(
+        inspectRestartEvidence({
+          ...input,
+          deviceDir: input.cred.dir,
+          phase: "capture",
+          expected: candidate,
+          prepared: candidate,
+        }),
+      );
+      return { ...existing, staged: stagedIdentity(st) };
+    },
+    true,
+  );
+}
+
+/** Between ordinary confirmExit and launcher removal. A retry must still have the
+ * exact launcher and the same captured successor. Never create a missing capture.
+ */
+export function checkpointRestartExit(
+  input: Source & { service: string; originalBootId: string | undefined },
+) {
+  return update(
+    input,
+    (u) => {
+      const existing = captured(u);
+      const { candidate, observedBootId } = existing;
+      check(
+        input.service === candidate.service &&
+          input.originalBootId?.toLowerCase() === candidate.bootId,
+      );
+      check(existing.staged);
+      const exitIdentity = inspectRestartExit({
+        ...input,
+        staged: existing.staged,
+        deviceDir: input.cred.dir,
+        candidate,
+        observedBootId,
+        launcher: "original",
+      });
+      check(exitIdentity);
+      // A prior placement rename could have succeeded before its directory sync failed.
+      syncDir(join(input.cred.dir, "placements"));
+      if (existing.exitIdentity !== undefined) {
+        check(existing.exitIdentity === exitIdentity);
+        return existing;
+      }
+      return { ...existing, exitIdentity, exitedAt: u.time };
+    },
+    true,
+  );
+}
+
+/** Local observation only, after ordinary cleanup under service serialization.
+ * No receipt, decision or authority to act. Require fresh independent occupancy.
+ */
+export function verifyRestartExit(
+  input: Source & { scope: RestartScope; expected: RestartWork; unoccupied: boolean },
+) {
+  return update(
+    input,
+    (u) => {
+      const existing = captured(u);
+      check(input.unoccupied === true && existing.exitIdentity);
+      check(same(existing, { scope: scopeOf(input.scope, input.cred), enrollment: u.enrollment }));
+      const { candidate, observedBootId } = existing;
+      check(
+        JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
+      );
+      check(existing.staged);
+      const identity = inspectRestartExit({
+        staged: existing.staged,
+        platform: input.platform,
+        stateDir: input.stateDir,
+        deviceDir: input.cred.dir,
+        currentBootId: input.currentBootId,
+        candidate,
+        observedBootId,
+      });
+      check(identity === existing.exitIdentity);
+      syncDir(join(input.stateDir, HOST_RECORD_DIR_NAME));
+      return existing;
+    },
+    true,
+  );
+}
+
+/** One synchronous sweep per record directory. Only the eligible observed
+ * launch can stage an exit. Ordinary cleanup still owns all exit decisions.
+ */
+export function restartSweep(c: Connection, placements: Placements) {
+  let published: string | undefined;
+  let observation: (Source & { service: string; originalBootId: string }) | undefined;
+  return {
+    observeRestart(service: string, originalBootId: string) {
+      if (c.platform !== "darwin" || service !== "local-agents.agents") return;
+      const source = { ...c, service, originalBootId, currentBootId: currentBootId() };
+      captureRestartEvidence(source);
+      observation = source;
+    },
+    confirmExit(name: string, token: string) {
+      const input = observation?.service === name ? observation : undefined;
+      published = placements.confirmExit(
+        name,
+        token,
+        input ? (st) => stageRestartExit(input, st) : undefined,
+      )
+        ? name
+        : undefined;
+    },
+    beforeRemove(name: string) {
+      if (c.platform !== "darwin" || name !== "local-agents.agents") return;
+      const input = observation;
+      observation = undefined;
+      if (input && checkpointRestartExit(input)) return;
+      // A freshly published exit already invalidated every prior file identity.
+      if (published === name) return;
+      // An interrupted prior sweep may already have recorded an exit checkpoint.
+      // Losing the launcher after a conflicting retry must not validate that old exit.
+      if (lstatSync(join(c.stateDir, fileName), { throwIfNoEntry: false }))
+        placements.invalidateExitObservation(name);
+    },
+  };
 }

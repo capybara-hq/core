@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
+  type BigIntStats,
   chmodSync,
   closeSync,
   constants,
@@ -268,7 +269,11 @@ export function mkdirDurable(dir: string): void {
  * that throws did not happen for the caller, which performs no effect that depends on it; it may
  * still be visible after its rename, so the caller re-reads before deciding anything else.
  */
-export function writePrivate(file: string, text: string): void {
+export function writePrivate(
+  file: string,
+  text: string,
+  beforePublish?: (st: BigIntStats) => void,
+): void {
   const dir = dirname(file);
   mkdirDurable(dir);
   const tmp = `${file}.${process.pid}.tmp`;
@@ -278,6 +283,13 @@ export function writePrivate(file: string, text: string): void {
     try {
       fsx.writeFileSync(fd, text);
       fsx.fsyncSync(fd);
+      if (beforePublish) {
+        try {
+          beforePublish(fstatSync(fd, { bigint: true }));
+        } catch {
+          // Advisory only. A failed observation must not obstruct ordinary cleanup.
+        }
+      }
     } finally {
       fsx.closeSync(fd);
     }

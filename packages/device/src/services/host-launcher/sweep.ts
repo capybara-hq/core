@@ -190,6 +190,7 @@ function finalizeSweepRecords(
     try {
       // A legacy record can be cleaned up but cannot satisfy a placement token.
       if (rec.observation !== undefined) o.confirmExit?.(name, rec.token);
+      o.beforeRemove?.(name);
       rmSync(file, { force: true });
       if (rec.group && !loaded.rebooted.has(file)) containment.groups.release(rec.group, rec.token);
     } catch (error) {

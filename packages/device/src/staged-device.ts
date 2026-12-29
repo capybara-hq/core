@@ -49,7 +49,7 @@ import {
 import { LocalObservationBroker } from "./services/local-observation.js";
 import { macServiceLauncher } from "./services/mac-launcher.js";
 import { Placements } from "./services/placements.js";
-import { captureRestartEvidence } from "./services/restart-journal.js";
+import { restartSweep } from "./services/restart-journal.js";
 import {
   ServiceSupervisor,
   serviceCodeRoot,
@@ -456,18 +456,7 @@ export function createStagedDevice(o: StagedDeviceOptions): StagedDevice {
     const killed = await (o.sweepHostLeftovers ?? sweepHostLeftovers)(hostRecordDir, {
       warn: log,
       containment,
-      observeRestart: (name, originalBootId) => {
-        if (platform !== "darwin" || name !== "local-agents.agents") return;
-        captureRestartEvidence({
-          stateDir,
-          cred,
-          platform,
-          currentBootId: currentBootId(),
-          service: name,
-          originalBootId,
-        });
-      },
-      confirmExit: (name, token) => hostPlacements.confirmExit(name, token),
+      ...restartSweep({ stateDir, cred, platform }, hostPlacements),
       ...(service && { service }),
     });
     if (killed === null) return false;

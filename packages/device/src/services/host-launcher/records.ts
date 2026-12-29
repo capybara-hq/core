@@ -114,6 +114,8 @@ export interface SweepOptions {
   containment?: HostContainment;
   /** Synchronous observation before a rebooted launch loses its token. Cannot authorize exit. */
   observeRestart?: (name: string, originalBootId: string) => void;
+  /** Finalize or invalidate the exit observation before discarding its launcher. */
+  beforeRemove?: (name: string) => void;
   confirmExit?: (name: string, token: string) => void;
   processes?: () => SweepProcess[] | Promise<SweepProcess[]>;
   /** Cancels the scans; the records then stay owed. */

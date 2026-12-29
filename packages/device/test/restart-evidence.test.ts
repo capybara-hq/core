@@ -16,7 +16,8 @@ import { dirname, join } from "node:path";
 import { LOCAL_AGENT_PLACEMENT_TREE_LIMIT } from "@capybara-hq/plugin-sdk";
 import { afterEach, expect, it } from "vitest";
 import { recordHostProcess } from "../src/services/host-launcher/records.js";
-import { inspectRestartEvidence } from "../src/services/restart-evidence.js";
+import { Placements } from "../src/services/placements.js";
+import { inspectRestartEvidence, inspectRestartExit } from "../src/services/restart-evidence.js";
 import { writePrivate } from "../src/state.js";
 
 const bootId = "bafbdedc-3743-4eee-8000-4237be6f70ec";
@@ -96,6 +97,9 @@ it("preserves a pending observation, historical stops and immutable exact work w
   expect(first).toEqual({
     ...request.expected,
     treeIds: ["tree-a", "tree-b", "tree-c"],
+    placementIdentity: expect.any(String),
+    launcherIdentity: expect.any(String),
+    exitDigest: expect.any(String),
     fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
   });
   expect(Object.isFrozen(first)).toBe(true);
@@ -391,3 +395,92 @@ for (const observation of ["pending", "session", "quiesced"]) {
     else expect(read()).toBeUndefined();
   });
 }
+
+it("accepts legacy and sequenced records only when exit can advance the sequence", () => {
+  const { bucket, read } = fixture();
+  expect(read()).toBeDefined();
+  bucket({ mutation: 1 });
+  expect(read()).toBeDefined();
+  for (const mutation of [
+    null,
+    0,
+    -1,
+    1.5,
+    "1",
+    Number.MAX_SAFE_INTEGER - 1,
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    bucket({ mutation });
+    expect(read()).toBeUndefined();
+  }
+});
+
+it.each([undefined, 21, Number.MAX_SAFE_INTEGER - 2])(
+  "binds the exact exit bytes for sequence %s",
+  (mutation) => {
+    const { request, read, bucket, placementFile, hostFile } = fixture();
+    bucket({ mutation });
+    const candidate = read();
+    if (!candidate) throw Error("Missing candidate");
+    expect(candidate.placementIdentity).toMatch(/^[a-f0-9]{64}$/);
+    expect(candidate.launcherIdentity).toMatch(/^[a-f0-9]{64}$/);
+    const store = new Placements(request.deviceDir);
+    store.confirmExit(service, token);
+    expect(candidate.exitDigest).toBe(hash(readFileSync(placementFile, "utf8")));
+    const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
+    expect(inspectRestartExit(input)).toBeUndefined();
+    expect(inspectRestartExit({ ...input, launcher: "original" })).toBeDefined();
+    rmSync(hostFile);
+    const identity = inspectRestartExit(input);
+    expect(identity).toMatch(/^[a-f0-9]{64}$/);
+    expect(inspectRestartExit({ ...input, launcher: "original" })).toBeUndefined();
+    expect(inspectRestartExit({ ...input, currentBootId: bootId })).toBeUndefined();
+    expect(inspectRestartExit({ ...input, observedBootId: bootId })).toBeUndefined();
+    if (mutation === 21) {
+      store.begin(service, placementId, token);
+      store.confirmExit(service, token);
+      expect(inspectRestartExit(input)).toBeUndefined();
+    }
+  },
+);
+
+it("rejects a substituted launcher and altered projections after exit", () => {
+  const { request, read, hostFile } = fixture();
+  const candidate = read();
+  if (!candidate) throw Error("Missing candidate");
+  const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
+  new Placements(request.deviceDir).confirmExit(service, token);
+  writePrivate(hostFile, readFileSync(hostFile, "utf8"));
+  expect(inspectRestartExit({ ...input, launcher: "original" })).toBeUndefined();
+  expect(inspectRestartExit(input)).toBeUndefined();
+  rmSync(hostFile);
+  for (const changes of [
+    { treeIds: ["tree-a"] },
+    { generation: 7 },
+    { launcherIdentity: hash("new") },
+    { placementIdentity: hash("new") },
+    { exitDigest: hash("invalid") },
+    { extra: 1 },
+  ]) {
+    expect(
+      inspectRestartExit({ ...input, candidate: { ...candidate, ...changes } }),
+    ).toBeUndefined();
+  }
+});
+
+it("checks work independently of the private checksum and refuses a late receipt", () => {
+  const { request, read, hostFile } = fixture();
+  const candidate = read();
+  if (!candidate) throw Error("Missing candidate");
+  const input = { ...request, candidate, currentBootId: nextBoot, observedBootId: nextBoot };
+  new Placements(request.deviceDir).confirmExit(service, token);
+  rmSync(hostFile);
+  const { fingerprint: _, ...fields } = candidate;
+  const altered = { ...fields, generation: 6 };
+  const fingerprint = hash(JSON.stringify(["local-restart-v2", altered]));
+  expect(inspectRestartExit({ ...input, candidate: { ...altered, fingerprint } })).toBeUndefined();
+  const dir = join(request.deviceDir, "svc-host", service, ".cap-tree-stops", hash(placementId));
+  writePrivate(join(dir, hash("tree-b")), "malformed");
+  expect(inspectRestartExit(input)).toBeUndefined();
+});
