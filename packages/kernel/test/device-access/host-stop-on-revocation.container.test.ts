@@ -31,6 +31,7 @@ import { ExternalConversationsService } from "../../src/conversations/external/e
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
 import { stoppedTurnFinished } from "../../src/conversations/external/service/delivery-local.js";
 import { currentLocalReadBinding } from "../../src/conversations/external/service/local-read-binding.js";
+import { currentLocalReadTurn } from "../../src/conversations/external/service/local-read-turn.js";
 import {
   callLocalReadProvider,
   prepareServingLocalRead,
@@ -1816,13 +1817,51 @@ it("keeps Stop on the preceding turn across definitively dropped interrupts and 
         accountId,
         input,
       );
-      const lateSeq = await dropDeliveryTx(
-        reader,
-        eventLog,
-        outbox,
-        { orgId, conversationId, call: "send", seq: 3 },
-        3,
-      );
+      if (second.event.type !== "external_user_message") throw Error("Missing interrupt");
+      const claim = {
+        id: randomUUID(),
+        org_id: orgId,
+        account_id: accountId,
+        device_id: deviceId,
+        conversation_id: conversationId,
+        kind: "message" as const,
+        tree_id: launch.treeId,
+        placement_id: placementId,
+        turn_id: second.event.payload.messageId,
+        scope: "{}",
+        dispatched_at: new Date(),
+      };
+      const drop = () =>
+        dropDeliveryTx(
+          reader,
+          eventLog,
+          outbox,
+          { orgId, conversationId, call: "send", seq: 3 },
+          3,
+        );
+      for (const outcome of ["accepted", "already_handled", "uncertain", null, "unsent"]) {
+        await sql`SAVEPOINT ambiguous_claim`.execute(reader.db);
+        await reader
+          .insertInto("device_host_decisions")
+          .values({
+            ...claim,
+            decision: outcome && JSON.stringify({ outcome }),
+            closed_at: outcome === "unsent" ? null : new Date(),
+          })
+          .execute();
+        await drop();
+        expect(await stopIntents(reader.db, conversationId)).toHaveLength(1);
+        await sql`ROLLBACK TO SAVEPOINT ambiguous_claim`.execute(reader.db);
+      }
+      await reader
+        .insertInto("device_host_decisions")
+        .values({
+          ...claim,
+          decision: JSON.stringify({ outcome: "unsent" }),
+          closed_at: new Date(),
+        })
+        .execute();
+      const lateSeq = await drop();
       if (lateSeq === null) throw Error("Missing drop");
       await relayStop(a, conversationId);
       expect(await stopIntents(reader.db, conversationId)).toEqual([
@@ -2625,11 +2664,17 @@ it("clears stale launch evidence atomically when an older writer replaces a tree
 });
 
 it("allows one settled tree_gone relaunch and closes the second refusal", async () => {
-  let launched = false;
+  let attempts = 0;
   const { second, decisions, pending, received, delivered, redeliver, url, conversationId } =
-    await localStart(() => {
-      if (launched) return { ok: false, code: "tree_gone", error: "gone" };
-      launched = true;
+    await localStart(async (admission) => {
+      attempts++;
+      if (attempts === 2) {
+        // Click before either refusal has been recorded.
+        await withOrgScope(orgId, () =>
+          a.app.get(TransactionHost).run(() => relayStop(a, admission.conversationId)),
+        );
+      }
+      if (attempts === 2 || attempts === 3) return { ok: false, code: "tree_gone", error: "gone" };
       return { ok: true };
     });
   const approved = await second({
@@ -2670,6 +2715,42 @@ it("allows one settled tree_gone relaunch and closes the second refusal", async 
   const refused = received[1]?.action;
   if (refused?.kind !== "turn") throw Error("Missing refused turn");
   expect(received[2]?.action).toMatchObject({ messageId: refused.messageId });
+  const [click] = await stopIntents(db, conversationId);
+  if (!click?.click_seq) throw Error("Missing Stop click");
+  const stop = { orgId, conversationId, call: "stop" as const, seq: Number(click.click_seq) };
+  await waitFor(
+    async () => (await latestLaunch(conversationId))?.stop_acknowledged,
+    30000,
+    "refused launch stopped",
+  );
+  const successor = await second({
+    method: "POST",
+    url: `${url}/${conversationId}/messages`,
+    payload: { text: "resume", clientMessageId: randomUUID() },
+  });
+  expect(successor.statusCode, successor.body).toBe(202);
+  await waitFor(() => delivered(3), 30000, "successful successor after exhausted refusal");
+  const next = received[3];
+  if (next?.action.kind !== "launch") throw Error("Missing successor");
+  const turnId = next.action.messageId;
+  await withOrgScope(orgId, async () => {
+    const service = b.app.get(ExternalConversationsService);
+    await service.setExternalState(
+      "local-agents",
+      { orgId, conversationId, state: "running" },
+      () => {},
+    );
+    expect(await stoppedTurnFinished(b.app.get(KernelDb), stop)).toBe(true);
+    await service.deliver(stop, false, new AbortController().signal);
+  });
+  await checkLocalRead(a, next, async (reader, read) => {
+    // A send-based relaunch lacks start options. Verify the turn independently
+    // while full read admission still requires that separate provenance.
+    expect(await read()).toBeNull();
+    expect(await currentLocalReadTurn(reader, next, next.treeId, next.placementId)).toEqual({
+      turnId,
+    });
+  });
 });
 
 it("accepts a message during authorized dispatch and refuses it once the same tree is stopping", async () => {

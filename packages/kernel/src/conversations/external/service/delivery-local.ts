@@ -89,6 +89,11 @@ export async function recordUndispatchedSend(db: KernelDb, d: ExternalCallJobDat
         SELECT 1 FROM capybara.device_host_decisions msg
         WHERE msg.org_id=c.org_id AND msg.conversation_id=c.id
           AND msg.kind='message' AND msg.turn_id=input.payload->>'messageId'
+          -- A closed refusal becomes final only when the cursor advances.
+          -- Unknown, accepted and still-open claims cannot prove non-acceptance.
+          AND (msg.closed_at IS NULL OR (msg.decision->>'outcome' IN (
+            'tree_gone', 'placement_sealed', 'reconciliation_pending', 'unsent'
+          )) IS NOT TRUE)
       )
     ON CONFLICT (org_id, conversation_id, message_seq)
       DO UPDATE SET undispatched=true
