@@ -8,6 +8,7 @@ import {
   type LocalReadSlot,
   reserveLocalReadSlot,
 } from "../../src/conversations/external/service/local-read-slot.js";
+import { createDb } from "../../src/db/pool.js";
 import type { LocalOwner } from "../../src/device-access/host-decisions.js";
 import { lockHostDevice } from "../../src/device-access/host-gate.js";
 import type { LocalReadMethod } from "../../src/device-access/local-read-person.js";
@@ -276,4 +277,30 @@ it("does not consume a callback when final validation rolls back", async () => {
   ).rejects.toThrow("discard result");
   expect(await check(a, slot, finishLocalReadSlot)).toBe(true);
   expect(await check(b, slot, finishLocalReadSlot)).toBe(false);
+});
+
+it("withholds a slot that expired between the insert predicate and the write", async () => {
+  const who = await seed();
+  const raw = createDb(pg.url, 1);
+  try {
+    // Move both timestamps together after the SELECT passes, simulating a
+    // unique-index wait that exhausts the budget without sleeping.
+    await sql`CREATE FUNCTION capybara.expire_read_slot() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        NEW.started_at := NEW.started_at - interval '1 minute';
+        NEW.expires_at := NEW.expires_at - interval '1 minute';
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER expire_read_slot BEFORE INSERT ON capybara.conversation_local_read_slots
+        FOR EACH ROW EXECUTE FUNCTION capybara.expire_read_slot()`.execute(raw);
+    expect(await run(a, (db, lock) => reserveLocalReadSlot(db, lock, who, goal))).toBeNull();
+  } finally {
+    try {
+      await sql`DROP TRIGGER IF EXISTS expire_read_slot ON capybara.conversation_local_read_slots;
+        DROP FUNCTION IF EXISTS capybara.expire_read_slot()`.execute(raw);
+    } finally {
+      await raw.destroy();
+    }
+  }
+  expect((await reserve(b, who, goal)).sequence).toBe("2");
 });

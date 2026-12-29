@@ -72,7 +72,9 @@ export async function reserveLocalReadSlot(
   await lockHostDevice(db.db, authority, who);
   if (!(await liveOwner(db, who, method))) return null;
   const requestId = randomUUID();
-  const { rows } = await sql<{ sequence: string; expires_at: Date }>`
+  // A concurrent deletion can delay even a fresh insert after the SELECT
+  // predicate passed. RETURNING samples the DB clock after that wait.
+  const { rows } = await sql<{ sequence: string; expires_at: Date; fresh: boolean }>`
     INSERT INTO capybara.conversation_local_read_slots AS slot
       (org_id, conversation_id, account_id, device_id, method, sequence, request_id, started_at, expires_at)
     SELECT ${orgId}, ${conversationId}, ${accountId}, ${deviceId}, ${method}, 1, ${requestId},
@@ -83,10 +85,10 @@ export async function reserveLocalReadSlot(
       sequence = slot.sequence + 1, request_id = excluded.request_id,
       started_at = excluded.started_at, expires_at = excluded.expires_at, finished = false
     WHERE clock_timestamp() < excluded.expires_at
-    RETURNING sequence, expires_at
+    RETURNING sequence, expires_at, clock_timestamp() < expires_at AS fresh
   `.execute(db.db);
   const row = rows[0];
-  if (!row) return null;
+  if (!row?.fresh) return null;
   return Object.freeze({
     ...who,
     method,
