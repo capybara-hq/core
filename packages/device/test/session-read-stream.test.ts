@@ -151,3 +151,15 @@ it("accepts an exact SDK-sized frame split at the last byte and rejects a detach
   expect(stream.push(detached)).toBe(false);
   expect(stream.push(encode(ready))).toBe(false);
 });
+
+it("refuses even a partial fifth frame after four complete replies in one push", () => {
+  const reply = encode(result);
+  for (const bytes of [1, 2, 3]) {
+    const { stream, received } = reader();
+    const chunk = Buffer.concat([reply, reply, reply, reply, reply.subarray(0, bytes)]);
+    expect(stream.push(chunk)).toBe(false);
+    expect(received).toHaveLength(4);
+    expect(stream.push(reply.subarray(bytes))).toBe(false);
+    expect(stream.end()).toBe(false);
+  }
+});
