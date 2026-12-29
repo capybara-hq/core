@@ -684,7 +684,7 @@ it("rejects an unconfirmed local project before target discovery and again at co
   }
 });
 
-async function localStart(
+async function beginLocalStart(
   reply: (admission: ServiceAdmission) => unknown = () => ({ ok: true }),
   beforeEnsure?: () => Promise<void>,
   choices: { model?: string; effort?: string } = {},
@@ -746,24 +746,6 @@ async function localStart(
       ).external_delivered_seq,
     ) === seq;
   const decisions = `/api/v1/orgs/${orgId}/devices/${deviceId}/host-decisions`;
-  const pending = await waitFor(
-    async () => {
-      const row = await db
-        .selectFrom("device_host_decisions")
-        .select("id")
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .where("turn_id", "=", messageId)
-        .where("kind", "=", "start")
-        .where("closed_at", "is", null)
-        .executeTakeFirst();
-      return row ?? null;
-    },
-    30000,
-    "first launch awaiting service consent",
-  );
-  expect(received).toHaveLength(0);
-  expect(await delivered(0)).toBe(true);
   const redeliver = (seq: number, last = false) =>
     withOrgScope(orgId, () =>
       a.app
@@ -787,12 +769,105 @@ async function localStart(
     conversationId,
     messageId,
     decisions,
-    pending,
     received,
     delivered,
     redeliver,
   };
 }
+
+async function localStart(...args: Parameters<typeof beginLocalStart>) {
+  const start = await beginLocalStart(...args);
+  const { conversationId, messageId, received, delivered } = start;
+  const pending = await waitFor(
+    async () => {
+      const row = await db
+        .selectFrom("device_host_decisions")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .where("turn_id", "=", messageId)
+        .where("kind", "=", "start")
+        .where("closed_at", "is", null)
+        .executeTakeFirst();
+      return row ?? null;
+    },
+    30000,
+    "first launch awaiting service consent",
+  );
+  expect(received).toHaveLength(0);
+  expect(await delivered(0)).toBe(true);
+  return { ...start, pending };
+}
+
+it("rejects a late ensure after Stop before first review creation", async () => {
+  const host = b.app.get(HostServiceAccess);
+  const ensure = host.ensure.bind(host);
+  const release = gate();
+  const entered = gate();
+  const done = gate();
+  const spy = vi.spyOn(host, "ensure").mockImplementation(async (...args) => {
+    if (args[0].extension !== "local-agents") return ensure(...args);
+    entered.open();
+    await release.promise;
+    try {
+      return await ensure(...args);
+    } finally {
+      done.open();
+    }
+  });
+  onTestFinished(() => {
+    release.open();
+    spy.mockRestore();
+  });
+  const { first, url, conversationId, delivered, received, redeliver } = await beginLocalStart();
+  await entered.promise;
+  const abort = () => first({ method: "POST", url: `${url}/${conversationId}/abort` });
+  expect((await abort()).statusCode).toBe(202);
+  expect(await delivered(-1)).toBe(true);
+  expect((await abort()).statusCode).toBe(202);
+  release.open();
+  await done.promise;
+  await redeliver(1, true);
+  expect(
+    await db
+      .selectFrom("device_host_decisions")
+      .select("id")
+      .where("org_id", "=", orgId)
+      .where("conversation_id", "=", conversationId)
+      .where("kind", "=", "start")
+      .execute(),
+  ).toEqual([]);
+  expect(received).toEqual([]);
+  expect(await firstTurnEvidence(conversationId)).toEqual({
+    claims: [],
+    turns: [{ state: "failed", code: "start_failed" }],
+  });
+});
+
+it("keeps an admitted first dispatch on the ordinary Stop path before receipt", async () => {
+  const release = gate();
+  onTestFinished(() => release.open());
+  const { second, decisions, pending, received, delivered, conversationId } = await localStart(
+    async () => {
+      await release.promise;
+      return { ok: true };
+    },
+  );
+  const approved = await second({
+    method: "POST",
+    url: decisions,
+    payload: { intentId: pending.id, allow: true },
+  });
+  expect(approved.statusCode, approved.body).toBe(201);
+  await waitFor(async () => received[0] ?? null, 30000, "first dispatch");
+  await withOrgScope(orgId, () =>
+    a.app.get(TransactionHost).run(() => relayStop(a, conversationId)),
+  );
+  expect(await delivered(0)).toBe(true);
+  release.open();
+  await waitFor(() => delivered(1), 30000, "first dispatch receipt");
+  expect(received).toHaveLength(1);
+});
 
 it("pins the configured local target to the approved placement on both replicas", async () => {
   const {
@@ -1438,6 +1513,7 @@ it.each(["deny", "expire", "stop", "archive"])(
           ? await first({ method: "POST", url: `${path}/abort` })
           : await first({ method: "PATCH", url: path, payload: { archived: true } });
       expect(stopped.statusCode, stopped.body).toBe(outcome === "stop" ? 202 : 200);
+      if (outcome === "stop") expect(await delivered(-1)).toBe(true);
       const late = await second({
         method: "POST",
         url: decisions,
@@ -1787,7 +1863,7 @@ function stopIntents(source: KernelSchemaDb, conversationId: string) {
 // writer's transaction to keep the real worker from racing the assertions.
 async function relayStop(via: TestKernel, conversationId: string) {
   const reader = via.app.get(KernelDb);
-  await stopInTx(reader, via.app.get(OutboxService), orgId, conversationId);
+  await stopInTx(reader, via.app.get(OutboxService), via.app.get(EventLog), orgId, conversationId);
   const { numDeletedRows } = await reader
     .deleteFrom("outbox")
     .where("org_id", "=", orgId)
