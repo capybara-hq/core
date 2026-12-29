@@ -1,5 +1,11 @@
 # @capybara-hq/design
 
+## 0.2.0-rc.83
+
+### Patch Changes
+
+- b31a793: Let search fill the available width on narrow web lists and keep segmented filters alongside it when they fit.
+
 ## 0.2.0-rc.82
 
 ### Patch Changes

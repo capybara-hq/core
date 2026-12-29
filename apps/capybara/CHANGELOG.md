@@ -1,5 +1,13 @@
 # @capybara-hq/capybara
 
+## 0.1.0-rc.278
+
+### Patch Changes
+
+- b31a793: Let search fill the available width on narrow web lists and keep segmented filters alongside it when they fit.
+- ae5a4cd: Label both tool policy selectors in compact organization security settings and show each extension's default beside its source.
+- fc10ea4: Show “1 case” in English evaluation set details and sampling results.
+
 ## 0.1.0-rc.277
 
 ### Patch Changes
