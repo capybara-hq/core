@@ -85,18 +85,11 @@ it("forces org isolation and rejects a conversation in another org", async () =>
 it("requires ordered positive stop positions and a 30-second slot for a supported read", async () => {
   await expect(stop("after", 0, 1)).rejects.toMatchObject({ code: "23514" });
   await expect(stop("after", 2, 1)).rejects.toMatchObject({ code: "23514" });
-  for (const [undispatched, position] of [
-    [true, 1],
-    [false, null],
-  ] as const) {
-    await expect(
-      sql`INSERT INTO capybara.local_stop_intents
+  await expect(
+    sql`INSERT INTO capybara.local_stop_intents
       (org_id,conversation_id,message_seq,undispatched,click_seq)
-      VALUES ('one','after',1,${undispatched},${position})`.execute(db),
-    ).rejects.toMatchObject({
-      code: "23514",
-    });
-  }
+      VALUES ('one','after',1,false,NULL)`.execute(db),
+  ).rejects.toMatchObject({ code: "23514" });
   await expect(slot("after", "other")).rejects.toMatchObject({ code: "23514" });
   await expect(slot("after", "readLocalGoal", 0)).rejects.toMatchObject({ code: "23514" });
   for (const seconds of [29, 31]) {
@@ -109,6 +102,10 @@ it("requires ordered positive stop positions and a 30-second slot for a supporte
 it("keys stops by message and slots by method, cascading both on conversation deletion", async () => {
   await stop("deleted");
   await stop("deleted", 2, 3);
+  // A click can precede or follow the final decision to drop a queued input.
+  await sql`INSERT INTO capybara.local_stop_intents
+    (org_id,conversation_id,message_seq,undispatched,click_seq)
+    VALUES ('one','deleted',3,true,3), ('one','deleted',4,true,NULL)`.execute(db);
   await expect(stop("deleted", 1, 3)).rejects.toMatchObject({ code: "23505" });
   await slot("deleted");
   await slot("deleted", "readLocalGoal");
