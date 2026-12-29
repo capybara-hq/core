@@ -391,3 +391,22 @@ for (const observation of ["pending", "session", "quiesced"]) {
     else expect(read()).toBeUndefined();
   });
 }
+
+it("accepts legacy and sequenced records only when exit can advance the sequence", () => {
+  const { bucket, read } = fixture();
+  expect(read()).toBeDefined();
+  bucket({ mutation: 1 });
+  expect(read()).toBeDefined();
+  for (const mutation of [
+    null,
+    0,
+    -1,
+    1.5,
+    "1",
+    Number.MAX_SAFE_INTEGER,
+    Number.MAX_SAFE_INTEGER + 1,
+  ]) {
+    bucket({ mutation });
+    expect(read()).toBeUndefined();
+  }
+});

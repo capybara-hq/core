@@ -10,9 +10,11 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { currentBootId } from "../boot-id.js";
 import { writePrivate } from "../state.js";
+import { encodeMutation, exitBytes, placementMutation } from "./placement-mutation.js";
 
 const hash = (id: string) => createHash("sha256").update(id).digest("hex");
 interface Bucket extends ServicePlacement {
+  mutation?: number;
   machineId?: string;
   bootId?: string;
   retiredBootId?: string;
@@ -127,6 +129,7 @@ export class Placements {
       throw error;
     }
     const b = JSON.parse(text) as Bucket;
+    placementMutation(b.mutation);
     parseServicePlacement({ generation: b.generation, placementId: b.placementId }, { host: true });
     if (
       [b.pending, b.stopping, b.stopped, b.unsent ?? []].some(
@@ -173,15 +176,10 @@ export class Placements {
     const previous = this.read(name);
     const retired = previous?.placementId;
     if (retired) this.requireExit(name);
-    // Called only after the previous daemon exited and every reserved tree settled.
-    if (retired) {
-      const dir = this.receipts(name, retired);
-      if (dir) rmSync(dir, { recursive: true });
-    }
-    writePrivate(
-      this.file(name),
-      JSON.stringify({
-        ...p,
+    const bytes = encodeMutation(
+      {
+        placementId: p.placementId,
+        generation: p.generation,
         machineId,
         bootId: currentBootId()?.toLowerCase(),
         retiredMachineId: previous?.machineId,
@@ -193,8 +191,18 @@ export class Placements {
         pending: [],
         stopping: [],
         stopped: [],
-      }),
+      },
+      previous?.mutation,
     );
+    // Called only after the previous daemon exited and every reserved tree settled.
+    if (retired) {
+      const dir = this.receipts(name, retired);
+      if (dir) rmSync(dir, { recursive: true });
+    }
+    writePrivate(this.file(name), bytes);
+  }
+  private save(name: string, b: Bucket) {
+    writePrivate(this.file(name), encodeMutation(b, b.mutation));
   }
   requireExit(name: string) {
     const b = this.read(name);
@@ -209,20 +217,20 @@ export class Placements {
     if (b.retiredCurrent || b.placementId !== placementId || !/^[0-9a-f]{32}$/.test(token))
       throw Error("Host launch does not match active placement");
     b.launch = { token };
-    writePrivate(this.file(name), JSON.stringify(b));
+    this.save(name, b);
   }
   confirmExit(name: string, token: string) {
     const b = this.read(name);
     if (!b || typeof b.launch !== "object") return;
     if (b.launch.token !== token) throw Error("Host launch record does not match pending cleanup");
-    b.launch = "exited";
-    writePrivate(this.file(name), JSON.stringify(b));
+    writePrivate(this.file(name), exitBytes(b));
   }
   retire(name: string, placementId: string) {
     const b = this.requireExit(name);
     if (b.placementId !== placementId || b.pending.length) throw Error("Host retirement pending");
+    if (b.retiredCurrent) return;
     b.retiredCurrent = true;
-    writePrivate(this.file(name), JSON.stringify(b));
+    this.save(name, b);
   }
   reserve(tree: TreeStop, beforeDial = false) {
     const b = this.read(tree.service);
@@ -242,7 +250,7 @@ export class Placements {
         b.unsent ??= [];
         b.unsent.push(tree.treeId);
       }
-      writePrivate(this.file(tree.service), JSON.stringify(b));
+      this.save(tree.service, b);
     }
   }
   // Commit possible delivery before the first socket write. Prior versions' pending
@@ -258,12 +266,16 @@ export class Placements {
       throw Error("Missing active reservation");
     if (!b.unsent?.includes(tree.treeId)) return;
     b.unsent = b.unsent.filter((id) => id !== tree.treeId);
-    writePrivate(this.file(tree.service), JSON.stringify(b));
+    const dispatched = encodeMutation(b, b.mutation);
+    writePrivate(this.file(tree.service), dispatched);
     // The serialized caller may use this only until its first write attempt.
     return () => {
-      b.pending = b.pending.filter((id) => id !== tree.treeId);
-      b.stopped.push(tree.treeId);
-      writePrivate(this.file(tree.service), JSON.stringify(b));
+      const current = this.read(tree.service);
+      if (!current || JSON.stringify(current) !== dispatched)
+        throw Error("Stale dispatch rollback");
+      current.pending = current.pending.filter((id) => id !== tree.treeId);
+      current.stopped.push(tree.treeId);
+      this.save(tree.service, current);
       this.forget(tree);
     };
   }
@@ -273,7 +285,7 @@ export class Placements {
     b.unsent = b.unsent.filter((id) => id !== tree.treeId);
     b.pending = b.pending.filter((id) => id !== tree.treeId);
     b.stopped.push(tree.treeId);
-    writePrivate(this.file(tree.service), JSON.stringify(b));
+    this.save(tree.service, b);
     this.forget(tree);
     return true;
   }
@@ -292,7 +304,7 @@ export class Placements {
       b.pending.push(tree.treeId);
     }
     b.stopping.push(tree.treeId);
-    writePrivate(this.file(tree.service), JSON.stringify(b));
+    this.save(tree.service, b);
     return false;
   }
   settled(tree: TreeStop) {
@@ -302,7 +314,7 @@ export class Placements {
     b.stopping = b.stopping.filter((id) => id !== tree.treeId);
     b.stopped.push(tree.treeId);
     b.pending = b.pending.filter((id) => id !== tree.treeId);
-    writePrivate(this.file(tree.service), JSON.stringify(b));
+    this.save(tree.service, b);
     this.forget(tree);
   }
 }

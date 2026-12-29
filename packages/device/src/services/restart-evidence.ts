@@ -16,6 +16,7 @@ import { HOST_RECORD_DIR_NAME } from "../logout-evidence.js";
 import { deviceDir } from "../state.js";
 import { HOST_DIGEST_RE } from "./host-consent.js";
 import { BOOT_UUID_RE, TOKEN_RE } from "./host-launcher/records.js";
+import { nextMutation } from "./placement-mutation.js";
 import { checkRelativePath } from "./supervisor/fs.js";
 import { serviceCodeRoot } from "./supervisor/types.js";
 
@@ -174,6 +175,7 @@ function validateWork(w: RestartWork): RestartWork {
 
 function matchPlacement(value: unknown, w: RestartWork) {
   const b = record(value, [
+    "mutation",
     "machineId",
     "placementId",
     "generation",
@@ -189,6 +191,7 @@ function matchPlacement(value: unknown, w: RestartWork) {
     "retiredMachineId",
     "retiredBootId",
   ]);
+  nextMutation(b.mutation);
   requireEvidence(
     b.machineId === w.machineId && b.placementId === w.placementId && b.generation === w.generation,
   );
