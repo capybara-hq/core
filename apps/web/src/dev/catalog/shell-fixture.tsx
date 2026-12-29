@@ -1,4 +1,10 @@
-import type { SetupStep, SidebarGroup, SidebarNavItem, SidebarProps } from "@capybara-hq/design";
+import type {
+  SetupStep,
+  SidebarGroup,
+  SidebarNavItem,
+  SidebarProps,
+  Theme,
+} from "@capybara-hq/design";
 import {
   ADMIN_NAV_FIXTURE,
   ARCHIVED_COUNT_FIXTURE,
@@ -48,7 +54,7 @@ export type SidebarFixture = {
   /** The setup context's steps: the super admin's (default) or a member's. */
   setup?: "admin" | "member";
   /** Preview the full footer with the theme switch, status dot and account menu footnote. */
-  accountStatus?: boolean;
+  accountStatusTheme?: Theme;
   /** Draw the account menu open (status head line and foot line included). */
   accountMenu?: boolean;
   /** Draw the 更多 flyout open. */
@@ -180,22 +186,22 @@ export function sidebarProps(o: SidebarFixture, href: (id: string) => string): S
     account: {
       name: FIXTURE_USER.name,
       menu:
-        o.accountStatus || o.accountMenu
+        o.accountStatusTheme || o.accountMenu
           ? [
               { label: "个人设置", onSelect: noop },
               { label: "退出登录", onSelect: noop },
             ]
           : [],
-      ...(o.accountStatus || o.accountMenu
+      ...(o.accountStatusTheme || o.accountMenu
         ? { status: { text: "连接已断开", tone: "fail" as const }, footnote: "v0.1.0 · UTC+8" }
         : {}),
       ...(o.accountMenu ? { menuOpen: true } : {}),
     },
-    ...(o.accountStatus
+    ...(o.accountStatusTheme
       ? {
           theme: {
             label: "配色",
-            value: "dark",
+            value: o.accountStatusTheme,
             lightLabel: "浅色",
             darkLabel: "深色",
             onChange: noop,

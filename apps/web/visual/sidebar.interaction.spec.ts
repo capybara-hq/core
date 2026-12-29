@@ -166,7 +166,12 @@ async function expectAccountActions(sidebar: Locator) {
   expect(theme.y + theme.height / 2).toBeCloseTo(center);
 }
 
-test("the compact org switcher and the admin shield in the account row", async ({ page }) => {
+test("the compact org switcher and the admin shield in the account row", async ({
+  page,
+  baseURL,
+}) => {
+  if (!baseURL) throw new Error("Missing catalog origin");
+  await page.context().addCookies([{ name: "cb-theme", value: "light", url: baseURL }]);
   await open(page);
   const b = block(page, "sidebar-account-status").locator('.cb-sidebar[data-mode="full"]');
   await expect(b.locator('[data-part="org-switcher"]')).toHaveCSS("height", "34px");
@@ -184,7 +189,7 @@ test("the compact org switcher and the admin shield in the account row", async (
   );
   await expectAccountActions(b);
   await page.keyboard.press("Tab");
-  await expect(b.getByRole("radio", { checked: true })).toBeFocused();
+  await expect(b.getByRole("radio", { name: "浅色", checked: true })).toBeFocused();
 });
 
 test("many groups: the conversation section scrolls on its own, the account stays pinned", async ({

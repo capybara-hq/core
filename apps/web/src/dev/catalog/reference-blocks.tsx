@@ -71,6 +71,7 @@ import {
   THEME_AVATAR_FIXTURES,
 } from "@capybara-hq/design/fixtures";
 import { createContext, type ReactNode, useContext } from "react";
+import { usePageScheme } from "../../components/ThemePicker";
 import { AVATAR_STACK_BLOCKS } from "./avatar-stack-blocks";
 import { BOARD_BLOCKS } from "./board-blocks";
 import { BOX_BLOCKS } from "./box-blocks";
@@ -635,6 +636,11 @@ function PendingSidebar() {
   );
 }
 
+function SidebarAccountStatusBlock(props: SidebarFixture) {
+  const scheme = usePageScheme();
+  return <SidebarBlock id="sidebar-account-status" {...props} accountStatusTheme={scheme} />;
+}
+
 function sidebarBlocks(): ReactNode {
   const base = { active: "agents", activeConversation: "cnv_r2" };
   return (
@@ -670,7 +676,7 @@ function sidebarBlocks(): ReactNode {
       <SidebarBlock id="sidebar-many-groups" active="agents" groups="many" />
       <SidebarBlock id="sidebar-guest" {...base} level="guest" />
       <SidebarBlock id="sidebar-onboarding" {...base} onboarding />
-      <SidebarBlock id="sidebar-account-status" {...base} accountStatus />
+      <SidebarAccountStatusBlock {...base} />
       <SidebarBlock id="sidebar-account-menu" {...base} accountMenu />
       <SidebarBlock id="sidebar-admin" context="admin" active="accounts" />
       {/* The rail of the medium class: no expand button, Conversations opens a sheet */}

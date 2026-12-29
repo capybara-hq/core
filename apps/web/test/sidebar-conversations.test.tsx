@@ -141,7 +141,9 @@ const invalidate = (orgId = "o1") =>
   });
 
 it("includes the theme control in the account status preview only", () => {
-  expect(sidebarProps({ accountStatus: true }, (id) => id).theme).toBeDefined();
+  for (const scheme of ["dark", "light"] as const) {
+    expect(sidebarProps({ accountStatusTheme: scheme }, (id) => id).theme?.value).toBe(scheme);
+  }
   expect(sidebarProps({}, (id) => id).theme).toBeUndefined();
 });
 
