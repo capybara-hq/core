@@ -303,3 +303,20 @@ it("preserves the original boot through observation and refuses a second reboot"
     expect(await read(first.scope.snapshotId)).toBeUndefined();
     expect(await reserve()).toBeUndefined();
   }));
+
+it("keeps a saved reservation across title edits but rejects an archive and restore", () =>
+  isolated(async () => {
+    const saved = await mustReserve();
+    const db = host.db.db;
+    await sql`UPDATE capybara.conversations SET title='A new title'
+      WHERE org_id='o' AND id='chat-tree_B'`.execute(db);
+    expect(await read(saved.scope.snapshotId)).toEqual(saved);
+    await sql`UPDATE capybara.conversations SET archived_at=clock_timestamp()
+      WHERE org_id='o' AND id='chat-tree_B'`.execute(db);
+    expect(await read(saved.scope.snapshotId)).toBeUndefined();
+    await sql`UPDATE capybara.conversations SET archived_at=NULL
+      WHERE org_id='o' AND id='chat-tree_B'`.execute(db);
+    expect(await read(saved.scope.snapshotId)).toBeUndefined();
+    expect(await reserve()).toBeUndefined();
+    expect((await attempts()).map((a) => a.snapshot_id)).toEqual([saved.scope.snapshotId]);
+  }));
