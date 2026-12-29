@@ -1,6 +1,7 @@
 import { formatDateTime } from "@capybara-hq/design";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createTranslator } from "next-intl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
 import zh from "../messages/zh.json";
@@ -357,6 +358,24 @@ describe("新建评测集: a create form", () => {
   });
 });
 
+describe("eval case counts", () => {
+  it.each([
+    [0, "0 cases"],
+    [1, "1 case"],
+    [2, "2 cases"],
+  ] as const)("formats the set and sampling result for a count of %i", (n, label) => {
+    const t = createTranslator({ locale: "en", messages: en, namespace: "evals" });
+    expect(t("set.count", { n })).toBe(label);
+    expect(t("sample.done", { added: n, skipped: 3 })).toBe(`Added ${label}, skipped 3.`);
+  });
+
+  it("keeps the Chinese case and skipped counts", () => {
+    const t = createTranslator({ locale: "zh", messages: zh, namespace: "evals" });
+    expect(t("set.count", { n: 1 })).toBe("1 个用例");
+    expect(t("sample.done", { added: 1, skipped: 3 })).toBe("加入 1 个用例，跳过 3 个。");
+  });
+});
+
 describe("评测集详情（DetailPage）", () => {
   const routes = (over: Record<string, () => Response> = {}) => ({
     [`GET ${SETS}/s1`]: () => json(200, { set: { ...SET, cases: CASES } }),
@@ -410,7 +429,7 @@ describe("评测集详情（DetailPage）", () => {
     expect(within(facts).getByText(/Cite the doc/)).toBeTruthy();
   });
 
-  it("从对话抽样：弹窗提交参数，提示加入与跳过的个数并重读", async () => {
+  it("submits the sampling options, reports added and skipped counts, and refreshes", async () => {
     let reads = 0;
     const calls = stubApi(
       routes({
@@ -441,7 +460,7 @@ describe("评测集详情（DetailPage）", () => {
       user,
     );
     await user.click(within(dialog).getByRole("button", { name: E.sample.submit }));
-    expect(await screen.findByText(fill(E.sample.done, { added: 3, skipped: 1 }))).toBeTruthy();
+    expect(await screen.findByText("Added 3 cases, skipped 1.")).toBeTruthy();
     const post = calls.find((c) => c.url.endsWith("/cases/sample"));
     expect(bodyOf(post)).toEqual({ count: 5, status: "failed", minToolCalls: 0 });
     await waitFor(() => expect(reads).toBe(2));
