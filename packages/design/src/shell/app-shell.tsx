@@ -230,7 +230,7 @@ export function AppShell({
   });
 
   const searchable = commands !== undefined;
-  useShellShortcuts(
+  const onKeyDownCapture = useShellShortcuts(
     searchable,
     resolveCollapseHandler(
       reference,
@@ -304,6 +304,7 @@ export function AppShell({
     <ShellPageContext.Provider value={registerPage}>
       <div
         ref={shellRef}
+        onKeyDownCapture={onKeyDownCapture}
         className="cb-shell"
         data-cap-part="shell"
         data-cap-state={stateTokens}

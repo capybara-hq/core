@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,7 @@ import {
   AppShell,
   assertHeader,
   Body,
+  ComposerEditor,
   DesignProvider,
   type HeaderAction,
   PageHeader,
@@ -185,6 +187,85 @@ describe("AppShell", () => {
     await userEvent.keyboard("{Meta>}k{/Meta}");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByText("前往概览")).toBeTruthy();
+  });
+
+  it("claims Ctrl+K before the composer can delete the rest of a line on macOS", async () => {
+    const changed = vi.fn();
+    zh(
+      shell(
+        <ComposerEditor
+          segments={["Keep draft"]}
+          onChange={changed}
+          onSubmit={vi.fn()}
+          placeholder="Message"
+        />,
+      ),
+    );
+    const editor = screen.getByRole("textbox");
+    const reachedEditor = vi.fn();
+    editor.addEventListener("keydown", reachedEditor);
+    await userEvent.click(editor);
+    expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true })).toBe(false);
+    expect(reachedEditor).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(editor.textContent).toBe("Keep draft");
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves Ctrl+K with the composing editor for %o",
+    (ime) => {
+      zh(shell(<input data-part="composer-input" aria-label="Draft" />));
+      const editor = screen.getByLabelText("Draft");
+      expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true, ...ime })).toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("leaves Ctrl+K with the composer when the shell has no search", () => {
+    zh(
+      <AppShell sidebar={sidebar}>
+        <input data-part="composer-input" aria-label="Draft" />
+      </AppShell>,
+    );
+    const editor = screen.getByLabelText("Draft");
+    expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { metaKey: true },
+    { ctrlKey: true, altKey: true },
+    { ctrlKey: true, shiftKey: true },
+    { ctrlKey: true, metaKey: true },
+  ])("keeps the editor's normal keydown order for K with %o", (modifiers) => {
+    zh(shell(<input data-part="composer-input" aria-label="Draft" />));
+    const editor = screen.getByLabelText("Draft");
+    const reachedEditor = vi.fn();
+    editor.addEventListener("keydown", reachedEditor);
+    fireEvent.keyDown(editor, { key: "k", ...modifiers });
+    expect(reachedEditor).toHaveBeenCalledOnce();
+  });
+
+  it("leaves Ctrl+K delivery intact for other fields and portalled editors", () => {
+    const reachedField = vi.fn();
+    zh(
+      shell(
+        <>
+          <input aria-label="Title" onKeyDown={reachedField} />
+          {createPortal(
+            <input aria-label="Draft" data-part="composer-input" onKeyDown={reachedField} />,
+            document.body,
+          )}
+        </>,
+      ),
+    );
+    fireEvent.keyDown(screen.getByLabelText("Title"), { key: "k", ctrlKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Draft"), {
+      key: "k",
+      ctrlKey: true,
+    });
+    expect(reachedField).toHaveBeenCalledTimes(2);
   });
 
   it("keeps browser search in the sidebar across the medium and expanded boundary", async () => {
