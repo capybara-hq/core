@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { TREND_CHART_FIXTURE as F } from "../src/fixtures/index";
 import {
   DensityContext,
@@ -73,6 +73,50 @@ describe("TrendChart geometry", () => {
     }
     // x labels once, under the last panel only
     expect(container.querySelectorAll('[data-part="trend-chart-x"]')).toHaveLength(7);
+  });
+
+  it("thins crowded dates on resize while keeping every point readable", () => {
+    const observers: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          observers.push(callback);
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    try {
+      const { container } = chart();
+      const axis = container.querySelector(".cb-trend-x") as HTMLElement;
+      const dates = () =>
+        Array.from(axis.querySelectorAll('[data-part="trend-chart-x"]'), (el) => el.textContent);
+      for (const label of axis.children) {
+        vi.spyOn(label, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 38.52, 16));
+      }
+      const resize = (width: number) => {
+        vi.spyOn(axis, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, 16));
+        act(() => {
+          for (const notify of observers) notify();
+        });
+      };
+      // The usage page leaves 254 and 324 px for the chart at 320 and 390 px.
+      resize(254);
+      expect(dates()).toEqual(["11-05", "11-07", "11-09", "11-11"]);
+      for (const plot of plots(container)) expect(points(plot)).toHaveLength(7);
+      expect(container.querySelectorAll("tbody tr")).toHaveLength(7);
+      const hits = container.querySelectorAll('[data-part="trend-chart-hit"]');
+      expect(hits).toHaveLength(7);
+      fireEvent.pointerEnter(hits[1] as Element, { pointerType: "mouse" });
+      expect(container.querySelector('[data-part="trend-chart-tooltip"]')?.textContent).toContain(
+        "11-06",
+      );
+      resize(324);
+      expect(dates()).toEqual(F.x.map((pos) => pos.label));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("puts the panel's max at the top and zero on the baseline, with only the max labelled", () => {

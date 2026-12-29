@@ -647,8 +647,8 @@
   line-height: var(--cb-type-small-line);
 }
 .cb-trend-x-label {
-  overflow: hidden;
-  text-align: center;
+  justify-self: center;
+  width: max-content;
   white-space: nowrap;
 }
 @media (forced-colors: active) {
