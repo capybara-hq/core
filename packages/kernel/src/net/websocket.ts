@@ -348,8 +348,10 @@ export class KernelWebSocket implements ExtensionWebSocket {
     this.guard.stop();
     this.ended.abort();
     const kernel = this.kernelClosed;
-    const why: UpgradeCloseReason =
-      kernel?.why ?? (code === 1009 ? "too_big" : this.callerClosed ? "caller" : "peer");
+    let why: UpgradeCloseReason;
+    if (kernel !== undefined) why = kernel.why;
+    else if (code === 1009) why = "too_big";
+    else why = this.callerClosed ? "caller" : "peer";
     if (kernel === undefined && code === 1009) {
       this.kernelClosed = { code, reason: "message too big", why: "too_big" };
     }

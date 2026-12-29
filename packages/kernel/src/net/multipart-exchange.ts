@@ -154,20 +154,24 @@ export class MultipartExchange {
       !socket.readable ||
       !socket.writable ||
       socket.writableNeedDrain
-    )
-      return refuse();
+    ) {
+      refuse();
+    }
   }
-  async send(raw: string, init?: RequestInit): Promise<Response> {
-    const url = new URL(raw);
-    const create = !this.id;
-    const method = create ? "POST" : "DELETE";
-    const headers = new Headers(init?.headers);
+  private validateSendRequest(
+    raw: string,
+    url: URL,
+    init: RequestInit | undefined,
+    create: boolean,
+    method: string,
+    headers: Headers,
+  ): void {
     const path = `/${this.key.split("/").map(encode).join("/")}`;
     const virtual =
       !this.forcePathStyle &&
       url.protocol === this.base.protocol &&
       url.host === `${this.bucket}.${this.base.host}`;
-    if (!virtual && url.origin !== this.base.origin) return refuse();
+    if (!virtual && url.origin !== this.base.origin) refuse();
     const prefix = virtual ? "" : `/${this.bucket}`;
     const query = create
       ? "?uploads="
@@ -185,64 +189,74 @@ export class MultipartExchange {
       headers.has("connection") ||
       headers.has("expect") ||
       (headers.has("content-length") && headers.get("content-length") !== "0")
-    )
-      return refuse();
-    const location = url.origin + url.pathname;
-    const { signal } = this.guard;
-    signal.throwIfAborted();
-    if (create) {
-      if (this.location) return refuse();
-      this.location = location;
-      const route = await this.authorize(raw, headers);
-      this.route = route;
-      const { checked, resolution } = route;
-      this.guard.ready("POST");
-      this.guard.event("connect");
-      const socket = await dialChecked(
-        checked,
-        resolution ? { testResolution: resolution } : {},
-        signal,
-        10_000,
-      );
-      if (this.closed || signal.aborted) {
-        socket.destroy();
-        return refuse();
-      }
-      const { route: pin, target } = checked;
-      if (
-        !socket.remoteAddress ||
-        !socket.remotePort ||
-        (!pin.proxyUrl &&
-          (!pin.ips.includes(socket.remoteAddress) ||
-            socket.remotePort !== (pin.port ?? urlPort(target))))
-      ) {
-        socket.destroy();
-        return refuse();
-      }
-      this.socket = socket;
-      socket
-        .once("close", this.disconnect)
-        .once("end", this.disconnect)
-        .once("error", this.disconnect);
-      // A second connector call cannot replace the admitted socket.
-      let attached = false;
-      this.agent.createConnection = () => {
-        if (attached) return refuse();
-        attached = true;
-        return socket;
-      };
-    } else {
+    ) {
+      refuse();
+    }
+  }
+
+  private async prepareConnection(
+    raw: string,
+    location: string,
+    headers: Headers,
+    create: boolean,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!create) {
       if (this.spent || this.location !== location || !this.route) return refuse();
       this.spent = true;
       await this.route.recheck(raw, headers, signal);
+      return;
     }
-    const socket = this.socket;
-    if (!socket) return refuse();
-    this.check(socket, create);
-    const { response, receivedAt } = await new Promise<{
-      response: IncomingMessage;
-      receivedAt: number;
-    }>((resolve, reject) => {
+    if (this.location) return refuse();
+    this.location = location;
+    const route = await this.authorize(raw, headers);
+    this.route = route;
+    const { checked, resolution } = route;
+    this.guard.ready("POST");
+    this.guard.event("connect");
+    const socket = await dialChecked(
+      checked,
+      resolution ? { testResolution: resolution } : {},
+      signal,
+      10_000,
+    );
+    if (this.closed || signal.aborted) {
+      socket.destroy();
+      return refuse();
+    }
+    const { route: pin, target } = checked;
+    if (
+      !socket.remoteAddress ||
+      !socket.remotePort ||
+      (!pin.proxyUrl &&
+        (!pin.ips.includes(socket.remoteAddress) ||
+          socket.remotePort !== (pin.port ?? urlPort(target))))
+    ) {
+      socket.destroy();
+      return refuse();
+    }
+    this.socket = socket;
+    socket
+      .once("close", this.disconnect)
+      .once("end", this.disconnect)
+      .once("error", this.disconnect);
+    // A second connector call cannot replace the admitted socket.
+    let attached = false;
+    this.agent.createConnection = () => {
+      if (attached) return refuse();
+      attached = true;
+      return socket;
+    };
+  }
+
+  private dispatchOnSocket(
+    url: URL,
+    method: Method,
+    headers: Headers,
+    create: boolean,
+    socket: Socket,
+  ): Promise<{ response: IncomingMessage; receivedAt: number }> {
+    return new Promise((resolve, reject) => {
       let submitted = false;
       const req = request(
         {
@@ -289,15 +303,74 @@ export class MultipartExchange {
         });
       });
     });
+  }
+
+  private async readResponseBytes(
+    response: IncomingMessage,
+    serviceFailure: boolean,
+    code: number,
+  ): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of response) {
+      await this.guard.read();
+      length += chunk.length;
+      if (length > LIMIT) {
+        if (serviceFailure) throw new MultipartCreateFailure(code, "");
+        return refuse();
+      }
+      chunks.push(chunk);
+    }
+    await this.guard.read();
+    if (!response.complete || this.closed) return refuse();
+    return Buffer.concat(chunks);
+  }
+
+  private finishCreate(
+    bytes: Buffer,
+    deadline: number,
+    response: IncomingMessage,
+    keepAlive: string | string[] | undefined,
+    keepAliveSeconds: number | null,
+  ): void {
+    this.id = parseCreate(bytes, this.bucket, this.key);
+    // Only reuse expires. Preserve a successful Create even if the response
+    // consumed the entire peer window or the socket disappeared meanwhile.
+    this.idleUntil = deadline;
+    const remaining = deadline - performance.now();
+    if (
+      this.disconnected ||
+      remaining <= 0 ||
+      response.headers.connection?.toLowerCase() === "close" ||
+      (keepAlive !== undefined && !keepAliveSeconds)
+    )
+      this.disconnect();
+    else this.idle = setTimeout(this.disconnect, Math.ceil(remaining));
+  }
+
+  async send(raw: string, init?: RequestInit): Promise<Response> {
+    const url = new URL(raw);
+    const create = !this.id;
+    const method = create ? "POST" : "DELETE";
+    const headers = new Headers(init?.headers);
+    this.validateSendRequest(raw, url, init, create, method, headers);
+    const { signal } = this.guard;
+    signal.throwIfAborted();
+    await this.prepareConnection(raw, url.origin + url.pathname, headers, create, signal);
+    const socket = this.socket;
+    if (!socket) return refuse();
+    this.check(socket, create);
+    const { response, receivedAt } = await this.dispatchOnSocket(
+      url,
+      method,
+      headers,
+      create,
+      socket,
+    );
     const code = response.statusCode ?? 0;
     if (!create && code >= 100 && code <= 599) this.status = code;
     const keepAlive = response.headers["keep-alive"];
-    const seconds =
-      typeof keepAlive === "string"
-        ? keepAlive.match(/(?:^|,)\s*timeout=(\d+)(?:\s*,|$)/i)?.[1]
-        : undefined;
-    const keepAliveSeconds =
-      seconds === undefined || !Number.isSafeInteger(Number(seconds)) ? null : Number(seconds);
+    const keepAliveSeconds = parseKeepAliveSeconds(keepAlive);
     const deadline = receivedAt + Math.min(IDLE, (keepAliveSeconds ?? 70) * 1000);
     await this.guard.read();
     const http11 = response.httpVersion === "1.1";
@@ -313,47 +386,30 @@ export class MultipartExchange {
       if (serviceFailure) throw new MultipartCreateFailure(code, "");
       return refuse();
     }
-    const chunks: Buffer[] = [];
-    let length = 0;
-    for await (const chunk of response) {
-      await this.guard.read();
-      length += chunk.length;
-      if (length > LIMIT) {
-        if (serviceFailure) throw new MultipartCreateFailure(code, "");
-        return refuse();
-      }
-      chunks.push(chunk);
-    }
-    await this.guard.read();
-    if (!response.complete || this.closed) return refuse();
-    const bytes = Buffer.concat(chunks);
-    if (serviceFailure) {
-      let serviceCode = "";
-      try {
-        serviceCode = parseFields(bytes, "Error").get("Code") ?? "";
-      } catch {
-        // Malformed or non-XML errors retain only their HTTP status.
-      }
-      throw new MultipartCreateFailure(code, serviceCode);
-    }
-    if (create) {
-      this.id = parseCreate(bytes, this.bucket, this.key);
-      // Only reuse expires. Preserve a successful Create even if the response
-      // consumed the entire peer window or the socket disappeared meanwhile.
-      this.idleUntil = deadline;
-      const remaining = deadline - performance.now();
-      if (
-        this.disconnected ||
-        remaining <= 0 ||
-        response.headers.connection?.toLowerCase() === "close" ||
-        (keepAlive !== undefined && !keepAliveSeconds)
-      )
-        this.disconnect();
-      else this.idle = setTimeout(this.disconnect, Math.ceil(remaining));
-    }
+    const bytes = await this.readResponseBytes(response, serviceFailure, code);
+    if (serviceFailure) throwMultipartCreateFailure(code, bytes);
+    if (create) this.finishCreate(bytes, deadline, response, keepAlive, keepAliveSeconds);
     return new Response(create ? new Uint8Array(bytes) : null, {
       status: code,
       headers: { "content-type": "application/xml" },
     });
   }
+}
+
+function parseKeepAliveSeconds(keepAlive: string | string[] | undefined): number | null {
+  const seconds =
+    typeof keepAlive === "string"
+      ? keepAlive.match(/(?:^|,)\s*timeout=(\d+)(?:\s*,|$)/i)?.[1]
+      : undefined;
+  return seconds === undefined || !Number.isSafeInteger(Number(seconds)) ? null : Number(seconds);
+}
+
+function throwMultipartCreateFailure(code: number, bytes: Buffer): never {
+  let serviceCode = "";
+  try {
+    serviceCode = parseFields(bytes, "Error").get("Code") ?? "";
+  } catch {
+    // Malformed or non-XML errors retain only their HTTP status.
+  }
+  throw new MultipartCreateFailure(code, serviceCode);
 }

@@ -309,6 +309,47 @@ loopbackExempt.addAddress("::1", "ipv6");
 /** Exempt address ranges: an address in any of the lists is exempt. */
 type Exemptions = { all: boolean; cidrs: BlockList[] };
 
+function applyPrivateHostEntry(
+  entry: string,
+  host: string,
+  literal: boolean,
+  policy: NetPolicy,
+  cidrs: () => BlockList,
+): boolean {
+  // a `*.domain` wildcard (extension requests): a name under the domain, never the apex
+  if (entry.startsWith("*.")) {
+    const base = normalizeHost(entry.slice(2));
+    return Boolean(
+      policy.extension && !literal && HOSTNAME.test(base) && coversHost(`*.${base}`, host),
+    );
+  }
+  if (!isPrivateHostEntry(entry)) return false;
+  const cidr = parseCidr(entry);
+  const name = normalizeHost(entry);
+  if (cidr) {
+    // IP and CIDR entries match IP-literal hosts only
+    if (literal) cidrs().addSubnet(...cidr);
+    return false;
+  }
+  if (isIP(name) !== 0) {
+    if (literal) cidrs().addAddress(name, isIP(name) === 4 ? "ipv4" : "ipv6");
+    return false;
+  }
+  return name === host;
+}
+
+function originIsTrusted(trustedOrigins: readonly string[], origin: string | undefined): boolean {
+  if (origin === undefined) return false;
+  for (const trusted of trustedOrigins) {
+    try {
+      if (new URL(trusted).origin === origin) return true;
+    } catch {
+      // an unparseable origin trusts nothing
+    }
+  }
+  return false;
+}
+
 function exemptions(host: string, policy: NetPolicy, origin: string | undefined): Exemptions {
   const lists: BlockList[] = [];
   let entries: BlockList | undefined;
@@ -323,37 +364,11 @@ function exemptions(host: string, policy: NetPolicy, origin: string | undefined)
   const literal = isIP(host) !== 0;
   if (policy.allowInsecureLoopback && isLoopbackHost(host)) lists.push(loopbackExempt);
   for (const entry of policy.allowPrivateHosts) {
-    // a `*.domain` wildcard (extension requests): a name under the domain, never the apex
-    if (entry.startsWith("*.")) {
-      const base = normalizeHost(entry.slice(2));
-      if (policy.extension && !literal && HOSTNAME.test(base) && coversHost(`*.${base}`, host)) {
-        all = true;
-      }
-      continue;
-    }
-    if (!isPrivateHostEntry(entry)) continue;
-    const cidr = parseCidr(entry);
-    const name = normalizeHost(entry);
-    if (cidr) {
-      // IP and CIDR entries match IP-literal hosts only
-      if (literal) cidrs().addSubnet(...cidr);
-    } else if (isIP(name) !== 0) {
-      if (literal) cidrs().addAddress(name, isIP(name) === 4 ? "ipv4" : "ipv6");
-    } else if (name === host) {
-      all = true;
-    }
+    if (applyPrivateHostEntry(entry, host, literal, policy, cidrs)) all = true;
   }
   // a trusted origin exempts that exact origin (scheme, host and port), never its host on
   // another port or scheme: a manifest URL there is judged like any other host
-  if (origin !== undefined) {
-    for (const trusted of policy.trustedOrigins) {
-      try {
-        if (new URL(trusted).origin === origin) all = true;
-      } catch {
-        // an unparseable origin trusts nothing
-      }
-    }
-  }
+  if (originIsTrusted(policy.trustedOrigins, origin)) all = true;
   return { all, cidrs: lists };
 }
 
@@ -451,15 +466,15 @@ export function checkPublicAddresses(
     const hint =
       policy.extension?.privateHint ??
       "add the hostname to net.allowPrivateHosts to allow an internal host";
-    throw new NetDeniedError(
-      "net.private_address",
-      h,
-      addrs.some(isLinkLocalAddress)
-        ? `Access to ${h} is refused: it resolves to a link-local or cloud metadata address, which is never allowed.`
-        : addrs.some(ownHost)
-          ? `Access to ${h} is refused: it resolves to a loopback address (the kernel's own host), which is never allowed.`
-          : `Access to ${h} is refused: it resolves to a private or reserved address (${hint}).`,
-    );
+    let message: string;
+    if (addrs.some(isLinkLocalAddress)) {
+      message = `Access to ${h} is refused: it resolves to a link-local or cloud metadata address, which is never allowed.`;
+    } else if (addrs.some(ownHost)) {
+      message = `Access to ${h} is refused: it resolves to a loopback address (the kernel's own host), which is never allowed.`;
+    } else {
+      message = `Access to ${h} is refused: it resolves to a private or reserved address (${hint}).`;
+    }
+    throw new NetDeniedError("net.private_address", h, message);
   }
   return addrs;
 }

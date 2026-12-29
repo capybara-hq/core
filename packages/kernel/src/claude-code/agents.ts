@@ -117,6 +117,219 @@ function split(text: string): { fm: Record<string, unknown>; body: string } | { 
   return { fm: data, body: rest.slice(close.index + close[0].length) };
 }
 
+type AgentItemAdder = (code: Parameters<typeof item>[0], detail: Record<string, string>) => void;
+
+function applyAgentTools(
+  fm: Record<string, unknown>,
+  out: Omit<AgentTemplate, "instructions">,
+  ignored: string[],
+  unmapped: string[],
+  add: AgentItemAdder,
+): void {
+  // tools: an allowlist; a pattern such as Bash(git:*) is dropped (mapping it would widen it)
+  if (fm.tools === undefined) return;
+  const names = toolNames(fm.tools);
+  if (names === null) {
+    ignored.push("tools");
+    return;
+  }
+  // "*" anywhere (Claude's wildcard) inherits the parent's tools: never wider, but said
+  if (names.includes("*")) {
+    add("agent_tools_inherited", {});
+    return;
+  }
+  const keys: string[] = [];
+  for (const n of names) {
+    const k = TOOL_MAP[n];
+    if (k === undefined) unmapped.push(n);
+    else if (!keys.includes(k)) keys.push(k);
+  }
+  out.tools = keys;
+}
+
+function applyAgentDisallowedTools(
+  fm: Record<string, unknown>,
+  out: Omit<AgentTemplate, "instructions">,
+  ignored: string[],
+  unmapped: string[],
+  narrowed: string[],
+): void {
+  // disallowedTools: a pattern disallows its whole tool (narrower, never wider)
+  if (fm.disallowedTools === undefined) return;
+  const names = toolNames(fm.disallowedTools);
+  if (names === null) {
+    ignored.push("disallowedTools");
+    return;
+  }
+  const keys: string[] = [];
+  for (const n of names) {
+    const k = TOOL_MAP[n.replace(/\(.*$/s, "").trim()];
+    if (k === undefined) unmapped.push(n);
+    else if (!keys.includes(k)) keys.push(k);
+    if (k !== undefined && n.includes("(")) narrowed.push(n);
+  }
+  if (keys.length > 0) out.disallowedTools = keys;
+}
+
+function applyAgentModelAndLimits(
+  fm: Record<string, unknown>,
+  out: Omit<AgentTemplate, "instructions">,
+  ignored: string[],
+  add: AgentItemAdder,
+): void {
+  if (fm.model !== undefined) {
+    const raw = typeof fm.model === "string" ? fm.model.trim() : "";
+    const alias = ALIASES[raw];
+    if (alias !== undefined) out.model = alias;
+    else {
+      const tier = FAMILIES.find(([re]) => re.test(raw))?.[1] ?? "inherit";
+      out.model = tier;
+      add("agent_model_mapped", { from: showName(raw || String(fm.model)), to: tier });
+    }
+  }
+  if (fm.maxTurns !== undefined) {
+    if (Number.isInteger(fm.maxTurns) && (fm.maxTurns as number) >= 1) {
+      out.maxSteps = fm.maxTurns as number;
+    } else ignored.push("maxTurns");
+  }
+  if (fm.effort !== undefined) {
+    if (typeof fm.effort === "string" && EFFORTS.has(fm.effort)) {
+      out.effort = fm.effort as NonNullable<AgentTemplate["effort"]>;
+    } else ignored.push("effort");
+  }
+}
+
+function applyAgentSkills(
+  fm: Record<string, unknown>,
+  plugin: string,
+  out: Omit<AgentTemplate, "instructions">,
+  ignored: string[],
+  add: AgentItemAdder,
+): void {
+  if (fm.skills === undefined) return;
+  const list = toolNames(fm.skills);
+  if (list === null) {
+    ignored.push("skills");
+    return;
+  }
+  const kept: string[] = [];
+  const dropped: string[] = [];
+  for (const s of list) {
+    const own = s.startsWith(`${plugin}:`) ? s.slice(plugin.length + 1) : s;
+    if (isSkillName(own) && kept.length < AGENT_TEMPLATE_LIMITS.skills && !kept.includes(own)) {
+      kept.push(own);
+    } else dropped.push(s);
+  }
+  if (kept.length > 0) out.skills = kept;
+  if (dropped.length > 0) add("agent_skills_truncated", { skills: dropped.join(", ") });
+}
+
+function validateAgentSource(
+  files: ReadonlyMap<string, Uint8Array>,
+  source: string,
+  agents: readonly TranslatedAgent[],
+):
+  | { name: string; description: string; fm: Record<string, unknown>; body: string }
+  | { label: string; problem: string } {
+  const base = (source.split("/").pop() as string).replace(/\.md$/, "");
+  const data = files.get(source);
+  const text = data === undefined ? undefined : decodeUtf8(data);
+  if (text === undefined) {
+    return { label: base, problem: data === undefined ? "file not found" : "not valid UTF-8 text" };
+  }
+  const parts = split(text);
+  if ("problem" in parts) return { label: base, problem: parts.problem };
+  const { fm, body } = parts;
+  const name = fm.name;
+  if (typeof name !== "string" || name.trim() === "") {
+    return { label: base, problem: "name is required" };
+  }
+  if (!AGENT_TEMPLATE_NAME_RE.test(name)) {
+    return {
+      label: name,
+      problem: "name must match ^[a-z0-9][a-z0-9-]{0,63}$ (agents are never renamed)",
+    };
+  }
+  if (typeof fm.description !== "string" || fm.description.trim() === "") {
+    return { label: name, problem: "description is required" };
+  }
+  if (agents.some((a) => a.name === name)) {
+    return {
+      label: name,
+      problem: `the name ${name} is also used by another agent of this plugin`,
+    };
+  }
+  if (agents.length >= AGENT_TEMPLATE_LIMITS.perPlugin) {
+    return {
+      label: name,
+      problem: `a plugin may have at most ${AGENT_TEMPLATE_LIMITS.perPlugin} agents`,
+    };
+  }
+  return { name, description: fm.description, fm, body };
+}
+
+function translateSingleClaudeAgent(
+  files: ReadonlyMap<string, Uint8Array>,
+  source: string,
+  plugin: string,
+  agents: TranslatedAgent[],
+  items: TranslationItem[],
+): void {
+  const at = { path: source };
+  const invalid = (label: string, problem: string) =>
+    items.push(item("agent_invalid", "agent", showName(label), { ...at, detail: { problem } }));
+  const parsed = validateAgentSource(files, source, agents);
+  if ("problem" in parsed) {
+    invalid(parsed.label, parsed.problem);
+    return;
+  }
+  const { name, description, fm, body } = parsed;
+  const add: AgentItemAdder = (code, detail) =>
+    items.push(item(code, "agent", name, { ...at, detail }));
+  const out: Omit<AgentTemplate, "instructions"> = {
+    name,
+    description: cut(description, AGENT_TEMPLATE_LIMITS.descriptionChars),
+  };
+  const ignored: string[] = [];
+  const unmapped: string[] = [];
+  const narrowed: string[] = [];
+  applyAgentTools(fm, out, ignored, unmapped, add);
+  applyAgentDisallowedTools(fm, out, ignored, unmapped, narrowed);
+  applyAgentModelAndLimits(fm, out, ignored, add);
+  applyAgentSkills(fm, plugin, out, ignored, add);
+
+  const notApplicable = Object.keys(fm).filter((k) => NOT_APPLICABLE.has(k));
+  ignored.push(...Object.keys(fm).filter((k) => !MAPPED.has(k) && !NOT_APPLICABLE.has(k)));
+  if (unmapped.length > 0) add("agent_tools_unmapped", { tools: unmapped.join(", ") });
+  if (narrowed.length > 0) add("agent_tools_narrowed", { tools: narrowed.join(", ") });
+  if (notApplicable.length > 0) {
+    add("not_applicable", { keys: notApplicable.sort().join(", ") });
+  }
+  if (ignored.length > 0) {
+    add("agent_field_ignored", { keys: ignored.map(showName).sort().join(", ") });
+  }
+
+  // The generated template: translated frontmatter (JSON is YAML), the body unchanged
+  const generated = `---\n${JSON.stringify(out, null, 2)}\n---\n${body}`;
+  const check = parseAgentTemplate(generated);
+  if ("errors" in check) {
+    invalid(name, check.errors.join("; "));
+    return;
+  }
+  agents.push({
+    name,
+    source,
+    path: `${GENERATED_AGENTS_DIR}/${name}.md`,
+    data: new TextEncoder().encode(generated),
+  });
+  items.push(
+    item("agent_imported", "agent", name, {
+      ...at,
+      detail: { type: `${plugin}:${name}`, model: out.model ?? "inherit" },
+    }),
+  );
+}
+
 /**
  * Translates the agent files at `paths` of plugin `plugin` (in the order given; the first of a name
  * wins). Returns the generated templates and the report items.
@@ -129,150 +342,7 @@ export function translateClaudeAgents(
   const items: TranslationItem[] = [];
   const agents: TranslatedAgent[] = [];
   for (const source of paths) {
-    const base = (source.split("/").pop() as string).replace(/\.md$/, "");
-    const at = { path: source };
-    const invalid = (label: string, problem: string) =>
-      items.push(item("agent_invalid", "agent", showName(label), { ...at, detail: { problem } }));
-    const data = files.get(source);
-    const text = data === undefined ? undefined : decodeUtf8(data);
-    if (text === undefined) {
-      invalid(base, data === undefined ? "file not found" : "not valid UTF-8 text");
-      continue;
-    }
-    const parts = split(text);
-    if ("problem" in parts) {
-      invalid(base, parts.problem);
-      continue;
-    }
-    const { fm, body } = parts;
-    const name = fm.name;
-    if (typeof name !== "string" || name.trim() === "") {
-      invalid(base, "name is required");
-      continue;
-    }
-    if (!AGENT_TEMPLATE_NAME_RE.test(name)) {
-      invalid(name, "name must match ^[a-z0-9][a-z0-9-]{0,63}$ (agents are never renamed)");
-      continue;
-    }
-    if (typeof fm.description !== "string" || fm.description.trim() === "") {
-      invalid(name, "description is required");
-      continue;
-    }
-    if (agents.some((a) => a.name === name)) {
-      invalid(name, `the name ${name} is also used by another agent of this plugin`);
-      continue;
-    }
-    if (agents.length >= AGENT_TEMPLATE_LIMITS.perPlugin) {
-      invalid(name, `a plugin may have at most ${AGENT_TEMPLATE_LIMITS.perPlugin} agents`);
-      continue;
-    }
-    const add = (code: Parameters<typeof item>[0], detail: Record<string, string>) =>
-      items.push(item(code, "agent", name, { ...at, detail }));
-
-    const out: Omit<AgentTemplate, "instructions"> = {
-      name,
-      description: cut(fm.description, AGENT_TEMPLATE_LIMITS.descriptionChars),
-    };
-    const ignored: string[] = [];
-    const unmapped: string[] = [];
-    const narrowed: string[] = [];
-    // tools: an allowlist; a pattern such as Bash(git:*) is dropped (mapping it would widen it)
-    if (fm.tools !== undefined) {
-      const names = toolNames(fm.tools);
-      if (names === null) ignored.push("tools");
-      // "*" anywhere (Claude's wildcard) inherits the parent's tools: never wider, but said
-      else if (names.includes("*")) add("agent_tools_inherited", {});
-      else {
-        const keys: string[] = [];
-        for (const n of names) {
-          const k = TOOL_MAP[n];
-          if (k === undefined) unmapped.push(n);
-          else if (!keys.includes(k)) keys.push(k);
-        }
-        out.tools = keys;
-      }
-    }
-    // disallowedTools: a pattern disallows its whole tool (narrower, never wider)
-    if (fm.disallowedTools !== undefined) {
-      const names = toolNames(fm.disallowedTools);
-      if (names === null) ignored.push("disallowedTools");
-      else {
-        const keys: string[] = [];
-        for (const n of names) {
-          const k = TOOL_MAP[n.replace(/\(.*$/s, "").trim()];
-          if (k === undefined) unmapped.push(n);
-          else if (!keys.includes(k)) keys.push(k);
-          if (k !== undefined && n.includes("(")) narrowed.push(n);
-        }
-        if (keys.length > 0) out.disallowedTools = keys;
-      }
-    }
-    if (fm.model !== undefined) {
-      const raw = typeof fm.model === "string" ? fm.model.trim() : "";
-      const alias = ALIASES[raw];
-      if (alias !== undefined) out.model = alias;
-      else {
-        const tier = FAMILIES.find(([re]) => re.test(raw))?.[1] ?? "inherit";
-        out.model = tier;
-        add("agent_model_mapped", { from: showName(raw || String(fm.model)), to: tier });
-      }
-    }
-    if (fm.maxTurns !== undefined) {
-      if (Number.isInteger(fm.maxTurns) && (fm.maxTurns as number) >= 1) {
-        out.maxSteps = fm.maxTurns as number;
-      } else ignored.push("maxTurns");
-    }
-    if (fm.effort !== undefined) {
-      if (typeof fm.effort === "string" && EFFORTS.has(fm.effort)) {
-        out.effort = fm.effort as NonNullable<AgentTemplate["effort"]>;
-      } else ignored.push("effort");
-    }
-    if (fm.skills !== undefined) {
-      const list = toolNames(fm.skills);
-      if (list === null) ignored.push("skills");
-      else {
-        const kept: string[] = [];
-        const dropped: string[] = [];
-        for (const s of list) {
-          const own = s.startsWith(`${plugin}:`) ? s.slice(plugin.length + 1) : s;
-          if (isSkillName(own) && kept.length < AGENT_TEMPLATE_LIMITS.skills && !kept.includes(own))
-            kept.push(own);
-          else dropped.push(s);
-        }
-        if (kept.length > 0) out.skills = kept;
-        if (dropped.length > 0) add("agent_skills_truncated", { skills: dropped.join(", ") });
-      }
-    }
-    const notApplicable = Object.keys(fm).filter((k) => NOT_APPLICABLE.has(k));
-    ignored.push(...Object.keys(fm).filter((k) => !MAPPED.has(k) && !NOT_APPLICABLE.has(k)));
-    if (unmapped.length > 0) add("agent_tools_unmapped", { tools: unmapped.join(", ") });
-    if (narrowed.length > 0) add("agent_tools_narrowed", { tools: narrowed.join(", ") });
-    if (notApplicable.length > 0) {
-      add("not_applicable", { keys: notApplicable.sort().join(", ") });
-    }
-    if (ignored.length > 0) {
-      add("agent_field_ignored", { keys: ignored.map(showName).sort().join(", ") });
-    }
-
-    // The generated template: translated frontmatter (JSON is YAML), the body unchanged
-    const generated = `---\n${JSON.stringify(out, null, 2)}\n---\n${body}`;
-    const check = parseAgentTemplate(generated);
-    if ("errors" in check) {
-      invalid(name, check.errors.join("; "));
-      continue;
-    }
-    agents.push({
-      name,
-      source,
-      path: `${GENERATED_AGENTS_DIR}/${name}.md`,
-      data: new TextEncoder().encode(generated),
-    });
-    items.push(
-      item("agent_imported", "agent", name, {
-        ...at,
-        detail: { type: `${plugin}:${name}`, model: out.model ?? "inherit" },
-      }),
-    );
+    translateSingleClaudeAgent(files, source, plugin, agents, items);
   }
   return { agents, items };
 }

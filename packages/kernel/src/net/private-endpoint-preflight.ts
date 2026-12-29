@@ -193,23 +193,16 @@ type Verdict =
  * address checks: each method is matched on its own (the alias admitting it), and the host's
  * addresses are checked under each admitting alias's policy (or the no-alias policy).
  */
-async function verdictFor(
+function matchCallerAliases(
   pin: Caller,
   target: URL,
   config: PreflightConfig,
-  lookup: LookupFn,
   declaration?: { alias: string; upgradeTo?: string },
-): Promise<Verdict> {
-  const host = normalizeHost(target.hostname);
+): { anyAlias: boolean; matches: Map<string, PrivateEndpointMatch> } | Verdict {
   const declared = declaration
     ? (alias: string) => declaration.upgradeTo === undefined && alias === declaration.alias
     : undefined;
-  const missing = (http: boolean): Verdict =>
-    declaration?.upgradeTo === undefined
-      ? { kind: "missing", http }
-      : { kind: "undeclared", aliases: [], aliasFrom: declaration.upgradeTo };
   const matches = new Map<string, PrivateEndpointMatch>();
-  let anyAlias = true;
   for (const method of pin.methods) {
     let match: PrivateEndpointMatch | undefined;
     try {
@@ -237,35 +230,33 @@ async function verdictFor(
       };
     }
     // no alias of the plugin has the origin: the same for every method
-    if (match === undefined) {
-      anyAlias = false;
-      break;
-    }
+    if (match === undefined) return { anyAlias: false, matches };
     matches.set(match.alias, match);
   }
-  // without an alias, plain http is refused before any address check (safeFetch)
-  if (
-    !anyAlias &&
-    target.protocol === "http:" &&
-    !(insecureLoopbackFor(config.net, pin) && isLoopbackHost(host))
-  ) {
-    return missing(true);
-  }
+  return { anyAlias: true, matches };
+}
+
+function policiesForMatches(
+  anyAlias: boolean,
+  matches: ReadonlyMap<string, PrivateEndpointMatch>,
+  config: PreflightConfig,
+  pin: Caller,
+  target: URL,
+  declaration?: { alias: string; upgradeTo?: string },
+): { alias?: string; policy: NetPolicy }[] | Verdict {
+  if (!anyAlias) return [{ policy: noAliasPolicy(config.net, pin) }];
   const policies: { alias?: string; policy: NetPolicy }[] = [];
   try {
-    if (!anyAlias) {
-      policies.push({ policy: noAliasPolicy(config.net, pin) });
-    } else {
-      for (const match of matches.values()) {
-        policies.push({
-          alias: match.alias,
-          policy: {
-            ...noAliasPolicy(config.net, pin),
-            privateEndpoint: aliasNetPolicy(match, config.extensionHost?.isolation?.engineUrl),
-          },
-        });
-      }
+    for (const match of matches.values()) {
+      policies.push({
+        alias: match.alias,
+        policy: {
+          ...noAliasPolicy(config.net, pin),
+          privateEndpoint: aliasNetPolicy(match, config.extensionHost?.isolation?.engineUrl),
+        },
+      });
     }
+    return policies;
   } catch (e) {
     if (!(e instanceof NetDeniedError)) throw e;
     return {
@@ -274,6 +265,39 @@ async function verdictFor(
       reason: e.message,
     };
   }
+}
+
+async function verdictFor(
+  pin: Caller,
+  target: URL,
+  config: PreflightConfig,
+  lookup: LookupFn,
+  declaration?: { alias: string; upgradeTo?: string },
+): Promise<Verdict> {
+  const host = normalizeHost(target.hostname);
+  const missing = (http: boolean): Verdict =>
+    declaration?.upgradeTo === undefined
+      ? { kind: "missing", http }
+      : { kind: "undeclared", aliases: [], aliasFrom: declaration.upgradeTo };
+  const matched = matchCallerAliases(pin, target, config, declaration);
+  if ("kind" in matched) return matched;
+  // without an alias, plain http is refused before any address check (safeFetch)
+  if (
+    !matched.anyAlias &&
+    target.protocol === "http:" &&
+    !(insecureLoopbackFor(config.net, pin) && isLoopbackHost(host))
+  ) {
+    return missing(true);
+  }
+  const policies = policiesForMatches(
+    matched.anyAlias,
+    matched.matches,
+    config,
+    pin,
+    target,
+    declaration,
+  );
+  if (!Array.isArray(policies)) return policies;
   for (const { alias, policy } of policies) {
     try {
       await resolvePublic(host, policy, lookup, target.origin);
@@ -333,12 +357,14 @@ function gapFrom(o: {
   const { caller, verdict, target } = o;
   const plugin = caller.plugin;
   const origin = target.origin;
-  const effect =
-    o.ctxNet === true
-      ? `${plugin} ${o.version} reaches it through ctx.net, which refuses it`
-      : o.ctxNet === false
-        ? `the ${plugin} build that reaches it through ctx.net will refuse it`
-        : `${plugin} reaches it through ctx.net (now, or once it is updated), which refuses it`;
+  let effect: string;
+  if (o.ctxNet === true) {
+    effect = `${plugin} ${o.version} reaches it through ctx.net, which refuses it`;
+  } else if (o.ctxNet === false) {
+    effect = `the ${plugin} build that reaches it through ctx.net will refuse it`;
+  } else {
+    effect = `${plugin} reaches it through ctx.net (now, or once it is updated), which refuses it`;
+  }
   let alias = o.alias;
   let problem: string;
   let env: string;
@@ -467,6 +493,37 @@ const isObj = (v: unknown): v is JsonNode =>
  * `"url"`, as `z.url()` emits), with their paths: through `properties`, `items`, `prefixItems`,
  * `additionalProperties`, local `$ref`s and `anyOf` / `oneOf` / `allOf` branches.
  */
+function resolveLocalRef(ref: string, root: unknown): unknown {
+  let node: unknown = root;
+  for (const seg of ref.slice(2).split("/")) node = isObj(node) ? node[seg] : undefined;
+  return node;
+}
+
+function collectUrlFieldsFromContainers(
+  schema: JsonNode,
+  value: unknown,
+  root: unknown,
+  path: string,
+  depth: number,
+  out: { path: string; url: string }[],
+): void {
+  if (isObj(value)) {
+    const props = isObj(schema.properties) ? schema.properties : {};
+    const fallback = isObj(schema.additionalProperties) ? schema.additionalProperties : undefined;
+    for (const [k, v] of Object.entries(value)) {
+      out.push(
+        ...urlFields(props[k] ?? fallback, v, root, path === "" ? k : `${path}.${k}`, depth + 1),
+      );
+    }
+  }
+  if (Array.isArray(value)) {
+    const prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
+    value.forEach((v, i) => {
+      out.push(...urlFields(prefix[i] ?? schema.items, v, root, `${path}[${i}]`, depth + 1));
+    });
+  }
+}
+
 export function urlFields(
   schema: unknown,
   value: unknown,
@@ -476,9 +533,7 @@ export function urlFields(
 ): { path: string; url: string }[] {
   if (!isObj(schema) || depth > 24) return [];
   if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/")) {
-    let node: unknown = root;
-    for (const seg of schema.$ref.slice(2).split("/")) node = isObj(node) ? node[seg] : undefined;
-    return urlFields(node, value, root, path, depth + 1);
+    return urlFields(resolveLocalRef(schema.$ref, root), value, root, path, depth + 1);
   }
   const out: { path: string; url: string }[] = [];
   for (const key of ["anyOf", "oneOf", "allOf"]) {
@@ -490,20 +545,7 @@ export function urlFields(
   if (typeof value === "string" && (schema.format === "uri" || schema.format === "url")) {
     out.push({ path, url: value });
   }
-  if (isObj(value)) {
-    const props = isObj(schema.properties) ? schema.properties : {};
-    for (const [k, v] of Object.entries(value)) {
-      const sub =
-        props[k] ?? (isObj(schema.additionalProperties) ? schema.additionalProperties : undefined);
-      out.push(...urlFields(sub, v, root, path === "" ? k : `${path}.${k}`, depth + 1));
-    }
-  }
-  if (Array.isArray(value)) {
-    const prefix = Array.isArray(schema.prefixItems) ? schema.prefixItems : [];
-    value.forEach((v, i) => {
-      out.push(...urlFields(prefix[i] ?? schema.items, v, root, `${path}[${i}]`, depth + 1));
-    });
-  }
+  collectUrlFieldsFromContainers(schema, value, root, path, depth, out);
   // a value found through two branches is reported once
   return out.filter((f, i) => out.findIndex((g) => g.path === f.path) === i);
 }
@@ -531,9 +573,10 @@ export function undeclaredAliasGaps(o: {
   extensions: readonly Pick<ScannedExtension, "name" | "version" | "privateEndpoints">[];
 }): PrivateEndpointGap[] {
   const gaps: PrivateEndpointGap[] = [];
-  const endpoints = Object.entries(o.config.net.privateEndpoints ?? {}).sort(([a], [b]) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  );
+  const endpoints = Object.entries(o.config.net.privateEndpoints ?? {}).sort(([a], [b]) => {
+    if (a < b) return -1;
+    return a > b ? 1 : 0;
+  });
   for (const ext of o.extensions) {
     for (const [alias, e] of endpoints) {
       const aliases = ext.privateEndpoints ?? [];

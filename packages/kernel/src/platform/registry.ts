@@ -14,8 +14,10 @@ const MIN_PREFIX = 3;
 
 const DOMAIN_IDS: ReadonlySet<string> = new Set(PLATFORM_DOMAINS.map((d) => d.id));
 
-const byId = (a: PlatformOperation, b: PlatformOperation): number =>
-  a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+function byId(a: PlatformOperation, b: PlatformOperation): number {
+  if (a.id < b.id) return -1;
+  return a.id > b.id ? 1 : 0;
+}
 
 /** A query term matches a word when equal, or as its prefix when long enough. */
 const matches = (words: ReadonlySet<string>, term: string): boolean => {

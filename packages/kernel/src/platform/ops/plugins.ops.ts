@@ -150,17 +150,15 @@ export class PluginsOperations implements OnModuleInit {
       : (["member", new Map<string, PluginUnavailableReason>()] as const);
     return new Map(
       items.map((item) => {
-        const reason = manage
-          ? (item.reason ?? stopped.get(item.name))
-          : item.reason === "plugin_disabled"
-            ? item.reason
-            : undefined;
-        const blocker =
-          reason !== undefined
-            ? unavailableFields(reason, enName(item), role)
-            : item.state === "unavailable"
-              ? { next: "Ask an org admin to check this plugin." }
-              : {};
+        let reason: PluginUnavailableReason | undefined;
+        if (manage) reason = item.reason ?? stopped.get(item.name);
+        else if (item.reason === "plugin_disabled") reason = item.reason;
+
+        let blocker: BlockerView = {};
+        if (reason !== undefined) blocker = unavailableFields(reason, enName(item), role);
+        else if (item.state === "unavailable") {
+          blocker = { next: "Ask an org admin to check this plugin." };
+        }
         return [item.id, blocker];
       }),
     );

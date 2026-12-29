@@ -61,51 +61,61 @@ function repoRelative(p: string): string | null {
   return isSafePackagePath(rest) ? rest : null;
 }
 
-function mapSource(raw: unknown, pluginRoot: string | null, loopback: boolean): Mapped {
-  if (typeof raw === "string") {
-    // A bare name resolves under metadata.pluginRoot; anything else needs "./" (or is ".").
-    const bare = raw !== "." && !raw.startsWith("./") && !raw.includes("/");
-    if (bare && pluginRoot === null) return { skip: "invalid_entry" };
-    if (!bare && raw !== "." && !raw.startsWith("./")) return { skip: "invalid_entry" };
-    const rel = repoRelative(bare ? `${pluginRoot}/${raw}` : raw);
-    if (rel === null) return { skip: "invalid_entry" };
-    return { source: { path: rel === "." ? "." : `./${rel}` } };
+function mapStringSource(raw: string, pluginRoot: string | null): Mapped {
+  // A bare name resolves under metadata.pluginRoot; anything else needs "./" (or is ".").
+  const bare = raw !== "." && !raw.startsWith("./") && !raw.includes("/");
+  if (bare && pluginRoot === null) return { skip: "invalid_entry" };
+  if (!bare && raw !== "." && !raw.startsWith("./")) return { skip: "invalid_entry" };
+  const rel = repoRelative(bare ? `${pluginRoot}/${raw}` : raw);
+  if (rel === null) return { skip: "invalid_entry" };
+  return { source: { path: rel === "." ? "." : `./${rel}` } };
+}
+
+function parseGitPin(raw: Record<string, unknown>): { ref?: string; commit?: string } | null {
+  const out: { ref?: string; commit?: string } = {};
+  if (raw.ref !== undefined) {
+    if (typeof raw.ref !== "string" || raw.ref === "" || raw.ref.length > 256) return null;
+    out.ref = raw.ref;
   }
+  if (raw.sha !== undefined) {
+    if (typeof raw.sha !== "string" || !SHA_RE.test(raw.sha)) return null;
+    out.commit = raw.sha;
+  }
+  return out;
+}
+
+function mapGitUrlSource(
+  raw: Record<string, unknown>,
+  source: "url" | "git-subdir",
+  loopback: boolean,
+): Mapped {
+  if (typeof raw.url !== "string" || raw.url === "") return { skip: "invalid_entry" };
+  const url = source === "git-subdir" ? expandGitUrl(raw.url) : raw.url;
+  const okUrl = HTTPS_RE.test(url) || (loopback && LOOPBACK_RE.test(url));
+  if (!okUrl) return { skip: "claude_source_unsupported" };
+  const p = parseGitPin(raw);
+  if (p === null) return { skip: "invalid_entry" };
+  if (source === "url") return { source: { git: { url, ...p } } };
+  if (typeof raw.path !== "string") return { skip: "invalid_entry" };
+  const path = repoRelative(raw.path);
+  if (path === null) return { skip: "invalid_entry" };
+  return { source: { git: { url, path, ...p } } };
+}
+
+function mapSource(raw: unknown, pluginRoot: string | null, loopback: boolean): Mapped {
+  if (typeof raw === "string") return mapStringSource(raw, pluginRoot);
   if (!isObj(raw) || typeof raw.source !== "string") return { skip: "invalid_entry" };
-  const okUrl = (u: string) => HTTPS_RE.test(u) || (loopback && LOOPBACK_RE.test(u));
-  const pin = (): { ref?: string; commit?: string } | null => {
-    const out: { ref?: string; commit?: string } = {};
-    if (raw.ref !== undefined) {
-      if (typeof raw.ref !== "string" || raw.ref === "" || raw.ref.length > 256) return null;
-      out.ref = raw.ref;
-    }
-    if (raw.sha !== undefined) {
-      if (typeof raw.sha !== "string" || !SHA_RE.test(raw.sha)) return null;
-      out.commit = raw.sha;
-    }
-    return out;
-  };
   switch (raw.source) {
     case "github": {
       if (typeof raw.repo !== "string") return { skip: "invalid_entry" };
       const url = expandGitUrl(raw.repo);
-      const p = pin();
+      const p = parseGitPin(raw);
       if (url === raw.repo || p === null) return { skip: "invalid_entry" };
       return { source: { git: { url, ...p } } };
     }
     case "url":
-    case "git-subdir": {
-      if (typeof raw.url !== "string" || raw.url === "") return { skip: "invalid_entry" };
-      const url = raw.source === "git-subdir" ? expandGitUrl(raw.url) : raw.url;
-      if (!okUrl(url)) return { skip: "claude_source_unsupported" };
-      const p = pin();
-      if (p === null) return { skip: "invalid_entry" };
-      if (raw.source === "url") return { source: { git: { url, ...p } } };
-      if (typeof raw.path !== "string") return { skip: "invalid_entry" };
-      const path = repoRelative(raw.path);
-      if (path === null) return { skip: "invalid_entry" };
-      return { source: { git: { url, path, ...p } } };
-    }
+    case "git-subdir":
+      return mapGitUrlSource(raw, raw.source, loopback);
     case "npm":
       return { skip: "claude_npm_unpinned" };
     default:

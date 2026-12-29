@@ -250,68 +250,66 @@ export class AppearanceService {
     return plan.result;
   }
 
-  /**
-   * What applying `found` at `level` changes, from the stored settings (no writes): the level's
-   * own, and at org level the platform's it follows where it stores nothing.
-   */
-  private async plan(level: AppearanceLevel, found: SuggestingItem): Promise<AppearancePlan> {
-    const { suggestion } = found;
-    const [platformTheme, platformArrangement] = await Promise.all([
-      readUiTheme(this.db.db).then((t) => t.id),
-      readUiArrangement(this.db.db),
-    ]);
-    const org = "orgId" in level ? await readOrgSettings(this.db.db, level.orgId) : null;
+  private async resolveThemeInEffect(
+    org: Awaited<ReturnType<typeof readOrgSettings>> | null,
+    platformTheme: string | null,
+  ): Promise<{ themeInEffect: string | null; themeFollows: boolean }> {
     // the theme in effect: an org without its own theme (id null) follows the platform default,
     // which renders only while it is eligible (else the org sees the built-in, as ThemesService
     // resolves it)
     const orgTheme = org === null ? undefined : (org.theme?.id ?? null);
     const themeFollows = orgTheme === null;
-    const followed =
-      themeFollows && platformTheme !== null
-        ? (await eligiblePlatformDefault(this.db.db, platformTheme)) !== null
-          ? platformTheme
-          : null
-        : platformTheme;
-    const themeInEffect = orgTheme ?? followed;
-    /** The `use` in effect for a single slot, and whether an org follows the platform's. */
-    const inEffect = (slot: UiSlotId): { use: string | null; follows?: boolean } => {
-      if (org === null) return { use: useOf(platformArrangement[slot]) };
-      const own = (org.uiArrangement as UiArrangement | undefined)?.[slot];
-      return own !== undefined
-        ? { use: useOf(own), follows: false }
-        : { use: useOf(platformArrangement[slot]), follows: true };
-    };
-    const follows = (f: boolean | undefined) => (f === undefined ? {} : { followsPlatform: f });
-    const result: AppearanceResult = { theme: null, replacements: [], skipped: [] };
-    const plan: AppearancePlan = { result, arrangement: {} };
-
-    if (suggestion.theme !== undefined) {
-      const row = await this.db
-        .selectFrom("platform_themes")
-        .select("id")
-        .where("catalog_item_id", "=", found.id)
-        .where("name", "=", suggestion.theme)
-        .where("deleted_at", "is", null)
-        .executeTakeFirst();
-      if (!row) {
-        throw themeNotAvailable(
-          suggestion.theme,
-          "orgId" in level ? "in this organization" : "as the platform default",
-        );
-      }
-      if (row.id !== themeInEffect) {
-        plan.theme = row.id;
-        result.theme = {
-          from: themeInEffect,
-          to: row.id,
-          ...follows(org === null ? undefined : themeFollows),
-        };
-      }
+    let followed = platformTheme;
+    if (themeFollows && platformTheme !== null) {
+      const eligible = await eligiblePlatformDefault(this.db.db, platformTheme);
+      followed = eligible !== null ? platformTheme : null;
     }
+    return { themeInEffect: orgTheme ?? followed, themeFollows };
+  }
 
+  private async planTheme(
+    level: AppearanceLevel,
+    found: SuggestingItem,
+    org: Awaited<ReturnType<typeof readOrgSettings>> | null,
+    themeInEffect: string | null,
+    themeFollows: boolean,
+    plan: AppearancePlan,
+  ): Promise<void> {
+    const themeName = found.suggestion.theme;
+    if (themeName === undefined) return;
+    const row = await this.db
+      .selectFrom("platform_themes")
+      .select("id")
+      .where("catalog_item_id", "=", found.id)
+      .where("name", "=", themeName)
+      .where("deleted_at", "is", null)
+      .executeTakeFirst();
+    if (!row) {
+      throw themeNotAvailable(
+        themeName,
+        "orgId" in level ? "in this organization" : "as the platform default",
+      );
+    }
+    if (row.id !== themeInEffect) {
+      plan.theme = row.id;
+      plan.result.theme = {
+        from: themeInEffect,
+        to: row.id,
+        ...(org === null ? {} : { followsPlatform: themeFollows }),
+      };
+    }
+  }
+
+  private async planReplacements(
+    level: AppearanceLevel,
+    found: SuggestingItem,
+    org: Awaited<ReturnType<typeof readOrgSettings>> | null,
+    platformArrangement: UiArrangement,
+    plan: AppearancePlan,
+  ): Promise<void> {
     // in plugin.json order (`suggestions` restores it from `appearance_order`)
-    const entries = Object.entries(suggestion.replacements ?? {});
-    if (entries.length === 0) return plan;
+    const entries = Object.entries(found.suggestion.replacements ?? {});
+    if (entries.length === 0) return;
     const enabled = "orgId" in level ? await this.host.enabledPlugins(level.orgId) : null;
     const loaded = this.host
       .uiContributions()
@@ -319,36 +317,84 @@ export class AppearanceService {
     const arrangeable = "orgId" in level ? ORG_ARRANGEABLE : UI_ARRANGEABLE_SLOTS;
     const planned = new Set<UiSlotId>();
     for (const [ref, id] of entries) {
-      const parsed = parseSlotRef(ref);
-      const known = parsed === null ? undefined : uiSlot(parsed.id);
-      if (parsed === null || known === undefined || parsed.version > known.version) {
-        result.skipped.push({ what: ref, reason: "unknown-slot" });
-        continue;
-      }
-      const slot = known.id;
-      // a second ref to one slot (`shell.brand` and `shell.brand@1`; the SDK refuses it at parse)
-      if (known.cardinality !== "single" || !arrangeable.includes(slot) || planned.has(slot)) {
-        result.skipped.push({ what: ref, reason: "not-eligible" });
-        continue;
-      }
-      const c = loaded.find((l) => l.slot.id === slot && l.contribution.id === id);
-      if (c === undefined) {
-        result.skipped.push({ what: ref, reason: "not-available" });
-        continue;
-      }
-      if (c.contribution.kind !== "component") {
-        result.skipped.push({ what: ref, reason: "not-eligible" });
-        continue;
-      }
+      const slot = this.resolveReplacementSlot(ref, id, arrangeable, planned, loaded, plan.result);
+      if (slot === null) continue;
       planned.add(slot);
       const key = `${found.name}/${id}`;
-      const now = inEffect(slot);
+      const now = slotInEffect(slot, org, platformArrangement);
       if (now.use === key) continue;
       plan.arrangement[slot] = { use: key };
-      result.replacements.push({ slot, from: now.use, to: key, ...follows(now.follows) });
+      plan.result.replacements.push({
+        slot,
+        from: now.use,
+        to: key,
+        ...(now.follows === undefined ? {} : { followsPlatform: now.follows }),
+      });
     }
+  }
+
+  private resolveReplacementSlot(
+    ref: string,
+    id: string,
+    arrangeable: readonly UiSlotId[],
+    planned: ReadonlySet<UiSlotId>,
+    loaded: ReturnType<ExtensionHost["uiContributions"]>,
+    result: AppearanceResult,
+  ): UiSlotId | null {
+    const parsed = parseSlotRef(ref);
+    const known = parsed === null ? undefined : uiSlot(parsed.id);
+    if (parsed === null || known === undefined || parsed.version > known.version) {
+      result.skipped.push({ what: ref, reason: "unknown-slot" });
+      return null;
+    }
+    const slot = known.id;
+    // a second ref to one slot (`shell.brand` and `shell.brand@1`; the SDK refuses it at parse)
+    if (known.cardinality !== "single" || !arrangeable.includes(slot) || planned.has(slot)) {
+      result.skipped.push({ what: ref, reason: "not-eligible" });
+      return null;
+    }
+    const c = loaded.find((l) => l.slot.id === slot && l.contribution.id === id);
+    if (c === undefined) {
+      result.skipped.push({ what: ref, reason: "not-available" });
+      return null;
+    }
+    if (c.contribution.kind !== "component") {
+      result.skipped.push({ what: ref, reason: "not-eligible" });
+      return null;
+    }
+    return slot;
+  }
+
+  /**
+   * What applying `found` at `level` changes, from the stored settings (no writes): the level's
+   * own, and at org level the platform's it follows where it stores nothing.
+   */
+  private async plan(level: AppearanceLevel, found: SuggestingItem): Promise<AppearancePlan> {
+    const [platformTheme, platformArrangement] = await Promise.all([
+      readUiTheme(this.db.db).then((t) => t.id),
+      readUiArrangement(this.db.db),
+    ]);
+    const org = "orgId" in level ? await readOrgSettings(this.db.db, level.orgId) : null;
+    const { themeInEffect, themeFollows } = await this.resolveThemeInEffect(org, platformTheme);
+    const result: AppearanceResult = { theme: null, replacements: [], skipped: [] };
+    const plan: AppearancePlan = { result, arrangement: {} };
+    await this.planTheme(level, found, org, themeInEffect, themeFollows, plan);
+    await this.planReplacements(level, found, org, platformArrangement, plan);
     return plan;
   }
+}
+
+/** The `use` in effect for a single slot, and whether an org follows the platform's. */
+function slotInEffect(
+  slot: UiSlotId,
+  org: Awaited<ReturnType<typeof readOrgSettings>> | null,
+  platformArrangement: UiArrangement,
+): { use: string | null; follows?: boolean } {
+  if (org === null) return { use: useOf(platformArrangement[slot]) };
+  const own = (org.uiArrangement as UiArrangement | undefined)?.[slot];
+  return own !== undefined
+    ? { use: useOf(own), follows: false }
+    : { use: useOf(platformArrangement[slot]), follows: true };
 }
 
 /**

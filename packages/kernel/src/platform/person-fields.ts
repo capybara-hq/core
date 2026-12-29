@@ -194,8 +194,14 @@ function bilingual(hints: readonly unknown[]): { zh: string; en: string } | unde
   return { zh: hints.map(hintZh).find((t) => t !== undefined) ?? en, en };
 }
 
+function uiHintsOf(node: Obj, shape: Obj): Obj {
+  if (isObj(shape["x-ui"])) return shape["x-ui"];
+  if (isObj(node["x-ui"])) return node["x-ui"];
+  return {};
+}
+
 function fieldOf(node: Obj, shape: Obj, path: string, required: boolean, isSet: boolean) {
-  const hints = isObj(shape["x-ui"]) ? shape["x-ui"] : isObj(node["x-ui"]) ? node["x-ui"] : {};
+  const hints = uiHintsOf(node, shape);
   const label = bilingual([shape.title, node.title, hints.label]) ?? { zh: path, en: path };
   const description = bilingual([shape.description, node.description, hints.help]);
   const spec: PersonFieldSpec = {
@@ -221,6 +227,28 @@ function fieldOf(node: Obj, shape: Obj, path: string, required: boolean, isSet: 
  * a `$ref`, an `allOf` or a union of two or more non-null branches whose subtree holds a secret
  * puts the node's own path into `recordOnly`.
  */
+function hasUndescendedSecret(node: Obj, shape: Obj, root: Obj): boolean {
+  // Fail closed: the walker descends only `properties` and `items`. A secret anywhere else
+  // in the node (`$ref`, `allOf`, unions, `additionalProperties`, `patternProperties`,
+  // `prefixItems`, `if` / `then` / `else`, `not`, …) makes the whole node web-only. `$defs` are
+  // reached only through a `$ref`, which containsSecret follows.
+  let descended: string[] = [];
+  if (isObj(shape.properties)) descended = ["properties"];
+  else if (isObj(shape.items)) descended = ["items"];
+  const outer = shape === node ? {} : without(node, ["anyOf", "oneOf"]);
+  return (
+    containsSecret(outer, root) ||
+    containsSecret(without(shape, [...descended, "x-ui", "$defs", "definitions"]), root)
+  );
+}
+
+function hasUndeclaredKeys(shape: Obj): boolean {
+  return (
+    (shape.additionalProperties !== undefined && shape.additionalProperties !== false) ||
+    shape.patternProperties !== undefined
+  );
+}
+
 export function secretFieldsOf(
   jsonSchema: unknown,
   stored: ReadonlySet<string>,
@@ -239,36 +267,15 @@ export function secretFieldsOf(
   ) => {
     const shape = shapeOf(node);
     const secret = inSecret || node["x-secret"] === true || shape["x-secret"] === true;
-    if (!secret) {
-      // Fail closed: the walker descends only `properties` and `items`. A secret anywhere else
-      // in the node (`$ref`, `allOf`, unions, `additionalProperties`, `patternProperties`,
-      // `prefixItems`, `if` / `then` / `else`, `not`, …) makes the whole node web-only. `$defs` are
-      // reached only through a `$ref`, which containsSecret follows.
-      const descended = isObj(shape.properties)
-        ? ["properties"]
-        : isObj(shape.items)
-          ? ["items"]
-          : [];
-      const outer = shape === node ? {} : without(node, ["anyOf", "oneOf"]);
-      if (
-        containsSecret(outer, jsonSchema) ||
-        containsSecret(without(shape, [...descended, "x-ui", "$defs", "definitions"]), jsonSchema)
-      ) {
-        recordOnly.add(path);
-        return;
-      }
+    if (!secret && hasUndescendedSecret(node, shape, jsonSchema)) {
+      recordOnly.add(path);
+      return;
     }
     if (isObj(shape.properties)) {
       // A secret object that also takes undeclared keys (`additionalProperties`,
       // `patternProperties`): those keys are secrets the card cannot name, so the object is web
       // only for them and a value under it is refused (its declared fields stay person fields).
-      if (
-        secret &&
-        ((shape.additionalProperties !== undefined && shape.additionalProperties !== false) ||
-          shape.patternProperties !== undefined)
-      ) {
-        recordOnly.add(path);
-      }
+      if (secret && hasUndeclaredKeys(shape)) recordOnly.add(path);
       const req = Array.isArray(shape.required) ? shape.required : [];
       for (const [name, child] of Object.entries(shape.properties)) {
         if (!isObj(child)) continue;

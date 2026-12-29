@@ -103,8 +103,11 @@ function fieldAt(fields: Map<string, Field>, path: string): Field | undefined {
   return f;
 }
 
-const jsonType = (v: unknown): string =>
-  v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+function jsonType(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
 
 /** The JSON types a schema accepts; `undefined` when it accepts anything. */
 function typesOf(s: Json): Set<string> | undefined {
@@ -121,23 +124,22 @@ const typeFits = (t: string, allowed: Set<string>): boolean =>
 const describeTypes = (t: Set<string> | undefined): string =>
   t === undefined ? "any" : [...t].sort().join(" | ");
 
-const valuesOf = (s: Json): unknown[] | undefined =>
-  "const" in s ? [s.const] : Array.isArray(s.enum) ? s.enum : undefined;
+function valuesOf(s: Json): unknown[] | undefined {
+  if ("const" in s) return [s.const];
+  return Array.isArray(s.enum) ? s.enum : undefined;
+}
 
-/**
- * Why one operation alternative accepts more than one route alternative, or null when it accepts
- * no more (spec §14.5 item 3). Objects, arrays and records are compared recursively: every
- * operation property is a route property, every property the route requires the operation
- * requires, a closed route object is closed in the operation, items and values fit.
- */
-function misfit(op: Json, route: Json, path: string, top: string): string | null {
-  /** The reason, prefixed by the path inside the compared field (none at the field itself). */
-  const at = (p: string, why: string): string => (p === top ? why : `${p}: ${why}`);
+function atPath(path: string, top: string, why: string): string {
+  return path === top ? why : `${path}: ${why}`;
+}
+
+function typeAndValuesMisfit(op: Json, route: Json, path: string, top: string): string | null {
   const want = typesOf(route);
   const got = typesOf(op);
   if (want !== undefined && (got === undefined || [...got].some((t) => !typeFits(t, want)))) {
-    return at(
+    return atPath(
       path,
+      top,
       `type ${describeTypes(got)} in the operation, ${describeTypes(want)} in the route`,
     );
   }
@@ -146,51 +148,68 @@ function misfit(op: Json, route: Json, path: string, top: string): string | null
     const vs = valuesOf(op);
     const keys = new Set(allowed.map((v) => JSON.stringify(v)));
     if (vs === undefined || vs.some((v) => !keys.has(JSON.stringify(v)))) {
-      return at(
+      return atPath(
         path,
+        top,
         `values ${vs === undefined ? "any" : JSON.stringify(vs)} are looser than the route's ${JSON.stringify(allowed)}`,
       );
     }
   }
+  return null;
+}
+
+function boundsAndPatternMisfit(op: Json, route: Json, path: string, top: string): string | null {
   for (const k of UPPER) {
     const r = route[k] as number | undefined;
     const o = op[k] as number | undefined;
     if (r !== undefined && (o === undefined || o > r)) {
-      return at(path, `${k} ${o ?? "unbounded"} is looser than the route's ${r}`);
+      return atPath(path, top, `${k} ${o ?? "unbounded"} is looser than the route's ${r}`);
     }
   }
   for (const k of LOWER) {
     const r = route[k] as number | undefined;
     const o = op[k] as number | undefined;
     if (r !== undefined && (o === undefined || o < r)) {
-      return at(path, `${k} ${o ?? "unbounded"} is looser than the route's ${r}`);
+      return atPath(path, top, `${k} ${o ?? "unbounded"} is looser than the route's ${r}`);
     }
   }
   for (const k of ["pattern", "format"] as const) {
     if (route[k] !== undefined && op[k] !== route[k]) {
-      return at(
+      return atPath(
         path,
+        top,
         `${k} ${op[k] === undefined ? "none" : JSON.stringify(op[k])} differs from the route's ${JSON.stringify(route[k])}`,
       );
     }
   }
-  const sub = (k: string) => `${path}.${k}`;
+  return null;
+}
+
+function objectPropsMisfit(op: Json, route: Json, path: string, top: string): string | null {
   const rp = propsOf(route);
-  if (rp !== undefined) {
-    const opProps = propsOf(op) ?? {};
-    const opReq = requiredOf(op);
-    for (const k of requiredOf(route)) {
-      if (!opReq.has(k)) return at(sub(k), "required by the route, optional or missing here");
-    }
-    for (const [k, v] of Object.entries(opProps)) {
-      const r = rp[k];
-      if (r === undefined) return at(sub(k), "no field of the route");
-      const why = fieldMismatch(v, r, sub(k), top);
-      if (why !== null) return why;
-    }
+  if (rp === undefined) return null;
+  const sub = (k: string) => `${path}.${k}`;
+  const opProps = propsOf(op) ?? {};
+  const opReq = requiredOf(op);
+  for (const k of requiredOf(route)) {
+    if (!opReq.has(k))
+      return atPath(sub(k), top, "required by the route, optional or missing here");
   }
+  for (const [k, v] of Object.entries(opProps)) {
+    const r = rp[k];
+    if (r === undefined) return atPath(sub(k), top, "no field of the route");
+    const why = fieldMismatch(v, r, sub(k), top);
+    if (why !== null) return why;
+  }
+  return null;
+}
+
+function containerMisfit(op: Json, route: Json, path: string, top: string): string | null {
+  const propsWhy = objectPropsMisfit(op, route, path, top);
+  if (propsWhy !== null) return propsWhy;
+  const sub = (k: string) => `${path}.${k}`;
   if (route.additionalProperties === false && op.additionalProperties !== false) {
-    return at(path, "accepts unknown keys, the route does not");
+    return atPath(path, top, "accepts unknown keys, the route does not");
   }
   // a record's values: an operation closed to unknown keys accepts none, else its values must fit
   if (typeof route.additionalProperties === "object" && op.additionalProperties !== false) {
@@ -212,10 +231,23 @@ function misfit(op: Json, route: Json, path: string, top: string): string | null
     if (why !== null) return why;
   }
   if (typeof route.items === "object" && route.items !== null) {
-    const why = fieldMismatch((op.items ?? {}) as Json, route.items as Json, sub("[]"), top);
-    if (why !== null) return why;
+    return fieldMismatch((op.items ?? {}) as Json, route.items as Json, sub("[]"), top);
   }
   return null;
+}
+
+/**
+ * Why one operation alternative accepts more than one route alternative, or null when it accepts
+ * no more (spec §14.5 item 3). Objects, arrays and records are compared recursively: every
+ * operation property is a route property, every property the route requires the operation
+ * requires, a closed route object is closed in the operation, items and values fit.
+ */
+function misfit(op: Json, route: Json, path: string, top: string): string | null {
+  return (
+    typeAndValuesMisfit(op, route, path, top) ??
+    boundsAndPatternMisfit(op, route, path, top) ??
+    containerMisfit(op, route, path, top)
+  );
 }
 
 /** Why the operation's schema accepts more than the route's, or null: each op alternative fits one. */
@@ -248,84 +280,45 @@ function fieldMismatch(op: Json, route: Json, path: string, top: string): string
  *   never an input field (it is in `omits`), and the operation defines `personFields`, or says in
  *   `withoutSecrets` why it takes none of them and asks for none (a preview without the credential).
  */
-export function inputParity(
-  op: ParityOperation,
-  routes: RouteSchemas | readonly RouteSchemas[],
-): ParityFinding[] {
-  const list: readonly RouteSchemas[] = Array.isArray(routes) ? routes : [routes as RouteSchemas];
-  const out: ParityFinding[] = [];
-  const allRoutes = list.map((x) => x.route).join(", ");
-  const add = (field: string, message: string, route = allRoutes) =>
-    out.push({ op: op.id, route, field, message: `${op.id}: ${message}` });
-  const opFields = fieldsOf(toJson(op.input));
-  /** Each route's top-level fields (but the implicit ones). */
-  const perRoute = list.map((x) => {
-    const fields = new Map<string, Field>();
-    for (const part of [x.params, x.query, x.body]) {
-      if (part === undefined) continue;
-      for (const [k, v] of fieldsOf(toJson(part))) if (!IMPLICIT.has(k)) fields.set(k, v);
-    }
-    return { route: x.route, r: `\`${x.route}\``, fields };
-  });
-  const routeKeys = new Set(perRoute.flatMap((p) => [...p.fields.keys()]));
-  const all = list.map((x) => `\`${x.route}\``).join(", ");
-  const omits = new Set(op.omits ?? []);
-  const extras = new Set(op.extras ?? []);
-  const renames = new Map(Object.entries(op.renames ?? {}));
-  const loosens = new Map(Object.entries(op.loosens ?? {}));
-  /** Top-level route fields an input field covers (by name or by a rename into it). */
-  const covered = new Set<string>();
+type RouteFieldEntry = { route: string; r: string; fields: Map<string, Field> };
+type RouteFieldHolder = RouteFieldEntry & { routeField: Field };
+type AddFinding = (field: string, message: string, route?: string) => void;
 
-  for (const [k, opField] of opFields) {
-    const target = renames.get(k) ?? k;
-    const holders = perRoute.flatMap((p) => {
-      const f = fieldAt(p.fields, target);
-      return f === undefined ? [] : [{ ...p, routeField: f }];
-    });
-    if (holders.length === 0) {
-      if (renames.has(k)) add(k, `\`renames\` maps \`${k}\` to \`${target}\`, no field of ${all}`);
-      else if (!extras.has(k)) add(k, `\`${k}\` is no field of ${all} and not in \`extras\``);
-      continue;
+function checkLoosenedField(
+  k: string,
+  target: string,
+  name: string,
+  reason: string,
+  opField: Field,
+  holders: readonly RouteFieldHolder[],
+  all: string,
+  add: AddFinding,
+): void {
+  if (reason.trim() === "") add(k, `\`loosens\` names \`${k}\` without a reason`);
+  let looser = false;
+  for (const { route, r, routeField } of holders) {
+    const want = typesOf(routeField.schema);
+    const got = typesOf(opField.schema);
+    if (want !== undefined && (got === undefined || [...got].some((t) => !typeFits(t, want)))) {
+      add(
+        k,
+        `${name}: type ${describeTypes(got)} in the operation, ${describeTypes(want)} in the route (${r}; \`loosens\` excuses bounds, never the type)`,
+        route,
+      );
     }
-    covered.add(target.split(".")[0] as string);
-    const name = target === k ? `\`${k}\`` : `\`${k}\` (\`${target}\`)`;
-    if (extras.has(k)) {
-      const first = holders[0] as (typeof holders)[number];
-      add(k, `\`extras\` names \`${k}\`, which ${first.r} has as \`${target}\``, first.route);
-    }
-    const reason = loosens.get(k);
-    if (reason !== undefined) {
-      if (reason.trim() === "") add(k, `\`loosens\` names \`${k}\` without a reason`);
-      let looser = false;
-      for (const { route, r, routeField } of holders) {
-        const want = typesOf(routeField.schema);
-        const got = typesOf(opField.schema);
-        if (want !== undefined && (got === undefined || [...got].some((t) => !typeFits(t, want)))) {
-          add(
-            k,
-            `${name}: type ${describeTypes(got)} in the operation, ${describeTypes(want)} in the route (${r}; \`loosens\` excuses bounds, never the type)`,
-            route,
-          );
-        }
-        looser ||=
-          (routeField.required && !opField.required) ||
-          fieldMismatch(opField.schema, routeField.schema, target, target) !== null;
-      }
-      if (!looser) add(k, `\`loosens\` names ${name}, which is no looser than ${all}`);
-      continue;
-    }
-    for (const { route, r, routeField } of holders) {
-      if (routeField.required && !opField.required) {
-        add(
-          k,
-          `${name} is required by ${r} but optional here (declare it in \`loosens\` if meant)`,
-          route,
-        );
-      }
-      const why = fieldMismatch(opField.schema, routeField.schema, target, target);
-      if (why !== null) add(k, `${name}: ${why} (${r})`, route);
-    }
+    looser ||=
+      (routeField.required && !opField.required) ||
+      fieldMismatch(opField.schema, routeField.schema, target, target) !== null;
   }
+  if (!looser) add(k, `\`loosens\` names ${name}, which is no looser than ${all}`);
+}
+
+function checkSecretRouteFields(
+  op: ParityOperation,
+  perRoute: readonly RouteFieldEntry[],
+  covered: ReadonlySet<string>,
+  out: ParityFinding[],
+): void {
   // rule `platform-op-secret-param` (platform web parity spec §9): a route field carrying a
   // `secret()` value is entered by the person on the card, never passed by the model
   for (const { route, r, fields } of perRoute) {
@@ -350,6 +343,20 @@ export function inputParity(
       }
     }
   }
+}
+
+function checkMissingAndStale(
+  perRoute: readonly RouteFieldEntry[],
+  opFields: ReadonlyMap<string, Field>,
+  routeKeys: ReadonlySet<string>,
+  covered: ReadonlySet<string>,
+  omits: ReadonlySet<string>,
+  extras: ReadonlySet<string>,
+  renames: ReadonlyMap<string, string>,
+  loosens: ReadonlyMap<string, string>,
+  all: string,
+  add: AddFinding,
+): void {
   const reported = new Set<string>();
   for (const { route, r, fields } of perRoute) {
     for (const k of fields.keys()) {
@@ -372,6 +379,97 @@ export function inputParity(
   for (const k of loosens.keys()) {
     if (!opFields.has(k)) add(k, `\`loosens\` names \`${k}\`, which the input lacks`);
   }
+}
+
+function checkOperationInputField(
+  k: string,
+  opField: Field,
+  perRoute: readonly RouteFieldEntry[],
+  renames: ReadonlyMap<string, string>,
+  extras: ReadonlySet<string>,
+  loosens: ReadonlyMap<string, string>,
+  covered: Set<string>,
+  all: string,
+  add: AddFinding,
+): void {
+  const target = renames.get(k) ?? k;
+  const holders: RouteFieldHolder[] = perRoute.flatMap((p) => {
+    const f = fieldAt(p.fields, target);
+    return f === undefined ? [] : [{ ...p, routeField: f }];
+  });
+  if (holders.length === 0) {
+    if (renames.has(k)) add(k, `\`renames\` maps \`${k}\` to \`${target}\`, no field of ${all}`);
+    else if (!extras.has(k)) add(k, `\`${k}\` is no field of ${all} and not in \`extras\``);
+    return;
+  }
+  covered.add(target.split(".")[0] as string);
+  const name = target === k ? `\`${k}\`` : `\`${k}\` (\`${target}\`)`;
+  if (extras.has(k)) {
+    const first = holders[0] as RouteFieldHolder;
+    add(k, `\`extras\` names \`${k}\`, which ${first.r} has as \`${target}\``, first.route);
+  }
+  const reason = loosens.get(k);
+  if (reason !== undefined) {
+    checkLoosenedField(k, target, name, reason, opField, holders, all, add);
+    return;
+  }
+  for (const { route, r, routeField } of holders) {
+    if (routeField.required && !opField.required) {
+      add(
+        k,
+        `${name} is required by ${r} but optional here (declare it in \`loosens\` if meant)`,
+        route,
+      );
+    }
+    const why = fieldMismatch(opField.schema, routeField.schema, target, target);
+    if (why !== null) add(k, `${name}: ${why} (${r})`, route);
+  }
+}
+
+export function inputParity(
+  op: ParityOperation,
+  routes: RouteSchemas | readonly RouteSchemas[],
+): ParityFinding[] {
+  const list: readonly RouteSchemas[] = Array.isArray(routes) ? routes : [routes as RouteSchemas];
+  const out: ParityFinding[] = [];
+  const allRoutes = list.map((x) => x.route).join(", ");
+  const add: AddFinding = (field, message, route = allRoutes) =>
+    out.push({ op: op.id, route, field, message: `${op.id}: ${message}` });
+  const opFields = fieldsOf(toJson(op.input));
+  /** Each route's top-level fields (but the implicit ones). */
+  const perRoute: RouteFieldEntry[] = list.map((x) => {
+    const fields = new Map<string, Field>();
+    for (const part of [x.params, x.query, x.body]) {
+      if (part === undefined) continue;
+      for (const [k, v] of fieldsOf(toJson(part))) if (!IMPLICIT.has(k)) fields.set(k, v);
+    }
+    return { route: x.route, r: `\`${x.route}\``, fields };
+  });
+  const routeKeys = new Set(perRoute.flatMap((p) => [...p.fields.keys()]));
+  const all = list.map((x) => `\`${x.route}\``).join(", ");
+  const omits = new Set(op.omits ?? []);
+  const extras = new Set(op.extras ?? []);
+  const renames = new Map(Object.entries(op.renames ?? {}));
+  const loosens = new Map(Object.entries(op.loosens ?? {}));
+  /** Top-level route fields an input field covers (by name or by a rename into it). */
+  const covered = new Set<string>();
+
+  for (const [k, opField] of opFields) {
+    checkOperationInputField(k, opField, perRoute, renames, extras, loosens, covered, all, add);
+  }
+  checkSecretRouteFields(op, perRoute, covered, out);
+  checkMissingAndStale(
+    perRoute,
+    opFields,
+    routeKeys,
+    covered,
+    omits,
+    extras,
+    renames,
+    loosens,
+    all,
+    add,
+  );
   return out;
 }
 

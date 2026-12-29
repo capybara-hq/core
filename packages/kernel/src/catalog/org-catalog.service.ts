@@ -229,26 +229,16 @@ export class OrgCatalogService {
       const latest = vs.find((v) => v.version === i.latest_version);
       const a = pluginInstalls.find((x) => x.item_id === i.id);
       const scope = i.builtin ? "all" : i.scope;
-      let state: OrgPluginState;
-      let reason: PluginUnavailableReason | undefined;
       const extName = extensionOf(i);
       const why = extName === undefined ? undefined : unloaded.get(extName);
-      // The plugin's own `needs_config` (plugin pages spec §5.2.3): its extension, loaded here, has
-      // no valid effective config for the org; connector setup shows on the connector cards
-      const configInvalid = async () =>
-        extName !== undefined &&
-        loaded.has(extName) &&
-        !(await this.effective.get(orgId, extName)).ok;
-      if (i.disabled) {
-        state = "unavailable";
-        reason = "plugin_disabled";
-      } else if (!i.usable && requestable(i, i.namedItemId !== null)) state = "not_offered";
-      else if (why !== undefined) {
-        state = "unavailable";
-        if (isAdmin) reason = why.reason;
-      } else if (i.usable) {
-        state = (await configInvalid()) ? "needs_config" : "on";
-      } else state = "off";
+      const { state, reason } = await this.resolveOrgItemState(
+        orgId,
+        i,
+        isAdmin,
+        extName,
+        why,
+        loaded,
+      );
       out.push({
         ...view,
         scope,
@@ -273,6 +263,35 @@ export class OrgCatalogService {
       });
     }
     return out;
+  }
+
+  private async resolveOrgItemState(
+    orgId: string,
+    item: Parameters<typeof requestable>[0] & {
+      disabled: boolean;
+      usable: boolean | null;
+      namedItemId: string | null;
+    },
+    isAdmin: boolean,
+    extName: string | undefined,
+    why: { reason: PluginUnavailableReason } | undefined,
+    loaded: ReadonlyMap<string, unknown>,
+  ): Promise<{ state: OrgPluginState; reason?: PluginUnavailableReason }> {
+    if (item.disabled) return { state: "unavailable", reason: "plugin_disabled" };
+    if (!item.usable && requestable(item, item.namedItemId !== null)) {
+      return { state: "not_offered" };
+    }
+    if (why !== undefined) {
+      return isAdmin ? { state: "unavailable", reason: why.reason } : { state: "unavailable" };
+    }
+    if (!item.usable) return { state: "off" };
+    // The plugin's own `needs_config` (plugin pages spec §5.2.3): its extension, loaded here, has
+    // no valid effective config for the org; connector setup shows on the connector cards
+    const configInvalid =
+      extName !== undefined &&
+      loaded.has(extName) &&
+      !(await this.effective.get(orgId, extName)).ok;
+    return { state: configInvalid ? "needs_config" : "on" };
   }
 
   /**

@@ -503,32 +503,6 @@
     "complexFunctions": 1,
     "nestedTernaries": 1
   },
-  "packages/kernel/src/catalog/appearance.service.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/catalog/component-scope.controller.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/catalog/component-state.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/catalog/git-source.ts": {
-    "complexFunctions": 3,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/catalog/org-catalog.service.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/catalog/reserved-names.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/catalog/scope-sync.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/catalog/template-connector-ensure.ts": {
-    "complexFunctions": 1
-  },
   "packages/kernel/src/channels/actions.ts": {
     "complexFunctions": 1
   },
@@ -549,24 +523,6 @@
   },
   "packages/kernel/src/channels/webhook.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/claude-code/agents.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/claude-code/commands.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/claude-code/manifest.ts": {
-    "nestedTernaries": 3
-  },
-  "packages/kernel/src/claude-code/marketplace.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/claude-code/mcp.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/claude-code/report.ts": {
-    "nestedTernaries": 1
   },
   "packages/kernel/src/client/client-files.ts": {
     "complexFunctions": 1,
@@ -960,32 +916,6 @@
   "packages/kernel/src/models/purposes.ts": {
     "lines": 802
   },
-  "packages/kernel/src/net/model-routes.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/net/multipart-exchange.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/net/private-endpoint-preflight.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/net/private-endpoints.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/net/public-address.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/net/safe-fetch.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/net/websocket.ts": {
-    "nestedTernaries": 1
-  },
   "packages/kernel/src/orgs/invitations.service.ts": {
     "nestedTernaries": 2
   },
@@ -998,39 +928,6 @@
   },
   "packages/kernel/src/packages/tgz.ts": {
     "complexFunctions": 1
-  },
-  "packages/kernel/src/platform/ops/agent-skills.ops.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/extension-permissions.ops.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/extensions.ops.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/inbox.ops.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 4
-  },
-  "packages/kernel/src/platform/ops/org-settings.ops.ts": {
-    "complexFunctions": 1
-  },
-  "packages/kernel/src/platform/ops/plugins.ops.ts": {
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/ops/skills.ops.ts": {
-    "nestedTernaries": 1
-  },
-  "packages/kernel/src/platform/parity.ts": {
-    "complexFunctions": 2,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/person-fields.ts": {
-    "complexFunctions": 1,
-    "nestedTernaries": 2
-  },
-  "packages/kernel/src/platform/registry.ts": {
-    "nestedTernaries": 1
   },
   "packages/kernel/src/push/provider-host.ts": {
     "nestedTernaries": 1
