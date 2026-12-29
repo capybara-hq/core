@@ -234,13 +234,22 @@ export function shiftDate(range: CalendarRange, date: string, dir: -1 | 1): stri
   return new Date(Date.UTC(y, m - 1 + dir, 1)).toISOString().slice(0, 10);
 }
 
-/** 「2026-11-09 – 11-15」 (the year again when the week crosses one) / 「2026-11」. */
-export function rangeLabel(range: CalendarRange, date: string): string {
-  if (range === "month") return date.slice(0, 7);
+/** Derive both toolbar forms from the requested week, even while the grid shows stale data. */
+export function calendarRangeLabels(range: CalendarRange, date: string) {
+  if (range === "month") return { rangeLabel: date.slice(0, 7) };
   const days = rangeDays("week", date);
   const first = days[0] as string;
   const last = days[6] as string;
-  return `${first} – ${last.slice(0, 4) === first.slice(0, 4) ? last.slice(5) : last}`;
+  const year = first.slice(0, 4);
+  const lastYear = last.slice(0, 4);
+  const sameYear = year === lastYear;
+  return {
+    rangeLabel: `${first} – ${sameYear ? last.slice(5) : last}`,
+    rangeLines: [
+      sameYear ? year : `${year} – ${lastYear}`,
+      `${first.slice(5)} – ${last.slice(5)}`,
+    ] as const,
+  };
 }
 
 // ---- items ----

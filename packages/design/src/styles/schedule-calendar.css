@@ -13,20 +13,56 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* ── Toolbar: 今天, ‹ ›, the range label, then 周 / 月 and the scope at the right end ── */
+/* ── Toolbar: 今天, ‹ range ›, then 周 / 月 and the scope at the right end ── */
 .cb-scal-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--cb-space-2);
   min-width: 0;
 }
+.cb-scal-toolbar > .cb-btn,
+.cb-scal-tools-end {
+  flex-shrink: 0;
+}
 .cb-scal-range {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
   color: var(--cb-ink);
   white-space: nowrap;
+  text-align: center;
+}
+.cb-scal-full,
+.cb-scal-lines {
+  grid-area: 1 / 1;
+}
+.cb-scal-full {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.cb-scal-full[data-split] > span {
+  display: inline-block;
+}
+.cb-scal-full[data-split="true"] {
+  opacity: 0;
+  user-select: none;
+}
+.cb-scal-lines {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--cb-type-small-size);
+  line-height: var(--cb-type-micro-line);
+}
+.cb-scal-lines > :first-child {
+  color: var(--cb-muted);
+}
 .cb-scal-spin {
+  /* Use the gap above the grid so refreshing cannot shift the controls or split the date. */
+  position: absolute;
+  inset-inline-end: 0;
+  top: 100%;
   display: inline-flex;
   color: var(--cb-accent);
   animation: cb-spin var(--cb-motion-spin) linear infinite;
@@ -44,6 +80,28 @@
 }
 .cb-scal-narrow {
   display: none;
+}
+
+/* At the start of the grid the two touch segmented controls also need room. */
+@container cb-scal (max-width: 319px) or (579px < width < 620px) {
+  .cb-scal-toolbar > .cb-btn:first-child {
+    padding-inline: var(--cb-pad-default-y);
+    min-width: var(--cb-control-default);
+  }
+}
+@container cb-scal (max-width: 459px) or (579px < width < 620px) {
+  .cb-scal-toolbar {
+    gap: 0;
+  }
+  .cb-scal-range {
+    flex: 1;
+  }
+}
+@container cb-scal (min-width: 620px) and (max-width: 729px) {
+  .cb-scal-toolbar,
+  .cb-scal-wide {
+    gap: var(--cb-space-1);
+  }
 }
 
 /* ── The box: the grid on the panel ground with the card hairline ── */

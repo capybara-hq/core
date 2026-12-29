@@ -17,6 +17,7 @@ import type { ApiClientError } from "../lib/api";
 import {
   type AutomationsUrl,
   type CalendarRange,
+  calendarRangeLabels,
   collapsedState,
   dayIn,
   itemInstant,
@@ -26,7 +27,6 @@ import {
   placeIn,
   rangeBounds,
   rangeDays,
-  rangeLabel,
   refId,
   shiftDate,
 } from "../lib/automation-calendar";
@@ -512,7 +512,7 @@ export function AutomationCalendarView({
           onSelect={(id) => setPanel(parseRunPanelRef(id))}
           onNavigate={(to) => go(calendarNavigatePatch(to, url.range, date))}
           onRange={(range) => go({ range })}
-          rangeLabel={rangeLabel(url.range, date)}
+          {...calendarRangeLabels(url.range, date)}
           footnote={footnote}
           loading={loading}
           refreshing={cal.isPlaceholderData && cal.isFetching}
