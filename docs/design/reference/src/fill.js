@@ -77,9 +77,9 @@
         ? `<span class="r-conv-dot" data-activity="${c.activity}" aria-hidden="true"></span>`
         : "";
     const avatar = `<span class="r-location-avatar" title="${esc(c.agentName)}">${esc(Array.from(c.agentName)[0])}${dot}</span>`;
-    const menu = st
-      ? `<button class="r-row-menu" aria-label="会话操作">${icon("more-horizontal", 14)}</button>`
-      : `<time class="r-location-time">${esc(c.updatedAt.slice(5,10))}</time>`;
+    const menu = `<button class="r-row-menu" aria-label="会话操作">
+      <time class="r-location-time">${esc(c.updatedAt.slice(5,10))}</time>${icon("more-horizontal", 14)}
+    </button>`;
     return `<div class="r-conv-row"${isCurrent ? ' data-current="true"' : ""}${state(st)}>${avatar}<a class="r-conv" href="#" title="${esc(text)}"${isCurrent ? ' aria-current="page"' : ""}><span class="r-ellipsis">${esc(text)}</span></a>${menu}</div>`;
   }
 
