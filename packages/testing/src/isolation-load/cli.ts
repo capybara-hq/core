@@ -89,6 +89,89 @@ function positiveDuration(name: string, text: string): number {
   return ms;
 }
 
+function parseCapacityJson(raw: string | undefined): CapacityConfig | undefined {
+  if (raw === undefined) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("--capacity must be a JSON object");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("--capacity must be a JSON object");
+  }
+  return parsed as CapacityConfig;
+}
+
+function positiveArg(name: string, text: string | undefined, integer: boolean): number | undefined {
+  if (text === undefined) return undefined;
+  const value = Number(text);
+  if (!(Number.isFinite(value) && value > 0 && (!integer || Number.isInteger(value)))) {
+    throw new Error(`--${name} must be a positive ${integer ? "integer" : "number"}`);
+  }
+  return value;
+}
+
+function parseRampCliOptions(values: {
+  mixes?: string | undefined;
+  "start-members"?: string | undefined;
+  growth?: string | undefined;
+  "max-steps"?: string | undefined;
+  "no-bisect": boolean;
+  steady?: string | undefined;
+  burst?: string | undefined;
+  fairness?: string | undefined;
+  "postgres-host"?: string | undefined;
+  "redis-host"?: string | undefined;
+}): RampCliOptions {
+  const mixes = values.mixes?.split(",").map((mix) => mix.trim());
+  for (const mix of mixes ?? []) {
+    if (!isMix(mix)) {
+      throw new Error(`--mixes: unknown mix "${mix}" (use ${MIX_NAMES.join(", ")})`);
+    }
+  }
+  const startMembers = positiveArg("start-members", values["start-members"], true);
+  const growth = positiveArg("growth", values.growth, false);
+  if (growth !== undefined && growth <= 1) throw new Error("--growth must be greater than 1");
+  const maxSteps = positiveArg("max-steps", values["max-steps"], true);
+  return {
+    ...(mixes && { mixes: mixes as Mix[] }),
+    ramp: {
+      ...(startMembers !== undefined && { startMembers }),
+      ...(growth !== undefined && { growth }),
+      ...(maxSteps !== undefined && { maxSteps }),
+      ...(values["no-bisect"] && { bisect: false }),
+      ...(values.steady !== undefined && { steadyMs: positiveDuration("steady", values.steady) }),
+      ...(values.burst !== undefined && { burstMs: positiveDuration("burst", values.burst) }),
+    },
+    ...(values.fairness !== undefined && {
+      fairnessMs: positiveDuration("fairness", values.fairness),
+    }),
+    ...((values["postgres-host"] || values["redis-host"]) && {
+      hosts: {
+        ...(values["postgres-host"] && { postgres: values["postgres-host"] }),
+        ...(values["redis-host"] && { redis: values["redis-host"] }),
+      },
+    }),
+  };
+}
+
+function validateScaleFlags(
+  profileName: string,
+  baseline: string | undefined,
+  argv: string[],
+): void {
+  if (profileName === "scale") {
+    const allowed = new Set(["--profile", "--baseline", "--out"]);
+    const hasExtra = argv.some(
+      (a) => a.startsWith("-") && a !== "--" && !allowed.has(a.split("=")[0] ?? ""),
+    );
+    if (!baseline || hasExtra) throw new Error("Scale takes --baseline and --out only");
+    return;
+  }
+  if (baseline !== undefined) throw new Error("--baseline needs scale");
+}
+
 /** Parses the arguments; throws on a usage error, returns undefined for --help. */
 export function parseCli(argv: string[]): CliOptions | undefined {
   const { values } = parseArgs({
@@ -124,83 +207,17 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     },
   });
   if (values.help) return undefined;
-  const coldBursts =
-    values["cold-bursts"] === undefined ? undefined : Number(values["cold-bursts"]);
-  if (coldBursts !== undefined && (!Number.isInteger(coldBursts) || coldBursts < 1)) {
-    throw new Error("--cold-bursts must be a positive integer");
-  }
+  const coldBursts = positiveArg("cold-bursts", values["cold-bursts"], true);
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (seed !== undefined && !Number.isInteger(seed)) throw new Error("--seed must be an integer");
   if (values.spans && values.profile !== "ci") throw new Error("--spans needs the ci profile");
-  const heavyRate = values["heavy-rate"] === undefined ? undefined : Number(values["heavy-rate"]);
-  if (heavyRate !== undefined && !(Number.isFinite(heavyRate) && heavyRate > 0)) {
-    throw new Error("--heavy-rate must be a positive number");
-  }
-  let capacity: CapacityConfig | undefined;
-  if (values.capacity !== undefined) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(values.capacity);
-    } catch {
-      throw new Error("--capacity must be a JSON object");
-    }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      throw new Error("--capacity must be a JSON object");
-    }
-    capacity = parsed as CapacityConfig;
-  }
+  const heavyRate = positiveArg("heavy-rate", values["heavy-rate"], false);
+  const capacity = parseCapacityJson(values.capacity);
   const profile = profileNamed(values.profile);
-  if (profile.name === "scale") {
-    if (
-      !values.baseline ||
-      argv.some(
-        (a) =>
-          a.startsWith("-") &&
-          a !== "--" &&
-          !["--profile", "--baseline", "--out"].includes(a.split("=")[0] ?? ""),
-      )
-    )
-      throw new Error("Scale takes --baseline and --out only");
-  } else if (values.baseline !== undefined) throw new Error("--baseline needs scale");
+  validateScaleFlags(profile.name, values.baseline, argv);
   let ramp: RampCliOptions | undefined;
   if (profile.ramp) {
-    const positive = (name: string, text: string | undefined, integer: boolean) => {
-      if (text === undefined) return undefined;
-      const value = Number(text);
-      if (!(Number.isFinite(value) && value > 0 && (!integer || Number.isInteger(value)))) {
-        throw new Error(`--${name} must be a positive ${integer ? "integer" : "number"}`);
-      }
-      return value;
-    };
-    const mixes = values.mixes?.split(",").map((mix) => mix.trim());
-    for (const mix of mixes ?? []) {
-      if (!isMix(mix))
-        throw new Error(`--mixes: unknown mix "${mix}" (use ${MIX_NAMES.join(", ")})`);
-    }
-    const startMembers = positive("start-members", values["start-members"], true);
-    const growth = positive("growth", values.growth, false);
-    if (growth !== undefined && growth <= 1) throw new Error("--growth must be greater than 1");
-    const maxSteps = positive("max-steps", values["max-steps"], true);
-    ramp = {
-      ...(mixes && { mixes: mixes as Mix[] }),
-      ramp: {
-        ...(startMembers !== undefined && { startMembers }),
-        ...(growth !== undefined && { growth }),
-        ...(maxSteps !== undefined && { maxSteps }),
-        ...(values["no-bisect"] && { bisect: false }),
-        ...(values.steady !== undefined && { steadyMs: positiveDuration("steady", values.steady) }),
-        ...(values.burst !== undefined && { burstMs: positiveDuration("burst", values.burst) }),
-      },
-      ...(values.fairness !== undefined && {
-        fairnessMs: positiveDuration("fairness", values.fairness),
-      }),
-      ...((values["postgres-host"] || values["redis-host"]) && {
-        hosts: {
-          ...(values["postgres-host"] && { postgres: values["postgres-host"] }),
-          ...(values["redis-host"] && { redis: values["redis-host"] }),
-        },
-      }),
-    };
+    ramp = parseRampCliOptions(values);
   } else if (
     values.mixes !== undefined ||
     values.steady !== undefined ||
@@ -227,6 +244,44 @@ export function parseCli(argv: string[]): CliOptions | undefined {
     ...(values["reference-host"] && { referenceHost: true }),
     ...(values["prod-env"] !== undefined && { prodEnvFile: values["prod-env"] }),
   };
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error ? (error.stack ?? error.message) : String(error);
+}
+
+async function runCapacityCli(
+  profile: CliOptions["profile"],
+  outDir: string,
+  ramp: RampCliOptions,
+  run: Omit<CliOptions, "profile" | "out" | "ramp" | "prodEnvFile">,
+  prodEnv: Record<string, string> | undefined,
+): Promise<number> {
+  if (run.controlOnly) {
+    console.error("A ramp judges added overhead on every step: it needs both arms");
+    return 2;
+  }
+  try {
+    const report = await runCapacity({
+      profile,
+      outDir,
+      ...ramp,
+      ...(run.warmupMs !== undefined && { warmupMs: run.warmupMs }),
+      ...(run.seed !== undefined && { seed: run.seed }),
+      ...(run.capacity !== undefined && { capacity: run.capacity }),
+      ...(run.referenceHost && { referenceHost: true }),
+      ...(run.heavyRate !== undefined && { heavyRate: run.heavyRate }),
+      ...(prodEnv && { prodEnv }),
+      log: (line) => console.error(`[isolation-load] ${line}`),
+    });
+    console.log(renderCapacityMarkdown(report));
+    console.error(`[isolation-load] Capacity report written to ${outDir}`);
+    return 0;
+  } catch (error) {
+    console.error(`[isolation-load] The capacity run failed: ${formatError(error)}`);
+    console.error(`[isolation-load] Partial output: ${outDir}`);
+    return 1;
+  }
 }
 
 /** Runs the CLI and returns its exit status. */
@@ -264,35 +319,7 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
   }
-  if (ramp) {
-    if (run.controlOnly) {
-      console.error("A ramp judges added overhead on every step: it needs both arms");
-      return 2;
-    }
-    try {
-      const report = await runCapacity({
-        profile,
-        outDir,
-        ...ramp,
-        ...(run.warmupMs !== undefined && { warmupMs: run.warmupMs }),
-        ...(run.seed !== undefined && { seed: run.seed }),
-        ...(run.capacity !== undefined && { capacity: run.capacity }),
-        ...(run.referenceHost && { referenceHost: true }),
-        ...(run.heavyRate !== undefined && { heavyRate: run.heavyRate }),
-        ...(prodEnv && { prodEnv }),
-        log: (line) => console.error(`[isolation-load] ${line}`),
-      });
-      console.log(renderCapacityMarkdown(report));
-      console.error(`[isolation-load] Capacity report written to ${outDir}`);
-      return 0;
-    } catch (error) {
-      console.error(
-        `[isolation-load] The capacity run failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-      );
-      console.error(`[isolation-load] Partial output: ${outDir}`);
-      return 1;
-    }
-  }
+  if (ramp) return runCapacityCli(profile, outDir, ramp, run, prodEnv);
   try {
     const { report, broken } = await runIsolationLoad({
       profile,
@@ -309,9 +336,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     return 0;
   } catch (error) {
-    console.error(
-      `[isolation-load] The harness failed: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`,
-    );
+    console.error(`[isolation-load] The harness failed: ${formatError(error)}`);
     console.error(`[isolation-load] Logs and partial output: ${outDir}`);
     return 1;
   }

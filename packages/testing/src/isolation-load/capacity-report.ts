@@ -14,12 +14,82 @@ const percent = (value: number | null | undefined) =>
   value === null || value === undefined ? "n/a" : `${(value * 100).toFixed(1)}%`;
 const minutes = (ms: number) => `${(ms / 60_000).toFixed(1)} min`;
 
+function formatStopNote(stop: MixResult["stop"]): string {
+  if (stop === "saturated") {
+    return " **The host saturated first:** a step was `invalid: host saturated`, so the sustainable load is the last valid passing step.";
+  }
+  if (stop === "lane-stop") {
+    return " **A lane stop held the ramp:** a step was `invalid: lane stop over grace` twice in a row (an idle reap took the grace or longer), so the sustainable load is the last valid passing step.";
+  }
+  return "";
+}
+
+function formatMemoryPlanStatus(withinPlan: boolean | null): string {
+  if (withinPlan === null) return "n/a";
+  return withinPlan ? "within 20%" : "**outside 20%: update §4**";
+}
+
+function renderMixSustainable(lines: string[], s: NonNullable<MixResult["sustainable"]>): void {
+  const measured = s.measuredRating
+    ? `${s.measuredRating.steady} steady, ${s.measuredRating.burst} burst; rating **${s.measuredRating.rating}**${s.measuredRating.rating < s.rating.rating * 0.9 ? " (below the offered rating: the offered load was not sustained)" : ""}`
+    : "n/a";
+  lines.push(
+    "",
+    `### Sustainable load: ${s.lowerBound ? `≥ ${s.members} members (lower bound: the ramp reached its step cap without a miss)` : `${s.members} members`}`,
+    "",
+    "| Quantity | Steady | Burst |",
+    "| --- | ---: | ---: |",
+    `| Concurrent isolated calls (streams + unary in flight) | ${fixed(s.concurrentCalls.steady)} | ${fixed(s.concurrentCalls.burst)} |`,
+    `| Concurrent streams | ${s.streams.steady} | ${s.streams.burst} |`,
+    `| Connector invocations/s (measured) | ${fixed(s.invocationsPerSecond.steady)} | ${fixed(s.invocationsPerSecond.burst)} |`,
+    `| Broker callbacks/s | ${fixed(s.callbacksPerSecond.steady)} | ${fixed(s.callbacksPerSecond.burst)} |`,
+    "",
+    `- Members under §1, from the offered runs: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
+    `- From the measured concurrent runs (streams in flight ÷ streams per run): ${measured}.`,
+    `- Lanes: peak ${fixed(s.lanes.peak, 0)}, mean ${fixed(s.lanes.mean)}.`,
+    `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (§4: 80–300 MiB, ${formatMemoryPlanStatus(s.memory.withinPlan)}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
+    `- Kernel CPU: ${fixed(s.kernelCpuCores, 2)} cores. PostgreSQL backends peak: ${s.postgresBackendsPeak}.`,
+  );
+}
+
+function renderMixDetails(lines: string[], mix: MixResult): void {
+  const f = mix.fairness;
+  if (f) {
+    lines.push(
+      "",
+      `### Fairness at ${f.members} members${f.atSustainable ? "" : " (no step was sustainable: the ramp's first step)"}`,
+      "",
+      `Members' connector p95 rise with one heavy principal: isolated ${percent(f.memberRise)}, in-process control ${percent(f.controlRise)}.${f.overBudget ? " **Above 20%: a fix task before phase 3.**" : ""}`,
+      "",
+      // The heavy demand and the control's validity, as the 2026-12-18 ruling judges them (#1519).
+      `Heavy principal: ${f.heavyRate === null ? "closed loop (diagnostic only)" : `fixed demand of ${f.heavyRate} calls/s`}.${f.controlRise !== null && f.controlRise > 0.2 ? " **The control rose over 20%: the comparison is invalid.**" : ""}`,
+    );
+  }
+  const o = mix.observations;
+  if (o) {
+    lines.push(
+      "",
+      "### Observations for 2.2g–2.2i (record only)",
+      "",
+      `1. Heavy principal's throughput (successful calls in the heavy phase): ${o.heavyCalls.capOn} with the adaptive cap, ${o.heavyCalls.capOff ?? "n/a"} with it off (${percent(o.heavyCalls.change)}).`,
+      `2. Adaptive cap: loop targets ${o.loopTargets.adaptiveCap}% (cap) and ${o.loopTargets.callbacks}% (callbacks); constants ×${o.constants.decrease}, +${o.constants.increase}, floor ${o.constants.floor}. The cap held in ${percent(o.inFlight.cappedShare)} of ${o.inFlight.windows} windows; principal deferrals ${o.principalDeferrals ?? "n/a"}, of which adaptive ${o.adaptiveDeferrals ?? "n/a"}. Heavy in-flight per window: ${
+        Object.entries(o.inFlight.distribution)
+          .map(([count, windows]) => `${count}: ${windows}`)
+          .join(", ") || "n/a"
+      }.`,
+      `3. Oscillation (review L2): ${fixed(o.inFlight.swingsPerMinute)} swings per minute between capped and uncapped windows. A high rate argues for judging dominance on demand (reserved plus queued calls).`,
+      `4. Preflight (the parked join-pending-grant patch): ${o.callbacksPerCall === null ? "" : `${fixed(o.callbacksPerCall)} callbacks per call. `}Cold and fenced outcomes and the share of preflight time in the grant check are in the table below.`,
+    );
+    if (o.preflight) renderPreflight(lines, o.preflight);
+  }
+}
+
 function renderMix(lines: string[], mix: MixResult): void {
   lines.push(
     "",
     `## Mix: ${mix.mix}`,
     "",
-    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.${mix.stop === "saturated" ? " **The host saturated first:** a step was `invalid: host saturated`, so the sustainable load is the last valid passing step." : mix.stop === "lane-stop" ? " **A lane stop held the ramp:** a step was `invalid: lane stop over grace` twice in a row (an idle reap took the grace or longer), so the sustainable load is the last valid passing step." : ""}`,
+    `Run time: ${minutes(mix.durationMs)}. Ramp stopped at: ${mix.stop}.${formatStopNote(mix.stop)}`,
   );
   lines.push(
     "",
@@ -60,57 +130,12 @@ function renderMix(lines: string[], mix: MixResult): void {
             `| ${i + 1} | ${window} | ${row.id} | ${row.target} | ${row.value === null ? "n/a" : `${row.value.toFixed(2)} ms`} | ${row.status} | ${row.note ?? ""} |`,
           );
   });
-  const s = mix.sustainable;
-  if (!s) {
+  if (!mix.sustainable) {
     lines.push("", "No sustainable load: the first step already missed a budget.");
     return;
   }
-  lines.push(
-    "",
-    `### Sustainable load: ${s.lowerBound ? `≥ ${s.members} members (lower bound: the ramp reached its step cap without a miss)` : `${s.members} members`}`,
-    "",
-    "| Quantity | Steady | Burst |",
-    "| --- | ---: | ---: |",
-    `| Concurrent isolated calls (streams + unary in flight) | ${fixed(s.concurrentCalls.steady)} | ${fixed(s.concurrentCalls.burst)} |`,
-    `| Concurrent streams | ${s.streams.steady} | ${s.streams.burst} |`,
-    `| Connector invocations/s (measured) | ${fixed(s.invocationsPerSecond.steady)} | ${fixed(s.invocationsPerSecond.burst)} |`,
-    `| Broker callbacks/s | ${fixed(s.callbacksPerSecond.steady)} | ${fixed(s.callbacksPerSecond.burst)} |`,
-    "",
-    `- Members under §1, from the offered runs: ${s.rating.steady} by the 2% steady load, ${s.rating.burst} by the 3% burst; rating **${s.rating.rating}**.`,
-    `- From the measured concurrent runs (streams in flight ÷ streams per run): ${s.measuredRating ? `${s.measuredRating.steady} steady, ${s.measuredRating.burst} burst; rating **${s.measuredRating.rating}**${s.measuredRating.rating < s.rating.rating * 0.9 ? " (below the offered rating: the offered load was not sustained)" : ""}` : "n/a"}.`,
-    `- Lanes: peak ${fixed(s.lanes.peak, 0)}, mean ${fixed(s.lanes.mean)}.`,
-    `- Memory: ${fixed(s.memory.perLaneMiB, 0)} MiB per lane (§4: 80–300 MiB, ${s.memory.withinPlan === null ? "n/a" : s.memory.withinPlan ? "within 20%" : "**outside 20%: update §4**"}), ${fixed(s.memory.nodeMiB, 0)} MiB for the node (kernel RSS peak plus sandboxes).`,
-    `- Kernel CPU: ${fixed(s.kernelCpuCores, 2)} cores. PostgreSQL backends peak: ${s.postgresBackendsPeak}.`,
-  );
-  const f = mix.fairness;
-  if (f) {
-    lines.push(
-      "",
-      `### Fairness at ${f.members} members${f.atSustainable ? "" : " (no step was sustainable: the ramp's first step)"}`,
-      "",
-      `Members' connector p95 rise with one heavy principal: isolated ${percent(f.memberRise)}, in-process control ${percent(f.controlRise)}.${f.overBudget ? " **Above 20%: a fix task before phase 3.**" : ""}`,
-      "",
-      // The heavy demand and the control's validity, as the 2026-12-18 ruling judges them (#1519).
-      `Heavy principal: ${f.heavyRate === null ? "closed loop (diagnostic only)" : `fixed demand of ${f.heavyRate} calls/s`}.${f.controlRise !== null && f.controlRise > 0.2 ? " **The control rose over 20%: the comparison is invalid.**" : ""}`,
-    );
-  }
-  const o = mix.observations;
-  if (o) {
-    lines.push(
-      "",
-      "### Observations for 2.2g–2.2i (record only)",
-      "",
-      `1. Heavy principal's throughput (successful calls in the heavy phase): ${o.heavyCalls.capOn} with the adaptive cap, ${o.heavyCalls.capOff ?? "n/a"} with it off (${percent(o.heavyCalls.change)}).`,
-      `2. Adaptive cap: loop targets ${o.loopTargets.adaptiveCap}% (cap) and ${o.loopTargets.callbacks}% (callbacks); constants ×${o.constants.decrease}, +${o.constants.increase}, floor ${o.constants.floor}. The cap held in ${percent(o.inFlight.cappedShare)} of ${o.inFlight.windows} windows; principal deferrals ${o.principalDeferrals ?? "n/a"}, of which adaptive ${o.adaptiveDeferrals ?? "n/a"}. Heavy in-flight per window: ${
-        Object.entries(o.inFlight.distribution)
-          .map(([count, windows]) => `${count}: ${windows}`)
-          .join(", ") || "n/a"
-      }.`,
-      `3. Oscillation (review L2): ${fixed(o.inFlight.swingsPerMinute)} swings per minute between capped and uncapped windows. A high rate argues for judging dominance on demand (reserved plus queued calls).`,
-      `4. Preflight (the parked join-pending-grant patch): ${o.callbacksPerCall === null ? "" : `${fixed(o.callbacksPerCall)} callbacks per call. `}Cold and fenced outcomes and the share of preflight time in the grant check are in the table below.`,
-    );
-    if (o.preflight) renderPreflight(lines, o.preflight);
-  }
+  renderMixSustainable(lines, mix.sustainable);
+  renderMixDetails(lines, mix);
 }
 
 /** `cpu.weight` per group, e.g. `capybara.slice` 1000, `system.slice` 100, `aegis` 100. */
@@ -166,19 +191,18 @@ export function renderCapacityMarkdown(report: CapacityReport): string {
     ),
   );
   const r = report.revocation;
+  let revocationSummary: string;
+  if (!r) revocationSummary = "not run";
+  else if (r.status === "skipped") revocationSummary = `SKIPPED (${r.reason})`;
+  else if (r.latencyMs === null)
+    revocationSummary = `no refusal within ${Math.round(r.waitedMs)} ms`;
+  else
+    revocationSummary = `${Math.round(r.latencyMs)} ms (epoch ${r.epoch.before} → ${r.epoch.after})`;
   lines.push(
     "",
     "## Functional gates",
     "",
-    `- Revocation on the sibling replica (two replicas on this host): ${
-      !r
-        ? "not run"
-        : r.status === "skipped"
-          ? `SKIPPED (${r.reason})`
-          : r.latencyMs === null
-            ? `no refusal within ${Math.round(r.waitedMs)} ms`
-            : `${Math.round(r.latencyMs)} ms (epoch ${r.epoch.before} → ${r.epoch.after})`
-    }.`,
+    `- Revocation on the sibling replica (two replicas on this host): ${revocationSummary}.`,
   );
   if (report.gates)
     lines.push(

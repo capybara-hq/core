@@ -333,6 +333,46 @@ function flagValues(argv: readonly string[], name: string, short?: string): stri
   return values;
 }
 
+type DockerdMatch = { pid: number; argv: string[]; config: Record<string, unknown> };
+
+async function inspectDockerdProcess(
+  process: { pid: number; argv: string[] },
+  target: string,
+  source: ProcessSource,
+): Promise<{ match?: DockerdMatch; error?: string }> {
+  const flagHosts = flagValues(process.argv, "host", "H");
+  const explicit = flagValues(process.argv, "config-file").at(-1);
+  let config: Record<string, unknown> | undefined;
+  try {
+    config = JSON.parse(await source.readFile(explicit ?? DEFAULT_DAEMON_CONFIG)) as Record<
+      string,
+      unknown
+    >;
+  } catch (error) {
+    // dockerd runs without its default config file; anything else leaves the daemon unknown.
+    if (explicit === undefined && (error as { code?: string }).code === "ENOENT") config = {};
+  }
+  // dockerd refuses hosts in both places, so flag hosts alone decide when there are any.
+  const configHosts = Array.isArray(config?.hosts) ? (config.hosts as string[]) : [];
+  if (config === undefined && flagHosts.length === 0) {
+    return {
+      error: `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG}) to tell which socket it serves`,
+    };
+  }
+  const hosts = flagHosts.length > 0 ? flagHosts : configHosts;
+  let serves = false;
+  for (const host of hosts.length > 0 ? hosts : [DEFAULT_DOCKER_HOST]) {
+    if (host.startsWith("unix://") && (await canonical(host.slice(7))) === target) serves = true;
+  }
+  if (!serves) return {};
+  if (config === undefined) {
+    return {
+      error: `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG})`,
+    };
+  }
+  return { match: { ...process, config } };
+}
+
 /**
  * The containerd namespaces of the dockerd serving `socket`, from its command line and its
  * `--config-file` (Docker before 27 does not report them in /info). Fails closed: no matching
@@ -349,40 +389,16 @@ export async function namespacesFromProcesses(
   } catch (error) {
     return `cannot list the processes: ${String(error)}`;
   }
-  const matches: { pid: number; argv: string[]; config: Record<string, unknown> }[] = [];
+  const matches: DockerdMatch[] = [];
   for (const process of processes.filter((p) => basename(p.argv[0] ?? "") === "dockerd")) {
-    const flagHosts = flagValues(process.argv, "host", "H");
-    const explicit = flagValues(process.argv, "config-file").at(-1);
-    let config: Record<string, unknown> | undefined;
-    try {
-      config = JSON.parse(await source.readFile(explicit ?? DEFAULT_DAEMON_CONFIG)) as Record<
-        string,
-        unknown
-      >;
-    } catch (error) {
-      // dockerd runs without its default config file; anything else leaves the daemon unknown.
-      if (explicit === undefined && (error as { code?: string }).code === "ENOENT") config = {};
-    }
-    // dockerd refuses hosts in both places, so flag hosts alone decide when there are any.
-    const configHosts = Array.isArray(config?.hosts) ? (config.hosts as string[]) : [];
-    if (config === undefined && flagHosts.length === 0) {
-      return `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG}) to tell which socket it serves`;
-    }
-    const hosts = flagHosts.length > 0 ? flagHosts : configHosts;
-    let serves = false;
-    for (const host of hosts.length > 0 ? hosts : [DEFAULT_DOCKER_HOST]) {
-      if (host.startsWith("unix://") && (await canonical(host.slice(7))) === target) serves = true;
-    }
-    if (!serves) continue;
-    if (config === undefined) {
-      return `cannot read the configuration of dockerd pid ${process.pid} (${explicit ?? DEFAULT_DAEMON_CONFIG})`;
-    }
-    matches.push({ ...process, config });
+    const inspected = await inspectDockerdProcess(process, target, source);
+    if (inspected.error) return inspected.error;
+    if (inspected.match) matches.push(inspected.match);
   }
   if (matches.length !== 1) {
     return `${matches.length === 0 ? "no" : matches.length} dockerd process(es) serve ${socket}${matches.length > 1 ? ` (pids ${matches.map((m) => m.pid).join(", ")})` : ""}`;
   }
-  const [{ argv, config }] = matches as [(typeof matches)[number]];
+  const [{ argv, config }] = matches as [DockerdMatch];
   const setting = (name: string, fallback: string) => {
     const flag = flagValues(argv, name).at(-1);
     if (flag !== undefined) return flag;

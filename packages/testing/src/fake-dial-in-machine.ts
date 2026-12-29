@@ -268,6 +268,81 @@ export function fakeHostServiceHandler(
         ...(run !== undefined && { filesDigest: run.digest }),
       };
     };
+    const handleEnsure = () => {
+      if (b.spec === undefined) return fallback(body);
+      const name = b.spec.name;
+      const key = keyOf(name);
+      if (b.ifRunning === true) return { ok: true, result: status(name) };
+      if (b.host !== true) return fallback(body);
+      if (b.spec.env !== undefined) {
+        return {
+          ok: false,
+          error: { kind: "invalid", message: "A host service takes no env" },
+        };
+      }
+      const digest = b.filesDigest ?? "fake-digest";
+      if (!state.allowed.has(key)) {
+        return {
+          ok: false,
+          error: {
+            kind: "consent_needed",
+            message: "Host services are disabled",
+            reason: state.refusal.get(key)?.reason ?? "disabled",
+          },
+        };
+      }
+      if (!b.placement?.placementId) {
+        return { ok: false, error: { kind: "invalid", message: "Missing host placement" } };
+      }
+      const run = state.running.get(key);
+      const retiredMatch = state.retired.get(key)?.placementId === b.placement.placementId;
+      const mismatch =
+        run !== undefined &&
+        (run.machineId !== machineId ||
+          run.placementId !== b.placement.placementId ||
+          run.digest !== digest);
+      if (retiredMatch || mismatch) {
+        return {
+          ok: false,
+          error: { kind: "invalid", message: "Host placement must retire first" },
+        };
+      }
+      if (!run) {
+        state.running.set(key, {
+          startedAt: new Date().toISOString(),
+          digest,
+          placementId: b.placement.placementId,
+          machineId,
+        });
+      }
+      return { ok: true, result: status(name) };
+    };
+    const handleStopHost = () => {
+      const denied = {
+        ok: false,
+        error: { kind: "invalid", message: "Unverified host placement" },
+      };
+      const { op: _, ...fields } = b;
+      let stop: ReturnType<typeof parseHostServiceStop>;
+      try {
+        stop = parseHostServiceStop(fields);
+      } catch {
+        return denied;
+      }
+      if (stop.machineId !== machineId) return denied;
+      const key = stop.service;
+      const retired = state.retired.get(key);
+      if (retired?.machineId === machineId && retired.placementId === stop.placementId) {
+        return { ok: true, result: stop };
+      }
+      const run = state.running.get(key);
+      if (!run || run.machineId !== machineId || run.placementId !== stop.placementId) {
+        return denied;
+      }
+      state.running.delete(key);
+      state.retired.set(key, stop);
+      return { ok: true, result: stop };
+    };
     switch (b.op) {
       case "stopTree": {
         const tree = parseTreeStop(b.args);
@@ -275,75 +350,10 @@ export function fakeHostServiceHandler(
           return { error: { kind: "gone", message: "Unknown placement" } };
         return tree;
       }
-      case "service.ensure": {
-        if (b.spec === undefined) return fallback(body);
-        const name = b.spec.name;
-        const key = keyOf(name);
-        if (b.ifRunning === true) return { ok: true, result: status(name) };
-        if (b.host !== true) return fallback(body);
-        if (b.spec.env !== undefined)
-          return {
-            ok: false,
-            error: { kind: "invalid", message: "A host service takes no env" },
-          };
-        const digest = b.filesDigest ?? "fake-digest";
-        if (!state.allowed.has(key)) {
-          return {
-            ok: false,
-            error: {
-              kind: "consent_needed",
-              message: "Host services are disabled",
-              reason: state.refusal.get(key)?.reason ?? "disabled",
-            },
-          };
-        }
-        if (!b.placement?.placementId)
-          return { ok: false, error: { kind: "invalid", message: "Missing host placement" } };
-        const run = state.running.get(key);
-        if (
-          state.retired.get(key)?.placementId === b.placement.placementId ||
-          (run &&
-            (run.machineId !== machineId ||
-              run.placementId !== b.placement.placementId ||
-              run.digest !== digest))
-        )
-          return {
-            ok: false,
-            error: { kind: "invalid", message: "Host placement must retire first" },
-          };
-        if (!run)
-          state.running.set(key, {
-            startedAt: new Date().toISOString(),
-            digest,
-            placementId: b.placement.placementId,
-            machineId,
-          });
-        return { ok: true, result: status(name) };
-      }
-      case "service.stopHost": {
-        const denied = {
-          ok: false,
-          error: { kind: "invalid", message: "Unverified host placement" },
-        };
-        const { op: _, ...fields } = b;
-        let stop: ReturnType<typeof parseHostServiceStop>;
-        try {
-          stop = parseHostServiceStop(fields);
-        } catch {
-          return denied;
-        }
-        if (stop.machineId !== machineId) return denied;
-        const key = stop.service;
-        const retired = state.retired.get(key);
-        if (retired?.machineId === machineId && retired.placementId === stop.placementId)
-          return { ok: true, result: stop };
-        const run = state.running.get(key);
-        if (!run || run.machineId !== machineId || run.placementId !== stop.placementId)
-          return denied;
-        state.running.delete(key);
-        state.retired.set(key, stop);
-        return { ok: true, result: stop };
-      }
+      case "service.ensure":
+        return handleEnsure();
+      case "service.stopHost":
+        return handleStopHost();
       case "service.stop":
         if (state.running.has(keyOf(b.name as string)))
           return { ok: false, error: { kind: "invalid", message: "Host stop requires placement" } };
@@ -424,11 +434,10 @@ export class FakeDialInMachine {
     // the connect promise's listener is gone once settled: an error later must not go unhandled
     ws.on("error", (e) => this.errors.push(e));
     ws.on("message", (data, isBinary) => {
-      const buf = Array.isArray(data)
-        ? Buffer.concat(data)
-        : Buffer.isBuffer(data)
-          ? data
-          : Buffer.from(data);
+      let buf: Buffer;
+      if (Array.isArray(data)) buf = Buffer.concat(data);
+      else if (Buffer.isBuffer(data)) buf = data;
+      else buf = Buffer.from(data);
       if (isBinary) this.onBinary(buf);
       else this.onMessage(buf.toString());
     });

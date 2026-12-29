@@ -58,11 +58,55 @@ export async function runRollingLoad(
   const target = driver.snapshot().reduce((n, r) => n + r.ready, 0);
   if (!target) throw new Error("Rolling load requires warm serving lanes");
   const violations: string[] = [];
+  const buildErrorSample = (
+    err: unknown,
+    id: string,
+    group: Serving,
+    offeredMs: number,
+    sentMs: number,
+    doneMs: number,
+  ): Sample => {
+    const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
+    const outcome = code === "draining" || code === "overloaded" ? code : "failed";
+    const sample: Sample = {
+      id,
+      group,
+      offeredMs,
+      sentMs,
+      doneMs,
+      outcome,
+      error: String(err),
+    };
+    if (outcome === "overloaded" && err instanceof Error) {
+      if ("reason" in err && typeof err.reason === "string") sample.reason = err.reason;
+      if ("limit" in err && typeof err.limit === "string") sample.limit = err.limit;
+    }
+    return sample;
+  };
+  const summarizeAdmissions = (samples: Sample[], start: number) => {
+    const first = new Set<string>();
+    let coldFallbacks = 0;
+    let missing = 0;
+    let duplicates = 0;
+    let coldFirstCalls = 0;
+    for (const s of samples) {
+      s.admissionsMs = driver.dispatches(s.id).map((t) => t - start);
+      const count = s.admissionsMs.length;
+      duplicates += Math.max(0, count - 1);
+      if (count !== (s.outcome === "completed" ? 1 : 0)) missing++;
+      const key = `${s.group.replica}/${s.group.version}`;
+      if (s.group.ready === 0 || (s.launchedMs !== undefined && s.launchedMs > s.sentMs)) {
+        coldFallbacks++;
+        if (!first.has(key)) coldFirstCalls++;
+      }
+      first.add(key);
+    }
+    return { coldFallbacks, missing, duplicates, coldFirstCalls };
+  };
   const phase = async (name: Phase, change?: () => Promise<void>) => {
     const samples: Sample[] = [];
     const capacity: { atMs: number; replicas: Serving[] }[] = [];
     const pending: Promise<void>[] = [];
-    const first = new Set<string>();
     const starts = driver.starts();
     const start = clock.now();
     const now = () => clock.now() - start;
@@ -97,22 +141,7 @@ export async function runRollingLoad(
           outcome: "completed",
         });
       } catch (err) {
-        const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
-        const outcome = code === "draining" || code === "overloaded" ? code : "failed";
-        const sample: Sample = {
-          id,
-          group,
-          offeredMs,
-          sentMs,
-          doneMs: now(),
-          outcome,
-          error: String(err),
-        };
-        if (outcome === "overloaded" && err instanceof Error) {
-          if ("reason" in err && typeof err.reason === "string") sample.reason = err.reason;
-          if ("limit" in err && typeof err.limit === "string") sample.limit = err.limit;
-        }
-        samples.push(sample);
+        samples.push(buildErrorSample(err, id, group, offeredMs, sentMs, now()));
       }
     };
     let offered = 0;
@@ -160,22 +189,10 @@ export async function runRollingLoad(
       const i = Math.floor(end / 1000);
       intervals[i] = (intervals[i] ?? 0) + 1;
     }
-    let coldFallbacks = 0;
-    let missing = 0,
-      duplicates = 0,
-      coldFirstCalls = 0;
-    for (const s of samples) {
-      s.admissionsMs = driver.dispatches(s.id).map((t) => t - start);
-      const count = s.admissionsMs.length;
-      duplicates += Math.max(0, count - 1);
-      if (count !== (s.outcome === "completed" ? 1 : 0)) missing++;
-      const key = `${s.group.replica}/${s.group.version}`;
-      if (s.group.ready === 0 || (s.launchedMs !== undefined && s.launchedMs > s.sentMs)) {
-        coldFallbacks++;
-        if (!first.has(key)) coldFirstCalls++;
-      }
-      first.add(key);
-    }
+    const { coldFallbacks, missing, duplicates, coldFirstCalls } = summarizeAdmissions(
+      samples,
+      start,
+    );
     const admissions = samples.flatMap((s) => s.admissionsMs ?? []).sort((a, b) => a - b);
     let last = 0,
       maxAdmissionGapMs = 0;

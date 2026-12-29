@@ -288,21 +288,47 @@ export async function startFakeOAuthServer(
     return c;
   };
 
+  const exchangeAuthCode = (
+    form: URLSearchParams,
+    client: Client,
+    res: ServerResponse,
+    fail: (status: number, error: string) => void,
+  ) => {
+    const code = form.get("code") ?? "";
+    const grant = codes.get(code);
+    codes.delete(code);
+    if (!grant || grant.clientId !== client.clientId) return fail(400, "invalid_grant");
+    if (form.get("redirect_uri") !== grant.redirectUri) return fail(400, "invalid_grant");
+    const verifier = form.get("code_verifier") ?? "";
+    if (b64url(createHash("sha256").update(verifier).digest()) !== grant.challenge) {
+      return fail(400, "invalid_grant");
+    }
+    if (grant.resource !== undefined && form.get("resource") !== grant.resource) {
+      return fail(400, "invalid_target");
+    }
+    const body = issue(client.clientId, grant.scope, grant.allowRefresh);
+    if (oidc) {
+      const jwt = idToken(client.clientId, grant.nonce);
+      secrets.add(jwt);
+      body.id_token = jwt;
+    }
+    return json(res, 200, body);
+  };
+
   const token = async (req: IncomingMessage, res: ServerResponse) => {
     const form = new URLSearchParams(await readBody(req));
     if (opts.tokenDelayMs) await sleep(opts.tokenDelayMs);
     const grantType = form.get("grant_type") ?? "";
+    let clientAuth: FakeTokenRequest["clientAuth"] = "none";
+    if (req.headers.authorization?.startsWith("Basic ")) clientAuth = "basic";
+    else if (form.has("client_secret")) clientAuth = "post";
     const entry: FakeTokenRequest = {
       grantType,
       clientId: undefined,
       resource: form.get("resource") ?? undefined,
       scope: form.get("scope") ?? undefined,
       paramNames: [...new Set(form.keys())],
-      clientAuth: req.headers.authorization?.startsWith("Basic ")
-        ? "basic"
-        : form.has("client_secret")
-          ? "post"
-          : "none",
+      clientAuth,
       status: 200,
     };
     tokenRequests.push(entry);
@@ -326,32 +352,14 @@ export async function startFakeOAuthServer(
     entry.clientId = client.clientId;
 
     if (grantType === "authorization_code") {
-      const code = form.get("code") ?? "";
-      const grant = codes.get(code);
-      codes.delete(code);
-      if (!grant || grant.clientId !== client.clientId) return fail(400, "invalid_grant");
-      if (form.get("redirect_uri") !== grant.redirectUri) return fail(400, "invalid_grant");
-      const verifier = form.get("code_verifier") ?? "";
-      if (b64url(createHash("sha256").update(verifier).digest()) !== grant.challenge) {
-        return fail(400, "invalid_grant");
-      }
-      if (grant.resource !== undefined && form.get("resource") !== grant.resource) {
-        return fail(400, "invalid_target");
-      }
-      const body = issue(client.clientId, grant.scope, grant.allowRefresh);
-      if (oidc) {
-        const jwt = idToken(client.clientId, grant.nonce);
-        secrets.add(jwt);
-        body.id_token = jwt;
-      }
-      return json(res, 200, body);
+      return exchangeAuthCode(form, client, res, fail);
     }
     if (grantType === "refresh_token") {
       if (opts.beforeRefresh) await opts.beforeRefresh();
       const rt = form.get("refresh_token") ?? "";
       const r = refresh.get(rt);
       if (!r || r.clientId !== client.clientId) return fail(400, "invalid_grant");
-      // 轮换：旧 refresh token 立即作废
+      // Rotation: invalidate the old refresh token immediately.
       refresh.delete(rt);
       return json(res, 200, issue(client.clientId, r.scope, true));
     }

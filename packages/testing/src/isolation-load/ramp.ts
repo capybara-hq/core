@@ -55,6 +55,28 @@ export function stepMembers(config: RampConfig, index: number): number {
   return Math.max(1, Math.round(config.startMembers * config.growth ** index));
 }
 
+async function measureStepWithRetry<T>(
+  members: number,
+  maxSteps: number,
+  steps: StepVerdict<T>[],
+  measure: (members: number, index: number) => Promise<StepVerdict<T>>,
+): Promise<{ verdict: StepVerdict<T>; outcome: "continue" | "max-steps" | "lane-stop" }> {
+  let verdict = await measure(members, steps.length);
+  steps.push(verdict);
+  if (!verdict.laneStop || verdict.saturated) {
+    return { verdict, outcome: "continue" };
+  }
+  if (steps.length >= maxSteps) {
+    return { verdict, outcome: "max-steps" };
+  }
+  verdict = await measure(members, steps.length);
+  steps.push(verdict);
+  return {
+    verdict,
+    outcome: verdict.laneStop && !verdict.saturated ? "lane-stop" : "continue",
+  };
+}
+
 /**
  * Runs the ladder: measures steps of growing members until one misses or `maxSteps` is reached,
  * then (with `bisect`) measures once halfway between the last pass and the miss. A step invalid by
@@ -74,15 +96,14 @@ export async function runRamp<T>(
   for (let index = 0; steps.length < config.maxSteps; index++) {
     const members = stepMembers(config, index);
     if (lastPass && members <= lastPass.members) continue;
-    let verdict = await measure(members, steps.length);
-    steps.push(verdict);
-    if (verdict.laneStop && !verdict.saturated) {
-      if (steps.length >= config.maxSteps) break;
-      verdict = await measure(members, steps.length);
-      steps.push(verdict);
-      if (verdict.laneStop && !verdict.saturated)
-        return { steps, sustainable: lastPass, stop: "lane-stop" };
-    }
+    const { verdict, outcome } = await measureStepWithRetry(
+      members,
+      config.maxSteps,
+      steps,
+      measure,
+    );
+    if (outcome === "lane-stop") return { steps, sustainable: lastPass, stop: "lane-stop" };
+    if (outcome === "max-steps") break;
     if (!verdict.pass) {
       miss = verdict;
       break;

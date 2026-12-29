@@ -357,12 +357,12 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
   let base = "";
   const prm = opts.protectedResource;
   const unauthorized = (res: ServerResponse) => {
-    const challenge =
-      prm?.advertise === "header"
-        ? `Bearer resource_metadata="${base}${PRM_HEADER_PATH}"`
-        : prm
-          ? `Bearer realm="fake-mcp"`
-          : undefined;
+    let challenge: string | undefined;
+    if (prm?.advertise === "header") {
+      challenge = `Bearer resource_metadata="${base}${PRM_HEADER_PATH}"`;
+    } else if (prm) {
+      challenge = `Bearer realm="fake-mcp"`;
+    }
     send(
       res,
       401,
@@ -370,6 +370,46 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       undefined,
       challenge === undefined ? {} : { "www-authenticate": challenge },
     );
+  };
+
+  const handlePrmGet = (path: string, res: ServerResponse): boolean => {
+    if (!prm) return false;
+    const at = prm.advertise === "header" ? PRM_HEADER_PATH : PRM_WELL_KNOWN_PATH;
+    if (path === at) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          resource: `${base}/mcp`,
+          authorization_servers: prm.authorizationServers,
+          bearer_methods_supported: ["header"],
+          ...(prm.scopesSupported !== undefined && { scopes_supported: prm.scopesSupported }),
+        }),
+      );
+      return true;
+    }
+    if (path.startsWith("/.well-known/") || path === PRM_HEADER_PATH) {
+      send(res, 404, "Not Found");
+      return true;
+    }
+    return false;
+  };
+
+  const isAuthorized = (headers: Record<string, string>): boolean => {
+    if (rejected < (opts.unauthorizedTimes ?? 0)) {
+      rejected++;
+      return false;
+    }
+    if (
+      opts.requireBearer !== undefined &&
+      headers.authorization !== `Bearer ${opts.requireBearer}`
+    ) {
+      return false;
+    }
+    if (opts.verifyBearer) {
+      const m = /^Bearer (.+)$/.exec(headers.authorization ?? "");
+      if (!m || !opts.verifyBearer(m[1] as string)) return false;
+    }
+    return true;
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
@@ -391,24 +431,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       );
     }
     const path = new URL(req.url ?? "/", base).pathname;
-    if (prm && req.method === "GET") {
-      const at = prm.advertise === "header" ? PRM_HEADER_PATH : PRM_WELL_KNOWN_PATH;
-      if (path === at) {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(
-          JSON.stringify({
-            resource: `${base}/mcp`,
-            authorization_servers: prm.authorizationServers,
-            bearer_methods_supported: ["header"],
-            ...(prm.scopesSupported !== undefined && { scopes_supported: prm.scopesSupported }),
-          }),
-        );
-        return;
-      }
-      if (path.startsWith("/.well-known/") || path === PRM_HEADER_PATH) {
-        return send(res, 404, "Not Found");
-      }
-    }
+    if (req.method === "GET" && handlePrmGet(path, res)) return;
     const raw = req.method === "POST" ? await readBody(req) : "";
     let body: unknown;
     try {
@@ -428,27 +451,14 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
     };
     requests.push(entry);
 
-    if (rejected < (opts.unauthorizedTimes ?? 0)) {
-      rejected++;
-      return unauthorized(res);
-    }
-    if (
-      opts.requireBearer !== undefined &&
-      headers.authorization !== `Bearer ${opts.requireBearer}`
-    ) {
-      return unauthorized(res);
-    }
-    if (opts.verifyBearer) {
-      const m = /^Bearer (.+)$/.exec(headers.authorization ?? "");
-      if (!m || !opts.verifyBearer(m[1] as string)) return unauthorized(res);
-    }
+    if (!isAuthorized(headers)) return unauthorized(res);
     const over = opts.intercept?.({ ...entry, body });
     if (over) return send(res, over.status, over.body, over.location);
     if (opts.sessions) return handleSession(req, res, headers, body);
     if (req.method !== "POST") return send(res, 405, "Method Not Allowed");
 
     const server = mcpServer(headers);
-    // 不给 sessionIdGenerator = 无状态模式
+    // Omitting sessionIdGenerator selects stateless mode.
     const transport = new StreamableHTTPServerTransport({
       enableJsonResponse: opts.sseResponses !== true,
     });
@@ -456,7 +466,7 @@ export async function startFakeMcpServer(opts: FakeMcpServerOptions): Promise<Fa
       void transport.close();
       void server.close();
     });
-    // exactOptionalPropertyTypes 下 SDK 自身的 Transport 类型不兼容（onclose 可为 undefined），按 SDK 文档用法转型
+    // Under exactOptionalPropertyTypes, SDK Transport's onclose may be undefined; cast per SDK usage.
     await server.connect(transport as unknown as Parameters<Server["connect"]>[0]);
     await transport.handleRequest(req, res, body);
   };

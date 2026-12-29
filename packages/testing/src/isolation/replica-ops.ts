@@ -452,83 +452,122 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding, obser
     /** The hint calls swallowed since `dropHints`, in order (a copy). */
     droppedHints: (): string[] => [...dropped],
   };
+  const runStorageOp = (args: unknown[]) => {
+    const action = Array.isArray(args) ? args[0] : undefined;
+    if (
+      binding &&
+      (!Array.isArray(args) ||
+        args.length !== 1 ||
+        (action !== "installed" && action !== "write" && action !== "read"))
+    ) {
+      throw new Error("Expected exactly one supplied store action: installed, write or read");
+    }
+    return asPlatform("exercise the isolated storage fixture", async () => {
+      const name = binding?.name ?? generatedStore;
+      await expectIsolated({ app }, name);
+      const owner = binding && storeOwner(host, binding);
+      const store = owner?.store ?? host.get<ObjectStore>("object-store@1", name);
+      const key = "deployment/shared";
+      const checked = <T>(result: T): T => {
+        if (binding) {
+          const after = storeOwner(host, binding);
+          if (after.current !== owner?.current || after.store !== store) {
+            throw new Error(`Required store ${name} changed during dispatch`);
+          }
+        }
+        return result;
+      };
+      switch (action) {
+        case "installed": {
+          const current = host.current(name);
+          host.assertStorageReady();
+          return checked({
+            source: current?.source,
+            sha256: current?.sha256,
+            ready: current?.storageReady?.(),
+            elected: host.get<ObjectStore>("object-store@1") === store,
+            order: host
+              .instances()
+              .map((i) => i.name)
+              .filter((n) => n === name || n === "fake-storage-user"),
+          });
+        }
+        case "write":
+          return checked(
+            await store.put(key, new TextEncoder().encode("shared storage"), {
+              contentType: "text/plain",
+            }),
+          ).size;
+        case "uri":
+          return store.uri?.(key);
+        case "read": {
+          const item = await store.get(key, { range: { start: 7, end: 13 } });
+          return checked(item && (await new Response(item.body).text()));
+        }
+        case "throttle":
+          return store.head("deployment/throttle");
+        case "crash":
+          return store.head("deployment/crash");
+        case "reload": {
+          const before = host.current(name);
+          const after = await host.reload(name);
+          return (
+            before !== after && host.current(name) === after && after.storageReady?.() === true
+          );
+        }
+        case "recover":
+          await host.converge(true);
+          return host.current(name)?.storageReady?.() === true;
+        default:
+          throw new Error("Unknown storage fixture action");
+      }
+    });
+  };
+
+  const runToolOp = (args: unknown[]) => {
+    const [call] = Array.isArray(args) ? args : [];
+    if (!isPlainObject(call)) throw new Error("Expected one tool invocation");
+    const { plugin, tool, input, orgId, accountId, conversationId } = call as Record<
+      keyof ToolInvocation,
+      unknown
+    >;
+    for (const [name, value] of Object.entries({
+      plugin,
+      tool,
+      orgId,
+      accountId,
+      conversationId,
+    })) {
+      if (typeof value !== "string" || value === "") {
+        throw new Error(`${name} must be a string`);
+      }
+    }
+    const found = host.tools().find((t) => t.plugin === plugin && t.spec.name === tool);
+    if (!found) throw new Error(`${String(plugin)} has no tool ${String(tool)}`);
+    // the point of this op is the isolation boundary: an in-process tool proves nothing
+    if (found.isolated !== true) throw new Error(`${String(plugin)} does not run isolated`);
+    const callId = randomUUID();
+    const meta: ToolCallContext = {
+      orgId: orgId as string,
+      accountId: accountId as string,
+      agentId: randomUUID(),
+      conversationId: conversationId as string,
+      rootConversationId: conversationId as string,
+      callId,
+      idempotencyKey: createHash("sha256").update(callId).digest("hex"),
+      signal: new AbortController().signal,
+      config: undefined,
+      role: "owner",
+    };
+    return withOrgScope(orgId as string, () => found.handler(input, meta));
+  };
+
   return {
     ...ops,
     async run(op: ReplicaOp, args: unknown[]): Promise<unknown> {
       switch (op) {
-        case "storage": {
-          const action = Array.isArray(args) ? args[0] : undefined;
-          if (
-            binding &&
-            (!Array.isArray(args) ||
-              args.length !== 1 ||
-              (action !== "installed" && action !== "write" && action !== "read"))
-          ) {
-            throw new Error("Expected exactly one supplied store action: installed, write or read");
-          }
-          return asPlatform("exercise the isolated storage fixture", async () => {
-            const name = binding?.name ?? generatedStore;
-            await expectIsolated({ app }, name);
-            const owner = binding && storeOwner(host, binding);
-            const store = owner?.store ?? host.get<ObjectStore>("object-store@1", name);
-            const key = "deployment/shared";
-            const checked = <T>(result: T): T => {
-              if (binding) {
-                const after = storeOwner(host, binding);
-                if (after.current !== owner?.current || after.store !== store) {
-                  throw new Error(`Required store ${name} changed during dispatch`);
-                }
-              }
-              return result;
-            };
-            switch (action) {
-              case "installed": {
-                const current = host.current(name);
-                host.assertStorageReady();
-                return checked({
-                  source: current?.source,
-                  sha256: current?.sha256,
-                  ready: current?.storageReady?.(),
-                  elected: host.get<ObjectStore>("object-store@1") === store,
-                  order: host
-                    .instances()
-                    .map((i) => i.name)
-                    .filter((n) => n === name || n === "fake-storage-user"),
-                });
-              }
-              case "write":
-                return checked(
-                  await store.put(key, new TextEncoder().encode("shared storage"), {
-                    contentType: "text/plain",
-                  }),
-                ).size;
-              case "uri":
-                return store.uri?.(key);
-              case "read": {
-                const item = await store.get(key, { range: { start: 7, end: 13 } });
-                return checked(item && (await new Response(item.body).text()));
-              }
-              case "throttle":
-                return store.head("deployment/throttle");
-              case "crash":
-                return store.head("deployment/crash");
-              case "reload": {
-                const before = host.current(name);
-                const after = await host.reload(name);
-                return (
-                  before !== after &&
-                  host.current(name) === after &&
-                  after.storageReady?.() === true
-                );
-              }
-              case "recover":
-                await host.converge(true);
-                return host.current(name)?.storageReady?.() === true;
-              default:
-                throw new Error("Unknown storage fixture action");
-            }
-          });
-        }
+        case "storage":
+          return runStorageOp(args);
         case "objects": {
           // Supplied stores accept only their three fixed actions (see the storage op).
           if (binding) throw new Error("Object commands need the generated store");
@@ -558,43 +597,8 @@ export function replicaOps(app: KernelApp, binding?: RequiredStoreBinding, obser
           for (const plugin of plugins) await enableOrgExtension(req, orgId, plugin);
           return orgId;
         }
-        case "tool": {
-          const [call] = Array.isArray(args) ? args : [];
-          if (!isPlainObject(call)) throw new Error("Expected one tool invocation");
-          const { plugin, tool, input, orgId, accountId, conversationId } = call as Record<
-            keyof ToolInvocation,
-            unknown
-          >;
-          for (const [name, value] of Object.entries({
-            plugin,
-            tool,
-            orgId,
-            accountId,
-            conversationId,
-          })) {
-            if (typeof value !== "string" || value === "") {
-              throw new Error(`${name} must be a string`);
-            }
-          }
-          const found = host.tools().find((t) => t.plugin === plugin && t.spec.name === tool);
-          if (!found) throw new Error(`${String(plugin)} has no tool ${String(tool)}`);
-          // the point of this op is the isolation boundary: an in-process tool proves nothing
-          if (found.isolated !== true) throw new Error(`${String(plugin)} does not run isolated`);
-          const callId = randomUUID();
-          const meta: ToolCallContext = {
-            orgId: orgId as string,
-            accountId: accountId as string,
-            agentId: randomUUID(),
-            conversationId: conversationId as string,
-            rootConversationId: conversationId as string,
-            callId,
-            idempotencyKey: createHash("sha256").update(callId).digest("hex"),
-            signal: new AbortController().signal,
-            config: undefined,
-            role: "owner",
-          };
-          return withOrgScope(orgId as string, () => found.handler(input, meta));
-        }
+        case "tool":
+          return runToolOp(args);
         case "tier":
           return ops.tier(stringArg(args, "plugin"));
         case "expectIsolated":

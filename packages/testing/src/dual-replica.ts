@@ -682,12 +682,12 @@ export async function createDualReplicaHarness(opts: DualReplicaOptions): Promis
             bootstrap?: unknown;
             bootstrapManifest?: unknown;
           };
-          const own =
-            extra?.bootstrap !== undefined
-              ? { ...shared, ...bootstrapConfig(extra.bootstrap) }
-              : extra?.bootstrapManifest !== undefined
-                ? { ...shared, bootstrapManifest: extra.bootstrapManifest }
-                : config;
+          let own: Omit<Parameters<typeof startReplica>[0], "roles"> = config;
+          if (extra?.bootstrap !== undefined) {
+            own = { ...shared, ...bootstrapConfig(extra.bootstrap) };
+          } else if (extra?.bootstrapManifest !== undefined) {
+            own = { ...shared, bootstrapManifest: extra.bootstrapManifest };
+          }
           const started = await startReplica({ ...own, roles: [...extraRoles] }, index, typescript);
           runners.push(started.runner);
           // A stop() that began while this replica was starting must not leave it running

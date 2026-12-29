@@ -106,6 +106,28 @@ export function replayChannel(
 const ageLimitMs = 1000;
 const finish = (s: Sample) => s.replicaCompletedAt ?? s.endedAt;
 
+function advancePressureCursors(
+  arrivals: Sample[],
+  exits: Sample[],
+  at: number,
+  state: { issued: number; departed: number; oldest: number; successes: number },
+): void {
+  while (state.issued < arrivals.length && (arrivals[state.issued]?.issuedAt ?? Infinity) < at) {
+    state.issued++;
+  }
+  while (state.departed < exits.length) {
+    const item = exits[state.departed];
+    if (!item || finish(item) >= at) break;
+    if (item.ok && item.channelUpdates !== undefined) state.successes++;
+    state.departed++;
+  }
+  while (state.oldest < state.issued) {
+    const item = arrivals[state.oldest];
+    if (!item || finish(item) >= at) break;
+    state.oldest++;
+  }
+}
+
 // Walk each issue and settlement once. Carry-in contributes to outstanding work and
 // departures but never inflates this phase's cohort completion count.
 function pressure(all: Sample[], start: number, end: number) {
@@ -116,37 +138,24 @@ function pressure(all: Sample[], start: number, end: number) {
   const carryIn = arrivals.filter((s) => s.issuedAt < start).length;
   const count = Math.max(10, Math.ceil((end - start) / 1000));
   const checkpoints = [];
-  let issued = 0,
-    departed = 0,
-    oldest = 0,
-    successes = 0,
-    streak = 0,
-    persistent = false;
+  const state = { issued: 0, departed: 0, oldest: 0, successes: 0 };
+  let streak = 0;
+  let persistent = false;
   for (let i = 1; i <= count; i++) {
     const at = i === count ? end : start + ((end - start) * i) / count;
-    while (issued < arrivals.length && (arrivals[issued]?.issuedAt ?? Infinity) < at) issued++;
-    while (departed < exits.length) {
-      const item = exits[departed];
-      if (!item || finish(item) >= at) break;
-      if (item.ok && item.channelUpdates !== undefined) successes++;
-      departed++;
-    }
-    while (oldest < issued) {
-      const item = arrivals[oldest];
-      if (!item || finish(item) >= at) break;
-      oldest++;
-    }
-    const oldestMs = oldest < issued ? at - (arrivals[oldest]?.issuedAt ?? at) : 0;
-    const deficit = issued - successes;
+    advancePressureCursors(arrivals, exits, at, state);
+    const oldestMs =
+      state.oldest < state.issued ? at - (arrivals[state.oldest]?.issuedAt ?? at) : 0;
+    const deficit = state.issued - state.successes;
     streak = oldestMs > ageLimitMs && deficit > 0 ? streak + 1 : 0;
     if (streak >= 2) persistent = true;
     checkpoints.push({
       at,
-      offered: issued - carryIn,
-      completed: successes,
+      offered: state.issued - carryIn,
+      completed: state.successes,
       deficit,
       oldestMs,
-      pending: issued - departed,
+      pending: state.issued - state.departed,
     });
   }
   // A queue can start after the penultimate checkpoint. Follow its cohort through

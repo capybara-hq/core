@@ -152,6 +152,58 @@ function median(values: number[]) {
   const m = Math.floor(sorted.length / 2);
   return ((sorted[m - 1] ?? 0) + (sorted[m] ?? 0)) / 2;
 }
+async function measureCeilingShape(
+  shape: Shape,
+  peakOffered: number,
+  peer: IsolatedRpcPeer,
+  counts: { data: number; credit: number },
+) {
+  const isolated = [];
+  const unbatched = [];
+  // Measure the ceiling first. The per-event control saturates the frame budget.
+  for (let i = 0; i < 4; i++) isolated.push(await sample(shape, "isolated", peer, counts));
+  for (let i = 0; i < 4; i++) unbatched.push(await sample(shape, "unbatched", peer, counts));
+  const rate = median(isolated.map((row) => row.rate));
+  const single = median(unbatched.map((row) => row.rate));
+  const ceiling = {
+    rate,
+    single,
+    speedup: rate / single,
+    peakOffered,
+    headroom: rate / peakOffered,
+    kernelUsPerDelta: median(isolated.map((row) => row.kernelUsPerDelta)),
+    childUsPerDelta: median(isolated.map((row) => row.childUsPerDelta)),
+  };
+  console.log(shape.name, JSON.stringify(ceiling));
+  return { shape, ceiling, isolated, unbatched };
+}
+
+async function measurePairedShape(
+  shape: Shape,
+  peer: IsolatedRpcPeer,
+  counts: { data: number; credit: number },
+) {
+  const pairs = [];
+  for (let i = 0; i < 4; i++) {
+    const measure = (arm: Arm) => sample(shape, arm, peer, counts);
+    const first = await measure(i % 2 ? "isolated" : "direct");
+    const second = await measure(i % 2 ? "direct" : "isolated");
+    const [direct, isolated] = i % 2 ? [second, first] : [first, second];
+    pairs.push({
+      order: i % 2 ? "BA" : "AB",
+      direct,
+      isolated,
+      loss: 1 - isolated.rate / direct.rate,
+      added: isolated.firstP95 - direct.firstP95,
+    });
+  }
+  const loss = median(pairs.map((p) => p.loss));
+  const added = median(pairs.map((p) => p.added));
+  const pass = loss <= D3_BUDGETS.modelThroughputLoss && added <= D3_BUDGETS.modelFirstDeltaP95Ms;
+  console.log(shape.name, JSON.stringify({ loss, added, pass }));
+  return { shape, pairs, loss, added, pass };
+}
+
 async function run(output: string) {
   const proc = fork(new URL(import.meta.url), ["child"], { silent: true });
   proc.stderr?.pipe(process.stderr);
@@ -197,47 +249,11 @@ async function run(output: string) {
     for (const shape of shapes) {
       for (const arm of ["direct", "isolated", "unbatched"] as const)
         await sample({ ...shape, deltas: 32, interval: 0 }, arm, peer, counts);
-      if (!shape.interval) {
-        const isolated = [];
-        const unbatched = [];
-        // Measure the ceiling first. The per-event control saturates the frame budget.
-        for (let i = 0; i < 4; i++) isolated.push(await sample(shape, "isolated", peer, counts));
-        for (let i = 0; i < 4; i++) unbatched.push(await sample(shape, "unbatched", peer, counts));
-        const rate = median(isolated.map((row) => row.rate));
-        const single = median(unbatched.map((row) => row.rate));
-        const ceiling = {
-          rate,
-          single,
-          speedup: rate / single,
-          peakOffered,
-          headroom: rate / peakOffered,
-          kernelUsPerDelta: median(isolated.map((row) => row.kernelUsPerDelta)),
-          childUsPerDelta: median(isolated.map((row) => row.childUsPerDelta)),
-        };
-        console.log(shape.name, JSON.stringify(ceiling));
-        reports.push({ shape, ceiling, isolated, unbatched });
-        continue;
-      }
-      const pairs = [];
-      for (let i = 0; i < 4; i++) {
-        const measure = (arm: Arm) => sample(shape, arm, peer, counts);
-        const first = await measure(i % 2 ? "isolated" : "direct");
-        const second = await measure(i % 2 ? "direct" : "isolated");
-        const [direct, isolated] = i % 2 ? [second, first] : [first, second];
-        pairs.push({
-          order: i % 2 ? "BA" : "AB",
-          direct,
-          isolated,
-          loss: 1 - isolated.rate / direct.rate,
-          added: isolated.firstP95 - direct.firstP95,
-        });
-      }
-      const loss = median(pairs.map((p) => p.loss));
-      const added = median(pairs.map((p) => p.added));
-      const pass =
-        loss <= D3_BUDGETS.modelThroughputLoss && added <= D3_BUDGETS.modelFirstDeltaP95Ms;
-      console.log(shape.name, JSON.stringify({ loss, added, pass }));
-      reports.push({ shape, pairs, loss, added, pass });
+      reports.push(
+        !shape.interval
+          ? await measureCeilingShape(shape, peakOffered, peer, counts)
+          : await measurePairedShape(shape, peer, counts),
+      );
     }
     await writeFile(
       output,

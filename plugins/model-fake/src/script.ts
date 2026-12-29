@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
 import {
-  type ContentBlock,
   type ImageGenerateRequest,
   type ImageSize,
   type ModelCacheInfo,
@@ -14,8 +13,8 @@ import {
   type ModelProvider,
   type ModelRequest,
   type ModelStreamEvent,
-  type StopReason,
 } from "@capybara-hq/plugin-sdk";
+import { streamTextPlan, streamToolPlan } from "./script-stream.js";
 
 /** 插件用到的 ctx.kv 子集。 */
 export interface Kv {
@@ -311,119 +310,79 @@ function plan(req: ModelRequest): Plan {
   return stdText(t);
 }
 
-function scripted(req: ModelRequest): Plan {
-  const { text, hasToolResult, result } = lastUser(req);
-
-  // The prompt suggestion call: its instruction is the last user message, so the script lines are
-  // read from the earlier ones. `suggest-fail:<kind>` fails the call, `suggest:<text>` is the exact
-  // reply (`suggest:tool:<name>:<json>` makes a tool call), else `Suggestion: <earliest user text>`.
-  if (req.purpose === "suggestion") {
-    const earlier = userTexts(req).slice(0, -1);
-    const failLine = earlier.find((t) => t.startsWith("suggest-fail:"));
-    if (failLine !== undefined) {
-      const kind = failLine.slice("suggest-fail:".length).trim();
-      return {
-        kind: "fail",
-        error: isErrorKind(kind)
-          ? new ModelError(kind, `Scripted ${kind} failure`)
-          : new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
-      };
-    }
-    const line = earlier.find((t) => t.startsWith("suggest:"));
-    if (line !== undefined) {
-      const reply = line.slice("suggest:".length);
-      if (reply.startsWith("tool:")) {
-        const { purpose: _purpose, ...rest } = req;
-        return scripted({
-          ...rest,
-          messages: [{ role: "user", content: [{ type: "text", text: reply }] }],
-        });
-      }
-      return stdText(reply);
-    }
-    return stdText(`Suggestion: ${(userTexts(req)[0] ?? "").slice(0, 40)}`);
-  }
-  // The summary call. Directives are user messages of their own, so they act only on the
-  // in-context form (the conversation's own messages); the transcript form wraps every message in
-  // one `<transcript>` text. `compact-fail:<kind>` fails the call, `compact-tool:<name>:<json>`
-  // calls a tool even under `toolChoice: "none"`, `compact-cutoff:once` answers past the output
-  // cap (`max_tokens`) unless the last user message carries the kernel's retry note (it names the
-  // output token limit), `compact-cutoff:always` does so every time.
-  if (req.purpose === "compaction") {
-    const lines = userTexts(req);
-    const failLine = lines.find((t) => t.startsWith("compact-fail:"));
-    if (failLine !== undefined) {
-      const kind = failLine.slice("compact-fail:".length).trim();
-      return {
-        kind: "fail",
-        error: isErrorKind(kind)
-          ? new ModelError(kind, `Scripted ${kind} failure`)
-          : new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
-      };
-    }
-    for (const line of lines) {
-      const call = /^compact-tool:([^:]+):([\s\S]*)$/.exec(line);
-      if (!call) continue;
-      try {
-        return {
-          kind: "tool",
-          name: call[1] as string,
-          input: JSON.parse(call[2] as string),
-          ignoresToolChoice: true,
-        };
-      } catch {
-        return {
-          kind: "fail",
-          error: new ModelError("invalid_request", "compact-tool directive carries invalid JSON"),
-        };
-      }
-    }
-    const cutoff = lines.find((t) => t.startsWith("compact-cutoff:"));
-    if (cutoff !== undefined) {
-      const always = cutoff.slice("compact-cutoff:".length).trim() === "always";
-      if (always || !text.includes("output token limit")) {
-        // one character past the cap the stream cuts at (maxOutputTokens * 4)
-        return {
-          kind: "text",
-          text: "x".repeat(req.maxOutputTokens * 4 + 1),
-          chunk: 1024,
-          delayMs: 0,
-        };
-      }
-    }
-    return stdText(`Summary: ${text.slice(0, 200)}`);
-  }
-  if (text.startsWith("echo:")) return stdText(text.slice(5));
-  // media:：回显收到的媒体块（类型、mediaType、字节数），供 e2e 核对模型确实收到了字节
-  if (text.startsWith("media:")) return stdText(`Media: ${mediaSummary(req)}`);
-  const slow = /^slow:(\d+):([\s\S]*)$/.exec(text);
-  if (slow) {
-    return { kind: "text", text: slow[2] as string, chunk: CHUNK_CHARS, delayMs: Number(slow[1]) };
-  }
-  const slowFail = /^slowfail:(\d+):([\s\S]*)$/.exec(text);
-  if (slowFail) {
-    return {
-      kind: "text",
-      text: slowFail[2] as string,
-      chunk: CHUNK_CHARS,
-      delayMs: Number(slowFail[1]),
-      failAfter: new ModelError("invalid_request", "Scripted failure after streaming"),
-    };
-  }
-  if (text === "stall") return { kind: "stall" };
-  if (text.startsWith("fail:")) {
-    const kind = text.slice(5).trim();
-    if (!isErrorKind(kind)) {
-      return {
-        kind: "fail",
-        error: new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
-      };
-    }
+function scriptSuggestion(req: ModelRequest): Plan {
+  const earlier = userTexts(req).slice(0, -1);
+  const failLine = earlier.find((t) => t.startsWith("suggest-fail:"));
+  if (failLine !== undefined) {
+    const kind = failLine.slice("suggest-fail:".length).trim();
     return {
       kind: "fail",
-      error: new ModelError(kind, `Scripted ${kind} failure`),
+      error: isErrorKind(kind)
+        ? new ModelError(kind, `Scripted ${kind} failure`)
+        : new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
     };
   }
+  const line = earlier.find((t) => t.startsWith("suggest:"));
+  if (line !== undefined) {
+    const reply = line.slice("suggest:".length);
+    if (reply.startsWith("tool:")) {
+      const { purpose: _purpose, ...rest } = req;
+      return scripted({
+        ...rest,
+        messages: [{ role: "user", content: [{ type: "text", text: reply }] }],
+      });
+    }
+    return stdText(reply);
+  }
+  return stdText(`Suggestion: ${(userTexts(req)[0] ?? "").slice(0, 40)}`);
+}
+
+function scriptCompaction(req: ModelRequest, text: string): Plan {
+  const lines = userTexts(req);
+  const failLine = lines.find((t) => t.startsWith("compact-fail:"));
+  if (failLine !== undefined) {
+    const kind = failLine.slice("compact-fail:".length).trim();
+    return {
+      kind: "fail",
+      error: isErrorKind(kind)
+        ? new ModelError(kind, `Scripted ${kind} failure`)
+        : new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
+    };
+  }
+  for (const line of lines) {
+    const call = /^compact-tool:([^:]+):([\s\S]*)$/.exec(line);
+    if (!call) continue;
+    try {
+      return {
+        kind: "tool",
+        name: call[1] as string,
+        input: JSON.parse(call[2] as string),
+        ignoresToolChoice: true,
+      };
+    } catch {
+      return {
+        kind: "fail",
+        error: new ModelError("invalid_request", "compact-tool directive carries invalid JSON"),
+      };
+    }
+  }
+  const cutoff = lines.find((t) => t.startsWith("compact-cutoff:"));
+  if (cutoff !== undefined) {
+    const always = cutoff.slice("compact-cutoff:".length).trim() === "always";
+    if (always || !text.includes("output token limit")) {
+      // one character past the cap the stream cuts at (maxOutputTokens * 4)
+      return {
+        kind: "text",
+        text: "x".repeat(req.maxOutputTokens * 4 + 1),
+        chunk: 1024,
+        delayMs: 0,
+      };
+    }
+  }
+  return stdText(`Summary: ${text.slice(0, 200)}`);
+}
+
+function scriptToolDirective(text: string): Plan | undefined {
   // `tools:[{"name":…,"input":…},…]`: several calls in one assistant message
   const multi = /^tools:(\[[\s\S]*\])$/.exec(text);
   if (multi) {
@@ -484,6 +443,56 @@ function scripted(req: ModelRequest): Plan {
       };
     }
   }
+  return undefined;
+}
+
+function scripted(req: ModelRequest): Plan {
+  const { text, hasToolResult, result } = lastUser(req);
+
+  // The prompt suggestion call: its instruction is the last user message, so the script lines are
+  // read from the earlier ones. `suggest-fail:<kind>` fails the call, `suggest:<text>` is the exact
+  // reply (`suggest:tool:<name>:<json>` makes a tool call), else `Suggestion: <earliest user text>`.
+  if (req.purpose === "suggestion") return scriptSuggestion(req);
+  // The summary call. Directives are user messages of their own, so they act only on the
+  // in-context form (the conversation's own messages); the transcript form wraps every message in
+  // one `<transcript>` text. `compact-fail:<kind>` fails the call, `compact-tool:<name>:<json>`
+  // calls a tool even under `toolChoice: "none"`, `compact-cutoff:once` answers past the output
+  // cap (`max_tokens`) unless the last user message carries the kernel's retry note (it names the
+  // output token limit), `compact-cutoff:always` does so every time.
+  if (req.purpose === "compaction") return scriptCompaction(req, text);
+  if (text.startsWith("echo:")) return stdText(text.slice(5));
+  // media: echoes received media blocks (type, mediaType, byte count) for e2e verification.
+  if (text.startsWith("media:")) return stdText(`Media: ${mediaSummary(req)}`);
+  const slow = /^slow:(\d+):([\s\S]*)$/.exec(text);
+  if (slow) {
+    return { kind: "text", text: slow[2] as string, chunk: CHUNK_CHARS, delayMs: Number(slow[1]) };
+  }
+  const slowFail = /^slowfail:(\d+):([\s\S]*)$/.exec(text);
+  if (slowFail) {
+    return {
+      kind: "text",
+      text: slowFail[2] as string,
+      chunk: CHUNK_CHARS,
+      delayMs: Number(slowFail[1]),
+      failAfter: new ModelError("invalid_request", "Scripted failure after streaming"),
+    };
+  }
+  if (text === "stall") return { kind: "stall" };
+  if (text.startsWith("fail:")) {
+    const kind = text.slice(5).trim();
+    if (!isErrorKind(kind)) {
+      return {
+        kind: "fail",
+        error: new ModelError("invalid_request", `Unknown failure kind "${kind}"`),
+      };
+    }
+    return {
+      kind: "fail",
+      error: new ModelError(kind, `Scripted ${kind} failure`),
+    };
+  }
+  const toolPlan = scriptToolDirective(text);
+  if (toolPlan !== undefined) return toolPlan;
   const long = /^long:(\d+)$/.exec(text);
   if (long) {
     const words = Array.from({ length: Number(long[1]) }, (_, i) => `word${i + 1}`);
@@ -726,64 +735,10 @@ export function createFakeProvider(opts: FakeProviderOptions): ModelProvider {
       });
 
       if (p.kind === "tool") {
-        if (p.delayMs !== undefined && p.delayMs > 0) await sleep(p.delayMs, signal);
-        const calls = [{ name: p.name, input: p.input }, ...(p.more ?? [])];
-        const content: ContentBlock[] = calls.map((c, i) => ({
-          type: "tool_call",
-          id: `call_${createHash("sha256")
-            .update(
-              `${req.messages.length}:${i === 0 ? "" : `${i}:`}${c.name}:${JSON.stringify(c.input)}`,
-            )
-            .digest("hex")
-            .slice(0, 12)}`,
-          name: c.name,
-          input: c.input,
-        }));
-        for (const c of content) {
-          if (c.type !== "tool_call") continue;
-          yield { type: "tool_call_start", id: c.id, name: c.name };
-          const json = JSON.stringify(c.input ?? null);
-          for (let i = 0; i < json.length; i += CHUNK_CHARS) {
-            if (i > 0 && p.streamMs !== undefined && p.streamMs > 0)
-              await sleep(p.streamMs, signal);
-            if (signal.aborted) throw abortError();
-            yield { type: "tool_call_delta", id: c.id, input: json.slice(i, i + CHUNK_CHARS) };
-          }
-        }
-        yield {
-          type: "message_complete",
-          content,
-          stopReason: "tool_use",
-          usage: usage(
-            calls.reduce((n, c) => n + c.name.length + JSON.stringify(c.input ?? null).length, 0),
-          ),
-        };
+        yield* streamToolPlan(p, req, signal, CHUNK_CHARS, sleep, abortError, usage);
         return;
       }
-
-      let text = req.params["model-fake.style"] === "shout" ? p.text.toUpperCase() : p.text;
-      let stopReason: StopReason = "end_turn";
-      if (text.length > req.maxOutputTokens * 4) {
-        text = text.slice(0, req.maxOutputTokens * 4);
-        stopReason = "max_tokens";
-      }
-      for (let i = 0; i < text.length; i += p.chunk) {
-        if (i > 0 && p.delayMs > 0) await sleep(p.delayMs, signal);
-        if (signal.aborted) throw abortError();
-        yield { type: "text_delta", text: text.slice(i, i + p.chunk) };
-      }
-      if (p.failAfter) {
-        // slowfail：输出完文本后再停一下，然后失败（不产生 message_complete）
-        if (p.delayMs > 0) await sleep(p.delayMs, signal);
-        throw p.failAfter;
-      }
-      if (signal.aborted) throw abortError();
-      yield {
-        type: "message_complete",
-        content: text === "" ? [] : [{ type: "text", text }],
-        stopReason,
-        usage: usage(text.length),
-      };
+      yield* streamTextPlan(p, req, signal, sleep, abortError, usage);
     },
   };
 }

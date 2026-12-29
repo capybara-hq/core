@@ -440,6 +440,166 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
   // diagnostics, the traced sub-window otherwise.
   let pauses = config.diagnostics === true ? recordKernelPauses() : undefined;
 
+  type CallTiming = () => { acceptedAt: number; completedAt: number; latencyMs: number };
+
+  const beginModelFrameCapture = (): typeof modelFrames => {
+    if (!framing) return undefined;
+    if (++modelCalls === 1) {
+      modelFrames = [];
+      return modelFrames;
+    }
+    modelFrames = undefined;
+    return undefined;
+  };
+
+  const endModelFrameCapture = (capture: typeof modelFrames): void => {
+    if (!framing) return;
+    modelCalls--;
+    if (modelFrames === capture) modelFrames = undefined;
+  };
+
+  const callModel = async (
+    orgId: string,
+    input: unknown,
+    accountId: string,
+    acceptedAt: number,
+    timing: CallTiming,
+  ): Promise<CallResult> => {
+    // A lone traced model call keeps its lanes' frames, counted up to the first delta.
+    const capture = beginModelFrameCapture();
+    // #1519: a traced model stream carries a diagnostic call id of its own (it has no tool
+    // dispatch), so its path stages are traced like a connector call's (ruling on #2287)
+    const modelCallId = tracing() && (diagnosing || windowOpen) ? randomUUID() : undefined;
+    const modelTrace: KernelTrace | undefined = modelCallId ? { callbacks: [] } : undefined;
+    if (modelCallId && modelTrace) traces.set(modelCallId, modelTrace);
+    const stream = () =>
+      withOrgScope(orgId, () =>
+        members.run(orgId, accountId, () =>
+          runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
+        ),
+      );
+    try {
+      const answer = await (modelCallId
+        ? diagnosticCallContext.run(modelCallId, stream)
+        : stream());
+      if (capture && modelFrames === capture && answer.firstDeltaAt !== undefined)
+        answer.kernelFrames = framesUntil(capture, acceptedAt, answer.firstDeltaAt);
+      const measured = timing();
+      if (modelCallId && modelTrace) {
+        await finishTrace(modelTrace, modelCallId, measured);
+        if (config.kind === "isolated") answer.kernelTrace = modelTrace;
+      }
+      return { ok: true, answer, ...measured };
+    } catch (error) {
+      const measured = timing();
+      if (modelCallId && modelTrace) await finishTrace(modelTrace, modelCallId, measured);
+      return {
+        ok: false,
+        error: remoteError(error),
+        ...(modelTrace && config.kind === "isolated" && { kernelTrace: modelTrace }),
+        ...measured,
+      };
+    } finally {
+      if (modelCallId) traces.delete(modelCallId);
+      endModelFrameCapture(capture);
+    }
+  };
+
+  const setupToolTrace = (callId: string): string | undefined => {
+    if (config.kind === "isolated") serving.set(callId, undefined);
+    if (controlTracing) controlRoundTrips.set(callId, 0);
+    if (!(tracing() && (diagnosing || windowOpen))) return undefined;
+    const trace: KernelTrace = { callbacks: [] };
+    traces.set(callId, trace);
+    if (!fenceTrace) return undefined;
+    // the fence's refresh read is this call's cold grant read: its round trips so far, and
+    // the ones it makes from now on, are the call's
+    trace.kernelQueries = fenceTrace.queries;
+    const adoptedFence = fenceTrace.id;
+    traces.set(adoptedFence, trace);
+    fenceTrace = undefined;
+    return adoptedFence;
+  };
+
+  const callTool = async (
+    orgId: string,
+    workload: Exclude<Argument<"call">["workload"], "model" | "channel">,
+    input: unknown,
+    accountId: string,
+    timing: CallTiming,
+  ): Promise<CallResult> => {
+    const run = handler(workload);
+    if (!run) {
+      return {
+        ok: false,
+        error: { name: "Error", code: "unloaded", message: "The fixture tool is not loaded" },
+        ...timing(),
+      };
+    }
+    const callId = randomUUID();
+    const meta: ToolCallContext = {
+      orgId,
+      accountId,
+      ...CALL_SHAPE,
+      rootConversationId: CALL_SHAPE.conversationId,
+      callId,
+      idempotencyKey: createHash("sha256").update(callId).digest("hex"),
+      signal: AbortSignal.timeout(60_000),
+      config: undefined,
+      role: "member",
+    };
+    const adoptedFence = workload === "connector" ? setupToolTrace(callId) : undefined;
+    try {
+      // #1519 ruling: the production path. The tool pipeline resolves the extension's effective
+      // config for the org before every plugin tool call and passes it in; both arms run it
+      // alike, so it is no inventory component and is not traced (coordinator ruling).
+      const effective = await withOrgScope(orgId, () =>
+        configs.get(orgId, WORKLOADS[workload].plugin),
+      );
+      if (!effective.ok) throw new Error("The fixture's effective config is not valid");
+      meta.config = effective.config;
+      // the control arm's counted round trips are the in-process extension's (query-trace.ts:
+      // attributed when issued); the isolated arm's kernel traces its own preflight
+      const result = await (controlRoundTrips.has(callId)
+        ? traceKernelQueries(callId, () => withOrgScope(orgId, () => run(input, meta)))
+        : withOrgScope(orgId, () => run(input, meta)));
+      const measured = timing();
+      const content = (result as ToolResult | undefined)?.content?.[0];
+      if (content?.type !== "text") throw new Error("The fixture returned no text content");
+      const answer = JSON.parse(content.text) as FixtureObservation;
+      const diagnostic = serving.get(callId);
+      if (diagnostic) {
+        const { callId: _callId, ...stages } = diagnostic;
+        answer.serving = stages;
+      }
+      const trace = traces.get(callId);
+      if (trace) {
+        await finishTrace(trace, callId, measured);
+        // a control call's trace is kept for the equal cost only, never reported
+        if (config.kind === "isolated") answer.kernelTrace = trace;
+      }
+      const roundTrips = controlRoundTrips.get(callId);
+      if (roundTrips !== undefined) answer.pgRoundTrips = roundTrips;
+      return { ok: true, answer, ...measured };
+    } catch (error) {
+      const trace = traces.get(callId);
+      const measured = timing();
+      if (trace) await finishTrace(trace, callId, measured);
+      return {
+        ok: false,
+        error: remoteError(error),
+        ...(trace && config.kind === "isolated" && { kernelTrace: trace }),
+        ...measured,
+      };
+    } finally {
+      serving.delete(callId);
+      traces.delete(callId);
+      controlRoundTrips.delete(callId);
+      if (adoptedFence) traces.delete(adoptedFence);
+      throttleAtSend.delete(callId);
+    }
+  };
+
   const probes = config.diagnostics ? serviceProbes(config.config) : undefined;
   const loginOwner = (owner: string) => login({ http: kernelAppHttp(app) }, owner);
   return {
@@ -536,139 +696,12 @@ export async function startReplica(config: Extract<WorkerStart, { role: "replica
         completedAt: now(),
         latencyMs: performance.now() - begun,
       });
-      if (workload === "model") {
-        // A lone traced model call keeps its lanes' frames, counted up to the first delta.
-        const capture = framing && ++modelCalls === 1 ? [] : undefined;
-        if (framing && modelCalls > 1) modelFrames = undefined;
-        else if (capture) modelFrames = capture;
-        // #1519: a traced model stream carries a diagnostic call id of its own (it has no tool
-        // dispatch), so its path stages are traced like a connector call's (ruling on #2287)
-        const modelCallId = tracing() && (diagnosing || windowOpen) ? randomUUID() : undefined;
-        const modelTrace: KernelTrace | undefined = modelCallId ? { callbacks: [] } : undefined;
-        if (modelCallId && modelTrace) traces.set(modelCallId, modelTrace);
-        const stream = () =>
-          withOrgScope(orgId, () =>
-            members.run(orgId, accountId, () =>
-              runModelStream(providers, orgId, input, AbortSignal.timeout(60_000), config.kind),
-            ),
-          );
-        try {
-          const answer = await (modelCallId
-            ? diagnosticCallContext.run(modelCallId, stream)
-            : stream());
-          if (capture && modelFrames === capture && answer.firstDeltaAt !== undefined)
-            answer.kernelFrames = framesUntil(capture, acceptedAt, answer.firstDeltaAt);
-          const measured = timing();
-          if (modelCallId && modelTrace) {
-            await finishTrace(modelTrace, modelCallId, measured);
-            if (config.kind === "isolated") answer.kernelTrace = modelTrace;
-          }
-          return { ok: true, answer, ...measured };
-        } catch (error) {
-          const measured = timing();
-          if (modelCallId && modelTrace) await finishTrace(modelTrace, modelCallId, measured);
-          return {
-            ok: false,
-            error: remoteError(error),
-            ...(modelTrace && config.kind === "isolated" && { kernelTrace: modelTrace }),
-            ...measured,
-          };
-        } finally {
-          if (modelCallId) traces.delete(modelCallId);
-          if (framing) {
-            modelCalls--;
-            if (modelFrames === capture) modelFrames = undefined;
-          }
-        }
-      }
+      if (workload === "model") return callModel(orgId, input, accountId, acceptedAt, timing);
       if (workload === "channel") {
         if (!gateway) throw new Error("Missing channel gateway");
         return gateway.result(orgId, input as ChannelInput);
       }
-      const run = handler(workload);
-      if (!run) {
-        return {
-          ok: false,
-          error: { name: "Error", code: "unloaded", message: "The fixture tool is not loaded" },
-          ...timing(),
-        };
-      }
-      const callId = randomUUID();
-      const meta: ToolCallContext = {
-        orgId,
-        accountId,
-        ...CALL_SHAPE,
-        rootConversationId: CALL_SHAPE.conversationId,
-        callId,
-        idempotencyKey: createHash("sha256").update(callId).digest("hex"),
-        signal: AbortSignal.timeout(60_000),
-        config: undefined,
-        role: "member",
-      };
-      if (config.kind === "isolated" && workload === "connector") serving.set(callId, undefined);
-      let adoptedFence: string | undefined;
-      if (controlTracing && workload === "connector") controlRoundTrips.set(callId, 0);
-      if (tracing() && (diagnosing || windowOpen) && workload === "connector") {
-        const trace: KernelTrace = { callbacks: [] };
-        traces.set(callId, trace);
-        if (fenceTrace) {
-          // the fence's refresh read is this call's cold grant read: its round trips so far, and
-          // the ones it makes from now on, are the call's
-          trace.kernelQueries = fenceTrace.queries;
-          adoptedFence = fenceTrace.id;
-          traces.set(adoptedFence, trace);
-          fenceTrace = undefined;
-        }
-      }
-      try {
-        // #1519 ruling: the production path. The tool pipeline resolves the extension's effective
-        // config for the org before every plugin tool call and passes it in; both arms run it
-        // alike, so it is no inventory component and is not traced (coordinator ruling).
-        const effective = await withOrgScope(orgId, () =>
-          configs.get(orgId, WORKLOADS[workload].plugin),
-        );
-        if (!effective.ok) throw new Error("The fixture's effective config is not valid");
-        meta.config = effective.config;
-        // the control arm's counted round trips are the in-process extension's (query-trace.ts:
-        // attributed when issued); the isolated arm's kernel traces its own preflight
-        const result = await (controlRoundTrips.has(callId)
-          ? traceKernelQueries(callId, () => withOrgScope(orgId, () => run(input, meta)))
-          : withOrgScope(orgId, () => run(input, meta)));
-        const measured = timing();
-        const content = (result as ToolResult | undefined)?.content?.[0];
-        if (content?.type !== "text") throw new Error("The fixture returned no text content");
-        const answer = JSON.parse(content.text) as FixtureObservation;
-        const diagnostic = serving.get(callId);
-        if (diagnostic) {
-          const { callId: _callId, ...stages } = diagnostic;
-          answer.serving = stages;
-        }
-        const trace = traces.get(callId);
-        if (trace) {
-          await finishTrace(trace, callId, measured);
-          // a control call's trace is kept for the equal cost only, never reported
-          if (config.kind === "isolated") answer.kernelTrace = trace;
-        }
-        const roundTrips = controlRoundTrips.get(callId);
-        if (roundTrips !== undefined) answer.pgRoundTrips = roundTrips;
-        return { ok: true, answer, ...measured };
-      } catch (error) {
-        const trace = traces.get(callId);
-        const measured = timing();
-        if (trace) await finishTrace(trace, callId, measured);
-        return {
-          ok: false,
-          error: remoteError(error),
-          ...(trace && config.kind === "isolated" && { kernelTrace: trace }),
-          ...measured,
-        };
-      } finally {
-        serving.delete(callId);
-        traces.delete(callId);
-        controlRoundTrips.delete(callId);
-        if (adoptedFence) traces.delete(adoptedFence);
-        throttleAtSend.delete(callId);
-      }
+      return callTool(orgId, workload, input, accountId, timing);
     },
     fence({ orgId }: Argument<"fence">) {
       if (!tracing()) {
