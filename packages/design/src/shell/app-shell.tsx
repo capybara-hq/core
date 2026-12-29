@@ -1,5 +1,6 @@
 import {
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useId,
@@ -10,8 +11,8 @@ import {
 } from "react";
 import type { ConvMenuEntry } from "../conversation/menu";
 import type { NativeNavHandle } from "../native";
-import { type CommandGroup, CommandPalette } from "../overlays/index";
 import type { MenuItem } from "../overlays/menus";
+import { type CommandGroup, Palette } from "../overlays/palette";
 import { useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
 import {
@@ -41,6 +42,9 @@ import { Sidebar, type SidebarProps, useSidebarWidthMode } from "./sidebar";
 import { useShortWindow, useSizeClass } from "./size-class";
 import { useManagementHandoff } from "./touch";
 import { useHydrated } from "./use-media-query";
+
+// A portalled drawer can unmount its trigger before the palette captures focus.
+type PaletteSource = "search" | "shortcut" | null;
 
 export type AppShellProps = {
   sidebar: Omit<
@@ -155,7 +159,7 @@ export function AppShell({
 }: AppShellProps) {
   const t = useDesignT();
   const mainId = `cb-main-${useId().replace(/[^\w-]/g, "")}`;
-  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [palette, setPalette] = useState<PaletteSource>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const railRef = reference !== undefined && "rail" in reference;
   const hydrated = useHydrated();
@@ -218,15 +222,15 @@ export function AppShell({
     reference: reference !== undefined,
     onNavigate,
     instantRoute,
-    openPalette: () => setPaletteOpen(true),
+    openPalette: () => setPalette("shortcut"),
     closeOverlays: () => {
       setDrawerOpen(false);
-      setPaletteOpen(false);
+      setPalette(null);
     },
   });
 
   const searchable = commands !== undefined;
-  useShellShortcuts(
+  const onKeyDownCapture = useShellShortcuts(
     searchable,
     resolveCollapseHandler(
       reference,
@@ -234,7 +238,7 @@ export function AppShell({
       () => setCollapsed(!collapsed),
       () => setSidebarDrawerOpen((open) => !open),
     ),
-    () => setPaletteOpen(true),
+    () => setPalette("shortcut"),
   );
 
   const shellRef = useRef<HTMLDivElement>(null);
@@ -300,6 +304,7 @@ export function AppShell({
     <ShellPageContext.Provider value={registerPage}>
       <div
         ref={shellRef}
+        onKeyDownCapture={onKeyDownCapture}
         className="cb-shell"
         data-cap-part="shell"
         data-cap-state={stateTokens}
@@ -335,7 +340,7 @@ export function AppShell({
           onCollapsedChange={setCollapsed}
           drawerOpen={sidebarDrawerOpen}
           onDrawerOpenChange={setSidebarDrawerOpen}
-          onOpenCommands={() => setPaletteOpen(true)}
+          onOpenCommands={() => setPalette("search")}
           {...(railRef ? { mode: "rail" as const } : {})}
         />
         <div
@@ -379,7 +384,7 @@ export function AppShell({
             later (the paper's gutter, a head's filler under the field) would take its clicks
             (#1120). The keyboard reaches it after the page, as the window's top row; ⌘K / Ctrl+K
             opens the palette from anywhere. */}
-        {showBandSearch ? <BandSearch onOpen={() => setPaletteOpen(true)} /> : null}
+        {showBandSearch ? <BandSearch onOpen={() => setPalette("search")} /> : null}
       </div>
       <AppShellOverlays
         drawer={drawer}
@@ -392,10 +397,11 @@ export function AppShell({
         onboardingChecklist={onboardingChecklist}
         nativeNav={nativeNav}
         searchable={searchable}
-        setPaletteOpen={setPaletteOpen}
+        setPalette={setPalette}
+        shellRef={shellRef}
         stripAccountSheet={stripAccountSheet}
         commands={commands}
-        paletteOpen={paletteOpen}
+        palette={palette}
       />
     </ShellPageContext.Provider>
   );
@@ -445,6 +451,23 @@ function AppShellPageBody({
   );
 }
 
+function focusShellSearch(shell: HTMLElement | null) {
+  if (!shell?.isConnected) return;
+  // Let the browser skip controls hidden by responsive CSS, including a band
+  // still in the DOM for measuring. The catalog can have no drawer at all.
+  for (const selector of [
+    ":scope > .cb-band-search",
+    ':scope > .cb-sidebar [data-part="search"]',
+    ".cb-shell-float .cb-shell-menu-btn, .cb-shell-float .cb-web-path > button",
+    ":scope > .cb-skip-link",
+  ]) {
+    const target = shell.querySelector<HTMLElement>(selector);
+    if (!target) continue;
+    target.focus();
+    if (document.activeElement === target) break;
+  }
+}
+
 function AppShellOverlays({
   drawer,
   nativeDrawer,
@@ -456,10 +479,11 @@ function AppShellOverlays({
   onboardingChecklist,
   nativeNav,
   searchable,
-  setPaletteOpen,
+  setPalette,
+  shellRef,
   stripAccountSheet,
   commands,
-  paletteOpen,
+  palette,
 }: {
   drawer: DrawerNavData | undefined;
   nativeDrawer: boolean;
@@ -471,10 +495,11 @@ function AppShellOverlays({
   onboardingChecklist: OnboardingChecklistProps | undefined;
   nativeNav: NativeNavHandle | undefined;
   searchable: boolean;
-  setPaletteOpen: (open: boolean) => void;
+  setPalette: (source: PaletteSource) => void;
+  shellRef: RefObject<HTMLDivElement | null>;
   stripAccountSheet: ReactNode;
   commands: CommandGroup[] | undefined;
-  paletteOpen: boolean;
+  palette: PaletteSource;
 }) {
   return (
     <>
@@ -488,13 +513,22 @@ function AppShellOverlays({
           onNavigate={onNavigate}
           {...(onboardingChecklist && !nativeNav ? { onboardingChecklist } : {})}
           // The shell's own palette when it has one; the drawer closes first.
-          data={searchable ? { ...drawer, onSearch: () => setPaletteOpen(true) } : drawer}
+          data={searchable ? { ...drawer, onSearch: () => setPalette("search") } : drawer}
         />
       ) : null}
       {/* The strip's account avatar opens the account sheet on its own (no drawer on the Duo). */}
       {stripAccountSheet}
       {commands ? (
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} groups={commands} />
+        <Palette
+          open={palette !== null}
+          onOpenChange={(open) => setPalette(open ? "shortcut" : null)}
+          groups={commands}
+          {...(palette === "shortcut" && { draftShell: shellRef })}
+          {...(!nativeDrawer &&
+            palette === "search" && {
+              escapeFallback: () => focusShellSearch(shellRef.current),
+            })}
+        />
       ) : null}
     </>
   );

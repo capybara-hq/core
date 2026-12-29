@@ -1,4 +1,12 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEventHandler,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { IconButton } from "../controls/index";
 import type { ConvMenuEntry } from "../conversation/menu";
 import { ConvMenu } from "../conversation/menu";
@@ -404,7 +412,7 @@ export function useShellShortcuts(
   searchable: boolean,
   collapseHandler: (() => void) | null,
   onOpenPalette: () => void,
-) {
+): KeyboardEventHandler<HTMLDivElement> | undefined {
   const collapseKey = useRef<(() => void) | null>(null);
   collapseKey.current = collapseHandler;
   const openPaletteRef = useRef(onOpenPalette);
@@ -413,6 +421,7 @@ export function useShellShortcuts(
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return;
       if (searchable && e.key.toLowerCase() === "k") {
+        if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
         openPaletteRef.current();
       } else if (e.key === "\\" && collapseKey.current) {
@@ -423,4 +432,19 @@ export function useShellShortcuts(
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
   }, [searchable]);
+
+  if (!searchable) return;
+  // Lexical maps Ctrl+K to delete-to-end-of-line on macOS. Stop it before the
+  // editor's keydown listener runs; cancelling the browser default alone is too late.
+  return (event) => {
+    const e = event.nativeEvent;
+    if (!e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k") return;
+    if (e.isComposing || e.keyCode === 229) return;
+    const editor =
+      event.target instanceof Element && event.target.closest('[data-part="composer-input"]');
+    if (!editor || editor.closest('[data-cap-part="shell"]') !== event.currentTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onOpenPalette();
+  };
 }

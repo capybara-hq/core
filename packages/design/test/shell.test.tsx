@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,6 +11,7 @@ import {
   AppShell,
   assertHeader,
   Body,
+  ComposerEditor,
   DesignProvider,
   type HeaderAction,
   PageHeader,
@@ -79,6 +81,27 @@ const shell = (children: React.ReactNode = <div>内容区</div>) => (
     {children}
   </AppShell>
 );
+
+async function openDraftSearch(anchor: number, focus: number) {
+  zh(
+    shell(
+      <div data-part="composer-input" contentEditable suppressContentEditableWarning>
+        Keep draft
+      </div>,
+    ),
+  );
+  const editor = screen.getByText("Keep draft");
+  const text = editor.firstChild;
+  const selection = document.getSelection();
+  if (!text || !selection) throw new Error("Missing draft selection");
+  editor.focus();
+  selection.setBaseAndExtent(text, anchor, text, focus);
+  fireEvent.keyDown(editor, { ctrlKey: true, key: "k" });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  // The search field takes over the browser's live selection.
+  selection.removeAllRanges();
+  return { editor, text, selection };
+}
 
 describe("AppShell", () => {
   it("sidebar | content column; no status bar", () => {
@@ -185,6 +208,156 @@ describe("AppShell", () => {
     await userEvent.keyboard("{Meta>}k{/Meta}");
     expect(screen.getByRole("dialog")).toBeTruthy();
     expect(screen.getByText("前往概览")).toBeTruthy();
+  });
+
+  it("claims Ctrl+K before the composer can delete the rest of a line on macOS", async () => {
+    const changed = vi.fn();
+    zh(
+      shell(
+        <ComposerEditor
+          segments={["Keep draft"]}
+          onChange={changed}
+          onSubmit={vi.fn()}
+          placeholder="Message"
+        />,
+      ),
+    );
+    const editor = screen.getByRole("textbox");
+    const reachedEditor = vi.fn();
+    editor.addEventListener("keydown", reachedEditor);
+    await userEvent.click(editor);
+    expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true })).toBe(false);
+    expect(reachedEditor).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(editor.textContent).toBe("Keep draft");
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [3, 3],
+    [10, 10],
+    [2, 8],
+    [8, 2],
+  ])("returns the draft selection from %i to %i after escaping search", async (anchor, focus) => {
+    const { editor, selection, text } = await openDraftSearch(anchor, focus);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(selection.anchorNode).toBe(text);
+    expect(selection.anchorOffset).toBe(anchor);
+    expect(selection.focusNode).toBe(text);
+    expect(selection.focusOffset).toBe(focus);
+  });
+
+  it("preserves both DOM endpoints around an inline token on Escape", async () => {
+    zh(
+      shell(
+        <div
+          data-part="composer-input"
+          contentEditable
+          suppressContentEditableWarning
+          data-testid="inline-editor"
+        >
+          Keep<span contentEditable={false}>file.txt</span>draft
+        </div>,
+      ),
+    );
+    const editor = screen.getByTestId("inline-editor");
+    const selection = document.getSelection();
+    const first = editor.firstChild,
+      last = editor.lastChild;
+    if (!first || !last || !selection) throw new Error("Missing token range");
+    editor.focus();
+    selection.setBaseAndExtent(last, 2, first, 1);
+    fireEvent.keyDown(editor, { metaKey: true, key: "k" });
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    selection.removeAllRanges();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(editor));
+    expect(selection.anchorNode).toBe(last);
+    expect(selection.anchorOffset).toBe(2);
+    expect(selection.focusNode).toBe(first);
+    expect(selection.focusOffset).toBe(1);
+  });
+
+  it("does not replay a selection on a different route", async () => {
+    const { editor, selection } = await openDraftSearch(8, 2);
+    const url = location.href;
+    try {
+      history.replaceState(null, "", "/chat/other");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(selection.anchorOffset).not.toBe(8);
+    } finally {
+      history.replaceState(null, "", url);
+    }
+  });
+
+  it.each(["edited", "replaced", "command"])(
+    "does not replay a draft selection after %s",
+    async (kind) => {
+      const { editor, selection, text } = await openDraftSearch(8, 2);
+      if (kind === "edited") text.textContent = "Other text";
+      if (kind === "replaced") editor.textContent = "Keep draft";
+      await userEvent.keyboard(kind === "command" ? "{Enter}" : "{Escape}");
+      await waitFor(() => expect(document.activeElement).toBe(editor));
+      expect(selection.anchorOffset).not.toBe(8);
+    },
+  );
+
+  it.each([{ isComposing: true }, { keyCode: 229 }])(
+    "leaves Ctrl+K with the composing editor for %o",
+    (ime) => {
+      zh(shell(<input data-part="composer-input" aria-label="Draft" />));
+      const editor = screen.getByLabelText("Draft");
+      expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true, ...ime })).toBe(true);
+      expect(screen.queryByRole("dialog")).toBeNull();
+    },
+  );
+
+  it("leaves Ctrl+K with the composer when the shell has no search", () => {
+    zh(
+      <AppShell sidebar={sidebar}>
+        <input data-part="composer-input" aria-label="Draft" />
+      </AppShell>,
+    );
+    const editor = screen.getByLabelText("Draft");
+    expect(fireEvent.keyDown(editor, { key: "k", ctrlKey: true })).toBe(true);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    { metaKey: true },
+    { ctrlKey: true, altKey: true },
+    { ctrlKey: true, shiftKey: true },
+    { ctrlKey: true, metaKey: true },
+  ])("keeps the editor's normal keydown order for K with %o", (modifiers) => {
+    zh(shell(<input data-part="composer-input" aria-label="Draft" />));
+    const editor = screen.getByLabelText("Draft");
+    const reachedEditor = vi.fn();
+    editor.addEventListener("keydown", reachedEditor);
+    fireEvent.keyDown(editor, { key: "k", ...modifiers });
+    expect(reachedEditor).toHaveBeenCalledOnce();
+  });
+
+  it("leaves Ctrl+K delivery intact for other fields and portalled editors", () => {
+    const reachedField = vi.fn();
+    zh(
+      shell(
+        <>
+          <input aria-label="Title" onKeyDown={reachedField} />
+          {createPortal(
+            <input aria-label="Draft" data-part="composer-input" onKeyDown={reachedField} />,
+            document.body,
+          )}
+        </>,
+      ),
+    );
+    fireEvent.keyDown(screen.getByLabelText("Title"), { key: "k", ctrlKey: true });
+    fireEvent.keyDown(screen.getByLabelText("Draft"), {
+      key: "k",
+      ctrlKey: true,
+    });
+    expect(reachedField).toHaveBeenCalledTimes(2);
   });
 
   it("keeps browser search in the sidebar across the medium and expanded boundary", async () => {

@@ -1,6 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
-import { useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 import { Kbd } from "../display/index";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
@@ -66,16 +66,7 @@ const filter = (_value: string, query: string, keywords?: string[]): number => {
   return commandScore({ label, search, description }, query);
 };
 
-export function CommandPalette({
-  open,
-  onOpenChange,
-  groups,
-  inline,
-  defaultSearch,
-  emptyText,
-  emptyAction,
-  notice,
-}: {
+type PaletteProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
   groups: CommandGroup[];
@@ -96,7 +87,53 @@ export function CommandPalette({
    * "no skills to invoke" guidance can stand together.
    */
   notice?: { text: string; action?: { label: string; href: string } };
-}) {
+};
+
+export function CommandPalette(props: PaletteProps) {
+  return <Palette {...props} />;
+}
+
+// Focus alone puts a contenteditable caret at the start. Keep the original DOM
+// endpoints (including backward selections and positions on either side of tokens).
+function rememberDraftSelection(shell: HTMLElement | null | undefined) {
+  const editor = document.activeElement;
+  if (!shell || !editor?.matches('[data-part="composer-input"]') || !shell.contains(editor)) return;
+  const selection = document.getSelection();
+  if (selection?.rangeCount !== 1) return;
+  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+  if (!anchorNode || !focusNode || !editor.contains(anchorNode) || !editor.contains(focusNode))
+    return;
+  const route = location.href;
+  let changed = false;
+  const observer = new MutationObserver(() => {
+    changed = true;
+  });
+  observer.observe(editor, { subtree: true, childList: true, characterData: true });
+  return (escaped: boolean) => {
+    const pending = observer.takeRecords().length;
+    observer.disconnect();
+    if (!escaped || changed || pending || location.href !== route) return;
+    if (editor !== document.activeElement || !shell.contains(editor)) return;
+    selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+  };
+}
+
+/** Only the app shell supplies a replacement for a search trigger lost on resize. */
+export function Palette({
+  open,
+  onOpenChange,
+  groups,
+  inline,
+  defaultSearch,
+  emptyText,
+  emptyAction,
+  notice,
+  escapeFallback,
+  draftShell,
+}: PaletteProps & { escapeFallback?: () => void; draftShell?: RefObject<HTMLDivElement | null> }) {
+  const restoreDraft = useRef<ReturnType<typeof rememberDraftSelection>>(undefined);
+  const fallback = useRef<(() => void) | undefined>(undefined);
+  const escaped = useRef(false);
   const t = useDesignT();
   const focusReturn = useFocusReturn();
   const body = (
@@ -124,8 +161,26 @@ export function CommandPalette({
           className="cb-palette"
           data-part="palette"
           aria-describedby={undefined}
-          onOpenAutoFocus={focusReturn.capture}
-          onCloseAutoFocus={focusReturn.restore}
+          onOpenAutoFocus={() => {
+            focusReturn.capture();
+            restoreDraft.current?.(false);
+            restoreDraft.current = rememberDraftSelection(draftShell?.current);
+            escaped.current = false;
+            fallback.current = escapeFallback;
+          }}
+          onEscapeKeyDown={() => {
+            escaped.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            focusReturn.restore(event);
+            restoreDraft.current?.(escaped.current);
+            restoreDraft.current = undefined;
+            if (escaped.current && fallback.current && document.activeElement === document.body) {
+              event.preventDefault();
+              fallback.current();
+            }
+            fallback.current = undefined;
+          }}
         >
           <RD.Title className="cb-sr-only">{t("palette.title")}</RD.Title>
           {body}

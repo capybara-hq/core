@@ -3,7 +3,8 @@
 // `shell=` state token and `chrome@1.setAppearance`; and the inset tokens of base.css.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -348,6 +349,61 @@ describe("the AppShell in a shell (after hydration)", () => {
       expect(document.querySelector(".cb-palette")).not.toBeNull();
     },
   );
+
+  it.each([
+    [840, 841, ".cb-band-search", '.cb-sidebar [data-part="search"]'],
+    [841, 840, '.cb-sidebar [data-part="search"]', ".cb-band-search"],
+    [600, 599, ".cb-band-search", ".cb-skip-link"],
+  ] as const)(
+    "returns palette focus after resizing from %i to %i",
+    async (from, to, start, end) => {
+      const media = matchMediaFor(from);
+      vi.stubGlobal("matchMedia", media.matchMedia);
+      install(fakeShell().shell);
+      runScript();
+      const { container } = render(
+        <DesignProvider locale="en">
+          <AppShell sidebar={sidebar} commands={[]} />
+        </DesignProvider>,
+      );
+      const trigger = container.querySelector<HTMLElement>(start);
+      if (!trigger) throw new Error("Missing search trigger");
+      trigger.focus();
+      await userEvent.keyboard("{Enter}test");
+      const field = document.querySelector<HTMLInputElement>("[cmdk-input]");
+      expect(field?.value).toBe("test");
+      act(() => media.resize(to));
+      // CSS hides the band without unmounting it. jsdom can still focus a hidden button.
+      if (trigger.isConnected) vi.spyOn(trigger, "focus").mockImplementation(() => {});
+      expect(document.activeElement).toBe(field);
+      const destination = container.querySelector<HTMLElement>(end);
+      if (!destination) throw new Error("Missing return target");
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(document.activeElement === destination).toBe(true));
+    },
+  );
+
+  it("preserves the page field that invoked the palette shortcut across a resize", async () => {
+    const media = matchMediaFor(841);
+    vi.stubGlobal("matchMedia", media.matchMedia);
+    install(fakeShell().shell);
+    runScript();
+    const { container } = render(
+      <DesignProvider locale="en">
+        <AppShell sidebar={sidebar} commands={[]}>
+          <input aria-label="Name" />
+        </AppShell>
+      </DesignProvider>,
+    );
+    const field = container.querySelector("main input");
+    if (!(field instanceof HTMLInputElement)) throw new Error("Missing page field");
+    field.focus();
+    await userEvent.keyboard("{Meta>}k{/Meta}");
+    expect(document.querySelector("[cmdk-input]")).toBe(document.activeElement);
+    act(() => media.resize(599));
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement === field).toBe(true));
+  });
 
   it("follows change: controls set to null remove the controls properties", () => {
     const f = fakeShell();
