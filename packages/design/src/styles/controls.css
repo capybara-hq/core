@@ -1381,6 +1381,10 @@ button.cb-tool-policy-title:focus-visible {
    (20 for the 52 high prominent one); an icon-only button stays a square of the control height.
    Text fields pad their text 12 from the border. */
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  button.cb-tool-policy-title {
+    min-inline-size: min(100%, var(--cb-touch-hit));
+    min-block-size: var(--cb-touch-hit);
+  }
   .cb-btn:not(.cb-icon-btn),
   .cb-btn[data-density="dense"]:not(.cb-icon-btn),
   .cb-chip,

@@ -799,6 +799,13 @@ a.cb-stat-card:focus-visible {
   font-size: var(--cb-type-metric-size);
   line-height: var(--cb-type-metric-line);
 }
+/* Metric annotations keep their desktop scale even on touch. */
+.cb-stat-value .cb-text[data-variant="small"] {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  text-wrap: balance;
+}
 .cb-stat-value[data-tone="warn"] {
   color: var(--cb-warn);
 }

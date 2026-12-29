@@ -883,7 +883,9 @@
 .cb-status-page[data-standalone] .cb-btn::after {
   content: "";
   position: absolute;
-  inset: -9px -1px;
+  inset: 50% 0 auto;
+  height: var(--cb-touch-hit);
+  transform: translateY(-50%);
 }
 /* Actions stacked full width on compact (responsive system spec §3.5): a StatusPage's actions one
    under another, an OnboardingPage step's action on its own line under the step's text. */
