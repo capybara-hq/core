@@ -132,6 +132,52 @@ export function orgAccentStylesheet(css: string, assets: ReadonlySet<string>): b
  * - `client.api_unsupported` (details `[{ apiVersion, supported }]`): the section's `apiVersion`
  *   is newer than the kernel's `CLIENT_API_VERSION` (the host could not run it).
  */
+function clientFileLimit(
+  key: string,
+  entry: string | undefined,
+  styles: readonly string[],
+): number {
+  if (key === entry) return CLIENT_LIMITS.entryBytes;
+  if (styles.includes(key)) return CLIENT_LIMITS.styleBytes;
+  return CLIENT_LIMITS.assetBytes;
+}
+
+function checkClientFile(
+  key: string,
+  section: PluginClientSection,
+  styles: readonly string[],
+  assetPaths: ReadonlySet<string>,
+  files: ReadonlyMap<string, Uint8Array>,
+  orgOwned: boolean,
+): CheckedClientFile {
+  const data = files.get(key.slice(2));
+  if (data === undefined) throw invalid(key, "the file is missing from the package");
+  const size = data.byteLength;
+  const limit = clientFileLimit(key, section.entry, styles);
+  if (size > limit) throw invalid(key, `the file is ${size} bytes; the limit is ${limit}`);
+  const integrity = sha384(data);
+  if (integrity !== section.integrity[key]) {
+    throw new ApiError(
+      "client.integrity_mismatch",
+      `The plugin's client file ${key} does not match the integrity recorded in its plugin.json`,
+      [{ file: key }],
+    );
+  }
+  if (styles.includes(key)) {
+    const css = utf8(data);
+    if (css === undefined) throw invalid(key, "the stylesheet is not valid UTF-8 text");
+    const problem = clientCssProblem(css, assetPaths);
+    if (problem !== undefined) throw invalid(key, problem);
+    if (orgOwned && !orgAccentStylesheet(css, assetPaths)) {
+      throw invalid(
+        key,
+        'an organization stylesheet may only set the background color or an asset image on [data-part="org-style-accent"]',
+      );
+    }
+  }
+  return { key, data, size, integrity };
+}
+
 export function checkClientFiles(
   section: PluginClientSection,
   files: ReadonlyMap<string, Uint8Array>,
@@ -142,8 +188,7 @@ export function checkClientFiles(
     throw invalid("plugin.json", sectionIssues[0] as string);
   }
   // validateClientSection requires a realm exactly when there is a browser entry
-  const realm = section.realm;
-  if (realm === "isolated" && !ISOLATED_CLIENT_REALM_AVAILABLE) {
+  if (section.realm === "isolated" && !ISOLATED_CLIENT_REALM_AVAILABLE) {
     throw invalid("plugin.json", "the isolated browser realm needs the remote-rendering host");
   }
   if (section.apiVersion > CLIENT_API_VERSION) {
@@ -178,38 +223,9 @@ export function checkClientFiles(
   const out: CheckedClientFile[] = [];
   let total = 0;
   for (const key of keys) {
-    const data = files.get(key.slice(2));
-    if (data === undefined) throw invalid(key, "the file is missing from the package");
-    const size = data.byteLength;
-    const limit =
-      key === section.entry
-        ? CLIENT_LIMITS.entryBytes
-        : styles.includes(key)
-          ? CLIENT_LIMITS.styleBytes
-          : CLIENT_LIMITS.assetBytes;
-    if (size > limit) throw invalid(key, `the file is ${size} bytes; the limit is ${limit}`);
-    total += size;
-    const integrity = sha384(data);
-    if (integrity !== section.integrity[key]) {
-      throw new ApiError(
-        "client.integrity_mismatch",
-        `The plugin's client file ${key} does not match the integrity recorded in its plugin.json`,
-        [{ file: key }],
-      );
-    }
-    if (styles.includes(key)) {
-      const css = utf8(data);
-      if (css === undefined) throw invalid(key, "the stylesheet is not valid UTF-8 text");
-      const problem = clientCssProblem(css, assetPaths);
-      if (problem !== undefined) throw invalid(key, problem);
-      if (orgOwned && !orgAccentStylesheet(css, assetPaths)) {
-        throw invalid(
-          key,
-          'an organization stylesheet may only set the background color or an asset image on [data-part="org-style-accent"]',
-        );
-      }
-    }
-    out.push({ key, data, size, integrity });
+    const checked = checkClientFile(key, section, styles, assetPaths, files, orgOwned);
+    total += checked.size;
+    out.push(checked);
   }
   if (total > CLIENT_LIMITS.totalBytes) {
     throw invalid(

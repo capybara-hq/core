@@ -37,7 +37,10 @@ function canonicalize(value: unknown, depth: number): unknown {
     return Object.fromEntries(
       Object.entries(value)
         .filter(([, part]) => part !== undefined)
-        .sort(([a], [b]) => (a === b ? 0 : a < b ? -1 : 1))
+        .sort(([a], [b]) => {
+          if (a === b) return 0;
+          return a < b ? -1 : 1;
+        })
         .map(([key, part]) => [key, canonicalize(part, depth + 1)]),
     );
   }

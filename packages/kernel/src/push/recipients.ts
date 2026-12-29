@@ -102,6 +102,82 @@ async function resolveInboxItem(
   };
 }
 
+async function approvalCandidates(
+  db: KernelSchemaDb,
+  orgId: string,
+  conversationId: string,
+  approvalId: unknown,
+): Promise<string[] | null> {
+  if (typeof approvalId !== "string") return null;
+  const approval = await db
+    .selectFrom("approvals")
+    .select(["run_id", "requested_for", "approver_role", "status"])
+    .where("id", "=", approvalId)
+    .where("org_id", "=", orgId)
+    .where("conversation_id", "=", conversationId)
+    .executeTakeFirst();
+  if (approval?.status !== "pending") return null;
+  if (approval.requested_for !== null) return [approval.requested_for];
+  const role = approval.approver_role as OrgRole | null;
+  if (role === null || !ORG_ROLES.includes(role)) return null;
+  // without its run the initiator is unknown, and only `canHandle` with it may decide
+  const initiator = await triggerAccountOf(db, approval.run_id);
+  if (initiator === null) return null;
+  const roles = ORG_ROLES.filter((r) => roleAtLeast(r, role));
+  const rows = await db
+    .selectFrom("memberships")
+    .select("account_id")
+    .where("org_id", "=", orgId)
+    .where("role", "in", roles)
+    .execute();
+  return rows.map((r) => r.account_id).filter((a) => a !== initiator);
+}
+
+async function resolveTriggerCandidates(
+  db: KernelSchemaDb,
+  orgId: string,
+  conversationId: string,
+  owner: string,
+  triggerText: string,
+  event: { payload: unknown; run_id: string | null },
+): Promise<string[] | null> {
+  const payload = event.payload as { approvalId?: unknown; questionId?: unknown };
+  switch (triggerText) {
+    case "approval":
+      return approvalCandidates(db, orgId, conversationId, payload.approvalId);
+    case "question": {
+      if (typeof payload.questionId !== "string") return null;
+      const question = await db
+        .selectFrom("questions")
+        .select(["run_id", "status"])
+        .where("id", "=", payload.questionId)
+        .where("org_id", "=", orgId)
+        .where("conversation_id", "=", conversationId)
+        .executeTakeFirst();
+      if (question?.status !== "pending") return null;
+      return optional(await triggerAccountOf(db, question.run_id));
+    }
+    case "connect":
+      return event.run_id === null ? [] : optional(await triggerAccountOf(db, event.run_id));
+    case "runFinished":
+    case "runFailed": {
+      if (event.run_id === null) return null;
+      const run = await db
+        .selectFrom("runs")
+        .select(["automation_run_id", "compact_origin"])
+        .where("id", "=", event.run_id)
+        .where("conversation_id", "=", conversationId)
+        .executeTakeFirst();
+      // an automation's run is pushed by the automation; an idle compaction ran after the person
+      // left and answered nobody (idle compaction spec §6): neither pushes a reply
+      if (!run || run.automation_run_id !== null || run.compact_origin === "idle") return null;
+      return [owner];
+    }
+    default:
+      return [owner];
+  }
+}
+
 async function resolveConversation(
   db: KernelSchemaDb,
   orgId: string,
@@ -151,73 +227,15 @@ async function resolveConversation(
     return null;
   }
   const owner = root?.account_id ?? conv.account_id;
-
-  const payload = event.payload as { approvalId?: unknown; questionId?: unknown };
-  let candidates: string[];
-  switch (trigger.text) {
-    case "approval": {
-      if (typeof payload.approvalId !== "string") return null;
-      const approval = await db
-        .selectFrom("approvals")
-        .select(["run_id", "requested_for", "approver_role", "status"])
-        .where("id", "=", payload.approvalId)
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .executeTakeFirst();
-      if (approval?.status !== "pending") return null;
-      if (approval.requested_for !== null) {
-        candidates = [approval.requested_for];
-        break;
-      }
-      const role = approval.approver_role as OrgRole | null;
-      if (role === null || !ORG_ROLES.includes(role)) return null;
-      // without its run the initiator is unknown, and only `canHandle` with it may decide
-      const initiator = await triggerAccountOf(db, approval.run_id);
-      if (initiator === null) return null;
-      const roles = ORG_ROLES.filter((r) => roleAtLeast(r, role));
-      const rows = await db
-        .selectFrom("memberships")
-        .select("account_id")
-        .where("org_id", "=", orgId)
-        .where("role", "in", roles)
-        .execute();
-      candidates = rows.map((r) => r.account_id).filter((a) => a !== initiator);
-      break;
-    }
-    case "question": {
-      if (typeof payload.questionId !== "string") return null;
-      const question = await db
-        .selectFrom("questions")
-        .select(["run_id", "status"])
-        .where("id", "=", payload.questionId)
-        .where("org_id", "=", orgId)
-        .where("conversation_id", "=", conversationId)
-        .executeTakeFirst();
-      if (question?.status !== "pending") return null;
-      candidates = optional(await triggerAccountOf(db, question.run_id));
-      break;
-    }
-    case "connect":
-      candidates = event.run_id === null ? [] : optional(await triggerAccountOf(db, event.run_id));
-      break;
-    case "runFinished":
-    case "runFailed": {
-      if (event.run_id === null) return null;
-      const run = await db
-        .selectFrom("runs")
-        .select(["automation_run_id", "compact_origin"])
-        .where("id", "=", event.run_id)
-        .where("conversation_id", "=", conversationId)
-        .executeTakeFirst();
-      // an automation's run is pushed by the automation; an idle compaction ran after the person
-      // left and answered nobody (idle compaction spec §6): neither pushes a reply
-      if (!run || run.automation_run_id !== null || run.compact_origin === "idle") return null;
-      candidates = [owner];
-      break;
-    }
-    default:
-      candidates = [owner];
-  }
+  const candidates = await resolveTriggerCandidates(
+    db,
+    orgId,
+    conversationId,
+    owner,
+    trigger.text,
+    event,
+  );
+  if (candidates === null) return null;
   const accountIds = await activeMembers(db, orgId, candidates);
   if (accountIds.length === 0) return null;
 

@@ -200,17 +200,11 @@ export class PlatformInboxService {
       ),
     ];
     // newest first; equal times by id (a stable order)
-    all.sort((a, b) =>
-      a.createdAt !== b.createdAt
-        ? a.createdAt < b.createdAt
-          ? 1
-          : -1
-        : a.id < b.id
-          ? -1
-          : a.id > b.id
-            ? 1
-            : 0,
-    );
+    all.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? -1 : 1;
+    });
     const byType: PlatformInboxCounts = {
       catalog_request: requestCount,
       permission_confirmation: pending.length,

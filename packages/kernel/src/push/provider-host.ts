@@ -86,7 +86,10 @@ export class PushProviderHost {
         }
       }),
     );
-    const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    const cmp = (a: string, b: string) => {
+      if (a < b) return -1;
+      return a > b ? 1 : 0;
+    };
     return [...byApp.keys()].sort(cmp).map((appId) => ({
       appId,
       providers: [...(byApp.get(appId) as Set<string>)].sort(cmp),

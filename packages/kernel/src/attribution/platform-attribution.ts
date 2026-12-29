@@ -223,16 +223,16 @@ export function effectiveAttribution(
   agent: AgentAttribution | undefined,
   link: string | null,
 ): RunAttribution {
-  const chosen =
-    agent !== undefined && agent.mode === "off"
-      ? { commit: "", pr: "", sessionUrl: false }
-      : agent !== undefined && agent.mode === "custom"
-        ? {
-            commit: agent.commit ?? platform.commit,
-            pr: agent.pr ?? platform.pr,
-            sessionUrl: agent.sessionUrl ?? platform.sessionUrl,
-          }
-        : platform;
+  let chosen: PlatformAttribution = platform;
+  if (agent?.mode === "off") {
+    chosen = { commit: "", pr: "", sessionUrl: false };
+  } else if (agent?.mode === "custom") {
+    chosen = {
+      commit: agent.commit ?? platform.commit,
+      pr: agent.pr ?? platform.pr,
+      sessionUrl: agent.sessionUrl ?? platform.sessionUrl,
+    };
+  }
   return {
     commit: chosen.commit,
     pr: chosen.pr,

@@ -179,14 +179,17 @@ export class InboxService {
           request: r,
         }),
       ),
-      ...attention.map(
-        ({ at, ...view }): InboxItem => ({
+      ...attention.map(({ at, ...view }): InboxItem => {
+        let suffix = "paused";
+        if (view.reason === "missing_grants") suffix = "grants";
+        else if (view.reason === "failed") suffix = "failed";
+        return {
           type: "automation_attention",
-          id: `${view.taskId}:${view.reason === "missing_grants" ? "grants" : view.reason === "failed" ? "failed" : "paused"}`,
+          id: `${view.taskId}:${suffix}`,
           createdAt: at.toISOString(),
           attention: view,
-        }),
-      ),
+        };
+      }),
       ...notices.map(
         (n): InboxItem => ({ type: n.kind, id: n.id, createdAt: n.createdAt, notice: n }),
       ),
@@ -201,17 +204,11 @@ export class InboxService {
       ),
     ];
     // newest first; the id orders items of the same moment (a stable result)
-    all.sort((a, b) =>
-      a.createdAt !== b.createdAt
-        ? a.createdAt < b.createdAt
-          ? 1
-          : -1
-        : a.id < b.id
-          ? -1
-          : a.id > b.id
-            ? 1
-            : 0,
-    );
+    all.sort((a, b) => {
+      if (a.createdAt !== b.createdAt) return a.createdAt < b.createdAt ? 1 : -1;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? -1 : 1;
+    });
     // each source has its own cap: one read in full counts as more waiting
     const full =
       approvals.length >= APPROVALS_LIST_MAX ||

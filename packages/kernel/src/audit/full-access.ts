@@ -170,15 +170,17 @@ async function insertRow(
     })
     .returning("id");
   const orgId = e.orgId;
-  const row =
-    orgId === undefined
-      ? // org-filter: deployment-wide audit events have no org and may originate inside an org call.
-        await asPlatform("Record an audit event without an org", () =>
-          query.executeTakeFirstOrThrow(),
-        )
-      : write === "copy"
-        ? await withOrgScope(orgId, () => query.executeTakeFirstOrThrow())
-        : await query.executeTakeFirstOrThrow();
+  let row: { id: number | string };
+  if (orgId === undefined) {
+    // org-filter: deployment-wide audit events have no org and may originate inside an org call.
+    row = await asPlatform("Record an audit event without an org", () =>
+      query.executeTakeFirstOrThrow(),
+    );
+  } else if (write === "copy") {
+    row = await withOrgScope(orgId, () => query.executeTakeFirstOrThrow());
+  } else {
+    row = await query.executeTakeFirstOrThrow();
+  }
   return String(row.id);
 }
 

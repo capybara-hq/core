@@ -211,10 +211,131 @@ function verify(bytes: Uint8Array, integrity: string, label: string): void {
   }
 }
 
+interface ResolvedTarball {
+  tarball: URL;
+  resolved: string;
+  integrity: string;
+  tarballHeaders: Record<string, string>;
+}
+
+function resolveDirectTarball(
+  cfg: NpmFetchConfig,
+  registry: URL,
+  authHeaders: Record<string, string>,
+  version: string | undefined,
+  tarballUrl: string,
+  expectedIntegrity: string | undefined,
+): ResolvedTarball {
+  if (expectedIntegrity === undefined) {
+    throw new NpmFetchError("a tarballUrl needs an expectedIntegrity to verify the download");
+  }
+  if (version === undefined || semver.valid(version) === null) {
+    throw new NpmFetchError("a tarballUrl needs an exact version");
+  }
+  let tarball: URL;
+  try {
+    tarball = new URL(tarballUrl);
+  } catch {
+    throw new NpmFetchError("the tarball URL is not a valid URL");
+  }
+  const insecureOk =
+    cfg.net.allowInsecureLoopback && tarball.protocol === "http:" && isLoopback(tarball.hostname);
+  if (tarball.protocol !== "https:" && !insecureOk) {
+    throw new NpmFetchError("the tarball URL must use https");
+  }
+  // the token goes only to the registry origin
+  const tarballHeaders = tarball.origin === registry.origin ? authHeaders : {};
+  return { tarball, resolved: version, integrity: expectedIntegrity, tarballHeaders };
+}
+
+function pickRegistryVersion(
+  versions: Record<string, { dist?: { tarball?: unknown; integrity?: unknown } }>,
+  tags: Record<string, unknown>,
+  want: string,
+): string | undefined {
+  if (Object.hasOwn(versions, want) && semver.valid(want) !== null) return want;
+  if (TAG_RE.test(want) && typeof tags[want] === "string" && semver.valid(want) === null) {
+    return tags[want] as string;
+  }
+  if (semver.validRange(want) !== null) {
+    return (
+      semver.maxSatisfying(
+        Object.keys(versions).filter((v) => semver.valid(v) !== null),
+        want,
+      ) ?? undefined
+    );
+  }
+  return undefined;
+}
+
+async function resolveRegistryTarball(
+  cfg: NpmFetchConfig,
+  registry: URL,
+  authHeaders: Record<string, string>,
+  name: string,
+  version: string | undefined,
+  signal: AbortSignal,
+  expectedIntegrity: string | undefined,
+): Promise<ResolvedTarball> {
+  // Encode `/` in scoped package names as %2f per npm client conventions
+  const docUrl = new URL(name.replace("/", "%2f"), registry);
+  const res = await npmGet(
+    cfg,
+    docUrl,
+    { ...authHeaders, accept: "application/json" },
+    signal,
+    "npm registry",
+  );
+  const raw = await readBody(
+    res,
+    MAX_METADATA_BYTES,
+    () => new NpmFetchError("the npm package metadata is too large"),
+    "npm package metadata",
+  );
+  let doc: {
+    "dist-tags"?: Record<string, unknown>;
+    versions?: Record<string, { dist?: { tarball?: unknown; integrity?: unknown } }>;
+  };
+  try {
+    doc = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw new NpmFetchError("the npm package metadata is not valid JSON");
+  }
+  const versions = doc.versions && typeof doc.versions === "object" ? doc.versions : {};
+  const tags = doc["dist-tags"] && typeof doc["dist-tags"] === "object" ? doc["dist-tags"] : {};
+  const want = version ?? "latest";
+  const picked = pickRegistryVersion(versions, tags, want);
+  const entry =
+    picked !== undefined && Object.hasOwn(versions, picked) ? versions[picked] : undefined;
+  if (picked === undefined || !entry) {
+    throw new NpmFetchError(`npm package ${name} has no version matching "${want}"`);
+  }
+  const dist = entry.dist ?? {};
+  if (typeof dist.tarball !== "string") {
+    throw new NpmFetchError(`npm package ${name}@${picked} has no tarball`);
+  }
+  let tarball: URL;
+  try {
+    tarball = new URL(dist.tarball);
+  } catch {
+    throw new NpmFetchError(`npm package ${name}@${picked} has an invalid tarball URL`);
+  }
+  if (tarball.origin !== registry.origin) {
+    throw new NpmFetchError(
+      `the tarball of ${name}@${picked} is not on the registry origin ${registry.origin}`,
+    );
+  }
+  let integrity: string;
+  if (expectedIntegrity !== undefined) integrity = expectedIntegrity;
+  else if (typeof dist.integrity === "string") integrity = dist.integrity;
+  else throw new NpmFetchError(`npm package ${name}@${picked} has no integrity to verify`);
+  return { tarball, resolved: picked, integrity, tarballHeaders: authHeaders };
+}
+
 /**
- * 下载 `name@version`（`version` 可以是精确版本、dist-tag 或范围，缺省 `latest`），返回 tgz 字节、解析出的版本与
- * 实际校验所用的 integrity。失败抛 {@link NpmFetchError}（含 {@link IntegrityMismatchError}）或
- * {@link PackageTooLargeError}。
+ * Downloads `name@version` (exact version, dist-tag, or range; defaults to `latest`) and returns
+ * the tgz bytes, resolved version, and verified integrity. Throws {@link NpmFetchError} (including
+ * {@link IntegrityMismatchError}) or {@link PackageTooLargeError} on failure.
  */
 export async function fetchNpmPackage(
   cfg: NpmFetchConfig,
@@ -231,94 +352,25 @@ export async function fetchNpmPackage(
     cfg.token !== undefined ? { authorization: `Bearer ${cfg.token}` } : {};
   const tooLarge = () => new PackageTooLargeError(cfg.maxBytes);
 
-  let tarball: URL;
-  let resolved: string;
-  let integrity: string;
-  let tarballHeaders: Record<string, string> = authHeaders;
-  if (opts.tarballUrl !== undefined) {
-    if (opts.expectedIntegrity === undefined) {
-      throw new NpmFetchError("a tarballUrl needs an expectedIntegrity to verify the download");
-    }
-    if (version === undefined || semver.valid(version) === null) {
-      throw new NpmFetchError("a tarballUrl needs an exact version");
-    }
-    try {
-      tarball = new URL(opts.tarballUrl);
-    } catch {
-      throw new NpmFetchError("the tarball URL is not a valid URL");
-    }
-    const insecureOk =
-      cfg.net.allowInsecureLoopback && tarball.protocol === "http:" && isLoopback(tarball.hostname);
-    if (tarball.protocol !== "https:" && !insecureOk) {
-      throw new NpmFetchError("the tarball URL must use https");
-    }
-    // the token goes only to the registry origin
-    if (tarball.origin !== registry.origin) tarballHeaders = {};
-    resolved = version;
-    integrity = opts.expectedIntegrity;
-  } else {
-    // scope 包名里的 `/` 按 npm 客户端的写法编码为 %2f
-    const docUrl = new URL(name.replace("/", "%2f"), registry);
-    const res = await npmGet(
-      cfg,
-      docUrl,
-      { ...authHeaders, accept: "application/json" },
-      signal,
-      "npm registry",
-    );
-    const raw = await readBody(
-      res,
-      MAX_METADATA_BYTES,
-      () => new NpmFetchError("the npm package metadata is too large"),
-      "npm package metadata",
-    );
-    let doc: {
-      "dist-tags"?: Record<string, unknown>;
-      versions?: Record<string, { dist?: { tarball?: unknown; integrity?: unknown } }>;
-    };
-    try {
-      doc = JSON.parse(raw.toString("utf8"));
-    } catch {
-      throw new NpmFetchError("the npm package metadata is not valid JSON");
-    }
-    const versions = doc.versions && typeof doc.versions === "object" ? doc.versions : {};
-    const tags = doc["dist-tags"] && typeof doc["dist-tags"] === "object" ? doc["dist-tags"] : {};
-    const want = version ?? "latest";
-    let picked: string | undefined;
-    if (Object.hasOwn(versions, want) && semver.valid(want) !== null) picked = want;
-    else if (TAG_RE.test(want) && typeof tags[want] === "string" && semver.valid(want) === null) {
-      picked = tags[want] as string;
-    } else if (semver.validRange(want) !== null) {
-      picked =
-        semver.maxSatisfying(
-          Object.keys(versions).filter((v) => semver.valid(v) !== null),
-          want,
-        ) ?? undefined;
-    }
-    const entry =
-      picked !== undefined && Object.hasOwn(versions, picked) ? versions[picked] : undefined;
-    if (picked === undefined || !entry) {
-      throw new NpmFetchError(`npm package ${name} has no version matching "${want}"`);
-    }
-    const dist = entry.dist ?? {};
-    if (typeof dist.tarball !== "string") {
-      throw new NpmFetchError(`npm package ${name}@${picked} has no tarball`);
-    }
-    try {
-      tarball = new URL(dist.tarball);
-    } catch {
-      throw new NpmFetchError(`npm package ${name}@${picked} has an invalid tarball URL`);
-    }
-    if (tarball.origin !== registry.origin) {
-      throw new NpmFetchError(
-        `the tarball of ${name}@${picked} is not on the registry origin ${registry.origin}`,
-      );
-    }
-    if (opts.expectedIntegrity !== undefined) integrity = opts.expectedIntegrity;
-    else if (typeof dist.integrity === "string") integrity = dist.integrity;
-    else throw new NpmFetchError(`npm package ${name}@${picked} has no integrity to verify`);
-    resolved = picked;
-  }
+  const { tarball, resolved, integrity, tarballHeaders } =
+    opts.tarballUrl !== undefined
+      ? resolveDirectTarball(
+          cfg,
+          registry,
+          authHeaders,
+          version,
+          opts.tarballUrl,
+          opts.expectedIntegrity,
+        )
+      : await resolveRegistryTarball(
+          cfg,
+          registry,
+          authHeaders,
+          name,
+          version,
+          signal,
+          opts.expectedIntegrity,
+        );
 
   const res = await npmGet(cfg, tarball, tarballHeaders, signal, "package tarball");
   const bytes = await readBody(res, cfg.maxBytes, tooLarge, "package tarball");

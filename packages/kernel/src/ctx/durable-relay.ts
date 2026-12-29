@@ -93,8 +93,8 @@ export class ExtensionEffectRelay {
     await this.keys.retireUnused();
   }
 
-  async relayOnce(signal?: AbortSignal): Promise<void> {
-    const tables = await asPlatform("Find provisioned extension handoff tables", async () => {
+  private async listHandoffTables() {
+    return asPlatform("Find provisioned extension handoff tables", async () => {
       // During a rolling upgrade an older provisioner can still create a table without recording it.
       await sql`
         insert into capybara.extension_handoff_tables (schema_name)
@@ -109,6 +109,11 @@ export class ExtensionEffectRelay {
         .select(["schema_name", "handoff_oid", "handoff_owner"])
         .execute();
     });
+  }
+
+  private createRingLoader(): (
+    row: HandoffRow,
+  ) => ReturnType<ExtensionEffectKeys["forVerification"]> {
     let loaded: ReturnType<ExtensionEffectKeys["forVerification"]> | undefined;
     let loadedAt = 0;
     let refreshed = false;
@@ -116,7 +121,7 @@ export class ExtensionEffectRelay {
       loadedAt = Date.now();
       return this.keys.forVerification();
     };
-    const ring = async (row: HandoffRow) => {
+    return async (row: HandoffRow) => {
       loaded ??= load();
       let keys = await loaded;
       const keyId = row.envelope?.keyId;
@@ -133,6 +138,87 @@ export class ExtensionEffectRelay {
       }
       return keys;
     };
+  }
+
+  private async handleRelayError(
+    error: unknown,
+    plugin: string,
+    schema: string,
+    oid: string | null,
+    owner: string | null,
+  ): Promise<void> {
+    const failure = classifyEffectFailure(error);
+    if (failure.code !== "handoff_missing" && failure.code !== "handoff_foreign") {
+      this.log.warn("Extension handoff relay failed", { plugin, code: failure.code });
+      return;
+    }
+    const status = await this.handoffStatus(plugin, schema, oid, owner);
+    if (status === "changed") return;
+    if (status === "unready") {
+      // Clear a previous fault when the login is disabled or no longer ready.
+      await this.handoffHealth(schema, plugin, null);
+      return;
+    }
+    if (await this.handoffHealth(schema, plugin, failure.code)) {
+      this.log.error("Extension handoff health fault", {
+        plugin,
+        code: failure.code,
+        message: failure.message,
+      });
+    }
+    // the reconcile restores the provisioned table (once per generation)
+    if (await this.dbLogins.oweHandoffRepair(plugin)) {
+      this.log.warn("Extension handoff repair owed", { plugin, code: failure.code });
+    }
+  }
+
+  private async relayPluginTable(
+    plugin: string,
+    schema: string,
+    oid: string | null,
+    owner: string | null,
+    ring: (row: HandoffRow) => ReturnType<ExtensionEffectKeys["forVerification"]>,
+    active: AbortSignal,
+  ): Promise<void> {
+    try {
+      const {
+        rows: [table],
+      } = await sql<{ present: boolean }>`
+        select pg_catalog.to_regclass(${handoffTable(plugin)}) is not null as present
+      `.execute(this.db.db);
+      if (!table?.present)
+        throw new ExtensionEffectFailure(
+          "handoff_missing",
+          "The extension handoff table is missing",
+        );
+      const identity = this.identity.login(plugin);
+      // Every claim is checked against the relation the reconcile recorded: its OID and its
+      // owner; an unrecorded one (not provisioned yet) claims nothing either
+      if (oid === null || owner === null) {
+        throw new ExtensionEffectFailure(
+          "handoff_foreign",
+          "The extension handoff table is not recorded as provisioned",
+        );
+      }
+      const guard: HandoffGuard = {
+        login: identity.login,
+        expected: { oid: String(oid), owner: String(owner) },
+      };
+      await asPlatform("Relay extension handoffs and their outbox references", async () => {
+        await this.redrive(plugin, guard, ring, active);
+        await this.ingest(plugin, guard, ring, active);
+        await this.cleanup(plugin, guard, ring, active);
+      });
+      if (!active.aborted) await this.handoffHealth(schema, plugin, null);
+    } catch (error) {
+      if (active.aborted) return;
+      await this.handleRelayError(error, plugin, schema, oid, owner);
+    }
+  }
+
+  async relayOnce(signal?: AbortSignal): Promise<void> {
+    const tables = await this.listHandoffTables();
+    const ring = this.createRingLoader();
     for (const { schema_name: schema, handoff_oid: oid, handoff_owner: owner } of tables) {
       if (signal?.aborted) return;
       const plugin = schema.slice("plugin_".length).replaceAll("_", "-");
@@ -146,60 +232,7 @@ export class ExtensionEffectRelay {
       const link = signal ? linkSignals([lease.lost, signal]) : undefined;
       const active = link?.signal ?? lease.lost;
       try {
-        const {
-          rows: [table],
-        } = await sql<{ present: boolean }>`
-          select pg_catalog.to_regclass(${handoffTable(plugin)}) is not null as present
-        `.execute(this.db.db);
-        if (!table?.present)
-          throw new ExtensionEffectFailure(
-            "handoff_missing",
-            "The extension handoff table is missing",
-          );
-        const identity = this.identity.login(plugin);
-        // Every claim is checked against the relation the reconcile recorded: its OID and its
-        // owner; an unrecorded one (not provisioned yet) claims nothing either
-        if (oid === null || owner === null) {
-          throw new ExtensionEffectFailure(
-            "handoff_foreign",
-            "The extension handoff table is not recorded as provisioned",
-          );
-        }
-        const guard: HandoffGuard = {
-          login: identity.login,
-          expected: { oid: String(oid), owner: String(owner) },
-        };
-        await asPlatform("Relay extension handoffs and their outbox references", async () => {
-          await this.redrive(plugin, guard, ring, active);
-          await this.ingest(plugin, guard, ring, active);
-          await this.cleanup(plugin, guard, ring, active);
-        });
-        if (!active.aborted) await this.handoffHealth(schema, plugin, null);
-      } catch (error) {
-        if (active.aborted) continue;
-        const failure = classifyEffectFailure(error);
-        if (failure.code === "handoff_missing" || failure.code === "handoff_foreign") {
-          const status = await this.handoffStatus(plugin, schema, oid, owner);
-          if (status === "changed") continue;
-          if (status === "unready") {
-            // Clear a previous fault when the login is disabled or no longer ready.
-            await this.handoffHealth(schema, plugin, null);
-            continue;
-          }
-          if (await this.handoffHealth(schema, plugin, failure.code)) {
-            this.log.error("Extension handoff health fault", {
-              plugin,
-              code: failure.code,
-              message: failure.message,
-            });
-          }
-          // the reconcile restores the provisioned table (once per generation)
-          if (await this.dbLogins.oweHandoffRepair(plugin)) {
-            this.log.warn("Extension handoff repair owed", { plugin, code: failure.code });
-          }
-        } else {
-          this.log.warn("Extension handoff relay failed", { plugin, code: failure.code });
-        }
+        await this.relayPluginTable(plugin, schema, oid, owner, ring, active);
       } finally {
         link?.dispose();
         await lease.release();
@@ -310,6 +343,61 @@ export class ExtensionEffectRelay {
     }
   }
 
+  private async handleIngestFailure(
+    error: unknown,
+    plugin: string,
+    guard: HandoffGuard,
+    row: HandoffRow,
+    verified: boolean,
+    orgId: string | undefined,
+    parks: number,
+  ): Promise<{ settle: boolean; parked: boolean }> {
+    if (error instanceof ExtensionEnvelopeClockSkew) return { settle: false, parked: false };
+    if (
+      !verified &&
+      !(error instanceof InvalidExtensionEnvelope || error instanceof ExtensionEffectFailure)
+    )
+      throw error;
+    const failure = classifyEffectFailure(error);
+    const reason = effectFailureMessage(failure);
+    // A grant the kernel cannot confirm (an epoch or grant read outage) is the kernel's
+    // failure, not the effect's: it spends no attempt and is retried at a fixed interval
+    // until UNCONFIRMED_LIMIT_MS after staging, then parked like an exhausted effect
+    const unconfirmed = verified && failure.code === "grant_unconfirmed";
+    const retry = unconfirmed
+      ? () => deferHandoff(this.db.pool, plugin, guard, row, reason, UNCONFIRMED_RETRY_SECONDS)
+      : () => retryHandoff(this.db.pool, plugin, guard, row, reason);
+    const owedLonger = unconfirmed
+      ? this.now() - row.created_at.getTime() < UNCONFIRMED_LIMIT_MS
+      : verified && row.attempts < LAST_RETRY;
+    if (owedLonger || parks >= PARK_BUDGET) {
+      await retry();
+      return { settle: false, parked: false };
+    }
+    const reference = handoffReference(plugin, row);
+    const org = verified ? orgId : undefined;
+    const jobId = `extension-handoff-${effectHash([plugin, row.id])}`;
+    if (!(await this.effects.park(org, jobId, reference, reason, row.attempts + 1))) {
+      await retry();
+      return { settle: false, parked: false };
+    }
+    let parkReason: "grant_unconfirmed" | "exhausted" | "invalid" = "invalid";
+    if (unconfirmed) parkReason = "grant_unconfirmed";
+    else if (verified) parkReason = "exhausted";
+    recordEffectParked(parkReason);
+    if (unconfirmed) {
+      this.log.error("Extension effect parked: its grant stayed unconfirmed", {
+        plugin,
+        code: failure.code,
+      });
+    }
+    if (verified) {
+      await markHandoffParked(this.db.pool, plugin, guard, row.id, reason);
+      return { settle: false, parked: true };
+    }
+    return { settle: true, parked: true };
+  }
+
   private async ingest(
     plugin: string,
     guard: HandoffGuard,
@@ -322,7 +410,6 @@ export class ExtensionEffectRelay {
       if (signal.aborted) return;
       let body: Awaited<ReturnType<ExtensionEffects["verify"]>> | undefined;
       let verified = false;
-      let failure: ExtensionEffectFailure;
       try {
         body = await this.effects.verify(row.envelope, await ring(row));
         if (body.plugin !== plugin) {
@@ -335,47 +422,17 @@ export class ExtensionEffectRelay {
         const effect = body;
         await withOrgScope(effect.orgId, () => this.effects.deliver(effect));
       } catch (error) {
-        if (error instanceof ExtensionEnvelopeClockSkew) continue;
-        if (
-          !verified &&
-          !(error instanceof InvalidExtensionEnvelope || error instanceof ExtensionEffectFailure)
-        )
-          throw error;
-        failure = classifyEffectFailure(error);
-        const reason = effectFailureMessage(failure);
-        // A grant the kernel cannot confirm (an epoch or grant read outage) is the kernel's
-        // failure, not the effect's: it spends no attempt and is retried at a fixed interval
-        // until UNCONFIRMED_LIMIT_MS after staging, then parked like an exhausted effect
-        const unconfirmed = verified && failure.code === "grant_unconfirmed";
-        const retry = unconfirmed
-          ? () => deferHandoff(this.db.pool, plugin, guard, row, reason, UNCONFIRMED_RETRY_SECONDS)
-          : () => retryHandoff(this.db.pool, plugin, guard, row, reason);
-        const owedLonger = unconfirmed
-          ? this.now() - row.created_at.getTime() < UNCONFIRMED_LIMIT_MS
-          : verified && row.attempts < LAST_RETRY;
-        if (owedLonger || parks >= PARK_BUDGET) {
-          await retry();
-          continue;
-        }
-        const reference = handoffReference(plugin, row);
-        const org = verified ? body?.orgId : undefined;
-        const jobId = `extension-handoff-${effectHash([plugin, row.id])}`;
-        if (!(await this.effects.park(org, jobId, reference, reason, row.attempts + 1))) {
-          await retry();
-          continue;
-        }
-        parks++;
-        recordEffectParked(unconfirmed ? "grant_unconfirmed" : verified ? "exhausted" : "invalid");
-        if (unconfirmed) {
-          this.log.error("Extension effect parked: its grant stayed unconfirmed", {
-            plugin,
-            code: failure.code,
-          });
-        }
-        if (verified) {
-          await markHandoffParked(this.db.pool, plugin, guard, row.id, reason);
-          continue;
-        }
+        const outcome = await this.handleIngestFailure(
+          error,
+          plugin,
+          guard,
+          row,
+          verified,
+          body?.orgId,
+          parks,
+        );
+        if (outcome.parked) parks++;
+        if (!outcome.settle) continue;
       }
       await settleHandoff(this.db.pool, plugin, guard, row.id);
     }

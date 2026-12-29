@@ -17,11 +17,68 @@ export type SqlStatement = {
   quoted: string[];
 };
 
+interface ScanResult {
+  next: number;
+  lines: number;
+  content?: string;
+}
+
+function scanBlockComment(src: string, start: number): ScanResult {
+  let depth = 1;
+  let i = start + 2;
+  let lines = 0;
+  while (i < src.length && depth > 0) {
+    if (src.startsWith("/*", i)) {
+      depth++;
+      i += 2;
+    } else if (src.startsWith("*/", i)) {
+      depth--;
+      i += 2;
+    } else {
+      if (src[i] === "\n") lines++;
+      i++;
+    }
+  }
+  return { next: i, lines };
+}
+
+function scanQuoted(src: string, start: number, quote: "'" | '"'): ScanResult {
+  let i = start + 1;
+  let lines = 0;
+  const from = i;
+  while (i < src.length) {
+    if (src[i] === quote && src[i + 1] === quote) i += 2;
+    else if (src[i] === quote) break;
+    else {
+      if (src[i] === "\n") lines++;
+      i++;
+    }
+  }
+  const content = src.slice(from, Math.min(i, src.length));
+  return { next: i + 1, lines, content };
+}
+
+function scanDollarQuoted(src: string, start: number): ScanResult | undefined {
+  const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(start));
+  if (!m) return undefined;
+  const tag = m[0];
+  const end = src.indexOf(tag, start + tag.length);
+  const stop = end === -1 ? src.length : end + tag.length;
+  let lines = 0;
+  for (let k = start; k < stop; k++) if (src[k] === "\n") lines++;
+  return {
+    next: stop,
+    lines,
+    content: src.slice(start + tag.length, end === -1 ? src.length : end),
+  };
+}
+
 /**
- * 把 SQL 切成语句。忽略 `--` 行注释、块注释、单引号字符串（含 '' 转义）与美元引用字符串
- * 中的 `;` 和关键字：注释被丢弃，字符串/美元引用/双引号标识符内容被抹成空串（美元引用原文另存于 `bodies`，
- * 双引号标识符另存于 `quoted`）。
- * line 为语句首个 token 的 1 基行号。
+ * Splits SQL into statements. Ignores `;` and keywords inside `--` line comments, block comments,
+ * single-quoted strings (including `''` escapes), and dollar-quoted strings: comments are dropped,
+ * and string / dollar-quote / double-quoted identifier contents are blanked out (dollar-quote
+ * bodies are saved in `bodies`, and double-quoted identifiers in `quoted`).
+ * `line` is the 1-based line number of the statement's first token.
  */
 export function splitSqlStatements(src: string): SqlStatement[] {
   const out: SqlStatement[] = [];
@@ -63,65 +120,36 @@ export function splitSqlStatements(src: string): SqlStatement[] {
       continue;
     }
     if (two === "/*") {
-      let depth = 1;
-      i += 2;
-      while (i < src.length && depth > 0) {
-        if (src.startsWith("/*", i)) {
-          depth++;
-          i += 2;
-        } else if (src.startsWith("*/", i)) {
-          depth--;
-          i += 2;
-        } else {
-          if (src[i] === "\n") line++;
-          i++;
-        }
-      }
+      const scan = scanBlockComment(src, i);
+      line += scan.lines;
+      i = scan.next;
       push(" ");
       continue;
     }
     if (c === "'") {
       push("'");
-      i++;
-      while (i < src.length) {
-        if (src[i] === "'" && src[i + 1] === "'") i += 2;
-        else if (src[i] === "'") break;
-        else {
-          if (src[i] === "\n") line++;
-          i++;
-        }
-      }
-      i++;
+      const scan = scanQuoted(src, i, "'");
+      line += scan.lines;
+      i = scan.next;
       push("'");
       continue;
     }
     if (c === '"') {
       push('"');
-      i++;
-      const from = i;
-      while (i < src.length) {
-        if (src[i] === '"' && src[i + 1] === '"') i += 2;
-        else if (src[i] === '"') break;
-        else {
-          if (src[i] === "\n") line++;
-          i++;
-        }
-      }
-      quoted.push(src.slice(from, Math.min(i, src.length)).replaceAll('""', '"'));
-      i++;
+      const scan = scanQuoted(src, i, '"');
+      quoted.push((scan.content ?? "").replaceAll('""', '"'));
+      line += scan.lines;
+      i = scan.next;
       push('"');
       continue;
     }
     if (c === "$") {
-      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(src.slice(i));
-      if (m) {
-        const tag = m[0];
-        const end = src.indexOf(tag, i + tag.length);
-        const stop = end === -1 ? src.length : end + tag.length;
+      const scan = scanDollarQuoted(src, i);
+      if (scan) {
         push("$$");
-        bodies.push(src.slice(i + tag.length, end === -1 ? src.length : end));
-        for (let k = i; k < stop; k++) if (src[k] === "\n") line++;
-        i = stop;
+        bodies.push(scan.content ?? "");
+        line += scan.lines;
+        i = scan.next;
         continue;
       }
     }

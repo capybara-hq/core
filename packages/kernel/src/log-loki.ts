@@ -113,7 +113,11 @@ export function createLokiStream(opts: LokiOptions): LokiStream {
         report(`${lost} log records for Loki at ${url.origin} were dropped: the buffer was full`);
       }
     } catch (e) {
-      note(e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message) : "error");
+      let reason = "error";
+      if (e instanceof Error) {
+        reason = e.cause instanceof Error ? e.cause.message : e.message;
+      }
+      note(reason);
     }
   };
 

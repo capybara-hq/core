@@ -101,6 +101,68 @@ function decodeStrict(s: string): Buffer | null {
  * the share scope. `skillFile` (a skill file's previewer, skill file browser spec) only in the org
  * scope and never with `conversationId`, `agentId` or `fileId`.
  */
+function parsePlatformClaims(
+  c: Record<string, unknown>,
+  plugin: string,
+  accountId: string,
+  contribution: string,
+  exp: number,
+): EmbedClaims | null {
+  if (c.orgId !== undefined || c.role !== "superAdmin") return null;
+  if (
+    c.conversationId !== undefined ||
+    c.agentId !== undefined ||
+    c.fileId !== undefined ||
+    c.skillFile !== undefined
+  ) {
+    return null;
+  }
+  return {
+    plugin,
+    scope: "platform",
+    accountId,
+    role: "superAdmin",
+    contribution,
+    exp,
+  };
+}
+
+function parseOrgClaims(
+  c: Record<string, unknown>,
+  plugin: string,
+  accountId: string,
+  contribution: string,
+  exp: number,
+): OrgEmbedClaims | null {
+  if (c.scope !== "org" || !isId(c.orgId) || !ROLES.has(c.role)) return null;
+  if (c.conversationId !== undefined && !isId(c.conversationId)) return null;
+  if (c.agentId !== undefined && (!isId(c.agentId) || c.conversationId !== undefined)) return null;
+  // a file of the conversation, or without one a library file of the account's own
+  if (c.fileId !== undefined && (!isId(c.fileId) || c.agentId !== undefined)) return null;
+  let skillFile: OrgEmbedClaims["skillFile"];
+  if (c.skillFile !== undefined) {
+    if (c.conversationId !== undefined || c.agentId !== undefined || c.fileId !== undefined) {
+      return null;
+    }
+    skillFile = parseSkillFile(c.skillFile) ?? undefined;
+    if (skillFile === undefined) return null;
+  }
+  return {
+    plugin,
+    scope: "org",
+    orgId: c.orgId,
+    accountId,
+    role: c.role as OrgEmbedClaims["role"],
+    ...(typeof c.viewerBinding === "string" && { viewerBinding: c.viewerBinding }),
+    ...(c.conversationId !== undefined && { conversationId: c.conversationId }),
+    ...(c.agentId !== undefined && { agentId: c.agentId }),
+    ...(c.fileId !== undefined && { fileId: c.fileId }),
+    ...(skillFile !== undefined && { skillFile }),
+    contribution,
+    exp,
+  };
+}
+
 function parseClaims(v: unknown): EmbedClaims | null {
   if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
   const c = v as Record<string, unknown>;
@@ -123,52 +185,9 @@ function parseClaims(v: unknown): EmbedClaims | null {
   if (c.shareId !== undefined || c.generation !== undefined) return null;
   if (!isId(c.accountId)) return null;
   if (c.scope === "platform") {
-    if (c.orgId !== undefined || c.role !== "superAdmin") return null;
-    if (
-      c.conversationId !== undefined ||
-      c.agentId !== undefined ||
-      c.fileId !== undefined ||
-      c.skillFile !== undefined
-    ) {
-      return null;
-    }
-    return {
-      plugin: c.plugin,
-      scope: "platform",
-      accountId: c.accountId,
-      role: "superAdmin",
-      contribution: c.contribution,
-      exp: c.exp,
-    };
+    return parsePlatformClaims(c, c.plugin, c.accountId, c.contribution, c.exp);
   }
-  if (c.scope !== "org" || !isId(c.orgId) || !ROLES.has(c.role)) return null;
-
-  if (c.conversationId !== undefined && !isId(c.conversationId)) return null;
-  if (c.agentId !== undefined && (!isId(c.agentId) || c.conversationId !== undefined)) return null;
-  // a file of the conversation, or without one a library file of the account's own
-  if (c.fileId !== undefined && (!isId(c.fileId) || c.agentId !== undefined)) return null;
-  let skillFile: OrgEmbedClaims["skillFile"];
-  if (c.skillFile !== undefined) {
-    if (c.conversationId !== undefined || c.agentId !== undefined || c.fileId !== undefined) {
-      return null;
-    }
-    skillFile = parseSkillFile(c.skillFile) ?? undefined;
-    if (skillFile === undefined) return null;
-  }
-  return {
-    plugin: c.plugin,
-    scope: "org",
-    orgId: c.orgId,
-    accountId: c.accountId,
-    role: c.role as OrgEmbedClaims["role"],
-    ...(c.viewerBinding !== undefined && { viewerBinding: c.viewerBinding }),
-    ...(c.conversationId !== undefined && { conversationId: c.conversationId }),
-    ...(c.agentId !== undefined && { agentId: c.agentId }),
-    ...(c.fileId !== undefined && { fileId: c.fileId }),
-    ...(skillFile !== undefined && { skillFile }),
-    contribution: c.contribution,
-    exp: c.exp,
-  };
+  return parseOrgClaims(c, c.plugin, c.accountId, c.contribution, c.exp);
 }
 
 /**
