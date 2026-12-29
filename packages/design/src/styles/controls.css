@@ -1171,7 +1171,10 @@ button.cb-tool-policy-title:focus-visible {
   display: block;
   margin-top: var(--cb-space-1);
   color: var(--cb-ink);
-  font: var(--cb-type-body-size) / var(--cb-type-body-line) var(--cb-font-code);
+  font-family: var(--cb-font-code);
+  font-size: var(--cb-type-body-size);
+  font-weight: 400;
+  line-height: var(--cb-type-body-line);
 }
 .cb-tool-policy-info p {
   margin: var(--cb-space-2) 0 0;
