@@ -158,6 +158,9 @@ import type { KernelSchemaDb } from "../db/kernel-schema.js";
 // Both cascade with their conversation and have org cleanup rules. Account
 // erasure and residual checks cover a previous owner's slots independently.
 // A slot referencing a device in another org blocks that device's erasure.
+// 0317 restart rows pin the enrollment and carry its exact owner, without raw proofs.
+// Erase leaves first under org, personal-device and historical-enrollment fences.
+// Committed delivery blocks evidence disposal until the journal finish is recorded.
 // The fingerprint includes relation/column identities and ordered PK, UNIQUE and inbound/outbound FK
 // columns and actions, including FKs from outside the kernel schema.
 export async function orgCatalogDrift(db: KernelSchemaDb): Promise<string | undefined> {
@@ -189,5 +192,5 @@ WITH catalog AS (
 SELECT md5(string_agg(entry, chr(10) ORDER BY entry COLLATE "C")) AS fingerprint FROM catalog
 `.execute(db);
 
-  return rows[0]?.fingerprint === "8e8388b67a9dab31b62947d9354f378b" ? undefined : "schema-drift";
+  return rows[0]?.fingerprint === "79449737cddfdab6eb7a0312f712e092" ? undefined : "schema-drift";
 }

@@ -534,6 +534,20 @@ export async function purgeConversationBatch(
     .where("account_id", "!=", leaf.account_id)
     .executeTakeFirst();
   if (foreignLaunch) return "blocked";
+  // Retirement still owes a journal finish. Preserve the launch and binding even
+  // during terminal erasure until the device has acknowledged that decision.
+  const delivering = await db
+    .selectFrom("device_restart_work as w")
+    .innerJoin("device_restart_attempts as a", (j) =>
+      j.onRef("a.org_id", "=", "w.org_id").onRef("a.snapshot_id", "=", "w.snapshot_id"),
+    )
+    .select("w.tree_id")
+    .where("w.org_id", "=", orgId)
+    .where("w.conversation_id", "=", leaf.id)
+    .where("a.phase", "in", ["delivering", "finishing"])
+    .limit(1)
+    .executeTakeFirst();
+  if (delivering) return "blocked";
   await withdrawAuthority(db, outbox, { orgId, rootConversationId: leaf.id }, "purged");
   const outcome = await obligations(db, orgId, leaf.id, erasureEnabled);
   if (outcome !== "clear") return outcome;

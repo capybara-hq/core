@@ -1,4 +1,5 @@
 import type { KernelDatabase } from "../db/kernel-schema.js";
+import { restartHistory } from "./restart-history.js";
 
 // Ownership and order follow the reviewed org deletion map. Only literals in this file
 // supply identifiers, predicates and ordering to SQL. Catalog inspection can only block.
@@ -79,6 +80,7 @@ export const rowRules: OrgRule[] = [
   // Replacement decisions, before the devices and machines that prove their owner. Their page
   // helper deletes them (`purgeReloginPage`), never the generic mutation.
   rule("device_relogin", "candidate_hash"),
+  ...restartHistory.map(([table, order]) => rule(table, order)),
   // Leaves of devices, conversations and approvals: removed before any of their parents.
   rule("conversation_device_directories", "id"),
   rule("local_stop_intents", "org_id, conversation_id, message_seq"),
@@ -451,6 +453,7 @@ export const childReferences: Partial<Record<OrgTable, ReadonlyArray<[OrgTable, 
     ["device_work_dependencies", "child.org_id = parent.org_id AND child.binding_id = parent.id"],
   ],
   device_machines: [
+    ["device_restart_cursors", "child.org_id=parent.org_id AND child.machine_id=parent.id"],
     ["device_enrollment_debts", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
     ["device_work_bindings", "child.org_id = parent.org_id AND child.machine_id = parent.id"],
     ["device_service_placements", "child.org_id = parent.org_id AND child.machine_id = parent.id"],

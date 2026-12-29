@@ -16,9 +16,11 @@ import {
   discardJournalBatch,
 } from "./device-discard.js";
 import { orgCatalogDrift } from "./org-catalog.js";
+import { restartBlocker, restartHistory } from "./restart-history.js";
 
 // Terminal erasure retains the provider destruction and ownership checks.
 const dependents = [
+  ...restartHistory,
   ["device_service_events", "extension, service, seq"],
   ["device_service_event_cursors", "extension, service"],
   ["device_host_services", "extension, service"],
@@ -54,6 +56,7 @@ const blocked = (reason: string) => ({ done: false, blocked: reason });
 // Each relation names a device and an independent org. A foreign reference is a
 // survivor, including non-FK runtime rows that could otherwise lose their lineage.
 const scopedDeviceReferences = [
+  ...restartHistory.map(([table]) => table),
   "automations",
   "background_tasks",
   "conversation_device_directories",
@@ -125,6 +128,8 @@ export async function orgDeviceBlocker(
 ): Promise<string | undefined> {
   const scope = currentScope();
   if (scope?.kind !== "org" || scope.orgId !== orgId) return "org-scope";
+  const restart = await restartBlocker(db, orgId);
+  if (restart) return restart;
   if (await foreignDeviceReference(db, orgId)) return "shared-device-reference";
   const result =
     await sql`SELECT FROM capybara.devices d WHERE d.org_id=${orgId} AND d.files_destroyed_at IS NULL AND NOT ${handedOff}
@@ -164,6 +169,8 @@ export class AccountDeviceCleanup {
       .forUpdate()
       .executeTakeFirst();
     if (!account) return blocked("account-fence");
+    const restart = await restartBlocker(this.db.db, orgId, accountId);
+    if (restart) return blocked(restart);
     const device = await this.db
       .selectFrom("devices")
       .select(["id", "deleted_at", "files_destroyed_at"])
@@ -330,6 +337,8 @@ export class AccountDeviceCleanup {
       .executeTakeFirst();
     if (!org?.deleted_at) return blocked("org-tombstone");
     if (await foreignDeviceReference(this.db.db, orgId)) return blocked("shared-device-reference");
+    const restart = await restartBlocker(this.db.db, orgId);
+    if (restart) return blocked(restart);
     const cloud = await staging.step(orgId);
     if (cloud) return { done: false, cloud };
     if (await this.devices.revokeOrgMachine(orgId)) return { done: false };

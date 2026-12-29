@@ -5,6 +5,7 @@ import { browserKillAccountReference } from "./browser-kill-reports.js";
 import { orgCatalogDrift } from "./org-catalog.js";
 import type { OrgTable } from "./org-rules.js";
 import { reloginAccountResidual } from "./relogin.js";
+import { restartHistory } from "./restart-history.js";
 
 // Static, read-only verification, including detached keys and all three FK delete actions.
 // A reference with no implemented disposition leaves the account and receipt intact.
@@ -43,6 +44,7 @@ const direct: readonly [OrgTable, string][] = [
   ["device_defaults", "account_id"],
   ["device_delegations", "account_id"],
   ["device_enrollment_debts", "account_id"],
+  ...restartHistory.map(([table]): [OrgTable, string] => [table, "account_id"]),
   ["device_machines", "account_id"],
   ["device_host_decisions", "account_id"],
   ["device_local_launches", "account_id"],
