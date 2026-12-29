@@ -336,6 +336,27 @@ export class HostIntents {
     };
   }
 
+  // Stop locks the device row before dropping an unclaimed start. Recheck
+  // after lockHostDevice so a late invocation cannot create a new review.
+  private async liveFirstConsent(
+    w: DeviceOwner,
+    first: { conversationId: string; messageId: string },
+  ) {
+    const live = await this.db
+      .selectFrom("conversations")
+      .select("id")
+      .where("org_id", "=", w.orgId)
+      .where("id", "=", first.conversationId)
+      .where("account_id", "=", w.accountId)
+      .where("device_id", "=", w.deviceId)
+      .where("deleted_at", "is", null)
+      .where("archived_at", "is", null)
+      .where("external_delivered_seq", ">=", "0")
+      .executeTakeFirst();
+    if (!live) throw missing();
+    return firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId);
+  }
+
   @Transactional()
   async prepare(
     w: DeviceOwner,
@@ -361,8 +382,7 @@ export class HostIntents {
       service === LOCAL_SERVICE && invocation?.call === "start" && invocation.messageId
         ? { conversationId: invocation.conversationId, messageId: invocation.messageId }
         : undefined;
-    const prior =
-      first && (await firstConsent(this.db.db, w.orgId, first.conversationId, first.messageId));
+    const prior = first && (await this.liveFirstConsent(w, first));
     if (
       prior &&
       (prior.state !== "approved" ||
