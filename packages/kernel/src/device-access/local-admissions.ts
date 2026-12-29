@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  DeviceAccessError,
   type ExternalEvent,
   localAgentModeDigest,
   parseServiceAdmission,
@@ -43,7 +42,13 @@ import {
   prepareMessageAction,
   resolveLocalBindingContext,
 } from "./local-admission-actions.js";
-import { bindTitleLaunch, currentLaunch, invalidateReplacedLaunch } from "./local-launches.js";
+import {
+  bindTitleLaunch,
+  currentLaunch,
+  invalidateReplacedLaunch,
+  launchOptions,
+  rejectLocalRequest as reject,
+} from "./local-launches.js";
 import type { HostInvocation } from "./person-handles.js";
 
 const id = z.string().min(1).max(256);
@@ -65,11 +70,6 @@ const protocol = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("stop"), conversationId: id }),
   z.strictObject({ op: z.literal("delete"), conversationId: id }),
 ]);
-const reject = () =>
-  new DeviceAccessError(
-    "invalid_request",
-    "The request does not match an authorized local agent action.",
-  );
 export function localRequest(body: Uint8Array) {
   try {
     return protocol.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)));
@@ -346,6 +346,7 @@ export class LocalAdmissions {
       .forUpdate()
       .executeTakeFirst();
     if (conv?.external?.extension !== "local-agents") throw reject();
+    const options = launchOptions(req, conv.external.options);
     const placement = await this.checkPlacement(w, service, placementId);
     const { b, person, scope, root, agent, mode, initiator } = await resolveLocalBindingContext(
       this.db,
@@ -396,6 +397,7 @@ export class LocalAdmissions {
           root,
           initiator,
           personModeId: person?.id,
+          launchOptions: options,
         });
     const admission = parseServiceAdmission({
       ...key,
