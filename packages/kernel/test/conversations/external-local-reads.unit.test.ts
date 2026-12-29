@@ -5,7 +5,10 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { expect, it, vi } from "vitest";
 import { mirrorScope, withMirrorScope } from "../../src/conversations/external/mirror-scope.js";
-import { callLocalReadProvider } from "../../src/conversations/external/service/local-reads.js";
+import {
+  callLocalReadProvider,
+  supportsLocalRead,
+} from "../../src/conversations/external/service/local-reads.js";
 import {
   issueLocalReadPerson,
   localReadOf,
@@ -13,7 +16,7 @@ import {
 } from "../../src/device-access/local-read-person.js";
 import { issuePersonHandle, personOf } from "../../src/device-access/person-handles.js";
 
-function scope() {
+function binding() {
   return {
     method: "readLocalGoal" as const,
     extension: "local",
@@ -27,7 +30,7 @@ function scope() {
 }
 
 it("keeps a frozen read binding disjoint from ordinary person handles", () => {
-  const input = scope();
+  const input = binding();
   const person = issueLocalReadPerson(input);
   const expected = { ...input };
   input.deviceId = "another";
@@ -44,12 +47,12 @@ it("keeps a frozen read binding disjoint from ordinary person handles", () => {
 
 it("refuses aborted handles and invalidated caller authority", () => {
   const controller = new AbortController();
-  const person = issueLocalReadPerson({ ...scope(), signal: controller.signal });
+  const person = issueLocalReadPerson({ ...binding(), signal: controller.signal });
   controller.abort();
   expect(localReadOf(person)).toBeNull();
   let valid = true;
   const checked = issueLocalReadPerson({
-    ...scope(),
+    ...binding(),
     check: () => {
       if (!valid) throw new Error("expired");
       return true;
@@ -59,8 +62,30 @@ it("refuses aborted handles and invalidated caller authority", () => {
   expect(localReadOf(checked)).toBeNull();
 });
 
+function scope() {
+  return { ...binding(), observation: { state: "absent" } as const };
+}
+
+function catalog() {
+  return {
+    ...binding(),
+    method: "readLocalCommands" as const,
+    observation: {
+      state: "reported" as const,
+      source: "acp" as const,
+      commands: [{ name: "help" }, { name: "next", acceptsInput: false }],
+    },
+  };
+}
+
+const v1 = { readLocalGoal: true, readLocalCommands: true } as const;
+
 function provider(impl: Partial<ConversationTarget>) {
-  return { extension: "local", config: { effective: "org" }, impl: impl as ConversationTarget };
+  return {
+    extension: "local",
+    config: { effective: "org" },
+    impl: Object.assign(impl, { localReadInputV1: v1 }) as ConversationTarget,
+  };
 }
 
 const mirror = () => mirrorScope("local", "org", "conversation");
@@ -72,8 +97,9 @@ it("binds one read to its method, caller and effective config, then revokes it",
     async readLocalGoal(a) {
       handle = a.person;
       expect(personOf(handle)).toBeNull();
+      expect(Object.isFrozen(a.observation)).toBe(true);
       expect(localReadOf(handle)).toEqual({
-        ...input,
+        ...binding(),
         signal: a.signal,
         check: expect.any(Function),
       });
@@ -83,6 +109,8 @@ it("binds one read to its method, caller and effective config, then revokes it",
         deviceId: input.deviceId,
         conversationId: input.conversationId,
         config: target.config,
+        method: input.method,
+        observation: input.observation,
         person: handle,
         signal: a.signal,
       });
@@ -115,7 +143,10 @@ it("denies mirrors even under an outer scope and after the read returns", async 
   await withMirrorScope(input, async () => {
     const result = await callLocalReadProvider(
       target,
-      { ...input, method: "readLocalCommands" },
+      {
+        ...catalog(),
+        observation: { state: "reported", source: "acp", commands: [{ name: "help" }] },
+      },
       1000,
     );
     expect(result).toEqual({ state: "reported", source: "acp", commands: [{ name: "help" }] });
@@ -137,11 +168,7 @@ it("never falls back to another method or accepts a mismatched extension", async
     callLocalReadProvider(target, { ...scope(), method: "send" as "readLocalGoal" }, 1000),
   ).rejects.toThrow();
   await expect(
-    callLocalReadProvider(
-      target,
-      { ...scope(), method: "readLocalCommands", extension: "wrong" },
-      1000,
-    ),
+    callLocalReadProvider(target, { ...catalog(), extension: "wrong" }, 1000),
   ).rejects.toThrow();
   expect(send).not.toHaveBeenCalled();
 });
@@ -154,9 +181,9 @@ it("rejects malformed and crossed observations and redacts diagnostics", async (
     ["readLocalCommands", undefined],
   ] as const) {
     const target = provider({ [method]: async () => value });
-    await expect(callLocalReadProvider(target, { ...scope(), method }, 1000)).rejects.toThrow(
-      "Invalid local read observation",
-    );
+    await expect(
+      callLocalReadProvider(target, method === "readLocalGoal" ? scope() : catalog(), 1000),
+    ).rejects.toThrow("Invalid local read observation");
   }
   const target = provider({
     readLocalGoal: async () => {
@@ -316,11 +343,119 @@ it.each([
 ] as const)("refuses a %s authority result on lookup and before dispatch", async (_, invalid) => {
   let live = false;
   const input = { ...scope(), check: (() => live || invalid()) as () => boolean };
-  const person = issueLocalReadPerson(input);
+  const person = issueLocalReadPerson({ ...binding(), check: input.check });
   expect(localReadOf(person)).toBeNull();
   const readLocalGoal = vi.fn(async () => ({ state: "absent" }) as const);
   await expect(callLocalReadProvider(provider({ readLocalGoal }), input, 1000)).rejects.toThrow();
   expect(readLocalGoal).not.toHaveBeenCalled();
   live = true;
   expect(localReadOf(person)).toBeNull();
+});
+
+it("takes a private snapshot before dispatch and freezes a separate normalized copy", async () => {
+  const input = catalog();
+  const command = { name: "/help" };
+  input.observation.commands[0] = command;
+  let copy: unknown;
+  const target = provider({
+    async readLocalCommands({ observation, method }) {
+      copy = observation;
+      expect(method).toBe(input.method);
+      expect(observation).toEqual(catalog().observation);
+      expect(Object.isFrozen(observation)).toBe(true);
+      if (observation.state !== "reported" || observation.source !== "acp") throw new Error();
+      expect(Object.isFrozen(observation.commands)).toBe(true);
+      expect(observation.commands.every(Object.isFrozen)).toBe(true);
+      return observation;
+    },
+  });
+  const pending = callLocalReadProvider(target, input, 1000);
+  command.name = "changed";
+  const result = await pending;
+  expect(result).toEqual(catalog().observation);
+  expect(result).not.toBe(copy);
+  expect(result).not.toBe(input.observation);
+});
+
+it("rejects invalid input before invoking either callback", async () => {
+  const read = vi.fn();
+  const target = provider({ readLocalCommands: read, readLocalGoal: read });
+  for (const input of [
+    { ...scope(), observation: catalog().observation },
+    { ...catalog(), observation: scope().observation },
+    { ...scope(), observation: undefined },
+    { ...scope(), observation: { state: "absent", private: "sensitive" } },
+    {
+      ...catalog(),
+      observation: { state: "reported", source: "codex", controls: ["goal.read", "goal.clear"] },
+    },
+    {
+      ...catalog(),
+      observation: {
+        ...catalog().observation,
+        commands: Array.from({ length: 64 }, (_, i) => ({
+          name: String(i),
+          description: "x".repeat(512),
+        })),
+      },
+    },
+  ]) {
+    await expect(
+      callLocalReadProvider(target, input as ReturnType<typeof scope>, 1000),
+    ).rejects.toThrow(/^Invalid local read observation$/);
+  }
+  expect(read).not.toHaveBeenCalled();
+});
+
+it("rejects reordered commands, missing optional fields and substituted goals", async () => {
+  const { observation } = catalog();
+  for (const commands of [
+    [...observation.commands].reverse(),
+    [{ name: "help" }, { name: "next" }],
+  ]) {
+    const target = provider({ readLocalCommands: async () => ({ ...observation, commands }) });
+    await expect(callLocalReadProvider(target, catalog(), 1000)).rejects.toThrow(
+      /^Invalid local read observation$/,
+    );
+  }
+  const goal = {
+    state: "present",
+    status: "active",
+    objective: "private",
+    tokensUsed: 0,
+    timeUsedSeconds: 1,
+  } as const;
+  const target = provider({ readLocalGoal: async () => ({ ...goal, objective: "replacement" }) });
+  await expect(
+    callLocalReadProvider(target, { ...scope(), observation: goal }, 1000),
+  ).rejects.toThrow(/^Invalid local read observation$/);
+});
+
+it("requires explicit own support for the callable method and checks again at dispatch", async () => {
+  const readLocalGoal = vi.fn();
+  const get = vi.fn(() => true);
+  for (const impl of [
+    { readLocalGoal, localReadInputV1: Object.defineProperty({}, "readLocalGoal", { get }) },
+    { readLocalGoal },
+    { readLocalGoal, localReadInputV1: { readLocalCommands: true } },
+    { readLocalGoal, localReadInputV1: { readLocalGoal: 1 } },
+    { readLocalGoal, localReadInputV1: Object.create(v1) },
+    Object.assign(Object.create({ localReadInputV1: v1 }), { readLocalGoal }),
+    { readLocalGoal: true, localReadInputV1: v1 },
+    { localReadInputV1: v1 },
+  ]) {
+    expect(supportsLocalRead(impl, "readLocalGoal")).toBe(false);
+    await expect(callLocalReadProvider({ ...provider({}), impl }, scope(), 1000)).resolves.toEqual({
+      state: "unavailable",
+      reason: "unsupported",
+    });
+  }
+  expect(get).not.toHaveBeenCalled();
+  const flags = { readLocalGoal: true as const };
+  const impl = Object.assign(provider({ readLocalGoal }).impl, { localReadInputV1: flags });
+  expect(supportsLocalRead(impl, "readLocalGoal")).toBe(true);
+  const pending = callLocalReadProvider({ ...provider({}), impl }, scope(), 1000);
+  Reflect.deleteProperty(flags, "readLocalGoal");
+  await expect(pending).resolves.toEqual({ state: "unavailable", reason: "unsupported" });
+  expect(readLocalGoal).not.toHaveBeenCalled();
 });

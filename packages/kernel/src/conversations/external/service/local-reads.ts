@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   type ConversationTarget,
   type LocalCommandCatalogObservation,
@@ -13,6 +14,7 @@ import {
   localReadOf,
   revokeLocalReadPerson,
 } from "../../../device-access/local-read-person.js";
+import { deepFreeze } from "../../../extensions/deep-freeze.js";
 import type { PointProvider } from "../../../extensions/point-defaults.js";
 import { linkSignals } from "../../../linked-signal.js";
 import { untilAborted } from "../../../until-aborted.js";
@@ -20,15 +22,63 @@ import { withoutMirrorWrites } from "../mirror-scope.js";
 
 type Observation = LocalCommandCatalogObservation | LocalGoalObservation;
 
+type ReadInput = {
+  [M in LocalReadMethod]: Pick<LocalTargetReadCall<M>, "method" | "observation">;
+}[LocalReadMethod];
+
+function parseObservation(method: LocalReadMethod, raw: unknown): ReadInput {
+  if (method === "readLocalGoal") {
+    const observation = parseLocalGoalObservation(raw);
+    if (observation) return { method, observation };
+  } else if (method === "readLocalCommands") {
+    // The SDK bounds catalogs to 32 KiB but also recognizes controls for future writes.
+    const observation = parseLocalCommandCatalogObservation(raw);
+    if (
+      observation &&
+      !(
+        observation.state === "reported" &&
+        observation.source === "codex" &&
+        observation.controls.some((control) => control !== "goal.read")
+      )
+    )
+      return { method, observation };
+  }
+  throw new TypeError("Invalid local read observation");
+}
+
+function readCallback(impl: ConversationTarget, method: LocalReadMethod) {
+  if (method !== "readLocalCommands" && method !== "readLocalGoal") return;
+  const flags: unknown = Object.getOwnPropertyDescriptor(impl, "localReadInputV1")?.value;
+  if (
+    typeof flags !== "object" ||
+    flags === null ||
+    Object.getOwnPropertyDescriptor(flags, method)?.value !== true
+  )
+    return;
+  const read = impl[method];
+  if (typeof read === "function") return read;
+}
+
+/** Probe the reviewed implementation before device I/O. Dispatch checks it again. */
+export function supportsLocalRead(impl: ConversationTarget, method: LocalReadMethod): boolean {
+  return withoutMirrorWrites(() => {
+    try {
+      return readCallback(impl, method) !== undefined;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** The caller must already have authorized this owner and resolved the org's effective provider. */
 export function callLocalReadProvider<M extends LocalReadMethod>(
   provider: PointProvider<ConversationTarget>,
-  scope: LocalReadScope & { readonly method: M },
+  scope: LocalReadScope & ReadInput & { readonly method: M },
   timeoutMs: number,
 ): ReturnType<NonNullable<ConversationTarget[M]>>;
 export async function callLocalReadProvider(
   provider: PointProvider<ConversationTarget>,
-  scope: LocalReadScope,
+  scope: LocalReadScope & ReadInput,
   timeoutMs: number,
 ): Promise<Observation> {
   return withoutMirrorWrites(async () => {
@@ -43,6 +93,8 @@ export async function callLocalReadProvider(
       if (performance.now() >= deadline)
         throw new DOMException("Local read expired", "TimeoutError");
     };
+    // Keep the parsed value private even if the caller mutates its input during dispatch.
+    const original = parseObservation(method, scope.observation);
     const controller = new AbortController();
     const { signal } = controller;
     const person = issueLocalReadPerson({
@@ -73,6 +125,7 @@ export async function callLocalReadProvider(
     try {
       assertLive();
       const args: LocalTargetReadCall = {
+        ...deepFreeze(structuredClone(original)),
         orgId,
         accountId,
         deviceId,
@@ -81,12 +134,12 @@ export async function callLocalReadProvider(
         person,
         config,
       };
+      const unsupported = Symbol("unsupported");
       const pending = Promise.resolve().then<unknown>(() => {
         assertLive();
-        const read: ((a: LocalTargetReadCall) => Promise<Observation>) | undefined = impl[method];
+        const read = readCallback(impl, method);
         assertLive();
-        if (read === undefined) return { state: "unavailable", reason: "unsupported" } as const;
-        if (typeof read !== "function") throw new TypeError("Invalid local read callback");
+        if (!read) return unsupported;
         return Reflect.apply(read, impl, [args]);
       });
       let raw: unknown;
@@ -97,13 +150,12 @@ export async function callLocalReadProvider(
         throw new Error("Local read failed");
       }
       assertLive();
-      const observation =
-        method === "readLocalGoal"
-          ? parseLocalGoalObservation(raw)
-          : parseLocalCommandCatalogObservation(raw);
-      if (!observation) throw new TypeError("Invalid local read observation");
+      if (raw === unsupported) return { state: "unavailable", reason: "unsupported" };
+      const reply = parseObservation(method, raw);
+      if (!isDeepStrictEqual(reply.observation, original.observation))
+        throw new TypeError("Invalid local read observation");
       assertLive();
-      return observation;
+      return original.observation;
     } finally {
       revokeLocalReadPerson(person);
       bounded.dispose();
