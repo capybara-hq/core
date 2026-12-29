@@ -147,6 +147,11 @@ it.each([
       `UPDATE capybara.device_host_decisions SET decision='{"outcome":"uncertain"}' WHERE id='another'`,
   ],
   [
+    "closed but unsent follow-up without accepted delivery evidence",
+    anotherClaim +
+      `UPDATE capybara.device_host_decisions SET decision='{"outcome":"unsent"}' WHERE id='another'`,
+  ],
+  [
     "unknown decision shape",
     `${anotherClaim}UPDATE capybara.device_host_decisions SET decision='{}' WHERE id='another'`,
   ],
