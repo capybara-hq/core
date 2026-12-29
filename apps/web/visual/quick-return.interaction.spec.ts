@@ -133,3 +133,65 @@ for (const mode of MODES) {
     });
   });
 }
+
+for (const forcedColors of ["none", "active"] as const) {
+  test(`the compact Web path keeps keyboard rings visible (forced colors: ${forcedColors})`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 400, height: 276 });
+    await page.emulateMedia({ forcedColors, reducedMotion: "reduce" });
+    await openInteractive(page, "/dev/ui/templates/list");
+    const bar = page.locator(".cb-floatbar");
+    const path = bar.locator(".cb-web-path");
+    await expect(path).toBeVisible();
+    // The template has no drawer. Add its menu button using the same IconButton as More.
+    await bar.evaluate((el) => {
+      const menu = el.querySelector(".cb-icon-btn")?.cloneNode(true);
+      if (!(menu instanceof HTMLElement)) throw new Error("Missing More button");
+      menu.removeAttribute("id");
+      menu.setAttribute("aria-label", "Menu");
+      el.querySelector(".cb-web-path")?.prepend(menu);
+    });
+    const link = path.getByRole("link");
+    const controls = bar.locator("a,button");
+    await expect(controls).toHaveCount(4);
+    for (const label of ["capybara", "Workstation".repeat(12)]) {
+      await link.evaluate((el, text) => {
+        el.textContent = text;
+      }, label);
+      const current = path.locator(":scope > span").last();
+      const before = await current.boundingBox();
+      await page.locator(".cb-skip-link").focus();
+      for (const control of await controls.all()) {
+        await page.keyboard.press("Tab");
+        await expect(control).toBeFocused();
+        const ring = await control.evaluate((el) => {
+          const ring = el.closest(".cb-web-path > span") ?? el;
+          const style = getComputedStyle(ring);
+          const width = Number.parseFloat(style.outlineWidth);
+          const extent = width + Number.parseFloat(style.outlineOffset);
+          const r = ring.getBoundingClientRect();
+          const bar = el.closest(".cb-floatbar")?.getBoundingClientRect();
+          if (!bar) throw new Error("Missing bar");
+          const excess = [
+            bar.top - r.top,
+            r.bottom - bar.bottom,
+            bar.left - r.left,
+            r.right - bar.right,
+          ];
+          for (let a = ring.parentElement; a; a = a.parentElement) {
+            const box = a.getBoundingClientRect();
+            const css = getComputedStyle(a);
+            if (css.overflowX !== "visible") excess.push(box.left - r.left, r.right - box.right);
+            if (css.overflowY !== "visible") excess.push(box.top - r.top, r.bottom - box.bottom);
+          }
+          return { style: style.outlineStyle, width, clip: Math.max(...excess) + extent };
+        });
+        expect.soft(ring.style).toBe("solid");
+        expect.soft(ring.width).toBe(2);
+        expect.soft(ring.clip).toBeLessThanOrEqual(0.5);
+        expect.soft(await current.boundingBox()).toEqual(before);
+      }
+    }
+  });
+}
