@@ -135,7 +135,10 @@ export function parseConversationTargetResult(value: unknown): ConversationTarge
 export interface ConversationTarget {
   /** The targets the person can start a conversation with, with options per personal device. */
   targets(a: ConversationTargetCall): Promise<ConversationTargetInfo[]>;
-  /** Opt in per method to receiving V1 observation input. A callback alone does not opt in. */
+  /**
+   * Opt in per method to receiving V1 observation input. Declare this object, each enabled
+   * flag and its callback as own data properties. Class providers should use instance fields.
+   */
   readonly localReadInputV1?: { readonly [M in LocalTargetReadMethod]?: true };
   /** Observe the live command catalog without starting or waking a service. */
   readLocalCommands?(
