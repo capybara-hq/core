@@ -49,6 +49,34 @@ function Harness(p: {
 }
 
 describe("ModeMenu", () => {
+  it("waits for a completed touch before exposing choices under the finger", async () => {
+    const onMode = vi.fn();
+    wrap(<Harness onMode={onMode} />);
+    const trigger = screen.getByRole("button", { name: "Permissions: Approve for me" });
+    const touch = (type: string) =>
+      fireEvent(
+        trigger,
+        Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true }), {
+          pointerType: "touch",
+        }),
+      );
+
+    touch("pointerdown");
+    expect(screen.queryByRole("menu")).toBeNull();
+    touch("pointercancel");
+    expect(screen.queryByRole("menu")).toBeNull();
+    touch("pointerdown");
+    touch("pointerup");
+    expect(screen.queryByRole("menu")).toBeNull();
+    fireEvent.click(trigger, { detail: 1 });
+    expect(
+      screen.getByRole("menuitemradio", { name: "Approve for me" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect(onMode).not.toHaveBeenCalled();
+    await userEvent.setup().click(screen.getByRole("menuitemradio", { name: "Request approval" }));
+    expect(onMode).toHaveBeenCalledExactlyOnceWith("request");
+  });
+
   it("shows the current profile on its button and lists the profiles, the hint", async () => {
     const user = userEvent.setup();
     wrap(<Harness />);
