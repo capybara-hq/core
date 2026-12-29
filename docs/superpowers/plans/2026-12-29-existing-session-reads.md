@@ -166,7 +166,8 @@ overload or exhausted budget. Cancel locally on abort or supersession. Invalidat
 exact request and reject its late replies and checks. Send no cancellation
 frame. Downstream work already sent expires independently at its own deadline.
 Reject overlapping reads immediately as busy without waiting for a remote
-slot. Release slots conditionally by request and connection on completion or
+slot. Keep busy internal and return the SDK unavailable reason `stale`
+when a current observation cannot be obtained. Release slots conditionally by request and connection on completion or
 timeout. Ignore late cancellation for a predecessor.
 
 Plugin owner in `plugins/local-agents` after SDK release. Implement identity
