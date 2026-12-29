@@ -377,6 +377,14 @@ export async function stopInTx(
   if (external?.extension === "local-agents") {
     // Prune only proven completions under the conversation lock. Stop may target a
     // queued interrupt before its admission exists, or be retried after another click.
+    // A dropped message must stay excluded from delayed retries, even when
+    // its Stop has settled. Only the click can be cleared on those rows.
+    await sql`
+      UPDATE capybara.local_stop_intents s SET click_seq=NULL
+      WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}
+        AND s.undispatched AND s.click_seq IS NOT NULL
+        AND ${stoppedTurnFinishedAt(orgId, conversationId, sql`s.click_seq`)}
+    `.execute(db.db);
     await sql`
       DELETE FROM capybara.local_stop_intents s
       WHERE s.org_id=${orgId} AND s.conversation_id=${conversationId}

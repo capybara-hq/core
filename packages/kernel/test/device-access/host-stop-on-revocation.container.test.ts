@@ -1772,7 +1772,7 @@ it("pins the admitted authority and refuses stale or interrupted local reads", a
   expect(received).toHaveLength(1);
 });
 
-it("settles Stop on a definitively dropped interrupt and fences a late admission", async () => {
+it("keeps Stop on the preceding turn across definitively dropped interrupts and fences late admission", async () => {
   const { launch, conversationId, terminal, append, first, url, received, delivered } =
     await firstExchange();
   const { accountId, deviceId, placementId, service } = launch;
@@ -1782,7 +1782,7 @@ it("settles Stop on a definitively dropped interrupt and fences a late admission
   const eventLog = a.app.get(EventLog);
   const outbox = a.app.get(OutboxService);
   const input = { text: "interrupt", interrupt: true };
-  const { messageId, seq } = await withOrgScope(orgId, () =>
+  const { messageId, seq, lateSeq } = await withOrgScope(orgId, () =>
     a.app.get(TransactionHost).run(async () => {
       // Drive the send's drop ourselves, without racing a real send worker.
       const { event } = await sendInTx(
@@ -1803,12 +1803,33 @@ it("settles Stop on a definitively dropped interrupt and fences a late admission
         { orgId, conversationId, call: "send", seq: 2 },
         2,
       );
-      expect(await stoppedTurnFinished(reader, stop)).toBe(true);
+      expect(await stoppedTurnFinished(reader, stop)).toBe(false);
+      expect(await stopIntents(reader.db, conversationId)).toEqual([
+        { message_seq: String(event.seq), click_seq: String(event.seq) },
+      ]);
+      // Drop another interrupt before the next click. Both clicks target
+      // the original turn, even though the cursor has advanced twice.
+      const second = await sendInTx(
+        { db: reader, eventLog, outbox: { add: async () => true } },
+        orgId,
+        conversationId,
+        accountId,
+        input,
+      );
+      const lateSeq = await dropDeliveryTx(
+        reader,
+        eventLog,
+        outbox,
+        { orgId, conversationId, call: "send", seq: 3 },
+        3,
+      );
+      if (lateSeq === null) throw Error("Missing drop");
       await relayStop(a, conversationId);
       expect(await stopIntents(reader.db, conversationId)).toEqual([
-        { message_seq: String(event.seq), click_seq: null },
+        { message_seq: String(event.seq), click_seq: String(event.seq) },
+        { message_seq: String(second.event.seq), click_seq: String(lateSeq) },
       ]);
-      return { messageId: event.payload.messageId, seq: event.seq };
+      return { messageId: event.payload.messageId, seq: event.seq, lateSeq };
     }),
   );
   await expect(
@@ -1825,6 +1846,32 @@ it("settles Stop on a definitively dropped interrupt and fences a late admission
         ),
     ),
   ).rejects.toMatchObject({ code: "invalid_request" });
+  const provider = await withOrgScope(orgId, () =>
+    a.app
+      .get(ExtensionPointDefaults)
+      .providerOf<ConversationTarget>(orgId, "conversation-target", "local-agents"),
+  );
+  if (!provider) throw Error("Missing target");
+  const target = vi.spyOn(provider.impl, "stop").mockResolvedValue(undefined);
+  onTestFinished(() => {
+    target.mockRestore();
+  });
+  const deliverStops = () =>
+    withOrgScope(orgId, async () => {
+      for (const click of [seq, lateSeq])
+        await a.app
+          .get(ExternalConversationsService)
+          .deliver(
+            { orgId, conversationId, call: "stop", seq: click },
+            false,
+            new AbortController().signal,
+          );
+    });
+  await deliverStops();
+  expect(target).toHaveBeenCalledTimes(2);
+  await checkLocalRead(b, launch, async (_, read) => {
+    expect(await read()).toBeNull();
+  });
   await append([terminal], b);
   const sent = await first({
     method: "POST",
@@ -1832,7 +1879,9 @@ it("settles Stop on a definitively dropped interrupt and fences a late admission
     payload: { text: "next", clientMessageId: randomUUID() },
   });
   expect(sent.statusCode, sent.body).toBe(202);
-  await waitFor(() => delivered(3), 30000, "turn after dropped interrupt");
+  await waitFor(() => delivered(4), 30000, "turn after dropped interrupt");
+  await deliverStops();
+  expect(target).toHaveBeenCalledTimes(2);
   const next = received[1];
   if (next?.action.kind !== "turn") throw Error("Missing next turn");
   const turnId = next.action.messageId;
@@ -1844,6 +1893,8 @@ it("settles Stop on a definitively dropped interrupt and fences a late admission
   await checkLocalRead(b, launch, async (source, read) => {
     expect(await read()).toMatchObject({ turnId });
     await relayStop(b, conversationId);
+    const marks = await stopIntents(source.db, conversationId);
+    expect(marks.map((mark) => mark.click_seq)).toEqual([null, null, expect.any(String)]);
     expect(await stoppedTurnFinished(source, { orgId, conversationId, call: "stop", seq })).toBe(
       true,
     );

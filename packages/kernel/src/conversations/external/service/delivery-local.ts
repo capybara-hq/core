@@ -40,17 +40,20 @@ export function stoppedTurnFinishedAt(
 ) {
   return sql<boolean>`EXISTS (
     SELECT 1 FROM (
-      SELECT input.seq, input.payload->>'messageId' AS message_id
+      SELECT input.payload->>'messageId' AS message_id
       FROM capybara.conversation_events input
       WHERE input.org_id=${orgId} AND input.conversation_id=${conversationId}
         AND input.type='external_user_message' AND input.seq<=${seq}
+        -- A dropped interrupt never replaced the preceding turn. Skip only
+        -- proven non-dispatches, never search beyond the click or past a completion.
+        AND NOT EXISTS (
+          SELECT 1 FROM capybara.local_stop_intents dropped
+          WHERE dropped.org_id=input.org_id AND dropped.conversation_id=input.conversation_id
+            AND dropped.message_seq=input.seq AND dropped.undispatched
+        )
       ORDER BY input.seq DESC LIMIT 1
     ) clicked
     WHERE EXISTS (
-      SELECT 1 FROM capybara.local_stop_intents dropped
-      WHERE dropped.org_id=${orgId} AND dropped.conversation_id=${conversationId}
-        AND dropped.message_seq=clicked.seq AND dropped.undispatched
-    ) OR EXISTS (
       SELECT 1 FROM capybara.conversation_events terminal
       WHERE terminal.org_id=${orgId} AND terminal.conversation_id=${conversationId}
         AND terminal.type='external_turn' AND terminal.payload->>'treeId' IS NOT NULL
@@ -88,7 +91,7 @@ export async function recordUndispatchedSend(db: KernelDb, d: ExternalCallJobDat
           AND msg.kind='message' AND msg.turn_id=input.payload->>'messageId'
       )
     ON CONFLICT (org_id, conversation_id, message_seq)
-      DO UPDATE SET undispatched=true, click_seq=NULL
+      DO UPDATE SET undispatched=true
   `.execute(db.db);
 }
 
