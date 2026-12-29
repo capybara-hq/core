@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ConversationTarget } from "@capybara-hq/plugin-sdk";
+import type { ConversationTarget, LocalTargetReadCall } from "@capybara-hq/plugin-sdk";
 import {
   grantPackageRevision,
   prepareRlsTestDb,
@@ -19,7 +19,10 @@ import { expect, it, vi } from "vitest";
 import { closeKernelApp, startKernelApp } from "../../src/app.js";
 import { ExternalConversationsService } from "../../src/conversations/external/external-conversations.service.js";
 import { draftQueueKey } from "../../src/conversations/external/ordered-drafts.js";
-import { callLocalReadProvider } from "../../src/conversations/external/service/local-reads.js";
+import {
+  callLocalReadProvider,
+  prepareLocalRead,
+} from "../../src/conversations/external/service/local-reads.js";
 import { kernelDb } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
 import type { LocalReadMethod } from "../../src/device-access/local-read-person.js";
@@ -166,6 +169,7 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     };
   });
   const probeDevice = randomUUID();
+  const substituteDevice = randomUUID();
   const bytes = await pluginTgz({
     manifest: { name, version: "1.0.0" },
     extension: {
@@ -190,16 +194,21 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
             await denied(()=>draft({...a,messageId:"read"},"unexpected"));
           };
           ctx.provide("conversation-target@1",{
+            localReadInputV1:{readLocalCommands:true,readLocalGoal:true},
             async readLocalCommands(a){
               await checkRead(a);
-              if(a.deviceId==="${probeDevice}") return {state:"unknown"};
-              return {state:"reported",source:"acp",commands:[{name:"/find",acceptsInput:true,hint:"<path>"}]};
+              const o=a.observation;
+              if(a.method!=="readLocalCommands" || !Object.isFrozen(o)) throw Error("bad command input");
+              if(o.state==="reported" && (!Object.isFrozen(o.commands) || !Object.isFrozen(o.commands[0])))
+                throw Error("mutable command evidence");
+              if(a.deviceId==="${substituteDevice}") return {...o,commands:[{name:"find"}]};
+              return o;
             },
             async readLocalGoal(a){
               await checkRead(a);
-              if(a.deviceId==="${probeDevice}") return {state:"absent"};
-              return {state:"present",status:"budgetLimited",objective:" Keep spacing ",tokensUsed:10,
-                tokenBudget:10,timeUsedSeconds:2};
+              if(a.method!=="readLocalGoal" || !Object.isFrozen(a.observation)) throw Error("bad goal input");
+              if(a.deviceId==="${substituteDevice}") return {...a.observation,status:"paused"};
+              return a.observation;
             },
             async targets(a){
               if(a.person.kind!=="device-person" || Object.keys(a.person).length!==1) throw Error("bad facade");
@@ -493,8 +502,35 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
       deviceId = device,
       ordinary = false,
     ) => {
-      const callback = provider.impl[method];
-      if (!callback) throw Error(`Missing ${method} on the isolated target`);
+      const evidence: {
+        [K in LocalReadMethod]: Pick<LocalTargetReadCall<K>, "method" | "observation">;
+      }[LocalReadMethod] =
+        method === "readLocalCommands"
+          ? {
+              method,
+              observation:
+                deviceId === probeDevice
+                  ? { state: "unknown" }
+                  : {
+                      state: "reported",
+                      source: "acp",
+                      commands: [{ name: "find", acceptsInput: true, hint: "<path>" }],
+                    },
+            }
+          : {
+              method,
+              observation:
+                deviceId === probeDevice
+                  ? { state: "absent" }
+                  : {
+                      state: "present",
+                      status: "budgetLimited",
+                      objective: " Keep spacing ",
+                      tokensUsed: 10,
+                      tokenBudget: 10,
+                      timeUsedSeconds: 2,
+                    },
+            };
       const input = {
         orgId,
         accountId,
@@ -503,10 +539,18 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         signal: new AbortController().signal,
       };
       if (!ordinary) {
+        const ticket = prepareLocalRead(provider, method);
+        if (!ticket) throw Error("Missing registered reader");
         return withOrgScope(orgId, () =>
           callLocalReadProvider(
-            provider,
-            { ...input, method, extension: name, check: () => true },
+            ticket,
+            {
+              ...input,
+              ...evidence,
+              extension: name,
+              check: () => true,
+              confirm: async () => true,
+            },
             30_000,
           ),
         );
@@ -519,9 +563,12 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
         accountAuthority({ accountId, conversationId }),
       );
       try {
-        return await withOrgScope(orgId, async () =>
-          callback({ ...input, person, config: provider.config }),
-        );
+        return await withOrgScope(orgId, async () => {
+          const args = { ...input, person, config: provider.config };
+          if (evidence.method === "readLocalCommands")
+            return provider.impl.readLocalCommands?.({ ...args, ...evidence });
+          return provider.impl.readLocalGoal?.({ ...args, ...evidence });
+        });
       } finally {
         revokePersonHandle(person);
       }
@@ -541,6 +588,8 @@ it("runs targets on two apps with real child RPC, ordered drafts and grant withd
     });
     await expect(read(a, "readLocalCommands", device, true)).rejects.toThrow();
     await expect(read(b, "readLocalGoal", device, true)).rejects.toThrow();
+    await expect(read(a, "readLocalCommands", substituteDevice)).rejects.toThrow();
+    await expect(read(b, "readLocalGoal", substituteDevice)).rejects.toThrow();
     // Only these calls try mirror writes. Each must observe refusal and still return its own result.
     expect(await read(a, "readLocalCommands", probeDevice)).toEqual({ state: "unknown" });
     expect(await read(b, "readLocalGoal", probeDevice)).toEqual({ state: "absent" });

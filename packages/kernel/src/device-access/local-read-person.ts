@@ -11,6 +11,7 @@ export interface LocalReadScope {
   readonly deviceId: string;
   readonly conversationId: string;
   readonly signal: AbortSignal;
+  readonly confirm: (signal: AbortSignal) => Promise<boolean>;
   readonly check: () => boolean;
 }
 

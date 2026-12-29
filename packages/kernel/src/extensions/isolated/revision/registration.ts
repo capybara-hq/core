@@ -135,8 +135,12 @@ const endpoints = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("conversation-target"),
     id: z.literal("conversation-target"),
-    readLocalCommands: z.literal(true).optional(),
-    readLocalGoal: z.literal(true).optional(),
+    localReadInputV1: z
+      .strictObject({
+        readLocalCommands: z.literal(true).optional(),
+        readLocalGoal: z.literal(true).optional(),
+      })
+      .optional(),
   }),
   z.strictObject({
     kind: z.literal("push-provider"),
@@ -344,8 +348,8 @@ function additionalCallbackIds(
     case "conversation-target":
       return [
         ...targetMethods.map((method) => `conversation-target.${method}`),
-        endpoint.readLocalCommands && "conversation-target.readLocalCommands",
-        endpoint.readLocalGoal && "conversation-target.readLocalGoal",
+        endpoint.localReadInputV1?.readLocalCommands && "conversation-target.readLocalCommands",
+        endpoint.localReadInputV1?.readLocalGoal && "conversation-target.readLocalGoal",
       ];
     case "push-provider":
       return [endpoint.appsId, endpoint.sendId];

@@ -1340,8 +1340,11 @@ export interface ConversationTarget {
         conversationId: string;
         deviceId: string | null;
     }): Promise<void>;
-    readLocalCommands?(a: LocalTargetReadCall): Promise<LocalCommandCatalogObservation>;
-    readLocalGoal?(a: LocalTargetReadCall): Promise<LocalGoalObservation>;
+    readonly localReadInputV1?: {
+        readonly [M in LocalTargetReadMethod]?: true;
+    };
+    readLocalCommands?(a: LocalTargetReadCall<"readLocalCommands">): Promise<LocalCommandCatalogObservation>;
+    readLocalGoal?(a: LocalTargetReadCall<"readLocalGoal">): Promise<LocalGoalObservation>;
     send(a: ConversationTargetCall & {
         conversationId: string;
         deviceId: string | null;
@@ -4493,10 +4496,17 @@ export type LocalSessionReadRequest = LocalSessionReadEcho & TargetLaunch & {
 });
 
 // @public
-export interface LocalTargetReadCall extends ConversationTargetCall {
-    conversationId: string;
-    deviceId: string;
-}
+export type LocalTargetReadCall<M extends LocalTargetReadMethod = LocalTargetReadMethod> = {
+    [K in M]: ConversationTargetCall & {
+        readonly conversationId: string;
+        readonly deviceId: string;
+        readonly method: K;
+        readonly observation: ReadonlyLocalObservation<K extends "readLocalCommands" ? LocalCommandCatalogObservation : LocalGoalObservation>;
+    };
+}[M];
+
+// @public
+export type LocalTargetReadMethod = "readLocalCommands" | "readLocalGoal";
 
 // @public
 export interface LocalTitleHookScope {
@@ -6471,6 +6481,11 @@ export type ReadabilityIssue = {
     ratio: number;
     floor: number;
     detail?: string;
+};
+
+// @public
+export type ReadonlyLocalObservation<T> = {
+    readonly [K in keyof T]: ReadonlyLocalObservation<T[K]>;
 };
 
 // @public

@@ -457,6 +457,13 @@ export function buildInvocationScope(params: {
     ...(codecCall?.providerProbe && { providerProbe: true }),
     ...(codecCall?.privateSearch && { privateSearch: true }),
     ...exchange,
+    ...(exchange?.localRead && {
+      confirmLocalReadGrant: async () =>
+        !signal.aborted &&
+        (await admitted.confirm?.("sameEpoch")) === true &&
+        !admitted.signal.aborted &&
+        !signal.aborted,
+    }),
     ...(exchange?.channel && {
       channelConfirm: async () =>
         !signal.aborted && (await admitted.confirm?.()) === true && !signal.aborted,

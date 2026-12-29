@@ -13,6 +13,7 @@ import { childDeviceProvider, childE2bProvider } from "../child-device-provider.
 import { methods as channelMethods } from "../codecs/channel.js";
 import { directoryReply, directoryRequest } from "../codecs/directory.js";
 import { checkControlReply } from "../codecs/framing.js";
+import { supportsReadInput } from "../codecs/local-read.js";
 import {
   refuseStore,
   storageHandle,
@@ -47,23 +48,32 @@ export function registerConversationTarget(sink: RegistrationSink, impl: unknown
   const target = sink.target;
   if (!target || !targetMethods.every((method) => typeof provider?.[method] === "function"))
     throw new Error("Invalid conversation target");
+  const readers = {
+    readLocalCommands: Object.getOwnPropertyDescriptor(provider, "readLocalCommands")?.value,
+    readLocalGoal: Object.getOwnPropertyDescriptor(provider, "readLocalGoal")?.value,
+  };
   const reads = (["readLocalCommands", "readLocalGoal"] as const).filter((method) => {
-    if (provider[method] === undefined) return false;
-    if (typeof provider[method] !== "function") throw new Error("Invalid local reader");
-    return true;
+    const reader = readers[method];
+    if (reader === undefined) return false;
+    if (typeof reader !== "function") throw new Error("Invalid local reader");
+    return supportsReadInput(provider, method);
   });
   sink.add(
     {
       kind: "conversation-target",
       id: "conversation-target",
-      ...(reads.includes("readLocalCommands") && { readLocalCommands: true }),
-      ...(reads.includes("readLocalGoal") && { readLocalGoal: true }),
+      ...(reads.length > 0 && {
+        localReadInputV1: {
+          ...(reads.includes("readLocalCommands") && { readLocalCommands: true }),
+          ...(reads.includes("readLocalGoal") && { readLocalGoal: true }),
+        },
+      }),
     },
     [...targetMethods, ...reads].map((method) => [
       `conversation-target.${method}`,
       (args, signal, config) => {
         if (method === "readLocalCommands" || method === "readLocalGoal")
-          return target.localRead(provider, method, args, signal, config);
+          return target.localRead(provider, method, readers[method], args, signal, config);
         return target.invoke(provider, method, args[0], signal, config);
       },
     ]),

@@ -38,8 +38,10 @@ import {
 } from "../../src/extensions/isolated/codecs/target-wire.js";
 import { reportHandlerFailed } from "../../src/extensions/isolated/lanes/dispatch.js";
 import { buildDbLeaseForScope } from "../../src/extensions/isolated/lanes/rpc-handler.js";
+import { runSendInvoke } from "../../src/extensions/isolated/lanes/send.js";
 import type { Invocation } from "../../src/extensions/isolated/lanes.js";
 import { bindLocalReads } from "../../src/extensions/isolated/revision/bind-local-reads.js";
+import { buildInvocationScope } from "../../src/extensions/isolated/revision/preflight.js";
 import { registeredCallbacks } from "../../src/extensions/isolated/revision/registration.js";
 import type { SendFn } from "../../src/extensions/isolated/revision/types.js";
 import {
@@ -48,6 +50,7 @@ import {
   RpcByteChunk,
 } from "../../src/extensions/isolated/rpc-frame.js";
 import { TargetExchange } from "../../src/extensions/isolated/target-exchange.js";
+import { linkSignals } from "../../src/linked-signal.js";
 import { accountAuthority } from "../../src/sandbox/device-call-authority.js";
 
 const legacyProvider = {
@@ -69,15 +72,17 @@ it("keeps local reads outside target delivery, person resolution and mirror writ
 
 it("registers only supported local reads alongside the six mandatory target methods", () => {
   const legacy = legacyProvider;
+  const localReadInputV1 = { readLocalCommands: true, readLocalGoal: true } as const;
   const withReads = {
     ...legacy,
+    localReadInputV1,
     readLocalCommands: async () => ({ state: "unknown" }),
     readLocalGoal: async () => ({ state: "absent" }),
   } satisfies ConversationTarget;
   for (const provider of [
     legacy,
-    { ...legacy, readLocalGoal: withReads.readLocalGoal },
-    { ...legacy, readLocalCommands: withReads.readLocalCommands },
+    { ...legacy, localReadInputV1, readLocalGoal: withReads.readLocalGoal },
+    { ...legacy, localReadInputV1, readLocalCommands: withReads.readLocalCommands },
     withReads,
   ]) {
     const target = new ChildTarget(vi.fn());
@@ -89,11 +94,11 @@ it("registers only supported local reads alongside the six mandatory target meth
     for (const method of ["readLocalCommands", "readLocalGoal"]) {
       expect(targetCodec.methods).toHaveProperty(method);
       if (Object.hasOwn(provider, method)) {
-        expect(ledger.declarations[0]).toHaveProperty(method, true);
+        expect(ledger.declarations[0]).toHaveProperty(`localReadInputV1.${method}`, true);
         expect(ledger.handler(`conversation-target.${method}`)).toBeTypeOf("function");
         continue;
       }
-      expect(ledger.declarations[0]).not.toHaveProperty(method);
+      expect(ledger.declarations[0]).not.toHaveProperty(`localReadInputV1.${method}`);
       expect(() => ledger.handler(`conversation-target.${method}`)).toThrow(/unavailable/);
     }
   }
@@ -510,12 +515,35 @@ const goal = {
   timeUsedSeconds: 3,
 } as const;
 
-function localCall(method: LocalReadMethod = "readLocalCommands") {
+const readInputs = {
+  readLocalCommands: { ...fields, method: "readLocalCommands", observation: catalog },
+  readLocalGoal: { ...fields, method: "readLocalGoal", observation: goal },
+} as const satisfies {
+  [M in LocalReadMethod]: Omit<LocalTargetReadCall<M>, "person" | "signal" | "config">;
+};
+
+function localCall<M extends LocalReadMethod>(method: M) {
   const controller = new AbortController();
   const signal = controller.signal;
   const check = vi.fn(() => true);
-  const person = issueLocalReadPerson({ ...fields, method, extension: "ext", signal, check });
-  return { controller, check, args: { ...fields, person, signal, config: { setting: 1 } } };
+  const person = issueLocalReadPerson({
+    ...fields,
+    method,
+    extension: "ext",
+    signal,
+    check,
+    confirm: async () => true,
+  });
+  return {
+    controller,
+    check,
+    args: {
+      ...readInputs[method],
+      person,
+      signal,
+      config: { setting: 1 },
+    },
+  };
 }
 
 function register(provider: ConversationTarget, child: ChildTarget) {
@@ -539,6 +567,10 @@ it("refuses invalid reader declarations, unknown operations, and providers missi
   }
   const { descriptor } = register(legacyProvider, child);
   for (const invalid of [
+    { readLocalGoal: true },
+    { localReadInputV1: { readLocalGoal: false } },
+    { localReadInputV1: { readLocalCommands: "yes" } },
+    { localReadInputV1: { writeLocalGoal: true } },
     { readLocalGoal: false },
     { readLocalCommands: "yes" },
     { writeLocalGoal: true },
@@ -593,19 +625,37 @@ it.each(["readLocalCommands", "readLocalGoal"] as const)(
         return (await broker("broker.codec.write", [bytes], scope, codec.signal, lane)) as T;
       },
     );
+    const expected = {
+      ...fields,
+      method,
+      observation:
+        method === "readLocalCommands"
+          ? { ...catalog, commands: [{ name: "run", acceptsInput: true }] }
+          : goal,
+    };
     const reader = vi.fn(async (input: LocalTargetReadCall) => {
       expect(input).toEqual({
-        ...fields,
+        ...expected,
         config: args.config,
         signal: childSignal,
         person: { kind: "device-person" },
       });
+      expect(input.observation).not.toBe(args.observation);
+      expect(Object.isFrozen(input.observation)).toBe(true);
+      if ("commands" in input.observation) {
+        expect(Object.isFrozen(input.observation.commands)).toBe(true);
+        expect(Object.isFrozen(input.observation.commands[0])).toBe(true);
+        expect(catalog.commands[0].name).toBe("/run");
+      }
       expect(input.person).not.toBe(args.person);
       expect(child.personReference(input.signal, input.person)).toBeUndefined();
       await expect(child.write(input.signal, "appendExternal", fields)).rejects.toThrow();
       return method === "readLocalCommands" ? catalog : goal;
     });
-    const { ledger, descriptor } = register({ ...legacyProvider, [method]: reader }, child);
+    const { ledger, descriptor } = register(
+      { ...legacyProvider, localReadInputV1: { [method]: true }, [method]: reader },
+      child,
+    );
     let scope: Invocation;
     const send: SendFn = async (id, build, meta, options) => {
       expect(id).toBe(`conversation-target.${method}`);
@@ -628,7 +678,11 @@ it.each(["readLocalCommands", "readLocalGoal"] as const)(
         ...options.exchange,
       };
       const request = build(codec, meta?.config);
-      expect(request).toEqual([fields]);
+      expect(request).toEqual([expected]);
+      expect(request[0]).not.toBe(args);
+      const sent = request[0] as LocalTargetReadCall;
+      expect(sent.observation).not.toBe(args.observation);
+      expect(Object.isFrozen(sent.observation)).toBe(true);
       expect(codec.referenceCount).toBe(0);
       expect(buildDbLeaseForScope({} as never, "org", { ...scope, id: "inv" })).toBeUndefined();
       for (const name of [
@@ -648,13 +702,18 @@ it.each(["readLocalCommands", "readLocalGoal"] as const)(
           invocation: "another",
         }),
       ).rejects.toThrow();
-      const result = await ledger.handler(id)([...request], childSignal, meta?.config);
+      const result = await ledger.handler(id)(
+        JSON.parse(JSON.stringify(request)),
+        childSignal,
+        meta?.config,
+      );
       return options.finish(result, codec);
     };
     const point = bindLocalReads(descriptor, send, "ext");
-    expect(Object.keys(point)).toEqual([method]);
+    expect(Object.keys(point)).toEqual(["localReadInputV1", method]);
+    expect(point.localReadInputV1).toEqual({ [method]: true });
     try {
-      await expect(point[method]?.(args)).resolves.toEqual(
+      await expect(point[method]?.(args as never)).resolves.toEqual(
         method === "readLocalCommands"
           ? { ...catalog, commands: [{ name: "run", acceptsInput: true }] }
           : goal,
@@ -671,14 +730,14 @@ it("rejects foreign, ordinary, forged, revoked and wrong-method handles before a
   const descriptor = {
     kind: "conversation-target",
     id: "conversation-target",
-    readLocalCommands: true,
-    readLocalGoal: true,
+    localReadInputV1: { readLocalCommands: true, readLocalGoal: true },
   } as const;
   const point = bindLocalReads(descriptor, send, "ext");
-  const { args } = localCall();
+  const { args } = localCall("readLocalCommands");
   const ordinary = setup("api");
   for (const wrong of [
     { orgId: "other" },
+    { method: "readLocalGoal" as never },
     { accountId: "other" },
     { conversationId: "other" },
     { deviceId: "other" },
@@ -692,7 +751,7 @@ it("rejects foreign, ordinary, forged, revoked and wrong-method handles before a
   await expect(
     bindLocalReads(descriptor, send, "other").readLocalCommands?.(args),
   ).rejects.toThrow();
-  await expect(point.readLocalGoal?.(args)).rejects.toThrow();
+  await expect(point.readLocalGoal?.(args as never)).rejects.toThrow();
   revokeLocalReadPerson(args.person);
   await expect(point.readLocalCommands?.(args)).rejects.toThrow();
   expect(send).not.toHaveBeenCalled();
@@ -710,7 +769,7 @@ it("rechecks the exact binding before dispatch and after return, including the A
       "role",
       "org",
     ]) {
-      const { args, controller, check } = localCall();
+      const { args, controller, check } = localCall("readLocalCommands");
       const { codec } = readCodec(
         reason === "role" ? "worker" : "api",
         reason === "org" ? "other" : "org",
@@ -723,8 +782,8 @@ it("rechecks the exact binding before dispatch and after return, including the A
             throw Error("expired");
           });
         if (reason === "signal") args.signal = new AbortController().signal;
-        if (reason === "conversation") args.conversationId = "other";
-        if (reason === "person") args.person = localCall().args.person;
+        if (reason === "conversation") Object.assign(args, { conversationId: "other" });
+        if (reason === "person") args.person = localCall("readLocalCommands").args.person;
       };
       const send: SendFn = async (_id, build, _meta, options) => {
         if (typeof build !== "function" || !options?.finish) throw Error("missing read");
@@ -736,7 +795,11 @@ it("rechecks the exact binding before dispatch and after return, including the A
         return options.finish(bytes.length, codec);
       };
       const point = bindLocalReads(
-        { kind: "conversation-target", id: "conversation-target", readLocalCommands: true },
+        {
+          kind: "conversation-target",
+          id: "conversation-target",
+          localReadInputV1: { readLocalCommands: true },
+        },
         send,
         "ext",
       );
@@ -753,14 +816,33 @@ it("validates the closed child request and observation before serialization", as
   const broker = vi.fn();
   const child = new ChildTarget(broker);
   const readLocalGoal = vi.fn();
-  const { ledger } = register({ ...legacyProvider, readLocalGoal }, child);
+  const { ledger } = register(
+    { ...legacyProvider, localReadInputV1: { readLocalGoal: true }, readLocalGoal },
+    child,
+  );
   const invoke = async (...args: unknown[]) =>
     ledger.handler("conversation-target.readLocalGoal")(args, new AbortController().signal, {});
+  const valid = readInputs.readLocalGoal;
   for (const request of [
-    [fields, fields],
-    [{ ...fields, mirror: "x" }],
-    [{ ...fields, deviceId: null }],
-    [{ ...fields, person: "x" }],
+    [valid, valid],
+    [fields],
+    [{ ...valid, method: "readLocalCommands" }],
+    [{ ...valid, observation: catalog }],
+    [{ ...valid, observation: { ...goal, objective: "x".repeat(4097) } }],
+    [{ ...valid, mirror: "x" }],
+    [{ ...valid, deviceId: null }],
+    [{ ...valid, deviceId: "d".repeat(129) }],
+    [{ ...valid, deviceId: "/private" }],
+    [{ ...valid, accountId: "a".repeat(48 * 1024) }],
+    [
+      {
+        ...valid,
+        get observation() {
+          throw Error(privateObjective);
+        },
+      },
+    ],
+    [{ ...valid, person: "x" }],
   ])
     await expect(invoke(...request)).rejects.toThrow();
   expect(readLocalGoal).not.toHaveBeenCalled();
@@ -771,7 +853,7 @@ it("validates the closed child request and observation before serialization", as
     { state: "absent", toJSON: () => ({ state: "absent" }) },
   ]) {
     readLocalGoal.mockResolvedValueOnce(invalid);
-    await expect(invoke(fields)).rejects.toMatchObject({ code: "invalid" });
+    await expect(invoke(valid)).rejects.toMatchObject({ code: "invalid" });
   }
   expect(broker).not.toHaveBeenCalled();
 });
@@ -779,6 +861,7 @@ it("validates the closed child request and observation before serialization", as
 it("rejects malformed, oversized, wrong-method and incomplete replies at the host boundary", async () => {
   for (const [wire, delta] of [
     ["{", 0],
+    ['{"state":"present","state":"absent"}', 0],
     [JSON.stringify({ ...goal, objective: "x".repeat(4097) }), 0],
     [JSON.stringify(catalog), 0],
     [JSON.stringify(goal), 1],
@@ -794,7 +877,11 @@ it("rejects malformed, oversized, wrong-method and incomplete replies at the hos
       return options.finish(bytes.length + delta, codec);
     };
     const point = bindLocalReads(
-      { kind: "conversation-target", id: "conversation-target", readLocalGoal: true },
+      {
+        kind: "conversation-target",
+        id: "conversation-target",
+        localReadInputV1: { readLocalGoal: true },
+      },
       send,
       "ext",
     );
@@ -809,20 +896,49 @@ it("rejects malformed, oversized, wrong-method and incomplete replies at the hos
 });
 
 it("rejects invalid catalog observations on either side of the wire", async () => {
-  const { args } = localCall();
+  const { args } = localCall("readLocalCommands");
   const broker = vi.fn();
   const child = new ChildTarget(broker);
   const readLocalCommands = vi.fn();
-  const { ledger, descriptor } = register({ ...legacyProvider, readLocalCommands }, child);
+  const { ledger, descriptor } = register(
+    { ...legacyProvider, localReadInputV1: { readLocalCommands: true }, readLocalCommands },
+    child,
+  );
   for (const invalid of [
     goal,
+    ...["goal.set", "goal.pause", "goal.resume", "goal.clear"].map((control) => ({
+      state: "reported",
+      source: "codex",
+      controls: ["goal.read", control],
+    })),
     { ...catalog, commands: [{ name: "/run" }, { name: "Run" }] },
     { ...catalog, commands: Array.from({ length: 129 }, (_, i) => ({ name: `cmd${i}` })) },
   ]) {
+    const sendInvalid = vi.fn();
+    await expect(
+      bindLocalReads(descriptor, sendInvalid, "ext").readLocalCommands?.({
+        ...args,
+        observation: invalid,
+      } as never),
+    ).rejects.toMatchObject({ code: "invalid" });
+    expect(sendInvalid).not.toHaveBeenCalled();
+    await expect(
+      ledger.handler("conversation-target.readLocalCommands")(
+        [{ ...readInputs.readLocalCommands, observation: invalid }],
+        args.signal,
+        {},
+      ),
+    ).rejects.toThrow();
+    expect(readLocalCommands).not.toHaveBeenCalled();
     readLocalCommands.mockResolvedValueOnce(invalid);
     await expect(
-      ledger.handler("conversation-target.readLocalCommands")([fields], args.signal, {}),
+      ledger.handler("conversation-target.readLocalCommands")(
+        [readInputs.readLocalCommands],
+        args.signal,
+        {},
+      ),
     ).rejects.toMatchObject({ code: "invalid" });
+    readLocalCommands.mockClear();
     const { codec } = readCodec();
     const send: SendFn = async (_id, _build, _meta, options) => {
       if (!options?.finish) throw Error("missing read");
@@ -849,9 +965,12 @@ it.each(["readLocalCommands", "readLocalGoal"] as const)(
     const child = new ChildTarget(vi.fn());
     const controller = new AbortController();
     const reader = vi.fn().mockRejectedValue(new Error(privateObjective));
-    const { ledger } = register({ ...legacyProvider, [method]: reader }, child);
+    const { ledger } = register(
+      { ...legacyProvider, localReadInputV1: { [method]: true }, [method]: reader },
+      child,
+    );
     const invoke = async () =>
-      ledger.handler(`conversation-target.${method}`)([fields], controller.signal, {});
+      ledger.handler(`conversation-target.${method}`)([readInputs[method]], controller.signal, {});
     const failure = await invoke().catch((error: unknown) => error);
     expect(childFailureDetail(failure)).toBeUndefined();
     expect(failure).toBeInstanceOf(IsolatedRpcError);
@@ -878,7 +997,7 @@ it("withholds direct failed frame details from diagnostics only for the private 
     reportHandlerFailed(
       ctx,
       `conversation-target.${method}`,
-      { ...invocation, localRead: () => {} },
+      { ...invocation, localRead: vi.fn() },
       failure,
     );
   }
@@ -889,4 +1008,180 @@ it("withholds direct failed frame details from diagnostics only for the private 
     invocation,
     message: privateObjective,
   });
+});
+
+it("requires an own true V1 flag and callable reader at registration and handoff", async () => {
+  const child = new ChildTarget(vi.fn());
+  const readLocalGoal = vi.fn();
+  const target = { ...legacyProvider, readLocalGoal };
+  for (const provider of [
+    target,
+    { ...target, localReadInputV1: { readLocalCommands: true } },
+    { ...target, localReadInputV1: Object.create({ readLocalGoal: true }) },
+    { ...target, localReadInputV1: { readLocalGoal: 1 } },
+    Object.assign(Object.create({ localReadInputV1: { readLocalGoal: true } }), target),
+    Object.assign(Object.create({ readLocalGoal }), legacyProvider, {
+      localReadInputV1: { readLocalGoal: true },
+    }),
+    {
+      ...legacyProvider,
+      localReadInputV1: { readLocalGoal: true },
+      get readLocalGoal() {
+        throw Error(privateObjective);
+      },
+    },
+  ]) {
+    const { descriptor } = register(provider, child);
+    expect(bindLocalReads(descriptor, vi.fn(), "ext")).toEqual({});
+  }
+  const replacement = vi.fn();
+  for (const change of [
+    { localReadInputV1: {} },
+    { readLocalGoal: undefined },
+    { readLocalGoal: replacement },
+  ]) {
+    const provider = { ...target, localReadInputV1: { readLocalGoal: true as const } };
+    const { ledger } = register(provider, child);
+    Object.assign(provider, change);
+    await expect(
+      ledger.handler("conversation-target.readLocalGoal")(
+        [readInputs.readLocalGoal],
+        new AbortController().signal,
+        {},
+      ),
+    ).rejects.toThrow();
+  }
+  expect(readLocalGoal).not.toHaveBeenCalled();
+  expect(replacement).not.toHaveBeenCalled();
+});
+
+it.each(["owner-revoked", "owner-error", "revoked", "replaced", "missing", "current"])(
+  "confirms the same grant epoch after the configuration wait (%s)",
+  async (state) => {
+    const call = linkSignals([]);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refresh = vi.fn(async (_signal: AbortSignal) => {
+      if (state === "owner-error") throw Error(privateObjective);
+      return state !== "owner-revoked";
+    });
+    const confirm = vi.fn(async (_binding?: string) => {
+      if (state === "replaced") lane.invocations.delete("inv");
+      return state !== "revoked";
+    });
+    const scope = buildInvocationScope({
+      deps: { manifest: { name: "ext" } },
+      config: {},
+      signal: call.signal,
+      admitted: { confirm: state === "missing" ? undefined : confirm, signal: call.signal },
+      exchange: { localRead: () => ({ confirm: refresh }) },
+      mode: "org",
+      orgId: "org",
+      role: "api",
+    } as never);
+    const build = vi.fn(() => [readInputs.readLocalGoal]);
+    const invoke = vi.fn(async () => null);
+    const lane = {
+      invocations: new Map([["inv", scope]]),
+      ended: new AbortController().signal,
+      configs: {
+        withVersion: async (
+          _config: unknown,
+          _signal: unknown,
+          dispatch: () => Promise<unknown>,
+        ) => {
+          await gate;
+          return dispatch();
+        },
+      },
+      rpc: { call: invoke },
+      preissueDbLease: vi.fn(),
+      pgAcquireSink: vi.fn(),
+    };
+    const ctx = {
+      isFrozen: () => false,
+      assertServing: vi.fn(),
+      pendingCalls: new Set(),
+      dispatched: new Set(),
+      options: { manifest: { name: "ext" } },
+    };
+    try {
+      const pending = runSendInvoke(
+        ctx as never,
+        lane as never,
+        "conversation-target.readLocalGoal",
+        "inv",
+        build,
+        {},
+        call,
+        performance.now() + 10000,
+        false,
+        vi.fn(),
+      );
+      expect(confirm).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      release();
+      if (state === "current") {
+        await expect(pending).resolves.toBeNull();
+        expect(confirm).toHaveBeenCalledExactlyOnceWith("sameEpoch");
+        expect(refresh).toHaveBeenCalledExactlyOnceWith(call.signal);
+        expect(refresh).toHaveBeenCalledBefore(confirm);
+        expect(build).toHaveBeenCalledOnce();
+        expect(invoke).toHaveBeenCalledOnce();
+        return;
+      }
+      await expect(pending).rejects.toMatchObject({
+        code: state === "replaced" ? "cancelled" : "refused",
+      });
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(call.signal);
+      if (state.startsWith("owner-") || state === "missing") expect(confirm).not.toHaveBeenCalled();
+      else expect(confirm).toHaveBeenCalledExactlyOnceWith("sameEpoch");
+      expect(build).not.toHaveBeenCalled();
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      call.dispose();
+    }
+  },
+);
+
+it("accepts a full 32 KiB observation with maximum IDs and rejects one extra byte", async () => {
+  const commands = Array.from({ length: 64 }, (_, i) => ({
+    name: `cmd${i}`,
+    description: "",
+  }));
+  const observation = { state: "reported", source: "acp", commands } as const;
+  const last = commands.at(-1);
+  if (!last) throw Error("missing entry");
+  const remainder = 32768 - Buffer.byteLength(JSON.stringify(observation));
+  for (const [index, entry] of commands.entries()) {
+    const extra = index < remainder % 64 ? 1 : 0;
+    entry.description = "x".repeat(Math.floor(remainder / 64) + extra);
+  }
+  expect(Buffer.byteLength(JSON.stringify(observation))).toBe(32768);
+  const maximum = "z".repeat(128);
+  const input = {
+    orgId: maximum,
+    deviceId: maximum,
+    accountId: maximum,
+    conversationId: maximum,
+    method: "readLocalCommands" as const,
+    observation,
+  };
+  const signal = new AbortController().signal;
+  const reader = vi.fn(async () => observation);
+  const { ledger } = register(
+    {
+      ...legacyProvider,
+      localReadInputV1: { readLocalCommands: true },
+      readLocalCommands: reader,
+    },
+    new ChildTarget(vi.fn()),
+  );
+  const invoke = () => ledger.handler("conversation-target.readLocalCommands")([input], signal, {});
+  await expect(invoke()).resolves.toBe(32768);
+  last.description += "x";
+  await expect(invoke()).rejects.toMatchObject({ code: "invalid" });
+  expect(reader).toHaveBeenCalledOnce();
 });

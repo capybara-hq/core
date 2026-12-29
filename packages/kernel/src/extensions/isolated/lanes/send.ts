@@ -83,6 +83,43 @@ async function settleDispatchedReply(params: {
   return reply;
 }
 
+async function confirmReadGrant(
+  scope: BoundInvocation | undefined,
+  original: BoundInvocation | undefined,
+  signal: AbortSignal,
+): Promise<void> {
+  if (!scope?.localRead || scope !== original || !scope.confirmLocalReadGrant)
+    throw new IsolatedRpcError("refused");
+  // Refresh the owner's authority after queue and config waits. The lazy payload
+  // builder repeats the synchronous person check immediately after the grant.
+  try {
+    if (
+      !signal.aborted &&
+      (await scope.localRead().confirm(signal)) === true &&
+      !signal.aborted &&
+      (await scope.confirmLocalReadGrant()) === true
+    )
+      return;
+  } catch {
+    // Authority diagnostics must not escape a private read.
+  }
+  throw new IsolatedRpcError("refused");
+}
+
+function assertActiveInvocation(
+  lane: Lane,
+  invocation: string,
+  scope: BoundInvocation | undefined,
+  signal: AbortSignal,
+) {
+  if (
+    signal.aborted ||
+    scope?.authoritySignal?.aborted ||
+    lane.invocations.get(invocation) !== scope
+  )
+    throw new IsolatedRpcError("cancelled");
+}
+
 /** Single send point for serving and setup calls, after the invocation is bound to the lane. */
 export function runSendInvoke(
   ctx: LaneSupervisorContext,
@@ -97,6 +134,10 @@ export function runSendInvoke(
   onDispatch: () => void,
 ): Promise<unknown> {
   const { signal } = call;
+  const localRead =
+    callback === "conversation-target.readLocalCommands" ||
+    callback === "conversation-target.readLocalGoal";
+  const original = localRead ? lane.invocations.get(invocation) : undefined;
   const dispatch = async (configVersion?: string) => {
     if (ctx.isFrozen()) await ctx.waitForDecision(signal, deadlineAt);
     ctx.assertServing();
@@ -112,6 +153,12 @@ export function runSendInvoke(
       if (signal.aborted || lane.invocations.get(invocation) !== scope) {
         throw new IsolatedRpcError("cancelled");
       }
+      ctx.assertServing();
+    }
+    if (localRead) {
+      call.follow(lane.ended);
+      await untilAborted(confirmReadGrant(scope, original, signal), signal);
+      assertActiveInvocation(lane, invocation, scope, signal);
       ctx.assertServing();
     }
     const payload = typeof args === "function" ? args() : args;

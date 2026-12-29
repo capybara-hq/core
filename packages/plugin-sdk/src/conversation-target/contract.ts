@@ -88,15 +88,28 @@ export interface ConversationTargetCall {
   signal: AbortSignal;
 }
 
+export type LocalTargetReadMethod = "readLocalCommands" | "readLocalGoal";
+
+/** The kernel supplies a deeply frozen copy, including command entries. */
+export type ReadonlyLocalObservation<T> = {
+  readonly [K in keyof T]: ReadonlyLocalObservation<T[K]>;
+};
+
 /**
  * Read an existing local session for its owner. The person handle is scoped to this read,
- * conversation and device. It grants no general host access or mirror writes. Treat returned
- * observations as untrusted data. They carry no revision and authorize no operation.
+ * conversation and device. It grants no general host access or mirror writes. Return the
+ * supplied observation unchanged. It carries no revision and authorizes no operation.
  */
-export interface LocalTargetReadCall extends ConversationTargetCall {
-  conversationId: string;
-  deviceId: string;
-}
+export type LocalTargetReadCall<M extends LocalTargetReadMethod = LocalTargetReadMethod> = {
+  [K in M]: ConversationTargetCall & {
+    readonly conversationId: string;
+    readonly deviceId: string;
+    readonly method: K;
+    readonly observation: ReadonlyLocalObservation<
+      K extends "readLocalCommands" ? LocalCommandCatalogObservation : LocalGoalObservation
+    >;
+  };
+}[M];
 
 /**
  * `send` and `answer` return void on acceptance. Return `tree_gone` only for a definite
@@ -122,10 +135,17 @@ export function parseConversationTargetResult(value: unknown): ConversationTarge
 export interface ConversationTarget {
   /** The targets the person can start a conversation with, with options per personal device. */
   targets(a: ConversationTargetCall): Promise<ConversationTargetInfo[]>;
+  /**
+   * Opt in per method to receiving V1 observation input. Declare this object, each enabled
+   * flag and its callback as own data properties. Class providers should use instance fields.
+   */
+  readonly localReadInputV1?: { readonly [M in LocalTargetReadMethod]?: true };
   /** Observe the live command catalog without starting or waking a service. */
-  readLocalCommands?(a: LocalTargetReadCall): Promise<LocalCommandCatalogObservation>;
+  readLocalCommands?(
+    a: LocalTargetReadCall<"readLocalCommands">,
+  ): Promise<LocalCommandCatalogObservation>;
   /** Observe the live goal separately, only on explicit request from the owner. */
-  readLocalGoal?(a: LocalTargetReadCall): Promise<LocalGoalObservation>;
+  readLocalGoal?(a: LocalTargetReadCall<"readLocalGoal">): Promise<LocalGoalObservation>;
   /** Starts the conversation with its first message; idempotent by `messageId`. */
   start(
     a: ConversationTargetCall & {

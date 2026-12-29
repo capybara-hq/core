@@ -705,6 +705,83 @@ it("publishes the registry before draining and resolves frozen routes and points
   expect(stale).not.toHaveBeenCalled();
 });
 
+it.each(["readLocalCommands", "readLocalGoal"] as const)(
+  "keeps %s evidence with the resolved revision through install cutover",
+  async (method) => {
+    const registry = new ExtensionRegistry();
+    const old = new InflightTracker(plugin),
+      next = new InflightTracker(plugin);
+    const original = vi.fn(async () => "original");
+    const successor = vi.fn(async () => "successor");
+    const instance = (inflight: InflightTracker, read: typeof original) => ({
+      name: plugin,
+      inflight,
+      provided: new Map([["conversation-target@1", markIsolatedPoint({ [method]: read })]]),
+    });
+    registry.activate(instance(old, original) as never);
+    const point = registry.list("conversation-target")[0]?.impl as Record<
+      typeof method,
+      (args: unknown) => Promise<string>
+    >;
+    const args = { orgId: "org", config: "old", observation: { evidence: "private" } };
+    const source = {},
+      held = gate();
+    const config = vi.fn(async () => "new");
+    old.installGate = {
+      source,
+      config,
+      wait: async () => {
+        await held.promise;
+        throw new SupersededBeforeAdmission(source);
+      },
+    };
+    const result = point[method](args);
+    expect(original).not.toHaveBeenCalled();
+    registry.activate(instance(next, successor) as never, () => {
+      if (old.installGate) old.installGate.target = new WeakRef(next);
+      held.resolve();
+    });
+    await expect(result).rejects.toBeInstanceOf(SupersededBeforeAdmission);
+    await expect(point[method](args)).rejects.toBeInstanceOf(LocalLaneDrain);
+    expect(original).not.toHaveBeenCalled();
+    expect(successor).not.toHaveBeenCalled();
+    expect(config).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["rollback", "cancelled"])(
+  "resumes a frozen local read only on live rollback (%s)",
+  async (mode) => {
+    const registry = new ExtensionRegistry();
+    const inflight = new InflightTracker(plugin);
+    const readLocalGoal = vi.fn(async (_args: unknown) => "original");
+    const impl = markIsolatedPoint({ readLocalGoal });
+    registry.activate({
+      name: plugin,
+      inflight,
+      provided: new Map([["conversation-target@1", impl]]),
+    } as never);
+    const point = registry.list("conversation-target")[0]?.impl as typeof impl;
+    const held = gate();
+    const wait = vi.fn(() => held.promise);
+    inflight.installGate = { source: {}, config: async () => {}, wait };
+    const caller = new AbortController();
+    const args = { signal: caller.signal, observation: { evidence: "private" } };
+    const result = point.readLocalGoal(args);
+    expect(wait).toHaveBeenCalledExactlyOnceWith(caller.signal);
+    expect(readLocalGoal).not.toHaveBeenCalled();
+    if (mode === "cancelled") caller.abort();
+    held.resolve();
+    if (mode === "cancelled") {
+      await expect(result).rejects.toBe(caller.signal.reason);
+      expect(readLocalGoal).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toBe("original");
+      expect(readLocalGoal).toHaveBeenCalledExactlyOnceWith(args);
+    }
+  },
+);
+
 function unloadedWithPublicFile() {
   const { host, registry, spec, rawConfigOf } = fixture("config");
   registry.deactivate();

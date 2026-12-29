@@ -7,6 +7,7 @@ import {
   DIRECTORY_EXTENSION_POINT,
   FILE_PREVIEW_EXTENSION_POINT,
   IDENTITY_SOURCE_EXTENSION_POINT,
+  type LocalTargetReadCall,
   MODEL_PROVIDER_EXTENSION_POINT_V2,
   OBJECT_STORE_EXTENSION_POINT,
   PUSH_PROVIDER_EXTENSION_POINT,
@@ -15,6 +16,7 @@ import {
   WEB_FETCH_EXTENSION_POINT,
   WEB_SEARCH_EXTENSION_POINT,
 } from "@capybara-hq/plugin-sdk";
+import { type LocalReadMethod, localReadOf } from "../../device-access/local-read-person.js";
 import { isolatedConnections } from "../../dial-in/isolated-connections.js";
 import type { ExtensionAuthority } from "./authority.js";
 import type { DispatchMode } from "./types.js";
@@ -182,6 +184,58 @@ function defineShellMembers(
   }
 }
 
+// Only this gate may vouch for a shell accessor. The serving registry can proxy the shell,
+// so identify the pair of generated functions through their own descriptors.
+const readGates = new WeakMap<object, (getter: unknown, method: LocalReadMethod) => boolean>();
+
+export function validLocalReadGate(callback: object, getter: unknown, method: LocalReadMethod) {
+  return readGates.get(callback)?.(getter, method);
+}
+
+function gateLocalReads(authority: ExtensionAuthority, target: object, shell: object, key: string) {
+  const getter = Object.getOwnPropertyDescriptor(shell, "localReadInputV1")?.get;
+  const flags: unknown = Object.getOwnPropertyDescriptor(target, "localReadInputV1")?.value;
+  if (!getter || typeof flags !== "object" || flags === null) return;
+  for (const method of ["readLocalCommands", "readLocalGoal"] as const) {
+    const read: unknown = Object.getOwnPropertyDescriptor(target, method)?.value;
+    if (typeof read !== "function") continue;
+    const current = () =>
+      Object.getOwnPropertyDescriptor(target, "localReadInputV1")?.value === flags &&
+      Object.getOwnPropertyDescriptor(flags, method)?.value === true &&
+      Object.getOwnPropertyDescriptor(target, method)?.value === read;
+    if (!current()) continue;
+
+    // The permission gate can await a lease refresh after the caller's last check.
+    const gated = authority.gate(
+      async (args: LocalTargetReadCall) => {
+        const scope = localReadOf(args.person);
+        if (
+          !scope ||
+          scope.method !== method ||
+          scope.signal !== args.signal ||
+          args.method !== method
+        )
+          return authority.refuseDispatch(key);
+        if (
+          (await scope.confirm(args.signal)) !== true ||
+          localReadOf(args.person) !== scope ||
+          !current() ||
+          !authority.lease?.confirmedAllows(key)
+        )
+          return authority.refuseDispatch(key);
+        return Reflect.apply(read, target, [args]);
+      },
+      key,
+      "promise",
+    );
+    readGates.set(
+      gated,
+      (candidate, requested) => candidate === getter && requested === method && current(),
+    );
+    Object.defineProperty(shell, method, { value: gated });
+  }
+}
+
 /**
  * Builds the `gateProvider` wrapper for an extension instance.
  *
@@ -271,6 +325,8 @@ export function createProviderGate(authority: ExtensionAuthority) {
         : v;
     };
     defineShellMembers(target, shell, wrap);
+    if (ref === CONVERSATION_TARGET_EXTENSION_POINT && memberPath === undefined)
+      gateLocalReads(authority, target, shell, key);
     return shell as T;
   };
   return gateProvider;

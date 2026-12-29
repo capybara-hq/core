@@ -900,11 +900,71 @@ describe("conversation-target@1", () => {
     expectTypeOf<LocalTargetReadCall["conversationId"]>().toEqualTypeOf<string>();
     expectTypeOf<Parameters<ConversationTarget["stop"]>[0]>().not.toExtend<LocalTargetReadCall>();
     expectTypeOf<ConversationTarget["readLocalCommands"]>().toEqualTypeOf<
-      ((a: LocalTargetReadCall) => Promise<LocalCommandCatalogObservation>) | undefined
+      | ((a: LocalTargetReadCall<"readLocalCommands">) => Promise<LocalCommandCatalogObservation>)
+      | undefined
     >();
     expectTypeOf<ConversationTarget["readLocalGoal"]>().toEqualTypeOf<
-      ((a: LocalTargetReadCall) => Promise<LocalGoalObservation>) | undefined
+      ((a: LocalTargetReadCall<"readLocalGoal">) => Promise<LocalGoalObservation>) | undefined
     >();
+  });
+
+  it("pairs each read with required evidence even when the method is not yet narrowed", () => {
+    type Commands = LocalTargetReadCall<"readLocalCommands">;
+    type Goal = LocalTargetReadCall<"readLocalGoal">;
+    expectTypeOf<Omit<Commands, "observation">>().not.toExtend<LocalTargetReadCall>();
+    expectTypeOf<Omit<Goal, "observation">>().not.toExtend<LocalTargetReadCall>();
+    expectTypeOf<
+      Omit<Commands, "observation"> & { observation: { state: "absent" } }
+    >().not.toExtend<LocalTargetReadCall>();
+    expectTypeOf<
+      Omit<Goal, "observation"> & {
+        observation: { state: "reported"; source: "codex"; controls: ["goal.read"] };
+      }
+    >().not.toExtend<LocalTargetReadCall>();
+    expectTypeOf<Commands>().not.toExtend<Goal>();
+    expectTypeOf<Goal>().not.toExtend<Commands>();
+  });
+
+  it("allows independent registration and returning the original evidence unchanged", () => {
+    const provider = {
+      localReadInputV1: { readLocalCommands: true },
+      async readLocalCommands(call) {
+        return call.observation;
+      },
+      async readLocalGoal(call) {
+        return call.observation;
+      },
+    } satisfies Partial<ConversationTarget>;
+    expect(provider.localReadInputV1).toEqual({ readLocalCommands: true });
+    expectTypeOf<{ readLocalGoal: true }>().toExtend<ConversationTarget["localReadInputV1"]>();
+    expectTypeOf<{ readLocalGoal: 1 }>().not.toExtend<ConversationTarget["localReadInputV1"]>();
+  });
+
+  it("narrows and protects the full observation including command entries", () => {
+    function check(call: LocalTargetReadCall) {
+      // @ts-expect-error The callback cannot replace evidence.
+      call.observation = { state: "unknown" };
+      if (call.method === "readLocalGoal") {
+        expectTypeOf(call.observation).toExtend<LocalGoalObservation>();
+        if (call.observation.state === "present") {
+          // @ts-expect-error Goal content is immutable.
+          call.observation.objective = "changed";
+        }
+        return;
+      }
+      expectTypeOf(call.observation).toExtend<LocalCommandCatalogObservation>();
+      const evidence = call.observation;
+      if (evidence.state !== "reported" || evidence.source === "codex") return;
+      // @ts-expect-error The catalog cannot be replaced.
+      evidence.commands = [];
+      // @ts-expect-error The catalog cannot be extended.
+      evidence.commands.push({ name: "changed" });
+      for (const command of evidence.commands) {
+        // @ts-expect-error Individual entries are immutable too.
+        command.name = "changed";
+      }
+    }
+    expectTypeOf(check).toBeFunction();
   });
 
   it("has a ref constant", () => {

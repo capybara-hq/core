@@ -198,8 +198,7 @@ export type ChildCallback =
   | {
       kind: "conversation-target";
       id: "conversation-target";
-      readLocalCommands?: true;
-      readLocalGoal?: true;
+      localReadInputV1?: { readLocalCommands?: true; readLocalGoal?: true };
     }
   | { kind: "context"; id: "context.provide" }
   | {

@@ -6,7 +6,6 @@ import {
   type DeviceAccessCtx,
   EXTERNAL_EVENT_LIMITS,
   parseConversationTargetResult,
-  parseLocalCommandCatalogObservation,
   parseLocalGoalObservation,
 } from "@capybara-hq/plugin-sdk";
 import { z } from "zod";
@@ -15,6 +14,12 @@ import { IsolatedRpcError, RpcByteChunk } from "../rpc-frame.js";
 import { targetPersonFacade } from "./conversation-target.js";
 import { CODEC_CONTROL_BYTES, CODEC_CREDIT_BYTES } from "./framing.js";
 import { CODEC_SINK_MAX_BYTES, codecValue, type ExtensionCodec } from "./index.js";
+import {
+  LOCAL_READ_BYTES,
+  localReadInput,
+  parseReadCatalog,
+  supportsReadInput,
+} from "./local-read.js";
 
 export const targetMethods = ["targets", "start", "send", "answer", "stop", "deleted"] as const;
 export type TargetMethod = (typeof targetMethods)[number];
@@ -43,9 +48,6 @@ export const transferLimit = EXTERNAL_EVENT_LIMITS.callBytes + 4096;
 const id = z.string().min(1).max(256);
 const owner = z.object({ orgId: id, accountId: id });
 const at = owner.extend({ conversationId: id, deviceId: id.nullable() });
-// The SDK caps a catalog at 32 KiB. Even a fully JSON-escaped goal fits in that limit.
-export const LOCAL_READ_BYTES = 32 * 1024;
-export const localReadFields = z.strictObject({ ...owner.shape, conversationId: id, deviceId: id });
 const text = z.string().refine((s) => Buffer.byteLength(s) <= EXTERNAL_EVENT_LIMITS.textBytes);
 const schemas = {
   targets: owner,
@@ -139,6 +141,7 @@ export class ChildTarget {
   async localRead(
     provider: ConversationTarget,
     method: "readLocalCommands" | "readLocalGoal",
+    registered: ConversationTarget["readLocalCommands" | "readLocalGoal"],
     args: unknown[],
     signal: AbortSignal,
     config: unknown,
@@ -148,19 +151,22 @@ export class ChildTarget {
     const invalid = new IsolatedRpcError("invalid");
     try {
       signal.throwIfAborted();
-      const fields = localReadFields.safeParse(args[0]);
-      if (args.length !== 1 || !fields.success || typeof provider[method] !== "function")
-        throw invalid;
-      const result = await provider[method]({
-        ...fields.data,
-        signal,
-        config,
-        person: Object.freeze({ kind: "device-person" }),
-      });
+      const fields = args.length === 1 && localReadInput(method, args[0]);
+      if (!fields || !supportsReadInput(provider, method)) throw invalid;
+      const reader: unknown = Object.getOwnPropertyDescriptor(provider, method)?.value;
+      if (typeof reader !== "function" || reader !== registered) throw invalid;
+      const result: unknown = await Reflect.apply(reader, provider, [
+        {
+          ...fields,
+          signal,
+          config,
+          person: Object.freeze({ kind: "device-person" as const }),
+        },
+      ]);
       signal.throwIfAborted();
       const observation =
         method === "readLocalCommands"
-          ? parseLocalCommandCatalogObservation(result)
+          ? parseReadCatalog(result)
           : parseLocalGoalObservation(result);
       if (!observation) throw invalid;
       const bytes = Buffer.from(JSON.stringify(observation));
