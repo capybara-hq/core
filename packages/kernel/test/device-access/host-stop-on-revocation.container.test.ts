@@ -1585,6 +1585,16 @@ async function checkLocalRead(
   const rollback = new Error("discard test provider");
   await withOrgScope(orgId, () =>
     via.app.get(TransactionHost).run(async () => {
+      // The fixture swaps providers below. Take its device write lock up front:
+      // upgrading after locking the conversation can deadlock a receipt that
+      // already holds the device for share and is waiting for the conversation.
+      await reader
+        .selectFrom("devices")
+        .select("id")
+        .where("org_id", "=", orgId)
+        .where("id", "=", deviceId)
+        .forNoKeyUpdate()
+        .executeTakeFirstOrThrow();
       await lockHostDevice(reader.db, via.app.get(PermissionAuthorityLock), who);
       await reader
         .selectFrom("conversations")
