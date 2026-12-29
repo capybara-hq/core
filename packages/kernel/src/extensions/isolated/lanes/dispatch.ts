@@ -40,7 +40,7 @@ import {
 
 /**
  * The child's own code failed the call and sent its error's sanitized message: the host's warn
- * log gets it (never the caller). An identity source's callbacks are never reported (#1815).
+ * log gets it (never the caller). Identity callbacks and private local reads never report child text.
  */
 export function reportHandlerFailed(
   ctx: LaneSupervisorContext,
@@ -48,8 +48,9 @@ export function reportHandlerFailed(
   bound: Invocation | undefined,
   error: unknown,
 ): void {
+  if (!bound || bound.localRead || callback.startsWith("identity-source.")) return;
   const message = childErrorDetail(error);
-  if (message === undefined || !bound || callback.startsWith("identity-source.")) return;
+  if (message === undefined) return;
   try {
     ctx.options.onHandlerFailed?.({
       callback: callback.split(":", 1)[0]?.slice(0, 64) ?? "",

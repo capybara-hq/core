@@ -108,7 +108,7 @@ export async function bindCallback(
       bindWebSearch(ctx, descriptor, send, deps);
       break;
     case "conversation-target":
-      bindConversationTarget(ctx, send);
+      bindConversationTarget(ctx, descriptor, send, deps.manifest.name);
       break;
     case "web-fetch":
       bindWebFetch(ctx, descriptor, send, deps);

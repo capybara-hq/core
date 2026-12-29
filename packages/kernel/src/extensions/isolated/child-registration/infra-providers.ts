@@ -47,11 +47,25 @@ export function registerConversationTarget(sink: RegistrationSink, impl: unknown
   const target = sink.target;
   if (!target || !targetMethods.every((method) => typeof provider?.[method] === "function"))
     throw new Error("Invalid conversation target");
+  const reads = (["readLocalCommands", "readLocalGoal"] as const).filter((method) => {
+    if (provider[method] === undefined) return false;
+    if (typeof provider[method] !== "function") throw new Error("Invalid local reader");
+    return true;
+  });
   sink.add(
-    { kind: "conversation-target", id: "conversation-target" },
-    targetMethods.map((method) => [
+    {
+      kind: "conversation-target",
+      id: "conversation-target",
+      ...(reads.includes("readLocalCommands") && { readLocalCommands: true }),
+      ...(reads.includes("readLocalGoal") && { readLocalGoal: true }),
+    },
+    [...targetMethods, ...reads].map((method) => [
       `conversation-target.${method}`,
-      ([value], signal, config) => target.invoke(provider, method, value, signal, config),
+      (args, signal, config) => {
+        if (method === "readLocalCommands" || method === "readLocalGoal")
+          return target.localRead(provider, method, args, signal, config);
+        return target.invoke(provider, method, args[0], signal, config);
+      },
     ]),
   );
 }

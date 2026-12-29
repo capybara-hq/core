@@ -42,6 +42,7 @@ import {
 } from "../codecs/trigger-source.js";
 import type { IsolationObserver } from "../metrics.js";
 import { IsolatedRpcError, MAX_RPC_LEASE_MS } from "../rpc.js";
+import { bindLocalReads } from "./bind-local-reads.js";
 import {
   GatewaySettleTimeout,
   gatewayBackoff,
@@ -340,7 +341,12 @@ export function bindChannel(
   ctx.provide(channelCodec.point, isolatedPoint(point));
 }
 
-export function bindConversationTarget(ctx: KernelExtensionContext, send: SendFn): void {
+export function bindConversationTarget(
+  ctx: KernelExtensionContext,
+  descriptor: Extract<ChildCallback, { kind: "conversation-target" }>,
+  send: SendFn,
+  extension: string,
+): void {
   const invoke = (target: TargetDispatch) => {
     const { method, args } = target;
     const list = method === "targets";
@@ -378,6 +384,7 @@ export function bindConversationTarget(ctx: KernelExtensionContext, send: SendFn
     );
   };
   const point: ConversationTarget = {
+    ...bindLocalReads(descriptor, send, extension),
     targets: (args) => invoke({ method: "targets", args }) as Promise<ConversationTargetInfo[]>,
     start: async (args) => {
       await invoke({ method: "start", args });

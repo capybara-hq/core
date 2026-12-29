@@ -234,6 +234,7 @@ export type SendExchange = Pick<
   | "lease"
   | "work"
   | "channel"
+  | "localRead"
   | "channelProbe"
   | "arkDiscovery"
   | "route"
