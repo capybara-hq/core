@@ -586,3 +586,21 @@ it.each(["occupant", "launcher", "observer"] as const)(
     expect(verifyRestartExit({ ...f.verify, now: () => 1200 })).toBe(false);
   },
 );
+
+it("retains the replaced launcher until invalidation is durable", async () => {
+  const f = exitedFixture();
+  expect(checkpointRestartExit(f.capture)).toBe(true);
+  writePrivate(f.host, readFileSync(f.host, "utf8"));
+  setFsForTest({
+    renameSync(from, to) {
+      if (to === f.placement) throw Error("interrupted invalidation");
+      renameSync(from, to);
+    },
+  });
+  expect(await startup(f, nextBoot)).toBeNull();
+  expect(existsSync(f.host)).toBe(true);
+  setFsForTest(undefined);
+  expect(await startup(f, nextBoot)).toEqual([]);
+  expectFenced(f);
+  expect(verifyRestartExit({ ...f.verify, now: () => 1200 })).toBe(false);
+});
