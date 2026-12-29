@@ -316,3 +316,27 @@ it("returns immediately when a stale overlay marker has no actual entry", async 
   fireEvent.click(within(dialog).getByRole("button", { name: en.owner.cancel }));
   expect(router.replace).toHaveBeenLastCalledWith(setup);
 });
+
+it.each(["popstate", "pagehide"])(
+  "forgets a pending handoff on %s while the device is still loading",
+  async (event) => {
+    const page = run();
+    click();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1));
+    const url = router.replace.mock.calls[0]?.[0];
+    window.history.replaceState(null, "", url);
+    page.rerender(pageElement(<p>Loading device</p>, { client: page.client }));
+    if (event === "popstate") {
+      window.history.pushState(null, "", "/devices");
+      window.history.replaceState(null, "", url);
+    }
+    act(() => {
+      window.dispatchEvent(new Event(event));
+    });
+    await page.enter();
+    await screen.findAllByRole("button", { name: en.owner.allow });
+    await waitFor(() => expect(page.client.isFetching()).toBe(0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(page.posts()).toHaveLength(0);
+  },
+);

@@ -22,7 +22,24 @@ type Handoff = {
 
 // One navigation in the current tab. The address carries only an opaque marker, never
 // approval data or a caller-provided redirect. Reloading or sharing it has no effect.
-const pending = new WeakMap<QueryClient, Handoff>();
+const pending = new WeakMap<QueryClient, Handoff & { clear(): void }>();
+
+// A full-page navigation unmounts setup before the device can render its owner
+// sections. Guard this gap independently of either component's lifetime.
+function stage(qc: QueryClient, h: Handoff) {
+  pending.get(qc)?.clear();
+  const clear = () => {
+    if (pending.get(qc)?.clear === clear) pending.delete(qc);
+    window.clearTimeout(timer);
+    window.removeEventListener("popstate", clear);
+    window.removeEventListener("pagehide", clear);
+  };
+  const timer = window.setTimeout(clear, Math.max(0, h.deadline - Date.now()));
+  pending.set(qc, { ...h, clear });
+  window.addEventListener("popstate", clear);
+  window.addEventListener("pagehide", clear);
+}
+
 const address = () => window.location.pathname + window.location.search;
 function account(qc: QueryClient, orgId: string) {
   const session = qc.getQueryState<Me>(meQuery().queryKey);
@@ -96,7 +113,7 @@ export function useSetupReview(c: UiContributionItem, orgId: string | null) {
           return false;
         const marker = crypto.getRandomValues(new Uint32Array(4)).join("-");
         const destination = `/devices/${encodeURIComponent(deviceId)}?review=${marker}`;
-        pending.set(qc, {
+        stage(qc, {
           review,
           orgId,
           accountId,
@@ -120,7 +137,7 @@ function active(qc: QueryClient, h: Handoff) {
 function take(qc: QueryClient, orgId: string, id: string) {
   const h = pending.get(qc);
   if (!h) return;
-  pending.delete(qc);
+  h.clear();
   if (h.orgId === orgId && h.review.deviceId === id && active(qc, h) && Date.now() < h.deadline)
     return h;
   return;
