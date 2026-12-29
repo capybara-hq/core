@@ -1,0 +1,163 @@
+import { randomUUID } from "node:crypto";
+import { startTestPostgres, startTestRedis, type TestContainer } from "@capybara-hq/testing";
+
+import { afterAll, beforeAll, expect } from "vitest";
+import {
+  provisionRestartCursor,
+  type RestartProjectionHost,
+} from "../../src/device-access/restart/locked.js";
+import {
+  readRestartSnapshot,
+  reserveRestartSnapshot,
+} from "../../src/device-access/restart/snapshot.js";
+import type { DeviceOwner } from "../../src/devices/owner-consent.js";
+import { OwnerLock } from "../../src/devices/owner-lock.js";
+import { KernelDb } from "../../src/infra/database/kernel-db.js";
+import { withOrgScope } from "../../src/infra/database/org-scope.js";
+import { TransactionHost } from "../../src/infra/database/transaction-host.js";
+import { OrgLock } from "../../src/orgs/org-lock.js";
+import { PermissionAuthorityEpochStore } from "../../src/sandbox/permission-authority-epochs.js";
+import { PermissionConfigPublication } from "../../src/sandbox/permission-config-publication.js";
+import { runConfig, startKernel, type TestKernel } from "../helpers/runs.js";
+import { seedRestartEnrollment } from "./restart-enrollment-fixture.js";
+import { seedRestartWork } from "./restart-work-fixture.js";
+
+let pg: TestContainer, redis: TestContainer, kernel: TestKernel;
+let host: RestartProjectionHost;
+const generation = "9007199254740995";
+const owner: DeviceOwner = { orgId: "o", accountId: "a", deviceId: "d" };
+const limit = 524288;
+const reserve = () => reserveRestartSnapshot(host, owner, limit);
+const read = (id: string) => readRestartSnapshot(host, owner, id, limit);
+beforeAll(async () => {
+  [pg, redis] = await Promise.all([startTestPostgres(), startTestRedis()]);
+  kernel = await startKernel(runConfig({ pg: pg.url, redis: redis.url }, { roles: ["api"] }));
+  const { app } = kernel;
+  host = {
+    db: app.get(KernelDb),
+    owners: app.get(OwnerLock),
+    orgs: app.get(OrgLock),
+    publication: app.get(PermissionConfigPublication),
+    epochs: app.get(PermissionAuthorityEpochStore),
+  };
+  await run(async () => {
+    const db = host.db.db;
+    await seedRestartWork(db, await seedRestartEnrollment(db));
+    await provisionRestartCursor(host, owner);
+    expect(await reserve()).toBeUndefined();
+    await db
+      .updateTable("device_restart_cursors")
+      .set({ authority_generation: generation })
+      .where("org_id", "=", "o")
+      .executeTakeFirstOrThrow();
+  });
+});
+afterAll(async () => {
+  await kernel?.close();
+  await Promise.all([pg?.stop(), redis?.stop()]);
+});
+function run<T>(fn: () => Promise<T>) {
+  return withOrgScope(owner.orgId, () => kernel.app.get(TransactionHost).run(fn));
+}
+async function isolated(check: () => Promise<void>) {
+  const rollback = new Error("rollback snapshot");
+  try {
+    await run(async () => {
+      await check();
+      throw rollback;
+    });
+  } catch (e) {
+    if (e !== rollback) throw e;
+    return;
+  }
+  throw new Error("unexpected commit");
+}
+async function mustReserve() {
+  const value = await reserve();
+  if (!value) throw new Error("expected snapshot");
+  return value;
+}
+
+function reboot(boot_id: string) {
+  return host.db
+    .updateTable("device_machines")
+    .set({ boot_id })
+    .where("org_id", "=", "o")
+    .execute();
+}
+
+async function observe(first: Awaited<ReturnType<typeof mustReserve>>) {
+  const db = host.db.db;
+  const snapshot_id = first.scope.snapshotId;
+  const update = () =>
+    db
+      .updateTable("device_restart_attempts")
+      .where("org_id", "=", "o")
+      .where("snapshot_id", "=", snapshot_id);
+
+  const next = randomUUID();
+  // Exercise the guarded state machine with synthetic verified lease records.
+  const issue = new Date(first.scope.expiresAt - 86400000);
+  async function verified(phase: "prepare" | "observe") {
+    const attempt = randomUUID();
+    await db
+      .insertInto("device_restart_challenges")
+      .values({
+        org_id: "o",
+        device_id: "d",
+        account_id: "a",
+        snapshot_id,
+        attempt,
+        phase,
+        nonce: randomUUID(),
+        connection_id: randomUUID(),
+        observed_boot_id: phase === "prepare" ? null : next,
+        review_id: null,
+        decision_id: null,
+        issued_at: issue,
+        deadline: new Date(issue.getTime() + 15000),
+      })
+      .execute();
+    await db
+      .updateTable("device_restart_challenges")
+      .set({ closed_at: issue, verified_outcome: "proof" })
+      .where("org_id", "=", "o")
+      .where("attempt", "=", attempt)
+      .execute();
+  }
+  await verified("prepare");
+  await update().set({ phase: "prepared" }).execute();
+  expect(await reserve()).toBeUndefined();
+  expect((await read(snapshot_id))?.currentBootId).toBe(first.bootId);
+  await reboot(next);
+  expect(await read(snapshot_id)).toMatchObject({
+    phase: "prepared",
+    scope: first.scope,
+    bootId: first.bootId,
+    currentBootId: next,
+  });
+  await update().set({ observed_boot_id: next }).execute();
+
+  await verified("observe");
+  await update().set({ phase: "observed" }).execute();
+  expect(await read(snapshot_id)).toMatchObject({
+    phase: "observed",
+    scope: first.scope,
+    bootId: first.bootId,
+    observedBootId: next,
+  });
+}
+
+export {
+  generation,
+  host,
+  isolated,
+  limit,
+  mustReserve,
+  observe,
+  owner,
+  read,
+  reboot,
+  reserve,
+  run,
+};

@@ -218,10 +218,17 @@ export async function reserveRestartSnapshot(
       .executeTakeFirst();
     if (!latest) return;
   }
+  // Returning to the original hello cannot undo an observed boot change.
   const stale = await history
     .select("snapshot_id")
     .where("placement_id", "=", p.enrollment.placementId)
-    .where((eb) => eb.or([eb("boot_id", "!=", p.enrollment.bootId), eb("phase", "=", "finished")]))
+    .where((eb) =>
+      eb.or([
+        eb("boot_id", "!=", p.enrollment.bootId),
+        eb("observed_boot_id", "is not", null),
+        eb("phase", "=", "finished"),
+      ]),
+    )
     .executeTakeFirst();
   if (stale) return;
   const id = await insert(db, p, maxBytes);
