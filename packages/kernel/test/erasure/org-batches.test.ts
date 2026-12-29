@@ -165,6 +165,13 @@ it("erases the deleted org's directories and read positions with their conversat
   );
   await sql`UPDATE capybara.conversations SET local_title_candidate='{"deviceId":"rules-dev-b"}'
     WHERE id='rules-conv-b'`.execute(db);
+  await sql`UPDATE capybara.conversation_local_read_slots SET device_id='rules-dev-a'
+    WHERE org_id='rules-survivor' AND conversation_id='rules-conv-b'`.execute(db);
+  expect(await withOrgScope("rules-target", () => orgResidual(db, "rules-target"))).toBe(
+    "shared-device-reference",
+  );
+  await sql`UPDATE capybara.conversation_local_read_slots SET device_id='rules-dev-b'
+    WHERE org_id='rules-survivor' AND conversation_id='rules-conv-b'`.execute(db);
   await withOrgScope("rules-target", async () => {
     expect(await orgResidual(db, "rules-target")).toBe("conversations");
     // the delegated conversation phase removes the conversation; its directories go with it
