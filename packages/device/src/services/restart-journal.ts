@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type BigIntStats,
   closeSync,
   constants,
   fstatSync,
@@ -26,6 +27,7 @@ import {
   inspectRestartExit,
   type RestartCandidate,
   type RestartWork,
+  stagedIdentity,
   validateRestartCandidate,
   validateWork,
 } from "./restart-evidence.js";
@@ -76,6 +78,7 @@ type Journal = Base &
         preparedAt: number;
         capturedAt: number;
         observedBootId: string;
+        staged?: string;
         exitIdentity?: string;
         exitedAt?: number;
       }
@@ -155,7 +158,12 @@ function decode(bytes: Buffer, cred: Credential): Journal {
           observedBootId !== candidate.bootId,
       );
       canonical = { ...prepared, phase: "captured", observedBootId, capturedAt };
+      if (row.staged !== undefined) {
+        check(typeof row.staged === "string" && digest.test(row.staged));
+        canonical = { ...canonical, staged: row.staged };
+      }
       if (row.exitIdentity !== undefined) {
+        check(row.staged);
         const { exitIdentity, exitedAt } = row;
         check(typeof exitIdentity === "string" && digest.test(exitIdentity));
         check(
@@ -356,6 +364,39 @@ function captured({ existing, enrollment, time }: Update) {
   return existing;
 }
 
+/** Record the future inode while the original placement and launcher still match.
+ * An interrupted attempt may restage only while both originals are intact.
+ */
+export function stageRestartExit(
+  input: Source & { service: string; originalBootId: string | undefined },
+  st: BigIntStats,
+) {
+  return update(
+    input,
+    (u) => {
+      const existing = captured(u);
+      const { candidate, observedBootId } = existing;
+      check(
+        !existing.exitIdentity &&
+          input.service === candidate.service &&
+          input.originalBootId?.toLowerCase() === candidate.bootId &&
+          input.currentBootId?.toLowerCase() === observedBootId,
+      );
+      check(
+        inspectRestartEvidence({
+          ...input,
+          deviceDir: input.cred.dir,
+          phase: "capture",
+          expected: candidate,
+          prepared: candidate,
+        }),
+      );
+      return { ...existing, staged: stagedIdentity(st) };
+    },
+    true,
+  );
+}
+
 /** Between ordinary confirmExit and launcher removal. A retry must still have the
  * exact launcher and the same captured successor. Never create a missing capture.
  */
@@ -371,7 +412,9 @@ export function checkpointRestartExit(
         input.service === candidate.service &&
           input.originalBootId?.toLowerCase() === candidate.bootId,
       );
+      check(existing.staged);
       const exitIdentity = inspectRestartExit({
+        staged: existing.staged,
         ...input,
         deviceDir: input.cred.dir,
         candidate,
@@ -407,7 +450,9 @@ export function verifyRestartExit(
       check(
         JSON.stringify(validateWork(input.expected)) === JSON.stringify(validateWork(candidate)),
       );
+      check(existing.staged);
       const identity = inspectRestartExit({
+        staged: existing.staged,
         platform: input.platform,
         stateDir: input.stateDir,
         deviceDir: input.cred.dir,

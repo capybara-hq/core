@@ -219,11 +219,11 @@ export class Placements {
     b.launch = { token };
     this.save(name, b);
   }
-  confirmExit(name: string, token: string) {
+  confirmExit(name: string, token: string, observe?: Parameters<typeof writePrivate>[2]) {
     const b = this.read(name);
     if (!b || typeof b.launch !== "object") return;
     if (b.launch.token !== token) throw Error("Host launch record does not match pending cleanup");
-    writePrivate(this.file(name), exitBytes(b));
+    writePrivate(this.file(name), exitBytes(b), observe);
   }
   retire(name: string, placementId: string) {
     const b = this.requireExit(name);

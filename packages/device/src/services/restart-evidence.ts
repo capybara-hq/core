@@ -64,6 +64,11 @@ function stamp(s: BigIntStats) {
   return [s.dev, s.ino, s.ctimeNs, s.mtimeNs, s.size, s.mode, s.uid, s.nlink].join("/");
 }
 
+/** The rename changes ctime. These fields span publication on the same boot. */
+export function stagedIdentity(s: BigIntStats) {
+  return hash([s.dev, s.ino, s.birthtimeNs, s.mtimeNs, s.size].join("/"));
+}
+
 function checkedDirectory(dir: string, privateMode: boolean) {
   const st = lstatSync(dir, { bigint: true });
   requireEvidence(
@@ -114,6 +119,7 @@ function readRecord(root: string, directory: string, limit: number) {
       // A same-content replacement is a different record. A mount's dev
       // number, unlike a persisted inode, need not survive a reboot.
       text,
+      staged: stagedIdentity(st),
       identity: [st.ino.toString(), st.ctimeNs.toString(), text],
       value,
       verify() {
@@ -387,6 +393,7 @@ export function inspectRestartExit(
   input: Pick<Inspection, "deviceDir" | "stateDir" | "platform" | "currentBootId"> & {
     candidate: RestartCandidate;
     observedBootId: string;
+    staged?: string;
     launcher?: "original";
   },
 ): string | undefined {
@@ -398,6 +405,7 @@ export function inspectRestartExit(
     const current = boot(input.currentBootId);
     requireEvidence(current !== c.bootId && current === input.observedBootId);
     const placement = readRecord(input.deviceDir, "placements", MAX_PLACEMENT);
+    if (input.staged !== undefined) requireEvidence(placement.staged === input.staged);
     requireEvidence(hash(placement.text) === c.exitDigest);
     const exited = matchWork(placement.value, c);
     requireEvidence(exited.launch === "exited" && exited.mutation !== undefined);

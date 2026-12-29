@@ -24,6 +24,7 @@ import {
   captureRestartEvidence,
   checkpointRestartExit,
   prepareRestartEvidence,
+  stageRestartExit,
   verifyRestartExit,
 } from "../src/services/restart-journal.js";
 import { createStagedDevice } from "../src/staged-device.js";
@@ -466,7 +467,9 @@ function exitedFixture() {
   const { prep, capture } = f;
   expect(prepareRestartEvidence(prep)).toBe(true);
   expect(captureRestartEvidence(capture)).toBe(true);
-  new Placements(prep.cred.dir).confirmExit(capture.service, token);
+  new Placements(prep.cred.dir).confirmExit(capture.service, token, (st) =>
+    stageRestartExit(capture, st),
+  );
   const verify = { ...capture, scope: prep.scope, expected: prep.expected, unoccupied: true };
   return { ...f, verify };
 }
@@ -534,4 +537,10 @@ it("rechecks an uncertain checkpoint without reconstructing an absent capture", 
   expect(checkpointRestartExit(capture)).toBe(true);
   rmSync(host);
   expect(verifyRestartExit(verify)).toBe(true);
+});
+
+it("rejects an identical replacement before the first exit checkpoint", () => {
+  const { capture, placement } = exitedFixture();
+  writePrivate(placement, readFileSync(placement, "utf8"));
+  expect(checkpointRestartExit(capture)).toBe(false);
 });
