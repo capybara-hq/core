@@ -13,12 +13,11 @@ import { DEVICE_DIAL_IN_PROTOCOL, parseDeviceFrame } from "./device-protocol.js"
 import { DEVICE_SERVICE_ID_RE, type DeviceStream, deviceExecTagTime } from "./device-provider.js";
 import { DialInProtocolError } from "./dial-in-error.js";
 import {
-  LOCAL_SESSION_READ_MAX_FRAME_BYTES,
-  type LocalSessionReadReply,
-  type LocalSessionReadRequest,
-  parseLocalSessionReadReply,
-  parseLocalSessionReadRequest,
-} from "./local-session-read.js";
+  checkSessionReadSize,
+  sessionReadReplyFrame,
+  sessionReadRequestFrame,
+} from "./dial-in-session-read.js";
+import type { LocalSessionReadReply, LocalSessionReadRequest } from "./local-session-read.js";
 import {
   type ServiceNetworkAccessAck,
   serviceNetworkAccessAckSchema,
@@ -370,18 +369,8 @@ const streamFrames = [
   z.strictObject({ type: z.literal("stream-close"), streamId: id, reason }),
 ] as const;
 
-function sessionReadFrame<T>(decode: (value: unknown) => T | undefined) {
-  return z.strictObject({
-    type: z.literal("local-session-read"),
-    body: z
-      .unknown()
-      .transform(decode)
-      .refine((value) => value !== undefined),
-  });
-}
-
 const machineFrame = z.discriminatedUnion("type", [
-  sessionReadFrame(parseLocalSessionReadReply),
+  sessionReadReplyFrame,
   z.strictObject({
     type: z.literal("hello"),
     protocol: z
@@ -506,8 +495,7 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
   }
   const kind =
     typeof parsed === "object" && parsed !== null && "type" in parsed ? parsed.type : undefined;
-  if (kind === "local-session-read" && bytes > LOCAL_SESSION_READ_MAX_FRAME_BYTES)
-    throw new DialInProtocolError("Session read frame too large");
+  checkSessionReadSize(kind, bytes);
   const r = selectFrameSchema(schema, kind).safeParse(parsed);
   if (typeof kind === "string" && STRICT_MEMBER_KINDS.has(kind)) {
     if (!r.success) throw new DialInProtocolError("Invalid dial-in frame");
@@ -532,7 +520,7 @@ function parseFrame(schema: z.ZodType, text: string, maxBytes: number): unknown 
 }
 
 const kernelFrame = z.discriminatedUnion("type", [
-  sessionReadFrame(parseLocalSessionReadRequest),
+  sessionReadRequestFrame,
   debtChallenge,
   z
     .strictObject({ type: z.literal("debt.complete"), ...debtPair })
