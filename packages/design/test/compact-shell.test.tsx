@@ -499,6 +499,21 @@ describe("the native drawer from the menu button", () => {
     expect(visits).toEqual(["/inbox", "/chat/c1"]);
   });
 
+  it("returns search focus to the menu when the sidebar becomes a drawer", async () => {
+    const media = matchMediaFor(841);
+    window.matchMedia = media.matchMedia;
+    const { container } = render(shell({ drawer: drawerData() }));
+    const search = container.querySelector<HTMLElement>('.cb-sidebar [data-part="search"]');
+    if (!search) throw new Error("Missing search trigger");
+    search.focus();
+    await userEvent.keyboard("{Enter}");
+    act(() => media.resize(599));
+    const menu = container.querySelector(".cb-shell-menu-btn");
+    expect(menu).not.toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement === menu).toBe(true));
+  });
+
   it("moves browser search to the drawer on compact and opens the palette", async () => {
     const media = matchMediaFor(840);
     window.matchMedia = media.matchMedia;

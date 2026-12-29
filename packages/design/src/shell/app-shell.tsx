@@ -10,8 +10,8 @@ import {
 } from "react";
 import type { ConvMenuEntry } from "../conversation/menu";
 import type { NativeNavHandle } from "../native";
-import { type CommandGroup, CommandPalette } from "../overlays/index";
 import type { MenuItem } from "../overlays/menus";
+import { type CommandGroup, Palette } from "../overlays/palette";
 import { useDesignT } from "../provider";
 import { DesktopOnlyNotice, type DesktopOnlyNoticeProps } from "../templates/desktop-only";
 import {
@@ -445,6 +445,31 @@ function AppShellPageBody({
   );
 }
 
+// Capture the owning shell before the full sidebar can unmount. A shortcut opened
+// from a page control keeps the palette's usual return path.
+function captureSearchFallback() {
+  const origin = document.activeElement;
+  if (!origin?.matches('.cb-band-search, .cb-sidebar [data-part="search"]')) return;
+  const shell = origin.closest(".cb-shell");
+  if (!shell) return;
+  return () => {
+    if (!shell.isConnected) return;
+    // Let the browser skip controls hidden by responsive CSS, including a band
+    // still in the DOM for measuring. The catalog can have no drawer at all.
+    for (const selector of [
+      ":scope > .cb-band-search",
+      ':scope > .cb-sidebar [data-part="search"]',
+      ".cb-shell-float .cb-shell-menu-btn, .cb-shell-float .cb-web-path > button",
+      ":scope > .cb-skip-link",
+    ]) {
+      const target = shell.querySelector<HTMLElement>(selector);
+      if (!target || target === origin) continue;
+      target.focus();
+      if (document.activeElement === target) break;
+    }
+  };
+}
+
 function AppShellOverlays({
   drawer,
   nativeDrawer,
@@ -494,7 +519,12 @@ function AppShellOverlays({
       {/* The strip's account avatar opens the account sheet on its own (no drawer on the Duo). */}
       {stripAccountSheet}
       {commands ? (
-        <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} groups={commands} />
+        <Palette
+          open={paletteOpen}
+          onOpenChange={setPaletteOpen}
+          groups={commands}
+          {...(!nativeDrawer && { captureEscapeFallback: captureSearchFallback })}
+        />
       ) : null}
     </>
   );

@@ -1,6 +1,6 @@
 import * as RD from "@radix-ui/react-dialog";
 import { Command } from "cmdk";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Kbd } from "../display/index";
 import { useDesignLink, useDesignT } from "../provider";
 import { useFocusReturn } from "./focus-return";
@@ -66,16 +66,7 @@ const filter = (_value: string, query: string, keywords?: string[]): number => {
   return commandScore({ label, search, description }, query);
 };
 
-export function CommandPalette({
-  open,
-  onOpenChange,
-  groups,
-  inline,
-  defaultSearch,
-  emptyText,
-  emptyAction,
-  notice,
-}: {
+type PaletteProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
   groups: CommandGroup[];
@@ -96,7 +87,26 @@ export function CommandPalette({
    * "no skills to invoke" guidance can stand together.
    */
   notice?: { text: string; action?: { label: string; href: string } };
-}) {
+};
+
+export function CommandPalette(props: PaletteProps) {
+  return <Palette {...props} />;
+}
+
+/** Only the app shell supplies a replacement for a search trigger lost on resize. */
+export function Palette({
+  open,
+  onOpenChange,
+  groups,
+  inline,
+  defaultSearch,
+  emptyText,
+  emptyAction,
+  notice,
+  captureEscapeFallback,
+}: PaletteProps & { captureEscapeFallback?: () => (() => void) | undefined }) {
+  const fallback = useRef<(() => void) | undefined>(undefined);
+  const escaped = useRef(false);
   const t = useDesignT();
   const focusReturn = useFocusReturn();
   const body = (
@@ -124,8 +134,22 @@ export function CommandPalette({
           className="cb-palette"
           data-part="palette"
           aria-describedby={undefined}
-          onOpenAutoFocus={focusReturn.capture}
-          onCloseAutoFocus={focusReturn.restore}
+          onOpenAutoFocus={() => {
+            focusReturn.capture();
+            escaped.current = false;
+            fallback.current = captureEscapeFallback?.();
+          }}
+          onEscapeKeyDown={() => {
+            escaped.current = true;
+          }}
+          onCloseAutoFocus={(event) => {
+            focusReturn.restore(event);
+            if (escaped.current && fallback.current && document.activeElement === document.body) {
+              event.preventDefault();
+              fallback.current();
+            }
+            fallback.current = undefined;
+          }}
         >
           <RD.Title className="cb-sr-only">{t("palette.title")}</RD.Title>
           {body}
