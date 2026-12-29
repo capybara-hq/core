@@ -311,16 +311,40 @@ describe("Sidebar navigation (work context)", () => {
     expect(await screen.findByRole("menu")).toBeTruthy();
   });
 
-  it("admin entry sits above the account row", () => {
+  it("the admin link follows the account menu and precedes the theme control", async () => {
+    const user = userEvent.setup();
     const p = props({
       account: { name: "grant", menu: [{ label: "退出登录", onSelect: vi.fn() }] },
     });
-    zh(<Sidebar {...p} context={{ ...workOf(p), adminHref: "/admin" }} />);
+    zh(
+      <Sidebar
+        {...p}
+        context={{ ...workOf(p), adminHref: "/admin" }}
+        theme={{
+          label: "主题",
+          value: "dark",
+          lightLabel: "浅色",
+          darkLabel: "深色",
+          onChange: vi.fn(),
+        }}
+      />,
+    );
     const admin = screen.getByRole("link", { name: "管理后台" });
     expect(admin.getAttribute("href")).toBe("/admin");
     expect(mainNav().contains(admin)).toBe(false);
     const account = screen.getByRole("button", { name: "账户: grant" });
-    expect(admin.compareDocumentPosition(account) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(account.closest(".cb-sidebar-foot")?.contains(admin)).toBe(true);
+    expect(admin.textContent).toBe("");
+    expect(admin.hasAttribute("data-desktop-only")).toBe(true);
+    account.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(account);
+    await user.tab();
+    expect(document.activeElement).toBe(admin);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("radio", { name: "深色" }));
     expect(
       convSection().compareDocumentPosition(admin) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
@@ -1653,7 +1677,11 @@ describe("Sidebar rail", () => {
     expect(within(nav).queryByText("技能")).toBeNull();
     const sw = screen.getByRole("button", { name: "当前组织：示例组织，切换组织" });
     expect(sw.textContent).toBe("示");
-    expect(screen.getByRole("link", { name: "管理后台" })).toBeTruthy();
+    const admin = screen.getByRole("link", { name: "管理后台" });
+    expect(admin.closest(".cb-sidebar-foot")).toBeNull();
+    expect(
+      admin.closest(".cb-sidebar-admin")?.nextElementSibling?.classList.contains("cb-sidebar-foot"),
+    ).toBe(true);
     // More opens the same flyout
     await userEvent.click(within(nav).getByRole("button", { name: "更多" }));
     expect((await screen.findByRole("menu")).getAttribute("data-side")).toBe("right");

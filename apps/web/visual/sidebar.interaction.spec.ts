@@ -151,17 +151,27 @@ test("更多 is active while the current page is one of its items", async ({ pag
   );
 });
 
-test("管理后台 sits directly above the account row, outside the nav", async ({ page }) => {
+test("the compact org switcher and the admin shield in the account row", async ({ page }) => {
   await open(page);
-  const b = block(page, "sidebar-default");
-  const entry = b.locator('[data-part="admin-entry"]');
-  await expect(entry).toHaveAccessibleName(/管理后台/);
-  expect(await entry.evaluate((e) => e.closest("nav") === null)).toBe(true);
+  const b = block(page, "sidebar-account-status");
+  await expect(b.locator('[data-part="org-switcher"]')).toHaveCSS("height", "34px");
+  await expect(b.locator('[data-part="org-initial"]')).toHaveCSS("width", "20px");
+  const entry = b.getByRole("link", { name: "管理后台" });
+  await expect(entry).toHaveCSS("width", "30px");
+  await expect(entry).toHaveCSS("height", "30px");
+  const account = b.locator('[data-part="account"]');
+  await account.focus();
+  await page.keyboard.press("Tab");
+  await expect(entry).toBeFocused();
+  await expect(page.locator(".cb-tooltip").filter({ hasText: "管理后台" })).toHaveAttribute(
+    "data-side",
+    "top",
+  );
   const box = await entry.boundingBox();
-  const account = await b.locator('[data-part="account"]').boundingBox();
-  // Above it, with only the block gap and the account divider between them (no other item).
-  expect((box?.y ?? 0) + (box?.height ?? 0)).toBeLessThanOrEqual(account?.y ?? 0);
-  expect((account?.y ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0))).toBeLessThanOrEqual(24);
+  const row = await account.boundingBox();
+  if (!box || !row) throw new Error("Missing footer geometry");
+  expect(box.x).toBeGreaterThanOrEqual(row.x + row.width);
+  expect(box.y + box.height / 2).toBeCloseTo(row.y + row.height / 2);
 });
 
 test("many groups: the conversation section scrolls on its own, the account stays pinned", async ({
@@ -416,7 +426,11 @@ test.describe("touch conversation groups", () => {
       const current = sidebar.locator('.cb-sidebar-item[aria-current="page"]');
       await expect(current).toHaveCSS("height", "44px");
       await expect(current).toHaveCSS("background-clip", "padding-box");
-      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "28px");
+      await expect(org).toHaveCSS("background-clip", "padding-box");
+      await expect(sidebar.locator(".cb-sidebar-org-initial").first()).toHaveCSS("width", "20px");
+      const entry = sidebar.locator('[data-part="admin-entry"]');
+      await expect(entry).toHaveCSS("width", "44px");
+      await expect(entry).toHaveCSS("height", "44px");
       const list = sidebar.locator(".cb-sidebar-convs");
       const last = list.locator('[data-part="conversation"]').last();
       await last.focus();
