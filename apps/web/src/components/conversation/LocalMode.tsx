@@ -45,10 +45,13 @@ export function LaunchReview({
     launch.root === `~/.capybara/workspace/${launch.deviceId}`
       ? "~/.capybara/workspace/…"
       : launch.root;
+  let titleKey: "resumeMode" | "switchMode" | "launch" = "launch";
+  if (sending) titleKey = "resumeMode";
+  else if (switching) titleKey = "switchMode";
   return (
     <Dialog
       open
-      title={t(sending ? "resumeMode" : switching ? "switchMode" : "launch")}
+      title={t(titleKey)}
       onOpenChange={(open) => {
         if (!open) cancel();
       }}
@@ -121,6 +124,100 @@ type Review = {
   resolve(accepted: boolean): void;
 };
 
+function isDeviceReady(
+  managed: boolean,
+  device: TargetDeviceOptions | undefined,
+  isError: boolean,
+  revision: number | undefined,
+): boolean {
+  return (
+    managed &&
+    device !== undefined &&
+    device.ready !== false &&
+    !device.restarting &&
+    !isError &&
+    revision !== undefined &&
+    Number.isSafeInteger(revision) &&
+    revision >= 0
+  );
+}
+
+function isReviewStillValid(
+  ask: Review | undefined,
+  ready: boolean,
+  device: TargetDeviceOptions | undefined,
+  scope: { scopeKey: string },
+  archived: string | undefined,
+  unconfirmed: string | undefined,
+  current: string | undefined,
+  revision: number | undefined,
+): Review | undefined {
+  if (!ask || !ready || !device) return undefined;
+  if (!device.modes.includes(ask.choice) || ask.scope !== scope) return undefined;
+  if (ask.sending && (archived !== ask.choice.id || unconfirmed !== archived)) return undefined;
+  if (ask.previous !== (current ?? unconfirmed)) return undefined;
+  if (ask.launch.expectedRevision !== revision) return undefined;
+  return ask;
+}
+
+function isPostSendConsistent(
+  fresh: Conversation["external"] | undefined,
+  available: TargetDeviceOptions | undefined,
+  revision: number,
+  mode: string,
+  choice: Option,
+): boolean {
+  return (
+    fresh?.modeRevision === revision + 1 &&
+    fresh.mode === mode &&
+    fresh.unconfirmedMode === undefined &&
+    fresh.archivedMode === undefined &&
+    Boolean(available?.modes.includes(choice)) &&
+    available?.ready !== false &&
+    !available?.restarting
+  );
+}
+
+function buildModeSelector(params: {
+  managed: boolean;
+  agent: string | undefined;
+  current: string | undefined;
+  unconfirmed: string | undefined;
+  device: TargetDeviceOptions | undefined;
+  ready: boolean;
+  status: string;
+  unavailableTag: string;
+  locale: "zh" | "en";
+  t: ReturnType<typeof useTranslations<"owner">>;
+  chat: ReturnType<typeof useTranslations<"chat">>;
+  onSelect: (mode: string) => Promise<ComposerSelectionResult>;
+}): Selector | undefined {
+  const { managed, agent, current, unconfirmed, device, ready, status, unavailableTag, locale } =
+    params;
+  if (!managed || !agent) return undefined;
+  if (current === undefined && unconfirmed === undefined && !device?.modes.length) return undefined;
+  const disabledReason = device?.restarting ? params.t("restarting") : params.t("waiting");
+  return {
+    kind: "session",
+    label: params.chat("pickMode"),
+    selectedId: current ?? null,
+    selectedLabel: status,
+    unavailableReason: unavailableTag,
+    hint: { keys: ["⇧", "Tab"], text: params.chat("permission.modeSwitch") },
+    ...(!ready ? { disabledReason } : {}),
+    options: (device?.modes ?? []).map((option) => {
+      const policy = projected(option);
+      return {
+        id: option.id,
+        label: option.label[locale],
+        ...(policy ? { policy, tierLabel: params.chat(`modeTier.${policy.tier}`) } : {}),
+        ...(!canSwitch(option, agent) ? { disabledReason: unavailableTag } : {}),
+      };
+    }),
+    onSelect: params.onSelect,
+  };
+}
+
 /** One target read supplies both the locked model and the live mode of the owner's session. */
 export function useLocalMode(
   orgId: string,
@@ -172,25 +269,17 @@ export function useLocalMode(
   const scope = useMemo(() => ({ scopeKey }), [scopeKey]);
   const active = useRef<typeof scope | null>(null);
   const [ask, setAsk] = useState<Review>();
-  const ready =
-    managed &&
-    device &&
-    device.ready !== false &&
-    !device.restarting &&
-    !read.isError &&
-    revision !== undefined &&
-    Number.isSafeInteger(revision) &&
-    revision >= 0;
-  const reviewing =
-    ask &&
-    ready &&
-    device.modes.includes(ask.choice) &&
-    ask.scope === scope &&
-    (!ask.sending || (archived === ask.choice.id && unconfirmed === archived)) &&
-    ask.previous === (current ?? unconfirmed) &&
-    ask.launch.expectedRevision === revision
-      ? ask
-      : undefined;
+  const ready = isDeviceReady(managed, device, read.isError, revision);
+  const reviewing = isReviewStillValid(
+    ask,
+    ready,
+    device,
+    scope,
+    archived,
+    unconfirmed,
+    current,
+    revision,
+  );
   useLayoutEffect(() => {
     active.current = scope;
     return () => {
@@ -210,68 +299,31 @@ export function useLocalMode(
     invalidates: () => [],
   });
 
-  async function select(mode: string, sending = false): Promise<ComposerSelectionResult> {
-    const choice = device?.modes.find((o) => o.id === mode);
-    const policy = choice && projected(choice);
-    if (
-      !ready ||
-      !agent ||
-      !choice ||
-      !policy ||
-      !canSwitch(choice, agent) ||
-      current === mode ||
-      active.current !== scope ||
-      write.isPending
-    )
-      return { status: "cancelled" };
-    const launch = { deviceId, agent, root, mode, expectedRevision: revision };
-    if (sending || policy.restarts || policy.requiresOwnerReview) {
-      const accepted = await new Promise<boolean>((resolve) =>
-        setAsk({ sending, choice, launch, resolve, scope, previous: current ?? unconfirmed }),
-      );
-      if (!accepted) return { status: "cancelled" };
-    }
-    // A poll may have finished between the click and the dialog closing. Structural sharing
-    // preserves identical choices. A changed projection always needs a new decision.
-    if (active.current !== scope) return { status: "cancelled" };
-    if (
-      qc.getQueryData(targets.queryKey) !== read.data ||
-      qc.getQueryData(row.queryKey) !== conversation ||
-      qc.getQueryState(targets.queryKey)?.status !== "success" ||
-      qc.getQueryState(row.queryKey)?.status !== "success"
-    )
-      return { status: "failed", message: t("stale") };
-    // A remount owns a new UI, but the original cache may still show the old authorization.
-    // Session reset clears the query object. Never refresh a replacement account or device.
-    const cachedRow = () => qc.getQueryCache().find(row);
-    const originalRow = cachedRow();
-    function sameTarget() {
-      const cached = qc.getQueryData<Conversation>(row.queryKey);
-      return (
-        originalRow &&
-        cachedRow() === originalRow &&
-        cached?.accountId === accountId &&
-        cached.deviceId === deviceId &&
-        cached.external?.extension === external?.extension &&
-        cached.external?.targetKey === agent &&
-        cached.project?.path === conversation?.project?.path
-      );
-    }
-    let conflict = false;
-    try {
-      await write.mutateAsync(launch);
-    } catch (error) {
-      if (!sameTarget()) return { status: "cancelled" };
-      if (!(error instanceof ApiClientError) || error.status !== 409) {
-        void qc.invalidateQueries({ queryKey: row.queryKey, exact: true });
-        if (active.current !== scope) return { status: "cancelled" };
-        return { status: "failed", message: message(error) };
-      }
-      conflict = true;
-    }
-    if (!sameTarget()) return { status: "cancelled" };
-    // A 409 can mean a committed switch still stopping its previous tree. Never retry the
-    // mutation or join reads started before the server made its decision.
+  function isCacheFresh(): boolean {
+    return (
+      qc.getQueryData(targets.queryKey) === read.data &&
+      qc.getQueryData(row.queryKey) === conversation &&
+      qc.getQueryState(targets.queryKey)?.status === "success" &&
+      qc.getQueryState(row.queryKey)?.status === "success"
+    );
+  }
+
+  function sameTargetFor(originalRow: unknown) {
+    const cached = qc.getQueryData<Conversation>(row.queryKey);
+    return (
+      Boolean(originalRow) &&
+      qc.getQueryCache().find(row) === originalRow &&
+      cached?.accountId === accountId &&
+      cached.deviceId === deviceId &&
+      cached.external?.extension === external?.extension &&
+      cached.external?.targetKey === agent &&
+      cached.project?.path === conversation?.project?.path
+    );
+  }
+
+  async function refreshAfterWrite(
+    sameTarget: () => boolean,
+  ): Promise<ComposerSelectionResult | null> {
     try {
       await Promise.all(
         [row, targets].map((q) => qc.cancelQueries({ queryKey: q.queryKey, exact: true })),
@@ -281,24 +333,80 @@ export function useLocalMode(
         qc.fetchQuery({ ...row, staleTime: 0 }),
         qc.fetchQuery({ ...targets, staleTime: 0 }),
       ]);
+      return null;
     } catch (error) {
       if (active.current !== scope) return { status: "cancelled" };
       return { status: "failed", message: message(error) };
     }
+  }
+
+  async function executeWrite(
+    launch: Switch,
+    sameTarget: () => boolean,
+  ): Promise<{ conflict: boolean } | ComposerSelectionResult> {
+    try {
+      await write.mutateAsync(launch);
+      return { conflict: false };
+    } catch (error) {
+      if (!sameTarget()) return { status: "cancelled" };
+      if (!(error instanceof ApiClientError) || error.status !== 409) {
+        void qc.invalidateQueries({ queryKey: row.queryKey, exact: true });
+        if (active.current !== scope) return { status: "cancelled" };
+        return { status: "failed", message: message(error) };
+      }
+      return { conflict: true };
+    }
+  }
+
+  async function select(mode: string, sending = false): Promise<ComposerSelectionResult> {
+    const choice = device?.modes.find((o) => o.id === mode);
+    const policy = choice && projected(choice);
+    const valid =
+      ready &&
+      Boolean(agent) &&
+      Boolean(choice) &&
+      Boolean(policy) &&
+      current !== mode &&
+      active.current === scope &&
+      !write.isPending;
+    if (!valid || !agent || !choice || !policy || !canSwitch(choice, agent))
+      return { status: "cancelled" };
+    const launch = {
+      deviceId: deviceId as string,
+      agent,
+      root,
+      mode,
+      expectedRevision: revision as number,
+    };
+    if (sending || policy.restarts || policy.requiresOwnerReview) {
+      const accepted = await new Promise<boolean>((resolve) =>
+        setAsk({ sending, choice, launch, resolve, scope, previous: current ?? unconfirmed }),
+      );
+      if (!accepted) return { status: "cancelled" };
+    }
+    // A poll may have finished between the click and the dialog closing. Structural sharing
+    // preserves identical choices. A changed projection always needs a new decision.
     if (active.current !== scope) return { status: "cancelled" };
-    if (conflict) return { status: "failed", message: t("waiting") };
+    if (!isCacheFresh()) return { status: "failed", message: t("stale") };
+    // A remount owns a new UI, but the original cache may still show the old authorization.
+    // Session reset clears the query object. Never refresh a replacement account or device.
+    const originalRow = qc.getQueryCache().find(row);
+    const sameTarget = () => sameTargetFor(originalRow);
+    const writeOutcome = await executeWrite(launch, sameTarget);
+    if ("status" in writeOutcome) return writeOutcome;
+    if (!sameTarget()) return { status: "cancelled" };
+    // A 409 can mean a committed switch still stopping its previous tree. Never retry the
+    // mutation or join reads started before the server made its decision.
+    const refreshResult = await refreshAfterWrite(sameTarget);
+    if (refreshResult) return refreshResult;
+    if (active.current !== scope) return { status: "cancelled" };
+    if (writeOutcome.conflict) return { status: "failed", message: t("waiting") };
     if (sending) {
       const fresh = qc.getQueryData<Conversation>(row.queryKey)?.external;
       const available = deviceOf(qc.getQueryData(targets.queryKey));
       if (
         !sameTarget() ||
-        fresh?.modeRevision !== revision + 1 ||
-        fresh.mode !== mode ||
-        fresh.unconfirmedMode !== undefined ||
-        fresh.archivedMode !== undefined ||
-        !available?.modes.includes(choice) ||
-        available.ready === false ||
-        available.restarting
+        !isPostSendConsistent(fresh, available, revision as number, mode, choice)
       )
         return { status: "failed", message: t("stale") };
     } else if (policy.restarts) toast.success(t("next"));
@@ -306,14 +414,14 @@ export function useLocalMode(
   }
   const unavailableTag = t("modeUnavailableTag");
   async function confirmArchivedMode() {
-    if (
-      !archived ||
-      archived !== unconfirmed ||
-      revision === undefined ||
-      !agent ||
-      !device?.modes.some((o) => o.id === archived && canSwitch(o, agent)) ||
-      !ready
-    ) {
+    const canConfirm =
+      Boolean(archived) &&
+      archived === unconfirmed &&
+      revision !== undefined &&
+      Boolean(agent) &&
+      Boolean(device?.modes.some((o) => o.id === archived && canSwitch(o, agent as string))) &&
+      ready;
+    if (!canConfirm || !archived || revision === undefined) {
       toast.error(ready ? t("modeUnavailable") : t("waiting"));
       return;
     }
@@ -328,30 +436,20 @@ export function useLocalMode(
       : t("unconfirmedMode", {
           mode: device?.modes.find((o) => o.id === unconfirmed)?.label[locale] ?? unconfirmed,
         });
-  const mode: Selector | undefined =
-    managed && agent && (current !== undefined || unconfirmed !== undefined || device?.modes.length)
-      ? {
-          kind: "session",
-          label: chat("pickMode"),
-          selectedId: current ?? null,
-          selectedLabel: status,
-          unavailableReason: unavailableTag,
-          hint: { keys: ["⇧", "Tab"], text: chat("permission.modeSwitch") },
-          ...(!ready
-            ? { disabledReason: device?.restarting ? t("restarting") : t("waiting") }
-            : {}),
-          options: (device?.modes ?? []).map((option) => {
-            const policy = projected(option);
-            return {
-              id: option.id,
-              label: option.label[locale],
-              ...(policy ? { policy, tierLabel: chat(`modeTier.${policy.tier}`) } : {}),
-              ...(!canSwitch(option, agent) ? { disabledReason: unavailableTag } : {}),
-            };
-          }),
-          onSelect: select,
-        }
-      : undefined;
+  const mode = buildModeSelector({
+    managed,
+    agent,
+    current,
+    unconfirmed,
+    device,
+    ready,
+    status,
+    unavailableTag,
+    locale,
+    t,
+    chat,
+    onSelect: select,
+  });
   function finish(accept: boolean) {
     reviewing?.resolve(accept);
     setAsk(undefined);

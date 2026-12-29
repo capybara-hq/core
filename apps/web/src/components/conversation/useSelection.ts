@@ -27,15 +27,11 @@ import {
 } from "../../lib/conversation-targets";
 import type { ExternalConversationView, ModelRef, Selection } from "../../lib/conversations";
 import {
-  chosenDeviceId,
   type Device,
   type DeviceList,
   type DeviceProjectList,
-  deviceChoiceShown,
   deviceHasOwner,
   devicePickable,
-  deviceState,
-  deviceStateBlocksUse,
 } from "../../lib/devices";
 import { extensionLabel } from "../../lib/extension-label";
 import { retryOnMountOf } from "../../lib/query/client";
@@ -45,6 +41,17 @@ import { conversationTargetsQuery } from "../../lib/query/targets";
 import { onForeground } from "../../lib/sse";
 import { useDeviceName } from "../use-device-name";
 import type { EnableAskRow, Requestable } from "../use-enable-ask";
+import {
+  buildDeviceDraft,
+  buildDevicePicker,
+  buildEmptyDevicePicker,
+  buildProjectPicker,
+  isDeviceChoiceCurrent,
+  isDeviceChoiceHidden,
+  prioritizeMatch,
+  resolveDeviceSelectionState,
+  resolveDeviceUnavailable,
+} from "./device-choice-helpers";
 import { matchesDraftProject, type useDraftLocation } from "./useDraftLocation";
 
 export type { Effort } from "../../lib/agents";
@@ -156,15 +163,15 @@ export function useSelection(
     const list = [...(providers ?? [])];
     // The agent's provider first, and its model first within it.
     list.sort((a, b) =>
-      a.provider === agentModel?.provider ? -1 : b.provider === agentModel?.provider ? 1 : 0,
+      prioritizeMatch(a.provider === agentModel?.provider, b.provider === agentModel?.provider),
     );
     return list.map((p) => {
+      const isAgentProvider = agentModel !== null && p.provider === agentModel.provider;
       const models = [...p.models].sort((a, b) =>
-        agentModel !== null && p.provider === agentModel.provider && a.id === agentModel.model
-          ? -1
-          : agentModel !== null && p.provider === agentModel.provider && b.id === agentModel.model
-            ? 1
-            : 0,
+        prioritizeMatch(
+          isAgentProvider && a.id === agentModel.model,
+          isAgentProvider && b.id === agentModel.model,
+        ),
       );
       return {
         provider: p,
@@ -365,10 +372,6 @@ export type DeviceChoice = {
   create?: { onClose(): void };
 };
 
-/** A project item's id in the project picker; the bare prefix is free mode. */
-const PROJECT_ITEM = "project:";
-const AUTO_DEVICE = "auto-device";
-
 /**
  * The last used, default or first usable device starts the draft. Picking a device or project,
  * or resolving a local target, pins the location. A refresh can block it but cannot move it.
@@ -389,34 +392,18 @@ export function useDeviceChoice(
   const qc = useQueryClient();
   const { picked, project: pickedProject, choose } = location;
   const [creating, setCreating] = useState(false);
-  const list =
-    fullList !== undefined && target !== undefined
-      ? {
-          ...fullList,
-          items: fullList.items.filter((e) => target.some((d) => d.deviceId === e.id)),
-        }
-      : fullList;
-  const notReady = new Set(
-    target?.filter((d) => d.ready === false || d.restarting).map((d) => d.deviceId),
-  );
-  const candidate = list === undefined ? undefined : chosenDeviceId(list, picked, notReady);
-  const missing = picked !== null && candidate !== picked;
-  const id = missing ? undefined : candidate;
+  const { list, notReady, missing, id, noDevice, offerAutomatic, unavailable } =
+    resolveDeviceSelectionState({ fullList, target, picked, pickedProject, t });
   // Bind the first resolved local device, including when it was the sole option.
   if (target !== undefined && id !== undefined && picked === null) choose(id);
-  const noDevice = fullList !== undefined && chosenDeviceId(fullList) === undefined;
-  const offerAutomatic = missing && noDevice && target === undefined && !pickedProject;
-  const draft = {
-    ...(pickedProject &&
-      picked && {
-        draftProject: { deviceId: picked, name: pickedProject.name, path: pickedProject.path },
-      }),
-    ...(!location.ref && target && noDevice && !pickedProject && { onNative: () => choose(null) }),
-  };
-  const unavailable =
-    missing || (target !== undefined && !id)
-      ? { blocked: true, unavailable: t("targetNotReady") }
-      : {};
+  const draft = buildDeviceDraft({
+    pickedProject,
+    picked,
+    hasRef: Boolean(location.ref),
+    target,
+    noDevice,
+    choose,
+  });
   const projectsQ = deviceProjectsQuery(orgId, id ?? "");
   const projectsRead = useQuery({
     ...projectsQ,
@@ -442,11 +429,7 @@ export function useDeviceChoice(
       },
     };
   }
-  if (
-    list === undefined ||
-    (!offerAutomatic && !pickedProject && !deviceChoiceShown(list)) ||
-    (target !== undefined && !list.items.length)
-  ) {
+  if (isDeviceChoiceHidden(list, offerAutomatic, pickedProject, target) || list === undefined) {
     return { ...draft, ...unavailable, deviceId: undefined, project: undefined, picker: undefined };
   }
   if (!offerAutomatic && !pickedProject && list.items.length === 0) {
@@ -455,15 +438,7 @@ export function useDeviceChoice(
       ...unavailable,
       deviceId: undefined,
       project: undefined,
-      picker: {
-        label: t("pickDevice"),
-        value: t("noDevice"),
-        icon: "cpu",
-        groups: [],
-        action: { label: te("new"), icon: "plus", onSelect: () => setCreating(true) },
-        note: t("deviceNote"),
-        onPick: () => {},
-      },
+      picker: buildEmptyDevicePicker(t, te, () => setCreating(true)),
       ...(creating ? { create: { onClose: () => setCreating(false) } } : {}),
     };
   }
@@ -473,30 +448,22 @@ export function useDeviceChoice(
     matchesDraftProject(data, pickedProject, location.projectRefused, selection?.extension);
   const project = matches(projects) ? pickedProject : null;
   const lost = pickedProject !== null && (!project || projectsRead.isError);
-  const isCurrent = () => {
-    if (!location.isCurrent()) return false;
-    if (!id) return !missing;
-    const device = qc
-      .getQueryData<DeviceList>(keys.org(orgId).devices())
-      ?.items.find((d) => d.id === id);
-    if (!device || !devicePickable(device)) return false;
-    if (!pickedProject) return true;
-    const latest = qc.getQueryState<DeviceProjectList>(projectsQ.queryKey);
-    return latest?.status === "success" && !!matches(latest.data);
-  };
-  const tagOf = (e: Device) => {
-    const state = deviceState(e);
-    if (deviceStateBlocksUse(state)) return { disabled: true, tag: te(`state.${state}`) };
-    if (target?.find((d) => d.deviceId === e.id)?.restarting)
-      return { disabled: true, tag: t("restarting") };
-    if (notReady.has(e.id)) return { disabled: true, tag: t("targetNotReady") };
-    if (state === "online") return { tag: te("state.online") };
-    return {};
-  };
+  const isCurrent = () =>
+    isDeviceChoiceCurrent({
+      locationIsCurrent: location.isCurrent,
+      id,
+      missing,
+      qc,
+      orgId,
+      pickedProject,
+      projectsQueryKey: projectsQ.queryKey,
+      matches,
+    });
   const name = current ? nameOf(current) : "—";
   // the one device a local agent is on: shown, not changeable
+  const isSingleTargetDevice = !location.unavailable && Boolean(target) && list.items.length === 1;
   const locked =
-    !location.unavailable && target && list.items.length === 1 && current
+    isSingleTargetDevice && current
       ? lockedDevicePicker(
           { label: t("pickDevice"), hint: t("targetDeviceOnly"), deleted: "—" },
           id,
@@ -510,73 +477,46 @@ export function useDeviceChoice(
     project: project?.name,
     projectPath: project?.path,
     isCurrent,
-    ...(lost && id !== undefined
-      ? { blocked: true, unavailable: t("external.failures.invalid_cwd") }
-      : !missing && target === undefined && noDevice && list.providers.length === 0
-        ? { unavailable: t("deviceOffline") }
-        : unavailable),
-    picker: locked ?? {
-      label: t("pickDevice"),
-      value: name,
-      disabled: !offerAutomatic && !list.items.length,
-      groups: [
-        ...(offerAutomatic ? [{ items: [{ id: AUTO_DEVICE, label: t("modeTier.auto") }] }] : []),
-        {
-          items: list.items.map((e) => ({
-            id: e.id,
-            label: nameOf(e),
-            checked: e.id === id,
-            // no daily mode mark: the conversation's permission picker says what may run
-            ...tagOf(e),
-          })),
-        },
-      ],
-      note: t("deviceNote"),
-      onPick: (choice) => {
-        // a project belongs to its device: another device (even back to this one) starts free
-        if (choice !== id) choose(choice === AUTO_DEVICE ? null : choice);
-        else if (!location.ref || location.unavailable) choose(choice, pickedProject);
-      },
-    },
-    ...(projectsLoading
-      ? {
-          projectPicker: {
-            label: t("projectGroup"),
-            value: pickedProject?.name ?? t("freeMode"),
-            disabled: true,
-            notice: t("projectsLoading"),
-            groups: [],
-            onPick: () => {},
-          },
-        }
-      : (id !== undefined && offered.length > 0) || lost
-        ? {
-            projectPicker: {
-              label: t("projectGroup"),
-              value: pickedProject?.name ?? t("freeMode"),
-              groups: [
-                {
-                  items: [
-                    { id: PROJECT_ITEM, label: t("freeMode"), checked: pickedProject === null },
-                    ...offered.map((p) => ({
-                      id: `${PROJECT_ITEM}${p.name}`,
-                      label: p.name,
-                      checked: p.name === project?.name,
-                    })),
-                  ],
-                },
-              ],
-              onPick: (choice: string) => {
-                const name = choice.slice(PROJECT_ITEM.length);
-                const choiceProject = offered.find((p) => p.name === name);
-                if (name && !choiceProject) return;
-                if (id !== undefined) choose(id, choiceProject);
-                else if (noDevice && target === undefined) choose(null);
-                else choose(picked);
-              },
-            },
-          }
-        : {}),
+    ...resolveDeviceUnavailable({
+      lost,
+      id,
+      missing,
+      target,
+      noDevice,
+      list,
+      base: unavailable,
+      t,
+    }),
+    picker:
+      locked ??
+      buildDevicePicker({
+        list,
+        id,
+        name,
+        offerAutomatic,
+        target,
+        notReady,
+        hasRef: Boolean(location.ref),
+        locationUnavailable: Boolean(location.unavailable),
+        pickedProject,
+        nameOf,
+        choose,
+        t,
+        te,
+      }),
+    ...buildProjectPicker({
+      projectsLoading,
+      id,
+      offered,
+      lost,
+      pickedProject,
+      project,
+      noDevice,
+      target,
+      picked,
+      choose,
+      t,
+    }),
   };
 }
 

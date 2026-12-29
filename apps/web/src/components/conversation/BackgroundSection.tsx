@@ -255,13 +255,17 @@ export function BackgroundTaskPanel({
   const started = ms(task.startedAt) ?? now;
   const end = status === "running" ? now : (ms(task.finishedAt) ?? now);
   const out = q.data;
+  let panelState: "ready" | "failed" | "loading" = "ready";
+  if (out === undefined) {
+    panelState = q.error !== null ? "failed" : "loading";
+  }
   return (
     <RightPanel
       title={task.description}
       {...(onBack ? { onBack } : {})}
       onClose={onClose}
       onFullscreen={onFullscreen}
-      state={out === undefined ? (q.error !== null ? "failed" : "loading") : "ready"}
+      state={panelState}
       {...(q.error !== null && out === undefined
         ? { failure: { reason: errorMessage(q.error) } }
         : {})}

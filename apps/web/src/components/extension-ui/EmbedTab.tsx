@@ -191,16 +191,15 @@ export function EmbedTab({
         return r;
       },
       locale,
-      context:
-        shareCode !== undefined
-          ? { scope: "share" }
-          : orgId === null
-            ? { scope: "platform" }
-            : {
-                scope: "org",
-                orgId,
-                ...(conversationId !== undefined && { conversationId }),
-              },
+      context: (() => {
+        if (shareCode !== undefined) return { scope: "share" as const };
+        if (orgId === null) return { scope: "platform" as const };
+        return {
+          scope: "org" as const,
+          orgId,
+          ...(conversationId !== undefined && { conversationId }),
+        };
+      })(),
       readTheme: () => ({ theme: readTheme(document), tokens: readDesignTokens(document) }),
       onResize: setHeight,
       // The share page has no app to navigate in: a share embed's `navigate` goes nowhere.

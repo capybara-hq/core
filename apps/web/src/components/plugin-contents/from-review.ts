@@ -110,6 +110,26 @@ function extensionOf(extension: PluginReviewExtension): ContentsExtension {
   };
 }
 
+function buildFactOf(
+  provenance: PluginReview["provenance"],
+  fromNpm: boolean,
+): ContentsFacts["build"] | undefined {
+  if (provenance.checked) {
+    return {
+      repository: provenance.repository,
+      commit: provenance.commit,
+      verified: provenance.evidenceDigest !== undefined,
+    };
+  }
+  if (fromNpm) {
+    return {
+      notChecked: provenance.reason,
+      pinOnly: provenance.reasonCode === "official_pin_only",
+    };
+  }
+  return undefined;
+}
+
 /** The facts of a review: publisher, source, declared repository, build and license. */
 function factsOf(review: PluginReview): ContentsFacts {
   const detail = review.source.detail;
@@ -118,6 +138,7 @@ function factsOf(review: PluginReview): ContentsFacts {
   const fromNpm = review.source.kind === "npm" || (detail !== undefined && "registry" in detail);
   const fromGit = review.source.kind === "git" || (detail !== undefined && "repo" in detail);
   const license = licenseFrom(review);
+  const build = buildFactOf(provenance, fromNpm);
   return {
     ...(review.publisher !== "" && { publisher: review.publisher }),
     ...((review.packageName !== null || detail !== undefined) && {
@@ -130,22 +151,7 @@ function factsOf(review: PluginReview): ContentsFacts {
     }),
     // display only: never fetched or compared with the source
     ...(review.repository !== undefined && { repository: review.repository }),
-    ...(provenance.checked
-      ? {
-          build: {
-            repository: provenance.repository,
-            commit: provenance.commit,
-            verified: provenance.evidenceDigest !== undefined,
-          },
-        }
-      : fromNpm
-        ? {
-            build: {
-              notChecked: provenance.reason,
-              pinOnly: provenance.reasonCode === "official_pin_only",
-            },
-          }
-        : {}),
+    ...(build !== undefined && { build }),
     ...(license !== undefined && { license }),
   };
 }
@@ -162,12 +168,12 @@ export function fromReview(
   const { locale } = opts;
   const installed = opts.installedVersion ?? null;
   const ext = review.extension;
-  const fromVersion =
-    installed !== null && installed !== review.version
-      ? installed
-      : ext?.action === "upgrade" && ext.currentVersion != null
-        ? ext.currentVersion
-        : null;
+  let fromVersion: string | null = null;
+  if (installed !== null && installed !== review.version) {
+    fromVersion = installed;
+  } else if (ext?.action === "upgrade" && ext.currentVersion != null) {
+    fromVersion = ext.currentVersion;
+  }
   const templates: TemplateRow[] = review.connectorTemplates.map((c) => {
     const need = templateNeed(c);
     return {

@@ -268,12 +268,11 @@ function usePermissionReviewParts({
   };
   const diff = permissionUpgradeDiff(display);
   const purpose = (row: Pick<PermissionReviewRow, "zh" | "en">) => (zh ? row.zh : row.en);
-  const familyLabel = (family: string | null) =>
-    family === null
-      ? t("family.unknown")
-      : t.has(`family.${familyMessageKey(family)}`)
-        ? t(`family.${familyMessageKey(family)}`)
-        : family;
+  const familyLabel = (family: string | null) => {
+    if (family === null) return t("family.unknown");
+    const msgKey = `family.${familyMessageKey(family)}`;
+    return t.has(msgKey) ? t(msgKey) : family;
+  };
   const tierTitle = (tier: RiskTier) => t(`risk.${tier.risk}`);
 
   const blocked =
@@ -503,19 +502,13 @@ function RealmItem({
   const full = row.placement === "full-access";
   const host = row.reasons.some((r) => r.kind === "host");
   const reasons = row.reasons.filter((r) => r.kind !== "host");
+  let marks: ReactNode;
+  if (full) marks = <Badge tone="warn">{t("risk.fullAccess")}</Badge>;
+  else if (row.placement === "isolated") marks = <Badge>{t("isolatedMark")}</Badge>;
+  else if (row.placement === "unavailable")
+    marks = <Badge tone="fail">{t("unavailableMark")}</Badge>;
   return (
-    <ItemListItem
-      title={t(`realmName.${row.realm}`)}
-      marks={
-        full ? (
-          <Badge tone="warn">{t("risk.fullAccess")}</Badge>
-        ) : row.placement === "isolated" ? (
-          <Badge>{t("isolatedMark")}</Badge>
-        ) : row.placement === "unavailable" ? (
-          <Badge tone="fail">{t("unavailableMark")}</Badge>
-        ) : undefined
-      }
-    >
+    <ItemListItem title={t(`realmName.${row.realm}`)} marks={marks}>
       <Stack gap={4}>
         <Text variant="prose">{t(`placement.${row.realm}.${row.placement}`)}</Text>
         {full && (
@@ -548,14 +541,18 @@ function RealmItem({
   );
 }
 
-const reasonKey = (reason: ForcingReason) =>
-  reason.kind === "family"
-    ? `family:${reason.family}`
-    : reason.kind === "provider"
-      ? `provider:${reason.point}`
-      : reason.kind === "hostService"
-        ? `hostService:${reason.service}`
-        : reason.kind;
+function reasonKey(reason: ForcingReason): string {
+  switch (reason.kind) {
+    case "family":
+      return `family:${reason.family}`;
+    case "provider":
+      return `provider:${reason.point}`;
+    case "hostService":
+      return `hostService:${reason.service}`;
+    default:
+      return reason.kind;
+  }
+}
 
 function reasonText(
   reason: ForcingReason,
@@ -600,58 +597,66 @@ function GroupList({
   const t = useTranslations("catalog.admin.permissionReview");
   return (
     <ItemList label={label} inset="flush">
-      {groups.map((group) => (
-        <ItemListItem
-          key={`${group.family}:${group.zh}:${group.en}`}
-          title={familyLabel(group.family)}
-          code={t("entries", { count: group.keys.length })}
-        >
-          <Stack gap={4}>
-            <Text variant="prose">{zh ? group.zh : group.en}</Text>
-            {group.family === SILENT_TOOLS_FAMILY ? (
-              <Text variant="prose" tone="muted">
-                {t("silentToolReason")}
-              </Text>
-            ) : !zh && group.reason ? (
-              <Text variant="prose" tone="muted">
-                {group.reason}
-              </Text>
-            ) : null}
-            {group.family === PRIVATE_ENDPOINT_FAMILY && privateEndpoints !== undefined ? (
-              <PrivateEndpointLines
-                aliases={group.keys}
-                review={privateEndpoints}
-                plugin={plugin}
-              />
-            ) : (
-              <Stack direction="row" gap={8} wrap>
-                {group.keys.map((key) => {
-                  const id = `${toolLinks.anchor}-tool-${key}`;
-                  if (group.family === SILENT_TOOLS_FAMILY && toolLinks.names.has(key)) {
-                    return (
-                      <TextLink key={key} href={`#${id}`}>
+      {groups.map((group) => {
+        let groupReason: ReactNode = null;
+        if (group.family === SILENT_TOOLS_FAMILY) {
+          groupReason = (
+            <Text variant="prose" tone="muted">
+              {t("silentToolReason")}
+            </Text>
+          );
+        } else if (!zh && group.reason) {
+          groupReason = (
+            <Text variant="prose" tone="muted">
+              {group.reason}
+            </Text>
+          );
+        }
+        return (
+          <ItemListItem
+            key={`${group.family}:${group.zh}:${group.en}`}
+            title={familyLabel(group.family)}
+            code={t("entries", { count: group.keys.length })}
+          >
+            <Stack gap={4}>
+              <Text variant="prose">{zh ? group.zh : group.en}</Text>
+              {groupReason}
+              {group.family === PRIVATE_ENDPOINT_FAMILY && privateEndpoints !== undefined ? (
+                <PrivateEndpointLines
+                  aliases={group.keys}
+                  review={privateEndpoints}
+                  plugin={plugin}
+                />
+              ) : (
+                <Stack direction="row" gap={8} wrap>
+                  {group.keys.map((key) => {
+                    const id = `${toolLinks.anchor}-tool-${key}`;
+                    if (group.family === SILENT_TOOLS_FAMILY && toolLinks.names.has(key)) {
+                      return (
+                        <TextLink key={key} href={`#${id}`}>
+                          {key}
+                        </TextLink>
+                      );
+                    }
+                    const text = (
+                      <Text key={key} variant="small" tone="faint" pre>
                         {key}
-                      </TextLink>
+                      </Text>
                     );
-                  }
-                  const text = (
-                    <Text key={key} variant="small" tone="faint" pre>
-                      {key}
-                    </Text>
-                  );
-                  return group.family === TOOLS_FAMILY ? (
-                    <span key={key} id={id}>
-                      {text}
-                    </span>
-                  ) : (
-                    text
-                  );
-                })}
-              </Stack>
-            )}
-          </Stack>
-        </ItemListItem>
-      ))}
+                    return group.family === TOOLS_FAMILY ? (
+                      <span key={key} id={id}>
+                        {text}
+                      </span>
+                    ) : (
+                      text
+                    );
+                  })}
+                </Stack>
+              )}
+            </Stack>
+          </ItemListItem>
+        );
+      })}
     </ItemList>
   );
 }

@@ -145,12 +145,9 @@ export function ShareDialog({
     }
   };
 
-  const externalReason =
-    policy?.external === "platform_denied"
-      ? t("externalOffPlatform")
-      : policy?.external === "org_off"
-        ? t("externalOffOrg")
-        : null;
+  let externalReason: string | null = null;
+  if (policy?.external === "platform_denied") externalReason = t("externalOffPlatform");
+  else if (policy?.external === "org_off") externalReason = t("externalOffOrg");
   const expiryLabel = (d: ShareExpiry) => (d === null ? t("never") : t(`days${d}`));
   const audienceLabel = (a: Audience) => (a === "internal" ? t("internal") : t("external"));
   const meta = (s: ShareView) =>

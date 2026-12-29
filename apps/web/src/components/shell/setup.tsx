@@ -68,12 +68,21 @@ function setupRoleOf(me: Me): SetupRole {
 type ModelWait = "needsDeploymentAdmin" | "waitingForAdmin" | "waitingForOrgAdmin";
 
 /** Who a viewer waits for, as the model step's reason says it. */
-const waitOf = (who: "orgAdmin" | "superAdmin", v: ModelConfigViewer): ModelWait =>
-  who === "orgAdmin"
-    ? "waitingForOrgAdmin"
-    : v.orgAdmin
-      ? "needsDeploymentAdmin"
-      : "waitingForAdmin";
+function waitOf(who: "orgAdmin" | "superAdmin", v: ModelConfigViewer): ModelWait {
+  if (who === "orgAdmin") return "waitingForOrgAdmin";
+  return v.orgAdmin ? "needsDeploymentAdmin" : "waitingForAdmin";
+}
+
+function modelOwnHref(v: ModelConfigViewer): string | undefined {
+  if (v.orgAdmin) return "/capabilities/models";
+  if (v.superAdmin) return "/admin/capabilities/models";
+  return undefined;
+}
+
+function modelWaitingKey(fixable: boolean, v: ModelConfigViewer): `model.${ModelWait}` {
+  if (fixable) return "model.waitingForOrgAdmin";
+  return v.orgAdmin ? "model.needsDeploymentAdmin" : "model.waitingForAdmin";
+}
 
 /**
  * The model step and where it is fixed ({@link modelConfigHref}, the run row's rule too):
@@ -94,11 +103,7 @@ function modelStep(
   problem: string | null,
 ): SetupStep {
   const base = { id: "model", label: t("steps.model") };
-  const own = v.orgAdmin
-    ? "/capabilities/models"
-    : v.superAdmin
-      ? "/admin/capabilities/models"
-      : undefined;
+  const own = modelOwnHref(v);
   if (r.modelProvider === "ready")
     return { ...base, state: "done", ...(own !== undefined ? { href: own } : {}) };
   if (r.modelProvider === "no_models") {
@@ -117,13 +122,7 @@ function modelStep(
   return {
     ...base,
     state: "waiting",
-    reason: t(
-      fixable
-        ? "model.waitingForOrgAdmin"
-        : v.orgAdmin
-          ? "model.needsDeploymentAdmin"
-          : "model.waitingForAdmin",
-    ),
+    reason: t(modelWaitingKey(fixable, v)),
   };
 }
 
@@ -154,6 +153,45 @@ export function isOnboardingDestination(pathname: string): boolean {
   );
 }
 
+function agentStepOf(
+  r: OrgReadiness,
+  canCreateAgent: boolean,
+  hasModel: boolean,
+  t: ReturnType<typeof useTranslations<"setupLayout">>,
+): SetupStep {
+  if (r.agents > 0) {
+    return {
+      id: "agent",
+      label: t("steps.agent"),
+      state: "done",
+      ...(canCreateAgent ? { href: "/agents/new" } : {}),
+    };
+  }
+  if (!canCreateAgent) {
+    return {
+      id: "agent",
+      label: t("steps.agent"),
+      state: "waiting",
+      reason: t("agent.waitingForAdmin"),
+    };
+  }
+  if (hasModel) {
+    return { id: "agent", label: t("steps.agent"), state: "todo", href: "/agents/new" };
+  }
+  return {
+    id: "agent",
+    label: t("steps.agent"),
+    state: "waiting",
+    reason: t("agent.needsModel"),
+  };
+}
+
+function optionalStepIdsFor(me: Me): OptionalStepId[] {
+  if (canUpdateOrg(me)) return ["members", "sandbox", "connectors", "channels", "skills"];
+  if (navLevelOf(me) === "member") return ["connections", "device"];
+  return [];
+}
+
 /**
  * The setup sidebar's steps (web-SSR spec §4), by what the viewer may do (cosmetic; the kernel
  * decides). The model: when only the platform can help, a super admin deploys and configures a
@@ -175,29 +213,7 @@ export function useSetupSteps(me: Me, r: OrgReadiness) {
     (p, wait) => t("model.noModelsWaiting", { problem: p, wait }),
     problem,
   );
-  const agent: SetupStep =
-    r.agents > 0
-      ? {
-          id: "agent",
-          label: t("steps.agent"),
-          state: "done",
-          ...(canCreateAgent ? { href: "/agents/new" } : {}),
-        }
-      : !canCreateAgent
-        ? {
-            id: "agent",
-            label: t("steps.agent"),
-            state: "waiting",
-            reason: t("agent.waitingForAdmin"),
-          }
-        : hasModel
-          ? { id: "agent", label: t("steps.agent"), state: "todo", href: "/agents/new" }
-          : {
-              id: "agent",
-              label: t("steps.agent"),
-              state: "waiting",
-              reason: t("agent.needsModel"),
-            };
+  const agent = agentStepOf(r, canCreateAgent, hasModel, t);
   const later = (id: OptionalStepId): OptionalSetupStep => ({
     id,
     label: t(`steps.${id}`),
@@ -206,12 +222,7 @@ export function useSetupSteps(me: Me, r: OrgReadiness) {
     ...OPTIONAL_STEPS[id],
     ...(id === "sandbox" && r.sandboxPaused && { reason: t("sandboxPaused") }),
   });
-  const optionalIds: OptionalStepId[] = canUpdateOrg(me)
-    ? ["members", "sandbox", "connectors", "channels", "skills"]
-    : navLevelOf(me) === "member"
-      ? ["connections", "device"]
-      : [];
-  return { required: [model, agent], optional: optionalIds.map(later) };
+  return { required: [model, agent], optional: optionalStepIdsFor(me).map(later) };
 }
 
 /** The setup sidebar's current item for a route: `home`, the step whose page it is, or none. */
@@ -232,15 +243,59 @@ function noModelsDescription(
   t: ReturnType<typeof useTranslations>,
 ): string {
   const href = noModelsHref(r, v);
-  const key =
-    href === "/capabilities/models"
-      ? "noModelsOrgFix"
-      : href === "/admin/capabilities/models"
-        ? "noModelsAdminFix"
-        : noModelsWaitsFor(r) === "orgAdmin"
-          ? "noModelsAskOrgAdmin"
-          : "noModelsAskAdmin";
+  let key: string;
+  if (href === "/capabilities/models") key = "noModelsOrgFix";
+  else if (href === "/admin/capabilities/models") key = "noModelsAdminFix";
+  else if (noModelsWaitsFor(r) === "orgAdmin") key = "noModelsAskOrgAdmin";
+  else key = "noModelsAskAdmin";
   return t(`chat.setup.model.${key}`, { problem });
+}
+
+function modelStepDescription(
+  me: Me,
+  readiness: OrgReadiness,
+  problem: string | null,
+  t: ReturnType<typeof useTranslations>,
+): string {
+  if (problem !== null) return noModelsDescription(readiness, modelConfigViewer(me), problem, t);
+  // The platform offers a provider the org can switch on or configure: that is the org admins'
+  // work (Settings → Models), never the super admins' deployment work.
+  if (readiness.modelProvider === "org_fixable") {
+    // "The platform provides models" only when it configured one the org just switches on; when
+    // every provider waits for the org's own key, say so (#1226)
+    const platformConfigured = readiness.orgFixableProviders.some((p) => !p.needsOrgConfig);
+    if (canUpdateOrg(me)) {
+      return t(
+        platformConfigured
+          ? "chat.setup.model.enableDescription"
+          : "chat.setup.model.ownKeyDescription",
+      );
+    }
+    return t(
+      platformConfigured ? "chat.setup.model.askOrgAdmin" : "chat.setup.model.askOrgAdminOwnKey",
+    );
+  }
+  return setupRoleOf(me) === "superAdmin"
+    ? t("chat.setup.model.description")
+    : t("chat.setup.model.askAdmin");
+}
+
+function modelActionLabel(
+  problem: string | null,
+  toSwitchOn: boolean,
+  t: ReturnType<typeof useTranslations>,
+): string {
+  if (problem !== null) return t("chat.setup.model.fixAction");
+  if (toSwitchOn) return t("chat.setup.model.enableAction");
+  return t("chat.setup.model.action");
+}
+
+function blockedReasonOf(required: SetupStep[], me: Me): "deployment" | "admin" | null {
+  if (required.some((s) => s.state === "todo")) return null;
+  if (required.some((s) => s.id === "model" && s.state === "waiting") && canUpdateOrg(me)) {
+    return "deployment";
+  }
+  return "admin";
 }
 
 /**
@@ -270,43 +325,14 @@ export function SetupHome({
 }) {
   const t = useTranslations();
   const optionalDone = optional.filter((s) => s.state === "done").length;
-  const superAdmin = setupRoleOf(me) === "superAdmin";
-  // The platform offers a provider the org can switch on or configure: that is the org admins'
-  // work (Settings → Models), never the super admins' deployment work.
-  const fixable = readiness.modelProvider === "org_fixable";
   const toSwitchOn = readiness.orgFixableProviders.some((p) => p.reason === "not_enabled");
-  // "The platform provides models" only when it configured one the org just switches on; when
-  // every provider waits for the org's own key, say so (#1226)
-  const platformConfigured = readiness.orgFixableProviders.some((p) => !p.needsOrgConfig);
   const problem = useModelProblem(readiness);
   const description: Record<string, string> = {
-    model:
-      problem !== null
-        ? noModelsDescription(readiness, modelConfigViewer(me), problem, t)
-        : fixable
-          ? canUpdateOrg(me)
-            ? t(
-                platformConfigured
-                  ? "chat.setup.model.enableDescription"
-                  : "chat.setup.model.ownKeyDescription",
-              )
-            : t(
-                platformConfigured
-                  ? "chat.setup.model.askOrgAdmin"
-                  : "chat.setup.model.askOrgAdminOwnKey",
-              )
-          : superAdmin
-            ? t("chat.setup.model.description")
-            : t("chat.setup.model.askAdmin"),
+    model: modelStepDescription(me, readiness, problem, t),
     agent: t("chat.setup.agent.description"),
   };
   const actionLabel: Record<string, string> = {
-    model:
-      problem !== null
-        ? t("chat.setup.model.fixAction")
-        : toSwitchOn
-          ? t("chat.setup.model.enableAction")
-          : t("chat.setup.model.action"),
+    model: modelActionLabel(problem, toSwitchOn, t),
     agent: t("chat.setup.agent.action"),
   };
   const actionOf = (s: SetupStep): ReactNode => {
@@ -342,11 +368,7 @@ export function SetupHome({
   });
   // Nothing this viewer can do now: an org admin waits for a super admin's model service, anyone
   // else for an org admin.
-  const blocked = required.some((s) => s.state === "todo")
-    ? null
-    : required.some((s) => s.id === "model" && s.state === "waiting") && canUpdateOrg(me)
-      ? "deployment"
-      : "admin";
+  const blocked = blockedReasonOf(required, me);
   return (
     <Stack gap={16}>
       <Card>

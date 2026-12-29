@@ -36,16 +36,35 @@ export function OrgChooser({ onLogout }: { onLogout(): void }) {
     }
   }
 
+  let subtitle: string;
+  if (none) {
+    subtitle = me.canCreateOrg ? t("subtitleCreate") : t("subtitleAsk");
+  } else {
+    subtitle = t("subtitle", { name: me.account.displayName });
+  }
+  let createOrHint: React.ReactNode = null;
+  if (me.canCreateOrg) {
+    createOrHint = (
+      <Button
+        variant={none ? "primary" : "default"}
+        density="prominent"
+        onClick={() => setCreating(true)}
+      >
+        {t("create")}
+      </Button>
+    );
+  } else if (none) {
+    createOrHint = (
+      <Text variant="prose" tone="muted">
+        {t("askHint")}
+      </Text>
+    );
+  }
+
   return (
     <AuthPage
       title={none ? t("titleNone") : t("title")}
-      subtitle={
-        none
-          ? me.canCreateOrg
-            ? t("subtitleCreate")
-            : t("subtitleAsk")
-          : t("subtitle", { name: me.account.displayName })
-      }
+      subtitle={subtitle}
       preferences={preferences}
       footer={
         <Stack direction="row" gap={16} justify="center" wrap>
@@ -77,19 +96,7 @@ export function OrgChooser({ onLogout }: { onLogout(): void }) {
             }))}
           />
         )}
-        {me.canCreateOrg ? (
-          <Button
-            variant={none ? "primary" : "default"}
-            density="prominent"
-            onClick={() => setCreating(true)}
-          >
-            {t("create")}
-          </Button>
-        ) : none ? (
-          <Text variant="prose" tone="muted">
-            {t("askHint")}
-          </Text>
-        ) : null}
+        {createOrHint}
       </Stack>
       {me.canCreateOrg ? <CreateOrgDialog open={creating} onOpenChange={setCreating} /> : null}
     </AuthPage>

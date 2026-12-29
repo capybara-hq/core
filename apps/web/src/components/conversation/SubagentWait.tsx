@@ -20,8 +20,9 @@ function ChildQuestion({ orgId, wait }: { orgId: string; wait: Wait }) {
   const qq = questionQuery(orgId, id);
   const q = useQuery({ ...qq, retry: false, retryOnMount: retryOnMountOf(qq.queryKey) });
   // Not this person's (the starter answers, spec §9): say who the sub-agent waits for.
-  const question: Question | null | undefined =
-    q.data !== undefined ? q.data : q.error !== null ? null : undefined;
+  let question: Question | null | undefined;
+  if (q.data !== undefined) question = q.data;
+  else if (q.error !== null) question = null;
   if (question === undefined) return null;
   if (question === null) {
     return (
@@ -102,30 +103,34 @@ export function SubagentWait({
       </div>
     );
   }
+  let waitCard: React.ReactNode = null;
+  if (wait.wait === "approval" && wait.approvalId !== undefined) {
+    waitCard = (
+      <ApprovalCard
+        orgId={orgId}
+        item={{
+          approvalId: wait.approvalId,
+          callId: "",
+          toolKey: wait.toolKey,
+          input: undefined,
+          expiresAt: wait.expiresAt ?? "",
+          ...(wait.approver !== undefined ? { approver: wait.approver } : {}),
+          decided: null,
+          decidedAt: null,
+        }}
+        info={info.get(wait.toolKey)}
+        fromRead
+      />
+    );
+  } else if (wait.questionId !== undefined) {
+    waitCard = <ChildQuestion orgId={orgId} wait={wait} />;
+  }
   return (
     <Stack gap={4}>
       <Text variant="small" tone="muted">
         {t("askedBy", { name: wait.subagent.name })}
       </Text>
-      {wait.wait === "approval" && wait.approvalId !== undefined ? (
-        <ApprovalCard
-          orgId={orgId}
-          item={{
-            approvalId: wait.approvalId,
-            callId: "",
-            toolKey: wait.toolKey,
-            input: undefined,
-            expiresAt: wait.expiresAt ?? "",
-            ...(wait.approver !== undefined ? { approver: wait.approver } : {}),
-            decided: null,
-            decidedAt: null,
-          }}
-          info={info.get(wait.toolKey)}
-          fromRead
-        />
-      ) : wait.questionId !== undefined ? (
-        <ChildQuestion orgId={orgId} wait={wait} />
-      ) : null}
+      {waitCard}
     </Stack>
   );
 }

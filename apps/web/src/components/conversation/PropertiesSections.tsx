@@ -180,19 +180,17 @@ export function ContextSection({
   });
   // The route answers null both for "none bound" and "the bound one was deleted": the
   // conversation's own deviceId tells them apart.
-  const deviceText =
-    device.data === undefined
-      ? device.error === null
-        ? undefined
-        : t("deviceFailed")
-      : device.data === null
-        ? deviceId
-          ? t("deviceDeleted")
-          : t("deviceNone")
-        : t("deviceLine", {
-            name: nameOf(device.data),
-            state: te(`state.${deviceState(device.data)}`),
-          });
+  let deviceText: string | undefined;
+  if (device.data === undefined) {
+    deviceText = device.error === null ? undefined : t("deviceFailed");
+  } else if (device.data === null) {
+    deviceText = deviceId ? t("deviceDeleted") : t("deviceNone");
+  } else {
+    deviceText = t("deviceLine", {
+      name: nameOf(device.data),
+      state: te(`state.${deviceState(device.data)}`),
+    });
+  }
   // whether a call may run outside the sandbox on the device, neutral like every permission choice
   const mark = device.data != null ? deviceCeilingMark(device.data) : null;
   return (

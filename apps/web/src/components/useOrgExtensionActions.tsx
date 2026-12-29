@@ -55,6 +55,54 @@ const strings = (raw: unknown[], key: string): string[] => [
   ),
 ];
 
+function extensionRowState(params: {
+  ext: OrgExtension;
+  canEdit: boolean;
+  unavailable: boolean;
+  platform: boolean;
+  needsConfig: boolean;
+  problem: ToggleProblem | undefined;
+  t: ReturnType<typeof useTranslations<"extensions">>;
+  onStateLabel: ReturnType<typeof useOnStateLabel>;
+}): OrgExtensionRow["state"] {
+  const { ext, canEdit, unavailable, platform, needsConfig, problem, t, onStateLabel } = params;
+  if (unavailable) {
+    const label =
+      !canEdit || ext.reason === undefined
+        ? t("unavailable")
+        : t("unavailableWith", { reason: t(`reasons.${ext.reason}`) });
+    return { label, tone: "warn" };
+  }
+  if (problem !== undefined) {
+    return { label: t(ext.enabled ? "disableFailed" : "enableFailed"), tone: "fail" };
+  }
+  if (needsConfig) {
+    // an org admin configures it (configure on the row); everyone else waits for one
+    return { label: t(canEdit ? "needsConfig" : "needsAdmin"), tone: "warn" };
+  }
+  if (ext.enabled) {
+    // the plugins' words (#1226): a builtin plugin's extension is locked on too
+    return onStateLabel(
+      onStateOf({
+        locked: platform || ext.switchable === false,
+        platformDefault: ext.catalogItem?.scope === "all",
+      }),
+    );
+  }
+  return { label: t("disabled"), tone: "muted" };
+}
+
+function extensionRowRank(
+  unavailable: boolean,
+  problem: ToggleProblem | undefined,
+  needsConfig: boolean,
+  enabled: boolean,
+): OrgExtensionRow["rank"] {
+  if (!unavailable && (problem !== undefined || needsConfig)) return 0;
+  if (!unavailable && enabled) return 1;
+  return 2;
+}
+
 /**
  * What an org admin does with the org's extensions, shared by every place that shows them (the
  * Plugins surface's lists and extension page, Model services on `/capabilities/models`): each
@@ -136,34 +184,17 @@ export function useOrgExtensionActions({
     // The kernel decides (spec A §6)
     const needsConfig = !unavailable && ext.needsConfig;
     const problem = problems[ext.plugin];
-    const state: OrgExtensionRow["state"] = unavailable
-      ? {
-          label:
-            !canEdit || ext.reason === undefined
-              ? t("unavailable")
-              : t("unavailableWith", { reason: t(`reasons.${ext.reason}`) }),
-          tone: "warn",
-        }
-      : problem !== undefined
-        ? { label: t(ext.enabled ? "disableFailed" : "enableFailed"), tone: "fail" }
-        : needsConfig
-          ? // an org admin configures it (configure on the row); everyone else waits for one
-            { label: t(canEdit ? "needsConfig" : "needsAdmin"), tone: "warn" }
-          : ext.enabled
-            ? // the plugins' words (#1226): a builtin plugin's extension is locked on too
-              onStateLabel(
-                onStateOf({
-                  locked: platform || ext.switchable === false,
-                  platformDefault: ext.catalogItem?.scope === "all",
-                }),
-              )
-            : { label: t("disabled"), tone: "muted" };
-    const rank: OrgExtensionRow["rank"] =
-      !unavailable && (problem !== undefined || needsConfig)
-        ? 0
-        : !unavailable && ext.enabled
-          ? 1
-          : 2;
+    const state = extensionRowState({
+      ext,
+      canEdit,
+      unavailable,
+      platform,
+      needsConfig,
+      problem,
+      t,
+      onStateLabel,
+    });
+    const rank = extensionRowRank(unavailable, problem, needsConfig, ext.enabled);
     return {
       ext,
       label,
