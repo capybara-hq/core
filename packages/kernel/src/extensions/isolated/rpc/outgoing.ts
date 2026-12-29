@@ -60,63 +60,67 @@ export class OutgoingCalls {
     return this.outgoing.get(id)?.diagnosticCallId;
   }
 
-  async call(method: string, payload: unknown, callOptions: RpcCallOptions = {}): Promise<unknown> {
-    const failure = this.host.getFailure();
-    if (failure) throw failure;
-    const {
-      stream,
-      signal,
-      reservedSlot,
-      timeoutMs = this.limits.timeoutMs,
-      cancelGraceMs,
-      lease,
-      pgAcquire,
-      diagnosticCallId: tracedCall,
-    } = callOptions;
-    // the child's callbacks name their invocation; only a traced one's totals take the stamps
-    const diagnosticCallId = resolveOutgoingDiagnosticCallId(
-      this.options.frameCoding,
-      tracedCall,
-      payload,
-    );
-    if (signal?.aborted) throw new IsolatedRpcError(cancellationCode(signal.reason));
-    // a reporting peer's unary callback of a request it traces, or the kernel's own traced unary
-    // call: where its time goes (#2307, diagnostics only; the clock is read only for such a call)
-    const reporting = this.options.frameCoding?.report === true;
-    const hop = createOutgoingHop(
-      this.options.frameCoding,
-      this.coding,
-      diagnosticCallId,
-      !!stream,
-    );
-    const transfer = this.transfers.get(method);
-    this.validateCall(method, timeoutMs, transfer, stream !== undefined, cancelGraceMs, lease);
-    this.checkCapacity(reservedSlot);
-    const id = ++this.lastSent;
-    if (!isId(id)) throw new IsolatedRpcError("overloaded");
-    const answer = this.sendCall({
-      id,
-      method,
-      payload,
-      timeoutMs,
-      transfer,
-      stream,
-      signal,
-      reservedSlot,
-      cancelGraceMs,
-      lease,
-      pgAcquire,
-      diagnosticCallId,
-      hop,
-    });
-    // the caller's continuation closes a traced call's stamps (#2307): its resume
-    return hop
-      ? answer.then((value) => {
-          if (reporting) recordHop(this.coding, hop);
-          else publishCallHop(hop);
-          return value;
-        })
-      : answer;
+  call(method: string, payload: unknown, callOptions: RpcCallOptions = {}): Promise<unknown> {
+    try {
+      const failure = this.host.getFailure();
+      if (failure) throw failure;
+      const {
+        stream,
+        signal,
+        reservedSlot,
+        timeoutMs = this.limits.timeoutMs,
+        cancelGraceMs,
+        lease,
+        pgAcquire,
+        diagnosticCallId: tracedCall,
+      } = callOptions;
+      // the child's callbacks name their invocation; only a traced one's totals take the stamps
+      const diagnosticCallId = resolveOutgoingDiagnosticCallId(
+        this.options.frameCoding,
+        tracedCall,
+        payload,
+      );
+      if (signal?.aborted) throw new IsolatedRpcError(cancellationCode(signal.reason));
+      // a reporting peer's unary callback of a request it traces, or the kernel's own traced unary
+      // call: where its time goes (#2307, diagnostics only; the clock is read only for such a call)
+      const reporting = this.options.frameCoding?.report === true;
+      const hop = createOutgoingHop(
+        this.options.frameCoding,
+        this.coding,
+        diagnosticCallId,
+        !!stream,
+      );
+      const transfer = this.transfers.get(method);
+      this.validateCall(method, timeoutMs, transfer, stream !== undefined, cancelGraceMs, lease);
+      this.checkCapacity(reservedSlot);
+      const id = ++this.lastSent;
+      if (!isId(id)) throw new IsolatedRpcError("overloaded");
+      const answer = this.sendCall({
+        id,
+        method,
+        payload,
+        timeoutMs,
+        transfer,
+        stream,
+        signal,
+        reservedSlot,
+        cancelGraceMs,
+        lease,
+        pgAcquire,
+        diagnosticCallId,
+        hop,
+      });
+      // the caller's continuation closes a traced call's stamps (#2307): its resume
+      return hop
+        ? answer.then((value) => {
+            if (reporting) recordHop(this.coding, hop);
+            else publishCallHop(hop);
+            return value;
+          })
+        : answer;
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   handleData(frame: RpcDataFrame, received?: FrameReceipt): void {
