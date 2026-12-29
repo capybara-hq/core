@@ -257,7 +257,7 @@ it.each([true, false])(
   "preserves the confirmed local caller across consent and rotation (inProcess=%s)",
   async (inProcess) => {
     const { state, ensure, revoked } = localCalls(inProcess);
-    state.hostNoIsolation = inProcess;
+    if (inProcess) state.serving.add("execution.full-access:server");
     revoked.mockImplementationOnce(async () => {
       state.generation = 2;
     });
@@ -289,7 +289,7 @@ it("omits unverifiable local caller evidence without blocking ordinary host serv
   state.status = "approved";
   lease.confirmedAllows.mockReturnValue(false);
   expect(await ensure()).not.toHaveProperty("localReadGrant");
-  expect(await localCalls(true).ensure()).not.toHaveProperty("localReadGrant");
+
   expect(await localCalls().ensure()).not.toHaveProperty("localReadGrant");
   expect(await localCalls(false, "another").ensure()).not.toHaveProperty("localReadGrant");
   expect(await localCalls(false).ensure("other")).not.toHaveProperty("localReadGrant");
@@ -300,4 +300,13 @@ it("keeps legacy plans without a lease unproven through replay", async () => {
   expect(caller).not.toHaveProperty("localReadGrant");
   const legacy = unpack(JSON.parse(JSON.stringify(hostPlan(caller, localSpec))));
   expect(hostPlan(legacy.caller, legacy.spec).caller).not.toHaveProperty("localReadGrant");
+});
+
+it("requires current server full access even on a host without isolation", async () => {
+  const { state, ensure, lease } = localCalls(true);
+  state.hostNoIsolation = true;
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
+  state.serving.add("execution.full-access:server");
+  lease.confirmedAllows.mockImplementation((key) => key !== "execution.full-access:server");
+  expect(await ensure()).not.toHaveProperty("localReadGrant");
 });

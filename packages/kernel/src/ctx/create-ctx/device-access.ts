@@ -19,6 +19,7 @@ import type {
   ServiceEventsBackend,
 } from "../../device-access/service-events.js";
 import { expectedConnection } from "../../dial-in/access.js";
+import { fullAccessKey } from "../../extensions/execution-realm.js";
 import type { RegistrationLedger } from "../../extensions/ledger.js";
 import { withOrgScope } from "../../infra/database/org-scope.js";
 import { linkSignals } from "../../linked-signal.js";
@@ -257,12 +258,7 @@ function localReadGrant(
   if (name !== "local-agents" || service !== "agents" || typeof inProcess !== "boolean" || !lease)
     return;
   const state = lease.current();
-  if (
-    !state ||
-    (state.status !== "approved" && state.status !== "partially_revoked") ||
-    (inProcess && state.hostNoIsolation !== true)
-  )
-    return;
+  if (!state || (state.status !== "approved" && state.status !== "partially_revoked")) return;
   const { generation } = state;
   if (generation === undefined || !Number.isSafeInteger(generation) || generation <= 0) return;
   const keys = [
@@ -270,6 +266,7 @@ function localReadGrant(
     DEVICE_HOST_KEY_PREFIX + service,
     `provides:${CONVERSATION_TARGET_EXTENSION_POINT}`,
   ];
+  if (inProcess) keys.push(fullAccessKey("server"));
   if (!keys.every((key) => state.serving.has(key) && lease.confirmedAllows(key))) return;
   return { generation, realm: inProcess ? "in-process" : "isolated" };
 }

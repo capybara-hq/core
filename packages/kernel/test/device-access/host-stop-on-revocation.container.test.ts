@@ -815,6 +815,17 @@ it("holds the first start across a delayed placement_sealed rotation and binding
       30000,
       "sealed predecessor",
     );
+    const grant = await db
+      .selectFrom("extension_revision_grants")
+      .select(["generation", "version", "sha512"])
+      .where("plugin", "=", key.extension)
+      .where("state", "=", "approved")
+      .executeTakeFirstOrThrow();
+    const caller = {
+      revision: { version: grant.version, sha512: grant.sha512 },
+      localReadGrant: { generation: grant.generation, realm: "in-process" },
+    };
+    expect(old.spec).toMatchObject({ caller });
     await waitFor(
       async () =>
         await db
@@ -851,6 +862,16 @@ it("holds the first start across a delayed placement_sealed rotation and binding
     );
     expect(received.at(-1)?.action).toMatchObject({ kind: "launch", messageId });
     expect(received.at(-1)?.placementId).not.toBe(old.placement_id);
+    const replacement = await db
+      .selectFrom("device_service_placements")
+      .select(["spec", "placement_id"])
+      .where("org_id", "=", orgId)
+      .where("device_id", "=", deviceId)
+      .where("extension", "=", key.extension)
+      .where("service", "=", key.service)
+      .executeTakeFirstOrThrow();
+    expect(replacement.placement_id).toBe(received.at(-1)?.placementId);
+    expect(replacement.spec).toMatchObject({ caller });
     // Recovering the first message on a fresh placement must not transfer eligibility.
     expect(await titleCandidate(conversationId)).toBeNull();
     expect(received).toHaveLength(2);
