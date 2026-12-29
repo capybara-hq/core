@@ -2,8 +2,10 @@ import { readFileSync } from "node:fs";
 import { startTestPostgres } from "@capybara-hq/testing";
 import { sql } from "kysely";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { kernelDb } from "../../src/db/kernel-schema.js";
 import { migrate } from "../../src/db/migrator.js";
 import { createDb } from "../../src/db/pool.js";
+import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import { matchesOrgScopePredicate } from "../../src/infra/database/rls-role.js";
 import { KERNEL_MIGRATIONS_DIR } from "../../src/kernel.js";
 
@@ -410,6 +412,10 @@ beforeAll(async () => {
 afterAll(async () => {
   await db?.destroy();
   await pg?.stop();
+});
+
+it("includes the fully migrated schema in the erasure inventory", async () => {
+  expect(await orgCatalogDrift(kernelDb(db))).toBeUndefined();
 });
 
 describe("kernel-schema.ts matches the migrated database", () => {

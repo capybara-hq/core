@@ -5,7 +5,6 @@ import { type Insertable, sql } from "kysely";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { kernelDb, type RestartWork } from "../../src/db/kernel-schema.js";
 import { createDb } from "../../src/db/pool.js";
-import { orgCatalogDrift } from "../../src/erasure/org-catalog.js";
 import {
   eraseHistoricalRestartBatch,
   restartBlocker,
@@ -46,10 +45,6 @@ beforeAll(async () => {
 afterAll(async () => {
   await db?.destroy();
   await pg?.stop();
-});
-
-it("includes the exact storage schema in the erasure inventory", async () => {
-  expect(await orgCatalogDrift(kernelDb(db))).toBeUndefined();
 });
 
 const owner = { org_id: "one", account_id: "a", device_id: "dev" };
