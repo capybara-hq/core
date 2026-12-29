@@ -232,3 +232,29 @@ test("the selected segment casts its shadow outside its text clipping box", asyn
   await selected.press("ArrowRight");
   await expect(group.getByRole("radio", { name: "7D" })).toBeFocused();
 });
+
+test.describe("Safe mode banner", () => {
+  test.use({ hasTouch: true, locale: "en-US" });
+
+  test("the English exit label fits the action on narrow touch screens", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await openInteractive(page, "/dev/ui/components");
+    const banner = page.locator('[data-part="safe-mode-banner"]');
+    const exit = banner.getByRole("button", { name: "Exit safe mode" });
+    await expect(exit).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 700 });
+      const fits = await exit.evaluate((button) => {
+        const label = document.createRange();
+        label.selectNodeContents(button);
+        const text = label.getBoundingClientRect();
+        const box = button.getBoundingClientRect();
+        return text.left >= box.left && text.right <= box.right;
+      });
+      expect(fits, `Exit label at ${width}px`).toBe(true);
+      await banner.scrollIntoViewIfNeeded();
+      await expect(banner).toBeInViewport({ ratio: 1 });
+    }
+  });
+});
