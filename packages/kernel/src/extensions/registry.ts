@@ -1,5 +1,6 @@
 import {
   CONNECTOR_EXTENSION_POINT,
+  CONVERSATION_TARGET_EXTENSION_POINT,
   EXTENSION_POINTS,
   type ExtensionManifest,
   type ExtensionPointRef,
@@ -9,7 +10,7 @@ import { Injectable, Module } from "@nestjs/common";
 import { type KeyedInflight, registrationKeys, type TrackOptions, trackCalls } from "./inflight.js";
 import type { ExtensionInstance } from "./instance.js";
 import { inheritIsolatedPoint, isIsolatedPoint } from "./isolated/cold-start.js";
-import { SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
+import { LocalLaneDrain, SupersededBeforeAdmission } from "./isolated/rpc-frame.js";
 import type { ExtensionSource } from "./sources.js";
 
 /**
@@ -225,6 +226,10 @@ export class ExtensionRegistry {
         )
           return method;
         if (!Object.hasOwn(obj, key)) return method;
+        // Local evidence belongs only to the registration selected before the install wait.
+        const pinnedRead =
+          cap === CONVERSATION_TARGET_EXTENSION_POINT &&
+          (key === "readLocalCommands" || key === "readLocalGoal");
         return async (...args: unknown[]) => {
           const prior = i.inflight;
           const first = args[0] as
@@ -237,9 +242,14 @@ export class ExtensionRegistry {
           try {
             if (prior.installGate && !prior.installGate.target)
               await prior.installGate.wait(signal);
+            if (pinnedRead) {
+              signal?.throwIfAborted();
+              if (this.current(i.name) !== i || i.provided.get(cap) !== point)
+                throw new LocalLaneDrain();
+            }
             return await Reflect.apply(method, obj, args);
           } catch (error) {
-            if (!(error instanceof SupersededBeforeAdmission)) throw error;
+            if (pinnedRead || !(error instanceof SupersededBeforeAdmission)) throw error;
             return this.rebindSupersededCall(i, cap, key, args, first, signal, tracked, error);
           }
         };
