@@ -446,6 +446,31 @@ describe("useCompactScroll", () => {
     }
   });
 
+  it("keeps a restored menu trigger below the sticky list bar", () => {
+    const mm = matchMediaFor(720);
+    window.matchMedia = mm.matchMedia;
+    const p = page();
+    p.scroller.className = "cb-template";
+    p.scroller.style.fontSize = "16px";
+    const bar = document.createElement("div");
+    bar.className = "cb-list-compact-bar";
+    bar.style.position = "sticky";
+    bar.getBoundingClientRect = () => new DOMRect(0, 0, 320, 52);
+    const body = document.createElement("div");
+    body.className = "cb-body-content";
+    const trigger = document.createElement("button");
+    trigger.dataset.cbTrigger = "menu";
+    body.append(trigger);
+    p.scroller.append(bar, body);
+    p.scroller.scrollTop = 250;
+    trigger.getBoundingClientRect = () => new DOMRect(288, 258 - p.scroller.scrollTop, 24, 24);
+    render(<Probe {...p.els} />);
+    trigger.focus();
+    act(() => mm.resize(320));
+    expect(trigger.getBoundingClientRect().top).toBe(60);
+    p.scroller.remove();
+  });
+
   it("accounts for a header reflow after switching to the wider body", () => {
     const mm = matchMediaFor(390);
     window.matchMedia = mm.matchMedia;

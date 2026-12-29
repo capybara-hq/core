@@ -29,8 +29,7 @@ function isScrollKey(e: KeyboardEvent): boolean {
 }
 
 // A horizontal settings rail can cover the top of the body. A side rail cannot.
-function stickyNavBottom(body: HTMLElement, field: DOMRect): number {
-  const nav = body.querySelector(".cb-settings-nav");
+function stickyNavBottom(nav: Element | null, field: DOMRect): number {
   if (!nav || getComputedStyle(nav).position !== "sticky") return 0;
   const rect = nav.getBoundingClientRect();
   return rect.right > field.left && rect.left < field.right ? rect.bottom : 0;
@@ -61,7 +60,11 @@ function revealAfterResize(frame: HTMLElement, compact: boolean) {
   if (!target.clientHeight) return;
   const view = target.getBoundingClientRect();
   const rect = field.getBoundingClientRect();
-  const top = Math.max(view.top + (compact ? floatRowOf(frame) : 0), stickyNavBottom(body, rect));
+  const top = Math.max(
+    view.top + (compact ? floatRowOf(frame) : 0),
+    stickyNavBottom(body.querySelector(".cb-settings-nav"), rect),
+    compact ? stickyNavBottom(frame.querySelector(".cb-list-compact-bar"), rect) : 0,
+  );
   const actions = compact ? frame.querySelector(ACTION_ROW) : null;
   const bottom = compact ? compactBottom(frame, rect, view, actions) : view.bottom;
   if (!rect.height || (rect.top >= top && rect.bottom <= bottom)) return;
