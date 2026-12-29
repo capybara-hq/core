@@ -11,34 +11,46 @@ Build on #2845 after integration. At `e766b6439`, `callLocalReadProvider` valida
 callback output, but `LocalTargetReadCall` has no observation input and its person
 cannot access devices. Add a discriminated, required readonly `observation` to
 the corresponding callback arguments in `conversation-target/contract.ts`.
-Keep the methods optional. Register explicit support for the new input per
-method in both realms. Old or missing support yields unsupported before I/O.
+Pair `readLocalCommands` only with `LocalCommandCatalogObservation` and
+`readLocalGoal` only with `LocalGoalObservation`. Keep both optional. Require
+explicit per-method V1 input support on the same reviewed local-agents target
+revision in both realms. Check registration and callable method before device
+I/O. Old or missing support yields unsupported.
 
 Add closed codecs in `packages/plugin-sdk/src/local-session-read.ts` and the
 dial-in frame unions. Negotiate `localSessionReadV1` independently on each
-authenticated device-local connection. Use these exact JSON objects.
+authenticated device-local connection via hello offer and ready acceptance.
+Use `{type:"local-session-read",body:...}` on dial-in only. Kernel to device
+allows read and check. Device to kernel allows ready, result and checked.
+Register this type in both directional schemas, dispatch and `STRICT_MEMBER_KINDS`
+for nested duplicate rejection and generic errors. On fd 5 send just these
+bodies, with ready also sent from supervisor to daemon for the initial echo.
 
-- The supervisor registers `{kind:"ready",placementId,digest,launchId,connectionId}`
+- The supervisor registers `{kind:"ready",placementId,digest,launchId,readConnectionId}`
   on the new lane only. Mint random IDs per committed launch and per active
-  connection respectively. Keep the supervisor token and gateway lease private.
-- Each request contains `{kind:"read",requestId,method,launchId,connectionId,
+  connection respectively. Bind readConnectionId to the authenticated socket,
+  lease and existing `ready.connectionId` at the gateway. Never overwrite that
+  ID or expose the lease or supervisor token.
+- Each request contains `{kind:"read",requestId,method,launchId,readConnectionId,
   placementId,digest,orgId,accountId,deviceId,conversationId,treeId,turnId,
-  agent,mode,modeDigest,root,cwd,model,effort,expiresAt}`. Method is
+  agent,mode,modeDigest,root,cwd,model,effort,expiresAt,remainingMs}`. Method is
   `readLocalCommands` or `readLocalGoal`. The service is fixed to
   `local-agents.agents`, initiator to person. Use SDK control IDs for the four
   principal/resource IDs, target launch validation for agent and mode, lowercase
   SHA-256 hex for modeDigest and `sha256:` plus that format for service digest.
   Use admission path rules with 4096 UTF-8 bytes per path, 256 each for model
-  and effort, null for unselected options. Require nonblank well-formed strings
+  and effort, null for omitted effective values. Require nonblank well-formed strings
   without NUL. Turn is a kernel message UUID or null for verified idle.
-- Reply with `{kind:"result",requestId,method,launchId,connectionId,placementId,
+- Reply with `{kind:"result",requestId,method,launchId,readConnectionId,placementId,
   treeId,turnId,revision,observation}`. Match every echo against the outstanding
   request. Use `parseLocalCommandCatalogObservation` or `parseLocalGoalObservation`
   by method. Require a daemon revision for reported, present or absent, otherwise
   null. Require source claude for Claude, acp for verified ACP drivers, codex
-  for Codex. Only Codex accepts goal reads. Use SDK unavailable reasons only.
+  for Codex. The trusted read decoder must reject any Codex control other
+  than `goal.read`, even if the SDK catalog parser accepts it. Only Codex
+  accepts goal reads. Use SDK unavailable reasons only.
 - For final validation send the original request with kind `check` and its
-  daemon revision. Echo the result header with kind `checked`, replacing
+  daemon revision and reduced remainingMs. Echo the result header with kind `checked`, replacing
   observation with boolean `current`. Compare against the same live state
   without another provider call. No other verbs. All new identities, placement,
   tree, non-null turn and revisions are canonical lowercase UUIDv4. Use positive
@@ -71,8 +83,14 @@ per method, cascade on deletion. Set expiry from the initial DB clock plus
    Join `device_local_launches` and `device_work_bindings` using
    `launchContext` and `currentObservationBinding`. Pin binding ID/revision,
    person mode and both consent IDs/revisions. Derive mode digest from current
-   policy, root and cwd from the admitted directory and model/effort from
-   external options. Reject pending questions, permission or delivery ambiguity.
+   policy and root and cwd from the admitted directory. Reject pending
+   questions, permission or delivery ambiguity. In `local-admissions.ts`
+   validate effective model and effort on the admitted start against explicit
+   `external.options` choices. Pin the actual pair from that start alongside
+   the exact launch transactionally. The target resolves saved defaults in
+   `buildFirstOptions` and sends persisted choices. Compare the pinned pair
+   with live session metadata, never today's preferences. Missing provenance
+   makes a read unavailable, distinct from a proven omitted value.
 2. Match open message decisions in `device_host_decisions` for that same
    owner, conversation, placement and tree. Require one accepted dispatched
    turn under `currentTurn` or zero open turns for idle. Reject multiple,
@@ -93,9 +111,10 @@ per method, cascade on deletion. Set expiry from the initial DB clock plus
    to the owning gateway by authenticated lease over bounded transient RPC,
    never via provider relay operations. No retry or rerouting. Keep the parsed
    daemon result privately in the calling kernel invocation. The synchronous
-   #2845 scope check cannot replace the async authority checks. Revalidate the
-   pinned callback before giving it a separate deeply frozen copy of just the
-   observation. Update `service/local-reads.ts`, isolated `target-wire.ts` and
+   #2845 scope check cannot replace the async authority checks. Repeat scope,
+   grant, epoch, sequence, expiry and pinned callback checks after all queue
+   waits at actual `sendInvoke` or direct call. Hand off a separate deeply
+   frozen copy of just the observation without another await. Update `service/local-reads.ts`, isolated `target-wire.ts` and
    `bind-local-reads.ts` to parse and freeze again after serialization. Preserve
    the read-only person, mirror prohibition, cancellation and revocation.
 5. Compare the parsed callback return structurally with the private original,
@@ -120,17 +139,24 @@ ceiling, consent binding, enrollment and dispatch readiness. Require the
 same live supervisor and socket. Never publish a dispatch marker for a read.
 Invalidate pending calls on disconnect, replacement, stop or exit. Reconnect
 requires fresh registration and a new read. Bind fd 5 to the active
-connectionId via the same ready frame from supervisor to daemon. Require
+readConnectionId via the same ready frame from supervisor to daemon. Require
 the exact echo before registering upstream. Invalidate on supersession.
 Keep this separate from the work-only dispatch generation file.
 
 Use four-byte big-endian length plus strict UTF-8 JSON on fd 5. Reject before
 allocation, bound partial frames and writes to one frame each, allow one
-outstanding read per tree and four per launch, no backlog. Apply a five-second
-monotonic end-to-end budget within DB expiry, decreasing across hops. Fail
-closed on overload, abort, timeout, unsolicited or mismatched replies.
-Drop late results and release slots on every exit. Retire only the active
-lane on framing loss. Never delay Stop, shutdown or passive observations.
+outstanding read per tree and four per launch, no backlog. Never delay Stop,
+shutdown or passive observations. Retire only the active lane on framing loss.
+
+Start one five-second monotonic deadline at GET entry. Keep DB expiry checks
+independent. Carry positive integer `remainingMs` (at most 5000) through
+internal RPC, dial-in and fd 5 requests. At each forward handoff subtract elapsed time and a
+conservative transit bound, round down and clamp to DB lifetime. Derive a
+local monotonic deadline on receipt. Never extend a prior deadline for the
+callback, check or return. Refuse uncertain clocks, unbounded transit, stalls,
+overload or exhausted budget. Abort on cancellation or supersession, release
+each local slot on termination or its own deadline even if another hop stalls,
+and discard late, unsolicited and mismatched replies.
 
 Plugin owner in `plugins/local-agents` after SDK release. Implement identity
 callbacks in `src/target.ts` and a separate daemon pipe. In `daemon/sessions.ts`
@@ -148,11 +174,17 @@ native or kernel turn, readiness, scope, catalog or goal changes, including
 equal notifications and invalidations. Check immediately before driver I/O,
 after each await and at final validation. Ignore obsolete callbacks. Use
 `drivers/session-commands.ts` snapshots, preserving unknown versus reported
-empty. Wire the experimental `codex-goal.ts` read only to a verified live
-peer. Require fresh matching `thread/goal/get` evidence for Codex controls,
-advertise at most `goal.read` and discard goal content on catalog reads.
-Only explicit null means absent. Missing, failed or malformed evidence
-never means absent. No setter, interrupt or arbitrary driver method.
+empty. Only an explicit owner goal read may invoke `thread/goal/get` through
+the experimental `codex-goal.ts` adapter on a verified live peer. Slash
+discovery never fetches goal content. Advertise at most `goal.read` from
+fresh content-free protocol support or the support bit from a successful
+explicit read within its validity window on the same unchanged binding.
+Version alone proves nothing. Otherwise return unknown and preserve the draft.
+Only an explicit null goal means absent. For a matching native goal omit
+a null or missing budget, reject zero and validate the projected value with
+`parseLocalGoalObservation` before any use, including capability evidence.
+Reject null budgets on the SDK wire. Equal-valued notifications invalidate
+the old revision. Missing, failed or malformed evidence never means absent. No setter, interrupt or arbitrary driver method.
 
 ## 4. Coordinator · acceptance
 
@@ -162,9 +194,13 @@ active success, explicit absence, missing service and old versions. Race
 delayed replies against a newer read, callback replacement, policy changes away and back,
 reconnect, decision, successor turn and process exit. Try token, other owner,
 wrong org, grant, generic service and suspended paths. Assert zero device
-reads for unsupported callbacks, zero objective delivery to another revision,
+reads for unsupported callbacks, zero delivery on revocation while queued,
+zero objective delivery to another revision,
 rejection of mutated or substituted callback results and no content in
-diagnostics. Exercise split frames, pressure, timeout and fd reuse while Stop
+diagnostics. Test a default-only launch after a preference edit and reject an
+explicit-choice mismatch. Prove zero goal calls on slash discovery. Reject
+wrong-direction frames and stale read registrations. Exercise cancellation,
+skew, stalled hops, late frames, pressure, split frames and fd reuse while Stop
 and passive observations continue. Assert zero starts, writes to session
 state, prompts, approvals, title jobs or mutations. Deploy readers before
 producers and verify each real driver separately under owner approval.
