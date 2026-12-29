@@ -1,4 +1,4 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import en from "../messages/en.json";
@@ -526,6 +526,38 @@ describe("轨迹详情（TracePage）", () => {
       ).toBeTruthy();
     },
   );
+
+  it("restores the step on browser back after narrowing an open trace", async () => {
+    let compact = false;
+    const changes = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      get matches() {
+        return compact && query === "not all and (min-width: 600px)";
+      },
+      addEventListener: (_: string, fn: () => void) => changes.add(fn),
+      removeEventListener: (_: string, fn: () => void) => changes.delete(fn),
+    }));
+    window.history.replaceState(null, "", "/trajectories/c1");
+    stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run()])) });
+    await renderRouteWithCache("/trajectories/c1", { ...NO_MEMBERS, ...lastStubRoutes() });
+    const tree = await screen.findByRole("tree");
+    const step = within(tree).getAllByRole("treeitem")[1];
+    tree.focus();
+    await userEvent.setup().keyboard("{ArrowDown}");
+    expect(decodeURIComponent(window.location.hash)).toBe(`#span=${step?.dataset.span}`);
+    act(() => {
+      compact = true;
+      for (const notify of [...changes]) notify();
+    });
+    expect(document.activeElement?.classList.contains("cb-trace-detail")).toBe(true);
+    act(() => {
+      window.history.replaceState(null, "", "/trajectories/c1");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(document.activeElement).toBe(tree);
+    expect(tree.getAttribute("aria-activedescendant")).toBe(step?.id);
+  });
 
   it("keeps compact keyboard navigation usable for an unknown span hash", async () => {
     vi.stubGlobal("matchMedia", (query: string) => ({

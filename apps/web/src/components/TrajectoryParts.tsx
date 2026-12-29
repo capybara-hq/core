@@ -101,7 +101,12 @@ export function useTrajectorySpan(sources: ReadonlyMap<string, SpanSource>) {
     if (id !== null) navigate(id);
     hash.close();
   };
-  return { open: hash.open, isOpen: id !== null, close, navigate, selected: id ?? cursor };
+  const open = (next: string) => {
+    // Browser Back bypasses close, including after a wide trace becomes compact.
+    navigate(next);
+    hash.open(next);
+  };
+  return { open, isOpen: id !== null, close, navigate, selected: id ?? cursor };
 }
 
 /** Header metrics cover the loaded runs. */
