@@ -15,7 +15,11 @@ import { Inject, Injectable } from "@nestjs/common";
 import { isAgentVisibleIn } from "../agents/agent-lookup.js";
 import { ClientAccess } from "../client/client-access.service.js";
 import { ConversationsService } from "../conversations/conversations.service.js";
-import { issuePersonHandle, revokePersonHandle } from "../device-access/person-handles.js";
+import {
+  type HostReview,
+  issuePersonHandle,
+  revokePersonHandle,
+} from "../device-access/person-handles.js";
 import { ApiError } from "../errors.js";
 import { EffectiveConfigs } from "../extensions/effective-config.js";
 import { ExtensionHost, type LoadedUiContribution } from "../extensions/host.js";
@@ -52,6 +56,7 @@ import {
   dropForeignOpens,
   listed,
   recordedCard,
+  setupObservation,
   withHidden,
 } from "./views/helpers.js";
 import {
@@ -300,7 +305,7 @@ export class UiViews {
   async act(
     t: UiTarget,
     input: { actionId: string; payload?: unknown; answer?: FormAnswer },
-  ): Promise<UiActionResult> {
+  ): Promise<UiActionResult & { hostReview?: HostReview }> {
     const { entry, args } = await this.resolve(t, "action");
     // a component's action takes a form-sized payload; a view's button keeps the view limit
     if (
@@ -313,6 +318,7 @@ export class UiViews {
         `payload must be at most ${UI_LIMITS.payloadBytes} bytes as JSON`,
       );
     }
+    const setup = setupObservation(t, entry, input);
     const action = entry.action as NonNullable<LoadedUiContribution["action"]>;
     // an org action runs for its person: a kernel-issued handle, live only while it runs
     const person =
@@ -325,6 +331,7 @@ export class UiViews {
             undefined,
             // the person of this request (its route's guard: a click in the UI or the inbox)
             uiHandlerAuthority({ accountId: args.accountId, conversationId: null }),
+            setup,
           );
     let r: unknown;
     try {
@@ -359,6 +366,10 @@ export class UiViews {
       ? {
           toast: { zh: res.toast.zh, en: res.toast.en },
           ...(res.tone !== undefined && { tone: res.tone }),
+          // A detached start reports progress. Only a completed refusal carries the handoff.
+          ...(res.tone === "error" &&
+            setup?.attempts === 1 &&
+            setup.review && { hostReview: setup.review }),
           ...inv,
         }
       : inv;

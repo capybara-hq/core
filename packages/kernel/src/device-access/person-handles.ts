@@ -37,7 +37,24 @@ export interface HostInvocation {
   stopFinished?: () => Promise<boolean>;
   onSkippedStart?: (evidence: SkippedHostStart) => void;
 }
+/** A navigation hint only. The owner must still review and decide the pending request. */
+export interface HostReview {
+  deviceId: string;
+  intentId: string;
+  service: string;
+  digest: string;
+}
+
+/** Private to one UI action. Multiple ensure attempts make a handoff ambiguous. */
+export interface SetupObservation {
+  extension: string;
+  deviceId: string;
+  attempts: number;
+  review?: HostReview;
+}
+
 export interface PersonHandleScope {
+  setup?: SetupObservation;
   invocation?: HostInvocation;
   orgId: string;
   accountId: string;
@@ -59,9 +76,11 @@ export function issuePersonHandle(
   deviceId?: string | null,
   invocation?: HostInvocation,
   authority?: DeviceCallAuthority,
+  setup?: SetupObservation,
 ): DevicePersonHandle {
   const handle: DevicePersonHandle = Object.freeze({ kind: "device-person" as const });
   persons.set(handle, {
+    ...(setup && { setup }),
     ...(invocation && { invocation: Object.freeze({ ...invocation }) }),
     orgId,
     accountId,

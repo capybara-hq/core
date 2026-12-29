@@ -1,4 +1,4 @@
-import type { JsonValue, UiActionResult, UiView } from "@capybara-hq/plugin-sdk";
+import type { JsonValue, UiView } from "@capybara-hq/plugin-sdk";
 import { Controller, Get, HttpCode, Inject, Post, Req, Res } from "@nestjs/common";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Redis } from "ioredis";
@@ -166,7 +166,7 @@ export class UiController {
     @ZParam(UiContributionParamsDto) { plugin, id }: z.infer<typeof ContributionParams>,
     @ZBody(UiActionBodyDto) body: z.infer<typeof ActionBody>,
     @Req() req: FastifyRequest,
-  ): Promise<UiActionResult> {
+  ): ReturnType<UiViews["act"]> {
     const p = requireUser(principal);
     return this.views.act(
       {

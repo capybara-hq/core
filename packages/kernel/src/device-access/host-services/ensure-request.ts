@@ -8,6 +8,7 @@ import {
   isDeviceRequestNotSent,
 } from "@capybara-hq/plugin-sdk";
 import { readEnrollment } from "../../devices/owner-consent.js";
+import { afterCommit } from "../../infra/database/after-commit.js";
 import { nameOnlySpec } from "../../sandbox/device-services.js";
 import { baselineRules } from "../../sandbox/operation-rules.js";
 import { assertServiceSpec } from "../../sandbox/service-spec.js";
@@ -54,6 +55,8 @@ export async function ensureHostService(
   const providerSpec: DeviceServiceSpec = { ...spec, name: id };
   assertServiceSpec(providerSpec);
   const r = host.resolveAt(at, caller.extension);
+  const setup = r.setup;
+  if (setup) setup.attempts++;
   if (r.call !== null && callScopeOf(r.call)?.watch === true)
     throw new Error(
       `plugin ${caller.extension}: ctx.deviceAccess.ensureHostService is not allowed in a tool watcher; a watcher's requests only reach a running service`,
@@ -78,8 +81,21 @@ export async function ensureHostService(
       );
       // Only the committed prepare result can report a new first-message review.
       if (placement === "startReviewRequested") throw missing(placement);
-      if (!placement) throw missing();
       if (placement === "rotating") throw restarting();
+      if ("intentId" in placement) {
+        // An outer transaction may still roll back. A late commit may outlive the UI action.
+        if (setup && setup.extension === caller.extension && setup.deviceId === a.deviceId)
+          afterCommit(() => {
+            if (r.live())
+              setup.review = {
+                deviceId: a.deviceId,
+                intentId: placement.intentId,
+                service: id,
+                digest,
+              };
+          });
+        throw missing();
+      }
       a.validate = async () => {
         const current = await readPlacement(
           host,

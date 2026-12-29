@@ -22,6 +22,7 @@ import type { Queue } from "bullmq";
 import { Redis } from "ioredis";
 import { sql } from "kysely";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { BROWSER_FULL_ACCESS_KEY } from "../../src/client/browser-kill.js";
 import { EventLog } from "../../src/conversations/event-log.js";
 import type { ConversationEvent } from "../../src/conversations/events.js";
 import { dropDeliveryTx } from "../../src/conversations/external/service/delivery.js";
@@ -61,6 +62,10 @@ import { OwnerDecisions } from "../../src/devices/owner-decisions.service.js";
 import { deviceLeaseKey } from "../../src/dial-in/keys.js";
 import { MachineConsents } from "../../src/dial-in/machine-consent.js";
 import { DialInMachines } from "../../src/dial-in/machines.js";
+import { ExtensionHost } from "../../src/extensions/host.js";
+import { INVOCATION_PERSON } from "../../src/extensions/isolated/codecs/device-access.js";
+import { personUse } from "../../src/extensions/isolated/device-access-broker/common.js";
+import { uiPerson } from "../../src/extensions/isolated/revision/types.js";
 import { OrgExtensionConfigs } from "../../src/extensions/org-config.js";
 import { KernelDb } from "../../src/infra/database/kernel-db.js";
 import { withOrgScope } from "../../src/infra/database/org-scope.js";
@@ -531,6 +536,116 @@ describe("host device services", () => {
     expect(res.json().toast.en).toContain("invalid_request");
     expect(fakeHostServiceRunning(deviceId, KEY)).toBe(true);
     expect(await startAudits(deviceId)).toHaveLength(1);
+  });
+
+  it("hands the owner only the exact setup review across the component action bridge", async () => {
+    const me = await newMember();
+    const { deviceId } = await machineOf(me, { approve: false });
+    const host = k.app.get(ExtensionHost);
+    const original = host
+      .uiContributions()
+      .find((c) => c.plugin === EXT && c.contribution.id === "host-echo-page");
+    if (!original) throw Error("Expected host page");
+    const url = `/api/v1/orgs/${orgId}/ui/actions/${EXT}/host-echo-page`;
+    const setup = async (id = deviceId, actionId = "setup") => {
+      const response = await me.req({
+        method: "POST",
+        url,
+        payload: { actionId, payload: { deviceId: id } },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json();
+    };
+    const pending = () =>
+      inOrg(() => k.app.get(HostIntents).list({ orgId, accountId: me.accountId, deviceId }));
+    // Adapt the test extension's view to a full-page component. Exercise the same person
+    // handle exchange as the isolated UI lane, without launching a real device service.
+    const checkKey = host.checkRevisionKey.bind(host);
+    vi.spyOn(host, "checkRevisionKey").mockImplementation((name, key, sha) =>
+      name === EXT && key === BROWSER_FULL_ACCESS_KEY ? true : checkKey(name, key, sha),
+    );
+    const forged = { deviceId, service: KEY, digest: "forged", intentId: randomUUID() };
+    let attempts = 1;
+    let frame: "page" | "host" = "page";
+    let detached = false;
+    vi.spyOn(host, "uiContributions").mockImplementation(() => [
+      {
+        ...original,
+        contribution: { ...original.contribution, kind: "component", frame },
+        action: async (args) => {
+          if (args.scope === "platform") throw Error("Expected org scope");
+          for (let i = 0; i < attempts; i++) {
+            const at = personUse(
+              { mode: "org", orgId, ...uiPerson(args, 5000).exchange },
+              orgId,
+              undefined,
+              { person: INVOCATION_PERSON, deviceId },
+            );
+            await expect(
+              access.ensureHostService(CALLER, at, echoHostServiceSpec()),
+            ).rejects.toMatchObject({ code: "host_consent_missing" });
+          }
+          return {
+            toast: { zh: "测试", en: "Review" },
+            ...(detached ? {} : { tone: "error" as const }),
+            hostReview: forged,
+            invalidate: ["status"],
+          };
+        },
+      },
+    ]);
+    const first = await setup();
+    const { pending: rows } = await pending();
+    expect(rows).toHaveLength(1);
+    expect(first).toEqual({
+      toast: { zh: "测试", en: "Review" },
+      tone: "error",
+      invalidate: ["status"],
+      hostReview: {
+        deviceId,
+        service: KEY,
+        digest: deviceServiceFilesDigest(echoHostServiceSpec().files),
+        intentId: rows[0]?.intentId,
+      },
+    });
+    expect(await setup()).toEqual(first);
+    expect((await pending()).pending).toEqual(rows);
+    expect(await setup(randomUUID())).not.toHaveProperty("hostReview");
+    expect(await setup(deviceId, "other")).not.toHaveProperty("hostReview");
+    frame = "host";
+    expect(await setup()).not.toHaveProperty("hostReview");
+    frame = "page";
+    detached = true;
+    expect(await setup()).not.toHaveProperty("hostReview");
+    detached = false;
+    attempts = 2;
+    expect(await setup()).not.toHaveProperty("hostReview");
+    attempts = 0;
+    expect(await setup()).not.toHaveProperty("hostReview");
+    expect((await pending()).pending).toEqual(rows);
+    expect(fakeHostServiceRunning(deviceId, KEY)).toBe(false);
+
+    // Duplicate legacy data cannot identify one authoritative handoff.
+    const row = await db
+      .selectFrom("device_host_decisions")
+      .select(["scope", "expires_at"])
+      .where("device_id", "=", deviceId)
+      .executeTakeFirstOrThrow();
+    await db
+      .insertInto("device_host_decisions")
+      .values({
+        id: randomUUID(),
+        org_id: orgId,
+        device_id: deviceId,
+        account_id: me.accountId,
+        kind: "start",
+        scope: JSON.stringify(row.scope),
+        expires_at: row.expires_at,
+      })
+      .execute();
+    attempts = 1;
+    expect(await setup()).not.toHaveProperty("hostReview");
+    expect((await pending()).pending).toHaveLength(2);
   });
 
   it("requires settled trees, a ready replacement and a later takeover marker after pruning", async () => {

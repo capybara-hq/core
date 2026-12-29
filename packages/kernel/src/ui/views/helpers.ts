@@ -7,9 +7,37 @@ import {
 } from "@capybara-hq/plugin-sdk";
 import { sql } from "kysely";
 import type { KernelSchemaDb } from "../../db/kernel-schema.js";
+import type { SetupObservation } from "../../device-access/person-handles.js";
 import type { LoadedUiContribution } from "../../extensions/host.js";
 import { keyOf, orderItems, type UiListEntry } from "../arrangement.js";
-import { notFound, type UiArrangementSingleSlot, type UiContributionItem } from "./types.js";
+import {
+  notFound,
+  type UiArrangementSingleSlot,
+  type UiContributionItem,
+  type UiTarget,
+} from "./types.js";
+
+/** Snapshot the selected device before dispatch. The component cannot supply a review. */
+export function setupObservation(
+  t: UiTarget,
+  entry: LoadedUiContribution,
+  input: { actionId: string; payload?: unknown },
+): SetupObservation | undefined {
+  if (
+    t.scope === "platform" ||
+    t.fromSession !== true ||
+    t.conversationId !== undefined ||
+    t.agentId !== undefined ||
+    entry.slot.id !== "org.page" ||
+    entry.contribution.kind !== "component" ||
+    entry.contribution.frame !== "page" ||
+    input.actionId !== "setup" ||
+    !isObj(input.payload) ||
+    typeof input.payload.deviceId !== "string"
+  )
+    return;
+  return { extension: t.plugin, deviceId: input.payload.deviceId, attempts: 0 };
+}
 
 const TOAST_MAX = 500;
 /** At most this many query names in an action result's `invalidate`. */
