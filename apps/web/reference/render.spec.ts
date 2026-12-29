@@ -93,6 +93,7 @@ const PAGES = [
   "template-overview",
   "template-inbox",
   "template-trace",
+  "tool-policy-list",
   "template-settings",
   "template-wizard",
   "template-auth",

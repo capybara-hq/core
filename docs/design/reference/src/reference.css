@@ -2425,7 +2425,8 @@ div.r-textarea textarea {
   min-width: 0;
   flex: 1;
 }
-/* Keep tool inputs on the grid when the key/value editor sets its own column layout. */
+/* Tool and approval inputs use a grid even when the key/value editor uses a column. */
+.r-args > .r-kv,
 .r-tio-b > .r-kv,
 .r-kv {
   display: grid;
@@ -3111,7 +3112,7 @@ div.r-textarea textarea {
   line-height: var(--cb-type-prose-line);
   overflow-wrap: anywhere;
 }
-.r-facts {
+.r-approval-facts {
   display: grid;
   grid-template-columns: fit-content(40%) minmax(0, 1fr);
   column-gap: var(--cb-space-3);
@@ -3120,14 +3121,14 @@ div.r-textarea textarea {
   font-size: var(--cb-type-small-size);
   line-height: var(--cb-type-small-line);
 }
-.r-fact {
+.r-approval-fact {
   display: contents;
 }
-.r-fact-k {
+.r-approval-fact-k {
   grid-column: 1;
   color: var(--cb-faint);
 }
-.r-fact-v {
+.r-approval-fact-v {
   grid-column: 2;
   margin: 0;
   color: var(--cb-ink);
@@ -6271,6 +6272,15 @@ div.r-textarea textarea {
   border-radius: var(--cb-radius-sm);
   background: var(--cb-panel-2);
 }
+.r-codeblock-title {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 2px 4px 2px 8px;
+  color: var(--cb-muted);
+  font-size: var(--cb-type-small-size);
+  line-height: 20px;
+}
 .r-codeblock-lang {
   padding: 2px 8px 0;
   color: var(--cb-faint);
@@ -6971,7 +6981,7 @@ div.r-textarea textarea {
   padding: var(--cb-pad-dense-y) var(--cb-pad-dense-x);
   border: 1px solid var(--cb-line-strong);
   border-radius: var(--cb-radius-sm);
-  background: var(--cb-panel);
+  background: var(--cb-raised);
   box-shadow: var(--cb-shadow-1);
   color: var(--cb-ink);
   font-size: var(--cb-type-small-size);

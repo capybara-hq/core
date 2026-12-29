@@ -491,10 +491,10 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
       : `<figure class="r-reason" data-part="reason"><figcaption class="r-muted r-small" data-part="reason-label">智能体的理由</figcaption><blockquote class="r-reason-text" data-part="reason-text">${esc(X.reason)}</blockquote></figure>`;
     const lead = `<div class="r-small" data-part="command-reason">${esc(scope ? X.scopeLead : X.lead)}</div>`;
     const facts = scope
-      ? `<dl class="r-facts" data-part="facts">${X.facts
+      ? `<dl class="r-approval-facts" data-part="facts">${X.facts
           .map(
             (f) =>
-              `<div class="r-fact"><dt class="r-fact-k" data-part="fact-label">${esc(f.label)}</dt>${f.values.map((v) => `<dd class="r-fact-v" data-part="fact-value">${esc(v)}</dd>`).join("")}</div>`,
+              `<div class="r-approval-fact"><dt class="r-approval-fact-k" data-part="fact-label">${esc(f.label)}</dt>${f.values.map((v) => `<dd class="r-approval-fact-v" data-part="fact-value">${esc(v)}</dd>`).join("")}</div>`,
           )
           .join("")}</dl>`
       : "";
@@ -516,8 +516,8 @@ window.__CB_EXTRA__ = ({ F, esc, icon, state, stamp, sidebar, emptyPanel }) => {
     const D = X.directory;
     const head = `<div class="r-card-head"><span class="r-dot" aria-hidden="true"></span><strong class="r-strong">智能体想写入这个文件，允许吗？</strong><span class="r-muted r-small">Write</span>${toolKey("Write")}</div>`;
     const lead = `<div class="r-small" data-part="command-reason">${esc(D.lead)}</div>`;
-    const facts = `<dl class="r-facts" data-part="facts"><div class="r-fact"><dt class="r-fact-k" data-part="fact-label">${esc(X.facts[0].label)}</dt><dd class="r-fact-v" data-part="fact-value">${esc(D.path)}</dd></div></dl>`;
-    const cmd = `<figure class="r-codeblock" data-framed="false" data-part="code-block"><figcaption class="r-codeblock-lang">路径</figcaption><pre>${esc(D.file)}</pre></figure>`;
+    const facts = `<dl class="r-approval-facts" data-part="facts"><div class="r-approval-fact"><dt class="r-approval-fact-k" data-part="fact-label">${esc(X.facts[0].label)}</dt><dd class="r-approval-fact-v" data-part="fact-value">${esc(D.path)}</dd></div></dl>`;
+    const cmd = `<figure class="r-codeblock" data-framed="false" data-part="code-block"><figcaption class="r-codeblock-title">路径</figcaption><pre>${esc(D.file)}</pre></figure>`;
     const actions = `<div class="r-card-actions">${btn(D.allow, "primary")}${btn("拒绝", "default")}</div>`;
     const hint = `<div class="r-muted r-small" data-part="scope-hint">${esc(D.hint)}</div>`;
     return `<div class="r-card" data-pending role="group" aria-label="智能体想写入这个文件，允许吗？">${head}${lead}${facts}${cmd}${actions}${hint}</div>`;
