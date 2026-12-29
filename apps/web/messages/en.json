@@ -4683,7 +4683,7 @@
         "cases": "Cases",
         "runs": "Runs"
       },
-      "count": "{n} cases",
+      "count": "{n, plural, one {# case} other {# cases}}",
       "run": "Run eval",
       "sample": "Sample from conversations",
       "more": "More actions",
@@ -4731,7 +4731,7 @@
       "from": "From (inclusive)",
       "to": "To (exclusive)",
       "submit": "Sample",
-      "done": "Added {added} cases, skipped {skipped}.",
+      "done": "Added {added, plural, one {# case} other {# cases}}, skipped {skipped}.",
       "groups": {
         "which": "Count and state",
         "when": "Time range"
