@@ -426,6 +426,14 @@ span.cb-title-btn {
       & .cb-title-bar {
         margin-top: var(--cb-inset-top);
       }
+      @container new-chat (max-height: 150px) {
+        & .cb-title-bar[data-new="true"] {
+          display: none;
+        }
+        &:has(.cb-floatbar[data-lead="menu"]) .cb-conv-new {
+          padding-inline-start: var(--cb-touch-hit);
+        }
+      }
       &:has(.cb-floatbar[data-lead="menu"]) .cb-title-bar {
         padding-left: calc(var(--cb-space-2) + var(--cb-touch-hit));
       }
@@ -3012,6 +3020,24 @@ button.cb-property-row {
 }
 
 @media (pointer: coarse), (any-pointer: coarse) and (not (any-pointer: fine)) {
+  /* Measure available height after keyboard insets. Focus changes between pointer down and
+     click, so never use :focus to position the send action. */
+  :root:not([data-shell="desktop"], [data-native-nav])
+  .cb-conv-main:has(> .cb-title-bar[data-new="true"]) {
+    container: new-chat / size;
+  }
+  @container new-chat (max-height: 150px) {
+    .cb-title-bar[data-new="true"] {
+      display: none;
+    }
+    .cb-conv-main .cb-conv-scroll[data-center="true"] {
+      padding-block: 0;
+    }
+    .cb-conv-new {
+      padding-bottom: var(--cb-space-1);
+    }
+  }
+
   /* The composer floats over the thread's bottom; the thread's padding clears it. The page lifts
      the whole column by the keyboard's height (`--cb-keyboard-inset`, above), so the floating
      composer rises with it; the home indicator's inset counts only while the keyboard is shut. */

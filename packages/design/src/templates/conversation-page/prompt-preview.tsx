@@ -122,7 +122,16 @@ export function keepNewComposerVisible(view: HTMLDivElement | null) {
   const tray = view?.querySelector<HTMLElement>('[data-part="new-composer"]');
   if (!view || !tray || typeof ResizeObserver === "undefined") return;
   const observer = new ResizeObserver(() => {
-    if (!tray.contains(document.activeElement) || tray.offsetHeight > view.clientHeight) return;
+    if (!tray.contains(document.activeElement)) return;
+    if (tray.offsetHeight > view.clientHeight) {
+      // A landscape keyboard can leave room for only the editor and its actions.
+      const field = tray.querySelector<HTMLElement>('[data-part="composer-field"]');
+      if (!field?.contains(document.activeElement) || field.offsetHeight > view.clientHeight)
+        return;
+      const covered = field.getBoundingClientRect().bottom - view.getBoundingClientRect().bottom;
+      if (covered > 0) view.scrollTop += covered;
+      return;
+    }
     if (tray.getBoundingClientRect().bottom > view.getBoundingClientRect().bottom) {
       view.scrollTop = view.scrollHeight;
     }

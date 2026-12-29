@@ -696,3 +696,46 @@ describe("Greeting with a theme mark (theme brand coverage §3)", () => {
     expect(draw("").innerHTML).toBe(today);
   });
 });
+
+it("keeps the focused field and send action visible when the device row no longer fits", async () => {
+  const { keepNewComposerVisible } = await import(
+    "../src/templates/conversation-page/prompt-preview"
+  );
+  let measure = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        measure = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const view = document.createElement("div");
+  view.innerHTML =
+    '<div data-part="new-composer"><div data-part="composer-field"><input></div></div>';
+  document.body.append(view);
+  const tray = view.firstElementChild as HTMLElement;
+  const field = tray.firstElementChild as HTMLElement;
+  Object.defineProperty(view, "clientHeight", { value: 94 });
+  Object.defineProperty(tray, "offsetHeight", { value: 132 });
+  Object.defineProperty(field, "offsetHeight", { value: 88, configurable: true });
+  vi.spyOn(view, "getBoundingClientRect").mockReturnValue({ bottom: 102 } as DOMRect);
+  vi.spyOn(field, "getBoundingClientRect").mockReturnValue({ bottom: 146 } as DOMRect);
+  const cleanup = keepNewComposerVisible(view);
+  try {
+    measure();
+    expect(view.scrollTop).toBe(0);
+    view.querySelector("input")?.focus();
+    measure();
+    expect(view.scrollTop).toBe(44);
+    Object.defineProperty(field, "offsetHeight", { value: 120 });
+    measure();
+    expect(view.scrollTop).toBe(44);
+  } finally {
+    cleanup?.();
+    view.remove();
+    vi.unstubAllGlobals();
+  }
+});
