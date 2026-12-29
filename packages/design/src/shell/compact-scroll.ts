@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { lastInputWasKey } from "../overlays/quiet-focus";
 import { COMPACT_QUERY } from "./touch";
 import { useMediaQuery } from "./use-media-query";
 
@@ -18,6 +19,7 @@ const GESTURES = ["wheel", "touchstart", "pointerdown"] as const;
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 const EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])';
 
+const ACTION_TEMPLATES = new Set(["FormPage", "SettingsPage", "WizardPage"]);
 const ACTION_ROW = ":scope > .cb-actionrow, :scope > .cb-skeleton-group > .cb-actionrow";
 const KEYBOARD_MENU = '[data-cb-trigger="menu"]:focus-visible';
 const RESIZE_FIELD = `${EDITABLE}, [role="combobox"], [role="slider"], ${KEYBOARD_MENU}`;
@@ -48,11 +50,11 @@ function compactBottom(el: HTMLElement, rect: DOMRect, box: DOMRect, actions: El
   return Math.min(bottom, box.bottom - inset - fab.height);
 }
 
-// Switching between the compact frame and the wider body preserves focus but not
-// the scroll position. Adjust only the newly active scroller, never its ancestors.
-function revealAfterResize(frame: HTMLElement, compact: boolean) {
+// Tab and breakpoint changes can leave focus behind sticky chrome. Move only
+// the active template scroller, never its ancestors.
+function revealFocusedField(frame: HTMLElement, compact: boolean, ring = 0) {
   const field = document.activeElement;
-  if (!(field instanceof HTMLElement) || !field.matches(RESIZE_FIELD)) return;
+  if (!(field instanceof HTMLElement)) return;
   if (field.closest(".cb-template") !== frame) return;
   const body = field.closest<HTMLElement>(".cb-body-content");
   if (!body || !frame.contains(body)) return;
@@ -67,7 +69,7 @@ function revealAfterResize(frame: HTMLElement, compact: boolean) {
   );
   const actions = compact ? frame.querySelector(ACTION_ROW) : null;
   const bottom = compact ? compactBottom(frame, rect, view, actions) : view.bottom;
-  if (!rect.height || (rect.top >= top && rect.bottom <= bottom)) return;
+  if (!rect.height || (rect.top >= top + ring && rect.bottom <= bottom - ring)) return;
   const gap = parseFloat(getComputedStyle(target).fontSize) / 2 || 0;
   const room = rect.top - top - gap;
   const overlap = rect.bottom - bottom + gap;
@@ -111,6 +113,51 @@ export function useCompactScroll(
   const [state, setState] = useState<CompactScroll>(NONE);
 
   useLayoutEffect(() => {
+    if (!scroller || !ACTION_TEMPLATES.has(scroller.dataset.template ?? "")) return;
+    let observer: ResizeObserver | undefined;
+    const stop = () => {
+      observer?.disconnect();
+      observer = undefined;
+    };
+    const follow = (field: EventTarget | null) => {
+      if (
+        !(field instanceof HTMLElement) ||
+        !lastInputWasKey() ||
+        !field.matches(":focus-visible") ||
+        field.closest(".cb-settings-nav") ||
+        !field.closest(".cb-body-content") ||
+        field.closest(".cb-template") !== scroller
+      )
+        return;
+      const actions = scroller.querySelector(ACTION_ROW);
+      if (!actions) return;
+      // The outer ring extends up to 4px beyond the control's border box.
+      revealFocusedField(scroller, compact, 4);
+      // Actions can wrap after focus arrives. Recheck only this field, never
+      // following a pointer or intervening in ordinary scroll events.
+      if (typeof ResizeObserver === "undefined") return;
+      observer = new ResizeObserver(() => {
+        if (document.activeElement === field && lastInputWasKey()) {
+          revealFocusedField(scroller, compact, 4);
+        }
+      });
+      observer.observe(actions, { box: "border-box" });
+    };
+    // Switching scrollports keeps the same active element, so no focusin fires
+    // to replace the observer disconnected by the previous layout.
+    const last = previous.current;
+    if (last?.frame === scroller && last.compact !== compact) follow(document.activeElement);
+    const onFocus = (event: FocusEvent) => follow(event.target);
+    scroller.addEventListener("focusin", onFocus);
+    scroller.addEventListener("focusout", stop);
+    return () => {
+      stop();
+      scroller.removeEventListener("focusin", onFocus);
+      scroller.removeEventListener("focusout", stop);
+    };
+  }, [compact, scroller]);
+
+  useLayoutEffect(() => {
     const lastLayout = previous.current;
     previous.current = { frame: scroller, compact };
     if (!scroller || lastLayout?.frame !== scroller || lastLayout.compact === compact) return;
@@ -121,14 +168,14 @@ export function useCompactScroll(
       field.closest(".cb-template") !== scroller
     )
       return;
-    revealAfterResize(scroller, compact);
+    revealFocusedField(scroller, compact);
     // Header wrapping can change the new scrollport after the breakpoint notification.
     // Follow the actual body size only while this control still has focus.
     if (compact || typeof ResizeObserver === "undefined") return;
     const body = field.closest(".cb-body-content");
     if (!body) return;
     const observer = new ResizeObserver(() => {
-      if (field === document.activeElement) revealAfterResize(scroller, false);
+      if (field === document.activeElement) revealFocusedField(scroller, false);
     });
     const stop = () => observer.disconnect();
     observer.observe(body);
@@ -204,7 +251,7 @@ export function useCompactScroll(
     };
     // Chromium can apply the compact layout before the frame gets its new height.
     const onSize = () => {
-      if (document.activeElement?.matches(KEYBOARD_MENU)) revealAfterResize(el, true);
+      if (document.activeElement?.matches(KEYBOARD_MENU)) revealFocusedField(el, true);
       else reveal();
     };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onSize);

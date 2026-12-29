@@ -2524,7 +2524,7 @@ a.cb-attachment:hover {
 @media not all and (min-width: 600px) {
   .cb-nameplate {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
     gap: var(--cb-space-2);
   }
   /* Figures drop under the name and wrap whole (spec §6.41): a value never breaks mid-word. */
