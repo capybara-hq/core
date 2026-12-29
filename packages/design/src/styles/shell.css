@@ -1101,6 +1101,15 @@ a.cb-stat-card:focus-visible {
   border-bottom: 1px solid var(--cb-line);
   background: var(--cb-panel);
   color: var(--cb-ink);
+
+  & > .cb-safe-banner-text {
+    text-wrap: balance;
+  }
+
+  /* Let the message wrap before the single-line exit label is squeezed. */
+  & > .cb-btn {
+    flex-shrink: 0;
+  }
 }
 
 /* Compact (spec §4.2, maintainer decision 2026-11-22): the PageHeader draws no path row at any
