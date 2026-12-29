@@ -3043,6 +3043,9 @@ div.r-textarea textarea {
   gap: var(--cb-space-2);
   overflow-wrap: anywhere;
 }
+.r-net-host > .r-code {
+  font-family: var(--cb-font-code);
+}
 .r-net-host > strong {
   font-weight: 600;
 }
@@ -6754,6 +6757,14 @@ div.r-textarea textarea {
   align-items: center;
   gap: var(--cb-space-2);
   color: var(--cb-muted);
+}
+.r-tool-policy .r-tp-search {
+  padding-left: var(--cb-space-2);
+  gap: calc(var(--cb-space-2) + 2px);
+  border-radius: var(--cb-radius-control-dense);
+}
+.r-tool-policy .r-tp-box[data-state="unchecked"] {
+  background: var(--cb-field);
 }
 .r-tool-policy-all {
   display: flex;
