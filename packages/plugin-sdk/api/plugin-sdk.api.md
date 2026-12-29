@@ -2198,6 +2198,12 @@ export type DialInKernelFrame = DebtChallenge
     maxFrameBytes: number;
     binaryStreamData?: true;
     localObservationV1?: true;
+    localSessionReadV1?: true;
+}
+/** Read or check on this connection only, after session read negotiation. */
+| {
+    type: "local-session-read";
+    body: LocalSessionReadRequest;
 }
 /**
 * A provider request. `deadlineMs` is the RPC timeout. Only the kernel sets
@@ -2266,6 +2272,11 @@ export type DialInMachineFrame = DebtReceipt | {
     ok: true;
     proof: "reboot";
     bootId: string;
+}
+/** Connection-local registration or reply. Never forward to a provider or store as an RPC result. */
+| {
+    type: "local-session-read";
+    body: LocalSessionReadReply;
 }
 /** The answer to the kernel's `req` with the same `id`. */
 | {
@@ -5181,6 +5192,9 @@ export interface ObjectStore {
 
 // @public
 export function offersLocalObservationV1(provider: string, frame: DialInMachineFrame): boolean;
+
+// @public
+export function offersLocalSessionReadV1(provider: string, frame: DialInMachineFrame): boolean;
 
 // @public
 export function oklabL(hex: string): number;
