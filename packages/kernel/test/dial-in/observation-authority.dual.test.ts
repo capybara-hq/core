@@ -857,46 +857,54 @@ it("requires live org approval, device realm and every active service key on eac
     }
   }));
 
-it("requires live server full access covering host.no-isolation for in-process reads", () =>
-  withOrgScope(orgId, async () => {
-    const { active, service, setProof, recheck } = await activeFixture();
-    const inProcess = { ...isolated, realm: "in-process" };
-    const server = fullAccessKey("server");
-    await setProof(inProcess);
-    expect(await active()).toBeUndefined();
-    try {
-      await localGrant()
-        .set({
-          keys: JSON.stringify([...readKeys, server]),
-          realms: JSON.stringify({ device: [hostKey], server: ["host.no-isolation"] }),
-        })
-        .execute();
-      expect(await active()).toEqual({ service, grant: { ...installedGrant, ...inProcess } });
-      await localGrant()
-        .set({ retired_forcing: JSON.stringify({ server: ["host.no-isolation"] }) })
-        .execute();
+it.each(["host.no-isolation", "execution.config.unsupported"])(
+  "requires live server full access and the reviewed reason %s for in-process reads",
+  (reason) =>
+    withOrgScope(orgId, async () => {
+      const { active, service, setProof, recheck } = await activeFixture();
+      const inProcess = { ...isolated, realm: "in-process" };
+      const server = fullAccessKey("server");
+      const realms = JSON.stringify({ device: [hostKey], server: [reason] });
+      await setProof(inProcess);
       expect(await active()).toBeUndefined();
-      expect(await recheck()).toEqual(service);
-      await localGrant()
-        .set({
-          retired_forcing: "{}",
-          state: "partially_revoked",
-          disabled_keys: JSON.stringify([server]),
-        })
-        .execute();
-      expect(await active()).toBeUndefined();
-    } finally {
-      await localGrant()
-        .set({
-          keys: JSON.stringify(readKeys),
-          realms: JSON.stringify({ device: [hostKey] }),
-          state: "approved",
-          retired_forcing: "{}",
-          disabled_keys: "[]",
-        })
-        .execute();
-    }
-  }));
+      try {
+        await localGrant().set({ realms }).execute();
+        expect(await active()).toBeUndefined();
+        await localGrant()
+          .set({
+            keys: JSON.stringify([...readKeys, server]),
+            realms: JSON.stringify({ device: [hostKey], server: [] }),
+          })
+          .execute();
+        expect(await active()).toBeUndefined();
+        await localGrant().set({ realms }).execute();
+        expect(await active()).toEqual({ service, grant: { ...installedGrant, ...inProcess } });
+        await localGrant()
+          .set({ retired_forcing: JSON.stringify({ server: [reason] }) })
+          .execute();
+        expect(await active()).toBeUndefined();
+        expect(await recheck()).toEqual(service);
+        await localGrant()
+          .set({
+            retired_forcing: "{}",
+            state: "partially_revoked",
+            disabled_keys: JSON.stringify([server]),
+          })
+          .execute();
+        expect(await active()).toBeUndefined();
+      } finally {
+        await localGrant()
+          .set({
+            keys: JSON.stringify(readKeys),
+            realms: JSON.stringify({ device: [hostKey] }),
+            state: "approved",
+            retired_forcing: "{}",
+            disabled_keys: "[]",
+          })
+          .execute();
+      }
+    }),
+);
 
 it("stops active reads on the other replica as soon as withdrawal begins", () =>
   withOrgScope(orgId, async () => {
