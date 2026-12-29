@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -1382,25 +1383,35 @@ describe("从清单引入", () => {
     );
     const blobs = k.app.get(ExtensionBlobs);
     const origGet = blobs.get.bind(blobs);
-    const blobsSpy = vi.spyOn(blobs, "get").mockImplementationOnce(async (sha) => {
+    // Background convergence shares the blob store. Only the enable call may trigger the swap
+    // or contribute to its read sequence, even if another caller reads the same revision.
+    const inEnable = new AsyncLocalStorage<true>();
+    const reads: string[] = [];
+    const blobsSpy = vi.spyOn(blobs, "get").mockImplementation(async (sha) => {
+      if (!inEnable.getStore()) return origGet(sha);
+      reads.push(sha);
       const result = await origGet(sha);
-      await db
-        .updateTable("extension_installs")
-        .set({ sha256: v2Pkg.sha256, version: "2.0.0" })
-        .where("name", "=", name)
-        .execute();
+      if (sha === pkg.sha256 && reads.length === 1) {
+        await db
+          .updateTable("extension_installs")
+          .set({ sha256: v2Pkg.sha256, version: "2.0.0" })
+          .where("name", "=", name)
+          .execute();
+        await inEnable.exit(() => blobs.get(v2Pkg.sha256));
+      }
       return result;
     });
     try {
+      await asPlatform("independent read before enable", () => blobs.get(pkg.sha256));
       await expect(
-        asPlatform("enable during concurrent revision swap", () => ops.enable(name, actor.id)),
+        asPlatform("enable during concurrent revision swap", () =>
+          inEnable.run(true, () => ops.enable(name, actor.id)),
+        ),
       ).rejects.toMatchObject({ code: "conflict", status: 409 });
-      // the preload read v1's bytes; nothing read the swapped-in revision's (the spy sees every
-      // read of the app, a background convergence's too, so only that one is asserted)
-      expect(blobsSpy.mock.calls.some(([sha]) => sha !== v2Pkg.sha256)).toBe(true);
-      expect(blobsSpy.mock.calls.filter(([sha]) => sha === v2Pkg.sha256)).toEqual([]);
+      expect(reads).toEqual([pkg.sha256]);
     } finally {
       blobsSpy.mockRestore();
+      inEnable.disable();
     }
   });
 
