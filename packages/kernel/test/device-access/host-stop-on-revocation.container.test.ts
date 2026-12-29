@@ -1765,9 +1765,12 @@ it("keeps death before acceptance and ignores a late death during a replacement 
         placementId: launch.placementId,
       },
     });
+    // Approval already notified the owner. Early death reports must add nothing.
+    const owner = [acctTopic(launch.accountId)];
+    expect(hints()).toEqual([owner]);
     await reportDeath(launch);
     await reportDeath(launch, "attempt");
-    expect(hints()).toEqual([]);
+    expect(hints()).toEqual([owner]);
     expect(await latestLaunch(conversationId)).toMatchObject({
       tree_id: launch.treeId,
       outcome: null,
@@ -1785,8 +1788,7 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       outcome: "accepted",
       death_reported: true,
     });
-    const owner = [acctTopic(launch.accountId)];
-    expect(hints()).toEqual([owner]);
+    expect(hints()).toEqual([owner, owner]);
     const sent = await first({
       method: "POST",
       url: `${url}/${conversationId}/messages`,
@@ -1814,14 +1816,14 @@ it("keeps death before acceptance and ignores a late death during a replacement 
       ...pendingLaunch,
       outcome: "accepted",
     });
-    expect(hints()).toEqual([owner, owner]);
+    expect(hints()).toEqual([owner, owner, owner]);
     await reportDeath(next, "attempt");
     await reportDeath(next, "new_conversation");
     expect(await latestLaunch(conversationId)).toMatchObject({
       resume: "attempt",
       death_reported: true,
     });
-    expect(hints()).toEqual([owner, owner, owner]);
+    expect(hints()).toEqual([owner, owner, owner, owner]);
   } finally {
     for (const g of gates) g.open();
   }
