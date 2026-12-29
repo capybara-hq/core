@@ -4493,6 +4493,7 @@
         "costWithCoverage": "{amount}（{coverage}）",
         "unpricedTokens": "{count, number} 个未定价 token",
         "historicalUnknownTokens": "{count, number} 个历史价格未知的 token",
+        "unpricedSummary": "{count, number} token 未定价",
         "unknownCost": "价格不可用",
         "tokens": "总 token",
         "cost": "成本（估算）",

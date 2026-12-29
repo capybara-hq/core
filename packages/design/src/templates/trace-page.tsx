@@ -1,10 +1,11 @@
-import { type ReactNode, useCallback, useRef } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { IconButton } from "../controls/index";
 import { SkeletonGroup, SkeletonText } from "../display/index";
 import { Icon } from "../icons/icon";
 import { useDesignT } from "../provider";
 import { Body, type PageHeaderProps } from "../shell/index";
 import { useRegisterShellPage } from "../shell/shell-page";
+import { useSizeClass } from "../shell/size-class";
 import { LoadingCards, LoadingStats, loadingHeader, TemplateFrame, TemplateHead } from "./frame";
 
 /** Waterfall rows and stat slots a loading trace page draws when it is not told how many (§5.11). */
@@ -62,6 +63,22 @@ export function TracePage({
 }) {
   const t = useDesignT();
   const isOpen = open === true;
+  const compact = useSizeClass() === "compact";
+  const list = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  const wasOpen = useRef(isOpen);
+  useLayoutEffect(() => {
+    const changed = isOpen !== wasOpen.current;
+    wasOpen.current = isOpen;
+    if (!compact || !changed) return;
+    if (isOpen) {
+      panel.current?.focus();
+    } else {
+      const tree = list.current?.querySelector<HTMLElement>('[role="tree"]');
+      tree?.focus({ preventScroll: true });
+      tree?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [compact, isOpen]);
   const back = useRef(onBack);
   back.current = onBack;
   const shellBack = useCallback(() => back.current?.(), []);
@@ -74,10 +91,22 @@ export function TracePage({
       </TemplateHead>
       <Body layout="single" width="content">
         <div className="cb-trace" data-open={isOpen ? "true" : "false"}>
-          <div className="cb-trace-waterfall">
+          <div ref={list} className="cb-trace-waterfall">
             {loading ? <LoadingWaterfall rows={loading.spans ?? LOADING_SPANS} /> : waterfall}
           </div>
-          <div className="cb-trace-detail">
+          <section
+            ref={panel}
+            className="cb-trace-detail"
+            aria-label={compact && isOpen && onBack ? t("waterfall.detail") : undefined}
+            tabIndex={compact && isOpen ? -1 : undefined}
+            onKeyDown={(e) => {
+              if (compact && isOpen && onBack && e.key === "Escape" && !e.defaultPrevented) {
+                e.preventDefault();
+                e.stopPropagation();
+                onBack();
+              }
+            }}
+          >
             {onBack ? (
               <div className="cb-trace-back" data-part="back-bar">
                 <IconButton
@@ -89,7 +118,7 @@ export function TracePage({
               </div>
             ) : null}
             {loading ? <LoadingCards count={1} /> : detail}
-          </div>
+          </section>
         </div>
       </Body>
     </>

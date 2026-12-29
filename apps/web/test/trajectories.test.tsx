@@ -505,6 +505,28 @@ describe("轨迹详情（TracePage）", () => {
     expect(kind?.textContent).toBe("运行");
   });
 
+  it.each(["zh", "en"] as const)(
+    "shows unpriced token coverage below the trace price in %s",
+    async (locale) => {
+      const base = run();
+      base.totals.cost = { amounts: {}, unpricedTokens: 2240, historicalUnknownTokens: 0 };
+      stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([base])) });
+      const { container } = await renderRouteWithCache(
+        "/trajectories/c1",
+        {
+          ...NO_MEMBERS,
+          ...lastStubRoutes(),
+        },
+        { locale },
+      );
+      const metrics = within(container.querySelector('[data-part="stat-cards"]') as HTMLElement);
+      expect(metrics.getByText(msgs[locale].trajectories.detail.metrics.unknownCost)).toBeTruthy();
+      expect(
+        metrics.getByText(locale === "zh" ? "2,240 token 未定价" : "2,240 unpriced tokens"),
+      ).toBeTruthy();
+    },
+  );
+
   it("labels historical usage without a price", async () => {
     stubApi({ [`GET ${DETAIL}`]: () => json(200, detailBody([run({}, null)])) });
     const { container } = await renderRouteWithCache("/trajectories/c1", {

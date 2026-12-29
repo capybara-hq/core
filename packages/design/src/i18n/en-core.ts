@@ -187,6 +187,9 @@ export const enCore = {
   "tabs.alert": "Needs attention",
   "chat.outputTruncated": "Output truncated",
   "chat.showAllOutput": "View full output",
+  "waterfall.navigation":
+    "Use Up and Down to browse, Enter or Space to view details, and Escape to return.",
+  "waterfall.detail": "Step details, press Escape to return",
   "waterfall.label": "Span waterfall",
   "waterfall.kind.run": "run",
   "waterfall.kind.step": "step",

@@ -311,6 +311,8 @@ export const zhCore = {
   "tabs.alert": "有待处理",
   "chat.outputTruncated": "输出过长，已截断",
   "chat.showAllOutput": "查看全部输出",
+  "waterfall.navigation": "用上下方向键浏览，按 Enter 或空格查看详情，按 Esc 返回。",
+  "waterfall.detail": "步骤详情，按 Esc 返回",
   "waterfall.label": "Span 瀑布",
   "waterfall.kind.run": "运行",
   "waterfall.kind.step": "步骤",

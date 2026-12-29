@@ -4505,6 +4505,7 @@
         "costWithCoverage": "{amount} ({coverage})",
         "unpricedTokens": "{count, number} unpriced tokens",
         "historicalUnknownTokens": "{count, number} tokens with unknown historical prices",
+        "unpricedSummary": "{count, number} unpriced tokens",
         "unknownCost": "Price unavailable",
         "tokens": "Total tokens",
         "cost": "Cost (est.)",

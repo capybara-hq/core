@@ -28,9 +28,9 @@ import {
   SpanDetail,
   useSpanLabels,
   useTrajectoryMetrics,
+  useTrajectorySpan,
 } from "../../../../components/TrajectoryParts";
 import { addEvalCase } from "../../../../lib/evals";
-import { useHashItem } from "../../../../lib/hash-item";
 import { canUpdateOrg } from "../../../../lib/org-settings";
 import { evalSetsQuery } from "../../../../lib/query/evals";
 import { keys } from "../../../../lib/query/keys";
@@ -101,8 +101,8 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [earlierError, setEarlierError] = useState<string | null>(null);
   // The open span is in the URL hash (`#span=<id>`): on compact it is its own screen (spec §5.11).
-  const hashSpan = useHashItem("span");
-  const selected = hashSpan.id;
+  const hashSpan = useTrajectorySpan();
+  const selected = hashSpan.selected;
   const [adding, setAdding] = useState(false);
   const qc = useQueryClient();
 
@@ -178,6 +178,7 @@ function TrajectoryView({ orgId, first }: { orgId: string; first: TrajectoryDeta
               label={t("detail.waterfall")}
               spans={spans}
               selectedId={selectedId}
+              onNavigate={hashSpan.navigate}
               onSelect={hashSpan.open}
               labels={{ empty: t("detail.empty") }}
             />

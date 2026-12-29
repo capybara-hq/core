@@ -1,5 +1,6 @@
 import { type KeyboardEvent, useId } from "react";
 import { useDesignT } from "../provider";
+import { useSizeClass } from "../shell/size-class";
 import { type Status, StatusMark } from "./basic";
 import { EmptyState } from "./empty-state";
 
@@ -22,6 +23,8 @@ export interface SpanWaterfallProps {
   spans: Span[];
   selectedId: string | null;
   onSelect(id: string): void;
+  /** For pushed details, remember the active row separately from opening it on compact. */
+  onNavigate?(id: string): void;
   /** `empty`：空列表文案；`kinds`：kind 徽标文案（缺省取 design 的 `waterfall.kind.*`）。 */
   labels: { empty: string; kinds?: Partial<Record<Span["kind"], string>> };
   /** 列表的可访问名称；缺省「Span 瀑布」。 */
@@ -50,9 +53,17 @@ function statusOf(s: Span): Status {
 const pct = (v: number) => `${Number((v * 100).toFixed(2))}%`;
 
 /** Span 瀑布（spec §6.10）：tree（总是展开），每行名称列 + 时间轨 + 状态 + 耗时。 */
-export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: SpanWaterfallProps) {
+export function SpanWaterfall({
+  spans,
+  selectedId,
+  onSelect,
+  onNavigate,
+  labels,
+  label,
+}: SpanWaterfallProps) {
   const t = useDesignT();
   const base = useId();
+  const navigate = useSizeClass() === "compact" ? onNavigate : undefined;
   if (spans.length === 0) {
     return (
       // No spans: the panel empty state in the waterfall's pane (spec §6.18)
@@ -71,7 +82,18 @@ export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: Sp
   const rowId = (i: number) => `${base}-span-${i}`;
   const selectedIndex = spans.findIndex((s) => s.id === selectedId);
 
+  const activate = (id: string) => {
+    navigate?.(id);
+    onSelect(id);
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (navigate && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      const current = spans[selectedIndex];
+      if (current) activate(current.id);
+      return;
+    }
     const last = spans.length - 1;
     const at = selectedIndex;
     let to: number | null = null;
@@ -82,7 +104,11 @@ export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: Sp
     if (to === null) return;
     e.preventDefault();
     const target = spans[to];
-    if (target) onSelect(target.id);
+    if (!target) return;
+    if (navigate) {
+      navigate(target.id);
+      document.getElementById(rowId(to))?.scrollIntoView?.({ block: "nearest" });
+    } else onSelect(target.id);
   };
 
   return (
@@ -91,6 +117,7 @@ export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: Sp
       role="tree"
       tabIndex={0}
       aria-label={label ?? t("waterfall.label")}
+      aria-description={navigate ? t("waterfall.navigation") : undefined}
       aria-activedescendant={selectedIndex === -1 ? undefined : rowId(selectedIndex)}
       onKeyDown={onKeyDown}
     >
@@ -116,7 +143,7 @@ export function SpanWaterfall({ spans, selectedId, onSelect, labels, label }: Sp
             data-kind={s.kind}
             data-status={s.status}
             data-open={open ? "true" : undefined}
-            onClick={() => onSelect(s.id)}
+            onClick={() => activate(s.id)}
           >
             <div className="cb-waterfall-name" style={{ paddingLeft: d * 16 }}>
               <span className="cb-waterfall-kind">
