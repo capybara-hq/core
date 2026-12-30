@@ -22,6 +22,7 @@ import type { MachineConsents } from "../machine-consent.js";
 import type { DialInMachines, MachineIdentity } from "../machines.js";
 import type { ObservationController } from "../observation-connection.js";
 import type { DialInStreams } from "../streams.js";
+import type { RestartChannel } from "./restart-dispatch.js";
 
 /** What the device connection route learns before the upgrade: who connects and what it speaks. */
 export type DialInAdmission =
@@ -49,6 +50,7 @@ export type HelloFrame = Extract<DialInMachineFrame, { type: "hello" }>;
 
 /** Minimal handle the gateway holds for each open machine socket. */
 export interface ConnectionHandle {
+  readonly restart?: RestartChannel | undefined;
   readonly token: string;
   readonly connectionId: string;
   readonly deviceId: string;
@@ -66,6 +68,7 @@ export interface ConnectionHandle {
 
 /** Narrow live host surface `DeviceConnection` reads from `DialInGateway`. */
 export interface GatewayHost {
+  resumeRestart(channel: RestartChannel): void;
   readonly callbackBytes: CallbackBytes;
   readonly machines: Pick<
     DialInMachines,
@@ -109,6 +112,7 @@ export interface GatewayHost {
 
 /** Live per-connection adapter passed into gateway submodules (no circular imports). */
 export interface ConnectionContext {
+  restart?: RestartChannel | undefined;
   readonly gw: GatewayHost;
   readonly socket: WebSocket;
   readonly identity: MachineIdentity;

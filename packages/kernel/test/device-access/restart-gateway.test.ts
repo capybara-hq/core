@@ -104,6 +104,22 @@ it("sends only committed work to the captured socket and checks the enrollment a
   expect(await dispatchRestartNotice(g, [], payload)).toBe(false);
   expect(await dispatchRestartNotice(g, [{ restart: stale.bind() }], payload)).toBe(false);
   expect(sent).toEqual([]);
+  const reconnect = socket();
+  const fresh = reconnect.bind();
+  expect(await dispatchRestartNotice(g, [{ restart: fresh }, { restart: binding }], payload)).toBe(
+    false,
+  );
+  expect(await resumeRestart(g, fresh)).toBe(true);
+  expect(sent).toHaveLength(1);
+  expect(
+    decodeLocalRestartKernelFrame(new TextEncoder().encode(sent.shift()), limit),
+  ).toMatchObject({
+    phase: "prepare",
+    connectionId: reconnect.conn.connectionId,
+    scope: first.scope,
+  });
+  reconnect.lease.abort();
+  expect(await resumeRestart(g, fresh)).toBe(false);
   expect((await Promise.all([notify(payload), notify(payload)])).sort()).toEqual([false, true]);
   expect(await resumeRestart(g, binding)).toBe(false);
   expect(await send()).toBe(false);

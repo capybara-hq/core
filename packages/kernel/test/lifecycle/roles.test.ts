@@ -26,6 +26,7 @@ import { EXTERNAL_CALLS_QUEUE } from "../../src/conversations/external/external-
 import { PROMPT_SUGGESTION_QUEUE } from "../../src/conversations/prompt-suggestions.js";
 import { TITLE_QUEUE } from "../../src/conversations/titles.js";
 import { SERVICE_EVENTS_QUEUE } from "../../src/device-access/service-events.js";
+import { DialInGateway } from "../../src/dial-in/gateway.js";
 import { EVAL_QUEUE_NAME } from "../../src/evals/jobs.js";
 import { EXTENSION_DB_RECONCILE_QUEUE } from "../../src/extensions/db-login-jobs.js";
 import { LIFECYCLE_QUEUE } from "../../src/extensions/lifecycle-hooks.js";
@@ -252,6 +253,23 @@ describe("role modules", () => {
     expect(routes(a)).toContain("GET /plugins/*");
     expect(a.get(ChannelSupervisor)).toBeInstanceOf(ChannelSupervisor);
     expect(a.get(GatewayRole)).toBeInstanceOf(GatewayRole);
+    const devices = a.get(DialInGateway);
+    const delivery = vi.spyOn(devices, "restartPreparation");
+    const topic = "device.restart-prepare";
+    const notice = { orgId: "o", snapshotId: "a2de160c-9244-464d-be45-c12f7b3f2718" };
+    await devices.bus.publish(topic, notice);
+    await vi.waitFor(() => expect(delivery).toHaveBeenCalledWith(notice));
+    await a.get(GatewayRole).unsubscribe();
+    const received = vi.fn();
+    const release = await devices.bus.subscribe(topic, received);
+    try {
+      await devices.bus.publish(topic, notice);
+      await vi.waitFor(() => expect(received).toHaveBeenCalled());
+      expect(delivery).toHaveBeenCalledTimes(1);
+    } finally {
+      await release();
+      delivery.mockRestore();
+    }
     expect(scan(a)).toEqual({ jobHosts: [], processors: [] });
     absent(a, SchedulerRegistry);
     absent(a, LockedIntervalScheduler);
