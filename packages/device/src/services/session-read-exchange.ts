@@ -8,7 +8,6 @@ import {
   parseLocalSessionReadReady,
   parseLocalSessionReadRequest,
 } from "@capybara-hq/plugin-sdk";
-import { SessionReadStream } from "./session-read-stream.js";
 
 type Reply = Exclude<LocalSessionReadReply, LocalSessionReadReady>;
 type Answer = Reply | undefined;
@@ -58,8 +57,8 @@ function remaining(slot: Slot) {
  * Keep the original scope but no observation between a read and its final check.
  */
 export class SessionReadExchange {
-  private readonly stream: SessionReadStream;
   private readonly binding: LocalSessionReadReady | undefined;
+  private readonly waiting = new Set<string>();
   private readonly slots = new Map<string, Slot>();
   // Bound both read admission and stale traffic. Keep a retired ID for a
   // full request lifetime after release, even when the read itself timed out.
@@ -71,7 +70,6 @@ export class SessionReadExchange {
 
   constructor(private readonly options: Options) {
     this.binding = parseLocalSessionReadReady(options.ready);
-    this.stream = new SessionReadStream(options.maxBytes, (reply) => this.receive(reply));
   }
 
   get ready() {
@@ -119,6 +117,7 @@ export class SessionReadExchange {
       this.options.maxBytes,
     );
     if (!bytes || remaining(slot) <= remainingMs) return this.release(slot);
+    this.waiting.add(slot.request.requestId);
     this.write(bytes);
   }
 
@@ -135,9 +134,14 @@ export class SessionReadExchange {
     return this.close();
   }
 
-  push(chunk: Uint8Array) {
-    if (this.phase === "new" || this.phase === "closed" || this.writing || !this.stream.push(chunk))
-      return this.close();
+  /** Framing belongs to the child socket, which can outlive this connection. */
+  get accepting() {
+    return this.phase !== "new" && this.phase !== "closed" && !this.writing;
+  }
+
+  /** Only called synchronously with a strict SessionReadStream frame. */
+  accept(reply: LocalSessionReadReply) {
+    if (!this.accepting || !this.receive(reply)) return this.close();
     return true;
   }
 
@@ -155,6 +159,7 @@ export class SessionReadExchange {
       return true;
     }
     if (this.phase !== "ready") return false;
+    this.waiting.delete(reply.requestId);
     const slot = this.slots.get(reply.requestId);
     if (!slot) return this.discard(reply.requestId);
     if (!slot.settle || !matchesLocalSessionReadReply(slot.request, reply)) return false;
@@ -210,7 +215,11 @@ export class SessionReadExchange {
     }
     if (owner.aborted || this.slots.size >= 4 || this.slots.has(r.requestId)) return;
     for (const slot of this.slots.values()) if (slot.request.treeId === r.treeId) return;
-    for (const [id, entry] of this.recent) if (entry.until <= now) this.recent.delete(id);
+    for (const [id, entry] of this.recent) {
+      if (entry.until > now) continue;
+      this.recent.delete(id);
+      this.waiting.delete(id);
+    }
     if (this.recent.size >= 64 || this.recent.has(r.requestId)) return;
     this.recent.set(r.requestId, { until: Infinity, discarded: false });
     const slot = {
@@ -252,13 +261,19 @@ export class SessionReadExchange {
     return;
   }
 
+  /** Releasing a local slot cannot cancel a reply already in flight on fd 5. */
+  pendingReplies(): Set<string | null> {
+    return this.phase === "opening" ? new Set([null]) : new Set(this.waiting);
+  }
+
   close(): false {
     if (this.phase === "closed") return false;
     this.phase = "closed";
     clearTimeout(this.handshake);
-    this.stream.end();
+
     for (const slot of this.slots.values()) this.release(slot);
     this.recent.clear();
+    this.waiting.clear();
     try {
       this.options.retire();
     } catch {
