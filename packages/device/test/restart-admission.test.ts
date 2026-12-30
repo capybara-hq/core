@@ -248,3 +248,23 @@ it("leaves an in-flight host sweep alone and never starts a scan beside it", asy
   expect(await sweep).toEqual([]);
   expect(scan.sessions).not.toHaveBeenCalled();
 });
+
+it("does not block cleanup if the state lock is acquired during the scan", async () => {
+  const { probe, source, scan, rows, path } = admissionFixture();
+  const lock = join(source.stateDir, "state.lock");
+  scan.sessions.mockImplementationOnce(async () => {
+    writePrivate(lock, String(process.pid));
+    return rows;
+  });
+  const wait = vi.spyOn(Atomics, "wait").mockImplementation(() => {
+    throw Error("blocked");
+  });
+  try {
+    expect(await probe()).toBe(false);
+    expect(readFileSync(lock, "utf8")).toBe(String(process.pid));
+    expect(existsSync(path)).toBe(false);
+    expect(wait).not.toHaveBeenCalled();
+  } finally {
+    wait.mockRestore();
+  }
+});
