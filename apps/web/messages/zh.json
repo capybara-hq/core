@@ -2516,6 +2516,16 @@
       "unknown": "尚未核实",
       "blocked": "禁止访问公网"
     },
+    "restartReview": {
+      "title": "确认这台 Mac 已重启？",
+      "device": "{name} · {service}",
+      "effect": "核对通过后，以下 {count} 条会话的旧进程将标记为已停止。聊天记录会保留，不会重发消息或自动开聊。",
+      "untitled": "未命名会话",
+      "limitation": "平台无法识别整机数据的完整副本。如果你换了电脑、从副本恢复，或不确定是否重启了原机，请取消。",
+      "acknowledge": "我确认已在原来的 Mac 上完整重启系统",
+      "cancel": "取消",
+      "confirm": "确认并恢复"
+    },
     "approvals": {
       "title": "批准",
       "description": "记住的目标仅适用于这台设备，直至撤销或解除关联。",
