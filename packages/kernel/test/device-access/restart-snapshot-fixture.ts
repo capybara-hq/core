@@ -55,6 +55,7 @@ export async function secondReplica() {
   );
   return {
     host: projectionHost(replica),
+    transactions: replica.app.get(TransactionHost),
     close: () => replica.close(),
     run: <T>(fn: () => Promise<T>) =>
       withOrgScope(owner.orgId, () =>
